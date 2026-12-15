@@ -1,0 +1,82 @@
+---
+title: 'Cómo comprobar si un parámetro de configuración del servidor se puede cambiar sin reiniciar'
+sidebarTitle: 'Parámetros de configuración del servidor y reinicios'
+slug: /resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart
+description: 'Use la columna changeable_without_restart de system.server_settings para averiguar si un cambio en un parámetro de configuración del servidor se aplica al recargar la configuración o requiere un reinicio.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Server Admin', 'System Tables']
+keywords: ['parámetros de configuración del servidor', 'system.server_settings', 'changeable_without_restart', 'reinicio', 'recarga de configuración', 'SYSTEM RELOAD CONFIG']
+---
+
+Busque el parámetro de configuración en la tabla [`system.server_settings`](/es/reference/system-tables/server_settings). La columna `changeable_without_restart` indica si el servidor aplica un nuevo valor al recargar su archivo de configuración o solo al iniciarse. La columna no es de tipo boolean, sino un `Enum8` con cuatro valores.
+
+Este artículo se refiere a ClickHouse autogestionado, en el que usted mismo edita los archivos de configuración del servidor.
+
+## Comprobar un parámetro de configuración {#check-a-setting}
+
+```sql
+SELECT name, changeable_without_restart
+FROM system.server_settings
+WHERE name IN ('max_concurrent_queries', 'mark_cache_size', 'background_schedule_pool_size', 'max_thread_pool_size', 'async_insert_threads')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────────────┬─changeable_without_restart─┐
+1. │ async_insert_threads          │ No                         │
+2. │ background_schedule_pool_size │ IncreaseOnly               │
+3. │ mark_cache_size               │ Yes                        │
+4. │ max_concurrent_queries        │ Yes                        │
+5. │ max_thread_pool_size          │ No                         │
+   └───────────────────────────────┴────────────────────────────┘
+```
+
+Significado de los valores:
+
+| Valor          | Significado                                                                                                                                                                                                                                                                                       |
+| -------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Yes`          | El nuevo valor se aplica cuando el servidor recarga su configuración. No es necesario reiniciar.                                                                                                                                                                                                  |
+| `IncreaseOnly` | Un valor mayor se aplica al recargar. Un valor menor se ignora (el servidor escribe una advertencia en su log) hasta el siguiente reinicio. En la versión 26.12, esto incluye los tamaños de los grupos de hilos en segundo plano, como `background_pool_size` y `background_schedule_pool_size`. |
+| `DecreaseOnly` | Reservado para parámetros de configuración que solo pueden reducirse en tiempo de ejecución. Ningún parámetro de configuración lo utiliza en la versión 26.12.                                                                                                                                    |
+| `No`           | El parámetro de configuración se lee durante el inicio. Los cambios surten efecto tras un reinicio.                                                                                                                                                                                               |
+
+Dado que la columna es un enum, compárela con un nombre en lugar de con un número. Una condición como `changeable_without_restart != 0` también coincide con `IncreaseOnly` y `DecreaseOnly`, que solo se aplican en un sentido:
+
+```sql
+SELECT name
+FROM system.server_settings
+WHERE changeable_without_restart = 'Yes'
+ORDER BY name;
+```
+
+Esta misma información se muestra para cada parámetro de configuración en las páginas de referencia de [ajustes del servidor](/es/reference/settings/server-settings/settings).
+
+## Cómo se aplica un cambio {#how-a-change-is-applied}
+
+1. Coloque el nuevo valor en un archivo dentro del directorio `config.d`, junto al archivo de configuración principal (consulte [Archivos de configuración](/es/concepts/features/configuration/server-config/configuration-files)).
+2. El servidor comprueba si hay cambios en sus archivos de configuración cada [`config_reload_interval_ms`](/es/reference/settings/server-settings/settings/other#config_reload_interval_ms) milisegundos (2000 de forma predeterminada) y los recarga cuando cambian. Para recargarlos de inmediato, ejecute [`SYSTEM RELOAD CONFIG`](/es/reference/statements/system#reload-config).
+3. Si el parámetro de configuración es `No`, o es `IncreaseOnly` y redujo su valor, reinicie el servidor.
+
+## Verificar el valor en uso {#verify-the-value-in-use}
+
+```sql
+SELECT name, value, default, changed, changeable_without_restart
+FROM system.server_settings
+WHERE name = 'max_concurrent_queries';
+```
+
+`changed` es `1` cuando el parámetro de configuración está especificado en la configuración.
+
+Para un parámetro de configuración que se puede cambiar en tiempo de ejecución (`Yes`, `IncreaseOnly`), `value` es el valor que usa el servidor en ejecución, por lo que puede observar cómo cambia tras una recarga. Para un parámetro de configuración marcado como `No`, `value` se lee de la configuración cargada: después de editar el archivo, es posible que ya muestre el nuevo valor, aunque el servidor siga funcionando con el anterior hasta que se reinicie.
+
+## Lo que no abarca la tabla {#what-the-table-does-not-cover}
+
+* Los usuarios y sus parámetros de configuración definidos en `users.xml` o `users.d` no son parámetros de configuración del servidor. El servidor los recarga sobre la marcha.
+* Los valores predeterminados a nivel de servidor para las tablas `MergeTree` (la sección `merge_tree` del archivo de configuración) se calculan una sola vez y se conservan durante toda la duración del proceso del servidor, incluido el efecto que el parámetro de configuración `compatibility` del perfil predeterminado tiene sobre ellos. Para modificarlos es necesario un reinicio. Para cambiar un parámetro de configuración de una sola tabla sin reiniciar, utilice `ALTER TABLE ... MODIFY SETTING`.
+
+## Páginas relacionadas {#related-pages}
+
+* [`system.server_settings`](/es/reference/system-tables/server_settings)
+* [Ajustes del servidor](/es/reference/settings/server-settings/settings)
+* [Archivos de configuración](/es/concepts/features/configuration/server-config/configuration-files)
