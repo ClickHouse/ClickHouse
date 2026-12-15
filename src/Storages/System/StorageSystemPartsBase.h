@@ -59,7 +59,7 @@ struct StoragesInfo
     MergeTreeData::DataPartsVector getParts(MergeTreeData::DataPartStateVector & state, bool has_state_column, const std::shared_ptr<QueryStatus> & query_status) const;
     MergeTreeData::ProjectionPartsVector getProjectionParts(MergeTreeData::DataPartStateVector & state, bool has_state_column, const std::shared_ptr<QueryStatus> & query_status) const;
 
-    bool hasRowOrMaskingPolicy(const ContextPtr & context) const;
+    [[nodiscard]] bool hasRowOrMaskingPolicy(const ContextPtr & context) const;
 };
 
 /** A helper class that enumerates the storages that match given query. */

@@ -4,25 +4,37 @@ id	1	1	1	\N	0	\N	\N
 n	42	42	1	0	0	\N	\N
 secret	42	42	1	\N	0	\N	\N
 v	5	5	1	\N	0	4000000042	4000000042
-1	1	1	['a']
+1	1	1	['a']	1
 2	['id','secret']
 ['id','secret']
 2	['id','secret']
 1	1	1
+1	1
 --- column grant
-['id','v']
+['id','j','v']
 id	1	1	1	\N	0	\N	\N
 v	5	5	1	\N	0	\N	\N
+1	1	1	['a']	1
 0	[]
+1	1
 --- SHOW COLUMNS without SELECT
 ['id','j','n','secret','v']
 id	1	1	1	\N	0	\N	\N
 n	\N	\N	\N	\N	\N	\N	\N
 secret	\N	\N	\N	\N	\N	\N	\N
 v	\N	\N	\N	\N	\N	\N	\N
-0	0	0	[]
+0	0	0	[]	1
 2	['id','secret']
 1	1	1
+0	0
+--- SHOW COLUMNS on each column
+['id','j','n','secret','v']
+0	[]
+--- table grant
+id	1	1	1	\N	0	\N	\N
+n	42	42	1	0	0	\N	\N
+secret	42	42	1	\N	0	\N	\N
+v	5	5	1	\N	0	4000000042	4000000042
 --- before the row policy
 ['id','secret']
 2	['id','secret']

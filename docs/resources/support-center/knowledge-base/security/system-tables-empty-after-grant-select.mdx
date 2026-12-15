@@ -83,9 +83,11 @@ The same filtering applies to other system tables that describe databases, table
 | `system.dictionaries` | `SHOW DICTIONARIES` on the dictionary |
 | `system.parts`, `system.projection_parts`, `system.detached_parts`, `system.dropped_tables_parts` | `SHOW TABLES` on the table |
 | `system.parts_columns` | `SHOW COLUMNS` on the column |
-| `system.projection_parts_columns` | `SHOW COLUMNS` on all columns of the table |
+| `system.projection_parts_columns` | `SHOW COLUMNS` on the table |
 | `system.merges`, `system.moves`, `system.mutations`, `system.replicas`, `system.replication_queue`, `system.replicated_fetches`, `system.distribution_queue` | `SHOW TABLES` on the table |
 | `system.data_skipping_indices`, `system.projections` | `SHOW TABLES` on the table |
+
+`system.projection_parts_columns` needs the grant on the table itself, such as `GRANT SHOW COLUMNS ON db1.events`. A grant on each of its columns is not enough.
 
 `system.parts_columns` and `system.projection_parts_columns` show no rows of a table if a row policy limits which of its rows the user can read.
 
