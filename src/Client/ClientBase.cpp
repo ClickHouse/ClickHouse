@@ -48,8 +48,10 @@
 #include <Common/NetException.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/quoteString.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SignalHandlers.h>
 #include <Common/tryGetFileNameByFileDescriptor.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <Formats/FormatFactory.h>
@@ -6346,9 +6348,10 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
 
     /// The filters of the row policies, which the server adds to the query. A temporary table has
     /// none. Every policy of the table is checked, not only those of the current user: which ones
-    /// apply is resolved by the server. Reading `system.row_policies` needs the `SHOW ROW POLICIES`
-    /// grant, on the whole database of every table whose policies are checked (see the end of this
-    /// function); without it the check fails, and the query has to go through the confirmed tool.
+    /// apply is resolved by the server. `system.row_policies` shows a policy only to a user with the
+    /// `SHOW ROW POLICIES` grant on its scope, so the check needs that grant on the whole database of
+    /// every table whose policies are checked (see the end of this function); without it the check
+    /// fails, and the query has to go through the confirmed tool.
     auto add_row_policy_lookup = [&](const String & database_expression, const String & name_literal)
     {
         add_branch(fmt::format(
@@ -6441,7 +6444,7 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
     /// `checkFunctionsForAIReadOnlyTool`.
     std::set<String> stored_expression_functions;
     std::set<String> stored_expression_table_functions;
-    std::set<String> policy_databases;
+    SetWithMemoryTracking<String> policy_databases;
     const auto collect_names = [&](AIStoredExpressionNames names)
     {
         for (auto & function : names.functions)
@@ -6591,8 +6594,8 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
     /// server adds only when the user has `SHOW ROW POLICIES` on each whole database whose policies were looked up.
     if (!policy_databases.empty())
     {
-        Strings elements;
-        Strings names;
+        VectorWithMemoryTracking<String> elements;
+        VectorWithMemoryTracking<String> names;
         for (const auto & database : policy_databases)
         {
             elements.push_back(fmt::format("SHOW ROW POLICIES ON {}.*", backQuote(database)));
@@ -6606,8 +6609,9 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "The read-only tool cannot see every row policy the server adds to this query: `system.row_policies` lists "
-                "only the policies the user may show, and the user does not have the `SHOW ROW POLICIES` grant on the whole "
-                "database {}. Use the run_query tool for this query",
+                "only the policies the user may show, and showing all of them takes the `SHOW ROW POLICIES` grant on the "
+                "whole of each database the query reads ({}), which the user lacks on at least one of them. Use the "
+                "run_query tool for this query",
                 fmt::join(names, ", "));
     }
 

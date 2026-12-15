@@ -1,15 +1,20 @@
 none t_policy: BLOCKED (no-access)
 none t_plain: BLOCKED (no-access)
 none select_one: BLOCKED (no-access)
+none two_databases: BLOCKED (no-access)
 select_all t_policy: BLOCKED (show-grant)
 select_all t_plain: BLOCKED (show-grant)
 select_all select_one: BLOCKED (show-grant)
+select_all two_databases: BLOCKED (show-grant)
 show_table t_policy: BLOCKED (show-grant)
 show_table t_plain: BLOCKED (show-grant)
 show_table select_one: BLOCKED (show-grant)
+show_table two_databases: BLOCKED (show-grant)
 show_db t_policy: BLOCKED (file)
 show_db t_plain: OK
 show_db select_one: BLOCKED (show-grant)
+show_db two_databases: BLOCKED (show-grant)
 show_all t_policy: BLOCKED (file)
 show_all t_plain: OK
 show_all select_one: OK
+show_all two_databases: OK

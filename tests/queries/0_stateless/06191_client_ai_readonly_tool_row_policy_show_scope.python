@@ -5,8 +5,10 @@
 # taken as "no policy", so the tool ran the query without a confirmation, and the server evaluated
 # the hidden filter, which calls `file`.
 #
-# One session per user, each with the same three tool calls: a table of a database with a policy, a
-# table of a database without one, and a query without `FROM`, which is read from `system.one`.
+# One session per user, each with the same four tool calls: a table of a database with a policy, a
+# table of a database without one, a query without `FROM`, which is read from `system.one`, and one
+# that reads `system.one` and the table without a policy at once, so it needs the grant on both
+# databases.
 import json
 import os
 import pty
@@ -36,12 +38,13 @@ FINAL_ANSWER = "MOCK-DONE"
 
 DATABASE = os.environ["CLICKHOUSE_DATABASE"]
 DATABASE_2 = os.environ["CLICKHOUSE_DATABASE_2"]
-ARMS = os.environ["CLICKHOUSE_AI_TEST_ARMS"].split()
+VARIANTS = os.environ["CLICKHOUSE_AI_TEST_VARIANTS"].split()
 
 CASES = [
     ("t_policy", f"SELECT count() FROM {DATABASE}.t_policy"),
     ("t_plain", f"SELECT count() FROM {DATABASE_2}.t_plain"),
     ("select_one", "SELECT 1"),
+    ("two_databases", f"SELECT (SELECT count() FROM {DATABASE_2}.t_plain)"),
 ]
 
 # Why the tool refused, by a part of its message that only that refusal has, checked in this order:
@@ -182,7 +185,7 @@ def read_until(master, debug_log_fd, predicate, timeout):
     return output
 
 
-def report_client_if_gone(child_pid, arm):
+def report_client_if_gone(child_pid, variant):
     """Print how the client ended if it is gone, so a client that died shows up in the diff of the
     failure instead of leaving only unmet expectations behind."""
     if not client_gone:
@@ -190,14 +193,14 @@ def report_client_if_gone(child_pid, arm):
     try:
         _, status = os.waitpid(child_pid, os.WNOHANG)
     except ChildProcessError:
-        print(f"{arm} client_gone: already reaped")
+        print(f"{variant} client_gone: already reaped")
         return
     if os.WIFSIGNALED(status):
-        print(f"{arm} client_gone: killed by signal {os.WTERMSIG(status)}")
+        print(f"{variant} client_gone: killed by signal {os.WTERMSIG(status)}")
     elif os.WIFEXITED(status):
-        print(f"{arm} client_gone: exited with code {os.WEXITSTATUS(status)}")
+        print(f"{variant} client_gone: exited with code {os.WEXITSTATUS(status)}")
     else:
-        print(f"{arm} client_gone: yes")
+        print(f"{variant} client_gone: yes")
 
 
 def wait_for_client(child_pid):
@@ -227,14 +230,14 @@ def collect(request_holder):
     return results
 
 
-def run_session(config, arm):
-    """Drive one interactive session as the user of `arm` and return the results of the tool calls
+def run_session(config, variant):
+    """Drive one interactive session as the user of `variant` and return the results of the tool calls
     the agent made, keyed by the id of the call."""
     global client_gone
     client_gone = False
     last_request.clear()
 
-    argv = client_argv(config, f"u_{arm}_{DATABASE}")
+    argv = client_argv(config, f"u_{variant}_{DATABASE}")
     child_pid, master = pty.fork()
     if child_pid == 0:
         os.environ["TERM"] = "xterm"
@@ -249,7 +252,7 @@ def run_session(config, arm):
         read_until(master, debug_log_fd, lambda o: ":)" in o, TIMEOUT_SECONDS)
         os.write(master, b"? read the tables\n")
         read_until(master, debug_log_fd, lambda o: FINAL_ANSWER in o, TIMEOUT_SECONDS)
-        report_client_if_gone(child_pid, arm)
+        report_client_if_gone(child_pid, variant)
         return collect(last_request)
     finally:
         # After answering, the client is still in AI-chat mode, where a line is a question for the
@@ -278,11 +281,11 @@ def main():
     config = make_config(server.server_port)
 
     try:
-        for arm in ARMS:
-            results = run_session(config, arm)
+        for variant in VARIANTS:
+            results = run_session(config, variant)
             for name, _ in CASES:
                 answer = results.get(f"call_{name}")
-                print(f"{arm} {name}: {'NO RESULT' if answer is None else verdict(answer)}")
+                print(f"{variant} {name}: {'NO RESULT' if answer is None else verdict(answer)}")
     finally:
         server.shutdown()
 
