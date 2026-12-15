@@ -4502,11 +4502,6 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
                         subquery_node = resolved_identifier_node->as<QueryNode>();
                         union_node = resolved_identifier_node->as<UnionNode>();
 
-                        if (subquery_node)
-                            subquery_node->setIsCTE(false);
-                        else
-                            union_node->setIsCTE(false);
-
                         IdentifierResolveScope & subquery_scope = createIdentifierResolveScope(resolved_identifier_node, &scope /*parent_scope*/);
                         subquery_scope.subquery_depth = scope.subquery_depth + 1;
 
@@ -4527,6 +4522,12 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
                         ctes_in_resolve_process.erase(original_cte_node);
                         cte_definitions_in_resolve_process.erase(original_cte_node.get());
+
+                        /// Resolved as a CTE, so that a recursive one binds its self-reference, then used as a plain subquery.
+                        if (subquery_node)
+                            subquery_node->setIsCTE(false);
+                        else
+                            union_node->setIsCTE(false);
                     }
                     else if (table_node != nullptr && table_node->isMaterializedCTE())
                     {

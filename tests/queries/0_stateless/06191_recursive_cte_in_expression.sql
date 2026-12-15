@@ -1,0 +1,63 @@
+-- A recursive CTE used as the right side of IN must be evaluated with its recursion,
+-- exactly as when it is read in FROM: https://github.com/ClickHouse/ClickHouse/issues/142082
+
+DROP VIEW IF EXISTS v;
+DROP TABLE IF EXISTS r;
+
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT 3 IN r, 6 IN r, 3 NOT IN r, 6 NOT IN r, 3 IN (r), 3 GLOBAL IN r, 6 GLOBAL NOT IN r;
+
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT 3 IN r, 6 IN r, 3 NOT IN r, 6 NOT IN r, 3 GLOBAL IN r, 6 GLOBAL NOT IN r, NULL IN r SETTINGS transform_null_in = 1;
+
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT groupArray(number) FROM (SELECT number FROM numbers(8) WHERE number IN r ORDER BY number);
+
+WITH RECURSIVE r(n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT 5 IN r, 6 IN r;
+
+WITH RECURSIVE r AS (SELECT 1 AS a, 10 AS b UNION ALL SELECT a + 1, b + 10 FROM r WHERE a < 3)
+SELECT (2, 20) IN r, (2, 30) IN r;
+
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT (SELECT 5 IN r);
+
+-- With remote shards.
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT count() FROM remote('127.0.0.1,localhost', numbers(10)) WHERE number IN r SETTINGS prefer_localhost_replica = 0;
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT count() FROM remote('127.0.0.1,localhost', numbers(10)) WHERE number GLOBAL IN r SETTINGS prefer_localhost_replica = 0;
+
+-- Three branches: IN sees the same set as FROM.
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 10 FROM r WHERE n < 10 UNION ALL SELECT n + 100 FROM r WHERE n < 100)
+SELECT arraySort(groupArray(number)) FROM numbers(200) WHERE number IN r;
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 10 FROM r WHERE n < 10 UNION ALL SELECT n + 100 FROM r WHERE n < 100)
+SELECT arraySort(groupArray(n)) FROM r;
+
+-- No self-reference.
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT 2)
+SELECT 2 IN r, 3 IN r;
+
+-- A table with the name of the CTE must not be read by the recursive CTE.
+CREATE TABLE r (n UInt64) ENGINE = Memory;
+INSERT INTO r VALUES (2);
+
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT 4 IN r AS in_cte_direct, 4 IN (SELECT n FROM r) AS in_cte_subquery;
+
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT 0 IN r, 1 IN r, 2 IN r, 3 IN r, 4 IN r, 5 IN r, 6 IN r;
+
+-- Without RECURSIVE, the CTE reads the table.
+WITH r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r)
+SELECT 2 IN r, 3 IN r;
+
+SELECT n FROM r;
+
+CREATE VIEW v AS
+WITH RECURSIVE r AS (SELECT 1 AS n UNION ALL SELECT n + 1 FROM r WHERE n < 5)
+SELECT 3 IN r AS x, 6 IN r AS y;
+SELECT * FROM v;
+
+DROP VIEW v;
+DROP TABLE r;
