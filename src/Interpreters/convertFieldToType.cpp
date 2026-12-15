@@ -662,6 +662,12 @@ const IDataType * elementHint(const DataTypePtr & element_type)
     return hasEnum(element_type.get()) ? element_type.get() : nullptr;
 }
 
+/// A composite hint with an `Enum` inside may equal the target while its elements still need normalizing (`UInt8` to `Bool`).
+bool hintNeedsNoConversion(const IDataType * from_type_hint, const IDataType & type)
+{
+    return from_type_hint && from_type_hint->equals(type) && (WhichDataType(*from_type_hint).isEnum() || !hasEnum(from_type_hint));
+}
+
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
 {
     /// A non-Null constant of `Nullable(T)` / `LowCardinality(T)` is a plain value of `T`, and the caller only unwraps
@@ -684,7 +690,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             from_type_hint = unwrapped_hint;
     }
 
-    if (from_type_hint && from_type_hint->equals(type) && (WhichDataType(*from_type_hint).isEnum() || !hasEnum(from_type_hint)))
+    if (hintNeedsNoConversion(from_type_hint, type))
     {
         return src;
     }
@@ -1763,8 +1769,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
     if (from_value.isNull())
         return from_value;
 
-    /// A composite hint with an `Enum` inside may equal `to_type` while its elements still need normalizing (`UInt8` to `Bool`).
-    if (from_type_hint && from_type_hint->equals(to_type) && (WhichDataType(*from_type_hint).isEnum() || !hasEnum(from_type_hint)))
+    if (hintNeedsNoConversion(from_type_hint, to_type))
         return from_value;
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&to_type))
@@ -1777,7 +1782,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
         if (WhichDataType(nested_type).isNothing())
             return {};
 
-        if (from_type_hint && from_type_hint->equals(nested_type))
+        if (hintNeedsNoConversion(from_type_hint, nested_type))
             return from_value;
         return convertFieldToTypeImpl(from_value, nested_type, from_type_hint, format_settings, strict, convert_inexact_floats);
     }

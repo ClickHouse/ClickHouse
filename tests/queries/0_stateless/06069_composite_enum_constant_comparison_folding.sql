@@ -48,3 +48,18 @@ CREATE TABLE t_composite_enum_bool (t Tuple(Enum8('z' = 1), Bool)) ENGINE = Memo
 INSERT INTO t_composite_enum_bool VALUES ((CAST('z' AS Enum8('z' = 1)), toUInt8(2)));
 SELECT toUInt8(t.2), t.2 = true FROM t_composite_enum_bool;
 DROP TABLE t_composite_enum_bool;
+
+-- The same when the target is a Nullable tuple.
+SELECT toUInt8(a[1].2), a[1].2 = true
+FROM values('a Array(Nullable(Tuple(Enum8(''z'' = 1), Bool)))',
+            [tuple(CAST('z' AS Enum8('z' = 1)), toUInt8(2))]);
+
+SELECT toUInt8(a['k'].2), a['k'].2 = true
+FROM values('a Map(String, Nullable(Tuple(Enum8(''z'' = 1), Bool)))',
+            map('k', tuple(CAST('z' AS Enum8('z' = 1)), toUInt8(2))));
+
+DROP TABLE IF EXISTS t_composite_enum_bool_nullable;
+CREATE TABLE t_composite_enum_bool_nullable (t Nullable(Tuple(Enum8('z' = 1), Bool))) ENGINE = Memory;
+INSERT INTO t_composite_enum_bool_nullable VALUES ((CAST('z' AS Enum8('z' = 1)), toUInt8(2)));
+SELECT toUInt8(t.2), t.2 = true FROM t_composite_enum_bool_nullable;
+DROP TABLE t_composite_enum_bool_nullable;
