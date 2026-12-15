@@ -1893,6 +1893,13 @@ def test_warehouse_management_grants(started_cluster):
     assert_sql_denied(drop_query)
     assert_rest_denied(delete_warehouse(warehouse, auth=auth, expected_code=403))
 
+    # System table shows rows only with `SHOW ICEBERG WAREHOUSES`.
+    count_query = f"SELECT count() FROM system.iceberg_warehouses WHERE name = '{warehouse}'"
+    node.query(f"GRANT SELECT ON system.iceberg_warehouses TO {user}")
+    assert node.query(count_query, user=user) == "1\n"
+    node.query(f"REVOKE SHOW ICEBERG WAREHOUSES ON *.* FROM {user}")
+    assert node.query(count_query, user=user) == "0\n"
+
     # The group grants all four.
     node.query(f"GRANT ICEBERG WAREHOUSE ADMIN ON *.* TO {user}")
     catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=204)
