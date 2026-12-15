@@ -1,6 +1,7 @@
 #include <Storages/RabbitMQ/RabbitMQPublisherPool.h>
 
 #include <Common/logger_useful.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <iterator>
@@ -81,30 +82,38 @@ void RabbitMQPublisherPool::cleanupIdlePublishers()
     {
         std::lock_guard lock(mutex);
         publishers_to_check.swap(idle_publishers);
+        num_publishers_being_checked += publishers_to_check.size();
     }
 
-    std::vector<IdlePublisher> usable_publishers;
+    /// Closing a connection may take a while, so it is done after the usable publishers are back in the pool.
+    std::vector<IdlePublisher> publishers_to_disconnect;
     size_t num_discarded = 0;
-    for (auto & idle : publishers_to_check)
     {
-        if (!idle.publisher->isReusable())
+        /// `acquire` waits for the publishers that are being checked, so it must be told that the check is over,
+        /// also if it ends with an exception.
+        const auto num_being_checked = publishers_to_check.size();
+        SCOPE_EXIT({
+            {
+                std::lock_guard lock(mutex);
+                num_publishers_being_checked -= num_being_checked;
+            }
+            publishers_checked.notify_all();
+        });
+
+        std::vector<IdlePublisher> usable_publishers;
+        for (auto & idle : publishers_to_check)
         {
-            idle.publisher->disconnect();
-            ++num_discarded;
+            if (idle.publisher->isReusable())
+                usable_publishers.push_back(std::move(idle));
+            else
+                publishers_to_disconnect.push_back(std::move(idle));
         }
-        else
-            usable_publishers.push_back(std::move(idle));
-    }
+        num_discarded = publishers_to_disconnect.size();
 
-    if (num_discarded)
-        LOG_DEBUG(log, "Discarded {} idle producer connections, which are no longer usable", num_discarded);
-
-    std::vector<IdlePublisher> excess_publishers;
-    {
         std::lock_guard lock(mutex);
         if (is_shutdown)
         {
-            excess_publishers.swap(usable_publishers);
+            std::move(usable_publishers.begin(), usable_publishers.end(), std::back_inserter(publishers_to_disconnect));
         }
         else
         {
@@ -116,19 +125,27 @@ void RabbitMQPublisherPool::cleanupIdlePublishers()
             if (idle_publishers.size() > max_idle_publishers)
             {
                 const auto num_excess = idle_publishers.size() - max_idle_publishers;
-                std::move(idle_publishers.begin(), idle_publishers.begin() + num_excess, std::back_inserter(excess_publishers));
+                std::move(idle_publishers.begin(), idle_publishers.begin() + num_excess, std::back_inserter(publishers_to_disconnect));
                 idle_publishers.erase(idle_publishers.begin(), idle_publishers.begin() + num_excess);
             }
         }
     }
 
-    for (auto & excess : excess_publishers)
-        excess.publisher->disconnect();
+    if (num_discarded)
+        LOG_DEBUG(log, "Discarded {} idle producer connections, which are no longer usable", num_discarded);
+
+    for (auto & idle : publishers_to_disconnect)
+        idle.publisher->disconnect();
 }
 
 std::optional<RabbitMQPublisherPool::IdlePublisher> RabbitMQPublisherPool::popIdlePublisher()
 {
-    std::lock_guard lock(mutex);
+    std::unique_lock lock(mutex);
+
+    /// See the comment on `num_publishers_being_checked`. The check does not wait for the network,
+    /// while opening a connection instead would take several round trips.
+    publishers_checked.wait(lock, [this] { return !idle_publishers.empty() || !num_publishers_being_checked; });
+
     if (idle_publishers.empty())
         return {};
 

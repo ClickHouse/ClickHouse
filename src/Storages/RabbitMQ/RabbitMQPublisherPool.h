@@ -4,6 +4,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <mutex>
 #include <optional>
 #include <vector>
@@ -62,6 +63,12 @@ private:
     std::mutex mutex;
     std::vector<IdlePublisher> idle_publishers;
     bool is_shutdown = false;
+
+    /// The publishers that `cleanupIdlePublishers` has taken out are still idle and come back as soon as they are
+    /// checked. `acquire` waits for them: otherwise an `INSERT` that coincides with the cleanup would find the pool
+    /// empty and open one more connection.
+    size_t num_publishers_being_checked = 0;
+    std::condition_variable publishers_checked;
 };
 
 using RabbitMQPublisherPoolPtr = std::shared_ptr<RabbitMQPublisherPool>;
