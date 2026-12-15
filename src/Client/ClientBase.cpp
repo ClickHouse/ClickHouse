@@ -2475,6 +2475,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
     auto data_encoding = Protocol::DataEncoding::Native;
     std::optional<Settings> settings_with_output_format;
+    NameSet settings_always_sent = settings_pinned_for_running_query;
     if (useServerSideFormatting())
     {
         /// The server encodes the result in the same format as the client would, e.g. the one of the file of `INTO OUTFILE`.
@@ -2482,6 +2483,15 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
         settings_with_output_format.emplace(*settings_to_send);
         settings_with_output_format->set("output_format", getOutputFormatName(parsed_query));
         resolveTerminalDependentOutputSettings(*settings_with_output_format, parsed_query);
+
+        /// The values resolved here are sent whatever they are: `Connection::sendQuery` omits a value equal to the one
+        /// the server reported in the handshake, but the session may hold another one by now (e.g. after `SET profile`),
+        /// and the server would format the result differently from the client.
+        settings_always_sent.insert("output_format");
+        for (const auto & change : settings_with_output_format->changes())
+            if (!settings_to_send->isChanged(change.name) || settings_to_send->get(change.name) != change.value)
+                settings_always_sent.insert(change.name);
+
         settings_to_send = &*settings_with_output_format;
     }
 
@@ -2517,7 +2527,7 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
                         true,
                         {},
                         [&](const Progress & progress) { onProgress(progress); });
-                }, settings_pinned_for_running_query);
+                }, settings_always_sent);
 
                 if (send_external_tables)
                     sendExternalTables(parsed_query);
