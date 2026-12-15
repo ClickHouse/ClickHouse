@@ -11,12 +11,14 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 restricted_user="u_restricted_${CLICKHOUSE_DATABASE}"
 free_user="u_free_${CLICKHOUSE_DATABASE}"
+atomic_db="${CLICKHOUSE_DATABASE}_atomic"
 
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS policy_${CLICKHOUSE_DATABASE} ON restricted"
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS policy_all_${CLICKHOUSE_DATABASE} ON restricted"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${restricted_user}, ${free_user}"
+    $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS ${atomic_db}"
 }
 trap cleanup EXIT
 
@@ -29,6 +31,11 @@ $CLICKHOUSE_CLIENT -q "
         SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
     INSERT INTO plain VALUES (1, 'one'), (2, 'two'), (3, 'three'), (4, 'four');
 
+    CREATE DATABASE ${atomic_db} ENGINE = Atomic;
+    CREATE TABLE ${atomic_db}.plain (id UInt64, value String) ENGINE = MergeTree ORDER BY id
+        SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+    INSERT INTO ${atomic_db}.plain VALUES (1, 'one'), (3, 'three'), (4, 'four');
+
     CREATE TABLE other (id UInt64) ENGINE = MergeTree ORDER BY id;
     INSERT INTO other VALUES (1);
     CREATE VIEW other_view AS SELECT id FROM other;
@@ -37,6 +44,7 @@ $CLICKHOUSE_CLIENT -q "
 
     CREATE USER ${restricted_user}, ${free_user} IDENTIFIED WITH no_password;
     GRANT SELECT, ALTER UPDATE, ALTER DELETE ON ${CLICKHOUSE_DATABASE}.* TO ${restricted_user}, ${free_user};
+    GRANT SELECT, ALTER UPDATE ON ${atomic_db}.* TO ${restricted_user};
     GRANT CREATE TEMPORARY TABLE, CLUSTER ON *.* TO ${restricted_user}, ${free_user};
 
     CREATE ROW POLICY policy_${CLICKHOUSE_DATABASE} ON restricted USING tenant = 'a' TO ${restricted_user};
@@ -105,9 +113,12 @@ run_as "${restricted_user}" "DELETE FROM plain WHERE id = 3"
 $CLICKHOUSE_CLIENT -q "SELECT * FROM plain ORDER BY id"
 
 echo "--- a lightweight update is executed by the query of the user, so its subqueries read only the rows of the user"
-run_as "${restricted_user}" "UPDATE plain SET value = 'changed' WHERE id IN (SELECT id + 2 FROM restricted WHERE secret = 'hidden')"
-run_as "${restricted_user}" "UPDATE plain SET value = (SELECT 'sees ' || toString(groupArray(secret)) FROM restricted) WHERE id = 4"
-$CLICKHOUSE_CLIENT -q "SELECT * FROM plain ORDER BY id"
+# The updated table is in an `Atomic` database, whatever the database of the test is. The replicas of a `Replicated`
+# database execute the update as well, and not as the user, so there it is refused:
+# `06190_lightweight_update_in_replicated_database_refused_under_row_policy`.
+run_as "${restricted_user}" "UPDATE ${atomic_db}.plain SET value = 'changed' WHERE id IN (SELECT id + 1 FROM ${CLICKHOUSE_DATABASE}.restricted WHERE secret = 'hidden')"
+run_as "${restricted_user}" "UPDATE ${atomic_db}.plain SET value = (SELECT 'sees ' || toString(groupArray(secret)) FROM ${CLICKHOUSE_DATABASE}.restricted) WHERE id = 4"
+$CLICKHOUSE_CLIENT -q "SELECT * FROM ${atomic_db}.plain ORDER BY id"
 
 echo "--- a user whom no row policy restricts"
 run_as "${free_user}" "ALTER TABLE restricted UPDATE secret = 'changed' WHERE tenant = 'b'"

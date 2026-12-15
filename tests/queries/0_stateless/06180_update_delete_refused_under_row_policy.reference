@@ -38,7 +38,8 @@ from a view of a definer with 2 rows
 1	from a view of a definer with 2 rows
 4	four
 --- a lightweight update is executed by the query of the user, so its subqueries read only the rows of the user
-1	from a view of a definer with 2 rows
+1	one
+3	three
 4	sees [\'visible\']
 --- a user whom no row policy restricts
 1	a	visible
