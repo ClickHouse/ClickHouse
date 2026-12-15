@@ -3624,6 +3624,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     }
 
     validateStorage(*res, create, mode, getContext(), create.isTemporary());
+    if (auto parent_table = getContext()->getParentTable())
+        res->parent_table_uuid = *parent_table;
 
     if (only_replicated_engine_allowed && res->hasUnreplicatedTableDataOnDisk())
         throwUnreplicatedTableDataNotAllowed();
@@ -3750,6 +3752,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         txn->setIsCreateOrReplaceQuery();
     ContextMutablePtr create_context = Context::createCopy(current_context);
     create_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
+    if (auto parent_table = current_context->getParentTable())
+        create_context->setParentTable(*parent_table);
 
     /// Before actually creating/replacing the table, check if it will lead to cyclic dependencies.
     /// For a plain create this check runs later, after the existence fast path below: a
@@ -3995,7 +3999,11 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// It prevents getting socket timeout as well.
         bool with_interactive_cancel = create.isCreateQueryWithImmediateInsertSelect();
         if (fill_io.pipeline.initialized())
+        {
+            /// The read progress, the read limits and the read quota are accounted through the process-list element.
+            fill_io.pipeline.setProcessListElement(getContext()->getProcessListElement());
             getContext()->onQueryExecutionStarted();
+        }
         executeTrivialBlockIO(fill_io, getContext(), with_interactive_cancel);
         /// No table is read past this point. Release before the rename: a synchronous drop of the old table waits for every snapshot.
         releaseQueryStorageSnapshots(current_context);

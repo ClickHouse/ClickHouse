@@ -64,6 +64,14 @@ namespace Setting
     extern const SettingsBool s3_validate_request_settings;
 }
 
+namespace S3AuthSetting
+{
+    extern const S3AuthSettingsString access_key_id;
+    extern const S3AuthSettingsSecretString secret_access_key;
+    extern const S3AuthSettingsSecretString session_token;
+    extern const S3AuthSettingsString region;
+}
+
 namespace S3RequestSetting
 {
     extern const S3RequestSettingsUInt64 list_object_keys_size;
@@ -999,6 +1007,29 @@ std::shared_ptr<const S3::Client> S3ObjectStorage::tryGetS3StorageClient()
     return client.get();
 }
 
+std::unique_ptr<S3Settings> S3ObjectStorage::getS3SettingsForExternalClients() const
+{
+    auto client_ptr = client.get();
+    auto credentials = client_ptr->getCredentials();
+
+    auto result = std::make_unique<S3Settings>(*s3_settings.get());
+    result->auth_settings = S3::S3AuthSettings();
+    result->auth_settings[S3AuthSetting::access_key_id] = credentials.access_key_id;
+    result->auth_settings[S3AuthSetting::secret_access_key] = credentials.secret_access_key;
+    result->auth_settings[S3AuthSetting::session_token] = credentials.session_token;
+    result->auth_settings[S3AuthSetting::region] = client_ptr->getRegion();
+
+    auto gcs_token = client_ptr->getGCSOAuthToken();
+    if (!gcs_token.empty())
+    {
+        result->auth_settings.headers.push_back(
+            {"Authorization", fmt::format("Bearer {}", gcs_token)});
+    }
+
+    return result;
+
+}
+
 bool S3ObjectStorage::tryRefreshCredentialsViaCallback()
 {
     fiu_do_on(FailPoints::object_storage_force_refresh_callback_success, { return true; });
@@ -1011,6 +1042,7 @@ bool S3ObjectStorage::tryRefreshCredentialsViaCallback()
     client.set(std::move(new_client));
     return true;
 }
+
 }
 
 #endif
