@@ -15,10 +15,12 @@ public:
     static UInt128 getHash();
     static SerializationPtr create();
 
-    void serializeBinary(const Field &, WriteBuffer &, const FormatSettings &) const override                       { throwNoSerialization(); }
-    void deserializeBinary(Field &, ReadBuffer &, const FormatSettings &) const override                            { throwNoSerialization(); }
-    void serializeBinary(const IColumn &, size_t, WriteBuffer &, const FormatSettings &) const override             { throwNoSerialization(); }
-    void deserializeBinary(IColumn &, ReadBuffer &, const FormatSettings &) const override                          { throwNoSerialization(); }
+    /// Nothing has a single value, so a value takes no bytes.
+    void serializeBinary(const Field &, WriteBuffer &, const FormatSettings &) const override;
+    void deserializeBinary(Field & field, ReadBuffer &, const FormatSettings &) const override;
+    void serializeBinary(const IColumn &, size_t, WriteBuffer &, const FormatSettings &) const override;
+    void deserializeBinary(IColumn & column, ReadBuffer &, const FormatSettings &) const override;
+
     void serializeText(const IColumn &, size_t, WriteBuffer &, const FormatSettings &) const override { throwNoSerialization(); }
     void deserializeText(IColumn &, ReadBuffer &, const FormatSettings &, bool) const override    { throwNoSerialization(); }
     bool tryDeserializeText(IColumn &, ReadBuffer &, const FormatSettings &, bool) const override    { throwNoSerialization(); }

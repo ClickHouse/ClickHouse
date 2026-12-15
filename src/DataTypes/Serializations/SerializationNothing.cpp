@@ -2,6 +2,7 @@
 #include <DataTypes/Serializations/SerializationNothing.h>
 #include <Columns/ColumnNothing.h>
 #include <Common/Exception.h>
+#include <Core/Field.h>
 #include <IO/ReadBuffer.h>
 #include <IO/WriteBuffer.h>
 
@@ -28,6 +29,24 @@ SerializationPtr SerializationNothing::create()
 void SerializationNothing::throwNoSerialization()
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Serialization is not implemented for type Nothing");
+}
+
+void SerializationNothing::serializeBinary(const Field &, WriteBuffer &, const FormatSettings &) const
+{
+}
+
+void SerializationNothing::deserializeBinary(Field & field, ReadBuffer &, const FormatSettings &) const
+{
+    field = Null();
+}
+
+void SerializationNothing::serializeBinary(const IColumn &, size_t, WriteBuffer &, const FormatSettings &) const
+{
+}
+
+void SerializationNothing::deserializeBinary(IColumn & column, ReadBuffer &, const FormatSettings &) const
+{
+    column.insertDefault();
 }
 
 void SerializationNothing::serializeBinaryBulk(const IColumn & column, WriteBuffer & ostr, size_t offset, size_t limit) const

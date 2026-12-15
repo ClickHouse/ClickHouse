@@ -1366,8 +1366,7 @@ void ColumnObject::updateHashWithValue(size_t n, SipHash & hash) const
         hash.update(path.size());
         hash.update(path);
 
-        /// A shared_data entry can be encoded as Nothing (a serialized NULL). Nothing has no usable
-        /// default serialization (SerializationNothing::deserializeBinary always throws), so it must be
+        /// A shared_data entry can be encoded as Nothing (a serialized NULL), so it must be
         /// special-cased here just like SerializationDynamic::deserializeBinary does for ColumnDynamic:
         /// treat it as the null row and hash the same NULL_DISCRIMINATOR that ColumnDynamic::updateHashWithValue
         /// hashes for a null value, instead of hashing a type name and deserialized value.

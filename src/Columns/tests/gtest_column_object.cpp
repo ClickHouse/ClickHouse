@@ -550,9 +550,8 @@ TEST(ColumnObject, HashIsIndependentOfDynamicVsSharedLayout)
 /// build the entry directly instead, using the same encoding `SerializationDynamic::serializeBinary`
 /// produces for a NULL value.
 ///
-/// Decoding such an entry must not throw (`SerializationNothing::deserializeBinary` always throws
-/// `NOT_IMPLEMENTED`) and must hash deterministically, so hash-based GROUP BY / DISTINCT / uniq* keep
-/// working on it.
+/// Decoding such an entry must not throw and must hash deterministically, so hash-based GROUP BY /
+/// DISTINCT / uniq* keep working on it.
 TEST(ColumnObject, HashSharedDataNothingEntry)
 {
     auto type = DataTypeFactory::instance().get("JSON(max_dynamic_types=10, max_dynamic_paths=0)");
