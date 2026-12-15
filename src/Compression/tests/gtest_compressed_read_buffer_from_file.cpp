@@ -5,7 +5,9 @@
 #include <Compression/CompressedWriteBuffer.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ZstdIncrementalDecompressor.h>
+#include <IO/ByteRangeSet.h>
 #include <IO/ReadBufferFromFile.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/WriteBufferFromFile.h>
 #include <IO/WriteBufferFromString.h>
 #include <base/unaligned.h>
@@ -13,8 +15,10 @@
 #include <gtest/gtest.h>
 
 #include <fstream>
+#include <functional>
 #include <memory>
 #include <random>
+#include <vector>
 
 
 namespace DB::ErrorCodes
@@ -91,6 +95,59 @@ TEST(CompressedReadBufferFromFile, partialReadChecksDecompressedSize)
     catch (const Exception & e)
     {
         EXPECT_EQ(e.code(), ErrorCodes::CORRUPTED_DATA);
+    }
+}
+
+/// Overwrites the data it has returned on `prefetch` and on a new read bound, as a buffer that releases it there may do.
+class ReadBufferOverwritingReturnedData final : public ReadBufferFromMemoryFileBase
+{
+public:
+    explicit ReadBufferOverwritingReturnedData(std::string_view data)
+        : ReadBufferFromMemoryFileBase(/* owns_memory */ true, "test", data)
+    {
+    }
+
+    void prefetch(Priority) override { overwrite(); }
+    void setReadUntilPosition(size_t) override { overwrite(); }
+    void setReadUntilEnd() override { overwrite(); }
+    void setRequestMap(ByteRangeSet) override { overwrite(); }
+
+private:
+    void overwrite() { std::fill(internal_buffer.begin(), internal_buffer.end(), '\xff'); }
+};
+
+TEST(CompressedReadBufferFromFile, partialReadSurvivesReleaseOfFileBuffer)
+{
+    String data(512 * 1024, '\0');
+    for (size_t i = 0; i < data.size(); ++i)
+        data[i] = static_cast<char>((i * 2654435761u) >> 24);
+
+    WriteBufferFromOwnString compressed;
+    {
+        CompressedWriteBuffer compressed_out(compressed, CompressionCodecFactory::instance().get("ZSTD", 1));
+        compressed_out.write(data.data(), data.size());
+        compressed_out.finalize();
+    }
+    compressed.finalize();
+
+    const std::vector<std::function<void(CompressedReadBufferFromFile &)>> calls{
+        [](CompressedReadBufferFromFile & in) { static_cast<ReadBuffer &>(in).prefetch(Priority{}); },
+        [&](CompressedReadBufferFromFile & in) { in.setReadUntilPosition(compressed.str().size()); },
+        [](CompressedReadBufferFromFile & in) { in.setReadUntilEnd(); },
+        [](CompressedReadBufferFromFile & in) { in.setRequestMap(ByteRangeSet{}); },
+    };
+    for (size_t i = 0; i < calls.size(); ++i)
+    {
+        SCOPED_TRACE(i);
+        CompressedReadBufferFromFile in(std::make_unique<ReadBufferOverwritingReturnedData>(compressed.str()));
+
+        String result(data.size(), '\0');
+        ASSERT_EQ(in.readBig(result.data(), 1000), 1000);
+        /// Only the beginning of the block is decompressed.
+        ASSERT_LT(in.buffer().size(), data.size());
+        calls[i](in);
+        ASSERT_EQ(in.readBig(result.data() + 1000, data.size() - 1000), data.size() - 1000);
+        EXPECT_EQ(result, data);
     }
 }
 

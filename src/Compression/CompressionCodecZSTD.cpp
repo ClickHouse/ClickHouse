@@ -270,7 +270,15 @@ ZstdIncrementalDecompressor::~ZstdIncrementalDecompressor()
 
 bool ZstdIncrementalDecompressor::inProgress() const { return impl && impl->context; }
 size_t ZstdIncrementalDecompressor::decompressedBytes() const { return impl ? impl->decompressed : 0; }
-void ZstdIncrementalDecompressor::relocateSource(const char * new_source) { impl->source = new_source; }
+const char * ZstdIncrementalDecompressor::remainingSource() const { return impl->source + impl->source_pos; }
+size_t ZstdIncrementalDecompressor::remainingSourceSize() const { return impl->source_size - impl->source_pos; }
+
+void ZstdIncrementalDecompressor::relocateSource(const char * new_source)
+{
+    impl->source = new_source;
+    impl->source_size -= impl->source_pos;
+    impl->source_pos = 0;
+}
 
 void ZstdIncrementalDecompressor::reset()
 {

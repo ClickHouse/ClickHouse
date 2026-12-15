@@ -19,7 +19,7 @@ public:
     static constexpr size_t max_block_size = 128 * 1024;
 
     /// Nothing is decompressed yet. Returns false, with no frame in progress, if the data should be decompressed at once instead.
-    /// `source` must stay valid while the frame is in progress.
+    /// `source` must stay valid while the frame is in progress, until `relocateSource`.
     bool start(const char * source, size_t source_size, char * dest, size_t dest_size);
 
     /// Until at least `min_bytes` bytes and one more block, or the whole frame, are decompressed. Returns the total decompressed.
@@ -28,6 +28,11 @@ public:
     [[nodiscard]] bool inProgress() const;
     [[nodiscard]] size_t decompressedBytes() const;
 
+    /// The part of the source of the frame in progress that is not decompressed yet.
+    [[nodiscard]] const char * remainingSource() const;
+    [[nodiscard]] size_t remainingSourceSize() const;
+
+    /// Continues the frame from `new_source`, a copy of `remainingSource`.
     void relocateSource(const char * new_source);
 
     void reset();

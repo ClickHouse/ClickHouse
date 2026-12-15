@@ -25,10 +25,12 @@ private:
       *  - `file_in` points to the end of this block.
       *  - `size_compressed` contains the compressed size of this block.
       * c) as b), but `partial_decompressor.inProgress()`: `working_buffer` ends at the end of the decompressed part,
-      *  `file_in` is not read or seeked until the reader leaves the block, and the rest is read from `own_compressed_buffer`.
+      *  `file_in` is not read or seeked until the reader leaves the block, and the rest is read where `readCompressedData`
+      *  left it. If that is the buffer of a `file_in` that may release it, see `detachPartialDecompressionSource`.
       */
     std::unique_ptr<ReadBufferFromFileBase> p_file_in;
     ReadBufferFromFileBase & file_in;
+    const bool file_in_keeps_returned_data;
     size_t size_compressed = 0;
 
     LogSeriesLimiter log;
@@ -48,9 +50,13 @@ private:
 
     /// Decompresses only the beginning of a ZSTD block when a read needs only that (state c above).
     ZstdIncrementalDecompressor partial_decompressor;
+    bool partial_source_in_file_in = false;
 
     bool startPartialDecompression(size_t size_decompressed, size_t size_compressed_without_checksum, size_t min_bytes);
     void continuePartialDecompression(size_t min_bytes);
+    /// Called before `prefetch`, `setReadUntilPosition`, `setReadUntilEnd` and `setRequestMap` of `file_in`, which may release
+    /// its buffer: copies the rest of the frame in progress from that buffer to `own_compressed_buffer`.
+    void detachPartialDecompressionSource();
 
     bool nextImpl() override;
 
@@ -73,9 +79,9 @@ public:
         file_in.setProfileCallback(profile_callback_, clock_type_);
     }
 
-    void setReadUntilPosition(size_t position) override { file_in.setReadUntilPosition(position); }
+    void setReadUntilPosition(size_t position) override;
 
-    void setReadUntilEnd() override { file_in.setReadUntilEnd(); }
+    void setReadUntilEnd() override;
 
     void setRequestMap(ByteRangeSet ranges) override;
 };
