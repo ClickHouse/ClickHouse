@@ -6,6 +6,7 @@
 
 #include <array>
 #include <cstddef>
+#include <span>
 
 
 namespace DB
@@ -44,8 +45,8 @@ class Generator
 public:
     Generator();
 
-    /// Writes `count` ULIDs of `TEXT_LENGTH` characters each, one after another.
-    void generate(char * out, size_t count);
+    /// Fills the output with consecutive ULIDs. Its size must be a multiple of `TEXT_LENGTH`.
+    void generate(std::span<UInt8> output);
 
 private:
     static constexpr size_t clock_read_interval = 16;

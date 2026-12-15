@@ -53,6 +53,11 @@ size_t fixedStringBytes(size_t n, size_t num_elements)
 }
 
 
+void ColumnFixedString::resize(size_t size)
+{
+    chars.resize(fixedStringBytes(n, size));
+}
+
 MutableColumnPtr ColumnFixedString::cloneResized(size_t size) const
 {
     MutableColumnPtr new_col_holder = ColumnFixedString::create(n);

@@ -1,6 +1,7 @@
 #include <Common/ULID.h>
 
 #include <Common/randomSeed.h>
+#include <base/defines.h>
 #include <base/unaligned.h>
 
 #include <algorithm>
@@ -132,8 +133,12 @@ void Generator::next(UInt64 timestamp_ms)
     }
 }
 
-void Generator::generate(char * out, size_t count)
+void Generator::generate(std::span<UInt8> output)
 {
+    chassert(output.size() % TEXT_LENGTH == 0);
+    const size_t count = output.size() / TEXT_LENGTH;
+    auto * out = reinterpret_cast<char *>(output.data());
+
     for (size_t i = 0; i < count; i += clock_read_interval)
     {
         UInt64 timestamp_ms = nowMilliseconds();

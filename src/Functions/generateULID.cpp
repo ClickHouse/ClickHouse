@@ -60,12 +60,10 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & /*arguments*/, const DataTypePtr &, size_t input_rows_count) const override
     {
         auto col_res = ColumnFixedString::create(ULID_LENGTH);
-        auto & vec_res = col_res->getChars();
-
-        vec_res.resize(input_rows_count * ULID_LENGTH);
+        col_res->resize(input_rows_count);
 
         ULID::Generator generator;
-        generator.generate(reinterpret_cast<char *>(vec_res.data()), input_rows_count);
+        generator.generate(col_res->getChars());
 
         return col_res;
     }
