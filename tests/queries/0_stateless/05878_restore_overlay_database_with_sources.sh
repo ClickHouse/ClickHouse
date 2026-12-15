@@ -7,6 +7,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_database_overlay=1"
+
 src="${CLICKHOUSE_DATABASE}_src"
 overlay="${CLICKHOUSE_DATABASE}_overlay"
 backup_both="Disk('backups', '${CLICKHOUSE_TEST_UNIQUE_NAME}_both')"
