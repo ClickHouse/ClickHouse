@@ -37,6 +37,8 @@ SELECT sum(length(b)) FROM t_index_analysis_log SETTINGS log_comment = 'ial_no_c
 SELECT sum(length(b)) FROM t_index_analysis_log WHERE k < 20500 SETTINGS log_comment = 'ial_disabled', log_index_analysis = 0 FORMAT Null;
 -- A query with secret arguments logs no conditions, only the numbers.
 SELECT sum(length(b)) FROM t_index_analysis_log WHERE k < 20500 AND m NOT IN (SELECT dummy + 1000000 FROM remote('127.0.0.1', system.one, 'default', '')) SETTINGS log_comment = 'ial_secret', use_skip_indexes_on_data_read = 0 FORMAT Null;
+-- Nor does a query with credentials in its text, which `query` hides: the condition would show the password as a number.
+SELECT sum(length(b)) FROM t_index_analysis_log WHERE k = toUInt64(extract('https://alice:12345@example.com/', ':([0-9]+)@')) SETTINGS log_comment = 'ial_credentials' FORMAT Null;
 -- A read under a row policy logs no conditions and no keys: the filter of the policy is not the query's.
 DROP ROW POLICY IF EXISTS ial_policy ON t_index_analysis_log;
 CREATE ROW POLICY ial_policy ON t_index_analysis_log USING k >= 1500 TO CURRENT_USER;

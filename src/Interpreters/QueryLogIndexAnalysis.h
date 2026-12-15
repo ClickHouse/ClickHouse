@@ -70,7 +70,7 @@ struct QueryLogIndexAnalysisStage
     /// The description of the column, with the description of every field of the tuple.
     static String getDescription();
     /// The tuple of the element, in the order of `getDataType`.
-    Field toTupleField() const;
+    [[nodiscard]] Field toTupleField() const;
 };
 
 using QueryLogIndexAnalysis = VectorWithMemoryTracking<QueryLogIndexAnalysisStage>;
@@ -85,7 +85,7 @@ using QueryLogIndexAnalysis = VectorWithMemoryTracking<QueryLogIndexAnalysisStag
 ///
 /// A condition shows the constants of the query, possibly transformed by the analysis. It is logged only when the
 /// `query` column of the row would show them too: not for a query with secret arguments or one in which
-/// `query_masking_rules` matched (`with_conditions`), and not for a read under a row policy, whose filter is a part of
+/// `query_masking_rules` matched or that has credentials in its text, as in a URL (`with_conditions`), and not for a read under a row policy, whose filter is a part of
 /// the conditions of the read and is not the query's (`hide_conditions`). The numbers are logged in all cases.
 /// The reads of the body of a `SQL SECURITY DEFINER` view run under a query context of their own, with no collector,
 /// so they are not logged in the row of the query that reads the view.

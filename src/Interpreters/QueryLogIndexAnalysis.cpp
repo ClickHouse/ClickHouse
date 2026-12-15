@@ -14,6 +14,7 @@
 #include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 
 #include <algorithm>
 
@@ -40,18 +41,20 @@ DataTypePtr lowCardinalityString()
 
 /// A condition shows the constants the query compares the keys with, which may be anything the query has. String
 /// literals cover the secret arguments that `system.query_log` hides, so everything from the first quote to the last
-/// one is replaced with `?`: a quote inside a literal cannot be told from its end. `query_masking_rules` are applied
-/// as to the `query` column of `system.query_log`.
+/// one is replaced with `?`: a quote inside a literal cannot be told from its end. The tokens of a `text` index are
+/// quoted with `"`, so both quotes count. Then the credentials and the values the query hides are masked
+/// (`maskSecretsInText`), and `query_masking_rules` are applied as to the `query` column of `system.query_log`.
 String maskCondition(const String & condition)
 {
     String masked = condition;
-    const size_t first = masked.find('\'');
+    const size_t first = masked.find_first_of("'\"");
     if (first != String::npos)
     {
-        const size_t last = masked.rfind('\'');
+        const size_t last = masked.find_last_of("'\"");
         masked = masked.substr(0, first) + '?' + masked.substr(last + 1);
     }
 
+    maskSecretsInText(masked);
     if (const auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(masked);
     return masked;
@@ -187,7 +190,10 @@ String QueryLogIndexAnalysisStage::getDescription()
           "and left and the time it took. Filled when `log_index_analysis` is enabled (the default), and empty for `QueryStart` rows. "
           "A stage whose key had no condition and that dropped nothing, as the primary key of a query without `WHERE`, is left out. "
           "A skip index applied while the data is read (`use_skip_indexes_on_data_read`) has a `ReadTimeSkip` stage only, which counts "
-          "the parts that were read. With `per_part_index_stats` the skip indexes of the analysis are left out. The reads of the "
+          "the parts that were read. The granules that the running threshold of `ORDER BY ... LIMIT` skips while the data is read "
+          "(`use_top_k_dynamic_filtering`) are not counted. With `per_part_index_stats` the skip indexes of the analysis are left out. "
+          "The condition is left out for a query with secret arguments, credentials in its text or a match of `query_masking_rules`, "
+          "and the condition and the keys for a read under a row policy. The reads of the "
           "pipelines that the query runs apart from its main one, the scalar subqueries and the `IN` subqueries whose sets are built "
           "for index analysis, are included. The counters are updated once per part and per index, never per row or per block. "
           "Each element is a named tuple: read a field of all the elements as a subcolumn, e.g. `index_analysis.index_name`, or one "
@@ -233,6 +239,11 @@ bool QueryLogIndexAnalysisCollector::canLogConditions(const IAST & ast, std::str
     /// As `QueryPlanLogCapture::canCapturePlan`: the secret arguments, which the `query` column hides by their position in
     /// the AST, and the masked texts can reach a condition transformed by constant folding into a value no rule matches.
     if (ast.hasSecretParts())
+        return false;
+
+    /// The `query` column hides credentials anywhere in the text, like the password in a URL in a string literal,
+    /// which a condition can show transformed, as a number extracted from the URL.
+    if (maskCredentialsInText(query))
         return false;
 
     if (const auto masker = SensitiveDataMasker::getInstance())
