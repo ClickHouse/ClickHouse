@@ -24,6 +24,7 @@
 #include "Poco/Timespan.h"
 #include "Poco/Timestamp.h"
 
+#include <chrono>
 #include <memory>
 
 
@@ -267,6 +268,7 @@ private:
     bool _flush;
     bool _rotateOnOpen;
     std::unique_ptr<LogFile> _pFile;
+    std::chrono::steady_clock::time_point _lastOpenFailure;
     std::unique_ptr<RotateStrategy> _pRotateStrategy;
     std::unique_ptr<ArchiveStrategy> _pArchiveStrategy;
     std::unique_ptr<PurgeStrategy> _pPurgeStrategy;

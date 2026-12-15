@@ -67,9 +67,9 @@ struct ScopeStack : WithContext
 
     ActionsDAG popLevel();
 
-    const ActionsDAG & getLastActions() const;
-    const Index & getLastActionsIndex() const;
-    std::string dumpNames() const;
+    [[nodiscard]] const ActionsDAG & getLastActions() const;
+    [[nodiscard]] const Index & getLastActionsIndex() const;
+    [[nodiscard]] std::string dumpNames() const;
 };
 
 class ASTIdentifier;
@@ -128,7 +128,6 @@ public:
         size_t visit_depth;
         ScopeStack actions_stack;
         AggregationKeysInfo aggregation_keys_info;
-        bool build_expression_with_window_functions;
         bool is_create_parameterized_view;
 
         /*
@@ -149,12 +148,11 @@ public:
             bool no_makeset_,
             bool only_consts_,
             AggregationKeysInfo aggregation_keys_info_,
-            bool build_expression_with_window_functions_ = false,
             bool is_create_parameterized_view_ = false);
 
         /// Does result of the calculation already exists in the block.
-        bool hasColumn(const String & column_name) const;
-        std::vector<std::string_view> getAllColumnNames() const;
+        [[nodiscard]] bool hasColumn(const String & column_name) const;
+        [[nodiscard]] std::vector<std::string_view> getAllColumnNames() const;
 
         void addColumn(ColumnConstPtr column, DataTypePtr type, std::string name)
         {

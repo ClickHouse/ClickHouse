@@ -3,9 +3,11 @@
 
 #include <Common/Config/ConfigurationWithUsageTracking.h>
 #include <Common/ProxyConfigurationResolverProvider.h>
+#include <Common/logger_useful.h>
 #include <Interpreters/Context.h>
 
 #include <fmt/ranges.h>
+#include <Poco/Util/XMLConfiguration.h>
 
 namespace DB
 {
@@ -13,6 +15,29 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
+}
+
+namespace
+{
+
+void markObsoleteSettingsAsUsed(const auto & config, const auto & config_prefix, const auto & tracked_config)
+{
+    static constexpr std::string_view obsolete_settings[] = {
+        "wait_for_blob_removal",
+    };
+
+    for (const auto setting : obsolete_settings)
+    {
+        const auto key = config_prefix + "." + String(setting);
+
+        if (!config.has(key))
+            continue;
+
+        tracked_config.markAsUsed(key);
+        LOG_WARNING(getLogger("DiskFactory"), "The element `{}` is obsolete and has no effect", key);
+    }
+}
+
 }
 
 DiskFactory & DiskFactory::instance()
@@ -70,6 +95,8 @@ DiskPtr DiskFactory::create(
         tracked_config->markAsUsed(config_prefix + "._azure_server_credentials_allowed");
     }
 
+    markObsoleteSettingsAsUsed(config, config_prefix, *tracked_config);
+
     const auto disk_type = tracked_config->getString(config_prefix + ".type", "local");
 
     const auto found = registry.find(disk_type);
@@ -94,7 +121,25 @@ DiskPtr DiskFactory::create(
     /// A disk of a table that is being attached has been accepted by an older version of the server
     /// already, and its data has to be read even if the definition contains something we do not know.
     if (!attach)
-        checkForUnknownKeys(tracked_config->getUnusedKeys(config_prefix), name, disk_type, context);
+    {
+        auto unused_keys = tracked_config->getUnusedKeys(config_prefix);
+        if (custom_disk)
+        {
+            /// A dynamic disk definition stored by an older version may repeat a key, which is not allowed in a new one
+            /// (see `getDiskConfigurationFromASTImpl`). The configuration has its later occurrences as `key[1]`, ...,
+            /// and the disk reads only the first one, so they are not unknown keys if the first one was read.
+            const auto usage = tracked_config->getUsage();
+            std::erase_if(unused_keys, [&](const String & key)
+            {
+                const size_t bracket = key.rfind('[');
+                if (bracket == String::npos || bracket == 0 || !key.ends_with(']'))
+                    return false;
+                const String first_occurrence = key.substr(0, bracket);
+                return usage.used.contains(config_prefix.empty() ? first_occurrence : config_prefix + "." + first_occurrence);
+            });
+        }
+        checkForUnknownKeys(unused_keys, name, disk_type, context);
+    }
 
     return disk;
 }
@@ -123,6 +168,8 @@ void DiskFactory::applyNewSettings(
         for (const auto & key : creation_usage.used)
             tracked_config->markAsUsed(key);
     }
+
+    markObsoleteSettingsAsUsed(config, config_prefix, *tracked_config);
 
     /// `type` is read by the factory, not by the disk itself.
     const auto disk_type = tracked_config->getString(config_prefix + ".type", "local");
@@ -154,7 +201,7 @@ void DiskFactory::applyNewSettings(
             ProxyConfigurationResolverProvider::getFromOldSettingsFormat(ProxyConfiguration::Protocol::HTTP, parent_prefix, *probe_config);
 
             for (const auto & key : probe_config->getUnusedKeys(section_prefix))
-                unknown_keys.push_back(ConfigurationWithUsageTracking::unescapeDots(section) + "." + key);
+                unknown_keys.push_back(Poco::Util::XMLConfiguration::unescapeKey(section) + "." + key);
         }
 
         checkForUnknownKeys(unknown_keys, name, disk_type, context);

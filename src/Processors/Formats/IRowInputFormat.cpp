@@ -66,11 +66,12 @@ Chunk IRowInputFormat::read()
     if (got_connection_exception)
         return {};
 
-    if (total_rows == 0)
+    if (everySegmentHasPrefix() ? !prefix_read : total_rows == 0)
     {
         try
         {
             readPrefix();
+            prefix_read = true;
         }
         catch (Exception & e)
         {
@@ -240,11 +241,11 @@ Chunk IRowInputFormat::read()
         {
             got_connection_exception  = true;
 
-            for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
+            /// The interrupted row may be partially appended (an array offset without its elements); `popBack` cannot undo that.
+            for (auto & column : columns)
             {
-                auto & column = columns[column_idx];
                 if (column->size() > num_rows)
-                    column->popBack(column->size() - num_rows);
+                    column = IColumn::mutate(column->cut(0, num_rows));
             }
         }
         else
@@ -309,6 +310,7 @@ void IRowInputFormat::resetParser()
     IInputFormat::resetParser();
     total_rows = 0;
     num_errors = 0;
+    prefix_read = false;
     got_connection_exception = false;
     block_missing_values.clear();
 }

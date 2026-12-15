@@ -101,8 +101,21 @@ void FileChannel::log(const Message& msg)
 {
 	FastMutex::ScopedLock lock(_mutex);
 
-	unsafeOpen();
-	unsafeRotateIfDue();
+	/// Opening the file failed recently (e.g. the disk is full): drop messages instead of retrying for each of them.
+	if (!_pFile && std::chrono::steady_clock::now() - _lastOpenFailure < std::chrono::seconds(1))
+		return;
+
+	try
+	{
+		unsafeOpen();
+		unsafeRotateIfDue();
+	}
+	catch (...)
+	{
+		if (!_pFile)
+			_lastOpenFailure = std::chrono::steady_clock::now();
+		throw;
+	}
 
 	try
 	{
@@ -481,7 +494,7 @@ void FileChannel::archiveCorrupted(const std::string& path)
 				istr.seekg(-4, std::ios_base::end);
 				istr.read(buffer.begin(), 4);
 
-				if (istr.gcount() != size)
+				if (istr.gcount() != 4)
 					err = true;
 
 				if (std::memcmp(buffer.begin(), "\0\0\0\0", 4) != 0)
