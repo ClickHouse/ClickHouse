@@ -951,8 +951,9 @@ bool applyTrivialMinMaxIfPossible(
 }
 
 /** Check the SELECT privilege for the columns that the planner resolved "away": `indexHint` arguments and ALIAS
-  * columns inlined into PREWHERE. Checked separately from the selected columns on purpose: a trivial query such as
-  * `SELECT count() FROM t` passes with a grant on any one column, while these names are always required.
+  * columns inlined into PREWHERE, and the columns ALIAS expressions read. Checked separately from the selected
+  * columns on purpose: a trivial query such as `SELECT count() FROM t` passes with a grant on any one column,
+  * while these names are always required.
   */
 void checkAccessRightsForColumnsResolvedAway(
     const TableNode & table_node, const TableExpressionData & table_expression_data, const ContextPtr & query_context)
@@ -2856,6 +2857,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 chassert(access_check_dist_node);
                                 auto referenced_columns = collectSelectedColumnsFromTable(
                                     access_check_tree, underlying_dist->getStorageID(), query_context);
+                                for (auto & column_name : collectColumnsReadByAliasColumns(access_check_dist_node, referenced_columns, query_context))
+                                    referenced_columns.push_back(std::move(column_name));
                                 const auto & access_check_dist_table = access_check_dist_node->as<TableNode &>();
                                 checkAccessRights(
                                     access_check_dist_table.getStorage(),

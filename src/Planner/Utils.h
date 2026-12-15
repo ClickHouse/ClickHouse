@@ -95,9 +95,13 @@ QueryTreeNodePtr replaceTableExpressionsWithDummyTables(
 
 SelectQueryInfo buildSelectQueryInfo(const QueryTreeNodePtr & query_tree, const PlannerContextPtr & planner_context);
 
-/// Names of `table_expression` columns referenced from `node`, with ALIAS columns under their own name:
-/// their expressions are not entered, because a grant on the alias name is sufficient to use it.
+/// Names of `table_expression` columns referenced from `node`. An ALIAS column is listed under its own name and with the
+/// columns its expression reads, transitively: reading an ALIAS column requires the SELECT grant on all of them.
 NameSet collectReferencedColumnNames(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression);
+
+/// For the names in `column_names` that are ALIAS columns of the table `table_node`, or their subcolumns, the alias names
+/// and the columns their expressions read, as `collectReferencedColumnNames` returns them. Empty if there are no such names.
+Names collectColumnsReadByAliasColumns(const QueryTreeNodePtr & table_node, const Names & column_names, const ContextPtr & context);
 
 /// Names of the columns and subcolumns of a table that the current user can read with `SELECT`, for a trivial query like
 /// `SELECT count() FROM table`, which is allowed if at least one of them is readable. Besides the columns, it includes

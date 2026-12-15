@@ -141,7 +141,7 @@ test_alias_columns()
     $CLICKHOUSE_CLIENT --query "GRANT SELECT(s) ON ${CLICKHOUSE_DATABASE}.table1_04510 TO ${user_name}"
     [ "$(query_as_user "SELECT s FROM table1_04510")" = "" ]
     $CLICKHOUSE_CLIENT --query "REVOKE SELECT(x, y) ON ${CLICKHOUSE_DATABASE}.table1_04510 FROM ${user_name}"
-    [ "$(query_as_user "SELECT s FROM table1_04510")" = "" ]
+    assert_has "$(error_as_user "SELECT s FROM table1_04510")" "it's necessary to have the grant SELECT(x, y) ON ${CLICKHOUSE_DATABASE}.table1_04510"
     echo "OK"
 }
 

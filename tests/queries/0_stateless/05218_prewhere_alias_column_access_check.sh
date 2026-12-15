@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Tags: no-old-analyzer, no-parallel-replicas
-# no-parallel-replicas: reading an ALIAS column with a grant on only that ALIAS column is denied under
-# parallel replicas. That is an unrelated pre-existing bug (reproducible on master without this test's
-# subject), so exclude the setting rather than encode the wrong behaviour in the reference.
+# no-parallel-replicas: with `parallel_replicas_local_plan = 0` the `indexHint` granule pruning is not applied,
+# so the `indexHint` results below differ.
 
 # Column-level SELECT grants must be enforced for columns that the planner resolves away before the
 # access check runs, so that PREWHERE cannot be used as an oracle over a column the user cannot read:
@@ -13,11 +12,9 @@
 # 2. A column used only as an `indexHint` argument is never read, only used for index analysis, but
 #    which granules survive the analysis is observable in the result.
 #
-# In both cases the required privilege is the one on the name written in the query, exactly as in
-# WHERE: referencing an ALIAS column requires a grant on the ALIAS column itself, and a grant on the
-# physical columns its expression reads is neither sufficient nor required. Those source columns are
-# still read from disk to compute the ALIAS - the administrator authored the ALIAS expression and so
-# chose what it exposes - but their values never reach the user.
+# In both cases the required privileges are the same as in WHERE: referencing an ALIAS column requires
+# a grant on the ALIAS column itself and the grants on the columns its expression reads. A grant on the
+# source columns alone is not sufficient.
 
 # Most of the queries below are expected to be denied, and each denial would otherwise add an <Error>
 # log line and a stack trace to the output, because the harness streams server-side logs to the client.
@@ -33,9 +30,10 @@ CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
 USER_PUB="user_pub_${CLICKHOUSE_DATABASE}"
 USER_ALIAS="user_alias_${CLICKHOUSE_DATABASE}"
 USER_SOURCE="user_source_${CLICKHOUSE_DATABASE}"
+USER_ALL="user_all_${CLICKHOUSE_DATABASE}"
 
 ${CLICKHOUSE_CLIENT} --multiquery --query "
-    DROP USER IF EXISTS ${USER_PUB}, ${USER_ALIAS}, ${USER_SOURCE};
+    DROP USER IF EXISTS ${USER_PUB}, ${USER_ALIAS}, ${USER_SOURCE}, ${USER_ALL};
 
     CREATE TABLE t_prewhere_alias
     (
@@ -48,10 +46,11 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
 
     INSERT INTO t_prewhere_alias (secret, pub) SELECT number * 100, number FROM numbers(8);
 
-    CREATE USER ${USER_PUB}, ${USER_ALIAS}, ${USER_SOURCE};
+    CREATE USER ${USER_PUB}, ${USER_ALIAS}, ${USER_SOURCE}, ${USER_ALL};
     GRANT SELECT(pub) ON ${CLICKHOUSE_DATABASE}.t_prewhere_alias TO ${USER_PUB};
     GRANT SELECT(pub, secret_alias, secret_alias_expression) ON ${CLICKHOUSE_DATABASE}.t_prewhere_alias TO ${USER_ALIAS};
     GRANT SELECT(pub, secret) ON ${CLICKHOUSE_DATABASE}.t_prewhere_alias TO ${USER_SOURCE};
+    GRANT SELECT(pub, secret, secret_alias, secret_alias_expression) ON ${CLICKHOUSE_DATABASE}.t_prewhere_alias TO ${USER_ALL};
 "
 
 # Run all the queries of one user in a single session, echoing each query before its own result so
@@ -105,7 +104,18 @@ run_all "${USER_ALIAS}" \
     "SELECT pub FROM t_prewhere_alias PREWHERE secret_alias_expression = 201" \
     "SELECT pub FROM t_prewhere_alias PREWHERE secret_alias_expression + 0 = 201" \
     "SELECT pub FROM t_prewhere_alias PREWHERE secret = 200" \
-    "SELECT arraySort(groupArray(pub)) FROM t_prewhere_alias WHERE indexHint(secret >= 500)"
+    "SELECT arraySort(groupArray(pub)) FROM t_prewhere_alias WHERE indexHint(secret >= 500)" \
+    "SELECT arraySort(groupArray(pub)) FROM t_prewhere_alias WHERE indexHint(secret_alias >= 500)"
+
+echo "-- user granted pub, the alias columns and their source"
+run_all "${USER_ALL}" \
+    "SELECT secret_alias FROM t_prewhere_alias PREWHERE pub = 2" \
+    "SELECT pub FROM t_prewhere_alias WHERE secret_alias = 200" \
+    "SELECT pub FROM t_prewhere_alias PREWHERE secret_alias = 200" \
+    "SELECT pub FROM t_prewhere_alias WHERE secret_alias_expression = 201" \
+    "SELECT pub FROM t_prewhere_alias PREWHERE secret_alias_expression = 201" \
+    "SELECT pub FROM t_prewhere_alias PREWHERE secret_alias_expression + 0 = 201" \
+    "SELECT arraySort(groupArray(pub)) FROM t_prewhere_alias WHERE indexHint(secret_alias >= 500)"
 
 echo "-- user granted pub and the source column, but not the alias columns"
 run_all "${USER_SOURCE}" \
@@ -128,5 +138,5 @@ run_all "${USER_PUB}" \
 ${CLICKHOUSE_CLIENT} --multiquery --query "
     DROP ROW POLICY p_prewhere_alias ON ${CLICKHOUSE_DATABASE}.t_prewhere_alias;
     DROP TABLE t_prewhere_alias;
-    DROP USER ${USER_PUB}, ${USER_ALIAS}, ${USER_SOURCE};
+    DROP USER ${USER_PUB}, ${USER_ALIAS}, ${USER_SOURCE}, ${USER_ALL};
 "

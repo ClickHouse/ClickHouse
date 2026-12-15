@@ -305,11 +305,14 @@ private:
 
     using Aliases = std::vector<AliasData>;
 
+    /// `alias_source_column_names` receives the child ALIAS columns that the query requests and the columns
+    /// their expressions read: the user needs the SELECT grant on them in the child.
     SelectQueryInfo getModifiedQueryInfo(const ContextMutablePtr & modified_context,
         const StorageWithLockAndName & storage_with_lock_and_name,
         const StorageSnapshotPtr & storage_snapshot,
         Names required_column_names,
         Names & column_names_as_aliases,
+        Names & alias_source_column_names,
         bool & is_smallest_column_requested,
         Aliases & aliases,
         bool cast_drifted_columns,
