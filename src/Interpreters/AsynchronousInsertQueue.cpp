@@ -612,7 +612,10 @@ bool storageUsesClientIdentity(const IStorage & storage, const ContextPtr & cont
     if (storage.isRemote() || dynamic_cast<const StorageBuffer *>(&storage))
         return true;
     if (dynamic_cast<const StorageMaterializedView *>(&storage))
-        return storage.getInMemoryMetadataPtr(context, false)->sql_security_type == SQLSecurityType::DEFINER;
+    {
+        const auto metadata = storage.getInMemoryMetadataPtr(context, false);
+        return metadata->sql_security_type == SQLSecurityType::DEFINER;
+    }
     return false;
 }
 
