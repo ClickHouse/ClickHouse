@@ -6347,7 +6347,8 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
     /// The filters of the row policies, which the server adds to the query. A temporary table has
     /// none. Every policy of the table is checked, not only those of the current user: which ones
     /// apply is resolved by the server. Reading `system.row_policies` needs the `SHOW ROW POLICIES`
-    /// grant; without it the check fails, and the query has to go through the confirmed tool.
+    /// grant, on the whole database of every table whose policies are checked (see the end of this
+    /// function); without it the check fails, and the query has to go through the confirmed tool.
     auto add_row_policy_lookup = [&](const String & database_expression, const String & name_literal)
     {
         add_branch(fmt::format(
@@ -6440,6 +6441,7 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
     /// `checkFunctionsForAIReadOnlyTool`.
     std::set<String> stored_expression_functions;
     std::set<String> stored_expression_table_functions;
+    std::set<String> policy_databases;
     const auto collect_names = [&](AIStoredExpressionNames names)
     {
         for (auto & function : names.functions)
@@ -6449,6 +6451,9 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
     };
     const auto check_stored_expressions = [&](const String & database, const String & table, std::string_view how_it_is_read = {})
     {
+        if (!database.empty())
+            policy_databases.insert(database);
+
         const auto [begin, end] = column_expressions.equal_range({database, table});
         for (auto it = begin; it != end; ++it)
             collect_names(validateStoredExpressionForAIAgent(
@@ -6579,6 +6584,31 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
                 table_it->second);
 
         check_stored_expressions(database, reference.table);
+    }
+
+    /// `system.row_policies` lists only the policies the user may `SHOW`, at the scope of each policy: one on `db.*` is
+    /// hidden from a grant on `db.t`, and all of them from a user without the grant. So the filters above are all the
+    /// server adds only when the user has `SHOW ROW POLICIES` on each whole database whose policies were looked up.
+    if (!policy_databases.empty())
+    {
+        Strings elements;
+        Strings names;
+        for (const auto & database : policy_databases)
+        {
+            elements.push_back(fmt::format("SHOW ROW POLICIES ON {}.*", backQuote(database)));
+            names.push_back(backQuote(database));
+        }
+        const Block granted = materializeBlock(fetchInternalQueryResult(
+            fmt::format("CHECK GRANT {}", fmt::join(elements, ", ")), {}, /*from_ai_agent=*/ true));
+        if (granted.rows() != 1 || granted.columns() != 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected result of the row policy grant check of the AI agent");
+        if (granted.getByPosition(0).column->getUInt(0) == 0)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The read-only tool cannot see every row policy the server adds to this query: `system.row_policies` lists "
+                "only the policies the user may show, and the user does not have the `SHOW ROW POLICIES` grant on the whole "
+                "database {}. Use the run_query tool for this query",
+                fmt::join(names, ", "));
     }
 
     checkFunctionsForAIReadOnlyTool(Strings(stored_expression_functions.begin(), stored_expression_functions.end()));
