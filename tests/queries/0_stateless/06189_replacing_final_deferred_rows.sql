@@ -5,6 +5,7 @@ SET max_threads = 1, read_in_order_use_virtual_row = 0, allow_suspicious_low_car
 DROP TABLE IF EXISTS t_replacing_final_deferred_rows;
 DROP TABLE IF EXISTS t_replacing_final_deferred_rows_version;
 DROP TABLE IF EXISTS t_collapsing_final_deferred_rows;
+DROP TABLE IF EXISTS t_replacing_final_deferred_rows_u64;
 
 CREATE TABLE t_replacing_final_deferred_rows
 (
@@ -45,6 +46,7 @@ SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 
 
 SELECT count(), sum(cityHash64(k1, k2, k3, p, s, n, a)) FROM t_replacing_final_deferred_rows FINAL;
 SELECT count(), sum(cityHash64(k1, k2, k3, p, s, n, a)) FROM t_replacing_final_deferred_rows FINAL SETTINGS max_block_size = 100;
+SELECT count(), sum(cityHash64(k1, k2, k3, p, s, n, a)) FROM t_replacing_final_deferred_rows FINAL SETTINGS enable_vertical_final = 0, max_block_size = 100;
 SELECT count(), sum(cityHash64(k1, k2, k3, r.1, r.2, r.3, r.4))
 FROM (SELECT k1, k2, k3, argMax((p, s, n, a), p) AS r FROM t_replacing_final_deferred_rows GROUP BY k1, k2, k3);
 SELECT k1, k2, k3, p, s, n, a FROM t_replacing_final_deferred_rows FINAL ORDER BY k1, k2, k3 LIMIT 5 SETTINGS max_block_size = 100;
@@ -61,8 +63,24 @@ INSERT INTO t_replacing_final_deferred_rows_version SELECT if(number = 7, NULL, 
 INSERT INTO t_replacing_final_deferred_rows_version SELECT if(number = 7, NULL, number), (3 * 7 + number) % 5 * 10 + 3, (number + 3) % 4 = 0, concat(toString(number), '-3') FROM numbers(1000, 3000);
 
 SELECT count(), sum(cityHash64(k, ver, s)) FROM t_replacing_final_deferred_rows_version FINAL;
+SELECT count(), sum(cityHash64(k, ver, s)) FROM t_replacing_final_deferred_rows_version FINAL SETTINGS enable_vertical_final = 0, max_block_size = 100;
 SELECT count(), sum(cityHash64(k, r.1, r.3))
 FROM (SELECT k, argMax((ver, is_deleted, s), ver) AS r FROM t_replacing_final_deferred_rows_version GROUP BY k) WHERE r.2 = 0;
+
+-- `UInt64` keys.
+CREATE TABLE t_replacing_final_deferred_rows_u64 (k UInt64, k2 UInt64, ver UInt8, s String)
+ENGINE = ReplacingMergeTree(ver) ORDER BY (k, k2) SETTINGS index_granularity = 64;
+
+SYSTEM STOP MERGES t_replacing_final_deferred_rows_u64;
+
+INSERT INTO t_replacing_final_deferred_rows_u64 SELECT intDiv(number, 3), number % 3, 1, concat(toString(number), '-1') FROM numbers(3000);
+INSERT INTO t_replacing_final_deferred_rows_u64 SELECT intDiv(number, 3), number % 3, 2, concat(toString(number), '-2') FROM numbers(1000, 3000) WHERE number % 5 != 0;
+INSERT INTO t_replacing_final_deferred_rows_u64 SELECT intDiv(number, 3), number % 3, 3, concat(toString(number), '-3') FROM numbers(2000, 500) WHERE number % 7 = 0;
+
+SELECT count(), sum(cityHash64(k, k2, ver, s)) FROM t_replacing_final_deferred_rows_u64 FINAL;
+SELECT count(), sum(cityHash64(k, k2, ver, s)) FROM t_replacing_final_deferred_rows_u64 FINAL SETTINGS enable_vertical_final = 0, max_block_size = 100;
+SELECT count(), sum(cityHash64(k, k2, r.1, r.2))
+FROM (SELECT k, k2, argMax((ver, s), ver) AS r FROM t_replacing_final_deferred_rows_u64 GROUP BY k, k2);
 
 -- `CollapsingMergeTree` compares the keys in the same way.
 CREATE TABLE t_collapsing_final_deferred_rows (k Nullable(UInt32), s LowCardinality(String), sign Int8)
@@ -79,3 +97,4 @@ SELECT count(), sum(cityHash64(k, s)) FROM (SELECT k, s FROM t_collapsing_final_
 DROP TABLE t_replacing_final_deferred_rows;
 DROP TABLE t_replacing_final_deferred_rows_version;
 DROP TABLE t_collapsing_final_deferred_rows;
+DROP TABLE t_replacing_final_deferred_rows_u64;
