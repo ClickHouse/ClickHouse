@@ -2931,7 +2931,7 @@ See also:
 - [`log_query_plans_time`](/reference/settings/session-settings/log-query#log_query_plans_time)
 - [`log_query_plans_join_matches`](/reference/settings/session-settings/log-query#log_query_plans_join_matches)
 )", EXPERIMENTAL, \
-        {"26.12", false, true, "Capture the query plan by default."}, \
+        {"27.1", false, true, "Capture the query plan by default."}, \
         {"26.11", false, false, "New setting to capture the query plan actually executed, together with per-step runtime statistics."}) \
     DECLARE(Float, log_query_plans_probability, 1., R"(
 Captures the query plan, as enabled by [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), only for a sample of queries selected randomly with the specified probability. A query that is not selected does not pay the profiling cost of [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans), and its `system.query_log` rows are still written, with an empty `query_plan` column.
@@ -2964,7 +2964,7 @@ They are measured on every call of a processor, which costs a few clock reads an
 
 Has no effect unless `log_query_plans` is enabled and the query is captured.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to measure the wall-clock time of the stages of a query whose plan is written to `system.query_log`."}) \
+        {"27.1", false, false, "New setting to measure the time of the stages of a query whose plan is written to `system.query_log`."}) \
     DECLARE(Bool, log_query_plans_join_matches, false, R"(
 When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, make its joins do the extra bookkeeping needed for the matched rows metrics in the cases where they cannot be derived from what the join produces anyway, the same as the `matches` setting of [`EXPLAIN ANALYZE`](/reference/statements/explain#explain-analyze-join-steps). Where the metrics can be derived, they are stored without this setting.
 
