@@ -207,7 +207,8 @@ protected:
     static bool isTableDefinition(const ColumnsDescription & cached_columns) { return !cached_columns.empty(); }
 
     /// The context to evaluate the arguments with in `parseArguments`: for a call that builds a table, a copy of `context` with the
-    /// server settings, so that creating, attaching and loading the table compute the same values. The user of `context` still applies.
+    /// server settings, marked as a stored definition, so that creating, attaching and loading the table compute the same values.
+    /// The user of `context` still applies.
     ContextPtr getContextToEvaluateArguments(const ContextPtr & context) const;
 
     /// Appends to `result` the indexes of the named arguments, whose keys name parameters of the table function

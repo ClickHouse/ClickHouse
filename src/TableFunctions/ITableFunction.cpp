@@ -12,6 +12,7 @@
 #include <Core/Settings.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -176,11 +177,9 @@ ContextPtr ITableFunction::getContextToEvaluateArguments(const ContextPtr & cont
         return context;
 
     const auto & server_settings = context->getGlobalContext()->getSettingsRef();
-    if (context->getSettingsRef() == server_settings)
-        return context;
-
-    auto arguments_context = Context::createCopy(context);
-    arguments_context->setSettings(server_settings);
+    auto arguments_context = createContextForStoredDefinition(context);
+    if (context->getSettingsRef() != server_settings)
+        arguments_context->setSettings(server_settings);
     return arguments_context;
 }
 
