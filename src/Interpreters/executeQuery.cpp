@@ -3609,6 +3609,7 @@ static BlockIO executeQueryImpl(
         {
             /// If it is a non-internal SELECT, and passive (read) use of the query result cache is enabled, and the cache knows the query,
             /// then set a pipeline with a source populated by the query result cache.
+            std::optional<QueryResultCache::Key> query_result_cache_read_key;
             bool query_result_cache_miss_pending = false;
             bool query_result_cache_miss_probed_on_disk = false;
             auto get_result_from_query_result_cache = [&]()
@@ -3620,7 +3621,12 @@ static BlockIO executeQueryImpl(
                     if (!read_from_memory_cache && !read_from_on_disk_cache)
                         return false;
 
-                    QueryResultCache::Key key(out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(), context->getUserID(), context->getCurrentRoles(), /* is_subquery = */ false);
+                    /// Reuse the same AST hash for the first probe, token acquisition and any later probes.
+                    if (!query_result_cache_read_key)
+                        query_result_cache_read_key.emplace(
+                            out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(),
+                            context->getUserID(), context->getCurrentRoles(), /* is_subquery = */ false);
+                    const auto & key = *query_result_cache_read_key;
 
                     /// The probes do not record the cache profile events yet (`hasCacheEntryForKey(false)`): a query rejected by an
                     /// exhausted quota over profile events must not consume another `QueryCacheHits` / `QueryCacheMisses` /
@@ -3691,11 +3697,11 @@ static BlockIO executeQueryImpl(
             ResultColumnOrigins result_column_origins;
             bool served_from_query_result_cache = get_result_from_query_result_cache();
 
-            if (!served_from_query_result_cache)
+            if (!served_from_query_result_cache && query_result_cache_read_key)
             {
                 /// Avoid the "thundering herd" effect.
                 const auto herd_wait_timeout = std::chrono::milliseconds(settings[Setting::query_cache_herd_wait_timeout].totalMilliseconds());
-                if (can_use_query_result_cache && herd_wait_timeout.count() > 0
+                if (herd_wait_timeout.count() > 0
                     /// The waiters re-probe the cache once the executor is done, so the executor must be able to write to a backend
                     /// (the in-memory or the on-disk query result cache) which the waiters read from.
                     && canServeQueryResultCacheHerdWaiters(context, query_result_cache_on_disk)
@@ -3713,23 +3719,18 @@ static BlockIO executeQueryImpl(
                     && checkCanWriteQueryResultCache(
                         out_ast, context, query_result_cache_on_disk, /*skip_context_check=*/ false, /*throw_on_error=*/ false))
                 {
-                    QueryResultCache::Key coalescing_probe_key(
-                        out_ast, context->getCurrentDatabase(), *settings_copy, context->getCurrentQueryId(),
-                        context->getUserID(), context->getCurrentRoles(), /* is_subquery = */ false);
                     QueryResultCache::CoalescingKey herd_key{
-                        .ast_hash = coalescing_probe_key.ast_hash,
-                        .user_id = context->getUserID(),
-                        .current_user_roles = context->getCurrentRoles(),
+                        .ast_hash = query_result_cache_read_key->ast_hash,
+                        .user_id = query_result_cache_read_key->user_id,
+                        .current_user_roles = query_result_cache_read_key->current_user_roles,
                         .share_between_users = settings[Setting::query_cache_share_between_users],
                         .is_subquery = false};
                     setQueryResultCacheHerdBackends(herd_key, context, query_result_cache_on_disk);
 
                     /// The probes do not record a miss: it is recorded once, by the query that is executed instead (see
                     /// `query_result_cache_miss_pending`), and a waiter served from the cache records only the hit.
-                    auto try_read_from_query_result_cache = [&] { return get_result_from_query_result_cache(); };
-
                     served_from_query_result_cache = coalesceQueryResultCacheHerd(
-                        query_result_cache, herd_key, context, herd_wait_timeout, try_read_from_query_result_cache, herd_token_holder);
+                        query_result_cache, herd_key, context, herd_wait_timeout, get_result_from_query_result_cache, herd_token_holder);
                 }
             }
 
@@ -4011,7 +4012,7 @@ static BlockIO executeQueryImpl(
             /// potentially long after this function returns. Move ownership out of the local RAII holder (which
             /// only guards exceptions thrown before we get here) into a shared holder captured by both callbacks;
             /// release() is idempotent so it is safe regardless of which of the two ends up firing.
-            auto shared_herd_token_holder = std::make_shared<QueryResultCacheHerdTokenHolder>(std::move(herd_token_holder));
+            auto shared_herd_token_holder = std::move(herd_token_holder).intoShared();
 
             /// The prepare callback flushes pipeline progress and resets the pipeline
             auto finish_callback_finalize_pipeline = [
@@ -4046,7 +4047,8 @@ static BlockIO executeQueryImpl(
                                     pulling_pipeline = pipeline.pulling(),
                                     query_span](const QueryPipelineFinalizedInfo & query_pipeline_finalized_info, std::chrono::system_clock::time_point finish_time) mutable
             {
-                shared_herd_token_holder->release(/*succeeded=*/ true);
+                if (shared_herd_token_holder)
+                    shared_herd_token_holder->release(/*succeeded=*/ true);
 
                 logQueryFinishImpl(elem, context, out_ast, query_pipeline_finalized_info, pulling_pipeline, query_span, query_result_cache_usage, internal, log_as_internal, finish_time);
 
@@ -4066,7 +4068,8 @@ static BlockIO executeQueryImpl(
             auto exception_callback =
                 [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span, shared_herd_token_holder](bool log_error, const QueryPipeline & /*query_pipeline*/) mutable
             {
-                shared_herd_token_holder->release(/*succeeded=*/ false);
+                if (shared_herd_token_holder)
+                    shared_herd_token_holder->release(/*succeeded=*/ false);
 
                 if (implicit_tcl_executor->transactionRunning())
                 {

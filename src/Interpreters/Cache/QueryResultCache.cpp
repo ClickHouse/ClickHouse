@@ -34,6 +34,7 @@
 #include <Common/TTLCachePolicy.h>
 #include <Common/formatReadable.h>
 #include <Common/quoteString.h>
+#include <Common/saturatedDuration.h>
 #include <Core/Settings.h>
 #include <base/defines.h> /// chassert
 
@@ -42,6 +43,7 @@ namespace ProfileEvents
 {
     extern const Event QueryCacheHits;
     extern const Event QueryCacheMisses;
+    extern const Event QueryCacheWaits;
     extern const Event QueryCacheOnDiskHits;
     extern const Event QueryCacheOnDiskMisses;
     extern const Event QueryCacheOnDiskReadBytes;
@@ -893,9 +895,11 @@ QueryResultCache::HerdWaitResult QueryResultCache::acquireOrWaitHerdToken(
         existing_token = it->second;
     }
 
+    ProfileEvents::increment(ProfileEvents::QueryCacheWaits);
+
     /// Wake up periodically to check for cancellation.
     static constexpr auto poll_interval = std::chrono::milliseconds(100);
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto deadline = std::chrono::steady_clock::now() + saturatedMilliseconds(timeout.count());
 
     while (true)
     {
@@ -980,7 +984,7 @@ bool coalesceQueryResultCacheHerd(
     };
 
     const String & query_id = context->getCurrentQueryId();
-    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    const auto deadline = std::chrono::steady_clock::now() + saturatedMilliseconds(timeout.count());
 
     QueryResultCache::CoalescingKey holder_key = key;
     fiu_do_on(FailPoints::query_result_cache_herd_key_copy_fail,
@@ -998,11 +1002,14 @@ bool coalesceQueryResultCacheHerd(
         if (result.outcome == QueryResultCache::HerdWaitOutcome::Acquired)
         {
             /// Moves only, none of which can throw.
-            holder = QueryResultCacheHerdTokenHolder(cache, std::move(holder_key), std::move(result.token));
+            QueryResultCacheHerdTokenHolder acquired(cache, std::move(holder_key), std::move(result.token));
             if (!try_read_from_cache())
+            {
+                holder = std::move(acquired);
                 return false;
+            }
             /// The result is in the cache and there is nothing to execute. Complete the token successfully.
-            holder.release(/*succeeded=*/ true);
+            acquired.release(/*succeeded=*/ true);
             return true;
         }
 
@@ -1435,11 +1442,11 @@ QueryResultCacheReader::QueryResultCacheReader(Cache & cache_, const Cache::Key 
     LOG_TRACE(logger, "Query result found for query {}", doubleQuoteString(key.query_string));
 }
 
-bool QueryResultCacheReader::hasCacheEntryForKey(bool update_profile_events, bool record_miss) const
+bool QueryResultCacheReader::hasCacheEntryForKey(bool update_profile_events) const
 {
     bool has_entry = (source_from_chunks != nullptr);
 
-    if (update_profile_events && (has_entry || record_miss))
+    if (update_profile_events)
     {
         /// Only the per-backend breakdown of the on-disk cache is recorded here. `QueryCacheHits` / `QueryCacheMisses` describe
         /// the query result cache as a whole and are recorded by `recordProbeResult` once every backend has been probed: with

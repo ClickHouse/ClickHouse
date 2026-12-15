@@ -544,57 +544,12 @@ static bool shouldUseQueryCacheForSubquery(
     return false;
 }
 
-/// Probes the Planner-level (`is_subquery = true`) query result cache and, on a hit, replaces the
-/// plan with a step reading the cached result. Returns true when the plan was served from the cache.
-/// If reads are enabled for both the in-memory and the on-disk cache, the (slower) on-disk cache is
-/// consulted only on a miss in memory.A miss is recorded in the profile events unless `record_miss` is false.
-static bool tryAddReadFromQueryResultCacheStep(
-    QueryPlan & query_plan,
-    const ASTPtr & ast,
-    const ContextPtr & query_context,
-    const Settings & settings,
-    const Settings & settings_for_key,
-    const QueryResultCachePtr & query_result_cache,
-    const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
-    bool record_miss = true)
-{
-    const bool reads_from_memory = settings[Setting::enable_reads_from_query_cache];
-    const bool reads_from_disk = query_result_cache_on_disk && query_result_cache_on_disk->readsEnabled();
-    if (!reads_from_memory && !reads_from_disk)
-        return false;
-
-    QueryResultCache::Key key(ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(), query_context->getUserID(), query_context->getCurrentRoles(), /* is_subquery = */ true);
-
-    std::optional<QueryResultCacheReader> reader;
-    if (reads_from_memory)
-    {
-        reader.emplace(query_result_cache->createReader(key));
-        if (!reader->hasCacheEntryForKey(/*update_profile_events=*/ true, record_miss))
-            reader.reset();
-    }
-    if (!reader && reads_from_disk)
-    {
-        reader.emplace(query_result_cache_on_disk->createReader(key));
-        if (!reader->hasCacheEntryForKey(/*update_profile_events=*/ true, record_miss))
-            reader.reset();
-    }
-
-    if (reader || record_miss)
-        QueryResultCacheReader::recordProbeResult(reader.has_value());
-
-    if (!reader)
-        return false;
-
-    addReadFromQueryResultCacheStep(query_plan, reader->getSource(), reader->getSourceTotals(), reader->getSourceExtremes());
-    return true;
-}
-
 /// If active (write) use of the query cache is enabled, appends a step which stores the result of
 /// `query_plan` in the Planner-level (`is_subquery = true`) query result cache.
 /// `skip_context_check` is for the explicit per-subquery opt-in, where the outer query did not set
 /// `use_query_cache` itself: the context flag check in `checkCanWriteQueryResultCache` is skipped
 /// while all the other safety checks still apply.
-/// `herd_token_holder` (optional) holds the herd token of the caller, see `QueryResultCache::acquireOrWaitHerdToken`.
+/// `herd_token_holder` holds the herd token of the caller, see `QueryResultCache::acquireOrWaitHerdToken`.
 /// If a step is added, the token is moved into it: it must then be released once the subquery's pipeline has actually
 /// streamed its result (or been torn down trying), not when the caller returns. If no step is added, the holder is left
 /// untouched, so the caller keeps the ownership and the token is released when the holder goes out of scope.
@@ -607,7 +562,7 @@ static void addStreamInQueryResultCacheStepIfNeeded(
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
     bool skip_context_check,
-    QueryResultCacheHerdTokenHolder * herd_token_holder = nullptr)
+    QueryResultCacheHerdTokenHolder & herd_token_holder)
 {
     if (!checkCanWriteQueryResultCache(ast, query_context, query_result_cache_on_disk, skip_context_check))
         return;
@@ -649,12 +604,8 @@ static void addStreamInQueryResultCacheStepIfNeeded(
                         write_to_memory_cache,
                         write_to_on_disk_cache));
 
-    std::shared_ptr<QueryResultCacheHerdTokenHolder> step_herd_token_holder;
-    if (herd_token_holder)
-        step_herd_token_holder = std::make_shared<QueryResultCacheHerdTokenHolder>(std::move(*herd_token_holder));
-
     auto stream_into_query_result_cache_step = std::make_unique<StreamInQueryResultCacheStep>(
-        query_plan.getRootNode()->step->getOutputHeader(), query_result_cache_writer, step_herd_token_holder);
+        query_plan.getRootNode()->step->getOutputHeader(), query_result_cache_writer, std::move(herd_token_holder).intoShared());
     query_plan.addStep(std::move(stream_into_query_result_cache_step));
 }
 
@@ -664,7 +615,9 @@ static bool isPlanBuiltOnlyForInspection(const SelectQueryOptions & select_query
         || select_query_options.build_logical_plan;
 }
 
-static bool coalesceSubqueryQueryResultCacheHerd(
+/// Probe the subquery cache and, on a miss, try to share an in-flight computation.
+/// All probes use the same key and count as one lookup, including retries after a failed executor.
+static bool tryAddReadFromQueryResultCacheStep(
     QueryPlan & query_plan,
     const ASTPtr & ast,
     const ContextPtr & query_context,
@@ -672,11 +625,48 @@ static bool coalesceSubqueryQueryResultCacheHerd(
     const Settings & settings_for_key,
     const QueryResultCachePtr & query_result_cache,
     const QueryResultCacheOnDiskPtr & query_result_cache_on_disk,
+    const SelectQueryOptions & select_query_options,
     bool skip_context_check,
     QueryResultCacheHerdTokenHolder & herd_token_holder)
 {
+    const bool reads_from_memory = settings[Setting::enable_reads_from_query_cache];
+    const bool reads_from_disk = query_result_cache_on_disk && query_result_cache_on_disk->readsEnabled();
+    if (!reads_from_memory && !reads_from_disk)
+        return false;
+
+    const QueryResultCache::Key key(
+        ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(),
+        query_context->getUserID(), query_context->getCurrentRoles(), /* is_subquery = */ true);
+
+    auto try_read_from_query_result_cache = [&]
+    {
+        std::optional<QueryResultCacheReader> reader;
+        if (reads_from_memory)
+        {
+            reader.emplace(query_result_cache->createReader(key));
+            if (!reader->hasCacheEntryForKey(/* update_profile_events = */ false))
+                reader.reset();
+        }
+        if (!reader && reads_from_disk)
+        {
+            reader.emplace(query_result_cache_on_disk->createReader(key));
+            if (!reader->hasCacheEntryForKey(/* update_profile_events = */ false))
+                reader.reset();
+        }
+        if (!reader)
+            return false;
+
+        (void)reader->hasCacheEntryForKey();
+        QueryResultCacheReader::recordProbeResult(true);
+        addReadFromQueryResultCacheStep(query_plan, reader->getSource(), reader->getSourceTotals(), reader->getSourceExtremes());
+        return true;
+    };
+
+    if (try_read_from_query_result_cache())
+        return true;
+
     const auto herd_wait_timeout = std::chrono::milliseconds(settings[Setting::query_cache_herd_wait_timeout].totalMilliseconds());
-    if (herd_wait_timeout.count() > 0
+    if (!isPlanBuiltOnlyForInspection(select_query_options) && herd_wait_timeout.count() > 0
         && !query_context->getCurrentQueryId().empty()
         && canServeQueryResultCacheHerdWaiters(query_context, query_result_cache_on_disk)
         && settings[Setting::query_cache_min_query_runs] == 0
@@ -684,29 +674,20 @@ static bool coalesceSubqueryQueryResultCacheHerd(
         && checkCanWriteQueryResultCache(
             ast, query_context, query_result_cache_on_disk, skip_context_check, /*throw_on_error=*/ false))
     {
-        QueryResultCache::Key coalescing_probe_key(
-            ast, query_context->getCurrentDatabase(), settings_for_key, query_context->getCurrentQueryId(),
-            query_context->getUserID(), query_context->getCurrentRoles(), /* is_subquery = */ true);
         QueryResultCache::CoalescingKey herd_key{
-            .ast_hash = coalescing_probe_key.ast_hash,
-            .user_id = query_context->getUserID(),
-            .current_user_roles = query_context->getCurrentRoles(),
+            .ast_hash = key.ast_hash,
+            .user_id = key.user_id,
+            .current_user_roles = key.current_user_roles,
             .share_between_users = settings[Setting::query_cache_share_between_users],
             .is_subquery = true};
         setQueryResultCacheHerdBackends(herd_key, query_context, query_result_cache_on_disk);
 
-        /// The miss of this query has been recorded by the first probe of the caller.
-        auto try_read_from_query_result_cache = [&]
-        {
-            return tryAddReadFromQueryResultCacheStep(
-                query_plan, ast, query_context, settings, settings_for_key, query_result_cache, query_result_cache_on_disk,
-                /*record_miss=*/ false);
-        };
-
-        return coalesceQueryResultCacheHerd(
-            query_result_cache, herd_key, query_context, herd_wait_timeout, try_read_from_query_result_cache, herd_token_holder);
+        if (coalesceQueryResultCacheHerd(
+                query_result_cache, herd_key, query_context, herd_wait_timeout, try_read_from_query_result_cache, herd_token_holder))
+            return true;
     }
 
+    QueryResultCacheReader::recordMiss(reads_from_disk);
     return false;
 }
 
@@ -893,14 +874,9 @@ void Planner::buildPlanForUnionNode()
         query_result_cache_on_disk = QueryResultCacheOnDisk::getFromSettings(settings);
 
         if (shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-            && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
-            return;
-
-        if (!isPlanBuiltOnlyForInspection(select_query_options)
-            && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-            && coalesceSubqueryQueryResultCacheHerd(
+            && tryAddReadFromQueryResultCacheStep(
                 query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
-                /* skip_context_check = */ !can_use_query_result_cache, herd_token_holder))
+                select_query_options, /* skip_context_check = */ !can_use_query_result_cache, herd_token_holder))
             return;
     }
 
@@ -1060,7 +1036,7 @@ void Planner::buildPlanForUnionNode()
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
             query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
-            /* skip_context_check = */ !can_use_query_result_cache, &herd_token_holder);
+            /* skip_context_check = */ !can_use_query_result_cache, herd_token_holder);
 }
 
 void Planner::buildPlanForQueryNode()
@@ -1141,23 +1117,12 @@ void Planner::buildPlanForQueryNode()
         }
     }
 
-    /// If it is a non-internal SELECT, and passive (read) use of the query cache is enabled, and the cache knows the query, then add a ReadFromQueryResultCacheStep instead of building the rest of the plan.
-    if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-        && tryAddReadFromQueryResultCacheStep(query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk))
-        return;
-
-    /// Avoid the "thundering herd" effect for this subquery. herd_token_holder is a plain local RAII object: as long as
-    /// it is not explicitly moved into a StreamInQueryResultCacheStep further below, any return/exception between
-    /// here and the end of this function releases the token via its destructor.
-    /// When should_cache is true but the outer query didn't set use_query_cache (explicit subquery opt-in), skip
-    /// the context flag check while still respecting safety checks for same condition used for the write path below.
+    /// The local holder releases the token on any early return or exception until the cache write step takes ownership.
     QueryResultCacheHerdTokenHolder herd_token_holder;
-    if (should_cache
-        && !isPlanBuiltOnlyForInspection(select_query_options)
-        && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
-        && coalesceSubqueryQueryResultCacheHerd(
+    if (should_cache && shouldReadFromQueryCacheForSubquery(settings, select_query_options, query_context)
+        && tryAddReadFromQueryResultCacheStep(
             query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
-            /* skip_context_check = */ !can_use_query_result_cache, herd_token_holder))
+            select_query_options, /* skip_context_check = */ !can_use_query_result_cache, herd_token_holder))
         return;
 
     StorageLimitsList current_storage_limits = storage_limits;
@@ -1840,7 +1805,7 @@ void Planner::buildPlanForQueryNode()
     if (should_cache)
         addStreamInQueryResultCacheStepIfNeeded(
             query_plan, ast, query_context, settings, *settings_copy, query_result_cache, query_result_cache_on_disk,
-            /* skip_context_check = */ !can_use_query_result_cache, &herd_token_holder);
+            /* skip_context_check = */ !can_use_query_result_cache, herd_token_holder);
 
     query_node_to_plan_step_mapping[&query_node] = query_plan.getRootNode();
 }

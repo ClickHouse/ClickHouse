@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Common/CacheBase.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/logger_useful.h>
 #include <Core/ResultColumnOrigin.h>
 #include <Interpreters/Cache/QueryResultCacheUsage.h>
@@ -362,7 +363,7 @@ private:
 
     /// Currently in-flight query executions, keyed by CoalescingKey, used to avoid the "thundering herd" effect
     /// (many concurrent identical queries each computing and inserting the same result). See HerdToken.
-    using HerdTokenMap = std::unordered_map<CoalescingKey, HerdTokenPtr, CoalescingKeyHasher>;
+    using HerdTokenMap = UnorderedMapWithMemoryTracking<CoalescingKey, HerdTokenPtr, CoalescingKeyHasher>;
     HerdTokenMap herd_tokens TSA_GUARDED_BY(mutex);
 
     /// Bumped once per clear() call. Snapshotted into each new HerdToken so that lookups can tell apart tokens
@@ -373,7 +374,7 @@ private:
     /// wait for another subquery token: two queries acquiring the same subquery tokens in a different order would deadlock.
     /// Top-level tokens are not counted: a query waits for a top-level token only before it owns any token, so a query
     /// owning only its top-level token can wait for a subquery token without creating a cycle.
-    std::unordered_map<String, size_t> subquery_herd_tokens_by_owner TSA_GUARDED_BY(mutex);
+    UnorderedMapWithMemoryTracking<String, size_t> subquery_herd_tokens_by_owner TSA_GUARDED_BY(mutex);
 
     HerdTokenPtr createHerdToken(const CoalescingKey & key, const String & query_id) TSA_REQUIRES(mutex);
     void eraseHerdToken(HerdTokenMap::iterator it) TSA_REQUIRES(mutex);
@@ -391,7 +392,7 @@ private:
 /// to call from both a normal completion path and a cleanup path. If the holder is destroyed without an explicit
 /// `release`, the execution is considered to have failed, so that a waiter takes over.
 ///
-/// Not thread-safe: `release` must not be called concurrently on the same holder.
+/// Cloned plans may call `release` concurrently. Only the first call completes the token.
 class QueryResultCacheHerdTokenHolder
 {
 public:
@@ -436,12 +437,24 @@ public:
 
     ~QueryResultCacheHerdTokenHolder() { release(/*succeeded=*/ false); }
 
+    /// Only an executor needs to share its token with callbacks or a pipeline. An empty holder
+    /// must leave subquery finalization to the enclosing query, as it was before coalescing.
+    std::shared_ptr<QueryResultCacheHerdTokenHolder> intoShared() &&
+    {
+        if (!cache)
+            return {};
+        return std::make_shared<QueryResultCacheHerdTokenHolder>(std::move(*this));
+    }
+
     /// Idempotent and safe to call on a default-constructed (no-op) holder. A one-shot operation which may be called
     /// concurrently from several threads: a holder shared by the clones of one `StreamInQueryResultCacheStep` can be
     /// released by the transforms of every clone, which run in different pipeline branches. Only the first call releases.
     /// Moving the holder is not thread-safe: it happens only before the holder is shared.
     void release(bool succeeded) noexcept
     {
+        if (!cache)
+            return;
+
         QueryResultCache::HerdTokenPtr token_to_release;
         {
             std::lock_guard lock(mutex);
@@ -557,7 +570,7 @@ public:
         OnDisk
     };
 
-    [[nodiscard]] bool hasCacheEntryForKey(bool update_profile_events = true, bool record_miss = true) const;
+    [[nodiscard]] bool hasCacheEntryForKey(bool update_profile_events = true) const;
 
     /// Records the overall outcome of the query result cache lookup in `QueryCacheHits` / `QueryCacheMisses`. Must be called
     /// exactly once per query that probes the cache, after every enabled backend has been probed, so that these events keep
