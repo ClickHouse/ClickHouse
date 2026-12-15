@@ -43,9 +43,11 @@ wait_for_column_type()
         current=$(${CLICKHOUSE_CLIENT} --query "
             SELECT type FROM system.columns
             WHERE database = currentDatabase() AND table = '$table' AND name = '$column'")
-        if [[ "$current" == "$type" ]]; then break; fi
+        if [[ "$current" == "$type" ]]; then return 0; fi
         sleep 0.1
     done
+    echo "Timed out waiting for column $column of $table to become $type (still '$current')" >&2
+    exit 1
 }
 
 # 1. In-place recompression of a column whose type is changed by a pending `MODIFY COLUMN`.
