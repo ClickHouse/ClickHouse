@@ -62,18 +62,18 @@ WriteMetadata getWriteMetadata(
     LoggerPtr log)
 {
     DB::ColumnsWithTypeAndName names_and_types{
-        {std::make_shared<DB::DataTypeString>(), "path"},
+        {DB::make_intrusive<DB::DataTypeString>(), "path"},
         /// Partition values are nullable: Delta commits a JSON null for a null-equivalent
         /// partition value (SQL NULL or empty string), distinct from the string "null".
-        {std::make_shared<DB::DataTypeMap>(
-            std::make_shared<DB::DataTypeString>(),
-            std::make_shared<DB::DataTypeNullable>(std::make_shared<DB::DataTypeString>())), "partitionValues"},
-        {std::make_shared<DB::DataTypeInt64>(), "size"},
-        {std::make_shared<DB::DataTypeInt64>(), "modificationTime"},
+        {DB::make_intrusive<DB::DataTypeMap>(
+            DB::make_intrusive<DB::DataTypeString>(),
+            DB::make_intrusive<DB::DataTypeNullable>(DB::make_intrusive<DB::DataTypeString>())), "partitionValues"},
+        {DB::make_intrusive<DB::DataTypeInt64>(), "size"},
+        {DB::make_intrusive<DB::DataTypeInt64>(), "modificationTime"},
         /// The kernel JSON-encodes this struct into `add.stats`, so its field names are the
         /// committed JSON keys and must be the protocol's own.
-        {std::make_shared<DB::DataTypeTuple>(
-                DB::DataTypes{std::make_shared<DB::DataTypeInt64>()}, DB::Names{"numRecords"}), "stats"}
+        {DB::make_intrusive<DB::DataTypeTuple>(
+                DB::DataTypes{DB::make_intrusive<DB::DataTypeInt64>()}, DB::Names{"numRecords"}), "stats"}
     };
 
     DB::MutableColumns columns;

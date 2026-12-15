@@ -42,6 +42,7 @@ public:
         const String & container_for_logging_ = {},
         BlobStorageLogWriterPtr blob_log_ = {},
         ThreadPoolCallbackRunnerUnsafe<void> schedule_ = {},
+        Azure::Storage::Metadata metadata_ = {},
         AzureBlobStorage::ContainerClientRefreshCallback credentials_refresh_callback_ = {});
 
     ~WriteBufferFromAzureBlobStorage() override;
@@ -118,6 +119,8 @@ private:
 
     String container_for_logging;
     BlobStorageLogWriterPtr blob_log;
+
+    const Azure::Storage::Metadata metadata;
 };
 
 }
