@@ -1,0 +1,13 @@
+-- queries
+1	a
+2	b
+1	1	2
+1	a
+2	b
+2	2	4
+QUOTA_EXCEEDED
+-- result_bytes
+QUOTA_EXCEEDED
+1
+Write	1
+Read	1

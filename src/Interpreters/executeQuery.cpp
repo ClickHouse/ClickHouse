@@ -3167,11 +3167,6 @@ static BlockIO executeQueryImpl(
     /// Such a query is not charged against the quotas over profile events on failure either.
     bool quota_ignored = false;
 
-    /// A result read from the query result cache is not charged against the predefined quota counters, but
-    /// it is against the quotas over profile events: they are checked before the query and charged with
-    /// what reading the result has produced (network traffic, for example) at its end.
-    std::shared_ptr<const EnabledQuota> query_result_cache_hit_quota;
-
     try
     {
         if (auto txn = context->getCurrentTransaction())
@@ -3676,10 +3671,23 @@ static BlockIO executeQueryImpl(
                         /// A query exempt from quotas stays exempt when it is served from the cache (see
                         /// `QueryResultCache::Key::ignore_quota`).
                         quota_ignored = reader->entryIgnoresQuota();
-                        if (!quota_ignored)
-                            query_result_cache_hit_quota = context->getQuota();
-                        if (query_result_cache_hit_quota)
-                            query_result_cache_hit_quota->checkExceededProfileEvents(normalized_query_hash);
+
+                        /// A result read from the query result cache is charged against the quota like the same `SELECT`
+                        /// executed without the cache. Only `SELECT` queries can use the cache, so a hit is a select query.
+                        /// Since `quota` is set, the pipeline also charges the result rows and bytes and the execution time
+                        /// (see `setLimitsAndQuota`), and the quotas over profile events are charged at the end of the query.
+                        if (!quota_ignored && !quota_checked)
+                        {
+                            quota = context->getQuota();
+                            if (quota)
+                            {
+                                quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_SELECTS, 1);
+                                quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
+                                quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
+                                quota->checkExceededProfileEvents(normalized_query_hash);
+                                quota->usedPerNormalizedHash(normalized_query_hash);
+                            }
+                        }
 
                         /// Records `QueryCacheOnDiskHits` (for a hit on disk), `QueryCacheAgeSeconds`, and what reading the entry amounts
                         /// to (`QueryCacheReadRows`, `QueryCacheReadBytes`, `QueryCacheOnDiskReadBytes`).
@@ -4000,7 +4008,7 @@ static BlockIO executeQueryImpl(
             /// The quotas over profile events are charged once per query, on whichever of its terminal paths
             /// (finish, exception, cancellation) it reaches first.
             auto quota_profile_events_charged = std::make_shared<std::atomic_bool>(false);
-            auto profile_events_quota = quota ? quota : query_result_cache_hit_quota;
+            auto profile_events_quota = quota;
             if (!profile_events_quota && quota_ignored && chargesExemptQueryProfileEvents(context->getProcessListElement()))
                 profile_events_quota = context->getQuota();
 
