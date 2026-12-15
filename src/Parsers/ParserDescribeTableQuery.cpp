@@ -10,6 +10,7 @@
 #include <Parsers/ParserSetQuery.h>
 
 #include <Common/typeid_cast.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -163,9 +164,9 @@ bool ParserDescribeTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & ex
     return true;
 }
 
-std::map<String, Documentation> ParserDescribeTableQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserDescribeTableQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["DESCRIBE TABLE"] =
     {
