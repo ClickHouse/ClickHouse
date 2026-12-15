@@ -94,6 +94,7 @@ Cluster::Address::Address(
     , cluster_secret(cluster_secret_)
     , shard_index(shard_index_)
     , replica_index(replica_index_)
+    , credentials_from_server_config(true)
 {
     host_name = config.getString(config_prefix + ".host");
     if (config.has(config_prefix + ".user"))
@@ -191,6 +192,7 @@ Cluster::Address::Address(
     replica_index = replica_index_;
     cluster = params.cluster_name;
     cluster_secret = params.cluster_secret;
+    credentials_from_server_config = params.credentials_from_server_config;
 }
 
 
@@ -494,6 +496,7 @@ Cluster::Cluster(const Poco::Util::AbstractConfiguration & config,
                 address.compression,
                 address.secure,
                 address.bind_host,
+                address.credentials_from_server_config,
                 address.priority);
 
             info.pool = std::make_shared<ConnectionPoolWithFailover>(ConnectionPoolPtrs{pool}, settings[Setting::load_balancing]);
@@ -735,6 +738,7 @@ void Cluster::addShard(
             replica.compression,
             replica.secure,
             replica.bind_host,
+            replica.credentials_from_server_config,
             replica.priority);
 
         all_replicas_pools.emplace_back(replica_pool);
@@ -916,6 +920,7 @@ Cluster::Cluster(Cluster::ReplicasAsShardsTag, const Cluster & from, const Setti
                     address.compression,
                     address.secure,
                     address.bind_host,
+                    address.credentials_from_server_config,
                     address.priority);
 
                 info.pool = std::make_shared<ConnectionPoolWithFailover>(ConnectionPoolPtrs{pool}, settings[Setting::load_balancing]);

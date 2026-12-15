@@ -2592,6 +2592,8 @@ void TCPHandler::sendHello()
         chassert(!nonce.has_value());
         /// Contains lots of stuff (including time), so this should be enough for NONCE.
         nonce.emplace(thread_local_rng());
+        /// Registered before it is sent, so a `Connection` of this process that receives it knows it is connected to itself.
+        hello_nonce_registration.emplace(nonce.value());
         writeIntBinary(nonce.value(), *out);
     }
 

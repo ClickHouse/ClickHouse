@@ -72,7 +72,8 @@ namespace
             "ClickHouseDictionarySource",
             Protocol::Compression::Enable,
             configuration.secure ? Protocol::Secure::Enable : Protocol::Secure::Disable,
-            "" /* bind_host */));
+            "" /* bind_host */,
+            configuration.credentials_from_server_config));
 
         return std::make_shared<ConnectionPoolWithFailover>(pools, LoadBalancing::RANDOM);
     }
@@ -437,6 +438,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .secure = endpoint.secure,
                 .sql_security_type = sql_security.type,
                 .definer = sql_security.definer,
+                .credentials_from_server_config = !created_from_ddl,
             });
         }
 

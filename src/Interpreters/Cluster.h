@@ -62,6 +62,9 @@ struct ClusterConnectionParameters
     Priority priority{1};
     String cluster_name;
     std::string_view cluster_secret;
+    /// `username` and `password` come from the configuration of the server, not from a query.
+    /// See `Connection::setCredentialsFromServerConfig`.
+    bool credentials_from_server_config = false;
 };
 
 /// Cluster contains connection pools to each node
@@ -197,6 +200,10 @@ public:
         /// The replica is this server, also when `default_database` keeps it from being `is_local` (it is then queried over TCP).
         bool is_this_server = false;
         bool user_specified = false;
+        /// `user` and `password` come from the configuration of the server (`remote_servers`, cluster discovery,
+        /// a `Replicated` database), not from a query (`remote`, the `Remote` table engine).
+        /// See `Connection::setCredentialsFromServerConfig`.
+        bool credentials_from_server_config = false;
 
         Protocol::Compression compression = Protocol::Compression::Enable;
         Protocol::Secure secure = Protocol::Secure::Disable;

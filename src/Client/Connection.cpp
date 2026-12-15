@@ -23,6 +23,7 @@
 #include <Formats/FormatSettings.h>
 #include <Client/ConnectionParameters.h>
 #include <Client/sanitizeUntrustedServerString.h>
+#include <Client/ThisServerHelloNonces.h>
 #include <Common/Socket.h>
 #include <Common/AsyncTaskExecutor.h>
 #include <Common/logger_useful.h>
@@ -529,6 +530,7 @@ void Connection::reset() noexcept
     }
     socket.reset();
     nonce.reset();
+    is_connection_to_this_server = false;
 
     connected = false;
 }
@@ -756,6 +758,7 @@ void Connection::receiveHello()
             UInt64 read_nonce = 0;
             readIntBinary(read_nonce, *in);
             nonce.emplace(read_nonce);
+            is_connection_to_this_server = ThisServerHelloNonces::contains(read_nonce);
         }
 
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_SETTINGS)
@@ -1077,6 +1080,26 @@ void Connection::checkCanSendOverClusterSecret(const ClientInfo & client_info)
             "cannot be sent over the interserver secret of a cluster: it would run with full access on the receiving server");
 }
 
+String Connection::getUserOfQuery(const ClientInfo * client_info)
+{
+    if (!client_info)
+        return {};
+    return client_info->current_user.empty() ? client_info->initial_user : client_info->current_user;
+}
+
+void Connection::checkCanSendQueryOnBehalfOf(const String & query_user) const
+{
+    if (!is_connection_to_this_server || credentials_from_server_config || !cluster_secret.empty())
+        return;
+
+    if (query_user != user)
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Refusing to send a query to this server itself as user '{}' on behalf of {}: "
+            "a connection of the server to itself is not checked against the allowed hosts of the user it authenticates as. "
+            "Connect as the user of the query, or use a cluster from the server configuration",
+            user, query_user.empty() ? String("an unknown user") : fmt::format("user '{}'", query_user));
+}
+
 void Connection::sendQuery(
     const ConnectionTimeouts & timeouts,
     const String & query,
@@ -1130,6 +1153,10 @@ void Connection::sendQuery(
         if (!completed)
             disconnect();
     });
+
+    /// Without a known user of the query, a query to this server itself with credentials from a query is refused.
+    if (is_connection_to_this_server)
+        checkCanSendQueryOnBehalfOf(getUserOfQuery(client_info));
 
     /// Over the cluster secret a shard authenticates as `initial_user` without a password, so forward
     /// only an `initial_user` equal to the authenticated `current_user`. Skip the check when

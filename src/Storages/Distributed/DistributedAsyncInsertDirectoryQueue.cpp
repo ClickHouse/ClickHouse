@@ -332,7 +332,8 @@ ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::createPool(c
             storage.getName() + '_' + address.user, /* client */
             Protocol::Compression::Enable,
             address.secure,
-            address.bind_host);
+            address.bind_host,
+            address.credentials_from_server_config);
     };
 
     auto pools = createPoolsForAddresses(addresses, pool_factory, storage.log);

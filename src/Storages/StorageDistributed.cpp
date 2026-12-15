@@ -82,6 +82,7 @@
 #include <Interpreters/ClusterProxy/SelectStreamFactory.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Cluster.h>
+#include <Client/ConnectionEstablisher.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
@@ -243,6 +244,47 @@ namespace ActionLocks
 
 namespace
 {
+
+/// A `Connection` refuses to send a query to this server itself as a user other than the user of the query (see
+/// `Connection::checkCanSendQueryOnBehalfOf`). This runs the same check before anything is sent, so that `CREATE` of a
+/// `Remote` table, or an async `INSERT` that queues blocks for such a replica, fails at once instead of leaving blocks in
+/// the queue that are refused on every attempt.
+///
+/// Only the replicas whose credentials come from a query and name another user are connected to, the others pass the
+/// check anyway. A replica that cannot be connected to now is not checked here: the check runs again when a query is sent.
+void checkReplicasDoNotConnectToThisServerAsAnotherUser(
+    const Cluster & cluster, const String & query_user, bool skip_local_replicas, const ContextPtr & context)
+{
+    const auto & settings = context->getSettingsRef();
+    const auto timeouts = ConnectionTimeouts::getTCPTimeoutsWithFailover(settings);
+    const auto & shards_info = cluster.getShardsInfo();
+    const auto & shards_addresses = cluster.getShardsAddresses();
+
+    for (size_t shard_index = 0; shard_index < shards_addresses.size(); ++shard_index)
+    {
+        const auto & replicas = shards_addresses[shard_index];
+        const auto & pools = shards_info.at(shard_index).per_replica_pools;
+        if (pools.size() != replicas.size())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Shard {} has {} replicas and {} connection pools",
+                shard_index + 1, replicas.size(), pools.size());
+
+        for (size_t replica_index = 0; replica_index < replicas.size(); ++replica_index)
+        {
+            const auto & address = replicas[replica_index];
+            if (address.credentials_from_server_config || !address.cluster_secret.empty() || address.user == query_user)
+                continue;
+            if (skip_local_replicas && address.is_local)
+                continue;
+
+            ConnectionEstablisher establisher(pools[replica_index], &timeouts, settings, getLogger("StorageDistributed"));
+            ConnectionEstablisher::TryResult result;
+            String fail_message;
+            establisher.run(result, fail_message);
+            if (!result.entry.isNull())
+                result.entry->checkCanSendQueryOnBehalfOf(query_user);
+        }
+    }
+}
 
 /// Calculate maximum number in file names in directory and all subdirectories.
 /// To ensure global order of data blocks yet to be sent across server restarts.
@@ -1349,6 +1391,15 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     /// and the related queue settings effective for it.
     bool insert_sync = settings[Setting::distributed_foreground_insert] || settings[Setting::insert_shard_id] || relative_data_path.empty();
     auto timeout = settings[Setting::distributed_background_insert_timeout];
+
+    /// An async insert only queues its blocks, which the background queue sends later: check the replicas now
+    /// so that the insert fails instead of leaving blocks in the queue that are refused on every attempt.
+    if (!insert_sync)
+        checkReplicasDoNotConnectToThisServerAsAnotherUser(
+            *cluster,
+            Connection::getUserOfQuery(&local_context->getClientInfo()),
+            /* skip_local_replicas = */ settings[Setting::prefer_localhost_replica],
+            local_context);
 
     Names columns_to_send;
     if (settings[Setting::insert_allow_materialized_columns])
@@ -3188,6 +3239,16 @@ void registerStorageRemote(StorageFactory & factory)
             args.getLocalContext()->checkAccess(AccessType::SELECT, parsed.remote_table_id);
             args.getLocalContext()->checkAccess(AccessType::INSERT, parsed.remote_table_id);
         }
+
+        /// A replica that is this server, reached over TCP with the credentials of the engine as another user, is refused
+        /// whenever a query is sent to it. Refuse such a definition already, before anything is written into it.
+        /// A local replica is skipped: it is queried in-process under the user of the query, as checked above.
+        if (!loading_from_existing_metadata)
+            checkReplicasDoNotConnectToThisServerAsAnotherUser(
+                *parsed.cluster,
+                Connection::getUserOfQuery(&args.getLocalContext()->getClientInfo()),
+                /* skip_local_replicas = */ true,
+                args.getLocalContext());
 
         return std::make_shared<StorageDistributed>(
             args.table_id,

@@ -43,10 +43,11 @@ ConnectionPoolPtr ConnectionPoolFactory::get(
     Protocol::Compression compression,
     Protocol::Secure secure,
     String bind_host,
+    bool credentials_from_server_config,
     Priority priority)
 {
     Key key{
-        max_connections, host, port, default_database, user, SecretString(password), proto_send_chunked, proto_recv_chunked, quota_key, cluster, SecretString(cluster_secret), client_name, compression, secure, bind_host, priority};
+        max_connections, host, port, default_database, user, SecretString(password), proto_send_chunked, proto_recv_chunked, quota_key, cluster, SecretString(cluster_secret), client_name, compression, secure, bind_host, credentials_from_server_config, priority};
 
     std::lock_guard lock(mutex);
     auto [it, inserted] = pools.emplace(key, ConnectionPoolPtr{});
@@ -71,7 +72,8 @@ ConnectionPoolPtr ConnectionPoolFactory::get(
             client_name,
             compression,
             secure,
-           bind_host,
+            bind_host,
+            credentials_from_server_config,
             priority),
         [key, this](auto ptr)
         {
@@ -103,6 +105,7 @@ size_t ConnectionPoolFactory::KeyHash::operator()(const ConnectionPoolFactory::K
     hash_combine(seed, hash_value(k.compression));
     hash_combine(seed, hash_value(k.secure));
     hash_combine(seed, hash_value(k.bind_host));
+    hash_combine(seed, hash_value(k.credentials_from_server_config));
     hash_combine(seed, hash_value(k.priority.value));
     return seed;
 }

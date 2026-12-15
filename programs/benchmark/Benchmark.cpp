@@ -560,7 +560,8 @@ private:
                 /* client_name_= */ std::string(DEFAULT_CLIENT_NAME),
                 Protocol::Compression::Enable,
                 secure,
-                /* bind_host_= */ ""));
+                /* bind_host_= */ "",
+                /* credentials_from_server_config_= */ false));
 
             if (!round_robin || total_stats.empty())
                 total_stats.emplace_back(std::make_shared<Stats>());

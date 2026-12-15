@@ -235,6 +235,24 @@ public:
     UInt64 getQueryPlanSerializationVersion() const { return server_query_plan_serialization_version; }
     UInt64 getWorkerClusterFunctionProtocolVersion() const { return worker_cluster_function_protocol_version; }
 
+    /// The user and the password of the connection come from the configuration of the server (for example, a cluster in
+    /// `remote_servers`), not from a query. See `checkCanSendQueryOnBehalfOf`.
+    void setCredentialsFromServerConfig(bool value) { credentials_from_server_config = value; }
+
+    /// The peer of the connection is this process: it answered the `Hello` with a nonce that this process has sent
+    /// (see `ThisServerHelloNonces`). Known once the connection is established.
+    bool isConnectionToThisServer() const { return is_connection_to_this_server; }
+
+    /// Throws `ACCESS_DENIED` if the connection leads to this server, authenticates with credentials that came from a
+    /// query, and its user is not `query_user`. The connection comes from an address of this server, so it satisfies
+    /// the allowed hosts of its user (`HOST LOCAL`, `<networks>`), and the query would run here under that user,
+    /// whoever sent it. A connection with the cluster secret authenticates as the user of the query, so it passes.
+    void checkCanSendQueryOnBehalfOf(const String & query_user) const;
+
+    /// The user on whose behalf a query with `client_info` is sent: the user of the query, or, for a server-internal
+    /// sender that has none (an async `Distributed` insert), the user who ran the initial query. Empty if neither is known.
+    static String getUserOfQuery(const ClientInfo * client_info);
+
     /// Frees the buffers of the last query, so that the query that allocated them frees them, not the next one.
     void releaseQueryBuffers() noexcept;
 
@@ -264,6 +282,10 @@ private:
     String salt;
     /// For DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2
     std::optional<UInt64> nonce;
+
+    bool credentials_from_server_config = false;
+    /// See `isConnectionToThisServer`. Reset with the connection.
+    bool is_connection_to_this_server = false;
 
     /// Address is resolved during the first connection (or the following reconnects)
     /// Use it only for logging purposes
