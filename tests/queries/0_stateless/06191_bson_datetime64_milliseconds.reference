@@ -23,6 +23,8 @@ round trip with inference
 round trip with the same precision
 2024-01-01 00:00:00.123000
 out of range for the column
+2024-01-01 00:00:00.123000000
+2024-01-01 00:00:00.456000000
 nested
 ['2024-01-01 00:00:00.123']
 file written from DateTime64(6) by an earlier version

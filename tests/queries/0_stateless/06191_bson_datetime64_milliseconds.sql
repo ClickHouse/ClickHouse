@@ -37,7 +37,9 @@ SELECT 'round trip with the same precision';
 SELECT * FROM format(BSONEachRow, 'dt DateTime64(6, \'UTC\')', formatRow('BSONEachRow', toDateTime64('2024-01-01 00:00:00.123456', 6, 'UTC') AS dt));
 
 SELECT 'out of range for the column';
-SELECT * FROM format(BSONEachRow, 'dt DateTime64(9, \'UTC\')', formatRow('BSONEachRow', toDateTime64('2299-12-31 00:00:00', 3, 'UTC') AS dt)); -- { serverError DECIMAL_OVERFLOW }
+SELECT * FROM format(BSONEachRow, 'dt DateTime64(9, \'UTC\')', formatRow('BSONEachRow', toDateTime64('2299-12-31 00:00:00', 3, 'UTC') AS dt)); -- { serverError INCORRECT_DATA }
+-- {dt: 2024-01-01T00:00:00.123Z}, {dt: 2299-12-31T00:00:00.000Z}, {dt: 2024-01-01T00:00:00.456Z}: the second row is skipped.
+SELECT * FROM format(BSONEachRow, 'dt DateTime64(9, \'UTC\')', unhex('11000000096474007BF451C28C01000000' || '1100000009647400001C39A17809000000' || '1100000009647400C8F551C28C01000000')) SETTINGS input_format_allow_errors_num = 1;
 
 SELECT 'nested';
 SELECT * FROM format(BSONEachRow, formatRow('BSONEachRow', [toDateTime64('2024-01-01 00:00:00.123456', 6, 'UTC')] AS arr));

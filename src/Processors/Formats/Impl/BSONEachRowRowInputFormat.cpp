@@ -274,7 +274,15 @@ static void readAndInsertDateTime64(ReadBuffer & in, IColumn & column, BSONType 
     readBinaryLittleEndian(value, in);
     auto & datetime_column = assert_cast<DataTypeDateTime64::ColumnType &>(column);
     if (bson_type == BSONType::DATETIME)
-        value = convertDecimals<DataTypeDateTime64, DataTypeDateTime64>(value, BSON_DATETIME_SCALE, datetime_column.getScale());
+    {
+        DateTime64 milliseconds = value;
+        if (!tryConvertDecimals<DataTypeDateTime64, DataTypeDateTime64>(milliseconds, BSON_DATETIME_SCALE, datetime_column.getScale(), value))
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "BSON datetime {} (milliseconds since the epoch) is out of range for DateTime64({})",
+                milliseconds.value,
+                datetime_column.getScale());
+    }
     datetime_column.insertValue(value);
 }
 
