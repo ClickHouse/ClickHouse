@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
-# Tag no-parallel: Uses global query cache and concurrent clients.
+# Tags: no-parallel, no-fasttest
+# Tag no-parallel: Pauses query cache writes with a server-wide failpoint.
+# Tag no-fasttest: Tests using server-wide failpoints must run in isolation.
 #
 # A waiter that joined before `SYSTEM CLEAR QUERY CACHE` still reads the original
 # executor's result. `QueryResultCacheHerdClear` covers arrivals after the clear.

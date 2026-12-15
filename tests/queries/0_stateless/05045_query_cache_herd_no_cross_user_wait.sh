@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
-# Tag no-parallel: Uses global query cache, creates users, and runs concurrent clients.
+# Tags: no-parallel, no-fasttest
+# Tag no-parallel: Pauses query cache writes with a server-wide failpoint.
+# Tag no-fasttest: Tests using server-wide failpoints must run in isolation.
 #
 # With `query_cache_share_between_users = 0` (default), herd coalescing must not occur across users:
 # `QueryResultCache::CoalescingKey` includes the user id and roles, so two users running the same query each get

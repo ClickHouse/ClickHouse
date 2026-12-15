@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel
-# Tag no-parallel: Prevents running test in parallel, but multiple queries for the single test still run in parallel.
+# Tags: no-parallel, no-fasttest
+# Tag no-parallel: Pauses query cache writes with a server-wide failpoint.
+# Tag no-fasttest: Tests using server-wide failpoints must run in isolation.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

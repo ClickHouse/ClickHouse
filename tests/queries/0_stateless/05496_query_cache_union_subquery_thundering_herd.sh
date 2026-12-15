@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-parallel-replicas
-# Tag no-parallel: Prevents running test in parallel, but multiple queries for the single test still run in parallel.
+# Tags: no-parallel, no-fasttest, no-parallel-replicas
+# Tag no-parallel: Pauses query cache writes with a server-wide failpoint.
+# Tag no-fasttest: Tests using server-wide failpoints must run in isolation.
 # Tag no-parallel-replicas: Subquery results are not cached in plans built for plan-based parallel replicas
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
