@@ -39,6 +39,8 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
     const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
     auto configuration = Base::getConfiguration(context);
+    if (!Base::isTableDefinition(cached_columns))
+        Base::checkPathsIfSourceGrantFiltered(context, is_insert_query);
 
     ColumnsDescription columns;
     if (configuration->structure != "auto")
@@ -179,7 +181,7 @@ SELECT * FROM s3Cluster(
     'cluster_simple',
     'http://minio1:9001/root/data/{clickhouse,database}/*',
     'minio',
-    'ClickHouse_Minio_P@ssw0rd',
+    'minio_secret_key',
     'CSV',
     'name String, value UInt32, polygon Array(Array(Tuple(Float64, Float64)))'
 ) ORDER BY (name, value, polygon);
@@ -196,7 +198,7 @@ For production use cases, it is recommended to use [named collections](/concepts
 
 CREATE NAMED COLLECTION creds AS
         access_key_id = 'minio',
-        secret_access_key = 'ClickHouse_Minio_P@ssw0rd';
+        secret_access_key = 'minio_secret_key';
 SELECT count(*) FROM s3Cluster(
     'cluster_simple', creds, url='https://s3-object-url.csv',
     format='CSV', structure='name String, value UInt32, polygon Array(Array(Tuple(Float64, Float64)))'
