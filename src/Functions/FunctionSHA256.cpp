@@ -26,10 +26,9 @@
 #include <string_view>
 #include <utility>
 
-/// `SHA256` and `SHA224`. OpenSSL's SHA-256 assembly is called directly where it uses the SHA-256 instructions: on x86-64-v3
-/// and later when the CPU has SHA-NI (checked at runtime), and on AArch64 builds that require the Crypto Extensions. Elsewhere,
-/// `EVP_sha256` or `EVP_sha224`. `CLICKHOUSE_OPENSSL_SHA256_ASM` is set by contrib/openssl-cmake where these functions have
-/// external linkage.
+/// OpenSSL's SHA-256 assembly is called directly where it uses the SHA-256 instructions: on x86-64-v3 and later when the CPU has
+/// SHA-NI (checked at runtime), and on AArch64 builds that require the Crypto Extensions. Elsewhere, `EVP_sha256` or `EVP_sha224`.
+/// `CLICKHOUSE_OPENSSL_SHA256_ASM` is set by contrib/openssl-cmake where these functions have external linkage.
 #if defined(CLICKHOUSE_OPENSSL_SHA256_ASM) && ((defined(__x86_64__) && defined(__AVX2__)) || (defined(__aarch64__) && defined(__ARM_FEATURE_SHA2)))
 #define USE_OPENSSL_SHA256_ASM 1
 /// `state` is the first member of `SHA256_CTX`: the eight words of the hash.
@@ -85,8 +84,8 @@ struct SHA224Variant
 /// `executeImpl` reads have at least that much padding.
 constexpr size_t max_read_past_end = 63;
 
-/// One row at a time through `EVP_sha256` or `EVP_sha224`: where the SHA-256 instructions are not used directly, and in FIPS
-/// mode, so that the FIPS provider does the hashing.
+/// One row at a time through `Variant::evp`: where the SHA-256 instructions are not used directly, and in FIPS mode, so that
+/// the FIPS provider does the hashing.
 template <typename Variant>
 class EVPSHA256
 {
