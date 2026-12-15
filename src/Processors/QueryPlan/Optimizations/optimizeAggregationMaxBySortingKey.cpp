@@ -8,6 +8,7 @@
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -144,13 +145,29 @@ static bool dependsOnlyOn(const ActionsDAG::Node * predicate, const NameSet & co
     return true;
 }
 
-/// Whether the expression calls a function. Only the parsed expression is inspected: no function is built.
-static bool hasFunctionCall(const ASTPtr & ast)
+/// Whether the expression calls a function, directly or through the expressions of the columns it references
+/// (`ALIAS`, `DEFAULT`, `MATERIALIZED`, `EPHEMERAL`), which the reader expands when it computes a missing default.
+/// A reference to a subcolumn (`t.a`) also follows the expression of its column (`t`). Only the parsed expressions
+/// are inspected: no function is built. `visited` holds the columns whose expressions were already inspected.
+static bool hasFunctionCall(const ASTPtr & ast, const ColumnsDescription & columns, NameSet & visited)
 {
     if (ast->as<ASTFunction>())
         return true;
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        Names names{identifier->name()};
+        if (identifier->compound())
+            names.push_back(identifier->name_parts.front());
+        for (const auto & name : names)
+        {
+            const auto * column = columns.tryGet(name);
+            if (column && column->default_desc.expression && visited.insert(name).second
+                && hasFunctionCall(column->default_desc.expression, columns, visited))
+                return true;
+        }
+    }
     for (const auto & child : ast->children)
-        if (hasFunctionCall(child))
+        if (hasFunctionCall(child, columns, visited))
             return true;
     return false;
 }
@@ -288,13 +305,18 @@ static void tryApply(
         return;
     /// The reader computes `DEFAULT` and `MATERIALIZED` expressions for the rows of parts that do not have the column
     /// (e.g. added by `ALTER TABLE ... ADD COLUMN`), or that are converted to a new type, and a function there may depend
-    /// on all rows read (`rowNumberInAllBlocks`). Constants cannot, so only defaults that call a function disable the
-    /// optimization. `ALIAS` columns are expanded in the query, so they are covered by `query.dag`.
-    for (const auto & column : table_metadata->getColumns())
+    /// on all rows read (`rowNumberInAllBlocks`), also through a referenced column (`DEFAULT x` with `x ALIAS
+    /// rowNumberInAllBlocks()`). Constants cannot, so only defaults that call a function disable the optimization.
+    /// `ALIAS` columns read by the query are expanded in the query, so they are covered by `query.dag`.
+    const auto & table_columns = table_metadata->getColumns();
+    for (const auto & column : table_columns)
+    {
+        NameSet visited{column.name};
         if (column.default_desc.expression
             && (column.default_desc.kind == ColumnDefaultKind::Default || column.default_desc.kind == ColumnDefaultKind::Materialized)
-            && hasFunctionCall(column.default_desc.expression))
+            && hasFunctionCall(column.default_desc.expression, table_columns, visited))
             return;
+    }
     const auto & sorting_key = metadata->getSortingKey();
     const auto & primary_key = metadata->getPrimaryKey();
 
