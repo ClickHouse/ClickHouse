@@ -1,3 +1,4 @@
+#include <base/memmem.h>
 #include <Columns/ColumnString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
@@ -32,7 +33,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -69,7 +70,7 @@ public:
             ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} of argument of function {}", arguments[0].column->getName(), getName());
     }
 
-    static void findCutURL(const ColumnString::Chars & data, String pattern, size_t prev_offset, size_t cur_offset, size_t & cut_begin, size_t & cut_end)
+    static void findCutURL(ColumnString::CharsView data, String pattern, size_t prev_offset, size_t cur_offset, size_t & cut_begin, size_t & cut_end)
     {
         pattern += '=';
         const char * param_str = pattern.data();
@@ -114,8 +115,8 @@ public:
         cut_begin = begin_pos - url_begin;
     }
 
-    static void vector(const ColumnString::Chars & data,
-        const ColumnString::Offsets & offsets,
+    static void vector(ColumnString::CharsView data,
+        ColumnString::OffsetsView offsets,
         const ColumnConst * col_needle,
         const ColumnArray * col_needle_const_array,
         ColumnString::Chars & res_data, ColumnString::Offsets & res_offsets,

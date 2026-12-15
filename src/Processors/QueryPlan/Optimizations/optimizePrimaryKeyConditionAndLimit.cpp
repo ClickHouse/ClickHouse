@@ -1,4 +1,5 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Processors/QueryPlan/ArrayJoinStep.h>
@@ -44,11 +45,15 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
 
     const auto & storage_prewhere_info = source_step_with_filter->getPrewhereInfo();
     const auto & storage_row_level_filter = source_step_with_filter->getRowLevelFilter();
-    if (storage_row_level_filter)
+
+    /// The index must not skip the rows that a stateful function sees before a filter or in the filter's own expression.
+    bool has_stateful_below = hasRowDependentFilters(*source_step_with_filter);
+    if (storage_row_level_filter && !has_stateful_below)
         source_step_with_filter->addFilter(storage_row_level_filter->actions.clone(), storage_row_level_filter->column_name);
     if (storage_prewhere_info)
     {
-        source_step_with_filter->addFilter(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
+        if (!has_stateful_below)
+            source_step_with_filter->addFilter(storage_prewhere_info->prewhere_actions.clone(), storage_prewhere_info->prewhere_column_name);
         /// Prewhere and filters may also compute columns that the steps above refer to.
         expression_dags.push_back(&storage_prewhere_info->prewhere_actions);
     }
@@ -57,6 +62,8 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
     {
         if (auto * filter_step = typeid_cast<FilterStep *>(iter->node->step.get()))
         {
+            if (has_stateful_below || hasRowDependentFunctions(filter_step->getExpression()))
+                break;
             source_step_with_filter->addFilter(compose(filter_step->getExpression().clone()), filter_step->getFilterColumnName());
             expression_dags.push_back(&filter_step->getExpression());
         }
@@ -88,6 +95,7 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
             /// `topKThroughJoin`, and `pushLimitByIntoSort`.
             if (expression_step->getExpression().hasArrayJoin())
                 break;
+            has_stateful_below = has_stateful_below || hasRowDependentFunctions(expression_step->getExpression());
             expression_dags.push_back(&expression_step->getExpression());
             continue;
         }
@@ -100,12 +108,16 @@ void optimizePrimaryKeyConditionAndLimit(const Stack & stack)
 
             /// The fused element filter is just a filter right above the join.
             if (const auto & element_filter = array_join_step->getElementFilter())
+            {
+                if (has_stateful_below || hasRowDependentFunctions(*element_filter))
+                    break;
                 source_step_with_filter->addFilter(compose(element_filter->clone()), array_join_step->getElementFilterColumnName());
+            }
         }
         else if (auto * object_filter_step = typeid_cast<ObjectFilterStep *>(iter->node->step.get()))
         {
             /// Not composed, so above an ARRAY JOIN its names would mean the elements.
-            if (!array_join_dags.empty())
+            if (!array_join_dags.empty() || has_stateful_below || hasRowDependentFunctions(object_filter_step->getExpression()))
                 break;
             source_step_with_filter->addFilter(object_filter_step->getExpression().clone(), object_filter_step->getFilterColumnName());
         }

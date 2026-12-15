@@ -26,11 +26,13 @@
 
 #include <Common/Silk/FiberScheduler.h>
 #include <Common/Silk/tests/gtest_silk_scheduler.h>
+#include <Common/tests/gtest_unset_environment_variable.h>
 
 #if USE_SILK
 #include <silk/fibers/future.h>
 #endif
 
+#include <base/clickhouseGetEnv.h>
 #include <base/errnoToString.h>
 #include <base/scope_guard.h>
 
@@ -103,7 +105,7 @@ public:
     ScopedEnvVarForAwsS3ClientTests(const char * name_, const std::string & value)
         : name(name_)
     {
-        const char * prev = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+        const char * prev = clickhouseGetEnv(name);
         had_value = prev != nullptr;
         if (had_value)
             saved_value = prev;
@@ -115,7 +117,7 @@ public:
         if (had_value)
             (void)::setenv(name, saved_value.c_str(), 1); // NOLINT(concurrency-mt-unsafe)
         else
-            (void)::unsetenv(name); // NOLINT(concurrency-mt-unsafe)
+            unsetEnvironmentVariable(name);
     }
 };
 
@@ -1464,7 +1466,7 @@ TEST(IOTestAwsS3Client, WebIdentityIgnoresGlobalEndpointFromEnvironment)
     ScopedEnvVarForAwsS3ClientTests token_env("AWS_WEB_IDENTITY_TOKEN_FILE", "/tmp/clickhouse_web_identity_token_for_gtest_global_endpoint");
     /// Only the STS-specific variable is honored. On-prem setups point the global one at MinIO.
     ScopedEnvVarForAwsS3ClientTests global_endpoint_env("AWS_ENDPOINT_URL", "http://localhost:1234");
-    (void)::unsetenv("AWS_ENDPOINT_URL_STS"); // NOLINT(concurrency-mt-unsafe)
+    unsetEnvironmentVariable("AWS_ENDPOINT_URL_STS");
 
     DB::RemoteHostFilter remote_host_filter;
     auto client_configuration = createWebIdentityClientConfiguration(remote_host_filter);

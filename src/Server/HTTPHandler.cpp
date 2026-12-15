@@ -12,6 +12,7 @@
 #include <Core/Settings.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBufferFromString.h>
+#include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/quoteString.h>
 #include <Disks/StoragePolicy.h>
@@ -57,6 +58,7 @@
 #include <base/getFQDNOrHostName.h>
 #include <base/isSharedPtrUnique.h>
 #include <Server/HTTP/HTTPResponse.h>
+#include <Server/HTTP/HTTPResponseHelpers.h>
 #include <Server/HTTP/authenticateUserByHTTP.h>
 #include <Server/HTTP/createTableForHTTPPathUpload.h>
 #include <Server/HTTP/deferHTTP100Continue.h>
@@ -70,6 +72,7 @@
 #include <algorithm>
 #include <boost/algorithm/string/predicate.hpp>
 #include <boost/algorithm/string/trim.hpp>
+#include <format>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -82,6 +85,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool add_http_cors_header;
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool cancel_http_readonly_queries_on_client_close;
     extern const SettingsBool enable_http_compression;
     extern const SettingsUInt64 http_headers_progress_interval_ms;
@@ -367,7 +371,7 @@ void HTTPHandler::processQuery(
     bool has_external_data = startsWith(request.getContentType(), "multipart/form-data");
 
     const AccessControl & access_control = session->sessionContext()->getAccessControl();
-    NameToNameMap query_parameters = session->sessionContext()->getQueryParameters();
+    NameToNameMap query_parameters = session->sessionContext()->getQueryParametersCopy();
     customizeInheritedQueryParams(query_parameters);
 
     auto param_could_be_skipped = [&] (const String & name)
@@ -871,15 +875,6 @@ void HTTPHandler::processQuery(
     const bool wait_end_of_query = settings[Setting::http_wait_end_of_query];
     const bool enable_http_compression = settings[Setting::enable_http_compression];
     const Int64 http_zlib_compression_level = settings[Setting::http_zlib_compression_level];
-    /// `http_zlib_compression_level` is for the zlib-based methods only. Other methods have their own ranges
-    /// and meanings of levels (e.g. `lz4` switches to the slow high-compression mode starting from level 2),
-    /// so they use the generic `output_format_compression_level`.
-    auto compression_level_for_method = [&](CompressionMethod method)
-    {
-        if (method == CompressionMethod::Gzip || method == CompressionMethod::Zlib)
-            return static_cast<int>(http_zlib_compression_level);
-        return static_cast<int>(settings[Setting::output_format_compression_level]);
-    };
     /// HTTP `Content-Encoding: snappy` is standardized to use the snappy framing format,
     /// independent of the user-tunable `snappy_mode` (which controls generic `file()`/`url()` reads).
     auto snappy_mode = SnappyMode::Framed;
@@ -901,7 +896,7 @@ void HTTPHandler::processQuery(
         used_output.wrap_compressed_holder = wrapWriteBufferWithCompressionMethod(
             used_output.out.get(),
             http_response_compression_method,
-            compression_level_for_method(http_response_compression_method),
+            getContentEncodingCompressionLevel(http_response_compression_method, http_zlib_compression_level),
             0,
             snappy_mode,
             DBMS_DEFAULT_BUFFER_SIZE,
@@ -925,10 +920,13 @@ void HTTPHandler::processQuery(
         CompressionMethod response_compression_method = chooseCompressionMethod({}, response_compression_name);
         if (response_compression_method != CompressionMethod::None)
         {
+            /// The body is the query result written as a compressed file, like with `INTO OUTFILE` or the `file`
+            /// table function, so the level is `output_format_compression_level` for every method, including
+            /// `gzip` and `deflate`: `http_zlib_compression_level` is for the `Content-Encoding` above only.
             used_output.generic_compression_holder = wrapWriteBufferWithCompressionMethod(
                 used_output.out.get(),
                 response_compression_method,
-                compression_level_for_method(response_compression_method),
+                static_cast<int>(settings[Setting::output_format_compression_level]),
                 0,
                 settings[Setting::snappy_mode],
                 DBMS_DEFAULT_BUFFER_SIZE,
@@ -1027,6 +1025,8 @@ void HTTPHandler::processQuery(
         /// Apply the checksum policy before any body read, including the path-upload eof() probe.
         if (settings[Setting::http_native_compression_disable_checksumming_on_decompress])
             compressed_body->disableChecksumming();
+        if (!settings[Setting::allow_experimental_codecs_in_received_data])
+            compressed_body->refuseGatedCodecs();
         in_post_maybe_compressed = std::move(compressed_body);
     }
     else
@@ -1358,6 +1358,11 @@ void HTTPHandler::processQuery(
         if (details.format)
             response.add("X-ClickHouse-Format", *details.format);
 
+        /// A framed response has the content type of the framing format,
+        /// so the content type of the output format, which is in the payload, goes separately.
+        if (details.format_content_type)
+            response.add("X-ClickHouse-Format-Content-Type", *details.format_content_type);
+
         if (details.timezone)
             response.add("X-ClickHouse-Timezone", *details.timezone);
 
@@ -1367,7 +1372,7 @@ void HTTPHandler::processQuery(
         if (details.query_cache_entry_expires_at)
             response.add("Expires", std::format("{:%a, %d %b %Y %H:%M:%S} GMT", *details.query_cache_entry_expires_at));
 
-        /// Set Content-Disposition: attachment for binary/compressed responses, unless the handler
+        /// Set Content-Disposition: attachment for `INTO OUTFILE`, binary and compressed responses, unless the handler
         /// already configured a `Content-Disposition` header. A `predefined_query_handler` /
         /// `dynamic_query_handler` may set `Content-Disposition: inline` or a fixed filename via
         /// `http_response_headers`; that explicit contract must win over the automatic attachment,
@@ -1385,10 +1390,24 @@ void HTTPHandler::processQuery(
                 }
         bool response_is_binary = details.format && isBinaryOutputFormat(*details.format);
         bool response_is_compressed = !disposition_compression.empty();
-        if (!content_disposition_configured && (response_is_binary || response_is_compressed))
+        String out_file_name;
+        if (details.out_file)
+        {
+            out_file_name = *details.out_file;
+            if (size_t last_separator = out_file_name.find_last_of("/\\"); last_separator != String::npos)
+                out_file_name = out_file_name.substr(last_separator + 1);
+        }
+        if (!content_disposition_configured && (details.out_file || response_is_binary || response_is_compressed))
         {
             String filename;
-            if (!disposition_format_override.empty())
+            if (!out_file_name.empty())
+            {
+                /// The `INTO OUTFILE` name describes the file before the response compression.
+                filename = out_file_name;
+                if (response_is_compressed)
+                    filename += "." + disposition_compression;
+            }
+            else if (!disposition_format_override.empty())
             {
                 /// An explicit `output_format` / `format` override supersedes the path's format
                 /// extension; rebuild from the path table name (or `result`) + the override format.
@@ -1448,7 +1467,7 @@ void HTTPHandler::processQuery(
             safe.reserve(filename.size());
             for (char c : filename)
             {
-                if (isControlASCII(static_cast<unsigned char>(c)) || c == '"' || c == '\\' || c == '/')
+                if (isControlOrDeleteASCII(c) || c == '"' || c == '\\' || c == '/')
                     continue;
                 safe += c;
             }
@@ -1790,6 +1809,26 @@ try
     /// There is no support from output_format.
     /// output_format either did not faced the exception or did not support the exception writing
 
+    /// A response that was going to be a file download (`INTO OUTFILE`, a binary result, a
+    /// `Content-Disposition` from `http_response_headers`) and failed before any of the file was
+    /// written carries only the error message. Send it as a plain text page instead of the file, so a
+    /// browser shows the error rather than saving it under the file name. Chrome does not save a
+    /// response with an error status anyway, and shows its own error page instead of the message.
+    /// When the message itself is compressed as the file (the `compression` setting, the compression
+    /// in the URL path, `compress=1`), it is still that file, and stays the attachment it was
+    /// announced as. The HTTP `Content-Encoding` is not part of the file and does not matter here.
+    const auto & top_buffer = *used_output.out_maybe_compressed;
+    const bool nothing_written = top_buffer.count() == top_buffer.offset()
+        && used_output.out_holder->count() == used_output.out_holder->offset();
+    if (!response.sent() && nothing_written
+        && !used_output.generic_compression_holder && !used_output.out_compressed_holder
+        && response.has("Content-Disposition")
+        && Poco::toLower(response.get("Content-Disposition")).starts_with("attachment"))
+    {
+        response.erase("Content-Disposition");
+        response.setContentType("text/plain; charset=UTF-8");
+    }
+
     /// Send the error message into already used (and possibly compressed) stream.
     /// Note that the error message will possibly be sent after some data.
     /// Also HTTP code 200 could have already been sent.
@@ -1859,7 +1898,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         thread_trace_context->root_span.addAttribute("http.method", request.getMethod());
 
         response.setContentType("text/plain; charset=UTF-8");
-        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag");
+        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Progress,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition");
         response.set("X-ClickHouse-Server-Display-Name", server_display_name);
 
         if (!request.get("Origin", "").empty())
