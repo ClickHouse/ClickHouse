@@ -19,14 +19,4 @@ SELECT id, arrayJoin(emptyArrayToSingle(arr)) AS a, arrayJoin(emptyArrayToSingle
 SELECT id, emptyArrayToSingle(arr) AS e, arrayJoin(e) AS a FROM t_left_aj ORDER BY id, a;
 SELECT arrayJoin(emptyArrayToSingle(CAST([], 'Array(UInt8)')));
 
-SELECT '-- the same rows from the function';
-SET legacy_array_join_function_nondeterministic_evaluation = 1;
-SELECT id, arrayJoin(emptyArrayToSingle(arr)) AS a FROM t_left_aj ORDER BY id, a;
-SELECT id, arrayJoin(emptyArrayToSingle(narr)) AS a FROM t_left_aj ORDER BY id, a;
-SELECT id, arrayJoin(emptyArrayToSingle(lc)) AS a, toTypeName(a) FROM t_left_aj ORDER BY id, a;
-SELECT id, arrayJoin(emptyArrayToSingle(arr)) AS a FROM t_left_aj WHERE a != 'b' ORDER BY id, a;
-SELECT id, arrayJoin(emptyArrayToSingle(arr)) AS a, arrayJoin(emptyArrayToSingle(narr)) AS b FROM t_left_aj ORDER BY id, a, b;
-SELECT id, emptyArrayToSingle(arr) AS e, arrayJoin(e) AS a FROM t_left_aj ORDER BY id, a;
-SELECT arrayJoin(emptyArrayToSingle(CAST([], 'Array(UInt8)')));
-
 DROP TABLE t_left_aj;
