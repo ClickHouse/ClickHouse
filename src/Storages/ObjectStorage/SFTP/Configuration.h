@@ -91,6 +91,7 @@ public:
     [[nodiscard]] ObjectStorageType getType() const override { return type; }
     [[nodiscard]] std::string getTypeName() const override { return type_name; }
     [[nodiscard]] std::string getEngineName() const override { return engine_name; }
+    [[nodiscard]] SecretArgumentsSpec getSecretArgumentsSpec() const override;
 
     /// SFTP is a file system: files are listed by directory, not by a prefix of the path.
     [[nodiscard]] bool supportsPartialPathPrefix() const override { return false; }

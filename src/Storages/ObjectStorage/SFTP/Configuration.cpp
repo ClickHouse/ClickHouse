@@ -433,7 +433,7 @@ void SFTPStorageParsedArguments::fromNamedCollection(const NamedCollection & col
 
     url = collection.get<String>("url");
     if (auto filename = collection.getOrDefault<String>("filename", ""); !filename.empty())
-        url = std::filesystem::path(url) / filename;
+        url = appendFilenameToNamedCollectionURL(url, filename);
 
     format = collection.getOrDefault<String>("format", "auto");
     compression_method = collection.getOrDefault<String>("compression_method", collection.getOrDefault<String>("compression", "auto"));
@@ -589,10 +589,15 @@ StorageObjectStorageQuerySettings StorageSFTPConfiguration::getQuerySettings(con
     };
 }
 
+SecretArgumentsSpec StorageSFTPConfiguration::getSecretArgumentsSpec() const
+{
+    return sftpSecretArguments(0);
+}
+
 void StorageSFTPConfiguration::addStructureAndFormatToArgsIfNeeded(
     ASTs & args, const String & structure_, const String & format_, ContextPtr context, bool with_structure)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, getSecretArgumentsSpec(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of a named collection, add the key-value pairs `format = '...'` and `structure = '...'`
         /// at the end of the arguments to override the `auto` values.
