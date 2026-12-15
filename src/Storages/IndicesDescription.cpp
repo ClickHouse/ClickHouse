@@ -379,7 +379,7 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
         true);
 
     result_settings.clear();
-    collectResultSettings(*expr_list, expression->getActionsDAG(), context->getSettingsRef(), result_settings);
+    collectResultSettings(*expr_list, expression->getActionsDAG(), context, result_settings);
 
     sample_block = expression->getSampleBlock();
 }

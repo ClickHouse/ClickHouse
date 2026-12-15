@@ -12,6 +12,8 @@
 #include <Functions/IFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
+#include <DataTypes/FieldToDataType.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Storages/ColumnsDescription.h>
@@ -75,11 +77,30 @@ const ActionsDAG * tryGetLambdaBody(const ActionsDAG::Node & node)
     return nullptr;
 }
 
+/// `function` built for the types of its arguments if all of them are literals, e.g. `toString(1)`, otherwise nullptr.
+FunctionBasePtr tryBuildCallOfLiterals(const ASTFunction & function, const ContextPtr & context)
+{
+    ColumnsWithTypeAndName arguments;
+    if (function.arguments)
+    {
+        for (const auto & argument : function.arguments->children)
+        {
+            const auto * literal = argument->as<ASTLiteral>();
+            if (!literal)
+                return nullptr;
+            auto type = applyVisitor(FieldToDataType(), literal->value);
+            arguments.emplace_back(type->createColumnConst(1, literal->value), type, "");
+        }
+    }
+    return FunctionFactory::instance().get(function.name, context)->build(arguments);
+}
+
 }
 
 void collectResultSettings(
-    const IAST & ast, const ActionsDAG & dag, const Settings & settings, std::vector<ResultSettingsOfExpression> & result_settings)
+    const IAST & ast, const ActionsDAG & dag, const ContextPtr & context, std::vector<ResultSettingsOfExpression> & result_settings)
 {
+    const Settings & settings = context->getSettingsRef();
     const NodesByName nodes = getNodesByName(dag);
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
@@ -115,8 +136,15 @@ void collectResultSettings(
         {
             if (const auto * registered = FunctionFactory::instance().tryGetResultSettings(function->name))
             {
-                /// A call folded into a constant has no node to ask, so all its declared settings count.
                 const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
+                /// A call folded into a constant has no node to ask. With only literal arguments it is built again, as the analyzer
+                /// built it to fold it, and otherwise all its declared settings count.
+                FunctionBasePtr folded;
+                if (!built)
+                {
+                    folded = tryBuildCallOfLiterals(*function, context);
+                    built = folded.get();
+                }
                 const String & expression = enclosing.back()->result_name;
                 auto entry = std::ranges::find(result_settings, expression, &ResultSettingsOfExpression::expression);
                 for (size_t i = 0; i < registered->settings.size(); ++i)
@@ -171,10 +199,10 @@ void collectResultSettings(
     visit(ast, nullptr, nullptr);
 }
 
-void collectResultSettings(const IAST & ast, const ActionsDAG & dag, const Settings & settings, SettingsChanges & result_settings)
+void collectResultSettings(const IAST & ast, const ActionsDAG & dag, const ContextPtr & context, SettingsChanges & result_settings)
 {
     std::vector<ResultSettingsOfExpression> of_expressions;
-    collectResultSettings(ast, dag, settings, of_expressions);
+    collectResultSettings(ast, dag, context, of_expressions);
     for (const auto & entry : of_expressions)
         for (const auto & change : entry.settings)
             if (!result_settings.tryGet(change.name))
@@ -356,7 +384,7 @@ KeyDescription KeyDescription::getKeyFromAST(
         result.sample_block = std::move(analyzed.sample_block);
 
         /// No call is erased by constant folding in the AST yet.
-        collectResultSettings(*expr, result.expression->getActionsDAG(), context->getSettingsRef(), result.result_settings);
+        collectResultSettings(*expr, result.expression->getActionsDAG(), context, result.result_settings);
     }
 
     /// Reject wildcards / column matchers in key expressions: the Analyzer expands

@@ -94,6 +94,7 @@ namespace Setting
 {
     extern const SettingsBool cast_ipv4_ipv6_default_on_conversion_error;
     extern const SettingsBool cast_keep_nullable;
+    extern const SettingsTimezone session_timezone;
     extern const SettingsBool cast_string_to_dynamic_use_inference;
     extern const SettingsBool cast_string_to_variant_use_inference;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
@@ -4149,6 +4150,16 @@ public:
     {
         if (arguments.empty())
             return true;
+        /// Only the result of a `Dynamic` or `Variant` value is made `Nullable` by it: these functions keep a `Nullable` anyway.
+        if (setting == FunctionResultSetting(Setting::cast_keep_nullable))
+        {
+            const auto type = removeLowCardinality(arguments[0]);
+            return isDynamic(*type) || isVariant(*type);
+        }
+        /// `toString(dt, tz)` writes the time in the given time zone.
+        if constexpr (std::is_same_v<Name, NameToString>)
+            if (setting == FunctionResultSetting(Setting::session_timezone) && arguments.size() >= 2)
+                return false;
         /// `toUnixTimestamp` returns a number, but parses text into a `DateTime` with the implicit time zone.
         if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
             return conversionResultDependsOnSetting(setting, arguments[0], make_intrusive<DataTypeDateTime>(), /*creates_result_type=*/ false);

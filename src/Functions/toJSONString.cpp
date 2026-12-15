@@ -16,8 +16,6 @@ namespace DB
 {
 namespace Setting
 {
-    extern const SettingsString bool_false_representation;
-    extern const SettingsString bool_true_representation;
     extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
     extern const SettingsDateTimeOutputFormat date_time_output_format;
     extern const SettingsIntervalOutputFormat interval_output_format;
@@ -53,7 +51,7 @@ namespace
             Setting::output_format_json_skip_null_value_in_named_tuples, Setting::output_format_json_validate_utf8,
             Setting::output_format_json_map_as_array_of_tuples, Setting::output_format_json_pretty_print, Setting::date_time_output_format,
             Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
-            Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
+            Setting::output_format_decimal_trailing_zeros,
             Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,
             Setting::output_format_trim_fixed_string, Setting::type_json_skip_null_typed_paths, Setting::json_type_escape_dots_in_keys,
             Setting::session_timezone};
@@ -72,23 +70,66 @@ namespace
 
         [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
-        /// `session_timezone` writes only a time without an explicit time zone, and the spellings of `Bool` only a `Bool`. A `Dynamic`,
-        /// `Variant` or `JSON` value can hold either.
+        /// Each setting changes how values of some types are written, e.g. `output_format_float_precision` a float. A `Dynamic`,
+        /// `Variant` or `JSON` value can hold any of them.
         [[nodiscard]] bool resultDependsOnSetting(
             const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
         {
             if (arguments.empty())
                 return true;
-            auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
-            if (setting == FunctionResultSetting(Setting::session_timezone))
+            auto is = [&](auto && predicate)
+            {
                 return anyInTypeTree(*arguments[0], [&](const IDataType & type)
+                    { return isDynamic(type) || isVariant(type) || isObject(type) || predicate(type); });
+            };
+            auto is_64bit_integer = [](const IDataType & type)
+            {
+                const WhichDataType which(type);
+                return which.isInt64() || which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256();
+            };
+            auto is_text = [](const IDataType & type) { return isStringOrFixedString(type) || isEnum(type); };
+            auto is_composite = [](const IDataType & type) { return isArray(type) || isTuple(type) || isMap(type); };
+
+            if (setting == FunctionResultSetting(Setting::session_timezone))
+                return is([](const IDataType & type)
                 {
                     const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
-                    return may_hold_any(type) || (time_zone && !time_zone->hasExplicitTimeZone());
+                    return time_zone && !time_zone->hasExplicitTimeZone();
                 });
-            if (setting == FunctionResultSetting(Setting::bool_true_representation)
-                || setting == FunctionResultSetting(Setting::bool_false_representation))
-                return anyInTypeTree(*arguments[0], [&](const IDataType & type) { return may_hold_any(type) || type.getName() == "Bool"; });
+            if (setting == FunctionResultSetting(Setting::date_time_output_format))
+                return is([](const IDataType & type) { return isDateTime(type) || isDateTime64(type); });
+            if (setting == FunctionResultSetting(Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands))
+                return is([](const IDataType & type) { return isDateTime64(type) || isTime64(type); });
+            if (setting == FunctionResultSetting(Setting::interval_output_format))
+                return is([](const IDataType & type) { return isInterval(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_64bit_integers))
+                return is(is_64bit_integer);
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_64bit_floats))
+                return is([](const IDataType & type) { return WhichDataType(type).isFloat64(); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_denormals)
+                || setting == FunctionResultSetting(Setting::output_format_float_precision))
+                return is([](const IDataType & type) { return isFloat(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_decimals)
+                || setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
+                return is([](const IDataType & type) { return isDecimal(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal))
+                return is([](const IDataType & type) { return isDecimal(type) || isFloat(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
+                return is([](const IDataType & type) { return isFixedString(type); });
+            /// Names of tuple elements and keys of maps are text too.
+            if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes)
+                || setting == FunctionResultSetting(Setting::output_format_json_validate_utf8))
+                return is([&](const IDataType & type) { return is_text(type) || isTuple(type) || isMap(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_named_tuples_as_objects)
+                || setting == FunctionResultSetting(Setting::output_format_json_skip_null_value_in_named_tuples))
+                return is([](const IDataType & type) { return isTuple(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_map_as_array_of_tuples))
+                return is([](const IDataType & type) { return isMap(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_pretty_print))
+                return is(is_composite);
+            if (setting == FunctionResultSetting(Setting::type_json_skip_null_typed_paths)
+                || setting == FunctionResultSetting(Setting::json_type_escape_dots_in_keys))
+                return is([](const IDataType &) { return false; });
             return true;
         }
 

@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/Context.h>
@@ -84,6 +85,15 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return Generator::getNumberOfArguments(); }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return Generator::getArgumentsThatAreAlwaysConstant(); }
+
+    /// `splitby_max_substrings_includes_remaining_string` applies only with the optional `max_substrings` after the string.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        if (setting == FunctionResultSetting(Setting::splitby_max_substrings_includes_remaining_string))
+            return arguments.size() > Generator::strings_argument_position + 1;
+        return true;
+    }
 
     /// Per-Generator opt-in to declarative signatures: when the Generator defines a
     /// `signature` static member the framework uses it for type checking and return-type

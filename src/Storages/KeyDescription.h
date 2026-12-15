@@ -32,10 +32,10 @@ struct ResultSettingsOfExpression
 
 /// Adds the result settings that apply to the functions called in `ast`, the expression of `dag`, with their values in `settings`.
 void collectResultSettings(
-    const IAST & ast, const ActionsDAG & dag, const Settings & settings, std::vector<ResultSettingsOfExpression> & result_settings);
+    const IAST & ast, const ActionsDAG & dag, const ContextPtr & context, std::vector<ResultSettingsOfExpression> & result_settings);
 
 /// The same, merged for the whole expression.
-void collectResultSettings(const IAST & ast, const ActionsDAG & dag, const Settings & settings, SettingsChanges & result_settings);
+void collectResultSettings(const IAST & ast, const ActionsDAG & dag, const ContextPtr & context, SettingsChanges & result_settings);
 
 /// Whether `settings` sets any of `result_settings` to another value.
 bool resultSettingsChanged(const SettingsChanges & result_settings, const Settings & settings);
