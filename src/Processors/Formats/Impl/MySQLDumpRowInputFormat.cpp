@@ -685,16 +685,16 @@ void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_st
 {
     if (auto * low_cardinality_column = typeid_cast<ColumnLowCardinality *>(&column))
     {
-        quoted_value.clear();
-        readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ false);
+        PaddedPODArray<UInt8> value;
+        readQuotedBytes(*in, value, /*is_bit_value=*/ false);
         if (fixed_string_size)
-            SerializationFixedString::alignStringLength(fixed_string_size, quoted_value, 0);
-        low_cardinality_column->insertData(reinterpret_cast<const char *>(quoted_value.data()), quoted_value.size());
+            SerializationFixedString::alignStringLength(fixed_string_size, value, 0);
+        low_cardinality_column->insertData(reinterpret_cast<const char *>(value.data()), value.size());
         return;
     }
 
     auto * nullable_column = typeid_cast<ColumnNullable *>(&column);
-    IColumn & nested_column = nullable_column ? nullable_column->getNestedColumn() : column;
+    IColumn & nested_column = nullable_column ? nullable_column->getNestedColumnNoMaterialize() : column;
     auto & chars = fixed_string_size ? assert_cast<ColumnFixedString &>(nested_column).getChars()
                                      : assert_cast<ColumnString &>(nested_column).getChars();
     const size_t old_size = chars.size();
@@ -712,7 +712,8 @@ void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_st
 
     if (!fixed_string_size)
         assert_cast<ColumnString &>(nested_column).getOffsets().push_back(chars.size());
-    if (nullable_column)
+    /// A Nullable column without a null map has no NULLs, so a non-NULL value needs no entry in it.
+    if (nullable_column && nullable_column->hasNullMap())
         nullable_column->getNullMapData().push_back(false);
 }
 
