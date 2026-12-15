@@ -302,6 +302,15 @@ public:
         }
     }
 
+    /// The result of a comparison holds the value 1 where the comparison is true. It has the bit widths of the compared
+    /// vectors, so that it adds and scales like them, with 2 integer bits at least, so that 1 is not the sign bit.
+    void initializeComparisonResult(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs)
+    {
+        initialize(
+            std::max<UInt32>({2, lhs.integer_bit_num, rhs.integer_bit_num}),
+            std::max(lhs.fraction_bit_num, rhs.fraction_bit_num));
+    }
+
     /// The two outcomes of `initializeFromVectorAndValue` of `BSINumericIndexedVector`: the vector, which is initialized
     /// and empty, gets all indexes of `rhs`, with a value of zero or with a value that is not zero.
     /// `scaled_value` is the value in the fixed-point representation of this vector.
@@ -1325,7 +1334,7 @@ public:
 
     static void pointwiseEqual(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, rhs);
         res.getDataArrayAt(res.fraction_bit_num)->rb_or(*pointwiseEqual(lhs, rhs));
     }
 
@@ -1336,7 +1345,7 @@ public:
      */
     static void pointwiseNotEqual(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, rhs);
 
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
 
@@ -1477,7 +1486,7 @@ public:
 
     static void pointwiseLess(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, rhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm = pointwiseLess(lhs, rhs);
     }
@@ -1492,7 +1501,7 @@ public:
         auto lt_bm = pointwiseLess(lhs, rhs);
         auto eq_bm = pointwiseEqual(lhs, rhs);
 
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, rhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm->rb_or(*lt_bm);
         res_bm->rb_or(*eq_bm);
@@ -1504,7 +1513,7 @@ public:
      */
     static void pointwiseGreater(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, rhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm = pointwiseLess(rhs, lhs);
     }
@@ -1519,7 +1528,7 @@ public:
         auto gt_bm = pointwiseLess(rhs, lhs);
         auto eq_bm = pointwiseEqual(lhs, rhs);
 
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, rhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm->rb_or(*gt_bm);
         res_bm->rb_or(*eq_bm);
@@ -2037,7 +2046,7 @@ public:
     static void pointwiseEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
     {
         checkValidValue(rhs);
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, lhs);
         res.getDataArrayAt(res.fraction_bit_num)->rb_or(*pointwiseEqual(lhs, rhs));
     }
 
@@ -2069,7 +2078,7 @@ public:
      */
     static void pointwiseLess(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
     {
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, lhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm = pointwiseLess(lhs, rhs);
     }
@@ -2084,7 +2093,7 @@ public:
         auto lt_bm = pointwiseLess(lhs, rhs);
         auto eq_bm = pointwiseEqual(lhs, rhs);
 
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, lhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm->rb_or(*lt_bm);
         res_bm->rb_or(*eq_bm);
@@ -2096,7 +2105,7 @@ public:
      */
     static void pointwiseGreater(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
     {
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, lhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
 
         BSINumericIndexedVector rhs_vec;
@@ -2116,7 +2125,7 @@ public:
         auto gt_bm = pointwiseLess(rhs_vec, lhs);
         auto eq_bm = pointwiseEqual(lhs, rhs);
 
-        res.initialize(2, 0);
+        res.initializeComparisonResult(lhs, lhs);
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
         res_bm->rb_or(*gt_bm);
         res_bm->rb_or(*eq_bm);

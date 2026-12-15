@@ -213,3 +213,38 @@ select arrayJoin([
 
 
 DROP TABLE IF EXISTS uin_value_details;
+
+select 'TEST arithmetic on the results of comparisons';
+WITH numericIndexedVectorPointwiseEqual(numericIndexedVectorBuild(map(1::UInt32, 5::Int32, 2::UInt32, 7::Int32)), 5) AS m
+SELECT
+    numericIndexedVectorToMap(m),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(m, m)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(m, 3)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(m, 10));
+WITH numericIndexedVectorPointwiseGreater(numericIndexedVectorBuild(map(1::UInt32, 5::Float64, 2::UInt32, 7::Float64)), 6) AS m
+SELECT
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(m, m)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(m, 2.5));
+WITH numericIndexedVectorPointwiseEqual(numericIndexedVectorBuild(map(1::UInt32, 5::UInt32)), 5) AS m
+SELECT numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseAdd(m, m), numericIndexedVectorPointwiseAdd(m, m)));
+-- Every comparison, with a vector and with a scalar: the result added to itself.
+WITH
+    numericIndexedVectorBuild(map(1::UInt32, 1::Int32, 2::UInt32, 2::Int32, 3::UInt32, 3::Int32)) AS a,
+    numericIndexedVectorBuild(map(1::UInt32, 2::Int32, 2::UInt32, 2::Int32, 3::UInt32, 2::Int32)) AS b
+SELECT arrayJoin([
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseEqual(a, b), numericIndexedVectorPointwiseEqual(a, b))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseNotEqual(a, b), numericIndexedVectorPointwiseNotEqual(a, b))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseLess(a, b), numericIndexedVectorPointwiseLess(a, b))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseLessEqual(a, b), numericIndexedVectorPointwiseLessEqual(a, b))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseGreater(a, b), numericIndexedVectorPointwiseGreater(a, b))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseGreaterEqual(a, b), numericIndexedVectorPointwiseGreaterEqual(a, b))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseEqual(a, 2), numericIndexedVectorPointwiseEqual(a, 2))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseNotEqual(a, 2), numericIndexedVectorPointwiseNotEqual(a, 2))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseLess(a, 2), numericIndexedVectorPointwiseLess(a, 2))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseLessEqual(a, 2), numericIndexedVectorPointwiseLessEqual(a, 2))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseGreater(a, 2), numericIndexedVectorPointwiseGreater(a, 2))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseGreaterEqual(a, 2), numericIndexedVectorPointwiseGreaterEqual(a, 2)))
+]);
+-- Merging the results of a comparison over rows counts the rows where it holds.
+SELECT numericIndexedVectorToMap(groupNumericIndexedVectorMergeState(m)), groupNumericIndexedVectorMerge(m)
+FROM (SELECT numericIndexedVectorPointwiseGreater(numericIndexedVectorBuild(map(1::UInt32, toInt32(number), 2::UInt32, 10::Int32)), 0) AS m FROM numbers(3));
