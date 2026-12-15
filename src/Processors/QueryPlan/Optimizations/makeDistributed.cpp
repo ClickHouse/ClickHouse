@@ -454,8 +454,8 @@ getReasonPlanCannotBeDistributed(QueryPlan::Node & root, const QueryPlanOptimiza
     if (!query_context)
         return PreformattedMessage::create("make_distributed_plan requires a query context, and the plan is built outside of a query");
 
-    /// A process without an enabled stateless worker client (e.g. `clickhouse-client` evaluating a subquery of `INSERT ... VALUES`)
-    /// has no workers for the default cluster. An explicitly named cluster is refused when its workers are resolved.
+    /// A process without an enabled stateless worker client (e.g. `clickhouse-client`) has no workers for the default cluster.
+    /// An explicitly named cluster is refused later, when its workers are resolved.
     if (!optimization_settings.distributed_plan_execute_locally
         && query_context->getSettingsRef()[Setting::distributed_plan_worker_cluster].value.empty()
         && !query_context->getConfigRef().getBool("stateless_worker_client.enabled", false))
