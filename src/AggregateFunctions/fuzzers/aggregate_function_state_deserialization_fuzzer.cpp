@@ -169,10 +169,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         ///   example: quantile(0.5), Float64
         /// - the serialized aggregation state,
         /// - optionally, a second serialized state right after the first one.
-        /// The states are read with the version of the type, as a column of this type reads them.
-        /// The first state is merged with itself, and with the second one in both orders, each time into a new state,
-        /// as `arrayReduce('<f>Merge', ...)` does. The first state and the merged ones are serialized, as a column of
-        /// this type writes them, and finalized, as `finalizeAggregation` does.
+        /// The states are read and written with the version of the type, as a column of this type does. The first state
+        /// is merged with itself, and with the second one in both orders, each time into a new state. The first state and
+        /// the merged ones are serialized and finalized, as `finalizeAggregation` does.
 
         /// Compile the code as follows:
         ///   mkdir build_asan_fuzz
