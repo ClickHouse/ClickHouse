@@ -37,10 +37,10 @@ id:2000/2000
 array, tuple and map columns get no sketch, the primitive columns beside them do
 id:2000/2000 s:20/20
 expire_snapshots removes the statistics of the expired snapshots
-deleted_statistics_files_count	2
-statistics entries: 1
-statistics files: 1
-id:1 s:151/151 d:76/76 n:31/31 dec:301/301 ts:602/602 f:753/753 b:2/2
+deleted_statistics_files_count	1
+statistics entries: 0
+statistics files: 0
+no statistics
 expire_snapshots keeps a statistics file that holds the deletion vectors of a retained snapshot, deletes one of an expired snapshot once
 injected statistics entries: 2
 deleted_position_delete_files_count	1

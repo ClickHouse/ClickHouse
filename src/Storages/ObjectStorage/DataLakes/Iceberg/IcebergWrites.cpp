@@ -767,7 +767,7 @@ void IcebergWriteSession::commitWriters(
         total_chunks_size = 0;
         committed = false;
         manifest_entries_in_storage.clear();
-        statistics_file_path.reset();
+        statistics_files = {};
         written_manifests.clear();
 
         for (auto * partition_writer : writers_to_commit)
@@ -811,7 +811,7 @@ void IcebergWriteSession::commitWriters(
                 }
                 writers_to_commit.clear();
                 manifest_entries_in_storage.clear();
-                statistics_file_path.reset();
+                statistics_files = {};
                 committed_any_snapshot = true;
                 return;
             }
@@ -896,15 +896,15 @@ void IcebergWriteSession::removeManifests()
         }
     }
 
-    if (statistics_file_path)
+    if (statistics_files.written)
     {
         try
         {
-            object_storage->removeObjectIfExists(StoredObject(*statistics_file_path));
+            object_storage->removeObjectIfExists(StoredObject(*statistics_files.written));
         }
         catch (...)
         {
-            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", *statistics_file_path));
+            tryLogCurrentException(log, fmt::format("Best-effort cleanup failed for {}", *statistics_files.written));
         }
     }
 }
@@ -1157,8 +1157,8 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         best_effort_remove(storage_manifest_list_name);
         for (const auto & rewritten_manifest_path : rewritten_parent_manifests.paths)
             best_effort_remove(resolver.resolve(rewritten_manifest_path));
-        if (statistics_file_path)
-            best_effort_remove(*statistics_file_path);
+        if (statistics_files.written)
+            best_effort_remove(*statistics_files.written);
         if (manifests_merged_from_parent)
             removeWrittenManifests();
     };
@@ -1305,7 +1305,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
         }
 
         if (write_column_sketches)
-            statistics_file_path = writeIcebergTableStatisticsNdv(
+            statistics_files = writeIcebergTableStatisticsNdv(
                 sketches, /*union_with_parent=*/ true, metadata, new_snapshot, filename_generator, resolver, object_storage,
                 context);
 
@@ -1358,6 +1358,7 @@ bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<Iceb
                 return false;
             }
             committed = true;
+            removeReplacedIcebergStatisticsNdvFile(statistics_files, object_storage);
         }
 
         /// Invalidate the cache so the next reader gets the latest version, which a concurrent catalog update may have changed.

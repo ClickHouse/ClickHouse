@@ -234,7 +234,9 @@ local_query "CREATE TABLE t_nested (id Int64, a Array(Int32), t Tuple(x Int32, y
 stats t_nested "id s"
 
 echo "expire_snapshots removes the statistics of the expired snapshots"
-run t_insert "INSERT INTO t_insert $(values 30000 100); ALTER TABLE t_insert EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1);" \
+# With the setting off the last insert keeps the entry of its parent, which expires.
+run t_insert "INSERT INTO t_insert SETTINGS iceberg_write_table_statistics_ndv = 0 $(values 30000 100);
+    ALTER TABLE t_insert EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1);" \
     | grep statistics
 metadata=$(find "${WORK_DIR}/t_insert/metadata/" -name '*.metadata.json' | sort -V | tail -n 1)
 echo "statistics entries: $(local_query "SELECT length(JSONExtractArrayRaw(json, 'statistics')) FROM file('${metadata}', 'JSONAsString')")"

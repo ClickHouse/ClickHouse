@@ -740,7 +740,7 @@ static bool writeConsolidatedManifestFile(
     Iceberg::Snapshot snapshot(metadata_object, new_snapshot.snapshot, new_snapshot.manifest_list_path);
 
     const bool write_statistics = shouldWriteIcebergTableStatisticsNdv(context, catalog);
-    std::optional<String> statistics_file_path;
+    IcebergStatisticsNdvFiles statistics_files;
 
     /// Cleanup for both commit conflict and exceptions; paths are tracked before writeObject so partially-created objects are removed (removeObjectIfExists tolerates missing objects).
     auto cleanup = [&]()
@@ -764,11 +764,11 @@ static bool writeConsolidatedManifestFile(
         {
             tryLogCurrentException(log, "Failed to remove orphaned manifest list during cleanup");
         }
-        if (statistics_file_path)
+        if (statistics_files.written)
         {
             try
             {
-                object_storage->removeObjectIfExists(StoredObject(*statistics_file_path));
+                object_storage->removeObjectIfExists(StoredObject(*statistics_files.written));
             }
             catch (...)
             {
@@ -792,7 +792,7 @@ static bool writeConsolidatedManifestFile(
 
         /// A manifest-only rewrite keeps every row.
         if (write_statistics)
-            statistics_file_path = writeIcebergTableStatisticsNdv(
+            statistics_files = writeIcebergTableStatisticsNdv(
                 /*column_sketches=*/ nullptr, /*union_with_parent=*/ true, metadata_object, new_snapshot.snapshot, generator,
                 path_resolver, object_storage, context);
 
@@ -852,6 +852,7 @@ static bool writeConsolidatedManifestFile(
         cleanup();
         throw;
     }
+    removeReplacedIcebergStatisticsNdvFile(statistics_files, object_storage);
 
     LOG_INFO(log, "Successfully created {} consolidated manifest file(s) covering {} data files",
              rewritten.paths.size(), total_data_files);
@@ -1179,7 +1180,7 @@ static bool writeMetadataFiles(
             current != snapshot_id_to_snapshot.end())
             statistics_file_path = writeIcebergTableStatisticsNdv(
                 column_sketches, /*union_with_parent=*/ false, metadata_object, current->second, plan.generator, path_resolver,
-                object_storage, context);
+                object_storage, context).written;
 
     {
         std::string json_representation = stringifyJSON(metadata_object, 4);

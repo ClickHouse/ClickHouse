@@ -41,3 +41,21 @@ find "${WORK_DIR}/table" -type f | sort > "${WORK_DIR}/after"
 diff -u "${WORK_DIR}/before" "${WORK_DIR}/after"
 echo "remaining statistics: $(find "${WORK_DIR}/table" -name '*.stats' | wc -l)"
 local_query "CREATE TABLE t ENGINE = IcebergLocal('${WORK_DIR}/table/'); SELECT id FROM t;"
+
+# A sibling entry without `statistics-path` makes the reference check throw after the file is written.
+metadata=$(find "${WORK_DIR}/table/metadata" -name '*.metadata.json' | sort -V | tail -n 1)
+python3 - "${metadata}" <<'EOF'
+import json, sys
+metadata = json.load(open(sys.argv[1]))
+metadata['statistics'].append({'snapshot-id': 1, 'file-size-in-bytes': 1, 'file-footer-size-in-bytes': 1, 'blob-metadata': []})
+json.dump(metadata, open(sys.argv[1], 'w'))
+EOF
+if local_query "
+    CREATE TABLE t ENGINE = IcebergLocal('${WORK_DIR}/table/');
+    SYSTEM ENABLE FAILPOINT iceberg_writes_cleanup;
+    INSERT INTO t VALUES (3);" 2> "${WORK_DIR}/error.log"; then
+    echo "Expected the insert to fail"
+    exit 1
+fi
+grep -qF 'Failpoint for cleanup enabled' "${WORK_DIR}/error.log"
+echo "remaining statistics after a throw in the reference check: $(find "${WORK_DIR}/table" -name '*.stats' | wc -l)"
