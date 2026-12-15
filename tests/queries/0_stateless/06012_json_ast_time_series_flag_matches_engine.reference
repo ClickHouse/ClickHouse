@@ -1,4 +1,0 @@
-"is_time_series_table":true
-'is_time_series_table' that does not match its engine
-ATTACH with a full definition is not supported for a TimeSeries table with inner tables
-0
