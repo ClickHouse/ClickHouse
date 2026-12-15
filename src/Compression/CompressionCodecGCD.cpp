@@ -9,7 +9,7 @@
 #include <base/extended_types.h>
 #include <base/unaligned.h>
 
-#include <boost/integer/common_factor.hpp>
+#include <Common/greatestCommonDivisor.h>
 #include <libdivide-config.h>
 #include <libdivide.h>
 #include <base/sanitizer_defs.h>
@@ -121,7 +121,7 @@ void NO_SANITIZE_UNSIGNED_OVERFLOW compressDataForType(const char * source, UInt
     {
         T val = unalignedLoad<T>(cur_source);
         T magnitude = toMagnitude(val);
-        gcd = (cur_source == source) ? magnitude : boost::integer::gcd(gcd, magnitude);
+        gcd = (cur_source == source) ? magnitude : greatestCommonDivisor(gcd, magnitude);
         cur_source += sizeof(T);
     }
 
