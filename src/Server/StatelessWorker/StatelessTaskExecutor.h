@@ -2,6 +2,7 @@
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Server/StatelessWorker/StatelessWorkerProtocol.h>
 #include <IO/Progress.h>
+#include <Common/CurrentMetrics.h>
 #include <Common/ThreadPool.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -18,14 +19,20 @@
 #include <mutex>
 #include <optional>
 
+namespace CurrentMetrics
+{
+    extern const Metric StatelessWorkerOpenQueries;
+}
+
 namespace DB
 {
 
+class QueryStatus;
 
 class StatelessTaskExecutor
 {
 public:
-    StatelessTaskExecutor(size_t max_threads, size_t max_free_threads, size_t queue_size);
+    explicit StatelessTaskExecutor(size_t max_queries_);
     virtual ~StatelessTaskExecutor();
 
     enum Result
@@ -66,7 +73,8 @@ public:
 
     /// Opens the query `unique_query_id` on this worker and returns the token its tasks start under: a new one on every call, so a
     /// retried open leaves the earlier entry unused until it expires. A query not renewed for `lease_ms` is cancelled and dropped.
-    String openQuery(const String & unique_query_id, UInt64 lease_ms);
+    /// Nullopt when `max_queries` queries are open here already.
+    std::optional<String> openQuery(const String & unique_query_id, UInt64 lease_ms);
 
     enum class StartResult
     {
@@ -98,7 +106,8 @@ public:
     QueryStatuses getStatuses(const String & unique_query_id, const String & token, UInt64 wait_milliseconds, const Strings & acknowledged);
     /// Closes the token to new starts and cancels its tasks; an unknown token is ignored.
     void cancelQuery(const String & unique_query_id, const String & token);
-    /// Closes the token, cancels its tasks still running and drops it once they have ended; an unknown token is ignored.
+    /// Closes the token, cancels its tasks still running and drops it once they have ended, which frees its `max_queries` slot; an
+    /// unknown token is ignored.
     void cleanupQuery(const String & unique_query_id, const String & token);
 
     void shutdown();
@@ -115,6 +124,22 @@ private:
         mutable std::mutex mutex;
         std::optional<TaskFailure> failure TSA_GUARDED_BY(mutex);
     };
+
+    /// Cancels a task: the flag covers the time before the task's process-list entry exists, the entry's query the rest.
+    class TaskCancellation
+    {
+    public:
+        void cancel();
+        /// Publishes the running task's query; false when the task was cancelled before, so it must not run.
+        bool setQuery(std::weak_ptr<QueryStatus> query_);
+
+    private:
+        std::mutex mutex;
+        bool cancelled TSA_GUARDED_BY(mutex) = false;
+        std::weak_ptr<QueryStatus> query TSA_GUARDED_BY(mutex);
+    };
+
+    using TaskCancellationPtr = std::shared_ptr<TaskCancellation>;
 
     /// Not guarded by `tasks_mutex`: the task sets it, and `shutdown` holds that mutex while it waits for the tasks.
     class LogsQueueSlot
@@ -152,7 +177,7 @@ private:
         /// Fulfilled when the task ends: with nothing on success, with the failure otherwise.
         std::shared_future<std::optional<TaskFailure>> completion_future;
         std::shared_ptr<FailureSlot> failure = std::make_shared<FailureSlot>();
-        std::shared_ptr<std::atomic<bool>> cancelled = std::make_shared<std::atomic<bool>>(false);
+        TaskCancellationPtr cancellation = std::make_shared<TaskCancellation>();
         std::shared_ptr<Progress> progress = std::make_shared<Progress>();
         /// What the coordinator asked to collect for this task.
         TaskCollectors collectors;
@@ -179,6 +204,9 @@ private:
     void scheduleTask(const String & unique_task_id, TaskStatePtr task_state, TaskPromisePtr task_promise,
         DistributedQueryTaskDescription task_description_, const String & unique_query_id, OpenTelemetry::TracingContext trace_context_);
 
+    /// The most queries open on this worker at once.
+    const size_t max_queries;
+    /// One thread per task up to the global pool's size, so a task never queues behind a running one.
     ThreadPool thread_pool;
 
     /// A query open on this worker under one token. Only `openQuery` creates one, so a start under an unknown token is refused
@@ -195,6 +223,7 @@ private:
         /// Every task started under the token. An erased task stays as null, so a repeated start is ignored.
         UnorderedMapWithMemoryTracking<String, TaskStatePtr> tasks;
         QueryWakeupPtr wakeup = std::make_shared<QueryWakeup>();
+        CurrentMetrics::Increment metric_increment{CurrentMetrics::StatelessWorkerOpenQueries};
     };
 
     /// The entry of `token` if it belongs to `unique_query_id` and is not released, nullptr otherwise.
@@ -202,8 +231,9 @@ private:
 
     static void renewLocked(QueryEntry & query);
 
-    /// Closes the query to new starts and cancels its tasks. Returns the tasks cancelled.
-    size_t closeQueryLocked(QueryEntry & query) TSA_REQUIRES(tasks_mutex);
+    /// Closes the query to new starts and appends the cancellations of its tasks to `cancellations`, which the caller reserves for
+    /// them, so nothing throws once the query is closed.
+    void closeQueryLocked(QueryEntry & query, VectorWithMemoryTracking<TaskCancellationPtr> & cancellations) TSA_REQUIRES(tasks_mutex);
 
     /// Whether a status poll of the query replies at once: one of its tasks has ended, or has failed and the failure is not reported.
     bool hasUrgentNewsLocked(const QueryEntry & query) TSA_REQUIRES(tasks_mutex);

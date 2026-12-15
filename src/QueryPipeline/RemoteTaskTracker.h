@@ -46,8 +46,11 @@ public:
     /// Never runs after `cancel`: `start` and `cleanup` both hold the source's `executor_mutex`.
     void registerTask(const String & stage_name, RunningTaskInfo task_info);
 
-    /// Marks a registered task whose worker accepted its batch, so the teardown waits for its end.
-    void markStarted(const String & task_name);
+    /// Marks the tasks of a batch as sent; false, and nothing marked, once `cancel` has started, so the batch is not sent.
+    bool markSent(const Strings & task_ids);
+
+    /// Marks the tasks of a batch the worker accepted, so the teardown waits for their final statuses.
+    void markAccepted(const Strings & task_ids);
 
     /// Records that the query is open under `token` on the worker, starts polling the worker, and returns the token its tasks
     /// start under there: the endpoint's first one. Nothing once `cancel` started; the caller cleans up a token not returned.
@@ -55,12 +58,15 @@ public:
 
     [[nodiscard]] bool cancelStarted();
 
+    /// Throws when the query is cancelled or over its time limit.
+    void checkCancelled();
+
     /// Wait for all tasks of the stage to finish
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms);
 
-    /// Tears the query down on its workers, once: `cancel_query` to each worker with tasks that have not ended, a wait of at most
-    /// `TEARDOWN_WAIT_MS` for the polls to get the final statuses of its started tasks, then the end of the polls and
-    /// `cleanup_query` to every worker the query was opened on.
+    /// Tears the query down on its workers, once: `cancel_query` to each worker with sent tasks that have not ended, a wait of at
+    /// most `TEARDOWN_WAIT_MS` for the polls to get the final statuses of the accepted ones, then the end of the polls and
+    /// `cleanup_query` to every worker the query was opened on. The requests go to the workers in parallel.
     void cancel();
 
     /// Applies a status of the task: forwards its progress and logs, records its failure, and counts it finished, which wakes
@@ -68,14 +74,27 @@ public:
     bool applyTaskUpdate(const String & unique_task_id, DistributedQueryTaskStatus update);
 
 private:
+    /// A task's status as its worker reports it.
+    enum class WorkerTaskStatus : uint8_t
+    {
+        Running,
+        Failing,
+        Finished,
+        Failed,
+    };
+
+    /// Throws on a status this coordinator does not know.
+    static WorkerTaskStatus parseWorkerTaskStatus(const String & status);
+
+    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
+    static bool isStatusEnded(WorkerTaskStatus status);
+
     /// Records a failed or failing status under the worker's error code, so the client sees it and the record can rank it. A
     /// failing task reports its failure on every poll until it ends, but it is recorded once.
     void recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status);
 
     /// Logs the exception, records it as the query's failure and requests cancellation, so `checkCancelled` throws it.
     void recordFailure(std::exception_ptr exception);
-
-    void checkCancelled();
 
     /// Pushes a warning to the client under the task's id.
     void pushInitiatorLogLine(const String & query_id, const String & text);
@@ -91,9 +110,6 @@ private:
     bool pollingStopped();
 
     void stopPolling(const String & endpoint_uri);
-
-    /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
-    static bool isTerminalTaskStatus(const String & status);
 
     void setTaskFinished(const String & stage_name);
 
@@ -116,6 +132,7 @@ private:
 
     using StageInfoPtr = std::shared_ptr<StageInfo>;
 
+    const size_t workers_count;
     const String unique_query_id;
     const UInt64 query_lease_ms;
     ContextPtr context;
@@ -123,14 +140,24 @@ private:
 
     std::mutex lock;
     UnorderedMapWithMemoryTracking<String, StageInfoPtr> all_stages TSA_GUARDED_BY(lock);
+    /// Where the batch of a task is: queued, handed to the worker client, so the task can be on the worker, or accepted by the
+    /// worker, so its status poll reports the task.
+    enum class Dispatch : uint8_t
+    {
+        Queued,
+        Sent,
+        Accepted,
+    };
+
     struct RegisteredTask
     {
         String stage_name;
         RunningTaskInfo info;
-        /// Its worker accepted its batch.
-        bool started = false;
-        /// Its final status was applied.
-        bool ended = false;
+        Dispatch dispatch = Dispatch::Queued;
+        /// The last status its worker reported, none before the first.
+        std::optional<WorkerTaskStatus> status;
+
+        [[nodiscard]] bool hasEnded() const { return status && isStatusEnded(*status); }
     };
     /// Every registered task by its unique id, kept until the query ends.
     UnorderedMapWithMemoryTracking<String, RegisteredTask> registered_tasks TSA_GUARDED_BY(lock);

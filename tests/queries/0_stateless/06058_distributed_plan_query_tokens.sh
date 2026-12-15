@@ -4,10 +4,10 @@
 # no-parallel: the failpoints lose the reply to the next `open_query` and the `cancel_query` requests of the next teardown on the
 # server.
 #
-# A distributed query opens itself on each worker before its first batch there (`open_query` with the lease of
-# `distributed_plan_worker_query_lease_ms`, which returns a new token on every call), keeps it open by its status poll there, sent from the open to the cleanup also while the worker
-# runs no task, and its teardown cleans it up on every worker it was opened on (`cleanup_query`), which also cancels the tasks
-# still running there.
+# A distributed query opens itself on each of its workers before its first stage (`open_query` with the lease of
+# `distributed_plan_worker_query_lease_ms`, which returns a new token on every call), keeps it open by its status poll there,
+# sent from the open to the cleanup also while the worker runs no task, and its teardown cleans it up on every worker it was
+# opened on (`cleanup_query`), which also cancels the tasks still running there.
 # A query not renewed within its lease is cancelled and dropped by the worker, which looks for expired queries at the earliest
 # lease deadline, so the cases that expire one run with a lease of 3 s. The tables show the requests of the coordinator next
 # to what the workers logged.

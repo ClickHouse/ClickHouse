@@ -90,3 +90,22 @@ function print_cases()
         SETTINGS output_format_pretty_row_numbers = 0
         FORMAT PrettyCompactMonoBlock"
 }
+
+function open_queries()
+{
+    $CLICKHOUSE_CLIENT --query "SELECT value FROM system.metrics WHERE metric = 'StatelessWorkerOpenQueries'"
+}
+
+# Prints the number of open queries above `$1` once it stops falling (at most 20 seconds).
+# Earlier tests can leave open queries, so a test compares with the number before its query.
+function open_queries_left()
+{
+    local open
+    for _ in {1..200}
+    do
+        open=$(open_queries)
+        (( open <= $1 )) && break
+        sleep 0.1
+    done
+    echo "$(( open > $1 ? open - $1 : 0 ))"
+}

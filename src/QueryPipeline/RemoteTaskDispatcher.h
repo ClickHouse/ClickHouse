@@ -5,6 +5,7 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/Logger.h>
 #include <Common/MapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SettingsChanges.h>
 #include <Common/ThreadPool.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -31,6 +32,10 @@ public:
         String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
         ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
 
+    /// Opens the query on `worker_indexes` in parallel and waits for them; throws the first failure, for example a refusal, or when
+    /// the query is cancelled meanwhile.
+    void openWorkers(const SetWithMemoryTracking<WorkerIndex> & worker_indexes);
+
     /// Appends each worker's part of the stage to that worker's queued batch; `flush` sends the batches.
     void enqueueStage(StagePerWorker stage);
     /// Hands the queued batches to the senders and returns without waiting for a worker's reply.
@@ -54,7 +59,7 @@ private:
         /// Set while a sender job drains `batches`, cleared by the job when it finds them empty: one sender at a time, so the
         /// worker starts its stages in the walk's order, consumers before their streaming producers.
         bool send_in_flight TSA_GUARDED_BY(mutex) = false;
-        /// The token the query is open under on the worker.
+        /// The token the query is open under on the worker; set by `openOnWorker`.
         std::optional<String> token TSA_GUARDED_BY(mutex);
     };
 
@@ -65,7 +70,7 @@ private:
     /// query is cancelled.
     std::optional<DistributedQueryTaskBatch> takeNextBatch(Worker & worker);
 
-    /// Sends the batches of one worker in order until there are none, opening the query there before the first one.
+    /// Sends the batches of one worker in order until there are none, under the token `openWorkers` got there.
     void sendQueuedBatches(Worker & worker);
 
     /// The token the query is open under on `worker`, opening it on the first call; nullopt when the teardown started before

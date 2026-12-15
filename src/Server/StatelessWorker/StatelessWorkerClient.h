@@ -13,7 +13,7 @@ struct DistributedQueryTaskBatch;
 String makeStatelessWorkerEndpointUri(const String & host, UInt16 port, const ContextPtr & context);
 
 /// Opens the query `unique_query_id` on the worker with a lease of `lease_ms` and returns its token. Retried: each try opens it
-/// under a new token, and the worker drops an unused one when its lease ends.
+/// under a new token, and the worker drops an unused one, with its `max_queries` slot, when its lease ends.
 String openQuery(const String & endpoint_uri, const String & unique_query_id, UInt64 lease_ms, const ContextPtr & context);
 
 /// Sends `start_tasks` with the tasks of `batch`, all of the query `unique_query_id` open under `token` on this worker.
