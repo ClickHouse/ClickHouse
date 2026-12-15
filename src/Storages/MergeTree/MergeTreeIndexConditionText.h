@@ -250,6 +250,17 @@ private:
         RPNElement & out,
         bool ascii_case_folding = false) const;
 
+    /// `undeclared_json_path`: the needle is looked up for a text conversion of an undeclared JSON path.
+    bool buildFunctionNode(
+        const RPNBuilderFunctionTreeNode & function_node,
+        const String & function_name,
+        const RPNBuilderTreeNode & argument_node,
+        DataTypePtr value_type,
+        Field value_field,
+        RPNElement & out,
+        bool ascii_case_folding,
+        bool & undeclared_json_path) const;
+
     /// `position(s, 'x') > 0` and similar checks, handled as `s LIKE '%x%'`.
     bool traverseSubstringOccurrenceNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
 

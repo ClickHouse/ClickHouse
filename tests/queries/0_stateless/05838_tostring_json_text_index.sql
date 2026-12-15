@@ -3,7 +3,7 @@
 -- the text the index stores, like an explicit CAST. No pruning where the predicate does not compare that text or
 -- may fail on a row: rendering format settings, typed FixedString paths, a DateTime-shaped needle on a path that
 -- may hold a DateTime without a time zone, casts to another type or an array of it, Nullable subcolumns, type-specific reads,
--- a declared JSON or Dynamic path.
+-- a declared JSON or Dynamic path, a non-finite number in the JSON text of an undeclared path..
 SET enable_json_type = 1;
 
 DROP TABLE IF EXISTS test_tostring_json_text_index;
@@ -853,4 +853,245 @@ SELECT groupArray(line) FROM (
 DROP TABLE test_tostring_json_text_index_dotted_keys;
 
 SET json_type_escape_dots_in_keys = 0;
+SELECT 'a non-finite number inside a JSON text of an undeclared path: the index keeps it as a quoted string, a text conversion renders null; a needle that can cover that null is not looked up';
+DROP TABLE IF EXISTS test_tostring_json_text_index_non_finite_array;
+CREATE TABLE test_tostring_json_text_index_non_finite_array
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+DROP TABLE IF EXISTS test_tostring_json_text_index_non_finite_tokens;
+CREATE TABLE test_tostring_json_text_index_non_finite_tokens
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = splitByNonAlpha)
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+DROP TABLE IF EXISTS test_tostring_json_text_index_non_finite_ngrams;
+CREATE TABLE test_tostring_json_text_index_non_finite_ngrams
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = ngrams(3))
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+DROP TABLE IF EXISTS test_tostring_json_text_index_non_finite_shared;
+CREATE TABLE test_tostring_json_text_index_non_finite_shared
+(
+    id UInt32,
+    data JSON(max_dynamic_paths = 0),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+DROP TABLE IF EXISTS test_tostring_json_text_index_non_finite_declared;
+CREATE TABLE test_tostring_json_text_index_non_finite_declared
+(
+    id UInt32,
+    data JSON(s String),
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+DROP TABLE IF EXISTS test_tostring_json_text_index_non_finite_plain;
+CREATE TABLE test_tostring_json_text_index_non_finite_plain
+(
+    id UInt32,
+    data JSON,
+    INDEX vals JSONAllValues(data) TYPE text(tokenizer = 'array')
+)
+ENGINE = MergeTree
+ORDER BY id
+SETTINGS index_granularity = 1;
+
+SET input_format_json_try_infer_numbers_from_strings = 1;
+INSERT INTO test_tostring_json_text_index_non_finite_array (id, data) VALUES (1, '{"a": [{"key": "foo", "num": "inf"}]}'), (2, '{"a": [{"key": "bar", "num": 1.5}]}');
+INSERT INTO test_tostring_json_text_index_non_finite_tokens (id, data) VALUES (1, '{"a": [{"key": "foo", "num": "inf"}]}'), (2, '{"a": [{"key": "bar", "num": 1.5}]}');
+INSERT INTO test_tostring_json_text_index_non_finite_ngrams (id, data) VALUES (1, '{"a": [{"key": "foo", "num": "inf"}]}'), (2, '{"a": [{"key": "bar", "num": 1.5}]}');
+INSERT INTO test_tostring_json_text_index_non_finite_shared (id, data) VALUES (1, '{"a": [{"key": "foo", "num": "inf"}]}'), (2, '{"a": [{"key": "bar", "num": 1.5}]}');
+INSERT INTO test_tostring_json_text_index_non_finite_declared (id, data) VALUES (1, '{"s": "x:null,y", "a": [{"key": "foo", "num": "inf"}]}'), (2, '{"s": "other", "a": [{"key": "bar", "num": 1.5}]}');
+INSERT INTO test_tostring_json_text_index_non_finite_plain (id, data) VALUES (1, '{"s": "x:null,y"}'), (2, '{"s": "other"}');
+SET input_format_json_try_infer_numbers_from_strings = 0;
+
+SELECT 'results: a non-finite number in the JSON text of an undeclared path, toString- and CAST-wrapped';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']', '[\'{"key":"bar","num":1.5}\']');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE has(['[\'{"key":"foo","num":null}\']'], toString(data.a));
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%null}%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%foo%null}%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) ILIKE '%NuLl}%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE endsWith(toString(data.a), 'null}\']');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE startsWith(toString(data.a), '[\'{"key":"foo","num":n');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE CAST(data.a AS String) = '[\'{"key":"foo","num":null}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasToken(toString(data.a), 'null');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasAllTokens(toString(data.a), ['null']);
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasAnyTokens(toString(data.a), ['zz', 'null']);
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasPhrase(toString(data.a), 'null');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE toString(data.a) LIKE '%null%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE toString(data.a) LIKE '%"num":null}%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE match(toString(data.a), 'null');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) LIKE '%null%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) LIKE '%nu_l}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE startsWith(toString(data.a), '[\'{"key":"foo","num":n');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_shared WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']';
+SELECT 'results: a non-finite number in the JSON text of an undeclared path, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']', '[\'{"key":"bar","num":1.5}\']') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE has(['[\'{"key":"foo","num":null}\']'], toString(data.a)) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%null}%' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%foo%null}%' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) ILIKE '%NuLl}%' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE endsWith(toString(data.a), 'null}\']') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE startsWith(toString(data.a), '[\'{"key":"foo","num":n') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE CAST(data.a AS String) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasToken(toString(data.a), 'null') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasAllTokens(toString(data.a), ['null']) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasAnyTokens(toString(data.a), ['zz', 'null']) SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasPhrase(toString(data.a), 'null') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE toString(data.a) LIKE '%null%' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE toString(data.a) LIKE '%"num":null}%' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE match(toString(data.a), 'null') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) LIKE '%null%' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) LIKE '%nu_l}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE startsWith(toString(data.a), '[\'{"key":"foo","num":n') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_shared WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a non-finite number in the JSON text of an undeclared path (no pruning)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) IN ('[\'{"key":"foo","num":null}\']', '[\'{"key":"bar","num":1.5}\']'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE has(['[\'{"key":"foo","num":null}\']'], toString(data.a)))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%null}%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%foo%null}%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) ILIKE '%NuLl}%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE endsWith(toString(data.a), 'null}\']'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE startsWith(toString(data.a), '[\'{"key":"foo","num":n'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE CAST(data.a AS String) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_tokens WHERE hasToken(toString(data.a), 'null'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_tokens WHERE hasAllTokens(toString(data.a), ['null']))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_tokens WHERE hasAnyTokens(toString(data.a), ['zz', 'null']))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_tokens WHERE hasPhrase(toString(data.a), 'null'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_tokens WHERE toString(data.a) LIKE '%null%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_tokens WHERE toString(data.a) LIKE '%"num":null}%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_ngrams WHERE match(toString(data.a), 'null'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) LIKE '%null%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) LIKE '%nu_l}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_ngrams WHERE startsWith(toString(data.a), '[\'{"key":"foo","num":n'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_shared WHERE toString(data.a) = '[\'{"key":"foo","num":null}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+SELECT 'a needle that cannot cover the null of a non-finite number, a plain predicate over an undeclared path and a declared path whose text has one: the index is used';
+SELECT 'results: a needle that cannot cover the null of a non-finite number, a plain predicate over an undeclared path, a declared path (index used)';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) = '[\'{"key":"bar","num":1.5}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_declared WHERE data.s = 'x:null,y';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasToken(toString(data.a), 'foo');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE match(toString(data.a), 'bar');
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) = '[\'{"key":"bar","num":1.5}\']';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_declared WHERE toString(data.s) = 'x:null,y';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_plain WHERE data.s = 'x:null,y';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%nullx%';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%xnull%';
+SELECT 'results: a needle that cannot cover the null of a non-finite number, a plain predicate over an undeclared path, a declared path, brute force';
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) = '[\'{"key":"bar","num":1.5}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_declared WHERE data.s = 'x:null,y' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_tokens WHERE hasToken(toString(data.a), 'foo') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE match(toString(data.a), 'bar') SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) = '[\'{"key":"bar","num":1.5}\']' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_declared WHERE toString(data.s) = 'x:null,y' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_plain WHERE data.s = 'x:null,y' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%nullx%' SETTINGS use_skip_indexes = 0;
+SELECT groupArray(id) FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%xnull%' SETTINGS use_skip_indexes = 0;
+SELECT 'index condition: a needle that cannot cover the null of a non-finite number, a plain predicate over an undeclared path, a declared path (index used)';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) = '[\'{"key":"bar","num":1.5}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_declared WHERE data.s = 'x:null,y')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_tokens WHERE hasToken(toString(data.a), 'foo'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_ngrams WHERE match(toString(data.a), 'bar'))
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_ngrams WHERE toString(data.a) = '[\'{"key":"bar","num":1.5}\']')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_declared WHERE toString(data.s) = 'x:null,y')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_plain WHERE data.s = 'x:null,y')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%nullx%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+SELECT groupArray(line) FROM (
+    SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') AS line FROM (EXPLAIN indexes = 1 SELECT count() FROM test_tostring_json_text_index_non_finite_array WHERE toString(data.a) LIKE '%xnull%')
+) WHERE line LIKE 'Parts: %' OR line LIKE 'Granules: %' OR line LIKE 'Name: vals%' OR line LIKE 'Condition: %';
+
+DROP TABLE test_tostring_json_text_index_non_finite_array;
+DROP TABLE test_tostring_json_text_index_non_finite_tokens;
+DROP TABLE test_tostring_json_text_index_non_finite_ngrams;
+DROP TABLE test_tostring_json_text_index_non_finite_shared;
+DROP TABLE test_tostring_json_text_index_non_finite_declared;
+DROP TABLE test_tostring_json_text_index_non_finite_plain;
 

@@ -1462,6 +1462,88 @@ static bool jsonPathMayHoldTimeZoneDependentText(
     return !path_type || mayDependOnSessionTimeZone(*path_type);
 }
 
+/// The index renders a non-finite number inside a nested object as a quoted string, a text conversion as `null`.
+/// `element_at(i)` is a character of the needle, or -1 for `_` of a `LIKE` pattern. Whether placed at some offset over
+/// a site `X null Y` (X in ":[,", Y in ",}]") it agrees with the site wherever they overlap, and the overlap touches
+/// the `null`.
+template <typename ElementAt>
+static bool mayCoverNonFiniteNumber(size_t size, const ElementAt & element_at)
+{
+    static constexpr std::string_view null_text = "null";
+    static constexpr std::string_view before = ":[,";
+    static constexpr std::string_view after = ",}]";
+    const auto lower = [](int c) { return c >= 'A' && c <= 'Z' ? c + 'a' - 'A' : c; };
+    const auto is_one_of = [](std::string_view set, int c) { return set.contains(static_cast<char>(c)); };
+    /// The element `i` covers the position `offset + i` among the six positions of a site.
+    for (ptrdiff_t offset = 1 - static_cast<ptrdiff_t>(size); offset <= 5; ++offset)
+    {
+        const ptrdiff_t begin = std::max<ptrdiff_t>(offset, 0);
+        const ptrdiff_t end = std::min<ptrdiff_t>(offset + static_cast<ptrdiff_t>(size), 6);
+        if (begin >= end || begin > 4 || end < 2)
+            continue;
+        bool agrees = true;
+        for (ptrdiff_t position = begin; position < end && agrees; ++position)
+        {
+            const int element = element_at(static_cast<size_t>(position - offset));
+            if (element >= 0)
+                agrees = position == 0 ? is_one_of(before, lower(element))
+                    : position == 5    ? is_one_of(after, lower(element))
+                                       : lower(element) == null_text[static_cast<size_t>(position - 1)];
+        }
+        if (agrees)
+            return true;
+    }
+    return false;
+}
+
+static bool tokenMayCoverNonFiniteNumber(std::string_view token)
+{
+    return mayCoverNonFiniteNumber(token.size(), [&](size_t i) { return static_cast<int>(static_cast<unsigned char>(token[i])); });
+}
+
+/// The text between two `%` of a `LIKE` pattern: a character of the needle, or -1 for `_`.
+static bool likePatternMayCoverNonFiniteNumber(std::string_view pattern)
+{
+    std::vector<int> window;
+    const auto window_covers = [&] { return mayCoverNonFiniteNumber(window.size(), [&](size_t i) { return window[i]; }); };
+    for (size_t i = 0; i < pattern.size(); ++i)
+    {
+        if (pattern[i] == '\\' && i + 1 < pattern.size())
+            window.push_back(static_cast<unsigned char>(pattern[++i]));
+        else if (pattern[i] == '%')
+        {
+            if (window_covers())
+                return true;
+            window.clear();
+        }
+        else
+            window.push_back(pattern[i] == '_' ? -1 : static_cast<unsigned char>(pattern[i]));
+    }
+    return window_covers();
+}
+
+/// Whether a token the needle of a text conversion is looked up by can cover the `null` of a non-finite number.
+template <typename Element>
+static bool needleMayCoverNonFiniteNumber(const Element & element, const Field & needle, const String & function_name)
+{
+    for (const auto & query : element.text_search_queries)
+    {
+        for (const auto & token : query->getTokens())
+            if (tokenMayCoverNonFiniteNumber(token))
+                return true;
+        /// The dictionary scan matches a `LIKE` pattern against a stored token or text as a whole.
+        if (!query->getPatterns().empty() && needle.getType() == Field::Types::String)
+        {
+            const String & value = needle.safeGet<String>();
+            if (function_name == "startsWith"     ? likePatternMayCoverNonFiniteNumber(escapeForLikePattern(value) + "%")
+                    : function_name == "endsWith" ? likePatternMayCoverNonFiniteNumber("%" + escapeForLikePattern(value))
+                                                  : likePatternMayCoverNonFiniteNumber(value))
+                return true;
+        }
+    }
+    return false;
+}
+
 /// Whether the argument or the node is `toString()` or a cast to `String`.
 static bool isStringConversionOfJSONPath(const RPNBuilderTreeNode & argument, const RPNBuilderTreeNode & node)
 {
@@ -1653,6 +1735,24 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
     RPNElement & out,
     bool ascii_case_folding) const
 {
+    bool undeclared_json_path = false;
+    if (!buildFunctionNode(
+            function_node, function_name, argument_node, std::move(value_type), value_field, out, ascii_case_folding, undeclared_json_path))
+        return false;
+    /// The tokens of the needle are known once it is built.
+    return !undeclared_json_path || !needleMayCoverNonFiniteNumber(out, value_field, function_name);
+}
+
+bool MergeTreeIndexConditionText::buildFunctionNode(
+    const RPNBuilderFunctionTreeNode & function_node,
+    const String & function_name,
+    const RPNBuilderTreeNode & argument_node,
+    DataTypePtr value_type,
+    Field value_field,
+    RPNElement & out,
+    bool ascii_case_folding,
+    bool & undeclared_json_path) const
+{
     auto direct_read_mode = getDirectReadMode(function_name);
 
     /// The index knows the expression under the conversion, e.g. `m.key_<key>` in `equals(_CAST(m.key_<key>, 'String'), 'value')`.
@@ -1726,6 +1826,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
             return false;
 
         json_typed_read = classifyTypedRead(index_column_node);
+        undeclared_json_path = string_conversion && !getTypedPathType(*json_info, json_argument_types);
     }
 
     if (!has_index_column && !has_map_keys_column && !has_map_values_column)
@@ -3088,6 +3189,15 @@ bool MergeTreeIndexConditionText::tryPrepareSetForTextSearch(
         for (size_t i = 0; i < set_column_values.size(); ++i)
             if (mayTouchTimeZoneDependentText(std::string_view(set_column_values.getDataAt(i)), false))
                 return false;
+
+    /// The index renders a non-finite number inside a nested object as a quoted string, a text conversion as `null`.
+    if (json_path_conversion && !getTypedPathType(*json_path_info, json_argument_types))
+        for (size_t i = 0; i < set_column_values.size(); ++i)
+        {
+            const auto tokens = stringToTokens(std::string_view(set_column_values.getDataAt(i)), /*compact=*/true);
+            if (std::ranges::any_of(tokens, tokenMayCoverNonFiniteNumber))
+                return false;
+        }
 
     /// A set element equal to the default of a type-specific read may match a granule with no token of it.
     if (json_node)
