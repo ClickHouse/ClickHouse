@@ -998,16 +998,19 @@ bool StoragePulsar::streamToViews(UInt64 cycle_epoch)
 }
 
 
-/// The settings of a new `Pulsar` table: the compiled defaults, with the values of the format settings the engine sets
-/// itself (`StoragePulsar::addSettings`). The parser's own error allowance is always disabled: `PulsarSource` counts the
-/// broken messages of a block against `pulsar_skip_broken_messages`.
-static SettingDescriptions enumeratePulsarSettings(ContextPtr context)
+/// The settings of a `Pulsar` table with `changes` applied, with the values of the format settings the engine sets itself
+/// (`StoragePulsar::addSettings`): it skips unknown fields unless the table states otherwise, and always disables the
+/// parser's own error allowance, whatever the table states: `PulsarSource` counts the broken messages of a block against
+/// `pulsar_skip_broken_messages`.
+static SettingDescriptions enumeratePulsarSettings(ContextPtr context, const SettingsChanges & changes)
 {
-    auto settings = enumerateStreamingEngineDefaults<PulsarSettings>(context);
+    auto settings = enumerateStreamingEngineDefaults<PulsarSettings>(context, changes);
     for (auto & setting : settings)
     {
         if (setting.name == "input_format_skip_unknown_fields")
         {
+            if (changes.tryGet(setting.name))
+                continue;
             setting.value = "1";
         }
         else if (setting.name == "input_format_allow_errors_num" || setting.name == "input_format_allow_errors_ratio")

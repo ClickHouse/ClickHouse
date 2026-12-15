@@ -71,7 +71,7 @@ struct PulsarSettings
     [[nodiscard]] SettingsChanges getFormatSettings() const;
 
     static bool hasBuiltin(std::string_view name);
-    [[nodiscard]] SettingDescriptions enumerateSettings() const;
+    [[nodiscard]] SettingDescriptions enumerateSettings(const SettingsChanges & changes) const;
 
 private:
     std::unique_ptr<PulsarSettingsImpl> impl;
