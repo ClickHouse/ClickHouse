@@ -12,3 +12,11 @@ kql bin	1
 date trunc month	1
 variant explicit zone	1
 or zero 64	1
+nested folded if expected	50
+nested folded if	50
+folded if time zone expected	111
+folded if time zone	111
+folded if string	1
+multi if read in order	1
+to date of date	1
+fixed string quote	1

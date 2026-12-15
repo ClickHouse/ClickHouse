@@ -5,13 +5,13 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionResultSetting.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
@@ -163,21 +163,58 @@ void collectResultSettings(
                 add_settings(*registered, body_node.function_base.get(), expression);
         }
     };
-    /// The lambda of the definition of the SQL UDF `name`, with the UDFs called in its body inlined, as the analyzer inlines them.
+    /// The lambda of the definition of the SQL UDF `name`. The UDFs called in its body are inlined when visited, as the analyzer
+    /// inlines them, so a call in a branch that the analyzer eliminates is not checked.
     auto try_get_udf_lambda = [&](const String & name) -> const ASTFunction *
     {
         ASTPtr definition = UserDefinedSQLFunctionFactory::instance().tryGet(name);
         const auto * create_function = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
-        if (!create_function || !create_function->function_core)
+        const auto * lambda = create_function && create_function->function_core ? create_function->function_core->as<ASTFunction>() : nullptr;
+        if (!lambda || lambda->name != "lambda" || !lambda->arguments || lambda->arguments->children.size() != 2)
             return nullptr;
-        ASTPtr lambda = create_function->function_core->clone();
-        UserDefinedSQLFunctionVisitor::visit(lambda, context);
-        udf_definitions.push_back(lambda);
-        return lambda->as<ASTFunction>();
+        udf_definitions.push_back(definition);
+        return lambda;
+    };
+    auto parameters_of = [](const ASTFunction & lambda)
+    {
+        VectorWithMemoryTracking<String> names;
+        if (const auto * tuple = lambda.arguments->children[0]->as<ASTFunction>(); tuple && tuple->arguments)
+        {
+            for (const auto & parameter : tuple->arguments->children)
+            {
+                if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                    names.push_back(parameter_identifier->name());
+            }
+        }
+        return names;
+    };
+    /// The body of `lambda` with its parameters replaced by `arguments`, as the analyzer inlines a call of a SQL UDF.
+    auto inline_call = [&](const ASTFunction & lambda, const ASTs & arguments) -> ASTPtr
+    {
+        const auto parameters = parameters_of(lambda);
+        if (parameters.size() != arguments.size())
+            return nullptr;
+        ASTPtr body = lambda.arguments->children[1]->clone();
+        auto substitute = [&](this auto & substitute_self, ASTPtr & node) -> void
+        {
+            if (const auto * node_identifier = node->as<ASTIdentifier>())
+            {
+                if (auto it = std::ranges::find(parameters, node_identifier->name()); it != parameters.end())
+                    node = arguments[it - parameters.begin()]->clone();
+                return;
+            }
+            for (auto & child : node->children)
+                substitute_self(child);
+        };
+        substitute(body);
+        udf_definitions.push_back(body);
+        return body;
     };
     static const NodesByName no_nodes;
-    /// The UDFs passed by name whose bodies are being visited, e.g. of `f` for `CREATE FUNCTION f AS x -> arrayMap(g, x)`.
+    /// The UDFs whose bodies are being visited, e.g. of `f` for `CREATE FUNCTION f AS x -> arrayMap(g, x)`.
     VectorWithMemoryTracking<String> visited_udfs;
+    /// The parameters of the lambdas around the visited node, which are not UDFs passed by name.
+    VectorWithMemoryTracking<String> lambda_parameters;
 
     /// `lambda_body`: the nodes of the body of the lambda around `ast_node`, if any. A call there has no node in `dag`.
     /// `at_position`: the node in the same position under the node of the parent, for a call whose name differs from the AST, e.g. of
@@ -185,6 +222,18 @@ void collectResultSettings(
     auto visit = [&](this auto & self, const IAST & ast_node, const NodesByName * lambda_body, const ActionsDAG::Node * at_position) -> void
     {
         const auto * function = ast_node.as<ASTFunction>();
+        /// A call of a SQL UDF is its body, not in a branch of a conditional, which can be unreachable and invalid.
+        if (function && conditional_depth == 0 && !std::ranges::contains(visited_udfs, function->name) && function->arguments)
+        {
+            const auto * lambda = FunctionFactory::instance().hasNameOrAlias(function->name) ? nullptr : try_get_udf_lambda(function->name);
+            if (ASTPtr body = lambda ? inline_call(*lambda, function->arguments->children) : nullptr)
+            {
+                visited_udfs.push_back(function->name);
+                self(*body, lambda_body, at_position);
+                visited_udfs.pop_back();
+                return;
+            }
+        }
         const ActionsDAG::Node * call = nullptr;
         /// An output is renamed to its name in the AST by an alias.
         auto skip_aliases = [](const ActionsDAG::Node * dag_node)
@@ -207,14 +256,17 @@ void collectResultSettings(
             enclosing.push_back(node);
 
         const bool conditional = function && (function->name == "if" || function->name == "multiIf");
-        /// A conditional without a node was folded, and its result has the common type of its branches. Its branches count the
-        /// zone of their results, and counting it here too would disable keys such as `if(toTypeName(x) = 'String', x, '')`.
-        if (conditional && !call && conditional_depth == 0 && !enclosing.empty())
+        /// A conditional without a node was folded, and its result has the common type of its branches. The zone counts only for a
+        /// result with a time in it, if known, so that keys such as `if(1 = 1, s, '')` are used.
+        const bool folded_conditional = conditional && (!call || call->type != ActionsDAG::ActionType::FUNCTION);
+        if (folded_conditional && !enclosing.empty())
         {
+            const ActionsDAG::Node * result = call ? call : at_position;
+            const bool with_time_zone = !result || anyInTypeTree(*result->result_type, hasImplicitTimeZone);
             if (const auto * registered = FunctionFactory::instance().tryGetResultSettings(function->name))
-                add_settings(*registered, nullptr, enclosing.back()->result_name, /*with_time_zone=*/ false);
+                add_settings(*registered, nullptr, enclosing.back()->result_name, with_time_zone);
         }
-        if (function && !enclosing.empty() && !(conditional && !call))
+        if (function && !enclosing.empty() && !folded_conditional)
         {
             const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
             const auto * registered_by_name = FunctionFactory::instance().tryGetResultSettings(function->name);
@@ -236,13 +288,15 @@ void collectResultSettings(
             }
         }
 
-        conditional_depth += conditional;
         if (function && function->arguments)
         {
             const auto & arguments = function->arguments->children;
             const bool same_arity = call && call->type == ActionsDAG::ActionType::FUNCTION && call->children.size() == arguments.size();
             for (size_t i = 0; i < arguments.size(); ++i)
             {
+                /// The first condition always runs.
+                const bool in_branch = conditional && i > 0;
+                conditional_depth += in_branch;
                 const auto * argument = arguments[i]->as<ASTFunction>();
                 /// A SQL UDF passed by name is the lambda of its definition, e.g. `arrayMap(f, a)` for `CREATE FUNCTION f AS x -> toString(x)`.
                 /// Only where a lambda is passed, so a column with the name of a UDF stays a column.
@@ -259,7 +313,12 @@ void collectResultSettings(
                     const NodesByName body_nodes = body ? getNodesByName(*body) : NodesByName{};
                     const ActionsDAG::Node * body_result = body && body->getOutputs().size() == 1 ? body->getOutputs().front() : nullptr;
                     if (argument->arguments && argument->arguments->children.size() == 2)
+                    {
+                        const auto parameters = parameters_of(*argument);
+                        lambda_parameters.insert(lambda_parameters.end(), parameters.begin(), parameters.end());
                         self(*argument->arguments->children[1], &body_nodes, body_result);
+                        lambda_parameters.resize(lambda_parameters.size() - parameters.size());
+                    }
                 }
                 else
                 {
@@ -268,21 +327,25 @@ void collectResultSettings(
                         add_settings_of_body(*body, enclosing.back()->result_name);
                     /// A function passed by name without a node to ask, e.g. folded, counts all its declared settings, and the calls in
                     /// the body of a SQL UDF count theirs. Not a column, e.g. of the same name as a UDF.
-                    const bool folded_by_name = !body && !call && identifier && !enclosing.empty() && !nodes.contains(identifier->name());
+                    /// Not a column or a parameter of a lambda, e.g. of the same name as a UDF.
+                    const bool folded_by_name = !body && !call && identifier && !enclosing.empty() && !nodes.contains(identifier->name())
+                        && !std::ranges::contains(lambda_parameters, identifier->name());
                     const auto * registered = folded_by_name ? FunctionFactory::instance().tryGetResultSettings(identifier->name()) : nullptr;
-                    /// Not in a branch of a conditional, which can be unreachable and invalid.
-                    const auto * udf = folded_by_name && !registered && conditional_depth == 0 ? try_get_udf_lambda(identifier->name()) : nullptr;
+                    const auto * udf = folded_by_name && !registered ? try_get_udf_lambda(identifier->name()) : nullptr;
                     if (registered)
                         add_settings(*registered, nullptr, enclosing.back()->result_name);
-                    else if (udf && udf->name == "lambda" && udf->arguments && udf->arguments->children.size() == 2
-                             && !std::ranges::contains(visited_udfs, identifier->name()))
+                    else if (udf && !std::ranges::contains(visited_udfs, identifier->name()))
                     {
+                        const auto parameters = parameters_of(*udf);
                         visited_udfs.push_back(identifier->name());
+                        lambda_parameters.insert(lambda_parameters.end(), parameters.begin(), parameters.end());
                         self(*udf->arguments->children[1], &no_nodes, nullptr);
+                        lambda_parameters.resize(lambda_parameters.size() - parameters.size());
                         visited_udfs.pop_back();
                     }
                     self(*arguments[i], lambda_body, same_arity ? call->children[i] : nullptr);
                 }
+                conditional_depth -= in_branch;
             }
         }
         else
@@ -291,7 +354,6 @@ void collectResultSettings(
                 self(*child, lambda_body, nullptr);
         }
 
-        conditional_depth -= conditional;
         if (node)
             enclosing.pop_back();
     };

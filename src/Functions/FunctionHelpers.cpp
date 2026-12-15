@@ -672,7 +672,8 @@ bool conversionResultDependsOnSetting(
         if ((setting == FunctionResultSetting(Setting::output_format_float_precision)
              || setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal)
              || setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros)
-             || setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
+             || setting == FunctionResultSetting(Setting::output_format_trim_fixed_string)
+             || setting == FunctionResultSetting(Setting::output_format_values_escape_quote_with_quote))
             && (isFloat(from_type) || isDecimal(from_type) || isFixedString(from_type)))
             return false;
         return anyInTypeTree(*from, [&](const IDataType & type) { return mayHoldAnyType(type) || isWrittenWithSetting(setting, type); });
@@ -715,9 +716,9 @@ bool conversionResultDependsOnSetting(
         return written_as_json || (anyInTypeTree(*from, mayHoldAnyType) && anyInTypeTree(*to, is_text));
     if (std::ranges::contains(json_settings, setting))
         return anyInTypeTree(*from, mayHoldAnyType) || anyInTypeTree(*to, mayHoldAnyType);
-    /// Only a conversion to a date or a time can overflow its range.
+    /// Only a conversion to a date or a time can overflow its range, and not from the same type, e.g. `toDate(d)` of a `Date`.
     if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior))
-        return anyInTypeTree(*to, [&](const IDataType & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || mayHoldAnyType(type); });
+        return !from_type->equals(*removeLowCardinalityAndNullable(to)) && anyInTypeTree(*to, [&](const IDataType & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || mayHoldAnyType(type); });
 
     if (setting != FunctionResultSetting(Setting::session_timezone))
         return true;

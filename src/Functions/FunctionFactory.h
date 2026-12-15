@@ -91,6 +91,10 @@ public:
     /// The declared result settings of `name` (an alias or any case of a case-insensitive name), or nullptr.
     [[nodiscard]] const RegisteredResultSettings * tryGetResultSettings(const std::string & name) const;
 
+    /// Captures the values in `context` of the settings of `registered` for the functions that `resolver` builds, as for a function
+    /// created by the factory. For a resolver made without the factory, e.g. by a rewrite of the query tree.
+    static void captureResultSettings(const RegisteredResultSettings & registered, const IFunctionOverloadResolver & resolver, const ContextPtr & context);
+
     [[nodiscard]] FunctionDocumentation getDocumentation(const std::string & name) const;
 
     [[nodiscard]] const SecretArgumentsSpec * tryGetSecretArgumentsSpec(const std::string & name) const;

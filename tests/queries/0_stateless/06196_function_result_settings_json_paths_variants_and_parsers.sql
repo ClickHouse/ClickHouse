@@ -109,3 +109,57 @@ INSERT INTO t_or_zero_64 VALUES ('2024-01-01 01:00:00');
 SELECT 'or zero 64', count() FROM t_or_zero_64 WHERE toDateTime64OrZero(s, 3, 'UTC') = toDateTime64('2024-01-01 01:00:00', 3, 'UTC')
 SETTINGS force_primary_key = 1, date_time_overflow_behavior = 'throw';
 DROP TABLE t_or_zero_64;
+
+-- Also inside a branch that runs, and with the time zone of a common type that promotes a `Date`.
+DROP TABLE IF EXISTS t_nested_folded_if_sample;
+CREATE TABLE t_nested_folded_if_sample (n UInt64) ENGINE = MergeTree
+ORDER BY cityHash64(n, if(n > 0, toTypeName(if(1, toInt64(1), toFloat64(1.5))), ''))
+SAMPLE BY cityHash64(n, if(n > 0, toTypeName(if(1, toInt64(1), toFloat64(1.5))), '')) SETTINGS index_granularity = 1;
+INSERT INTO t_nested_folded_if_sample SELECT number FROM numbers(100);
+SELECT 'nested folded if expected', count() FROM t_nested_folded_if_sample
+WHERE cityHash64(n, if(n > 0, toTypeName(if(1, toInt64(1), toFloat64(1.5))), '')) < 9223372036854775808
+SETTINGS allow_lossy_numeric_supertype = 1, use_primary_key = 0;
+SELECT 'nested folded if', count() FROM t_nested_folded_if_sample SAMPLE 0.5 SETTINGS allow_lossy_numeric_supertype = 1;
+DROP TABLE t_nested_folded_if_sample;
+
+DROP TABLE IF EXISTS t_folded_if_time_zone_sample;
+CREATE TABLE t_folded_if_time_zone_sample (n UInt8) ENGINE = MergeTree
+ORDER BY cityHash64(n, if(1, defaultValueOfTypeName('Date'), defaultValueOfTypeName('DateTime')))
+SAMPLE BY cityHash64(n, if(1, defaultValueOfTypeName('Date'), defaultValueOfTypeName('DateTime'))) SETTINGS index_granularity = 1;
+INSERT INTO t_folded_if_time_zone_sample SELECT number FROM numbers(256);
+SELECT 'folded if time zone expected', count() FROM t_folded_if_time_zone_sample
+WHERE cityHash64(n, if(1, defaultValueOfTypeName('Date'), defaultValueOfTypeName('DateTime'))) < 9223372036854775808
+SETTINGS session_timezone = 'America/New_York', use_primary_key = 0;
+SELECT 'folded if time zone', count() FROM t_folded_if_time_zone_sample SAMPLE 0.5 SETTINGS session_timezone = 'America/New_York';
+DROP TABLE t_folded_if_time_zone_sample;
+
+-- A folded `if` with a result without a time does not depend on the time zone.
+DROP TABLE IF EXISTS t_folded_if_string;
+CREATE TABLE t_folded_if_string (s String) ENGINE = MergeTree ORDER BY if(1 = 1, s, '');
+INSERT INTO t_folded_if_string VALUES ('a');
+SELECT 'folded if string', count() FROM t_folded_if_string WHERE if(1 = 1, s, '') = 'a'
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+DROP TABLE t_folded_if_string;
+
+-- A `multiIf` rewritten to `if` matches the `if` of the key only with the same settings.
+DROP TABLE IF EXISTS t_multi_if_read_in_order;
+CREATE TABLE t_multi_if_read_in_order (b UInt8, d Date32, dt DateTime('UTC')) ENGINE = MergeTree ORDER BY if(b, d, dt)
+SETTINGS index_granularity = 1;
+INSERT INTO t_multi_if_read_in_order SETTINGS session_timezone = '' VALUES (0, '2024-01-01', '2023-12-31 16:00:00'), (1, '2024-01-01', '2023-12-31 16:00:00');
+SELECT 'multi if read in order', b FROM t_multi_if_read_in_order ORDER BY multiIf(b, d, dt) LIMIT 1
+SETTINGS session_timezone = 'Pacific/Kiritimati', optimize_multiif_to_if = 1;
+DROP TABLE t_multi_if_read_in_order;
+
+DROP TABLE IF EXISTS t_to_date_of_date;
+CREATE TABLE t_to_date_of_date (d Date) ENGINE = MergeTree ORDER BY toDate(d);
+INSERT INTO t_to_date_of_date VALUES ('2024-01-01');
+SELECT 'to date of date', count() FROM t_to_date_of_date WHERE toDate(d) = toDate('2024-01-01')
+SETTINGS force_primary_key = 1, date_time_overflow_behavior = 'throw';
+DROP TABLE t_to_date_of_date;
+
+DROP TABLE IF EXISTS t_fixed_string_quote;
+CREATE TABLE t_fixed_string_quote (s FixedString(2)) ENGINE = MergeTree ORDER BY toString(s);
+INSERT INTO t_fixed_string_quote VALUES ('a\''), ('b');
+SELECT 'fixed string quote', count() FROM t_fixed_string_quote WHERE toString(s) = 'a\''
+SETTINGS force_primary_key = 1, output_format_values_escape_quote_with_quote = 1;
+DROP TABLE t_fixed_string_quote;

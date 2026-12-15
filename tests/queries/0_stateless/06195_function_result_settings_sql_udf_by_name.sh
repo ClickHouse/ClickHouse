@@ -13,8 +13,11 @@ column="f_column_${CLICKHOUSE_DATABASE}"
 folded="f_folded_${CLICKHOUSE_DATABASE}"
 dead_inner="f_dead_inner_${CLICKHOUSE_DATABASE}"
 dead_outer="f_dead_outer_${CLICKHOUSE_DATABASE}"
+live_outer="f_live_outer_${CLICKHOUSE_DATABASE}"
+live_inner="f_live_inner_${CLICKHOUSE_DATABASE}"
+shadow="f_shadow_${CLICKHOUSE_DATABASE}"
 
-trap '$CLICKHOUSE_CLIENT -q "DROP FUNCTION IF EXISTS $bool_text; DROP FUNCTION IF EXISTS $wrap; DROP FUNCTION IF EXISTS $leaf; DROP FUNCTION IF EXISTS $tuple_type; DROP FUNCTION IF EXISTS $column; DROP FUNCTION IF EXISTS $folded; DROP FUNCTION IF EXISTS $dead_outer; DROP FUNCTION IF EXISTS $dead_inner"' EXIT
+trap '$CLICKHOUSE_CLIENT -q "DROP FUNCTION IF EXISTS $bool_text; DROP FUNCTION IF EXISTS $wrap; DROP FUNCTION IF EXISTS $leaf; DROP FUNCTION IF EXISTS $tuple_type; DROP FUNCTION IF EXISTS $column; DROP FUNCTION IF EXISTS $folded; DROP FUNCTION IF EXISTS $dead_outer; DROP FUNCTION IF EXISTS $dead_inner; DROP FUNCTION IF EXISTS $live_outer; DROP FUNCTION IF EXISTS $live_inner; DROP FUNCTION IF EXISTS $shadow"' EXIT
 
 # A SAMPLE BY key calling a UDF passed by name to a higher-order function prunes by the stored key only if the settings of the
 # functions in the UDF did not change.
@@ -76,10 +79,29 @@ CREATE FUNCTION $dead_outer AS y -> $dead_inner(y, y);
 ATTACH TABLE t_udf_in_unreachable_branch;
 SELECT 'udf in unreachable branch', x FROM t_udf_in_unreachable_branch;
 
+-- Also inside the body of a UDF passed by name.
+CREATE FUNCTION $live_outer AS y -> if(1, y + 1, $live_inner(y, y));
+CREATE TABLE t_udf_with_unreachable_call (n UInt64) ENGINE = MergeTree ORDER BY arrayMap($live_outer, [n])[1];
+INSERT INTO t_udf_with_unreachable_call VALUES (42);
+DETACH TABLE t_udf_with_unreachable_call;
+CREATE FUNCTION $live_inner AS z -> z;
+ATTACH TABLE t_udf_with_unreachable_call;
+SELECT 'udf with unreachable call', n FROM t_udf_with_unreachable_call;
+
+-- A parameter of a lambda with the name of a UDF is the parameter.
+CREATE TABLE t_parameter_named_as_udf (n UInt64) ENGINE = MergeTree ORDER BY arrayMap($shadow -> toTypeName(plus($shadow, 1)), [n])[1];
+INSERT INTO t_parameter_named_as_udf VALUES (1);
+DETACH TABLE t_parameter_named_as_udf;
+CREATE FUNCTION $shadow AS y -> $live_inner(y, y);
+ATTACH TABLE t_parameter_named_as_udf;
+SELECT 'parameter named as udf', count() FROM t_parameter_named_as_udf;
+
 DROP TABLE t_udf_by_name;
 DROP TABLE t_nested_udf_by_name;
 DROP TABLE t_udf_tuple_alias;
 DROP TABLE t_column_named_as_udf;
 DROP TABLE t_udf_in_folded_call;
 DROP TABLE t_udf_in_unreachable_branch;
+DROP TABLE t_udf_with_unreachable_call;
+DROP TABLE t_parameter_named_as_udf;
 "

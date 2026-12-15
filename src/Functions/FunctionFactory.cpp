@@ -222,30 +222,33 @@ FunctionOverloadResolverPtr FunctionFactory::tryGetImpl(
         res->setFactoryHandle(canonical_creator);
 
         /// A function created without a context uses the defaults of the settings.
-        auto settings_it = result_settings_by_creator.find(canonical_creator);
-        if (context && settings_it != result_settings_by_creator.end())
-        {
-            const auto & registered = *settings_it->second;
-            const auto & settings = context->getSettingsRef();
-            std::shared_ptr<CapturedResultSettings> captured;
-            for (size_t i = 0; i < registered.indices.size(); ++i)
-            {
-                Field value = settings.getByIndex(registered.indices[i]);
-                if (value == registered.defaults[i])
-                    continue;
-                if (!captured)
-                {
-                    captured = std::make_shared<CapturedResultSettings>();
-                    captured->registered = &registered;
-                }
-                captured->changed.emplace_back(i, std::move(value));
-            }
-            if (captured)
-                res->setCapturedResultSettings(std::move(captured));
-        }
+        if (auto settings_it = result_settings_by_creator.find(canonical_creator); settings_it != result_settings_by_creator.end())
+            captureResultSettings(*settings_it->second, *res, context);
     }
 
     return res;
+}
+
+void FunctionFactory::captureResultSettings(const RegisteredResultSettings & registered, const IFunctionOverloadResolver & resolver, const ContextPtr & context)
+{
+    if (!context)
+        return;
+    const auto & settings = context->getSettingsRef();
+    std::shared_ptr<CapturedResultSettings> captured;
+    for (size_t i = 0; i < registered.indices.size(); ++i)
+    {
+        Field value = settings.getByIndex(registered.indices[i]);
+        if (value == registered.defaults[i])
+            continue;
+        if (!captured)
+        {
+            captured = std::make_shared<CapturedResultSettings>();
+            captured->registered = &registered;
+        }
+        captured->changed.emplace_back(i, std::move(value));
+    }
+    if (captured)
+        resolver.setCapturedResultSettings(std::move(captured));
 }
 
 FunctionOverloadResolverPtr FunctionFactory::tryGet(
