@@ -217,6 +217,10 @@ public:
     void setUUID(const String & column_name, UUID uuid);
     void resetColumnUUIDs();
 
+    /// Every nonzero column UUID has to identify exactly one column of the table. The check is not done
+    /// in `setUUID`/`parse`, so stored metadata stays loadable and setting an identity stays O(1).
+    void validateColumnUUIDsUnique() const;
+
     template <typename F>
     void modify(const String & column_name, F && f)
     {

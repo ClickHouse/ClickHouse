@@ -3039,6 +3039,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode, generate_column_uuids, reset_column_uuids);
 
+    /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their
+    /// identities derived), so check the final identities as well as the declarations checked above.
+    if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
+        && !getContext()->isDDLOrOnClusterInternal() && !create.has_attach_from_path)
+        properties.columns.validateColumnUUIDsUnique();
+
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
     if (isFreshDefinition(mode))
@@ -3794,6 +3800,30 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
             if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))
                 res->addInferredEngineArgsToCreateQuery(*engine_args, getContext());
+        }
+
+        /// Some engines rebuild their column descriptions while they are constructed (e.g. `TimeSeries`
+        /// normalizes the outer columns again), so publish the identities from the final definition for
+        /// every storage, not only for table functions.
+        publishColumnUUIDs(*res, properties.columns, getContext());
+    }
+
+    /// The storage has the final identities: a replicated replica joining an existing schema adopts the
+    /// identities from ZooKeeper, and an engine may rebuild its columns while it is constructed. Persist
+    /// those identities in the stored definition as well, so a reload sees the same schema.
+    if (create.columns_list && create.columns_list->columns)
+    {
+        auto storage_metadata = res->getInMemoryMetadataPtr(getContext(), false);
+        const auto & storage_columns = storage_metadata->getColumns();
+        for (auto & child : create.columns_list->columns->children)
+        {
+            auto & column = child->as<ASTColumnDeclaration &>();
+            if (!storage_columns.has(column.name))
+                continue;
+
+            const UUID storage_uuid = storage_columns.getUUID(column.name);
+            if (column.getUUID() != storage_uuid)
+                column.setUUID(storage_uuid);
         }
     }
 

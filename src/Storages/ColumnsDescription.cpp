@@ -6,6 +6,7 @@
 #include <Compression/CompressionFactory.h>
 #include <algorithm>
 #include <functional>
+#include <map>
 #include <unordered_map>
 #include <Core/Defines.h>
 #include <Core/Names.h>
@@ -81,6 +82,7 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
     extern const int UNKNOWN_IDENTIFIER;
     extern const int CYCLIC_ALIASES;
+    extern const int BAD_ARGUMENTS;
 }
 
 ColumnDescription::ColumnDescription(String name_, DataTypePtr type_)
@@ -309,6 +311,26 @@ void ColumnsDescription::setUUID(const String & column_name, UUID uuid)
     if (!column_uuids)
         column_uuids = std::make_unique<ColumnUUIDs>();
     (*column_uuids)[column_name] = uuid;
+}
+
+void ColumnsDescription::validateColumnUUIDsUnique() const
+{
+    if (!column_uuids)
+        return;
+
+    std::map<UUID, String> columns_by_uuid;
+    for (const auto & column : columns)
+    {
+        auto it = column_uuids->find(column.name);
+        if (it == column_uuids->end())
+            continue;
+
+        if (auto [owner_it, inserted] = columns_by_uuid.try_emplace(it->second, column.name); !inserted)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
+                DB::toString(it->second), backQuote(owner_it->second), backQuote(column.name));
+    }
 }
 
 void ColumnsDescription::resetColumnUUIDs()
@@ -565,8 +587,10 @@ void ColumnsDescription::rename(const String & column_from, const String & colum
     {
         if (auto uuid_it = column_uuids->find(column_from); uuid_it != column_uuids->end())
         {
-            (*column_uuids)[column_to] = uuid_it->second;
+            /// Inserting `column_to` can rehash the map and invalidate `uuid_it`, so save the value first.
+            const UUID uuid = uuid_it->second;
             column_uuids->erase(uuid_it);
+            (*column_uuids)[column_to] = uuid;
         }
     }
 

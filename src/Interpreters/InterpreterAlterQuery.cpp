@@ -789,8 +789,12 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                     ErrorCodes::BAD_ARGUMENTS,
                     "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting");
 
+            /// Mint the identity only on the submitting host: a replay of a logged ALTER must keep the
+            /// UUID the query carries (or none, if the initiator had the feature off), otherwise every
+            /// replay host would invent its own UUID for the same column.
             if (col_decl.getUUID() == UUIDHelpers::Nil
                 && enable_column_uuids
+                && !getContext()->isDDLOrOnClusterInternal()
                 && (is_initiator || database_supports_uuids))
                 col_decl.setUUID(UUIDHelpers::generateV4());
 

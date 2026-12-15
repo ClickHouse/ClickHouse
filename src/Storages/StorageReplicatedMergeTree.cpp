@@ -434,6 +434,44 @@ static MergeTreePartInfo makeDummyDropRangeForMovePartitionOrAttachPartitionFrom
     return drop_range;
 }
 
+namespace
+{
+/// A new replica joins the schema stored in ZooKeeper. The column identities are part of that schema, so
+/// the local freshly minted identities are replaced with the global ones of the same columns; a database
+/// that cannot keep identities gets none. The structure itself was already compared with
+/// `ColumnsDescription::operator==`, which ignores identities.
+ColumnsDescription alignColumnUUIDsWithZookeeper(
+    ColumnsDescription local_columns, const ColumnsDescription & zk_columns, bool database_supports_uuids)
+{
+    local_columns.resetColumnUUIDs();
+    if (!database_supports_uuids)
+        return local_columns;
+
+    for (const auto & column : local_columns)
+        if (zk_columns.has(column.name))
+            local_columns.setUUID(column.name, zk_columns.getUUID(column.name));
+    return local_columns;
+}
+
+/// `ALTER_METADATA` carries the altering replica's whole column list, but an existing column must keep its
+/// own identity on every replica. Only a column that did not exist locally receives the incoming identity;
+/// a database without support for identities never stores one.
+ColumnsDescription mergeColumnUUIDsForMetadataAlter(
+    const ColumnsDescription & local_columns, ColumnsDescription new_columns, bool database_supports_uuids)
+{
+    if (!database_supports_uuids)
+    {
+        new_columns.resetColumnUUIDs();
+        return new_columns;
+    }
+
+    for (const auto & column : new_columns)
+        if (local_columns.has(column.name))
+            new_columns.setUUID(column.name, local_columns.getUUID(column.name));
+    return new_columns;
+}
+}
+
 StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     const TableZnodeInfo & zookeeper_info_,
     LoadingStrictnessLevel mode,
@@ -668,7 +706,10 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
             /// It may happen if the table was altered just after creation.
             /// Metadata will be updated in cloneMetadataIfNeeded(...), metadata_version will be 0 for a while.
             int32_t metadata_version = 0;
-            bool same_structure = checkTableStructure(zookeeper_path, metadata_snapshot, &metadata_version, need_check_structure, getCreateQueryZooKeeperRetriesInfo());
+            ColumnsDescription columns_from_zk;
+            bool same_structure = checkTableStructure(
+                zookeeper_path, metadata_snapshot, &metadata_version, need_check_structure,
+                getCreateQueryZooKeeperRetriesInfo(), &columns_from_zk);
 
             if (same_structure)
             {
@@ -677,12 +718,23 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
                   *
                   * Otherwise `metadata_version` for not first replica will be initialized with 0 by default.
                   */
+                StorageInMemoryMetadata updated_metadata = metadata_snapshot->withMetadataVersion(metadata_version);
+
+                if (!is_first_replica)
+                {
+                    const auto table_id = getStorageID();
+                    auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
+                    const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
+                    updated_metadata.setColumns(alignColumnUUIDsWithZookeeper(
+                        updated_metadata.getColumns(), columns_from_zk, database_supports_uuids));
+                }
+
                 /// This metadata snapshot lives for the table's lifetime, so route the clone into the
                 /// dedicated MergeTree arena explicitly (rather than relying on the factory-level scope
                 /// in registerStorageMergeTree), so it converges with the ALTER / restart paths.
                 {
                     ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-                    setInMemoryMetadata(metadata_snapshot->withMetadataVersion(metadata_version));
+                    setInMemoryMetadata(updated_metadata);
                 }
                 metadata_snapshot = getInMemoryMetadataPtr(getContext(), true);
             }
@@ -1319,7 +1371,8 @@ void StorageReplicatedMergeTree::createReplicaAttempt(const StorageMetadataPtr &
     LOG_DEBUG(log, "Creating replica {}", replica_path);
 
     const String local_metadata = ReplicatedMergeTreeTableMetadata(*this, metadata_snapshot).toString();
-    const String local_columns = metadata_snapshot->getColumns().toString(true);
+    const String local_columns = metadata_snapshot->getColumns().toString(
+        /*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
     const String local_metadata_version = toString(metadata_snapshot->getMetadataVersion());
     const String creator_info = toString(getStorageID().uuid) + "|" + toString(ServerUUID::get());
 
@@ -1890,7 +1943,7 @@ bool StorageReplicatedMergeTree::removeTableNodesFromZooKeeper(zkutil::ZooKeeper
   */
 bool StorageReplicatedMergeTree::checkTableStructure(
     const String & zookeeper_prefix, const StorageMetadataPtr & metadata_snapshot, int32_t * metadata_version, bool strict_check,
-    const ZooKeeperRetriesInfo & zookeeper_retries_info)
+    const ZooKeeperRetriesInfo & zookeeper_retries_info, ColumnsDescription * columns_from_zk_out)
 {
     bool same_structure = false;
     if (zookeeper_retries_info.max_retries > 0)
@@ -1901,19 +1954,20 @@ bool StorageReplicatedMergeTree::checkTableStructure(
             /// Refresh current_zookeeper on retry since it's not auto-updated during creation (RestartingThread not yet running).
             if (retries_ctl.isRetry())
                 setZooKeeper();
-            same_structure = checkTableStructureAttempt(zookeeper_prefix, metadata_snapshot, metadata_version, strict_check);
+            same_structure = checkTableStructureAttempt(zookeeper_prefix, metadata_snapshot, metadata_version, strict_check, columns_from_zk_out);
         });
     }
     else
     {
-        same_structure = checkTableStructureAttempt(zookeeper_prefix, metadata_snapshot, metadata_version, strict_check);
+        same_structure = checkTableStructureAttempt(zookeeper_prefix, metadata_snapshot, metadata_version, strict_check, columns_from_zk_out);
     }
     return same_structure;
 }
 
 
 bool StorageReplicatedMergeTree::checkTableStructureAttempt(
-    const String & zookeeper_prefix, const StorageMetadataPtr & metadata_snapshot, int32_t * metadata_version, bool strict_check) const
+    const String & zookeeper_prefix, const StorageMetadataPtr & metadata_snapshot, int32_t * metadata_version, bool strict_check,
+    ColumnsDescription * columns_from_zk_out) const
 {
     auto zookeeper = getZooKeeper();
 
@@ -1933,6 +1987,8 @@ bool StorageReplicatedMergeTree::checkTableStructureAttempt(
 
     Coordination::Stat columns_stat;
     auto columns_from_zk = ColumnsDescription::parse(zookeeper->get(zkutil::joinZooKeeperPath(zookeeper_prefix, "columns"), &columns_stat));
+    if (columns_from_zk_out)
+        *columns_from_zk_out = columns_from_zk;
 
     const ColumnsDescription & old_columns = metadata_snapshot->getColumns();
     if (columns_from_zk == old_columns && is_metadata_equal)
@@ -7078,12 +7134,6 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 
     MergeTreeData::DataParts parts;
 
-    /// If metadata nodes have changed, we will update table structure locally.
-    Coordination::Requests requests;
-    requests.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replica_path, "columns"), entry.columns_str, -1));
-    requests.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replica_path, "metadata"), entry.metadata_str, -1));
-    requests.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replica_path, "metadata_version"), std::to_string(entry.alter_version), -1));
-
     {
         /// Acquire the DDLGuard and locks before writing to ZooKeeper so the per-replica metadata nodes
         /// and setTableStructure apply together. On contention, shutdown or timeout return without
@@ -7100,12 +7150,29 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
         auto table_lock_holder = lockForShare(RWLockImpl::NO_QUERY, (*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
         auto alter_lock_holder = lockForAlter((*getSettings())[MergeTreeSetting::lock_acquire_timeout_for_background_operations]);
 
-        /// Refresh table_id: a rename could have slipped in while we were waiting for the guard.
+        /// Refresh table_id and local metadata: a rename or a previous alter could have slipped in while
+        /// we were waiting for the guard.
         auto table_id = getStorageID();
         auto alter_context = getContext();
+        current_metadata = getInMemoryMetadataPtr(getContext(), false);
 
         auto database = DatabaseCatalog::instance().getDatabase(table_id.database_name);
         bool is_in_replicated_database = database->getEngineName() == "Replicated";
+        const bool database_supports_uuids = database->getUUID() != UUIDHelpers::Nil;
+
+        /// Keep the local identity of every existing column and take the incoming one only for columns this
+        /// replica did not have. A database without support for identities never stores them.
+        auto effective_columns = mergeColumnUUIDsForMetadataAlter(
+            current_metadata->getColumns(), columns_from_entry, database_supports_uuids);
+
+        /// If metadata nodes have changed, we will update table structure locally.
+        Coordination::Requests requests;
+        requests.emplace_back(zkutil::makeSetRequest(
+            zkutil::joinZooKeeperPath(replica_path, "columns"),
+            effective_columns.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true),
+            -1));
+        requests.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replica_path, "metadata"), entry.metadata_str, -1));
+        requests.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(replica_path, "metadata_version"), std::to_string(entry.alter_version), -1));
 
         if (is_in_replicated_database)
         {
@@ -7131,7 +7198,7 @@ bool StorageReplicatedMergeTree::executeMetadataAlter(const StorageReplicatedMer
 
         const auto table_metadata = ReplicatedMergeTreeTableMetadata(*this, current_metadata);
         auto metadata_diff = table_metadata.checkAndFindDiff(metadata_from_entry, current_metadata->columns, current_metadata->virtuals, getStorageID().getNameForLogs(), getContext());
-        setTableStructure(table_id, alter_context, std::move(columns_from_entry), metadata_diff, entry.alter_version);
+        setTableStructure(table_id, alter_context, std::move(effective_columns), metadata_diff, entry.alter_version);
 
         auto applied_metadata_snapshot = getInMemoryMetadataPtr(getContext(), true);
         LOG_INFO(log, "Applied changes to the metadata of the table. Current metadata version: {}", applied_metadata_snapshot->getMetadataVersion());
