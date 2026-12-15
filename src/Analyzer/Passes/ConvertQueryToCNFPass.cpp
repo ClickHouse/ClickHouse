@@ -761,7 +761,7 @@ class CollectArrayJoinsVisitor : public ConstInDepthQueryTreeVisitor<CollectArra
 public:
     explicit CollectArrayJoinsVisitor(bool skip_aggregate_functions_) : skip_aggregate_functions(skip_aggregate_functions_) {}
 
-    bool needChildVisit(const VisitQueryTreeNodeType & parent, const VisitQueryTreeNodeType & child) const
+    [[nodiscard]] bool needChildVisit(const VisitQueryTreeNodeType & parent, const VisitQueryTreeNodeType & child) const
     {
         const auto * function_node = parent->as<FunctionNode>();
         return !(skip_aggregate_functions && function_node && function_node->isAggregationCall())
