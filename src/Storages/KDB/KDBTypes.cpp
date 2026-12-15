@@ -752,6 +752,26 @@ bool parseDigits(std::string_view s, Int64 & value)
     return true;
 }
 
+/// The name of a partition by number. The values of these partitions are of the type `long` of kdb+, so the name is
+/// any number that `Int64` has, as kdb+ writes it: without a sign and without leading zeros.
+bool parseNumberOfPartition(std::string_view s, Int64 & value)
+{
+    /// The largest `Int64` has 19 digits, and a number of 19 digits fits into `UInt64`.
+    if (s.empty() || s.size() > 19 || (s.size() > 1 && s[0] == '0'))
+        return false;
+    UInt64 number = 0;
+    for (char c : s)
+    {
+        if (!isNumericASCII(c))
+            return false;
+        number = number * 10 + (c - '0');
+    }
+    if (number > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        return false;
+    value = static_cast<Int64>(number);
+    return true;
+}
+
 }
 
 bool tryParsePartitionNameOfKind(std::string_view name, PartitionKind kind, Int64 & value)
@@ -783,9 +803,7 @@ bool tryParsePartitionNameOfKind(std::string_view name, PartitionKind kind, Int6
         case PartitionKind::Year:
             return name.size() == 4 && parseDigits(name, value);
         case PartitionKind::Int:
-            return parseDigits(name, value) && value <= std::numeric_limits<Int32>::max()
-                /// The name is the number as kdb+ writes it: without leading zeros.
-                && (name.size() == 1 || name[0] != '0');
+            return parseNumberOfPartition(name, value);
     }
 }
 
@@ -826,7 +844,7 @@ String formatPartitionName(PartitionKind kind, Int64 value)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The year {} is out of the range of a kdb+ partition", value);
             return fmt::format("{:04}", value);
         case PartitionKind::Int:
-            if (value < 0 || value > std::numeric_limits<Int32>::max())
+            if (value < 0)
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "The number {} is out of the range of a kdb+ partition", value);
             return fmt::format("{}", value);
     }

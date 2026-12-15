@@ -1385,7 +1385,7 @@ The directory of a table inside of a partition (`/db/2024.01.02/trade`) is not a
 
 ### Partitioned databases {#partitioned-databases}
 
-The partitions of a database are the directories that are named as a date (`2024.01.02`), a month (`2024.01`), a year (`2024`) or a number (`17`). The names tell the kind of the partitions, the same for all tables of a database: by date if there are dates, by month if there are months, by year if all names are numbers of four digits, and by number otherwise.
+The partitions of a database are the directories that are named as a date (`2024.01.02`), a month (`2024.01`), a year (`2024`) or a number (`17`). The names tell the kind of the partitions, the same for all tables of a database: by date if there are dates, by month if there are months, by year if all names are numbers of four digits, and by number otherwise. A number is a value of `Int64` that is not negative, written without leading zeros, such as `100000000000`: a directory with a longer name of digits is not a partition.
 
 The value of the partition is not in the files. It is the first column of the table, with the name that kdb+ gives it:
 
@@ -1413,7 +1413,7 @@ A `CREATE TABLE` query with `PARTITION BY` is refused if it does not specify the
 
 A `CREATE TABLE` query finds the table as the queries to it do, so it is refused if the name of the table cannot be a name of a kdb+ table, or if the path is not a place for a table. If the table does not exist on disk yet, only an `INSERT` can use it, so the query is also refused if an `INSERT` could not create the table: a column has a type that is not stored in kdb+ tables or a name that cannot be the name of a file, the directory of the table has something that is not a table, or something on the way to the directory is not a directory (see "Inserting"). The directories of a partitioned table are in its partitions, so they are checked by the `INSERT` that creates them.
 
-An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 2147483647.
+An `INSERT` creates the directories of the new partitions and appends rows to the tables in the partitions that exist. The partitions by year are from 0 to 9999, and the partitions by number are from 0 to 9223372036854775807.
 
 The values of the column of the partitions that an `INSERT` gets have to be of the type `Date` or `Date32` for `date` and `month`, and integers for `year` and `int`: convert the values of other types in the query. A value that cannot be a partition, such as the year 10000 or a negative number, is not inserted, and neither are the other rows of its block: the query fails.
 

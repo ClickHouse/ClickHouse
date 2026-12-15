@@ -60,8 +60,7 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
     SELECT * FROM by_year ORDER BY year;
 
     CREATE TABLE by_number (int UInt64, x Int64) ENGINE = KDB('$DIR/numbers', 't') PARTITION BY int;
-    INSERT INTO by_number VALUES (4294967301, 1); -- { serverError BAD_ARGUMENTS }
-    INSERT INTO by_number VALUES (2147483648, 1); -- { serverError BAD_ARGUMENTS }
+    INSERT INTO by_number VALUES (9223372036854775808, 1); -- { serverError CANNOT_CONVERT_TYPE }
     INSERT INTO by_number VALUES (18446744073709551615, 1); -- { serverError CANNOT_CONVERT_TYPE }
     INSERT INTO by_number VALUES (2147483647, 1), (0, 2);
     SELECT * FROM by_number ORDER BY int;
