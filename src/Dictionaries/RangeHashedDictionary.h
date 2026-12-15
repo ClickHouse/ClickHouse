@@ -2,8 +2,11 @@
 
 #include <atomic>
 #include <memory>
+#include <span>
 #include <variant>
 #include <optional>
+
+#include <base/unaligned.h>
 
 #include <Core/Block_fwd.h>
 #include <Common/ArenaUtils.h>
@@ -90,13 +93,54 @@ namespace impl
         const IDictionary & dictionary,
         std::string_view column_description);
 
-    /// The reverse: fills an empty column of `range_type` with the values that are stored as `values`.
-    void fillColumnFromRangeStorageValues(
-        IColumn & column,
-        const RangeStorageValues & values,
-        const DataTypePtr & range_type,
-        const IDictionary & dictionary,
-        std::string_view column_description);
+    /// Whether the values of `range_type` are stored with their highest bit flipped (see `RangeStorageValues`).
+    bool isShiftedInRangeStorage(const DataTypePtr & range_type);
+
+    [[noreturn]] void throwRangeColumnSizeMismatch(size_t size, size_t written);
+
+    /// The reverse of `toRangeStorageValues`, without an array of the stored values: writes the stored values one after
+    /// another into the memory of a column of the range (see `IColumn::insertRawUninitialized`). `ColumnValue` is the
+    /// stored floating point type, or a signed integer of the size of a value of the column: the stored value cut to it
+    /// is the value of the column. It is copied as bytes, because the column can be of another type of the same size.
+    template <typename ColumnValue, typename RangeStorageType>
+    class RangeColumnWriter
+    {
+    public:
+        RangeColumnWriter(std::span<char> data_, bool flip_highest_bit)
+            : data(data_)
+        {
+            if constexpr (!std::is_floating_point_v<RangeStorageType>)
+            {
+                if (flip_highest_bit)
+                    highest_bit_mask = std::numeric_limits<RangeStorageType>::min();
+            }
+        }
+
+        ALWAYS_INLINE void write(RangeStorageType value)
+        {
+            if (unlikely(data.size() - pos < sizeof(ColumnValue)))
+                throwRangeColumnSizeMismatch(data.size() / sizeof(ColumnValue), pos / sizeof(ColumnValue) + 1);
+
+            if constexpr (std::is_floating_point_v<RangeStorageType>)
+                unalignedStore<ColumnValue>(data.data() + pos, value);
+            else
+                unalignedStore<ColumnValue>(data.data() + pos, static_cast<ColumnValue>(value ^ highest_bit_mask));
+
+            pos += sizeof(ColumnValue);
+        }
+
+        /// Checks that every value of the column is written.
+        void finish() const
+        {
+            if (pos != data.size())
+                throwRangeColumnSizeMismatch(data.size() / sizeof(ColumnValue), pos / sizeof(ColumnValue));
+        }
+
+    private:
+        std::span<char> data;
+        size_t pos = 0;
+        RangeStorageType highest_bit_mask{};
+    };
 }
 
 template <DictionaryKeyType dictionary_key_type>
@@ -1023,50 +1067,65 @@ Pipe RangeHashedDictionary<dictionary_key_type>::read(const Names & column_names
 
     PaddedPODArray<KeyType> keys;
 
-    impl::RangeStorageValues range_min_values;
-    impl::RangeStorageValues range_max_values;
-
     std::visit([&](const auto & container)
     {
         using RangeStorageType = RangeStorageTypeOfContainer<decltype(container)>;
 
         auto & key_to_index_column_data = key_to_index_column->getData();
-        auto & range_min_column_data = range_min_values.template emplace<PaddedPODArray<RangeStorageType>>();
-        auto & range_max_column_data = range_max_values.template emplace<PaddedPODArray<RangeStorageType>>();
 
         const auto & invalid_intervals_container = std::get<InvalidIntervalsContainerType<RangeStorageType>>(key_attribute.invalid_intervals_container);
 
         keys.reserve(element_count);
         key_to_index_column_data.reserve(element_count);
-        range_min_column_data.reserve(element_count);
-        range_max_column_data.reserve(element_count);
 
-        for (const auto & key : container)
+        /// Every range is in `container` or in `invalid_intervals_container`, so there are `element_count` of them.
+        /// The two bounds have the same type (see `DictionaryStructure`), which is the type of `key_attribute.container`.
+        const bool flip_highest_bit = impl::isShiftedInRangeStorage(dict_struct.range_min->type);
+        const size_t value_size = range_min_column->sizeOfValueIfFixed();
+        const auto range_min_data = range_min_column->insertRawUninitialized(element_count);
+        const auto range_max_data = range_max_column->insertRawUninitialized(element_count);
+
+        auto fill = [&]<typename ColumnValue>(ColumnValue)
         {
-            for (const auto & [interval, index] : key.getMapped())
+            impl::RangeColumnWriter<ColumnValue, RangeStorageType> range_min_writer(range_min_data, flip_highest_bit);
+            impl::RangeColumnWriter<ColumnValue, RangeStorageType> range_max_writer(range_max_data, flip_highest_bit);
+
+            for (const auto & key : container)
             {
-                keys.emplace_back(key.getKey());
-                key_to_index_column_data.emplace_back(index);
-                range_min_column_data.push_back(interval.left);
-                range_max_column_data.push_back(interval.right);
+                for (const auto & [interval, index] : key.getMapped())
+                {
+                    keys.emplace_back(key.getKey());
+                    key_to_index_column_data.emplace_back(index);
+                    range_min_writer.write(interval.left);
+                    range_max_writer.write(interval.right);
+                }
             }
-        }
 
-        for (const auto & invalid_interval_with_key : invalid_intervals_container)
+            for (const auto & invalid_interval_with_key : invalid_intervals_container)
+            {
+                keys.emplace_back(invalid_interval_with_key.key);
+                key_to_index_column_data.emplace_back(invalid_interval_with_key.attribute_value_index);
+                range_min_writer.write(invalid_interval_with_key.interval.left);
+                range_max_writer.write(invalid_interval_with_key.interval.right);
+            }
+
+            range_min_writer.finish();
+            range_max_writer.finish();
+        };
+
+        /// The values of fewer than 32 bits are stored as `Int32` too.
+        if constexpr (std::is_same_v<RangeStorageType, Int32>)
         {
-            keys.emplace_back(invalid_interval_with_key.key);
-            key_to_index_column_data.emplace_back(invalid_interval_with_key.attribute_value_index);
-            range_min_column_data.push_back(invalid_interval_with_key.interval.left);
-            range_max_column_data.push_back(invalid_interval_with_key.interval.right);
+            if (value_size == 1)
+                fill(Int8{});
+            else if (value_size == 2)
+                fill(Int16{});
+            else
+                fill(Int32{});
         }
+        else
+            fill(RangeStorageType{});
     }, key_attribute.container);
-
-    /// The two bounds have the same type (see `DictionaryStructure`), which is the type of `key_attribute.container`.
-    /// The stored values are as large as the columns, so they are freed as soon as they are in a column.
-    impl::fillColumnFromRangeStorageValues(*range_min_column, range_min_values, dict_struct.range_min->type, *this, "range min");
-    range_min_values = {};
-    impl::fillColumnFromRangeStorageValues(*range_max_column, range_max_values, dict_struct.range_min->type, *this, "range max");
-    range_max_values = {};
 
     auto range_min_column_with_type = ColumnWithTypeAndName{std::move(range_min_column), dict_struct.range_min->type, dict_struct.range_min->name};
     auto range_max_column_with_type = ColumnWithTypeAndName{std::move(range_max_column), dict_struct.range_max->type, dict_struct.range_max->name};
