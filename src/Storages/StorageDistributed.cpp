@@ -142,6 +142,7 @@
 
 #include <memory>
 #include <filesystem>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -416,18 +417,30 @@ std::string makeFormattedListOfShards(const ClusterPtr & cluster)
     return buf.str();
 }
 
-/// Collects the aliases of the sharding key that contain a dot (e.g. `a AS \`c.x\``), skipping subqueries.
-void collectCompoundAliasesOfShardingKey(const ASTPtr & ast, std::unordered_map<String, String> & new_names)
+/// Collects the aliases of the sharding key that contain a dot (e.g. `a AS \`c.x\``), skipping subqueries,
+/// and all the names of identifiers and aliases, including the ones inside subqueries.
+void collectCompoundAliasesOfShardingKey(const ASTPtr & ast, std::vector<String> & compound_aliases, std::unordered_set<String> & used_names, bool inside_subquery)
 {
     if (ast->as<ASTSubquery>() || ast->as<ASTSelectWithUnionQuery>())
-        return;
+        inside_subquery = true;
 
     const String & alias = ast->tryGetAlias();
-    if (alias.contains('.') && !new_names.contains(alias))
-        new_names.emplace(alias, fmt::format("__sharding_key_compound_alias_{}", new_names.size()));
+    if (!alias.empty())
+    {
+        used_names.insert(alias);
+        if (!inside_subquery && alias.contains('.') && std::find(compound_aliases.begin(), compound_aliases.end(), alias) == compound_aliases.end())
+            compound_aliases.push_back(alias);
+    }
+
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        used_names.insert(identifier->name());
+        if (!identifier->name_parts.empty())
+            used_names.insert(identifier->name_parts.front());
+    }
 
     for (const auto & child : ast->children)
-        collectCompoundAliasesOfShardingKey(child, new_names);
+        collectCompoundAliasesOfShardingKey(child, compound_aliases, used_names, inside_subquery);
 }
 
 /// Renames the compound aliases and the identifiers that refer to them, outside the expressions that define them.
@@ -437,16 +450,26 @@ void renameCompoundAliasesOfShardingKey(ASTPtr & ast, const std::unordered_map<S
         return;
 
     const String alias = ast->tryGetAlias();
-    if (auto * identifier = ast->as<ASTIdentifier>(); identifier && alias.empty())
+    auto new_alias = new_names.find(alias);
+
+    if (auto * identifier = ast->as<ASTIdentifier>())
     {
+        /// An identifier that has an alias itself (`c.x AS z`) also refers to the compound alias. But `c.x AS \`c.x\``
+        /// defines the alias by the column, as `TreeRewriter` did not substitute an alias into its own definition.
         auto it = new_names.find(identifier->name());
-        if (it != new_names.end() && std::find(defining_aliases.begin(), defining_aliases.end(), it->first) == defining_aliases.end())
+        if (it != new_names.end() && it->first != alias
+            && std::find(defining_aliases.begin(), defining_aliases.end(), it->first) == defining_aliases.end())
+        {
             ast = make_intrusive<ASTIdentifier>(it->second);
+            if (!alias.empty())
+                ast->setAlias(alias);
+        }
+        if (new_alias != new_names.end())
+            ast->setAlias(new_alias->second);
         return;
     }
 
-    auto new_name = new_names.find(alias);
-    if (new_name != new_names.end())
+    if (new_alias != new_names.end())
         defining_aliases.push_back(alias);
 
     if (auto * function = ast->as<ASTFunction>(); function && function->arguments)
@@ -462,10 +485,10 @@ void renameCompoundAliasesOfShardingKey(ASTPtr & ast, const std::unordered_map<S
         }
     }
 
-    if (new_name != new_names.end())
+    if (new_alias != new_names.end())
     {
         defining_aliases.pop_back();
-        ast->setAlias(new_name->second);
+        ast->setAlias(new_alias->second);
     }
 }
 
@@ -506,10 +529,29 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     ASTPtr folded_query = query->clone();
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(folded_query, context);
-    std::unordered_map<String, String> compound_alias_new_names;
-    collectCompoundAliasesOfShardingKey(folded_query, compound_alias_new_names);
-    if (!compound_alias_new_names.empty())
+    std::vector<String> compound_aliases;
+    std::unordered_set<String> used_names;
+    collectCompoundAliasesOfShardingKey(folded_query, compound_aliases, used_names, /*inside_subquery=*/ false);
+    if (!compound_aliases.empty())
     {
+        /// A new name must not refer to anything else: a column, another alias or a lambda's argument.
+        for (const auto & column : columns)
+        {
+            used_names.insert(column.name);
+            used_names.insert(column.name.substr(0, column.name.find('.')));
+        }
+        std::unordered_map<String, String> compound_alias_new_names;
+        size_t suffix = 0;
+        for (const auto & compound_alias : compound_aliases)
+        {
+            String new_name;
+            do
+            {
+                new_name = fmt::format("__sharding_key_compound_alias_{}", suffix++);
+            } while (used_names.contains(new_name));
+            used_names.insert(new_name);
+            compound_alias_new_names.emplace(compound_alias, std::move(new_name));
+        }
         std::vector<String> defining_aliases;
         renameCompoundAliasesOfShardingKey(folded_query, compound_alias_new_names, defining_aliases);
     }
