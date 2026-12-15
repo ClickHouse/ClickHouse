@@ -15,6 +15,7 @@
 
 #if USE_AVRO
 #include <Databases/DataLake/RestCatalog.h>
+#include <Databases/DataLake/CatalogResponseRedaction.h>
 #include <Databases/DataLake/DatabaseDataLakeSettings.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/StorageCredentials.h>
@@ -352,7 +353,7 @@ RestCatalog::Config RestCatalog::loadConfig(const CatalogState & catalog_state, 
     std::string json_str;
     readJSONObjectPossiblyInvalid(json_str, *buf);
 
-    LOG_DEBUG(log, "Received catalog configuration settings: {}", json_str);
+    LOG_DEBUG(log, "Received catalog configuration settings: {}", redactCatalogResponseForLog(json_str));
 
     Poco::JSON::Parser parser;
     Poco::Dynamic::Var json = parser.parse(json_str);
@@ -1607,7 +1608,7 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
     String json_str;
     readJSONObjectPossiblyInvalid(json_str, buf);
 
-    LOG_DEBUG(log, "Received response: {}", json_str);
+    LOG_DEBUG(log, "Received response: {}", redactCatalogResponseForLog(json_str));
 
     try
     {
@@ -1897,9 +1898,8 @@ bool RestCatalog::getTableMetadataImpl(
     readJSONObjectPossiblyInvalid(json_str, *buf);
 
 #ifdef DEBUG_OR_SANITIZER_BUILD
-    /// This log message might contain credentials,
-    /// so log it only for debugging.
-    LOG_DEBUG(log, "Received metadata for table {}: {}", table_name, json_str);
+    /// The response may carry vended storage credentials in its `config`, which are hidden.
+    LOG_DEBUG(log, "Received metadata for table {}: {}", table_name, redactCatalogResponseForLog(json_str));
 #endif
 
     Poco::JSON::Parser parser;

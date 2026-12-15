@@ -6,6 +6,7 @@
 
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <Common/logger_useful.h>
 #include <Common/tests/gtest_global_context.h>
 #include <Databases/DataLake/HTTPBasedCatalogUtils.h>
 #include <Databases/DataLake/RestCatalog.h>
@@ -24,12 +25,14 @@
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
 #include <Poco/SharedPtr.h>
+#include <Poco/StreamChannel.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
 #include <atomic>
 #include <iterator>
 #include <memory>
+#include <sstream>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -121,6 +124,8 @@ enum class CatalogShape
     /// `/branch/v1/config` answers like Nessie for a branch URL: the root URL of the server in `overrides.uri` and the
     /// branch in `prefix`. Only the routes under that root are served.
     UriOverride,
+    /// `/v1/config` carries a storage secret in `defaults`, as a catalog may for credentials it hands to every client.
+    CredentialsInConfig,
 };
 
 bool advertisesDoomedNamespace(CatalogShape shape)
@@ -265,6 +270,8 @@ public:
                 writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"all"}})");
             else if (shape == CatalogShape::SnapshotLoadingModeUnknownOverride)
                 writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"bogus"}})");
+            else if (shape == CatalogShape::CredentialsInConfig)
+                writeJSON(response, R"({"defaults":{"s3.secret-access-key":"FAKE_CONFIG_SECRET"},"overrides":{}})");
             else
                 writeJSON(response, R"({"defaults":{},"overrides":{}})");
             return;
@@ -491,6 +498,19 @@ public:
                 R"("metadata":{"format-version":2,"table-uuid":"11111111-2222-3333-4444-555555555556","location":"s3://bucket/valid_schema_table",)"
                 R"("current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"identifier-field-ids":[1],)"
                 R"("fields":[{"id":1,"name":"a","required":true,"type":"long"}]}]}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/vended_credentials_table")
+        {
+            writeJSON(
+                response,
+                R"({"metadata-location":"s3://bucket/vended_credentials_table/metadata/v1.metadata.json",)"
+                R"("metadata":{"format-version":2,"table-uuid":"11111111-2222-3333-4444-555555555557","location":"s3://bucket/vended_credentials_table",)"
+                R"("current-schema-id":0,"schemas":[{"type":"struct","schema-id":0,"identifier-field-ids":[1],)"
+                R"("fields":[{"id":1,"name":"a","required":true,"type":"long"}]}]},)"
+                R"("config":{"s3.access-key-id":"FAKE_ACCESS_KEY_ID","s3.secret-access-key":"FAKE_SECRET_ACCESS_KEY",)"
+                R"("s3.session-token":"FAKE_SESSION_TOKEN","s3.endpoint":"https://s3.example"}})");
             return;
         }
 
@@ -1104,6 +1124,69 @@ TEST(RestCatalog, TryGetTableMetadataChecksTheSchemas)
         EXPECT_EQ(e.code(), DB::ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION) << e.message();
         EXPECT_NE(e.message().find("identifier field id 9 does not exist"), std::string::npos) << e.message();
     }
+}
+
+/// Records what one logger writes while it is alive, at every level.
+struct ScopedLoggerRecording
+{
+    explicit ScopedLoggerRecording(const std::string & name)
+        : logger(getLogger(name))
+    {
+        old_channel = logger->getChannel();
+        old_level = logger->getLevel();
+        logger->setChannel(channel.get());
+        logger->setLevel("trace");
+    }
+
+    ~ScopedLoggerRecording()
+    {
+        logger->setChannel(old_channel);
+        logger->setLevel(old_level);
+    }
+
+    std::string captured() const { return stream.str(); }
+
+    LoggerPtr logger;
+    std::ostringstream stream; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
+    Poco::AutoPtr<Poco::StreamChannel> channel = new Poco::StreamChannel(stream);
+    Poco::Channel * old_channel = nullptr;
+    int old_level = 0;
+};
+
+/// Vended storage credentials in a LoadTableResponse reach the table metadata but never the catalog's log.
+TEST(RestCatalog, VendedCredentialsAreNotLogged)
+{
+    RestCatalogTestServer server(CatalogShape::TopLevelTable);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    ScopedLoggerRecording recording("RestCatalog(warehouse)");
+    auto metadata = TableMetadata().withLocation().withSchema().withStorageCredentials();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "vended_credentials_table", metadata));
+    ASSERT_NE(metadata.getStorageCredentials(), nullptr);
+
+    const auto log = recording.captured();
+    EXPECT_EQ(log.find("FAKE_SECRET_ACCESS_KEY"), std::string::npos) << log;
+    EXPECT_EQ(log.find("FAKE_SESSION_TOKEN"), std::string::npos) << log;
+    EXPECT_EQ(log.find("FAKE_ACCESS_KEY_ID"), std::string::npos) << log;
+}
+
+/// A secret in the catalog configuration (`/v1/config`) is hidden from its debug log line too.
+TEST(RestCatalog, CatalogConfigurationSecretsAreNotLogged)
+{
+    RestCatalogTestServer server(CatalogShape::CredentialsInConfig);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    ScopedLoggerRecording recording("RestCatalog(warehouse)");
+    auto catalog = makeRestCatalog(server, context);
+    auto metadata = TableMetadata().withSchema();
+    ASSERT_TRUE(catalog->tryGetTableMetadata("namespace", "valid_schema_table", metadata));
+
+    const auto log = recording.captured();
+    EXPECT_NE(log.find("Received catalog configuration settings"), std::string::npos) << log;
+    EXPECT_EQ(log.find("FAKE_CONFIG_SECRET"), std::string::npos) << log;
 }
 
 /// The tests below cover a namespace that another client drops after it was listed but before its
