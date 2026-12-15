@@ -480,9 +480,12 @@ static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INF
 /// Preserve empty strings in unlimited `groupConcat` states with a non-empty separator.
 static constexpr auto DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING = 54501;
 
+/// The interserver secret hash of a `Query` packet length-prefixes each of its fields, and the salt of the
+/// initiator starts with `INTERSERVER_SALT_MARKER_V3`.
+static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54502;
 /// The server may send `PreviewData` packets with real-time previews of the query result
 /// (see the `query_result_previews` setting).
-static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_RESULT_PREVIEWS = 54502;
+static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_RESULT_PREVIEWS = 54503;
 
 /// Version of ClickHouse TCP protocol.
 ///
@@ -491,7 +494,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_QUERY_RESULT_PREVIEWS = 54502;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54502;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54503;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
