@@ -13,7 +13,13 @@ namespace
 {
 
 size_t chooseSegmentSize(
-    LoggerPtr log, size_t mark_segment_size, size_t min_marks_per_request, size_t sum_marks, size_t number_of_replicas)
+    LoggerPtr log,
+    size_t mark_segment_size,
+    size_t min_marks_per_request,
+    size_t sum_marks,
+    size_t number_of_replicas,
+    size_t remote_column_bytes_per_mark,
+    size_t marks_per_part)
 {
     /// Mark segment size determines the granularity of work distribution between replicas.
     /// Namely, coordinator will take mark segments of size `mark_segment_size` granules, calculate hash of this segment and assign it to corresponding replica.
@@ -54,22 +60,30 @@ size_t chooseSegmentSize(
     ///   same table for different queries (it is intentional).
     ///
     /// Positive `mark_segment_size` means it is a user provided value, we have to preserve it.
-    if (mark_segment_size == 0)
+    const bool chosen_by_user = mark_segment_size != 0;
+    if (!chosen_by_user)
         mark_segment_size = std::max(min_marks_per_request, sum_marks / number_of_replicas / number_of_replicas);
 
     /// Squeeze the value to the borders.
     mark_segment_size = std::clamp(mark_segment_size, borders.front(), borders.back());
     /// After we calculated a hopefully good value for segment_size let's just find the maximal border that is not bigger than the chosen value.
-    for (auto border : borders | std::views::reverse)
-    {
-        if (mark_segment_size >= border)
-        {
-            LOG_TRACE(log, "Chosen segment size: {}", border);
-            return border;
-        }
-    }
+    size_t chosen = borders.size() - 1;
+    while (mark_segment_size < borders[chosen])
+        --chosen;
 
-    UNREACHABLE();
+    /// The marks say nothing about the bytes. A replica reads its segments of a column file apart from one another,
+    /// and the filesystem cache of a remote disk downloads around each of them in pieces of megabytes: with a few
+    /// megabytes of a column in a segment, the replicas together download up to twice what one replica would. So
+    /// take bigger segments while they are small in bytes, as long as a part still has several of them.
+    static constexpr size_t min_remote_column_bytes_in_segment = 32 * 1024 * 1024;
+    static constexpr size_t min_segments_in_part = 4;
+    while (!chosen_by_user && remote_column_bytes_per_mark && chosen + 1 < borders.size()
+        && borders[chosen] * remote_column_bytes_per_mark < min_remote_column_bytes_in_segment
+        && marks_per_part / borders[chosen + 1] >= min_segments_in_part)
+        ++chosen;
+
+    LOG_TRACE(log, "Chosen segment size: {}", borders[chosen]);
+    return borders[chosen];
 }
 
 size_t getMinMarksPerTask(size_t min_marks_per_task, const std::vector<DB::MergeTreeReadTaskInfoPtr> & per_part_infos)
@@ -145,12 +159,30 @@ MergeTreeReadPoolParallelReplicas::MergeTreeReadPoolParallelReplicas(
     if (common::mulOverflow(min_marks_per_task, pool_settings.threads, min_marks_per_request))
         min_marks_per_request = std::numeric_limits<size_t>::max();
 
+    /// The average bytes of one column in a mark, if all the parts are on a remote disk.
+    size_t remote_column_bytes_per_mark = 0;
+    if (!parts_ranges.empty() && !column_names.empty()
+        && std::ranges::all_of(parts_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+    {
+        size_t bytes = 0;
+        size_t marks = 0;
+        for (const auto & part : parts_ranges)
+        {
+            bytes += getSizeOfColumns(*part.data_part, column_names, context_->getSettingsRef());
+            marks += part.data_part->getMarksCount();
+        }
+        if (marks)
+            remote_column_bytes_per_mark = std::max<size_t>(bytes / marks / column_names.size(), 1);
+    }
+
     mark_segment_size = chooseSegmentSize(
         log,
         context_->getSettingsRef()[Setting::parallel_replicas_mark_segment_size],
         min_marks_per_request,
         pool_settings.sum_marks,
-        extension.getTotalNodesCount());
+        extension.getTotalNodesCount(),
+        remote_column_bytes_per_mark,
+        parts_ranges.empty() ? 0 : pool_settings.sum_marks / parts_ranges.size());
 }
 
 MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicas::getTask(size_t /*task_idx*/, MergeTreeReadTask * previous_task)
