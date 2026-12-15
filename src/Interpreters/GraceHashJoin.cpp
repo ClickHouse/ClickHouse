@@ -1569,13 +1569,14 @@ size_t GraceHashJoin::beginNextBucketBuildStep()
     {
         try
         {
-            /// A last round goes in unchecked when a split does not help.
+            /// A last round goes in unchecked when a split does not help, and when only the memory limits refuse it while a split
+            /// frees no memory.
             const auto spill_check = canForceRepartition() && splitCanMakeRoom()
                 ? HashJoin::SpillCheck::RefuseIfNoRoom
                 : HashJoin::SpillCheck::CountOnly;
             /// Opens the last round, or closes the open one, which reads no spill check.
             bucket_build_step_open = false;
-            if (const size_t workers = hash_join->beginNextBuildStep(spill_check))
+            if (const size_t workers = hash_join->beginNextBuildStep(spill_check, /*refusal_frees_memory=*/memoryFreedBySplit() > 0))
             {
                 bucket_build_step_open = true;
                 return workers;

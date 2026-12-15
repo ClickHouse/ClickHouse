@@ -3840,7 +3840,7 @@ void HashJoin::giveBackBlocks(BuildRound & round, size_t from)
     round.blocks.resize(from);
 }
 
-bool HashJoin::openRound(BuildRound & round, bool checked)
+bool HashJoin::openRound(BuildRound & round, bool checked, bool refusal_frees_memory)
 {
     auto & state = *delayed;
     HashJoinTable & table = *data->tables.front();
@@ -3927,7 +3927,22 @@ bool HashJoin::openRound(BuildRound & round, bool checked)
                 acquired = acquire(plan);
             }
         }
-        if (!acquired)
+        /// A refusal that frees no memory cannot make the room that the memory limits lack, so the smallest tables go in unchecked
+        /// when the spill budget has room for them.
+        if (!acquired && !refusal_frees_memory
+            && JoinSpillBudget::add(data->budget->getUsed(), plan.bytes()) < data->budget->getLimit())
+        {
+            LOG_DEBUG(
+                log,
+                "{}No room in the memory limits for the tables of {} keys, which take {} bytes unchecked",
+                instance_log_id,
+                keys,
+                plan.bytes());
+            checked = false;
+            round.checked = false;
+            round.reserveGrowth(plan.bytes());
+        }
+        else if (!acquired)
         {
             LOG_DEBUG(
                 log,
@@ -4171,7 +4186,7 @@ size_t HashJoin::beginNextBuildStep()
     return beginNextBuildStep(SpillCheck::CountOnly);
 }
 
-size_t HashJoin::beginNextBuildStep(SpillCheck spill_check)
+size_t HashJoin::beginNextBuildStep(SpillCheck spill_check, bool refusal_frees_memory)
 {
     auto & state = *delayed;
     std::unique_lock lock(state.mutex);
@@ -4186,7 +4201,8 @@ size_t HashJoin::beginNextBuildStep(SpillCheck spill_check)
             state.last_round = takeWaitingBlocks();
             try
             {
-                if (!openRound(*state.last_round, spill_check == SpillCheck::RefuseIfNoRoom && !data->budget->isUnlimited()))
+                if (!openRound(
+                        *state.last_round, spill_check == SpillCheck::RefuseIfNoRoom && !data->budget->isUnlimited(), refusal_frees_memory))
                 {
                     closeRound(*state.last_round, /*repeated=*/false);
                     state.last_round.reset();

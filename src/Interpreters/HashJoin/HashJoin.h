@@ -388,7 +388,8 @@ public:
     /// The last round checks a limited spill budget only with `SpillCheck::RefuseIfNoRoom`, and then the caller acts on
     /// `roundRefused`. After the build steps of the last round, the next call takes the round out of the join before it closes
     /// it, so a later call returns 0 and never closes it again.
-    size_t beginNextBuildStep(SpillCheck spill_check);
+    /// With `refusal_frees_memory` false, a round that only the memory limits refuse takes its smallest tables unchecked.
+    size_t beginNextBuildStep(SpillCheck spill_check, bool refusal_frees_memory = true);
     void runBuildStep(size_t stream) override;
     void cancelBuildSteps() override;
 
@@ -1216,7 +1217,7 @@ private:
     /// An unchecked round charges tables, flags and null maps up front. Inserts account for arena growth afterwards.
     /// Checked buckets may grow when the round leaves them unsized to check `max_bytes_in_join`. On refusal, sets
     /// `DelayedBuild::round_refused` and returns false before insertion. A planning exception returns the blocks to their streams.
-    bool openRound(BuildRound & round, bool checked);
+    bool openRound(BuildRound & round, bool checked, bool refusal_frees_memory = true);
     /// Inserts blocks of `round` with the arena, the used flags and the null maps of build stream `stream`, until none is left,
     /// the build steps are cancelled, or a checked round finds no room for a block, see `DelayedBuild::round_refused`. On a
     /// throw, a round with one worker gives back the blocks it did not begin to insert. Several streams may call it for one round
