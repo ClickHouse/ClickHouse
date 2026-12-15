@@ -1776,8 +1776,7 @@ bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const Co
             && target_columns.has(column->getNameInStorage());
     };
 
-    /// A shadowing name is a dotted column of the target or one of its static subcolumns (that is where our dynamic paths
-    /// can collide), or a static subcolumn of one of our dotted columns.
+    /// A shadowing name is a dotted target column or its static subcolumn, or a static subcolumn of our dotted column.
     for (const auto & target_column : target_columns)
     {
         if (!target_column.name.contains('.'))
@@ -1798,8 +1797,7 @@ bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const Co
             if (is_shadowed(subcolumn.name))
                 return true;
 
-        /// Our dynamic subcolumns of `j.a` are not enumerable: the target resolves them through a shorter column `j`
-        /// that we do not have, or have with another type.
+        /// Our dynamic subcolumns of `j.a` are not enumerable: the target may resolve them through its shorter column `j`.
         if (column.type->hasDynamicSubcolumns() && target_columns.has(column.name))
         {
             for (const auto & pair : Nested::getAllColumnAndSubcolumnPairs(column.name))

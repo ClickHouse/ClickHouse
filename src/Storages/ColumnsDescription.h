@@ -413,8 +413,7 @@ class IStorage;
 bool canPushDownRowPolicyFilter(const IStorage & storage, const ColumnsDescription & columns, const Names & required_columns);
 
 /// Whether `target_columns` resolves a name that `columns` reads as a subcolumn of its column `P` to another column, while
-/// it has `P` as well, e.g. its own column `s.size` next to `s String`. A table that forwards the names it resolved to such
-/// a target (`Buffer`, a materialized view) cannot read subcolumns.
+/// it has `P` as well, e.g. its own column `s.size` next to `s String`.
 bool targetShadowsSubcolumns(const ColumnsDescription & target_columns, const ColumnsDescription & columns);
 
 }
