@@ -359,8 +359,8 @@ CREATE TABLE t_tsp (id UInt64, t Tuple(a Int64, b Int64))
 ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
 
-INSERT INTO t_tsp SELECT number, (number, 0) FROM numbers(50)
-SETTINGS async_insert = 1, wait_for_async_insert = 1;
+-- `async_insert` applies only to an `INSERT` with inline data, not to `INSERT SELECT`.
+INSERT INTO t_tsp SETTINGS async_insert = 1, wait_for_async_insert = 1 VALUES (1, (1, 0)), (2, (2, 0)), (3, (3, 0));
 
 SELECT 'Case 21 (Async INSERT narrows):';
 SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_tsp' AND active AND column = 't';
@@ -973,5 +973,22 @@ OPTIMIZE TABLE t_tsp FINAL;
 SELECT 'Case 47 (Map under named Tuple survives merge):';
 SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_tsp' AND active AND column = 't';
 SELECT count(), max(t.a) FROM t_tsp;
+
+DROP TABLE t_tsp;
+
+-- ============================================================
+-- Case 48: an all-zero `Date32` subfield is NOT pruned. Its stored zero is `1970-01-01`,
+-- but the type default a read would materialize for a missing subfield is `1900-01-01`.
+-- A sibling all-zero `Int64` inside the same nested `Tuple` is still pruned.
+-- ============================================================
+CREATE TABLE t_tsp (id UInt64, t Tuple(a Int64, d Date32, s Tuple(d Date32, z Int64)))
+ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+
+INSERT INTO t_tsp VALUES (1, (1, '1970-01-01', ('1970-01-01', 0))), (2, (2, '1970-01-01', ('1970-01-01', 0)));
+
+SELECT 'Case 48 (all-zero Date32 subfield is kept):';
+SELECT type FROM system.parts_columns WHERE database = currentDatabase() AND table = 't_tsp' AND active AND column = 't';
+SELECT t.d, t.s.d, t.s.z FROM t_tsp ORDER BY id;
 
 DROP TABLE t_tsp;

@@ -523,7 +523,15 @@ void collectExpiredLeavesRecursive(
         /// can be safely materialized from defaults at read time (see the discussion at
         /// `typeContainsEnumOrMap` above). Recurse into the Tuple instead so we still get
         /// a chance to prune safe leaves inside.
-        if (typeContainsEnumOrMap(type))
+        ///
+        /// Also refuse when the type default is not the all-zero value that
+        /// `hasOnlyTypeDefaults` checks for: a `Date32` stores zero as `1970-01-01`, but
+        /// its type default, which a read materializes for the missing subfield, is
+        /// `1900-01-01`. The default of a `Tuple` is all-zero only when the defaults of all
+        /// its elements are, so a `Date32` leaf inside blocks the subtree and is kept.
+        auto default_sample = type->createColumn();
+        default_sample->insert(type->getDefault());
+        if (typeContainsEnumOrMap(type) || !default_sample->isDefaultAt(0))
         {
             /// Fall through to the Tuple recursion below; do not record this path.
         }

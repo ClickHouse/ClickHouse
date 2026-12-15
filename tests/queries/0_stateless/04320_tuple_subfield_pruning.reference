@@ -212,3 +212,7 @@ Tuple(a UInt64, `b.c` UInt64)
 Case 47 (Map under named Tuple survives merge):
 Tuple(a UInt64, m Map(String, Tuple(x Int64)))
 100	99
+Case 48 (all-zero Date32 subfield is kept):
+Tuple(a Int64, d Date32, s Tuple(d Date32))
+1970-01-01	1970-01-01	0
+1970-01-01	1970-01-01	0
