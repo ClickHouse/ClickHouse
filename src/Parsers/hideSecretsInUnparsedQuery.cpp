@@ -389,7 +389,7 @@ struct ValuesOfFormattedQuery
 {
     /// The values that are hidden, and whether a token of the query has this value.
     UnorderedMapWithMemoryTracking<String, bool> hidden;
-    /// Everything that the text without the secrets has, and how many times: it is what the log of such a query has.
+    /// The values that the text without the secrets has, and how many times: it is what the log of such a query has.
     /// A value can be shown in one place and be a secret in another one that the AST does not have:
     /// `TO File('x') SETTINGS base_backup = S3('url', 'key', 'x'), base_backup = DEFAULT`. So a token of the query
     /// is shown only while the formatted text has more occurrences of its value than the tokens before it take.
@@ -412,12 +412,14 @@ ValuesOfFormattedQuery findValuesOfFormattedQuery(const IAST & ast)
         Lexer lexer(text.data(), text.data() + text.size());
         for (Token token = lexer.nextToken(); !token.isEnd(); token = lexer.nextToken())
         {
-            if (!carriesValue(token.type, /*is_formatted_query=*/ false))
+            /// A keyword is not a value: a string literal of the query with the text of a keyword is not shown by it.
+            /// Otherwise a literal that the AST does not have would be shown in `backup TABLE ... 'BACKUP'`:
+            /// the keyword is formatted as `BACKUP`, and the word `backup` of the query does not take it.
+            if (!carriesValue(token.type, /*is_formatted_query=*/ true))
                 continue;
 
             String value = valueOfToken(token);
-            if (carriesValue(token.type, /*is_formatted_query=*/ true))
-                counts[value] += show_secrets ? 1 : -1;
+            counts[value] += show_secrets ? 1 : -1;
             if (!show_secrets)
                 ++res.shown[std::move(value)];
         }

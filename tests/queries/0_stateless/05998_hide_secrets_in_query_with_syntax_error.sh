@@ -100,6 +100,8 @@ run "CREATE NAMED COLLECTION c_05998 AS x = 1 OVERIDABLEY, password = a,secret_a
 run "BACKUP TABLE t_05998 TO File('collision_05998_37') SETTINGS base_backup = S3('http://h/b', 'id', 'collision_05998_37'), base_backup = DEFAULT x"
 # The names of secrets with an underscore.
 run "CREATE NAMED COLLECTION c_05998 AS x = 1 OVERIDABLEY, api_key = qwerty_05998_38, connection_string = qwerty_05998_38a"
+# The secret that the AST does not have is the same as a keyword: a keyword is not a value, it does not show the secret.
+run "backup TABLE t_05998 TO File('x') SETTINGS base_backup = S3('http://h/b', 'id', 'BACKUP'), base_backup = DEFAULT x"
 
 # A query gets to the logs after the response to it is sent (https://github.com/ClickHouse/ClickHouse/issues/84364),
 # so the logs are flushed until all the queries are there.
