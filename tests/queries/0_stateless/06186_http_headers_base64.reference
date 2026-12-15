@@ -32,7 +32,7 @@
 403
 403
 -- Basic authentication: credentials that are not valid Base64
-INCORRECT_DATA
+BAD_ARGUMENTS
 400
 -- Basic authentication of the requests that the server sends
 1

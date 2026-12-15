@@ -44,7 +44,7 @@ void InterserverCredentials::checkBasicAuthentication(const HTTPServerRequest & 
         }
         catch (const Poco::DataFormatException &)
         {
-            throw Exception(ErrorCodes::REQUIRED_PASSWORD, "The credentials of HTTP Basic authentication are not valid Base64");
+            throw Exception(ErrorCodes::REQUIRED_PASSWORD, "Malformed credentials in the `Authorization` HTTP header for the `Basic` scheme");
         }
         result = server_credentials->isValidUser(credentials->getUsername(), credentials->getPassword());
     }

@@ -71,7 +71,7 @@ basic_auth_status "$(printf '%s' "${USER_NAME}:x" | base64 | tr -d '\n')"
 basic_auth_status "$(printf '%s' "${USER_NAME}:q:" | base64 | tr -d '\n')"
 
 echo "-- Basic authentication: credentials that are not valid Base64"
-${CLICKHOUSE_CURL} -sS -w '\n%{http_code}\n' -H 'Authorization: Basic ****' "${CLICKHOUSE_URL}" -d 'SELECT 1' | grep -o -E 'INCORRECT_DATA|^[0-9]{3}$'
+${CLICKHOUSE_CURL} -sS -w '\n%{http_code}\n' -H 'Authorization: Basic ****' "${CLICKHOUSE_URL}" -d 'SELECT 1' | grep -o -E 'BAD_ARGUMENTS|^[0-9]{3}$'
 
 echo "-- Basic authentication of the requests that the server sends"
 for password in 'q' 'qw' 'q:e'

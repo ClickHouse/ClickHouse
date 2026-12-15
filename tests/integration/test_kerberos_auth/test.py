@@ -94,7 +94,7 @@ def test_negotiate_token_not_base64(kerberos_cluster):
         headers={"Authorization": "Negotiate ****"},
     )
     assert response.status_code == 400
-    assert "INCORRECT_DATA" in response.text
+    assert "BAD_ARGUMENTS" in response.text
     assert not instance1.contains_in_log("Bad data format")
 
 
