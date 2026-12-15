@@ -979,7 +979,8 @@ void ReadFromObjectStorageQueue::initializePipeline(QueryPipelineBuilder & pipel
             context,
             commit_once_processed,
             /*is_direct_select=*/true,
-            after_processing));
+            after_processing,
+            /*is_deduplication_v2=*/false));
     after_processing_lock.unlock();
 
     auto pipe = Pipe::unitePipes(std::move(pipes));
@@ -1004,16 +1005,15 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
     bool commit_once_processed,
     bool is_direct_select,
     ObjectStorageQueueAction after_processing,
+    bool is_deduplication_v2,
     size_t max_processed_files_override)
 {
     CommitSettings commit_settings_copy;
     AfterProcessingSettings after_processing_settings_copy;
-    bool add_deduplication_info = false;
     {
         std::lock_guard lock(mutex);
         commit_settings_copy = commit_settings;
         after_processing_settings_copy = after_processing_settings;
-        add_deduplication_info = deduplication_v2 && !is_direct_select;
     }
     /// `alter` publishes the action together with its destination settings, so a batch of the altered table never captures
     /// `MOVE` without its destination. But the action lives in the Keeper metadata, which is shared by every table of the
@@ -1066,9 +1066,6 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
 
     if (max_processed_files_override)
         commit_settings_copy.max_processed_files_before_commit = max_processed_files_override;
-    /// Mirrors `is_deduplication_v2` computed in `streamToViews`.
-    const bool is_deduplication_v2 = add_deduplication_info
-        && local_context->getSettingsRef()[Setting::deduplicate_blocks_in_dependent_materialized_views];
     return std::make_shared<ObjectStorageQueueSource>(
         getName(),
         processor_id,
@@ -1092,7 +1089,6 @@ std::shared_ptr<ObjectStorageQueueSource> StorageObjectStorageQueue::createSourc
         log,
         commit_once_processed,
         is_direct_select,
-        add_deduplication_info,
         is_deduplication_v2,
         *this);
 }
@@ -1258,6 +1254,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
 
     size_t min_insert_block_size_rows = 0;
     size_t min_insert_block_size_bytes = 0;
+    /// ALTER can change deduplication_v2 between batches. Use the same snapshot for the insert pipeline and all its sources.
     bool is_deduplication_v2 = false;
     {
         std::lock_guard lock(mutex);
@@ -1357,6 +1354,7 @@ bool StorageObjectStorageQueue::streamToViews(size_t streaming_tasks_index, UInt
                 /*commit_once_processed=*/false,
                 /*is_direct_select=*/false,
                 after_processing,
+                is_deduplication_v2,
                 effective_max_files);
 
             pipes.emplace_back(source);

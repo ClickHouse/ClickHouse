@@ -1,0 +1,31 @@
+-- Encoded words: every length of the last group
+{"value":"a"}
+{"value":"ab"}
+{"value":"abc"}
+{"value":"abcd"}
+{"value":"abcde"}
+{"value":"abcdef"}
+-- Encoded words: bytes that are not ASCII, both characters 62 and 63 of the alphabet
+{"value":"Привет"}
+{"value":"🙂>>???"}
+-- Encoded words: inside other text, and several in one value
+{"value":"before abc after"}
+{"value":"a ab abc"}
+-- Encoded words: whitespace is skipped
+{"value":"abcd"}
+-- Encoded words: a long one
+3000	1
+-- Basic authentication: with the padding and without it
+1
+1
+1
+1
+1
+1
+-- Basic authentication: a wrong password, a password that is only a part of the right one
+403
+403
+-- Basic authentication of the requests that the server sends
+1
+1
+1
