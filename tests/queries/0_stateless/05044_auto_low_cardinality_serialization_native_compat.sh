@@ -45,15 +45,20 @@ dump()
 {
     local table=$1
     local revision=$2
-    ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&client_protocol_version=${revision}&max_threads=1&max_block_size=1000000&enable_parallel_replicas=0" \
+    ${CLICKHOUSE_CURL} -sS --fail "${CLICKHOUSE_URL}&client_protocol_version=${revision}&max_threads=1&max_block_size=1000000&enable_parallel_replicas=0" \
         --data-binary "SELECT id, s, f FROM ${table} FORMAT Native"
 }
 
 compare()
 {
     local revision=$1
-    dump t_native_lc "$revision" > "${CLICKHOUSE_TMP}/auto_lc_${revision}.native"
-    dump t_native_plain "$revision" > "${CLICKHOUSE_TMP}/plain_${revision}.native"
+    # An HTTP error must not let two equal error bodies compare as identical dumps.
+    if ! dump t_native_lc "$revision" > "${CLICKHOUSE_TMP}/auto_lc_${revision}.native" \
+        || ! dump t_native_plain "$revision" > "${CLICKHOUSE_TMP}/plain_${revision}.native"
+    then
+        echo "revision ${revision}: request failed"
+        return 1
+    fi
     if cmp -s "${CLICKHOUSE_TMP}/auto_lc_${revision}.native" "${CLICKHOUSE_TMP}/plain_${revision}.native"
     then echo "revision ${revision}: identical to plain"
     else echo "revision ${revision}: differs from plain"
@@ -73,7 +78,7 @@ compare 54502
 # A revision-0 dump is exactly what a `Native` reader without custom serialization support expects,
 # so it can be read back to prove the materialized fallback is not only identical, but also correct.
 echo 'revision 0 round-trip'
-${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}&query=INSERT+INTO+t_native_read+FORMAT+Native" \
+${CLICKHOUSE_CURL} -sS --fail "${CLICKHOUSE_URL}&query=INSERT+INTO+t_native_read+FORMAT+Native" \
     --data-binary @"${CLICKHOUSE_TMP}/auto_lc_0.native"
 ${CLICKHOUSE_CLIENT} -q "SELECT count(), uniqExact(s), uniqExact(f), sum(cityHash64(id, s, f)) FROM t_native_read"
 ${CLICKHOUSE_CLIENT} -q "SELECT count(), uniqExact(s), uniqExact(f), sum(cityHash64(id, s, f)) FROM t_native_lc"
