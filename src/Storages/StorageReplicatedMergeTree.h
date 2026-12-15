@@ -608,6 +608,9 @@ private:
     bool checkTableStructureAttempt(const String & zookeeper_prefix, const StorageMetadataPtr & metadata_snapshot, int32_t * metadata_version, bool strict_check,
                                     ColumnsDescription * columns_from_zk_out = nullptr) const;
 
+    /// Adopt column identities from the shared `/columns` node before activating an attached replica.
+    void alignColumnUUIDsWithZookeeper(const zkutil::ZooKeeperPtr & zookeeper);
+
     /// A part of ALTER: apply metadata changes only (data parts are altered separately).
     /// Must be called under IStorage::lockForAlter() lock.
     void setTableStructure(

@@ -45,6 +45,11 @@
 
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/AlterCommands.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeNested.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/NestedUtils.h>
+#include <set>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/Freeze.h>
 #include <Storages/MergeTree/checkDataPart.h>
@@ -200,6 +205,7 @@ namespace Setting
     extern const SettingsUInt64 keeper_retry_initial_backoff_ms;
     extern const SettingsUInt64 keeper_retry_max_backoff_ms;
     extern const SettingsSeconds lock_acquire_timeout;
+    extern const SettingsBool flatten_nested;
     extern const SettingsUInt64 max_distributed_depth;
     extern const SettingsUInt64 max_fetch_partition_retries_count;
     extern const SettingsUInt64 max_partitions_per_insert_block;
@@ -440,7 +446,7 @@ namespace
 /// the local freshly minted identities are replaced with the global ones of the same columns; a database
 /// that cannot keep identities gets none. The structure itself was already compared with
 /// `ColumnsDescription::operator==`, which ignores identities.
-ColumnsDescription alignColumnUUIDsWithZookeeper(
+ColumnsDescription applyZookeeperColumnUUIDs(
     ColumnsDescription local_columns, const ColumnsDescription & zk_columns, bool database_supports_uuids)
 {
     local_columns.resetColumnUUIDs();
@@ -457,21 +463,31 @@ ColumnsDescription alignColumnUUIDsWithZookeeper(
 /// already stored in the shared schema. Follow the alter commands over the shared identities so
 /// that renamed columns keep their UUID and a dropped-and-readded name starts without one.
 ColumnsDescription carrySharedColumnUUIDs(
-    const ColumnsDescription & shared_columns, ColumnsDescription columns, const AlterCommands & commands)
+    const ColumnsDescription & shared_columns, ColumnsDescription columns, const AlterCommands & commands, ContextPtr context)
 {
     std::map<String, UUID> identities;
+    std::set<String> column_names;
     for (const auto & column : shared_columns)
+    {
+        column_names.insert(column.name);
         if (UUID uuid = shared_columns.getUUID(column.name); uuid != UUIDHelpers::Nil)
             identities.emplace(column.name, uuid);
+    }
 
-    auto erase_with_nested = [&](const String & column_name)
+    auto erase_prefix = [&](const String & column_name)
     {
-        identities.erase(column_name);
         const String prefix = column_name + ".";
         for (auto it = identities.begin(); it != identities.end();)
         {
             if (startsWith(it->first, prefix))
                 it = identities.erase(it);
+            else
+                ++it;
+        }
+        for (auto it = column_names.begin(); it != column_names.end();)
+        {
+            if (startsWith(*it, prefix))
+                it = column_names.erase(it);
             else
                 ++it;
         }
@@ -482,8 +498,28 @@ ColumnsDescription carrySharedColumnUUIDs(
         if (command.ignore)
             continue;
 
-        if (command.type == AlterCommand::RENAME_COLUMN)
+        if (command.type == AlterCommand::ADD_COLUMN)
         {
+            if (context->getSettingsRef()[Setting::flatten_nested] && command.data_type && isNested(command.data_type))
+            {
+                const auto * array_type = typeid_cast<const DataTypeArray *>(command.data_type.get());
+                const auto * tuple_type = array_type ? typeid_cast<const DataTypeTuple *>(array_type->getNestedType().get()) : nullptr;
+                if (tuple_type && tuple_type->hasExplicitNames())
+                {
+                    for (const auto & element : tuple_type->getElementNames())
+                        column_names.insert(Nested::concatenateName(command.column_name, element));
+                }
+                else
+                    column_names.insert(command.column_name);
+            }
+            else
+                column_names.insert(command.column_name);
+        }
+        else if (command.type == AlterCommand::RENAME_COLUMN)
+        {
+            if (column_names.erase(command.column_name))
+                column_names.insert(command.rename_to);
+
             auto it = identities.find(command.column_name);
             if (it != identities.end())
             {
@@ -495,8 +531,15 @@ ColumnsDescription carrySharedColumnUUIDs(
         }
         else if (command.type == AlterCommand::DROP_COLUMN)
         {
-            if (!command.clear && !command.partition)
-                erase_with_nested(command.column_name);
+            if (command.clear || command.partition)
+                continue;
+
+            /// `ColumnsDescription::remove` removes only the exact column when its name exists, and
+            /// otherwise removes the `name.*` nested group. Mirror that precedence.
+            if (column_names.erase(command.column_name))
+                identities.erase(command.column_name);
+            else
+                erase_prefix(command.column_name);
         }
     }
 
@@ -507,7 +550,6 @@ ColumnsDescription carrySharedColumnUUIDs(
 
     return columns;
 }
-
 }
 
 StorageReplicatedMergeTree::StorageReplicatedMergeTree(
@@ -711,38 +753,6 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
 
     if (expectsExistingState(mode))
     {
-        /// A full-definition `ATTACH` is fresh user input for an existing replicated table (and often a
-        /// new local definition for an existing replica), so adopt the identities of the schema stored in
-        /// ZooKeeper, just like a new replica created with `CREATE`. Stored-definition attaches keep their
-        /// identities.
-        if (mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION)
-        {
-            if (has_zookeeper && !current_zookeeper)
-                throw Exception(
-                    ErrorCodes::NO_ZOOKEEPER,
-                    "Cannot attach table {}: ZooKeeper is unavailable for aligning column UUIDs",
-                    getStorageID().getNameForLogs());
-
-            /// A full-definition `ATTACH` is fresh user input for an existing replicated table, so it
-            /// must adopt the identities stored in Keeper before it can activate. Fail the attach if
-            /// the shared schema cannot be read, rather than starting the attach thread with local
-            /// identities that the structure comparison (which ignores UUIDs) would accept.
-            if (String zk_columns_str; current_zookeeper && current_zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), zk_columns_str))
-            {
-                auto zk_columns = ColumnsDescription::parse(zk_columns_str);
-                auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
-                if (zk_columns == metadata_snapshot->getColumns())
-                {
-                    auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name);
-                    const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
-                    StorageInMemoryMetadata updated = *metadata_snapshot;
-                    updated.setColumns(alignColumnUUIDsWithZookeeper(
-                        updated.getColumns(), zk_columns, database_supports_uuids));
-                    setInMemoryMetadata(updated);
-                }
-            }
-        }
-
         LOG_INFO(log, "Table will be in readonly mode until initialization is finished");
         attach_thread.emplace(*this);
         attach_thread->setSkipSanityChecks(skip_sanity_checks);
@@ -795,7 +805,7 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
                     const auto table_id = getStorageID();
                     auto database = DatabaseCatalog::instance().tryGetDatabase(table_id.database_name);
                     const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
-                    updated_metadata.setColumns(alignColumnUUIDsWithZookeeper(
+                    updated_metadata.setColumns(applyZookeeperColumnUUIDs(
                         updated_metadata.getColumns(), columns_from_zk, database_supports_uuids));
                 }
 
@@ -835,6 +845,40 @@ StorageReplicatedMergeTree::StorageReplicatedMergeTree(
     initialization_done = true;
 }
 
+
+void StorageReplicatedMergeTree::alignColumnUUIDsWithZookeeper(const zkutil::ZooKeeperPtr & zookeeper)
+{
+    String zk_columns_str;
+    if (!zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), zk_columns_str))
+        return;
+
+    auto zk_columns = ColumnsDescription::parse(zk_columns_str);
+    auto metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
+    const auto & local_columns = metadata_snapshot->getColumns();
+    if (zk_columns != local_columns)
+        return;
+
+    auto database = DatabaseCatalog::instance().tryGetDatabase(getStorageID().database_name);
+    const bool database_supports_uuids = database && database->getUUID() != UUIDHelpers::Nil;
+    ColumnsDescription aligned_columns = applyZookeeperColumnUUIDs(local_columns, zk_columns, database_supports_uuids);
+
+    bool changed = false;
+    for (const auto & column : local_columns)
+    {
+        if (local_columns.getUUID(column.name) != aligned_columns.getUUID(column.name))
+        {
+            changed = true;
+            break;
+        }
+    }
+    if (!changed)
+        return;
+
+    StorageInMemoryMetadata updated = *metadata_snapshot;
+    updated.setColumns(std::move(aligned_columns));
+    ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+    setInMemoryMetadata(updated);
+}
 
 bool StorageReplicatedMergeTree::checkFixedGranularityInZookeeper(const ZooKeeperRetriesInfo & zookeeper_retries_info)
 {
@@ -7688,7 +7732,7 @@ void StorageReplicatedMergeTree::alter(
             String shared_columns_str;
             if (zookeeper->tryGet(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), shared_columns_str))
                 columns_to_publish = carrySharedColumnUUIDs(
-                    ColumnsDescription::parse(shared_columns_str), std::move(columns_to_publish), commands);
+                    ColumnsDescription::parse(shared_columns_str), std::move(columns_to_publish), commands, query_context);
         }
         String new_columns_str = columns_to_publish.toString(/*include_comments=*/ true, /*include_codecs=*/ true, /*include_column_uuids=*/ true);
         ops.emplace_back(zkutil::makeSetRequest(zkutil::joinZooKeeperPath(zookeeper_path, "columns"), new_columns_str, -1));
