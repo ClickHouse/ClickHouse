@@ -829,9 +829,9 @@ QueryPlanStepPtr FilterStep::clone() const
 void registerFilterStep(QueryPlanStepRegistry & registry);
 void registerFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 may carry the query condition cache key. It is tied to plan version 22, which is not released yet
-    /// (`release/26.11` is at 21).
-    registry.registerStep("Filter", FilterStep::deserialize, QueryPlanStepRegistry::StepVersions{{0, 0}, {1, 22}});
+    /// Version 1 may carry the query condition cache key. It is tied to plan version 23, the release after 26.12:
+    /// 26.12 is at 22 and knows only version 0.
+    registry.registerStep("Filter", FilterStep::deserialize, QueryPlanStepRegistry::StepVersions{{0, 0}, {1, 23}});
 }
 
 }
