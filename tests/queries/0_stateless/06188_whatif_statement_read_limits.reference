@@ -29,7 +29,7 @@ empirical_status: unsupported
 empirical_reason: The projection scan hit the read limit of the query (max_rows_to_read / max_bytes_to_read)
 With p_cb (normal projection, hypothetical):
 empirical_status: unsupported
-empirical_reason: An earlier estimate of the statement went past the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+empirical_reason: An earlier estimate of the statement reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
 -- one candidate plans against the whole limit
 marks: 560
 With idx_b (minmax, hypothetical):
@@ -46,4 +46,15 @@ empirical_status: unsupported
 empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded
 With idx_c2 (minmax, hypothetical):
 empirical_status: unsupported
-empirical_reason: An earlier estimate of the statement went past `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned
+empirical_reason: An earlier estimate of the statement reached `max_rows_to_read` or `max_bytes_to_read`, so the index is not scanned
+-- with read_overflow_mode = break, a projection after an index that used up max_bytes_to_read reads nothing
+With idx_b (minmax, hypothetical):
+empirical_status: unsupported
+empirical_reason: The scan hit `max_rows_to_read` or `max_bytes_to_read` before finishing, so the partial result is discarded
+With p_b (normal projection, hypothetical):
+empirical_status: unsupported
+empirical_reason: An earlier estimate of the statement reached the read limit of the query (max_rows_to_read / max_bytes_to_read), so the projection is not scanned
+-- the statement scans the same rows with and without the candidate after the limit
+whatif_statement_read_limits_exact	1
+whatif_statement_read_limits_indexes	1
+whatif_statement_read_limits_projections	1
