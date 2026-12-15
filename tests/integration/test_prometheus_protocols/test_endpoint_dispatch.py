@@ -94,6 +94,22 @@ def test_parse_query_is_reported_as_not_implemented():
     assert "parse_query" in error, error
 
 
+@pytest.mark.parametrize(
+    "path,query",
+    [
+        ("/status/runtimeinfo", {"extra_label": "job=x"}),
+        ("/parse_query", {"query": "up", "dedup": "true"}),
+        ("/no_such_endpoint", {"partial_response": "true"}),
+    ],
+)
+def test_unserved_endpoint_is_not_found_regardless_of_unsupported_parameters(
+    path, query
+):
+    # Parameters this server rejects on the endpoints it serves don't turn a path it doesn't
+    # serve into a bad request.
+    assert_endpoint_not_found(requests.get(api_url(path), params=query))
+
+
 def test_endpoints_that_need_a_table_still_report_the_missing_table():
     # The fix must not swallow the message that tells the user how to supply a table.
     response = requests.get(api_url("/query"), params={"query": "up"})

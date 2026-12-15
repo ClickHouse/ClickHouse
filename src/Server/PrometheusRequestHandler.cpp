@@ -620,6 +620,19 @@ public:
 
         try
         {
+            /// A path this server doesn't serve is reported as not found before the parameters are validated,
+            /// so that the response doesn't depend on parameters that would be meaningless for it anyway.
+            if (endpoint == Endpoint::ParseQuery || endpoint == Endpoint::Unknown)
+            {
+                setResponseCompression(request, response);
+                /// Like /format_query, the parse_query endpoint would only parse the PromQL expression, so it never
+                /// needs a table. It isn't implemented, and a route the server doesn't serve is "not found" in the
+                /// Prometheus HTTP API rather than a bad request: nothing about the request itself is wrong.
+                writeEndpointNotFound(request, response,
+                    endpoint == Endpoint::ParseQuery ? "The parse_query endpoint is not implemented" : "API endpoint not found");
+                return;
+            }
+
             for (const auto & name : unsupported_param_names)
                 if (params->has(name))
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The '{}' parameter is not supported", name);
@@ -644,21 +657,6 @@ public:
             {
                 /// The buildinfo endpoint describes the server itself, so it doesn't need the TimeSeries table either.
                 writeBuildInfo(getOutputStream(response));
-                return;
-            }
-
-            if (endpoint == Endpoint::ParseQuery)
-            {
-                /// Like /format_query, this endpoint would only parse the PromQL expression, so it never needs
-                /// a table. It isn't implemented, and a route the server doesn't serve is "not found" in the
-                /// Prometheus HTTP API rather than a bad request: nothing about the request itself is wrong.
-                writeEndpointNotFound(request, response, "The parse_query endpoint is not implemented");
-                return;
-            }
-
-            if (endpoint == Endpoint::Unknown)
-            {
-                writeEndpointNotFound(request, response, "API endpoint not found");
                 return;
             }
 
