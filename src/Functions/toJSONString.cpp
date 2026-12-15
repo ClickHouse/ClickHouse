@@ -2,6 +2,7 @@
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/TimezoneMixin.h>
 #include <DataTypes/TypeTree.h>
 #include <Functions/FunctionHelpers.h>
@@ -35,7 +36,6 @@ namespace Setting
     extern const SettingsBool output_format_json_quote_decimals;
     extern const SettingsBool output_format_json_quote_denormals;
     extern const SettingsBool output_format_json_skip_null_value_in_named_tuples;
-    extern const SettingsBool output_format_json_validate_utf8;
     extern const SettingsBool output_format_trim_fixed_string;
     extern const SettingsBool type_json_skip_null_typed_paths;
     extern const SettingsBool output_format_values_escape_quote_with_quote;
@@ -51,7 +51,7 @@ namespace
             Setting::output_format_json_quote_64bit_integers, Setting::output_format_json_quote_64bit_floats,
             Setting::output_format_json_quote_denormals, Setting::output_format_json_quote_decimals,
             Setting::output_format_json_escape_forward_slashes, Setting::output_format_json_named_tuples_as_objects,
-            Setting::output_format_json_skip_null_value_in_named_tuples, Setting::output_format_json_validate_utf8,
+            Setting::output_format_json_skip_null_value_in_named_tuples,
             Setting::output_format_json_map_as_array_of_tuples, Setting::date_time_output_format,
             Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
             Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
@@ -146,13 +146,16 @@ namespace
             if (setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
                 return is([](const IDataType & type) { return isFixedString(type); });
             /// Names of tuple elements and keys of maps are text too.
-            if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes)
-                || setting == FunctionResultSetting(Setting::output_format_json_validate_utf8))
+            if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes))
                 return is([&](const IDataType & type) { return is_text(type) || isTuple(type) || isMap(type); });
             /// A map is written through named tuples with `output_format_json_map_as_array_of_tuples`.
             if (setting == FunctionResultSetting(Setting::output_format_json_named_tuples_as_objects)
                 || setting == FunctionResultSetting(Setting::output_format_json_skip_null_value_in_named_tuples))
-                return is([&](const IDataType & type) { return isTuple(type) || (isMap(type) && format_settings.json.write_map_as_array_of_tuples); });
+                return is([&](const IDataType & type)
+                {
+                    const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+                    return (tuple && tuple->hasExplicitNames()) || (isMap(type) && format_settings.json.write_map_as_array_of_tuples);
+                });
             if (setting == FunctionResultSetting(Setting::output_format_json_map_as_array_of_tuples))
                 return is([](const IDataType & type) { return isMap(type); });
             if (setting == FunctionResultSetting(Setting::type_json_skip_null_typed_paths)

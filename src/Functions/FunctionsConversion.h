@@ -4164,6 +4164,10 @@ public:
         if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
             if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior) && isDateTime(removeNullable(removeLowCardinality(arguments[0]))))
                 return false;
+        /// A `Date` is the midnight of UTC, in any time zone.
+        if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
+            if (setting == FunctionResultSetting(Setting::session_timezone) && isDateOrDate32(removeNullable(removeLowCardinality(arguments[0]))))
+                return false;
         if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
             return conversionResultDependsOnSetting(setting, arguments[0], make_intrusive<DataTypeDateTime>(), /*creates_result_type=*/ false);
         else

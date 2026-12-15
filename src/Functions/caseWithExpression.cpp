@@ -72,6 +72,17 @@ public:
             return commonTypeResultDependsOnSetting(setting, values, result_type);
         if (setting == FunctionResultSetting(Setting::session_timezone) && commonTypeResultDependsOnSetting(setting, values, result_type))
             return true;
+        /// `transform` converts all `WHEN` values to their common type first, e.g. a `DateTime64` of a `Date32` and a `DateTime('UTC')`.
+        DataTypes whens;
+        for (size_t i = 1; i + 1 < arguments.size(); i += 2)
+            whens.push_back(arguments[i]);
+        if (setting == FunctionResultSetting(Setting::session_timezone) && whens.size() > 1)
+        {
+            auto common_when = tryGetLeastSupertype(whens);
+            if (!common_when || commonTypeResultDependsOnSetting(setting, whens, common_when)
+                || comparisonResultDependsOnSetting(setting, arguments[0], common_when))
+                return true;
+        }
 
         for (size_t i = 1; i + 1 < arguments.size(); i += 2)
         {

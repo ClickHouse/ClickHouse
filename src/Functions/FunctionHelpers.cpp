@@ -655,7 +655,9 @@ bool conversionResultDependsOnSetting(
     /// A value other than text becomes `JSON` through `JSON` text, e.g. `CAST(tuple(d) AS JSON)`.
     const auto from_type = removeNullable(removeLowCardinality(from));
     const bool written_as_json = has_type(to, [](const IDataType & type) { return isObject(type); }) && !isStringOrFixedString(from_type);
-    if (written_as_json && std::ranges::contains(round_trip_settings, setting) && !has_type(from, may_hold_any))
+    /// Only for the whole value: the elements of a tuple are converted separately, e.g. `CAST(t, 'Tuple(JSON, String)')`.
+    if (written_as_json && isObject(removeNullable(removeLowCardinality(to))) && std::ranges::contains(round_trip_settings, setting)
+        && !has_type(from, may_hold_any))
         return false;
 
     if (std::ranges::contains(parsing_settings, setting))
@@ -772,8 +774,17 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
 
     auto either_has = [&](auto && predicate) { return anyInTypeTree(*left, predicate) || anyInTypeTree(*right, predicate); };
     auto may_hold_any = [](const IDataType & type) { return isDynamic(type) || isVariant(type) || isObject(type); };
+    const auto left_type = removeLowCardinalityAndNullable(left);
+    const auto right_type = removeLowCardinalityAndNullable(right);
+    /// A `DateTime64` is a decimal too, scaled to the other scale, e.g. `DateTime64(0)` compared with `DateTime64(9)`.
     if (setting == FunctionResultSetting(Setting::decimal_check_overflow))
-        return either_has([&](const IDataType & type) { return isDecimal(type) || may_hold_any(type); });
+        return either_has([&](const IDataType & type) { return isDecimal(type) || may_hold_any(type); })
+            || (either_has([](const IDataType & type) { return isDateTime64(type) || isTime64(type); }) && !left_type->equals(*right_type));
+    /// Times are compared as they are, without a conversion that can overflow.
+    if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior)
+        && (left_type->equals(*right_type) || ((isDateTime(left_type) || isDateTime64(left_type)) && (isDateTime(right_type) || isDateTime64(right_type))))
+        && !may_hold_any(*left_type))
+        return false;
     /// Only text compared with an `Enum` is validated.
     if (setting == FunctionResultSetting(Setting::validate_enum_literals_in_operators))
     {

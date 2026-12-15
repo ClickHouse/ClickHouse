@@ -355,6 +355,68 @@ SELECT 'date32 equals utc', count() FROM t_date32_equals_utc WHERE toUInt64(d = 
 SELECT 'enums equal', count() FROM t_enums_equal WHERE toUInt8(a = b) = 1
 SETTINGS force_primary_key = 1, validate_enum_literals_in_operators = 1;
 
+SET input_format_json_infer_array_of_dynamic_from_array_of_different_types = 1;
+CREATE TABLE t_json_mixed_array (j JSON, INDEX i (17 + equals(j, '{"x":[1.5,"y"]}')) TYPE minmax GRANULARITY 1) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_json_mixed_array VALUES ('{"x":[1.5,"y"]}');
+CREATE TABLE t_case_date32_when (dt DateTime64(0, 'UTC')) ENGINE = MergeTree
+ORDER BY caseWithExpression(dt, toDate32('2024-01-01'), 0, toDateTime(1706745600, 'UTC'), 1, 128)
+SAMPLE BY caseWithExpression(dt, toDate32('2024-01-01'), 0, toDateTime(1706745600, 'UTC'), 1, 128) SETTINGS index_granularity = 1;
+INSERT INTO t_case_date32_when SELECT toDateTime64(1704016800, 0, 'UTC');
+CREATE TABLE t_times_equal (a DateTime('UTC'), b DateTime('UTC')) ENGINE = MergeTree ORDER BY (17 + equals(a, b));
+INSERT INTO t_times_equal VALUES (100, 100), (100, 200);
+CREATE TABLE t_date_diff_low_cardinality (d LowCardinality(Date), e Date) ENGINE = MergeTree ORDER BY dateDiff('day', d, e)
+SETTINGS allow_suspicious_low_cardinality_types = 1;
+INSERT INTO t_date_diff_low_cardinality VALUES ('2024-01-01', '2024-01-02');
+CREATE TABLE t_unnamed_tuple_to_json (x Tuple(UInt8, UInt8)) ENGINE = MergeTree ORDER BY toJSONString(x);
+INSERT INTO t_unnamed_tuple_to_json VALUES ((1, 2));
+CREATE TABLE t_tuple_cast_json_and_string (x Tuple(a UInt8), a Array(Float64)) ENGINE = MergeTree
+ORDER BY tupleElement(CAST(tuple(x, a), 'Tuple(JSON, String)'), 2);
+INSERT INTO t_tuple_cast_json_and_string SELECT CAST(tuple(1), 'Tuple(a UInt8)'), [1.234567] SETTINGS output_format_float_precision = 0;
+CREATE TABLE t_scaled_times (a DateTime64(0, 'UTC'), b DateTime64(9, 'UTC'), INDEX i toUInt64(a < b) TYPE minmax GRANULARITY 1)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1;
+INSERT INTO t_scaled_times VALUES ('2280-01-01 00:00:00', '2000-01-01 00:00:00');
+CREATE TABLE t_unix_timestamp_of_date (d Date) ENGINE = MergeTree ORDER BY toUnixTimestamp(d);
+INSERT INTO t_unix_timestamp_of_date VALUES ('2024-01-01');
+CREATE TABLE t_string_to_json (s String) ENGINE = MergeTree ORDER BY toJSONString(s);
+INSERT INTO t_string_to_json VALUES ('a');
+CREATE TABLE t_midpoint_decimals (d Decimal32(2), e Decimal32(2)) ENGINE = MergeTree ORDER BY midpoint(d, e);
+INSERT INTO t_midpoint_decimals VALUES (1, 1), (2, 2);
+DROP FUNCTION IF EXISTS f_06194_bool_text;
+CREATE FUNCTION f_06194_bool_text AS b -> toString(true);
+CREATE TABLE t_udf_by_name (n UInt64, b Bool) ENGINE = MergeTree
+ORDER BY cityHash64(n, arrayMap(f_06194_bool_text, [b])[1]) SAMPLE BY cityHash64(n, arrayMap(f_06194_bool_text, [b])[1])
+SETTINGS index_granularity = 1;
+INSERT INTO t_udf_by_name SELECT number, true FROM numbers(100);
+
+SELECT 'json mixed array expected', count() FROM t_json_mixed_array WHERE 17 + equals(j, '{"x":[1.5,"y"]}') = 17
+SETTINGS input_format_json_infer_array_of_dynamic_from_array_of_different_types = 0, use_skip_indexes = 0;
+SELECT 'json mixed array', count() FROM t_json_mixed_array WHERE 17 + equals(j, '{"x":[1.5,"y"]}') = 17
+SETTINGS input_format_json_infer_array_of_dynamic_from_array_of_different_types = 0;
+SELECT 'case date32 when expected', count() FROM t_case_date32_when
+WHERE caseWithExpression(dt, toDate32('2024-01-01'), 0, toDateTime(1706745600, 'UTC'), 1, 128) < 128
+SETTINGS session_timezone = 'Pacific/Kiritimati', use_primary_key = 0;
+SELECT 'case date32 when', count() FROM t_case_date32_when SAMPLE 1/2 SETTINGS session_timezone = 'Pacific/Kiritimati';
+SELECT 'tuple cast json and string expected', count() FROM t_tuple_cast_json_and_string
+WHERE tupleElement(CAST(tuple(x, a), 'Tuple(JSON, String)'), 2) = '[1.2346]' SETTINGS output_format_float_precision = 4, use_primary_key = 0;
+SELECT 'tuple cast json and string', count() FROM t_tuple_cast_json_and_string
+WHERE tupleElement(CAST(tuple(x, a), 'Tuple(JSON, String)'), 2) = '[1.2346]' SETTINGS output_format_float_precision = 4;
+SELECT 'scaled times expected', count() FROM t_scaled_times WHERE toUInt64(a < b) = 1 SETTINGS decimal_check_overflow = 0, use_skip_indexes = 0;
+SELECT 'scaled times', count() FROM t_scaled_times WHERE toUInt64(a < b) = 1 SETTINGS decimal_check_overflow = 0;
+SELECT 'udf by name expected', count() FROM t_udf_by_name WHERE cityHash64(n, arrayMap(f_06194_bool_text, [b])[1]) < 9223372036854775808
+SETTINGS bool_true_representation = 'yes', use_primary_key = 0;
+SELECT 'udf by name', count() FROM t_udf_by_name SAMPLE 0.5 SETTINGS bool_true_representation = 'yes';
+
+SELECT 'times equal', count() FROM t_times_equal WHERE 17 + equals(a, b) = 18
+SETTINGS date_time_overflow_behavior = 'saturate', force_primary_key = 1;
+SELECT 'date diff low cardinality', count() FROM t_date_diff_low_cardinality WHERE dateDiff('day', d, e) = 1
+SETTINGS force_primary_key = 1, session_timezone = 'Pacific/Kiritimati';
+SELECT 'unnamed tuple to json', count() FROM t_unnamed_tuple_to_json WHERE toJSONString(x) = '[1,2]'
+SETTINGS output_format_json_named_tuples_as_objects = 0, force_primary_key = 1;
+SELECT 'unix timestamp of date', count() FROM t_unix_timestamp_of_date WHERE toUnixTimestamp(d) = 1704067200
+SETTINGS session_timezone = 'Pacific/Kiritimati', force_primary_key = 1;
+SELECT 'string to json', count() FROM t_string_to_json WHERE toJSONString(s) = '"a"' SETTINGS force_primary_key = 1, output_format_json_validate_utf8 = 1;
+SELECT 'midpoint decimals', count() FROM t_midpoint_decimals WHERE midpoint(d, e) = 1 SETTINGS decimal_check_overflow = 0, force_primary_key = 1;
+
 DROP TABLE t_concat_one_argument;
 DROP TABLE t_tuple_to_json_parser;
 DROP TABLE t_tuple_to_json_time;
@@ -406,3 +468,15 @@ DROP TABLE t_function_by_name;
 DROP TABLE t_date_equals_utc;
 DROP TABLE t_date32_equals_utc;
 DROP TABLE t_enums_equal;
+DROP TABLE t_json_mixed_array;
+DROP TABLE t_case_date32_when;
+DROP TABLE t_times_equal;
+DROP TABLE t_date_diff_low_cardinality;
+DROP TABLE t_unnamed_tuple_to_json;
+DROP TABLE t_tuple_cast_json_and_string;
+DROP TABLE t_scaled_times;
+DROP TABLE t_unix_timestamp_of_date;
+DROP TABLE t_string_to_json;
+DROP TABLE t_midpoint_decimals;
+DROP TABLE t_udf_by_name;
+DROP FUNCTION f_06194_bool_text;

@@ -4029,7 +4029,7 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
             continue;
 
         /// The query computes the index expression differently than the stored index values.
-        if (resultSettingsChanged(index.result_settings, settings))
+        if (index.result_settings && resultSettingsChanged(*index.result_settings, settings))
             continue;
 
         auto index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, index, data_settings);
@@ -6948,7 +6948,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                     continue;
                 if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
                     continue;
-                if (resultSettingsChanged(index.result_settings, context->getSettingsRef()))
+                if (index.result_settings && resultSettingsChanged(*index.result_settings, context->getSettingsRef()))
                     continue;
                 if (!descr.readsAnyOf(index.column_names))
                     continue;

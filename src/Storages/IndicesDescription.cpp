@@ -174,7 +174,7 @@ IndexDescription::IndexDescription(const IndexDescription & other)
     , arguments(other.arguments ? other.arguments->clone() : nullptr)
     , column_names(other.column_names)
     , data_types(other.data_types)
-    , result_settings(other.result_settings)
+    , result_settings(other.result_settings ? std::make_unique<SettingsChanges>(*other.result_settings) : nullptr)
     , sample_block(other.sample_block)
     , granularity(other.granularity)
     , is_implicitly_created(other.is_implicitly_created)
@@ -215,7 +215,7 @@ IndexDescription & IndexDescription::operator=(const IndexDescription & other)
 
     column_names = other.column_names;
     data_types = other.data_types;
-    result_settings = other.result_settings;
+    result_settings = other.result_settings ? std::make_unique<SettingsChanges>(*other.result_settings) : nullptr;
     sample_block = other.sample_block;
     granularity = other.granularity;
     is_implicitly_created = other.is_implicitly_created;
@@ -378,8 +378,9 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
         context,
         true);
 
-    result_settings.clear();
-    collectResultSettings(*expr_list, expression->getActionsDAG(), context, result_settings);
+    SettingsChanges collected;
+    collectResultSettings(*expr_list, expression->getActionsDAG(), context, collected);
+    result_settings = collected.empty() ? nullptr : std::make_unique<SettingsChanges>(std::move(collected));
 
     sample_block = expression->getSampleBlock();
 }

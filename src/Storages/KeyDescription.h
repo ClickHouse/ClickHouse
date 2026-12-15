@@ -72,8 +72,9 @@ struct KeyDescription
     /// but added to expression_list_ast and all its derivatives.
     NamesAndTypesList additional_columns;
 
-    /// The result settings of the subexpressions of the key, see `ResultSettingsOfExpression`.
-    std::vector<ResultSettingsOfExpression> result_settings;
+    /// The result settings of the subexpressions of the key, see `ResultSettingsOfExpression`. Null without any, to keep the
+    /// metadata small.
+    std::unique_ptr<std::vector<ResultSettingsOfExpression>> result_settings;
 
     /// ID of this specific order by key, make sense for engines which allow to change sorting key
     /// for example Iceberg.

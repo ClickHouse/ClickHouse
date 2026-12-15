@@ -10,7 +10,9 @@
 #include <Columns/ColumnFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
 #include <DataTypes/FieldToDataType.h>
@@ -117,6 +119,8 @@ void collectResultSettings(
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
     size_t conditional_depth = 0;
+    /// Keeps the definitions of the SQL UDFs passed by name alive while their lambdas are visited.
+    VectorWithMemoryTracking<ASTPtr> udf_definitions;
 
     /// Adds the settings of `registered` that apply to `built`, or all of them without it, to those of `expression`.
     auto add_settings = [&](const auto & registered, const IFunctionBase * built, const String & expression)
@@ -208,6 +212,17 @@ void collectResultSettings(
             for (size_t i = 0; i < arguments.size(); ++i)
             {
                 const auto * argument = arguments[i]->as<ASTFunction>();
+                /// A SQL UDF passed by name is the lambda of its definition, e.g. `arrayMap(f, a)` for `CREATE FUNCTION f AS x -> toString(x)`.
+                if (const auto * identifier = arguments[i]->as<ASTIdentifier>(); identifier && !argument)
+                {
+                    ASTPtr definition = UserDefinedSQLFunctionFactory::instance().tryGet(identifier->name());
+                    const auto * create_function = definition ? definition->as<ASTCreateSQLFunctionQuery>() : nullptr;
+                    if (create_function && create_function->function_core)
+                    {
+                        udf_definitions.push_back(definition);
+                        argument = create_function->function_core->as<ASTFunction>();
+                    }
+                }
                 if (argument && argument->name == "lambda")
                 {
                     /// The body of each lambda is in the node of the higher-order function's argument, e.g. `x -> toString(x)` in
@@ -272,7 +287,7 @@ KeyDescription::KeyDescription(const KeyDescription & other)
     , reverse_flags(other.reverse_flags)
     , data_types(other.data_types)
     , additional_columns(other.additional_columns)
-    , result_settings(other.result_settings)
+    , result_settings(other.result_settings ? std::make_unique<std::vector<ResultSettingsOfExpression>>(*other.result_settings) : nullptr)
     , sort_order_id(other.sort_order_id)
 {
     if (other.expression)
@@ -308,7 +323,7 @@ KeyDescription & KeyDescription::operator=(const KeyDescription & other)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Wrong key assignment, losing additional_columns");
 
     additional_columns = other.additional_columns;
-    result_settings = other.result_settings;
+    result_settings = other.result_settings ? std::make_unique<std::vector<ResultSettingsOfExpression>>(*other.result_settings) : nullptr;
     sort_order_id = other.sort_order_id;
     return *this;
 }
@@ -434,7 +449,10 @@ KeyDescription KeyDescription::getKeyFromAST(
         result.sample_block = std::move(analyzed.sample_block);
 
         /// No call is erased by constant folding in the AST yet.
-        collectResultSettings(*expr, result.expression->getActionsDAG(), context, result.result_settings);
+        std::vector<ResultSettingsOfExpression> result_settings;
+        collectResultSettings(*expr, result.expression->getActionsDAG(), context, result_settings);
+        if (!result_settings.empty())
+            result.result_settings = std::make_unique<std::vector<ResultSettingsOfExpression>>(std::move(result_settings));
     }
 
     /// Reject wildcards / column matchers in key expressions: the Analyzer expands
@@ -473,8 +491,10 @@ KeyDescription KeyDescription::getKeyFromAST(
 
 NameSet KeyDescription::getExpressionsWithChangedResultSettings(const Settings & settings) const
 {
+    if (!result_settings)
+        return {};
     NameSet changed;
-    for (const auto & entry : result_settings)
+    for (const auto & entry : *result_settings)
         if (resultSettingsChanged(entry.settings, settings))
             changed.insert(entry.expression);
     if (changed.empty())

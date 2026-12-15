@@ -59,7 +59,6 @@ struct CapturedResultSettings
     M(output_format_json_escape_forward_slashes) \
     M(output_format_json_named_tuples_as_objects) \
     M(output_format_json_skip_null_value_in_named_tuples) \
-    M(output_format_json_validate_utf8) \
     M(output_format_json_map_as_array_of_tuples)
 
 #define DECLARE_JSON_WRITING_RESULT_SETTING(NAME) extern const SettingsBool NAME;
@@ -105,6 +104,11 @@ struct CapturedResultSettings
     M(Bool, input_format_try_infer_variants) \
     M(Bool, allow_special_bool_values_inside_variant) \
     M(Bool, input_format_null_as_default) \
+    M(Bool, input_format_json_infer_array_of_dynamic_from_array_of_different_types) \
+    M(Bool, input_format_json_infer_incomplete_types_as_strings) \
+    M(UInt64Auto, schema_inference_make_columns_nullable) \
+    M(Bool, cast_string_to_dynamic_use_inference) \
+    M(Bool, cast_string_to_variant_use_inference) \
     JSON_INFERENCE_RESULT_SETTINGS(M)
 
 /// More settings of inferring the type of a value from `JSON` text, for a `Dynamic`, `Variant` or `JSON` result. See

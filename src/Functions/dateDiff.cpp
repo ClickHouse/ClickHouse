@@ -1,5 +1,6 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/IntervalKind.h>
@@ -356,8 +357,8 @@ public:
         }
         /// Two dates differ by whole days, weeks, months, quarters and years without a time zone. `age` counts full units by the time
         /// of day, which a skipped midnight changes.
-        if (is_relative && arguments.size() >= 3 && arguments[0].column && isDateOrDate32(removeNullable(arguments[1].type))
-            && isDateOrDate32(removeNullable(arguments[2].type)))
+        if (is_relative && arguments.size() >= 3 && arguments[0].column && isDateOrDate32(removeLowCardinalityAndNullable(arguments[1].type))
+            && isDateOrDate32(removeLowCardinalityAndNullable(arguments[2].type)))
         {
             const Field unit = (*arguments[0].column)[0];
             if (unit.getType() == Field::Types::String)
