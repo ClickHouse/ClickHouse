@@ -1044,8 +1044,8 @@ namespace
   *  - A table name in `x IN t`, `dictGet(d, ...)` or `joinGet(t, ...)` is not a column, so we replace it with `NULL`.
   *    But `x IN (col)` is parsed as `x IN col`, so we only do this when the name is not a column of the table.
   * For `ON CLUSTER`, this host may not have the table. Then we don't know its columns, so we check every name,
-  * except that the right side of `IN` is taken as a table. That's safe: every host checks the query again with
-  * its own metadata.
+  * except that the right side of `IN` is taken as a table. That's safe because a mutation always reads it as a
+  * table: the name is qualified with the database, so it is never read as a column, even if one has that name.
   */
 class ColumnIdentifiersPreparer
 {
