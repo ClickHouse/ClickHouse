@@ -32,18 +32,18 @@ INSERT INTO t_streaming_watermark_projection SELECT toDateTime64('2020-01-01 00:
 
 ALTER TABLE t_streaming_watermark_projection MATERIALIZE PROJECTION commit_order;
 
-SELECT x, _time_attribute FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 1 SECOND ORDER BY x;
+SELECT x, timeAttribute() FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 1 SECOND ORDER BY x;
 
 -- The watermark expression reads a column the commit-order projection does not store.
-SELECT x, _time_attribute FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(lag) ORDER BY x;
+SELECT x, timeAttribute() FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(lag) ORDER BY x;
 
-SELECT count() FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(lag) WHERE _time_attribute = ts;
+SELECT count() FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(lag) WHERE timeAttribute() = ts;
 "
 
 # The per-round read plan is built at runtime and is invisible to EXPLAIN. With `lag` in the watermark,
-# only the data stream can read the projection, and only if the projection metadata has `_time_attribute`.
+# only the data stream can read the projection: it stores `ts`, the column of the time attribute, and not `lag`.
 output=$($CLICKHOUSE_CLIENT -q "
-SELECT x, _time_attribute FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(lag) FORMAT Null
+SELECT x, timeAttribute() FROM t_streaming_watermark_projection STREAM BOUNDED WATERMARK FOR ts AS ts - toIntervalSecond(lag) FORMAT Null
 SETTINGS enable_streaming_queries = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, enable_analyzer = 1,
          optimize_use_projections = 1, send_logs_level = 'debug'
 " 2>&1) || { echo "$output" >&2; exit 1; }

@@ -82,7 +82,7 @@ class WindowFunctionExponentialTimeDecayedSum final : public IGeneralWindowFunct
 {
 public:
     WindowFunctionExponentialTimeDecayedSum(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeFloat64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
     {
         checkValueAndTimeArguments(name_, argument_types);
@@ -141,7 +141,7 @@ class WindowFunctionExponentialTimeDecayedMax final : public IGeneralWindowFunct
 {
 public:
     WindowFunctionExponentialTimeDecayedMax(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeFloat64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
     {
         checkValueAndTimeArguments(name_, argument_types);
@@ -185,7 +185,7 @@ class WindowFunctionExponentialTimeDecayedCount final : public IGeneralWindowFun
 {
 public:
     WindowFunctionExponentialTimeDecayedCount(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeFloat64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
     {
         if (argument_types.size() != 1)
@@ -247,7 +247,7 @@ class WindowFunctionExponentialTimeDecayedAvg final : public IGeneralWindowFunct
 {
 public:
     WindowFunctionExponentialTimeDecayedAvg(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeFloat64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeFloat64>())
         , decay_length(getDecayLength(parameters_, name_))
     {
         checkValueAndTimeArguments(name_, argument_types);
