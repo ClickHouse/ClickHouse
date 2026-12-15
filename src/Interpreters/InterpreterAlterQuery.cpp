@@ -9,6 +9,7 @@
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
 #include <Common/typeid_cast.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -64,8 +65,6 @@
 #if CLICKHOUSE_CLOUD
 #include <Interpreters/SharedDatabaseCatalog.h>
 #endif
-
-#include <unordered_set>
 
 namespace DB
 {
@@ -187,9 +186,9 @@ void checkModifiedQueryPermissions(
 /// For each command of the statement, the index of the run of consecutive metadata commands it belongs to, or none
 /// when it is not a metadata command. `runCommandSegments` commits each run on its own, in this order. The parsed
 /// metadata commands are appended to `commands` when it is given.
-std::vector<std::optional<size_t>> getMetadataCommandRuns(const ASTAlterQuery & alter, AlterCommands * commands = nullptr)
+VectorWithMemoryTracking<std::optional<size_t>> getMetadataCommandRuns(const ASTAlterQuery & alter, AlterCommands * commands = nullptr)
 {
-    std::vector<std::optional<size_t>> runs;
+    VectorWithMemoryTracking<std::optional<size_t>> runs;
     size_t runs_count = 0;
     /// Of the previous command, when it is a metadata command.
     std::optional<bool> previous_on_local_group;
@@ -221,7 +220,7 @@ std::vector<std::optional<size_t>> getMetadataCommandRuns(const ASTAlterQuery & 
 /// For each command of the statement, whether a command that changes the SQL security is in the same run of metadata
 /// commands, so that `runCommandSegments` commits the two together. Empty when the statement has no `MODIFY QUERY` or
 /// no command that changes the SQL security.
-std::vector<bool> getCommandsInRunWithSQLSecurityChange(const ASTAlterQuery & alter)
+VectorWithMemoryTracking<bool> getCommandsInRunWithSQLSecurityChange(const ASTAlterQuery & alter)
 {
     const auto & children = alter.command_list->children;
     auto command_at = [&](size_t i) -> const ASTAlterCommand & { return children[i]->as<const ASTAlterCommand &>(); };
@@ -237,14 +236,14 @@ std::vector<bool> getCommandsInRunWithSQLSecurityChange(const ASTAlterQuery & al
         return {};
 
     const auto runs = getMetadataCommandRuns(alter);
-    std::unordered_set<size_t> runs_with_change;
+    VectorWithMemoryTracking<bool> run_has_change(children.size());
     for (size_t i = 0; i < children.size(); ++i)
         if (runs[i] && command_at(i).sql_security)
-            runs_with_change.insert(*runs[i]);
+            run_has_change[*runs[i]] = true;
 
-    std::vector<bool> result(children.size());
+    VectorWithMemoryTracking<bool> result(children.size());
     for (size_t i = 0; i < children.size(); ++i)
-        result[i] = runs[i] && runs_with_change.contains(*runs[i]);
+        result[i] = runs[i] && run_has_change[*runs[i]];
     return result;
 }
 

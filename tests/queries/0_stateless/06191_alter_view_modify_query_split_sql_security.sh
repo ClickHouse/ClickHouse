@@ -60,7 +60,7 @@ ${CLICKHOUSE_CLIENT} --user "$author" --query "SELECT (SELECT countIf(secret != 
 
 # Commands of another kind in between split the statement even when none of them fails.
 run 'split, no error' "ALTER TABLE $db.mv MODIFY QUERY SELECT id, ''::String AS secret FROM $db.src WHERE 1, DELETE WHERE id = 0, MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
-# Next to each other, the two are applied together, in either order.
+# Next to each other, the two are applied together.
 run 'together       ' "ALTER TABLE $db.mv MODIFY QUERY SELECT id, ''::String AS secret FROM $db.src WHERE 1, MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
 echo -n 'applied         '
 ${CLICKHOUSE_CLIENT} --query "SELECT as_select LIKE '%WHERE 1%' AND position(create_table_query, '$author') > 0 FROM system.tables WHERE database = '$db' AND name = 'mv'"
