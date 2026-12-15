@@ -62,7 +62,7 @@ void insertFromEitherFixedSize(
 /// Transform 64-byte mask to 64-bit mask
 inline UInt64 bytes64MaskToBits64Mask(const UInt8 * bytes64)
 {
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
     /// NEON has no instruction that extracts a bit per lane, so the mask is built by hand: each
     /// lane keeps its own bit of the result, and a pairwise-add tree folds the four groups into
     /// one register, leaving a single move out of the vector unit.

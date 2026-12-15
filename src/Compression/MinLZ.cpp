@@ -24,6 +24,7 @@
 #include <Common/Allocator.h>
 
 #include <base/defines.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 
 #include <base/MemorySanitizer.h>
@@ -40,7 +41,7 @@
 
 #if defined(__SSSE3__)
 #    include <tmmintrin.h>
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
 #    include <arm_neon.h>
 #endif
 
@@ -1176,7 +1177,7 @@ ALWAYS_INLINE void writePattern16(UInt8 * op, size_t offset)
         _mm_shuffle_epi8(
             _mm_loadu_si128(reinterpret_cast<const __m128i *>(op - 16)),
             _mm_load_si128(reinterpret_cast<const __m128i *>(pattern_masks.masks[offset]))));
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     vst1q_u8(
         reinterpret_cast<uint8_t *>(op),
         vqtbl1q_u8(

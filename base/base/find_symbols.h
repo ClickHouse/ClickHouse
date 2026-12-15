@@ -5,14 +5,13 @@
 #include <array>
 #include <string_view>
 
+#include <base/simd.h>
+
 #if defined(__SSE2__)
     #include <emmintrin.h>
 #endif
 #if defined(__SSE4_2__)
     #include <nmmintrin.h>
-#endif
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#include <base/simd.h>
 #endif
 
 /// No <arm_neon.h> or <arm_sve.h> here: this header is included by thousands of translation units, and the two
@@ -81,7 +80,7 @@ inline __m128i mm_is_in(__m128i bytes)
 
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 /// On AArch64 we use NEON through the helpers of base/simd.h, which are clang vector extensions instead of the
 /// intrinsics of <arm_neon.h> (see the top of the file). There is no direct equivalent of pmovmskb, so
 /// `getNibbleMask` compresses the 16 bytes of all-0/all-1 into a 64-bit value with a 4-bit nibble per byte (`shrn`).
@@ -113,7 +112,7 @@ constexpr uint16_t maybe_negate(uint16_t x)
         return static_cast<uint16_t>(~x);
 }
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 template <bool positive>
 inline UInt8x16 maybe_negate(const UInt8x16 & x)
 {
@@ -162,7 +161,7 @@ inline const char * find_first_symbols_sve2(const char * const begin, const char
 }
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 /// NEON body for long haystacks (>= 16 bytes), kept out-of-line so the inline
 /// dispatcher above stays small enough for the compiler to keep auto-vectorising
 /// the scalar fast path and avoid extra branches in callers that handle one
@@ -232,7 +231,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
         if (bit_mask)
             return pos + __builtin_ctz(bit_mask);
     }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     /// Short haystacks (< 16 bytes) dominate many callers (e.g. `trim` on
     /// `toString(number)`). Tail-call the out-of-line NEON helper so the
     /// inline body collapses to the original scalar loop on master.
@@ -247,7 +246,7 @@ inline const char * find_first_symbols_sse2(const char * const begin, const char
     return return_mode == ReturnMode::End ? end : nullptr;
 }
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 /// See the forward variant above. Out-of-lined for the same reason.
 /// Always returns either a matching pointer or `nullptr`; the inline caller
 /// translates `nullptr` to `end` when `return_mode == End`.
@@ -301,7 +300,7 @@ inline const char * find_last_symbols_sse2(const char * const begin, const char 
         if (bit_mask)
             return pos - 1 - (__builtin_clz(bit_mask) - 16);    /// because __builtin_clz works with mask as uint32.
     }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     if (end - begin >= 16) [[unlikely]]
     {
         const char * found = find_last_symbols_neon_long<positive, symbols...>(begin, end);

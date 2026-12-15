@@ -126,11 +126,11 @@ inline uint32_t NO_SANITIZE_UNSIGNED_OVERFLOW parse_eight_digits_unrolled(uint64
     return static_cast<uint32_t>(val);
 }
 
-#if defined(__x86_64__) || defined(__aarch64__)
+#if CH_SIMD_X86 || CH_SIMD_ARM
 /// Classifying 16 bytes at once finds where a short token ends without a branch per character, which
 /// mispredicts when the lengths of the values vary. Written with clang vector extensions rather than
 /// intrinsics so that the same code compiles for x86 and aarch64.
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 constexpr unsigned mask_bits_per_byte = 4;
 #else
 constexpr unsigned mask_bits_per_byte = 1;
@@ -139,7 +139,7 @@ constexpr unsigned mask_bits_per_byte = 1;
 /// Bit mask of the true lanes of a 16-byte comparison result, `mask_bits_per_byte` bits per byte.
 inline uint64_t byteMask16(const BoolVectorType<16> & mask)
 {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// NEON has no movemask. A nibble per byte (`shrn`) is as good for counting bytes with countr_zero / popcount.
     /// Credit: Danila Kutenin, "Porting x86 vector bitmask optimizations to Arm NEON", Arm Community blog, 2022.
     UInt8x16 lanes;
@@ -421,7 +421,7 @@ template <typename T>
 ALWAYS_INLINE inline fast_float::from_chars_result_t<char>
 parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, [[maybe_unused]] bool padded)
 {
-#if defined(__x86_64__) || defined(__aarch64__)
+#if CH_SIMD_X86 || CH_SIMD_ARM
     /// The byte masks assume little-endian lane order.
     if (std::endian::native != std::endian::little || unlikely(last - first < short_decimal_read_bytes && !padded))
         return parseFloatFromRange(x, first, last);

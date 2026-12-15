@@ -3,6 +3,7 @@
 #include <Common/ByteVectors.h>
 #include <Common/TargetSpecific.h>
 #include <base/defines.h>
+#include <base/simd.h>
 
 #include <algorithm>
 #include <array>
@@ -14,7 +15,7 @@
 #include <immintrin.h>
 #endif
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 #include <arm_neon.h>
 #endif
 
@@ -260,7 +261,7 @@ ALWAYS_INLINE void encodeVector(const UInt8VectorType<N> & in, UInt8VectorType<N
     translate<N, variant>(i, out);
 }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 /// AArch64 encodes 48 bytes at a time with its interleaving load and a lookup in 4 registers, which are fewer
 /// instructions than the spreading of groups and the arithmetic of `encodeVector`.
 template <size_t... I>
@@ -449,7 +450,7 @@ ALWAYS_INLINE size_t encodeImpl(const char * src, size_t size, char * dst)
     constexpr size_t consumed = N / 4 * 3;
     const char * in = src;
     char * out = dst;
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// Below this the scalar code is faster on Neoverse V2.
     if (size < 9)
         return encodeTail<variant>(reinterpret_cast<const UInt8 *>(in), size, out);
@@ -561,7 +562,7 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline bool decodeGroups(const UInt8V
 }
 #endif
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 /// `out[i] = table[index[i]]` for indices below 16: `tbl` without the mask of `lookup16`.
 template <size_t N>
 ALWAYS_INLINE void lookupBelow16(const UInt8VectorType<16> & table, const UInt8VectorType<N> & index, UInt8VectorType<N> & out)
@@ -641,7 +642,7 @@ ALWAYS_INLINE void characterValues(const UInt8VectorType<N> & c, UInt8VectorType
         slot += is_symbol & UInt8(roll_underscore - 5);
     }
     UInt8VectorType<N> roll;
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// The slots are below 16, so the mask of `lookup16` is not needed; leaving it out takes the `tbl` intrinsic.
     lookupBelow16<N>(tables.roll, slot, roll);
 #else
@@ -669,7 +670,7 @@ ALWAYS_INLINE bool decodeVector(const UInt8VectorType<N> & c, UInt8VectorType<N>
     UInt8VectorType<N> values;
     characterValues<N, variant>(c, values);
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// NEON shifts and inserts in one instruction, which takes fewer instructions than the shifts and masks below.
     if constexpr (std::endian::native == std::endian::little)
     {
@@ -803,7 +804,7 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE inline void compressLanes(const UInt8
 template <size_t N>
 ALWAYS_INLINE size_t compactLanes(const char * src, [[maybe_unused]] const UInt8VectorType<N> & c, const UInt8VectorType<N> & keep, char * dst)
 {
-#if !defined(__x86_64__)
+#if !CH_SIMD_X86
     /// Without an instruction that gathers a bit per lane, the counts per 8 lanes come from `LaneSets`.
     const LaneSets<N> sets(keep);
 #pragma clang loop unroll(full)
@@ -873,7 +874,7 @@ ALWAYS_INLINE bool classifyBlock(const char * src, size_t size, UInt8VectorType<
     return !SIMD::anyZero<N>(classes);
 }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 template <size_t... I>
 ALWAYS_INLINE void deinterleave4(const UInt8VectorType<64> & in, UInt8VectorType<16> & a, UInt8VectorType<16> & b, UInt8VectorType<16> & c, UInt8VectorType<16> & d, std::index_sequence<I...>)
 {
@@ -1086,7 +1087,7 @@ ALWAYS_INLINE bool validEnd(size_t pending, size_t padding)
 template <size_t N, Variant variant, Memory memory>
 ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, char * dst)
 {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// Up to 16 characters, with up to two `=` at the end and no whitespace, in one block. On Neoverse V2 the trimming
     /// and the block loop below cost more than the decode for such rows.
     if constexpr (memory == Memory::Padded)
@@ -1135,7 +1136,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
     size_t pending = 0;
     /// After a block fell back to the scalar loop, the scalar loop runs at least until `scalar_until`.
     const char * scalar_until = in;
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// Below this the scalar loop is faster on Neoverse V2.
     if (end < 8)
         scalar_until = in_end;
@@ -1155,7 +1156,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         }
     };
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// For whitespace too dense for whole blocks: gathers the values of the other characters of the blocks in `buffer`
     /// and decodes them from there, while the blocks have only those and whitespace. Unlike on x86, it gathers
     /// the values, computed on the whole block, so the buffer decodes with `ld4` and `st3` alone.
@@ -1342,7 +1343,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
             in += chars;
             out += chars / 4 * 3;
         }
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
         if constexpr (memory == Memory::Padded)
         {
             /// Whitespace first after the decoded blocks from the start, as at the end of the first line. Measured
@@ -1362,7 +1363,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         if (pending == 0 && in >= scalar_until && memory != Memory::Exact)
         {
             constexpr bool masked = memory == Memory::Masked;
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
             /// 64 characters at a time with the interleaving load and store, before the blocks of `N`.
             while (in_end - in >= 64 && decodeBlock64<variant>(in, out))
             {
@@ -1388,7 +1389,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
             {
                 stop_at_invalid(left);
             }
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
             else if constexpr (!masked && N > 16)
             {
                 /// The rest, with its last partial group, in one block: without masked loads the generic code below
@@ -1431,7 +1432,7 @@ ALWAYS_INLINE std::optional<size_t> decodeImpl(const char * src, size_t size, ch
         }
         else if (pending == 0 && in >= scalar_until)
         {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
             /// 64 characters at a time with the interleaving load and store, before the blocks of `N`.
             while (in_end - in >= 64 && decodeBlock64<variant>(in, out))
             {
@@ -1545,7 +1546,7 @@ template <size_t N, Variant variant, bool fixed>
 ALWAYS_INLINE size_t decodeRowsImpl(const Rows & rows, size_t count, char * dst, UInt64 * dst_offsets, bool empty_on_invalid)
 {
     UInt64 out = 0;
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// Copies, which the stores to the output do not make the loop load again, and the end of the previous row.
     /// Measured on Neoverse V2.
     const char * const chars = rows.chars;

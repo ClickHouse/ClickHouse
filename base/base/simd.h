@@ -9,6 +9,21 @@
 #include <type_traits>
 #include <utility>
 
+/// The SIMD code paths of this build: NEON on AArch64, SSE2 and up on x86-64 (check `__SSSE3__`, `__AVX2__` and the
+/// others for more). `defined(__SSE2__)` is not the same: PowerPC builds define it and emulate the SSE2 intrinsics.
+/// Always 0 or 1: test them with `#if`, so that `-Wundef` catches a file that does not include this one.
+#if defined(__aarch64__) && defined(__ARM_NEON)
+#define CH_SIMD_ARM 1
+#else
+#define CH_SIMD_ARM 0
+#endif
+
+#if defined(__x86_64__) && defined(__SSE2__)
+#define CH_SIMD_X86 1
+#else
+#define CH_SIMD_X86 0
+#endif
+
 /// Vector types and helpers on clang vector extensions, for code that compiles to SIMD instructions on every target
 /// without intrinsics: x86 (see `Common/TargetSpecific.h` for the dispatch), AArch64, PowerPC, s390x, RISC-V.
 ///
@@ -259,7 +274,7 @@ ALWAYS_INLINE bool all(const BoolVectorType<N> & mask) noexcept
 template <typename V>
 ALWAYS_INLINE bool anyHighBit(const V & v) noexcept
 {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     static_assert(std::is_unsigned_v<Element<V>>);
     return __builtin_reduce_max(v) >= (Element<V>(1) << (sizeof(Element<V>) * 8 - 1));
 #else
@@ -270,7 +285,7 @@ ALWAYS_INLINE bool anyHighBit(const V & v) noexcept
 template <typename V>
 ALWAYS_INLINE bool anyNonZero(const V & v) noexcept
 {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     return __builtin_reduce_max(v) != 0;
 #else
     return bitMask<lanes<V>>(nonZero(v)) != 0;
@@ -327,7 +342,7 @@ ALWAYS_INLINE V broadcastLane(const V & v) noexcept
 
 }
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 
 #pragma clang diagnostic ignored "-Wreserved-identifier"
 

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/defines.h>
+#include <base/simd.h>
 #include <base/simd_intrinsics.h>
 #include <base/types.h>
 
@@ -99,7 +100,7 @@ public:
 
             pos += SCALAR_PREFIX;
 
-#if defined(__SSSE3__) || defined(__aarch64__)
+#if defined(__SSSE3__) || CH_SIMD_ARM
             if (vectorized)
                 pos = findVectorized<positive>(pos, end);
 #endif
@@ -119,7 +120,7 @@ public:
     /// All `BLOCK_SIZE` bytes must be readable.
     ALWAYS_INLINE UInt32 matchBlock(const char * pos) const
     {
-#if defined(__SSSE3__) || defined(__aarch64__)
+#if defined(__SSSE3__) || CH_SIMD_ARM
         if (vectorized)
         {
             UInt8x16 bytes;
@@ -136,7 +137,7 @@ public:
 private:
     static constexpr ptrdiff_t SCALAR_PREFIX = 16;
 
-#if defined(__SSSE3__) || defined(__aarch64__)
+#if defined(__SSSE3__) || CH_SIMD_ARM
     /// Tests the membership of 16 bytes at once: 0xFF in the lanes of the bytes that are in the set, 0x00 in the others.
     [[nodiscard]] ALWAYS_INLINE UInt8x16 containsVector(const UInt8x16 & bytes) const
     {

@@ -15,6 +15,7 @@
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 #include <base/range.h>
 #include <base/scope_guard.h>
+#include <base/simd.h>
 #include <base/simd_intrinsics.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <boost/qvm/vec_traits.hpp>
@@ -31,7 +32,7 @@
 #include <immintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #    include <arm_neon.h>
 #      pragma clang diagnostic ignored "-Wreserved-identifier"
 #endif
@@ -975,7 +976,7 @@ size_t MergeTreeRangeReader::ReadResult::numZerosInTail(const UInt8 * begin, con
         ++count;
     }
     return count;
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     const uint8x16_t bitmask = {0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x4, 0x8, 0x10, 0x20, 0x40, 0x80};
     while (end - begin >= 64)
     {
@@ -1725,7 +1726,7 @@ inline void combineFiltersImpl(UInt8 * first_begin, const UInt8 * first_end, con
  *
  * Both filters are `PaddedPODArray`, so loading 16 bytes at `second_begin` is safe near the end.
  */
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
 static constexpr auto combine_filters_expand_table = []
 {
     std::array<UInt64, 256> table{};
@@ -1821,7 +1822,7 @@ static ColumnPtr combineFilters(ColumnPtr first, ColumnPtr second)
     else
 #endif
     {
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
         combineFiltersImpl(first_data.begin(), first_data.end(), second_data);
 #else
         for (auto & val : first_data)

@@ -121,7 +121,7 @@ void NO_SANITIZE_UNSIGNED_OVERFLOW compressDataForType(const char * source, UInt
   * is needed. Lanes are loaded in native byte order, so the fast path also requires a little-endian
   * build to match the little-endian on-disk format; others fall back to the scalar loop below.
   */
-#if (((defined(__x86_64__) || defined(__i386__)) && defined(__SSE2__)) || (defined(__aarch64__) && defined(__ARM_NEON))) \
+#if CH_SIMD_X86 || CH_SIMD_ARM \
     && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define DELTA_CODEC_SIMD_DECOMPRESS
 

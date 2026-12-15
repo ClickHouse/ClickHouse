@@ -138,7 +138,7 @@ ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8
         return anyLaneSet(found & significant);
     };
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     if constexpr (sizeof(T) >= 4)
     {
         /// Larger chunks were not faster and do more work when the value is near the front.
@@ -198,7 +198,7 @@ ALWAYS_INLINE bool sliceContains(const NumericArraySlice<T> & slice, const UInt8
         return i < slice.size && vector_contains(slice.size - lanes);
     }
 
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// Opaque start: otherwise the index reuses the register of the test above and every block load waits for that test.
     __asm__("" : "+r"(i));
 #endif

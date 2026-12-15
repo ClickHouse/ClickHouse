@@ -118,7 +118,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
     HadamardTransform::HmMasks<float> hm;
     if (kron_m)
         HadamardTransform::buildHmMasks<float>(hm, kron_m);
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     const bool is_optimized = HadamardTransform::selectKernel() == HadamardTransform::FwhtKernel::Neon;
 #elif defined(__AVX2__)
     const bool is_optimized = HadamardTransform::selectKernel() == HadamardTransform::FwhtKernel::Avx2;
@@ -132,7 +132,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
 
         if (kron_m)
         {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
             if (is_optimized)
                 HadamardTransform::kroneckerNeon(work, kron_blocks, kron_m, hm);
             else
@@ -148,7 +148,7 @@ void applyRandomProjection(const std::vector<float> & sign_flips, const T * x, s
         }
         else
         {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
             if (is_optimized)
                 HadamardTransform::fwhtNeon(work, working_dim);
             else
@@ -280,7 +280,7 @@ float raBitQNumeratorFromCounts(const RaBitQQuery & q, UInt64 pc, UInt64 weighte
     return 2.0f * sum_set - q.q_total; /// sum_i s_i * q_i
 }
 
-#if defined(__aarch64__) || USE_X86_64_MULTITARGET_CODE
+#if CH_SIMD_ARM || USE_X86_64_MULTITARGET_CODE
 /// `RABITQ_TAIL_MASK + 32 - w + n` is w bytes: w - n zeros, then n bytes 0xFF that keep the last n bytes of a w-byte step.
 alignas(64) constexpr UInt8 RABITQ_TAIL_MASK[64] = {
     0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
@@ -338,7 +338,7 @@ X86_64_ICELAKE_FUNCTION_SPECIFIC_ATTRIBUTE float raBitQNumeratorIcelake(const Ra
 /// points at `q.code_bytes` packed sign bits (no trailing factor is read here).
 float raBitQNumerator(const RaBitQQuery & q, const char * code)
 {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// AArch64 has no scalar popcount instruction, so count 16 bytes at a time in vector registers.
     if (q.code_bytes >= 16)
         return raBitQNumeratorVector<UInt32x4>(q, code);

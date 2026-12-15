@@ -1175,7 +1175,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                         return;
                     }
                 }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
                 const UInt8x16 rc = UInt8x16{} + static_cast<uint8_t>('\r');
                 const UInt8x16 nc = UInt8x16{} + static_cast<uint8_t>('\n');
                 const UInt8x16 dc = UInt8x16{} + static_cast<uint8_t>(delimiter);

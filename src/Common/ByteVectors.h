@@ -1,6 +1,7 @@
 #pragma once
 
 #include <base/defines.h>
+#include <base/simd.h>
 #include <base/simd_intrinsics.h>
 #include <base/types.h>
 
@@ -16,7 +17,7 @@ namespace DB::ByteVectors
 
 /// The vector width of the `Default` target. Other targets, such as x86-64 below v3, s390x, PowerPC and RISC-V, have no
 /// wider vectors or none at all, and wider ones take the stack frames past the limit.
-#if defined(__AVX2__) || defined(__aarch64__)
+#if defined(__AVX2__) || CH_SIMD_ARM
 constexpr size_t default_vector_bytes = 32;
 #else
 constexpr size_t default_vector_bytes = 16;
@@ -62,7 +63,7 @@ ALWAYS_INLINE void concat(const UInt8VectorType<N> & low, const UInt8VectorType<
 template <size_t N>
 ALWAYS_INLINE void lookup16(const UInt8VectorType<16> & table, const UInt8VectorType<N> & index, UInt8VectorType<N> & out) noexcept
 {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// LLVM emits the variable shuffle as one extraction per lane and turns it into `tbl` if the indices are the lanes
     /// of one vector. It does not if the index is itself a shuffle of two vectors, which it splits into their lanes.
     if constexpr (N == 16)

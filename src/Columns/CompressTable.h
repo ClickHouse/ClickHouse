@@ -6,7 +6,7 @@
 
 #include <array>
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
 namespace DB
 {
 

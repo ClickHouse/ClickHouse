@@ -414,7 +414,7 @@ ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std:
     constexpr bool little = std::endian::native == std::endian::little;
 
     UInt8x64 output = {};
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
     /// 1 << bit in every byte, for the highest plane first.
     UInt8x16 weight = UInt8x16{} + 1;
     weight <<= num_bits - 1;
@@ -427,7 +427,7 @@ ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std:
         const UInt8x64 expanded = __builtin_shufflevector(plane, plane, (little ? i / 8 : 7 - i / 8)...);
         /// 1 where the bit is set.
         const UInt8x64 hit = __builtin_convertvector(SIMD::nonZero(UInt8x64(expanded & pattern)), UInt8x64);
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
         /// One `bit` (bitwise insert) per 16 bytes.
         const UInt8x64 wide_weight = __builtin_shufflevector(weight, weight, (i % 16)...);
         output = (output & ~wide_weight) | (-hit & wide_weight);
@@ -545,7 +545,7 @@ ALWAYS_INLINE void reverseTranspose(const char * src, char * dst, UInt32 num_bit
     }
 #endif
     {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
         [[clang::always_inline]]
 #endif
         reverseTransposeImpl<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit, tail);

@@ -19,7 +19,7 @@
   * Bytes are addressed in native order, so the fast path also requires a little-endian build to
   * match the little-endian on-disk format; others fall back to the scalar loops.
   */
-#if (((defined(__x86_64__) || defined(__i386__)) && defined(__SSE2__)) || (defined(__aarch64__) && defined(__ARM_NEON))) \
+#if CH_SIMD_X86 || CH_SIMD_ARM \
     && __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
 #define T64_CODEC_SIMD_TRANSPOSE 1
 #else

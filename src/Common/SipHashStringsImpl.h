@@ -9,7 +9,7 @@
 /// buckets of a chunk from `lengthBuckets`, and hashes the chunk with `hashRows`.
 /// Strings of one length need none of that: a caller hashes them `group_size` at a time with `hashGroup`.
 
-#if (defined(__aarch64__) && defined(__ARM_NEON)) || defined(__AVX2__)
+#if CH_SIMD_ARM || defined(__AVX2__)
 
 #    include <base/unaligned.h>
 
@@ -21,7 +21,7 @@
 #    include <type_traits>
 #    include <utility>
 
-#    if defined(__aarch64__)
+#    if CH_SIMD_ARM
 #        include <arm_neon.h>
 #    endif
 
@@ -116,7 +116,7 @@ ALWAYS_INLINE Vec permute(const Vec & x)
 template <int bits>
 ALWAYS_INLINE UInt64Vec rotl(const UInt64Vec & x)
 {
-#    if defined(__aarch64__)
+#    if CH_SIMD_ARM
     /// SHL and SRI. Clang lowers the portable rotate to SHL and USRA, and USRA makes the chain of a round a cycle longer.
     return __builtin_bit_cast(UInt64Vec, vsriq_n_u64(__builtin_bit_cast(uint64x2_t, UInt64Vec(x << bits)), __builtin_bit_cast(uint64x2_t, x), 64 - bits));
 #    else
