@@ -1,5 +1,6 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Formats/FormatSettings.h>
+#include <Interpreters/SetSerialization.h>
 #include <boost/functional/hash.hpp>
 
 #include <limits>
@@ -30,6 +31,10 @@
 
 #include <Processors/QueryPlan/Optimizations/RuntimeDataflowStatistics.h>
 #include <fmt/ranges.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <IO/ReadHelpers.h>
 
 namespace DB
 {
@@ -66,7 +71,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     const String & filter_column_name,
     bool remove_filter_column,
     const Block & input_header,
-    const std::vector<size_t> & unneeded_output_positions)
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
 {
     UnneededColumnsPlan plan;
     plan.remove_filter_column = remove_filter_column;
@@ -100,7 +105,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     /// Map positions from the final (post-erase) header to the pre-erase header. The mapping depends on
     /// the incoming value of the flag, not on the value the pruning settles on. An erased filter column is not
     /// in the final header, so no position maps to it.
-    std::vector<size_t> pre_erase_positions;
+    VectorWithMemoryTracking<size_t> pre_erase_positions;
     pre_erase_positions.reserve(unneeded_output_positions.size());
     for (size_t pos : unneeded_output_positions)
         pre_erase_positions.push_back(remove_filter_column && pos >= filter_col_pre_erase_pos ? pos + 1 : pos);
@@ -108,7 +113,7 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
     /// The positions ascend, so the unneeded DAG outputs are a prefix of them, and the rest are pass-through columns.
     const size_t first_unneeded_passthrough
         = std::ranges::lower_bound(pre_erase_positions, old_dag_outputs_size) - pre_erase_positions.begin();
-    std::vector<size_t> unneeded_dag_indices(pre_erase_positions.begin(), pre_erase_positions.begin() + first_unneeded_passthrough);
+    VectorWithMemoryTracking<size_t> unneeded_dag_indices(pre_erase_positions.begin(), pre_erase_positions.begin() + first_unneeded_passthrough);
 
     /// Nobody reads the filter column any more, so it can be removed from the header.
     if (!plan.remove_filter_column && std::ranges::binary_search(unneeded_dag_indices, filter_col_pre_erase_pos))
@@ -142,8 +147,8 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(
 
     /// A dropped column the child keeps is consumed by a new input, and inputs are paired with header columns by name,
     /// in order. So a pass-through column after a needed one of the same name cannot be consumed, and is kept.
-    std::unordered_set<std::string_view> needed_passthrough_names;
-    std::vector<size_t> kept_unneeded_positions;
+    UnorderedSetWithMemoryTracking<std::string_view> needed_passthrough_names;
+    VectorWithMemoryTracking<size_t> kept_unneeded_positions;
     for (size_t position = 0; position < header_columns.size(); ++position)
     {
         if (!header_columns.passesThrough(position))
@@ -203,9 +208,9 @@ ActionsDAG::NodeRawConstPtrs FilterStep::UnneededColumnsPlan::neededDAGOutputs(c
     return needed;
 }
 
-std::vector<size_t> FilterStep::UnneededColumnsPlan::unneededInputPositions() const
+VectorWithMemoryTracking<size_t> FilterStep::UnneededColumnsPlan::unneededInputPositions() const
 {
-    std::vector<size_t> positions;
+    VectorWithMemoryTracking<size_t> positions;
     for (size_t position = 0; position < input_columns.size(); ++position)
         if (input_columns[position] == InputColumnUsage::ReadDropped || input_columns[position] == InputColumnUsage::PassesThroughDropped)
             positions.push_back(position);
@@ -232,7 +237,7 @@ FilterDAGOutputPruningResult FilterStep::pruneDAGOutputsByPosition(
     const String & filter_column_name,
     bool & remove_filter_column,
     const Block & input_header,
-    const std::vector<size_t> & unneeded_output_positions)
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
 {
     const auto plan = analyzeUnneededColumns(dag, filter_column_name, remove_filter_column, input_header, unneeded_output_positions);
 
@@ -241,31 +246,31 @@ FilterDAGOutputPruningResult FilterStep::pruneDAGOutputsByPosition(
     return plan.toResult(removed_any_action);
 }
 
-std::vector<size_t> FilterStep::getUnneededInputPositions(
+VectorWithMemoryTracking<size_t> FilterStep::getUnneededInputPositions(
     const ActionsDAG & dag,
     const String & filter_column_name,
     bool remove_filter_column,
     const Block & input_header,
-    const std::vector<size_t> & unneeded_output_positions)
+    const VectorWithMemoryTracking<size_t> & unneeded_output_positions)
 {
     return analyzeUnneededColumns(dag, filter_column_name, remove_filter_column, input_header, unneeded_output_positions)
         .unneededInputPositions();
 }
 
-std::vector<std::optional<size_t>> FilterStep::mapOutputsToInputs(
+VectorWithMemoryTracking<std::optional<size_t>> FilterStep::mapOutputsToInputs(
     const ActionsDAG & dag, const String & filter_column_name, bool remove_filter_column, const Block & input_header)
 {
     const auto & inputs = dag.getInputs();
     const auto header_columns = mapHeaderColumnsToInputs(inputs, input_header);
 
-    std::unordered_map<const ActionsDAG::Node *, size_t> header_position_of_input;
+    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, size_t> header_position_of_input;
     for (size_t position = 0; position < header_columns.size(); ++position)
         if (!header_columns.passesThrough(position))
             header_position_of_input.emplace(inputs[header_columns.read_by[position]], position);
 
     /// The output header is the outputs of the DAG, without the first filter column if it is removed, then the columns
     /// the filter passes through, in their order.
-    std::vector<std::optional<size_t>> result;
+    VectorWithMemoryTracking<std::optional<size_t>> result;
     bool filter_column_erased = !remove_filter_column;
     for (const auto * output : dag.getOutputs())
     {
@@ -394,26 +399,8 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
         return {};
 
     /// Non-trivial atoms from left to right.
-    std::vector<const ActionsDAG::Node *> atoms;
-    std::stack<const ActionsDAG::Node *> nodes;
-    nodes.push(filter);
-    while (!nodes.empty())
-    {
-        const auto * node = nodes.top();
-        nodes.pop();
-
-        if (node->type == ActionsDAG::ActionType::FUNCTION && node->function_base->getName() == "and")
-        {
-            /// The order is important. We should take the left-most atom, so put conditions on stack in reverse order.
-            for (const auto * child : node->children | std::ranges::views::reverse)
-                nodes.push(child);
-
-            continue;
-        }
-
-        if (!isTrivialSubtree(node))
-            atoms.push_back(node);
-    }
+    auto atoms = ActionsDAG::extractConjunctionAtomsInWrittenOrder(filter);
+    std::erase_if(atoms, isTrivialSubtree);
 
     /// Do not split subtree if it's the last non-trivial one.
     if (atoms.size() < 2)
@@ -438,9 +425,9 @@ static std::optional<ActionsAndName> trySplitSingleAndFilter(ActionsDAG & dag, c
     return splitSingleAndFilter(dag, atoms.front());
 }
 
-static std::vector<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
+static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
 {
-    std::vector<ActionsAndName> res;
+    VectorWithMemoryTracking<ActionsAndName> res;
 
     while (auto condition = trySplitSingleAndFilter(dag, filter_name, reorder))
         res.push_back(std::move(*condition));
@@ -482,7 +469,7 @@ FilterStep::FilterStep(
 
 void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
-    std::vector<ActionsAndName> and_atoms;
+    VectorWithMemoryTracking<ActionsAndName> and_atoms;
 
     /// Splitting AND filter condition to steps under the setting, which is enabled with merge_filters optimization.
     /// This is needed to support short-circuit properly.
@@ -568,7 +555,7 @@ void FilterStep::describeActions(FormatSettings & settings) const
 
     auto cloned_dag = actions_dag.clone();
 
-    std::vector<ActionsAndName> and_atoms;
+    VectorWithMemoryTracking<ActionsAndName> and_atoms;
     if (!settings.pretty && !actions_dag.hasStatefulFunctions())
         and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
 
@@ -610,7 +597,7 @@ void FilterStep::describeActions(JSONBuilder::JSONMap & map) const
 {
     auto cloned_dag = actions_dag.clone();
 
-    std::vector<ActionsAndName> and_atoms;
+    VectorWithMemoryTracking<ActionsAndName> and_atoms;
     if (!actions_dag.hasStatefulFunctions())
         and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
 
@@ -678,7 +665,7 @@ void FilterStep::serialize(Serialization & ctx) const
     /// shipped fragment). What the predicate computes says the same thing build-independently, and
     /// unlike an output index it does not move when the two builds order their outputs differently.
     if (ctx.for_cache_key)
-        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header), ctx.out);
+        writeIntBinary(actions_dag.getOutputIdentity(filter_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
     else
         writeStringBinary(filter_column_name, ctx.out);
 
@@ -711,7 +698,7 @@ bool FilterStep::canRemoveUnusedColumns() const
     return true;
 }
 
-FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
+FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
     if (output_header == nullptr)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Output header is not set in FilterStep");
@@ -723,13 +710,54 @@ FilterStep::UnneededColumnsPlan FilterStep::analyzeUnneededColumns(const std::ve
     return analyzeUnneededColumns(actions_dag, filter_column_name, remove_filter_column, *input_headers.front(), unneeded_output_positions);
 }
 
-FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const std::vector<size_t> & unneeded_output_positions) const
+FilterStep::UnneededInputPositions FilterStep::getUnneededColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions) const
 {
     return {analyzeUnneededColumns(unneeded_output_positions).unneededInputPositions()};
 }
 
+/// the dag header still has the filter column, so positions after it are off by one when the step removes it
+
+static size_t getFilterColumnPosition(const ActionsDAG & dag, const String & filter_column_name)
+{
+    const auto & outputs = dag.getOutputs();
+    return std::ranges::find(outputs, filter_column_name, &ActionsDAG::Node::result_name) - outputs.begin();
+}
+
+/// needed in dag header positions, minus the filter column since the filter reads it whole
+static IQueryPlanStep::ColumnsToSubcolumns
+getSubcolumnsNeededOfExpression(const IQueryPlanStep::ColumnsToSubcolumns & needed, size_t filter_column, bool remove_filter_column)
+{
+    IQueryPlanStep::ColumnsToSubcolumns result;
+    for (const auto & [position, subcolumns] : needed)
+        if (const size_t position_in_expression = position + (remove_filter_column && position >= filter_column); position_in_expression != filter_column)
+            result.emplace(position_in_expression, subcolumns);
+
+    return result;
+}
+
+VectorWithMemoryTracking<IQueryPlanStep::ColumnsToSubcolumns> FilterStep::getNeededSubcolumns(const ColumnsToSubcolumns & needed) const
+{
+    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
+    return {getSubcolumnsNeededOfInputs(
+        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column))};
+}
+
+IQueryPlanStep::ReplacedColumns FilterStep::replaceColumnsWithSubcolumns(
+    const ColumnsToSubcolumns & needed, const VectorWithMemoryTracking<ReplacedColumns> & replaced)
+{
+    const size_t filter_column = getFilterColumnPosition(actions_dag, filter_column_name);
+    auto replaced_in_expression = readSubcolumnsOfInputs(
+        actions_dag, *input_headers.front(), getSubcolumnsNeededOfExpression(needed, filter_column, remove_filter_column), replaced.front());
+
+    ReplacedColumns result;
+    for (auto & [position, columns] : replaced_in_expression)
+        result.emplace(position - (remove_filter_column && position > filter_column), std::move(columns));
+
+    return result;
+}
+
 FilterStep::RemoveUnusedColumnsResult
-FilterStep::removeUnusedColumns(const std::vector<size_t> & unneeded_output_positions, const std::vector<PrunedInput> & inputs)
+FilterStep::removeUnusedColumns(const VectorWithMemoryTracking<size_t> & unneeded_output_positions, const VectorWithMemoryTracking<PrunedInput> & inputs)
 {
     const auto plan = analyzeUnneededColumns(unneeded_output_positions);
     const auto & pruned = inputs.at(0);

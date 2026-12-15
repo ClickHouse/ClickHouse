@@ -10,7 +10,7 @@ doc_type: 'reference'
 
 ## 发布模型 {#release-model}
 
-ClickHouse 版本遵循 `YY.M.patch.build-type` 方案，其中 `YY` 表示两位年份，`M` 表示发布月份 (不补前导零) ，`patch` 是该分支内的补丁号，`build` 是单调递增的构建编号，`type` 则为 `stable` 或 `lts`。
+ClickHouse 版本遵循 `YY.M.patch.build-type` 方案，其中 `YY` 表示两位年份，`M` 表示发布月份 (不补前导零) ，`patch` 是该分支内的补丁号，`build` 是自上一次版本号递增以来的提交数 (每次补丁发布时都会重新计数) ，`type` 则为 `stable` 或 `lts`。
 
 示例：`25.3.8.23-lts` — 2025 年 3 月的 LTS 版本，补丁 8，构建 23。
 

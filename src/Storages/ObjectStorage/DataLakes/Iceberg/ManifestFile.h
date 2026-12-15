@@ -86,7 +86,7 @@ struct ManifestFileCacheableInfo
     static ManifestFileCacheableInfo fromBytes(String bytes, const IcebergPathFromMetadata & path, const FormatSettings & format_settings);
 
     /// Thread-safe. Concurrent callers wait for one parse; if it throws, the next caller parses again.
-    std::shared_ptr<AvroForIcebergDeserializer> getDeserializer() const;
+    [[nodiscard]] std::shared_ptr<AvroForIcebergDeserializer> getDeserializer() const;
 
     std::shared_ptr<State> state;
     size_t file_bytes_size = 0;
@@ -128,7 +128,7 @@ struct ParsedManifestFileEntry : boost::noncopyable
 
     std::optional<std::vector<Int64>> split_offsets;
 
-    bool isDeletionVector() const;
+    [[nodiscard]] bool isDeletionVector() const;
 
     ParsedManifestFileEntry(
         FileContentType content_type_,
@@ -197,7 +197,14 @@ struct ProcessedManifestFileEntry
     /// that compares, groups or shows partition values has to use this one.
     DB::Row normalized_partition_key_value;
 
-    String dumpDeletesMatchingInfo() const;
+    /// The file is read with the legacy `schema` of the table metadata, as its manifest has no schema, and no name mapping
+    /// tells that the fields have the names of that schema in the file (see `IcebergSchemaProcessor::LegacySchemaScope`).
+    /// A file without field ids is matched by those names, while the statistics and the partition values of the entry
+    /// are kept by field ids, so they may describe other columns than the ones that are read. The file is not skipped
+    /// by them, nor taken for sorted.
+    bool matched_by_unconfirmed_names = false;
+
+    [[nodiscard]] String dumpDeletesMatchingInfo() const;
 };
 
 using ProcessedManifestFileEntryPtr = std::shared_ptr<const ProcessedManifestFileEntry>;
@@ -213,6 +220,17 @@ std::span<const ProcessedManifestFileEntryPtr> defineDeletesSpan(
     const std::vector<ProcessedManifestFileEntryPtr> & deletes_objects,
     bool is_equality_delete,
     LoggerPtr logger);
+
+/// Position delete files whose `file_path` lower and upper bounds are the same resolvable data file path, by its
+/// `IcebergPathResolver::storageIdentity`, and the other ones, each in the order of the input.
+struct PositionDeletesByDataFile
+{
+    std::unordered_map<String, std::vector<ProcessedManifestFileEntryPtr>> single_data_file;
+    std::vector<ProcessedManifestFileEntryPtr> other;
+};
+
+PositionDeletesByDataFile groupPositionDeletesByDataFile(
+    const std::vector<ProcessedManifestFileEntryPtr> & position_deletes, const IcebergPathResolver & path_resolver);
 
 }
 

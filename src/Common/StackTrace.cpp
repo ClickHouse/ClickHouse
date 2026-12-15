@@ -17,6 +17,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <filesystem>
 #include <map>
 #include <mutex>
@@ -36,6 +37,10 @@
 
 #if defined(__ELF__) && !defined(OS_FREEBSD)
 #include <link.h>
+#endif
+
+#if defined(OS_WINDOWS)
+#include <Poco/UnWindows.h>
 #endif
 
 #if defined(OS_DARWIN)
@@ -79,8 +84,10 @@ bool shouldShowAddress(const void * addr)
     return show_addresses.load(std::memory_order_relaxed);
 }
 
+#if !defined(OS_WINDOWS)
 /// A fault address above the first page is shown only as an offset inside a loaded object:
 /// the runtime address of the heap, a stack or JIT code must not be published.
+/// Only the POSIX signal-context code below reports fault addresses.
 std::optional<StackTrace::ResolvedAddress> resolveFaultAddress(const void * addr)
 {
     if (!shouldShowAddress(addr))
@@ -96,6 +103,7 @@ std::optional<StackTrace::ResolvedAddress> resolveFaultAddress(const void * addr
         return {};
     return resolved;
 }
+#endif
 }
 
 StackTrace::StackTrace()
@@ -113,9 +121,49 @@ bool StackTrace::showAddresses()
     return show_addresses.load(std::memory_order_relaxed);
 }
 
+#if !defined(OS_WINDOWS)
+/// Everything from here to the matching #endif interprets a POSIX signal context.
+/// Windows reports faults through Structured Exception Handling and has neither
+/// `siginfo_t` nor `ucontext_t`; see the note in StackTrace.h. Capturing the current
+/// stack, below, stays available.
+static void * getCallerAddress(const ucontext_t & context);
+
+/// Whether the faulting instruction is the trap that Clang emits for a failed CFI check: `llvm.ubsantrap` with the
+/// `CFICheckFail` kind (2), which is `ud1l 2(%eax), %eax` on x86-64 (SIGILL) and `brk #0x5502` on AArch64 (SIGTRAP).
+/// See `EmitTrapCheck` in clang/lib/CodeGen/CGExpr.cpp, the kinds in clang/lib/CodeGen/SanitizerHandler.h, `UBSAN_UD1` in
+/// llvm/lib/Target/X86/X86MCInstLower.cpp and `ubsan_trap_xform` in llvm/lib/Target/AArch64/AArch64InstrInfo.td.
+static bool isCFICheckTrap([[maybe_unused]] int sig, [[maybe_unused]] const ucontext_t & context)
+{
+    [[maybe_unused]] static constexpr uint8_t cfi_check_fail_kind = 2;
+    /// Check `sig` before touching `context`: for a signal whose handler returns (`SIGTSTP`) it is already dangling.
+#if defined(__x86_64__)
+    static constexpr uint8_t trap[] = {0x67, 0x0f, 0xb9, 0x40, cfi_check_fail_kind};
+    if (sig != SIGILL)
+        return false;
+    const auto * pc = static_cast<const uint8_t *>(getCallerAddress(context));
+    return pc && memcmp(pc, trap, sizeof(trap)) == 0;
+#elif defined(__aarch64__)
+    static constexpr uint32_t trap = 0xd4200000 | ((0x5500 | cfi_check_fail_kind) << 5);
+    if (sig != SIGTRAP)
+        return false;
+    const auto * pc = static_cast<const uint8_t *>(getCallerAddress(context));
+    if (!pc)
+        return false;
+    uint32_t instruction = 0;
+    memcpy(&instruction, pc, sizeof(instruction));
+    return instruction == trap;
+#else
+    return false;
+#endif
+}
+
 std::string signalToErrorMessage(int sig, const siginfo_t & info, [[maybe_unused]] const ucontext_t & context)
 {
     std::string message = getSignalCodeDescription(sig, info.si_code);
+
+    if (isCFICheckTrap(sig, context))
+        return "Failed Clang CFI check: an indirect call, a virtual call or a cast reached a function or object of an "
+               "unexpected type. " + message;
 
     if (sig == SIGSEGV || sig == SIGBUS)
     {
@@ -128,7 +176,7 @@ std::string signalToErrorMessage(int sig, const siginfo_t & info, [[maybe_unused
             address = resolved->object.empty()
                 ? fmt::format("{:#x}", reinterpret_cast<uintptr_t>(resolved->address))
                 : fmt::format("{:#x} in {}", reinterpret_cast<uintptr_t>(resolved->address), resolved->object);
-        std::string access = getFaultMemoryAccessType(sig, context);
+        std::string_view access = getFaultMemoryAccessType(sig, info, context);
         if (access.empty())
             access = "<not available>";
         return fmt::format("Address: {}. Access: {}. {}", address, access, message);
@@ -162,14 +210,45 @@ std::optional<UInt64> getFaultAddress(int sig, const siginfo_t & info)
     return reinterpret_cast<UInt64>(resolved->address);
 }
 
-std::string getFaultMemoryAccessType(int sig, [[maybe_unused]] const ucontext_t & context)
+std::string_view getFaultMemoryAccessType(int sig, const siginfo_t & info, [[maybe_unused]] const ucontext_t & context)
 {
     /// Only SIGSEGV and SIGBUS have meaningful memory access types
     if (sig != SIGSEGV && sig != SIGBUS)
         return "";
 
+    /// Ignore explicit kill(SIGSEGV)
+    if (info.si_code <= 0)
+        return "";
+
 #if defined(__x86_64__) && !defined(OS_DARWIN) && !defined(OS_FREEBSD)
     return (context.uc_mcontext.gregs[REG_ERR] & 0x02) ? "write" : "read";
+#elif defined(__aarch64__) && defined(OS_LINUX)
+    const auto * records = reinterpret_cast<const char *>(context.uc_mcontext.__reserved);
+    constexpr size_t records_size = sizeof(context.uc_mcontext.__reserved);
+    for (size_t offset = 0; offset + sizeof(_aarch64_ctx) <= records_size;)
+    {
+        _aarch64_ctx head{};
+        memcpy(&head, records + offset, sizeof(head));
+        if (head.size < sizeof(head) || head.size > records_size - offset)
+            return "";
+
+        if (head.magic == ESR_MAGIC && head.size >= sizeof(esr_context))
+        {
+            esr_context record{};
+            memcpy(&record, records + offset, sizeof(record));
+            constexpr UInt64 ESR_ELx_EC_SHIFT = 26;
+            constexpr UInt64 ESR_ELx_EC_MASK = 0x3FULL << ESR_ELx_EC_SHIFT;
+            constexpr UInt64 ESR_ELx_EC_DABT_LOW = 0x24;
+            constexpr UInt64 ESR_ELx_CM = 1ULL << 8;
+            constexpr UInt64 ESR_ELx_WNR = 1ULL << 6;
+            if ((record.esr & ESR_ELx_EC_MASK) >> ESR_ELx_EC_SHIFT != ESR_ELx_EC_DABT_LOW || (record.esr & ESR_ELx_CM))
+                return "";
+
+            return (record.esr & ESR_ELx_WNR) ? "write" : "read";
+        }
+        offset += head.size;
+    }
+    return "";
 #else
     return "";  // Not available on this platform
 #endif
@@ -390,6 +469,7 @@ static void * getCallerAddress([[maybe_unused]] const ucontext_t & context)
     return nullptr;
 #endif
 }
+#endif
 
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
 namespace
@@ -496,10 +576,43 @@ StackTrace::ResolvedAddress resolveAddress(const DB::SymbolIndex & symbol_index,
 }
 #endif
 
+#if defined(OS_WINDOWS)
+namespace
+{
+/// The runtime address range of the executable's PE image, read from its own headers.
+struct MainImageBounds
+{
+    const char * begin = nullptr;
+    const char * end = nullptr;
+};
+
+MainImageBounds getMainImageBounds()
+{
+    const auto * image_base = reinterpret_cast<const char *>(GetModuleHandleW(nullptr));
+    const auto * dos_header = reinterpret_cast<const IMAGE_DOS_HEADER *>(image_base);
+    const auto * nt_headers = reinterpret_cast<const IMAGE_NT_HEADERS *>(image_base + dos_header->e_lfanew);
+    return {image_base, image_base + nt_headers->OptionalHeader.SizeOfImage};
+}
+
+/// The runtime address of a frame must not be published, because it defeats ASLR. An address inside
+/// the executable resolves to its offset in the image, as an ELF one does; an address elsewhere (a DLL,
+/// JIT code) is not attributed to any object, so it resolves to nothing.
+StackTrace::ResolvedAddress resolveAddress(const MainImageBounds & image, const void * virtual_addr)
+{
+    const auto * address = static_cast<const char *>(virtual_addr);
+    if (address >= image.begin && address < image.end)
+        return {reinterpret_cast<const void *>(static_cast<uintptr_t>(address - image.begin)), {}, StackTrace::AddressKind::MainObject};
+    return {nullptr, {}, StackTrace::AddressKind::UnknownMapping};
+}
+}
+#endif
+
 StackTrace::ResolvedAddress StackTrace::resolveAddress(const void * virtual_addr)
 {
 #if (defined(__ELF__) && !defined(OS_FREEBSD)) || defined(OS_DARWIN)
     return ::resolveAddress(DB::SymbolIndex::instance(), virtual_addr);
+#elif defined(OS_WINDOWS)
+    return ::resolveAddress(getMainImageBounds(), virtual_addr);
 #else
     return {virtual_addr, {}, AddressKind::Unsupported};
 #endif
@@ -516,6 +629,8 @@ StackTrace::ResolvedAddress StackTrace::tryResolveAddress(const void * virtual_a
     if (main_object.begin <= address && address < main_object.end)
         return {reinterpret_cast<const void *>(address - main_object.bias), {}, AddressKind::MainObject};
     return {nullptr, {}, AddressKind::UnknownMapping};
+#elif defined(OS_WINDOWS)
+    return ::resolveAddress(getMainImageBounds(), virtual_addr);
 #else
     return {virtual_addr, {}, AddressKind::Unsupported};
 #endif
@@ -686,15 +801,29 @@ void StackTrace::forEachFrame(
 #else
     UNUSED(fatal);
 
+#if defined(OS_WINDOWS)
+    /// A frame inside the executable gets its offset in the image as `physical_addr`, as the ELF branch
+    /// above does; a frame elsewhere gets none. See `resolveAddress`.
+    const MainImageBounds image = getMainImageBounds();
+#endif
+
     for (size_t i = offset; i < size; ++i)
     {
         StackTrace::Frame current_frame;
         current_frame.virtual_addr = frame_pointers[i];
+#if defined(OS_WINDOWS)
+        current_frame.physical_addr = reinterpret_cast<void *>(reinterpret_cast<uintptr_t>(::resolveAddress(image, frame_pointers[i]).address));
+#endif
         callback(current_frame);
     }
 #endif
 }
 
+#if !defined(OS_WINDOWS)
+/// Everything from here to the matching #endif interprets a POSIX signal context.
+/// Windows reports faults through Structured Exception Handling and has neither
+/// `siginfo_t` nor `ucontext_t`; see the note in StackTrace.h. Capturing the current
+/// stack, below, stays available.
 StackTrace::StackTrace(const ucontext_t & signal_context)
 {
     /// This variable from signal handler is not instrumented by Memory Sanitizer.
@@ -797,6 +926,7 @@ StackTrace::StackTrace(const ucontext_t & signal_context)
     }
     asynchronous_stack_unwinding = false;
 }
+#endif
 
 StackTrace::StackTrace(FramePointers frame_pointers_, size_t size_, size_t offset_)
     : size(size_)
@@ -1179,6 +1309,16 @@ toStringEveryLineImpl([[maybe_unused]] bool fatal, const StackTraceRefTriple & s
 
         callback(out.str());
     };
+#elif defined(OS_WINDOWS)
+    auto callback_wrapper = [&](const StackTrace::Frame & frame)
+    {
+        /// Only the offset of a frame inside the executable is shown, never its runtime address:
+        /// see `forEachFrame`.
+        if (frame.physical_addr && shouldShowAddress(frame.physical_addr))
+            callback(fmt::format("{}. ? @ {:#x}", frame_index++, reinterpret_cast<uintptr_t>(frame.physical_addr)));
+        else if (frame.virtual_addr)
+            callback(fmt::format("{}. ?", frame_index++));
+    };
 #else
     auto callback_wrapper = [&](const StackTrace::Frame & frame)
     {
@@ -1309,7 +1449,9 @@ void StackTrace::dropCache()
 }
 
 
+#if !defined(OS_WINDOWS)
 thread_local bool asynchronous_stack_unwinding = false;
 thread_local sigjmp_buf asynchronous_stack_unwinding_signal_jump_buffer;
+#endif
 
 #pragma clang diagnostic pop

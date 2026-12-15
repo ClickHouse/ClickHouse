@@ -1,0 +1,115 @@
+---
+title: 'Como testar consultas em diferentes versões do ClickHouse sem instalar o ClickHouse'
+sidebarTitle: 'Testar consultas em diferentes versões'
+slug: /resources/support-center/knowledge-base/general-faqs/test-queries-on-different-clickhouse-versions
+description: 'Use o ClickHouse Fiddle para executar uma consulta em uma versão específica do ClickHouse diretamente no navegador e saiba o que a configuração de compatibilidade e a tabela system.settings_changes podem revelar.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Tools and Utilities', 'Troubleshooting']
+keywords: ['ClickHouse Fiddle', 'versões', 'compatibility', 'system.settings_changes', 'reproduzir', 'testes de upgrade']
+---
+
+Para ver como uma consulta ou função se comporta em uma versão específica do ClickHouse sem instalar nada, use o [ClickHouse Fiddle](https://fiddle.clickhouse.com/). Trata-se de uma página web pública na qual você escreve SQL, escolhe uma versão do ClickHouse, executa a consulta e obtém um link compartilhável para o resultado. O formulário de relato de bug do [repositório do ClickHouse](https://github.com/ClickHouse/ClickHouse/issues) pede que os exemplos de reprodução sejam enviados nesse formato.
+
+## Escreva um exemplo autossuficiente {#write-a-self-contained-example}
+
+Cada execução começa em um servidor vazio, então coloque tudo de que a consulta precisa em um único script: o `CREATE TABLE`, o `INSERT` e o `SELECT`.
+
+```sql
+CREATE TABLE readings
+(
+    sensor_id UInt32,
+    temperature Float32
+)
+ENGINE = MergeTree
+ORDER BY sensor_id;
+
+INSERT INTO readings VALUES (1, 20.5), (2, 23.25), (3, 19);
+
+SELECT
+    version(),
+    max(temperature)
+FROM readings;
+```
+
+Incluir `version()` no resultado deixa claro qual versão o gerou. Na versão usada para verificar este artigo, o script retorna:
+
+```text
+   ┌─version()────┬─max(temperature)─┐
+1. │ 26.12.1.1315 │            23.25 │
+   └──────────────┴──────────────────┘
+```
+
+O Fiddle é um serviço público: não cole nele dados confidenciais, credenciais nem endereços dos seus próprios servidores. Ele foi pensado para pequenos exemplos autossuficientes, e não para consultas que dependam dos seus próprios dados ou servidores.
+
+## Comparar duas versões {#compare-two-versions}
+
+Execute o mesmo script duas vezes, selecionando versões diferentes. Por exemplo, o intervalo do tipo `Date32` foi ampliado no ClickHouse 22.8 para começar no ano de 1900; antes disso, começava em 1925 (consulte o [registro de alterações de 2022](/pt-BR/resources/changelogs/oss/2022)). Esta consulta mostra a diferença:
+
+```sql
+SELECT toDate32('1912-06-15');
+```
+
+Na versão 22.8 e em todas as versões posteriores, o resultado é a data informada:
+
+```text
+   ┌─toDate32('1912-06-15')─┐
+1. │             1912-06-15 │
+   └────────────────────────┘
+```
+
+Uma versão anterior à 22.8 não consegue representar essa data e retorna um valor diferente.
+
+## O que a configuração de compatibilidade faz e o que não faz {#what-the-compatibility-setting-does-and-does-not-do}
+
+Em um servidor que você já tem, a configuração [`compatibility`](/pt-BR/reference/settings/session-settings/compatibility#compatibility) faz com que o servidor use os valores default das configurações de uma versão mais antiga. Ela não transforma o servidor naquela versão: funções, tipos de dados e correções de bugs continuam sendo os do binary em execução.
+
+```sql
+SELECT getSetting('async_insert') AS async_insert;
+```
+
+```text
+   ┌─async_insert─┐
+1. │ true         │
+   └──────────────┘
+```
+
+```sql
+SELECT getSetting('async_insert') AS async_insert
+SETTINGS compatibility = '25.12';
+```
+
+```text
+   ┌─async_insert─┐
+1. │ false        │
+   └──────────────┘
+```
+
+O valor padrão de `async_insert` mudou na versão 26.2, portanto `compatibility = '25.12'` restaura o valor padrão antigo. Já a consulta `toDate32` acima retorna `1912-06-15` com qualquer valor de `compatibility`.
+
+Para saber quais valores padrão mudaram em cada versão, sem precisar executar nada na versão antiga, consulte [`system.settings_changes`](/pt-BR/reference/system-tables/settings_changes):
+
+```sql
+SELECT
+    version,
+    change.name AS setting,
+    change.previous_value AS previous_value,
+    change.new_value AS new_value
+FROM system.settings_changes
+ARRAY JOIN changes AS change
+WHERE type = 'Session'
+    AND version = '26.2'
+    AND setting IN ('async_insert', 'deduplicate_insert')
+ORDER BY setting;
+```
+
+```text
+   ┌─version─┬─setting────────────┬─previous_value─────────────┬─new_value─┐
+1. │ 26.2    │ async_insert       │ 0                          │ 1         │
+2. │ 26.2    │ deduplicate_insert │ backward_compatible_choice │ enable    │
+   └─────────┴────────────────────┴────────────────────────────┴───────────┘
+```
+
+## Quando você precisa de um servidor real dessa versão {#when-you-need-a-real-server-of-that-version}
+
+Para tudo o que o Fiddle não consegue executar, inicie a versão necessária em um contêiner. A imagem Docker oficial tem uma tag para cada lançamento e para cada versão mensal, conforme descrito em [Instalar o ClickHouse usando Docker](/pt-BR/get-started/setup/self-managed/docker#versions). Antes de fazer um upgrade, leia também as entradas do registro de alterações entre a sua versão e a versão de destino. O artigo [Qual versão do ClickHouse usar em produção?](/pt-BR/resources/support-center/knowledge-base/setup-installation/production) explica como testar uma nova versão com a sua própria carga de trabalho.
