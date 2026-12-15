@@ -210,7 +210,6 @@ PostingListSegment PostingListCursor::buildPostingSegment(size_t segment_idx)
     {
         readBinaryLittleEndian(segment.min_dl_byte, *data_buffer);
         readBinaryLittleEndian(segment.max_weight_minus_one, *data_buffer);
-        UInt64 weights_bytes = 0;
         ignoreVarUInt(*data_buffer);
     }
 
