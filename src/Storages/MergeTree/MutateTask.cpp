@@ -248,22 +248,31 @@ static const ASTLiteral * getSingletonUInt128ArrayJoin(const ASTPtr & rhs)
     return values;
 }
 
-static std::optional<SingletonRowMaskUpdate> getSingletonRowMaskUpdate(
-    const MutationCommand & command, UInt64 max_combined_key_bytes)
+/// such a command only deletes rows, it cannot bring a deleted row back
+static bool onlyClearsRowMask(const MutationCommand & command)
 {
     if (command.type != MutationCommand::UPDATE)
-        return std::nullopt;
+        return false;
 
     auto alter = command.ast();
-    if (!alter || alter->partition || !alter->predicate || !alter->update_assignments
-        || alter->update_assignments->children.size() != 1)
-        return std::nullopt;
+    if (!alter || !alter->update_assignments || alter->update_assignments->children.size() != 1)
+        return false;
 
     const auto * assignment = alter->update_assignments->children[0]->as<ASTAssignment>();
     const auto * assigned_value = assignment ? assignment->expression()->as<ASTLiteral>() : nullptr;
-    if (!assignment || assignment->column_name != RowExistsColumn::name
-        || !assigned_value || assigned_value->value != Field(UInt64(0))
-        || !assigned_value->tryGetAlias().empty())
+    return assignment && assignment->column_name == RowExistsColumn::name
+        && assigned_value && assigned_value->value == Field(UInt64(0))
+        && assigned_value->tryGetAlias().empty();
+}
+
+static std::optional<SingletonRowMaskUpdate> getSingletonRowMaskUpdate(
+    const MutationCommand & command, UInt64 max_combined_key_bytes)
+{
+    if (!onlyClearsRowMask(command))
+        return std::nullopt;
+
+    auto alter = command.ast();
+    if (alter->partition || !alter->predicate)
         return std::nullopt;
 
     const auto * predicate = alter->predicate->as<ASTFunction>();
@@ -5839,7 +5848,8 @@ bool MutateTask::prepare()
                     continue;
 
                 /// its rows point to parent rows, so it is enough to drop the rows of the deleted ones
-                const bool follows_parent_rows = projection.with_parent_part_offset
+                const bool follows_parent_rows = std::ranges::all_of(ctx->commands_for_part, MutationHelpers::onlyClearsRowMask)
+                    && projection.with_parent_part_offset
                     && !projection.with_block_number && !projection.with_block_offset && !projection.where_clause_ast
                     && ctx->source_part->hasProjection(projection.name) && !ctx->source_part->hasBrokenProjection(projection.name)
                     && !ctx->materialized_projections.contains(projection.name)

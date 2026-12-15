@@ -36,6 +36,12 @@ SELECT ProfileEvents['MutateTaskProjectionsCalculationMicroseconds'] FROM system
 WHERE database = currentDatabase() AND table = 't_lwd_filter_projection' AND event_type = 'MutatePart' AND error = 0
 ORDER BY event_time_microseconds;
 
+-- an update that brings deleted rows back builds the projection again
+ALTER TABLE t_lwd_filter_projection UPDATE _row_exists = 1 WHERE 1 SETTINGS mutations_sync = 2;
+
+SELECT count() FROM t_lwd_filter_projection;
+SELECT count() FROM mergeTreeProjection(currentDatabase(), t_lwd_filter_projection, p);
+
 DROP TABLE t_lwd_filter_projection;
 
 -- a projection part that misses a column of the projection is built again
