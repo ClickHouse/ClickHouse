@@ -23,10 +23,12 @@
 #include <Columns/ColumnArray.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeObject.h>
 #include <Common/ServerOwnedMemory.h>
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/inplaceBlockConversions.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
@@ -418,6 +420,47 @@ void IMergeTreeReader::fillMissingColumns(
             for (const auto & frozen : frozen_columns)
                 frozen_column_names.insert(frozen.name_in_storage);
 
+            std::vector<bool> missing_before(num_columns_to_read);
+            requested_column = converted_requested_columns.begin();
+            for (size_t i = 0; i < num_columns_to_read; i++, requested_column++)
+                missing_before[i] = !res_columns[i] || partially_read_columns.contains(requested_column->name);
+
+            /// A `Nested` member with a pending conversion between an array and a scalar lends the sizes it has after the
+            /// conversion, as it will once the mutation is done: an array that becomes a scalar lends none, and a scalar that
+            /// becomes an array lends its converted sizes. The columns read from the part are put back afterwards.
+            std::vector<std::pair<size_t, ColumnPtr>> columns_in_part;
+            std::unordered_map<String, ColumnPtr> converted_offsets;
+            if (alter_conversions)
+            {
+                auto available_column = available_columns.begin();
+                for (size_t i = 0; i < num_columns_to_read; ++i, ++available_column)
+                {
+                    const auto & column = columns_to_read[i];
+                    const auto [group, member] = Nested::splitName(column.name);
+                    if (!res_columns[i] || missing_before[i] || column.isSubcolumn() || member.empty())
+                        continue;
+
+                    const auto current_name = alter_conversions->columnHasNewName(column.name)
+                        ? alter_conversions->getColumnNewName(column.name)
+                        : column.name;
+                    auto current = storage_snapshot->metadata->getColumns().tryGetPhysical(current_name);
+                    if (!current || isArray(current->type) == isArray(column.type))
+                        continue;
+
+                    columns_in_part.emplace_back(i, res_columns[i]);
+                    if (isArray(column.type))
+                    {
+                        res_columns[i] = nullptr;
+                        continue;
+                    }
+
+                    auto converted = castColumn({res_columns[i], column.type, column.name}, current->type)->convertToFullColumnIfConst();
+                    converted_offsets[group] = assert_cast<const ColumnArray &>(*converted).getOffsetsPtr();
+                    res_columns[i] = std::move(converted);
+                    available_column->type = current->type;
+                }
+            }
+
             const bool share_nested = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
             DB::fillMissingColumns(
                 res_columns,
@@ -431,6 +474,35 @@ void IMergeTreeReader::fillMissingColumns(
                 frozen_column_names,
                 share_nested,
                 previous_step_columns);
+
+            /// The size subcolumn of a missing member (`n.d.size0`) takes the converted sizes too.
+            if (!converted_offsets.empty())
+            {
+                const auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns();
+                requested_column = converted_requested_columns.begin();
+                for (size_t i = 0; i < num_columns_to_read; i++, requested_column++)
+                {
+                    if (!missing_before[i])
+                        continue;
+
+                    auto column_in_storage = storage_snapshot->tryGetColumn(options, requested_column->name);
+                    if (!column_in_storage || column_in_storage->getSubcolumnName() != "size0" || !isArray(column_in_storage->getTypeInStorage()))
+                        continue;
+
+                    auto it = converted_offsets.find(Nested::splitName(column_in_storage->getNameInStorage()).first);
+                    if (it == converted_offsets.end())
+                        continue;
+
+                    const auto & offsets = assert_cast<const ColumnArray::ColumnOffsets &>(*it->second).getData();
+                    auto sizes = ColumnUInt64::create(offsets.size());
+                    for (size_t row = 0; row < offsets.size(); ++row)
+                        sizes->getData()[row] = offsets[row] - offsets[row - 1];
+                    res_columns[i] = std::move(sizes);
+                }
+            }
+
+            for (auto & [i, column] : columns_in_part)
+                res_columns[i] = std::move(column);
 
             should_evaluate_missing_defaults
                 = std::any_of(res_columns.begin(), res_columns.end(), [](const auto & column) { return column == nullptr; });
