@@ -39,6 +39,9 @@ struct SecretArgumentsSpec
     /// `custom` reads interleaved named and positional arguments itself (`bigquery`), so the generic rules are
     /// not applied: a positional after a named argument and the value of a key that is not a literal are hidden.
     bool custom_reads_named_arguments = false;
+    /// Keys of a named collection that choose where its stored credentials are sent. Supplying one requires
+    /// `SHOW NAMED COLLECTIONS SECRETS` on the collection, even if the collection does not store it.
+    std::vector<String> destination_keys = {};
 
     bool hasArgumentSecrets() const
     {

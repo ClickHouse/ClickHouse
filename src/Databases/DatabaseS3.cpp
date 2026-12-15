@@ -210,7 +210,7 @@ DatabaseS3::Configuration DatabaseS3::parseArguments(ASTs engine_args, ContextPt
 {
     Configuration result;
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context_))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, context_, s3DatabaseSecretArguments()))
     {
         auto & collection = *named_collection;
 

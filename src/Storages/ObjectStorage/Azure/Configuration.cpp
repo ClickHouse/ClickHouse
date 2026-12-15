@@ -8,6 +8,7 @@
 #include <Storages/ObjectStorage/Azure/Configuration.h>
 #include <azure/storage/common/storage_credential.hpp>
 #include <Storages/NamedCollectionsHelpers.h>
+#include <Storages/ObjectStorage/Azure/AzureSecretArguments.h>
 #include <Disks/IO/ReadBufferFromAzureBlobStorage.h>
 #include <Disks/IO/WriteBufferFromAzureBlobStorage.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
@@ -65,6 +66,11 @@ const std::unordered_set<std::string_view> optional_configuration_keys = {
     "client_id",
     "tenant_id",
 };
+
+SecretArgumentsSpec StorageAzureConfiguration::getSecretArgumentsSpec() const
+{
+    return azureTableEngineSecretArguments();
+}
 
 void StorageAzureConfiguration::check(ContextPtr context)
 {
@@ -750,7 +756,7 @@ static void addStructureAndFormatToArgsIfNeededAzure(
     bool with_structure,
     bool is_replayed_definition)
 {
-    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+    if (auto collection = tryGetNamedCollectionWithOverrides(args, context, azureTableEngineSecretArguments(), true, nullptr, nullptr, nullptr, is_replayed_definition))
     {
         /// In case of named collection, just add key-value pairs "format='...', structure='...'"
         /// at the end of arguments to override existed format and structure with "auto" values.

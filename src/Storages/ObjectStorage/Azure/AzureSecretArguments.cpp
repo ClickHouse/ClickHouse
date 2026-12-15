@@ -438,17 +438,17 @@ SecretArgumentsSpec azureTableFunctionSecretArguments(bool is_cluster_function)
     /// azureBlobStorage(connection_string|storage_account_url, container_name, blobpath, account_name, account_key, format, compression, structure)
     /// azureBlobStorageCluster(cluster, connection_string|storage_account_url, container_name, blobpath, [account_name, account_key, format, compression, structure])
     return {.custom = [is_cluster_function](FunctionSecretArgumentsFinder & finder)
-            { findAzureBlobStorageFunctionSecretArguments(finder, is_cluster_function); }};
+            { findAzureBlobStorageFunctionSecretArguments(finder, is_cluster_function); }, .destination_keys = {"connection_string", "storage_account_url"}};
 }
 
 SecretArgumentsSpec azureTableEngineSecretArguments()
 {
-    return {.custom = findAzureBlobStorageTableEngineSecretArguments};
+    return {.custom = findAzureBlobStorageTableEngineSecretArguments, .destination_keys = {"connection_string", "storage_account_url"}};
 }
 
 SecretArgumentsSpec azureBackupSecretArguments()
 {
-    return {.custom = findAzureBlobStorageBackupSecretArguments};
+    return {.custom = findAzureBlobStorageBackupSecretArguments, .destination_keys = {"connection_string", "storage_account_url"}};
 }
 
 }
