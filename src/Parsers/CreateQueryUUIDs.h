@@ -4,6 +4,7 @@
 #include <Core/UUID.h>
 
 #include <optional>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -38,7 +39,7 @@ struct CreateQueryUUIDs
     UUID uuid = UUIDHelpers::Nil;
 
     /// UUIDs of its target table (or tables).
-    std::vector<std::pair<ViewTarget::Kind, UUID>> targets_inner_uuids;
+    VectorWithMemoryTracking<std::pair<ViewTarget::Kind, UUID>> targets_inner_uuids;
 
     /// The version of a TimeSeries table (see TimeSeriesVersion.h): toString() writes the "metric families" target
     /// under its old name "Metrics" in the versions before TimeSeriesVersion::MIN_WITH_METRIC_FAMILIES_TARGET_NAME.

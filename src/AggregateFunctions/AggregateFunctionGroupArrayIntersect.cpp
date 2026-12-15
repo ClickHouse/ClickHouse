@@ -370,7 +370,7 @@ class AggregateFunctionGroupArrayIntersectDate final : public AggregateFunctionG
 public:
     explicit AggregateFunctionGroupArrayIntersectDate(const DataTypePtr & argument_type, const Array & parameters_)
         : AggregateFunctionGroupArrayIntersect<DataTypeDate::FieldType>(argument_type, parameters_, createResultType()) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDate>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDate>()); }
 };
 
 class AggregateFunctionGroupArrayIntersectDateTime final : public AggregateFunctionGroupArrayIntersect<DataTypeDateTime::FieldType>
@@ -378,7 +378,7 @@ class AggregateFunctionGroupArrayIntersectDateTime final : public AggregateFunct
 public:
     explicit AggregateFunctionGroupArrayIntersectDateTime(const DataTypePtr & argument_type, const Array & parameters_)
         : AggregateFunctionGroupArrayIntersect<DataTypeDateTime::FieldType>(argument_type, parameters_, createResultType()) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()); }
 };
 
 class AggregateFunctionGroupArrayIntersectDate32 final : public AggregateFunctionGroupArrayIntersect<DataTypeDate32::FieldType>
@@ -386,7 +386,7 @@ class AggregateFunctionGroupArrayIntersectDate32 final : public AggregateFunctio
 public:
     explicit AggregateFunctionGroupArrayIntersectDate32(const DataTypePtr & argument_type, const Array & parameters_)
         : AggregateFunctionGroupArrayIntersect<DataTypeDate32::FieldType>(argument_type, parameters_, createResultType()) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDate32>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDate32>()); }
 };
 
 IAggregateFunction * createWithExtraTypes(const DataTypePtr & argument_type, const Array & parameters)
@@ -400,7 +400,7 @@ IAggregateFunction * createWithExtraTypes(const DataTypePtr & argument_type, con
     if (which.idx == TypeIndex::DateTime64)
     {
         const auto * datetime64_type = dynamic_cast<const DataTypeDateTime64 *>(argument_type.get());
-        const auto return_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime64>(datetime64_type->getScale()));
+        const auto return_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(datetime64_type->getScale()));
 
         return new AggregateFunctionGroupArrayIntersectGeneric<true>(argument_type, parameters, return_type);
     }
