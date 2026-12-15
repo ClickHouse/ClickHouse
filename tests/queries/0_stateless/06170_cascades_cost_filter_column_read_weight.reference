@@ -34,4 +34,16 @@ Expression ((Project names + Projection))
       Aggregating
         Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
           ReadFromMergeTree (ParallelRead default.t_cost_filter_column_compact)
+row width hint, weight 0
+Expression ((Project names + Projection))
+  Aggregating
+    Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+      ReadFromMergeTree (default.t_cost_filter_column)
+row width hint, weight 1000
+Expression ((Project names + Projection))
+  MergingAggregated
+    GatherExchange
+      Aggregating
+        Expression ((Before GROUP BY + (WHERE + Change column names to column identifiers)))
+          ReadFromMergeTree (ParallelRead default.t_cost_filter_column)
 a negative value is not accepted

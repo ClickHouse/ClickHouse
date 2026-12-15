@@ -71,6 +71,20 @@ SELECT 'compact part, weight 1';
 SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column_compact WHERE s LIKE '%b%';
 
+-- The same choice for a table with a hint of the row width. The hint replaces the sizes of the parts, and it has
+-- no width for a column that is not in the output of the read. Such a column gets the width of its type, 64 bytes
+-- for a `String`, so the case uses weight 1000 for the same large difference of the costs.
+SET use_statistics = 0;
+SET param__internal_join_table_stat_hints = '{"t_cost_filter_column": {"cardinality": 20000, "avg_row_bytes": 8}}';
+
+SELECT 'row width hint, weight 0';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 0}';
+EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%';
+
+SELECT 'row width hint, weight 1000';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 30000, "row_cost": 1, "task_start_overhead": 0, "filter_column_read_weight": 1000}';
+EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%';
+
 SELECT 'a negative value is not accepted';
 SET param__internal_cascades_cost_config = '{"filter_column_read_weight": -1}';
 EXPLAIN SELECT count() FROM t_cost_filter_column WHERE s LIKE '%b%'; -- { serverError BAD_ARGUMENTS }

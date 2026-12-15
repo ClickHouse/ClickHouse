@@ -82,7 +82,8 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
 
 /// Column widths for a read whose row width is hinted: type-based estimates scaled so that the columns
 /// that the read emits sum to the hinted row width, ignoring the parts' sizes. The hint is the width of
-/// the rows that a read of the table emits, whatever its columns.
+/// the rows that a read of the table emits, whatever its columns. A column that the read needs only for
+/// its filter gets its type-based estimate with the same scale.
 UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidthsScaledToRow(const ReadFromMergeTree & read_step, Float64 row_bytes);
 
 OptimizerStatisticsPtr createStatisticsFromHint(const String & statistics_hint_json);

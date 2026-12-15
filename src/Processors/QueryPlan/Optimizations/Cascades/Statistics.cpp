@@ -281,19 +281,25 @@ UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidths(const R
 UnorderedMapWithMemoryTracking<String, Float64> estimateReadColumnWidthsScaledToRow(const ReadFromMergeTree & read_step, Float64 row_bytes)
 {
     const auto & header = *read_step.getOutputHeader();
+    const auto & table_columns = read_step.getStorageSnapshot()->metadata->getColumns();
     UnorderedMapWithMemoryTracking<String, Float64> widths;
-    Float64 type_width_sum = 0;
+    /// `row_bytes` is the width of the output row, so only the output columns define the scale.
+    Float64 output_type_width_sum = 0;
     for (const auto & column_name : read_step.getAllColumnNames())
     {
-        const auto * header_column = header.findByName(column_name);
-        if (!header_column)
-            continue;
-        const Float64 type_width = estimateColumnWidthFromType(*header_column->type);
-        if (widths.emplace(column_name, type_width).second)
-            type_width_sum += type_width;
+        if (const auto * header_column = header.findByName(column_name))
+        {
+            const Float64 type_width = estimateColumnWidthFromType(*header_column->type);
+            if (widths.emplace(column_name, type_width).second)
+                output_type_width_sum += type_width;
+        }
+        /// A column that the read needs only for its filter is not in the output header; its type is in the table.
+        /// It gets the same scale as the output columns.
+        else if (auto table_column = table_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name))
+            widths.emplace(column_name, estimateColumnWidthFromType(*table_column->type));
     }
 
-    const Float64 scale = type_width_sum > 0 ? row_bytes / type_width_sum : 1.0;
+    const Float64 scale = output_type_width_sum > 0 ? row_bytes / output_type_width_sum : 1.0;
     for (auto & [column_name, width] : widths)
         width *= scale;
     return widths;
