@@ -1,5 +1,6 @@
 new
 shipped
+Enum8(\'b\' = 1, \'a\' = 2)
 1	new
 2	shipped
 3	cancelled

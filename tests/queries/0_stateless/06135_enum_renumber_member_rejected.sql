@@ -8,6 +8,8 @@ SELECT CAST(CAST('new' AS Enum16('new' = 1, 'shipped' = 2)) AS Enum8('new' = 9, 
 -- Same values in a different order, and added members, are still allowed.
 SELECT CAST(CAST('new' AS Enum8('new' = 1, 'shipped' = 2)) AS Enum8('shipped' = 2, 'new' = 1));
 SELECT CAST(CAST('shipped' AS Enum8('new' = 1, 'shipped' = 2)) AS Enum8('new' = 1, 'shipped' = 2, 'archived' = 0));
+-- Names are matched exactly: a name that looks like a number is not read as a value.
+SELECT toTypeName(CAST(CAST('1' AS Enum8('1' = 2)) AS Enum8('b' = 1, 'a' = 2)));
 
 DROP TABLE IF EXISTS enum_renumber;
 CREATE TABLE enum_renumber (id UInt32, status Enum8('new' = 1, 'shipped' = 2, 'cancelled' = 3)) ENGINE = MergeTree ORDER BY id;

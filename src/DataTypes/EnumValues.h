@@ -55,10 +55,6 @@ private:
 
     void buildLookupStructures(ValidationMode validation_mode);
 
-    /// Exact-name lookup without numeric-string fallback.
-    /// Returns true and writes the value into `result` if `field_name` matches an enum name.
-    bool findValueByName(std::string_view field_name, T & result) const;
-
     /// Value-to-name lookup, `nullptr` if not found. Returns a pointer rather than filling an out
     /// parameter so that callers keep no address-taken local, which costs a canary under
     /// `-fstack-protector-strong`.
@@ -89,6 +85,10 @@ public:
 
     /// Get value for name, returns false if not found
     bool tryGetValue(T & x, std::string_view field_name) const;
+
+    /// Exact-name lookup without numeric-string fallback.
+    /// Returns true and writes the value into `result` if `field_name` matches an enum name.
+    bool findValueByName(std::string_view field_name, T & result) const;
 
     template <typename TValues>
     [[nodiscard]] bool containsAll(const TValues & rhs_values) const;

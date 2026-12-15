@@ -4619,29 +4619,15 @@ FunctionCast::WrapperType FunctionCast::createEnumWrapper(
 template <typename EnumTypeFrom, typename EnumTypeTo>
 void FunctionCast::checkEnumToEnumConversion(const EnumTypeFrom * from_type, const EnumTypeTo * to_type) const
 {
-    /// `getValues` is sorted by value, but `std::set_intersection` needs both ranges sorted by name.
-    /// Otherwise it can skip a member whose value changed, and the renumbering is not rejected.
-    auto by_name = [] (const auto & left, const auto & right) { return left.first < right.first; };
-    auto from_values = from_type->getValues();
-    auto to_values = to_type->getValues();
-    std::sort(from_values.begin(), from_values.end(), by_name);
-    std::sort(to_values.begin(), to_values.end(), by_name);
-
+    /// Look up each source name in the destination by exact name. `tryGetValue` is not used here,
+    /// because it also accepts a numeric string as a value.
     using ValueType = std::common_type_t<typename EnumTypeFrom::FieldType, typename EnumTypeTo::FieldType>;
-    using NameValuePair = std::pair<std::string, ValueType>;
-    using EnumValues = VectorWithMemoryTracking<NameValuePair>;
-
-    EnumValues name_intersection;
-    std::set_intersection(std::begin(from_values), std::end(from_values),
-        std::begin(to_values), std::end(to_values), std::back_inserter(name_intersection), by_name);
-
-    for (const auto & name_value : name_intersection)
+    for (const auto & [name, old_value] : from_type->getValues())
     {
-        const auto & old_value = name_value.second;
-        const auto & new_value = to_type->getValue(name_value.first);
-        if (old_value != new_value)
+        typename EnumTypeTo::FieldType new_value{};
+        if (to_type->findValueByName(name, new_value) && static_cast<ValueType>(old_value) != static_cast<ValueType>(new_value))
             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE, "Enum conversion changes value for element '{}' from {} to {}",
-                name_value.first, toString(old_value), toString(new_value));
+                name, toString(static_cast<ValueType>(old_value)), toString(static_cast<ValueType>(new_value)));
     }
 }
 
