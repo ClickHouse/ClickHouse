@@ -11,6 +11,7 @@
 #include <base/unaligned.h>
 #include <Columns/Collator.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/HashTable/Hash.h>
@@ -110,8 +111,9 @@ struct TopKRejectedKeyCache
     }
 
     /// Marks the rows of `[begin, end)` that the boundary rejects, a window of lookups at a time.
+    /// The rows set in `null_map`, if any, are NULL and bypass the cache.
     template <typename Above>
-    void fill(const ColumnString & column, UInt8 * bitmap, size_t begin, size_t end, Above && above)
+    void fill(const ColumnString & column, const UInt8 * null_map, UInt8 * bitmap, size_t begin, size_t end, Above && above)
     {
         const auto * offsets = column.getOffsets().data();
         const char * chars = reinterpret_cast<const char *>(column.getChars().data());
@@ -125,7 +127,7 @@ struct TopKRejectedKeyCache
             {
                 const size_t offset = offsets[static_cast<ssize_t>(row) - 1];
                 const std::string_view key(chars + offset, offsets[row] - offset);
-                if (key.size() > max_key_size)
+                if (key.size() > max_key_size || (null_map && null_map[row]))
                 {
                     bitmap[row] = above(row);
                     continue;
@@ -172,6 +174,74 @@ struct TopKRejectedKeyCache
         active = true;
     }
 };
+
+namespace
+{
+
+/// The `String` column of a `String` or `Nullable(String)` key, or null.
+const ColumnString * typeidCastToStringKey(const IColumn & column)
+{
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+        return typeid_cast<const ColumnString *>(&nullable->getNestedColumn());
+    return typeid_cast<const ColumnString *>(&column);
+}
+
+/// Decides `direction * collator.compare(key, boundary) > 0` for keys against one boundary.
+class RankedBoundary
+{
+public:
+    RankedBoundary(const Collator & collator_, std::string_view boundary_, int direction_)
+        : collator(collator_), ranks(collator_.getPrimaryRanks()), boundary(boundary_), direction(direction_)
+    {
+        /// Only a difference in primary weights can decide the order here. Mask off the ASCII case bit
+        /// at positions where changing that bit preserves the primary rank. Stop before the first byte
+        /// whose weight might depend on context. Identical primary prefixes still need the full comparison.
+        for (size_t i = 0; i < std::min(boundary.size(), sizeof(prefix)); ++i)
+        {
+            const auto byte = static_cast<unsigned char>(boundary[i]);
+            const auto rank = ranks[byte];
+            if (!rank)
+                break;
+            boundary_ranks[i] = rank;
+            prefix |= UInt64{byte} << (8 * i);
+            mask |= (rank == ranks[byte ^ 0x20] ? 0xDFULL : 0xFFULL) << (8 * i);
+        }
+    }
+
+    /// `key` is a key of a `ColumnString`, which pads its chars, so its first 8 bytes are readable.
+    bool rejects(std::string_view key) const
+    {
+        /// Ignore bytes past the end of a shorter key and let `Collator::compare` enforce the ICU length
+        /// limit for either oversized string.
+        if (!key.empty() && std::max(key.size(), boundary.size()) <= std::numeric_limits<Int32>::max())
+        {
+            const auto diff = (unalignedLoadLittleEndian<UInt64>(key.data()) ^ prefix) & mask;
+            const size_t pos = static_cast<size_t>(std::countr_zero(diff)) / 8;
+            if (diff && pos < key.size())
+            {
+                const auto rank = ranks[static_cast<unsigned char>(key[pos])];
+                if (rank && rank != boundary_ranks[pos])
+                {
+                    const bool rejected = direction > 0 ? rank > boundary_ranks[pos] : rank < boundary_ranks[pos];
+                    chassert(rejected == (direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0));
+                    return rejected;
+                }
+            }
+        }
+        return direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0;
+    }
+
+private:
+    const Collator & collator;
+    const std::array<unsigned char, 256> & ranks;
+    std::string_view boundary;
+    int direction;
+    UInt64 prefix = 0;
+    UInt64 mask = 0;
+    std::array<unsigned char, sizeof(UInt64)> boundary_ranks{};
+};
+
+}
 
 TopKAggregationHeapBase::TopKAggregationHeapBase() = default;
 TopKAggregationHeapBase::~TopKAggregationHeapBase() = default;
@@ -247,7 +317,7 @@ void TopKAggregationHeapBase::init(
     const TypeIndex type = heap_column->getDataType();
     typed_key_type = !has_collators && dispatchNumericKeyType(type, []<typename>() {}) ? type : TypeIndex::Nothing;
 
-    if (has_collators && typeid_cast<const ColumnString *>(heap_column.get()))
+    if (has_collators && typeidCastToStringKey(*heap_column))
         rejected_keys = std::make_unique<TopKRejectedKeyCache>();
     else
         rejected_keys.reset();
@@ -322,6 +392,7 @@ void TopKAggregationHeapBase::freezeBase()
     key_arena.reset();
     rejected_keys.reset();
     skip_bitmap = {};
+    entry_rejected = {};
     skip_compare_rows = {};
     skip_compare_results = {};
     batch_columns = {};
@@ -394,59 +465,13 @@ void TopKAggregationHeapBase::fillSkipBitmap(size_t begin, size_t end)
         return;
 
     /// `compareColumn` has no collation.
-    if (rejected_keys)
-    {
-        const auto & column = assert_cast<const ColumnString &>(*batch_columns[0]);
-        const auto boundary = boundaryColumn().getDataAt(boundaryRow());
-        const auto & collator = *collators[0];
-        const auto & ranks = collator.getPrimaryRanks();
-        const int direction = directions[0];
-
-        /// Only a difference in primary weights can decide the order here. Mask off the ASCII case bit
-        /// at positions where changing that bit preserves the primary rank. Stop before the first byte
-        /// whose weight might depend on context. Identical primary prefixes still need the full comparison.
-        UInt64 prefix = 0;
-        UInt64 mask = 0;
-        std::array<unsigned char, sizeof(prefix)> boundary_ranks{};
-        for (size_t i = 0; i < std::min(boundary.size(), sizeof(prefix)); ++i)
-        {
-            const auto byte = static_cast<unsigned char>(boundary[i]);
-            const auto rank = ranks[byte];
-            if (!rank)
-                break;
-            boundary_ranks[i] = rank;
-            prefix |= UInt64{byte} << (8 * i);
-            mask |= (rank == ranks[byte ^ 0x20] ? 0xDFULL : 0xFFULL) << (8 * i);
-        }
-
-        rejected_keys->fill(column, bitmap, begin, end, [&](size_t row)
-        {
-            const auto key = column.getDataAt(row);
-            /// `ColumnString` pads the last key. Ignore bytes past the end of a shorter key and let
-            /// `Collator::compare` enforce the ICU length limit for either oversized string.
-            if (!key.empty() && std::max(key.size(), boundary.size()) <= std::numeric_limits<Int32>::max())
-            {
-                const auto diff = (unalignedLoadLittleEndian<UInt64>(key.data()) ^ prefix) & mask;
-                const size_t pos = static_cast<size_t>(std::countr_zero(diff)) / 8;
-                if (diff && pos < key.size())
-                {
-                    const auto rank = ranks[static_cast<unsigned char>(key[pos])];
-                    if (rank && rank != boundary_ranks[pos])
-                    {
-                        const bool rejected = direction > 0 ? rank > boundary_ranks[pos] : rank < boundary_ranks[pos];
-                        chassert(rejected == (direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0));
-                        return rejected;
-                    }
-                }
-            }
-            return direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0;
-        });
-        return;
-    }
     if (has_collators)
     {
-        for (size_t i = begin; i < end; ++i)
-            bitmap[i] = aboveBoundaryImpl<true>(i);
+        if (!fillSkipBitmapRanked(begin, end))
+        {
+            for (size_t i = begin; i < end; ++i)
+                bitmap[i] = aboveBoundaryImpl<true>(i);
+        }
         return;
     }
 
@@ -464,6 +489,94 @@ void TopKAggregationHeapBase::fillSkipBitmap(size_t begin, size_t end)
     }
     for (size_t i = begin; i < end; ++i)
         bitmap[i] = skip_compare_results[i] > 0;
+}
+
+bool TopKAggregationHeapBase::fillSkipBitmapRanked(size_t begin, size_t end)
+{
+    if (is_composite)
+        return false;
+
+    const IColumn & column = *batch_columns[0];
+    const IColumn & boundary_column = boundaryColumn();
+    const size_t boundary_index = boundaryRow();
+    /// Against a NULL boundary, the null map alone orders the rows.
+    if (boundary_column.isNullAt(boundary_index))
+        return false;
+
+    const auto & collator = *collators[0];
+    const int direction = directions[0];
+    const UInt8 null_rejected = direction * nulls_directions[0] > 0;
+    UInt8 * bitmap = skip_bitmap.data();
+
+    if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        const auto & dictionary = low_cardinality->getDictionary();
+        const auto * strings = typeid_cast<const ColumnString *>(dictionary.getNestedNotNullableColumn().get());
+        if (!strings)
+            return false;
+
+        const auto & boundary_low_cardinality = assert_cast<const ColumnLowCardinality &>(boundary_column);
+        const auto & boundary_strings = assert_cast<const ColumnString &>(*boundary_low_cardinality.getDictionary().getNestedNotNullableColumn());
+        const RankedBoundary ranked(collator, boundary_strings.getDataAt(boundary_low_cardinality.getIndexAt(boundary_index)), direction);
+        const bool has_null = low_cardinality->nestedIsNullable();
+        const size_t null_index = has_null ? dictionary.getNullValueIndex() : 0;
+        auto rejects = [&](size_t entry) -> UInt8
+        {
+            return has_null && entry == null_index ? null_rejected : ranked.rejects(strings->getDataAt(entry));
+        };
+
+        /// A row ranks as its dictionary entry, so with at least as many rows as entries, decide each entry once.
+        if (end - begin < dictionary.size())
+        {
+            for (size_t row = begin; row < end; ++row)
+                bitmap[row] = rejects(low_cardinality->getIndexAt(row));
+            return true;
+        }
+
+        entry_rejected.resize(dictionary.size());
+        for (size_t entry = 0; entry < dictionary.size(); ++entry)
+            entry_rejected[entry] = rejects(entry);
+
+        auto fill = [&]<typename Index>()
+        {
+            const Index * indexes = assert_cast<const ColumnVector<Index> &>(low_cardinality->getIndexes()).getData().data();
+            for (size_t row = begin; row < end; ++row)
+                bitmap[row] = entry_rejected[indexes[row]];
+        };
+        switch (low_cardinality->getSizeOfIndexType())
+        {
+            case sizeof(UInt8): fill.template operator()<UInt8>(); break;
+            case sizeof(UInt16): fill.template operator()<UInt16>(); break;
+            case sizeof(UInt32): fill.template operator()<UInt32>(); break;
+            default: fill.template operator()<UInt64>(); break;
+        }
+        return true;
+    }
+
+    const auto * strings = typeidCastToStringKey(column);
+    if (!strings)
+        return false;
+
+    const UInt8 * null_map = nullptr;
+    if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
+    {
+        if (const auto * null_map_column = nullable->tryGetNullMapColumn())
+            null_map = null_map_column->getData().data();
+    }
+    const RankedBoundary ranked(collator, typeidCastToStringKey(boundary_column)->getDataAt(boundary_index), direction);
+    auto rejects = [&](size_t row) -> bool
+    {
+        return null_map && null_map[row] ? null_rejected : ranked.rejects(strings->getDataAt(row));
+    };
+
+    if (rejected_keys)
+        rejected_keys->fill(*strings, null_map, bitmap, begin, end, rejects);
+    else
+    {
+        for (size_t row = begin; row < end; ++row)
+            bitmap[row] = rejects(row);
+    }
+    return true;
 }
 
 bool TopKAggregationHeapBase::aboveBoundary(size_t row) const
@@ -509,10 +622,10 @@ bool TopKAggregationHeapBase::aboveBoundaryImpl(size_t row) const
 
 bool TopKAggregationHeapBase::aboveBoundaryCollated(size_t row) const
 {
-    if (!rejected_keys || !rejected_keys->active)
+    if (!rejected_keys || !rejected_keys->active || batch_columns[0]->isNullAt(row))
         return aboveBoundaryImpl<true>(row);
 
-    const std::string_view key = assert_cast<const ColumnString &>(*batch_columns[0]).getDataAt(row);
+    const std::string_view key = typeidCastToStringKey(*batch_columns[0])->getDataAt(row);
     if (key.size() > TopKRejectedKeyCache::max_key_size)
         return aboveBoundaryImpl<true>(row);
 

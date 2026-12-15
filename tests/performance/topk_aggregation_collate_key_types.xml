@@ -1,0 +1,19 @@
+<test>
+    <!-- `GROUP BY` top-K with `COLLATE` on `Nullable(String)` and `LowCardinality(String)` keys, 100 keys each, against the optimization off. -->
+    <create_query>CREATE TABLE topk_collate_key_types (n Nullable(String), lc LowCardinality(String), lc_ru LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple()</create_query>
+    <fill_query>
+        INSERT INTO topk_collate_key_types
+        SELECT if(number % 1000 = 0, NULL, s), s, concat('д', toString(intHash64(number) % 100))
+        FROM (SELECT concat(if(intHash32(number) % 2, 'Key', 'key'), toString(intHash64(number) % 100)) AS s, number FROM numbers(30000000))
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE topk_collate_key_types FINAL</fill_query>
+
+    <query>SELECT n, count() FROM topk_collate_key_types GROUP BY n ORDER BY n ASC COLLATE 'en' LIMIT 10 FORMAT Null</query>
+    <query>SELECT n, count() FROM topk_collate_key_types GROUP BY n ORDER BY n ASC COLLATE 'en' LIMIT 10 SETTINGS enable_group_by_top_k_optimization = 0 FORMAT Null</query>
+    <query>SELECT lc, count() FROM topk_collate_key_types GROUP BY lc ORDER BY lc ASC COLLATE 'en' LIMIT 10 FORMAT Null</query>
+    <query>SELECT lc, count() FROM topk_collate_key_types GROUP BY lc ORDER BY lc ASC COLLATE 'en' LIMIT 10 SETTINGS enable_group_by_top_k_optimization = 0 FORMAT Null</query>
+    <query>SELECT lc_ru, count() FROM topk_collate_key_types GROUP BY lc_ru ORDER BY lc_ru ASC COLLATE 'ru' LIMIT 10 FORMAT Null</query>
+    <query>SELECT lc_ru, count() FROM topk_collate_key_types GROUP BY lc_ru ORDER BY lc_ru ASC COLLATE 'ru' LIMIT 10 SETTINGS enable_group_by_top_k_optimization = 0 FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS topk_collate_key_types</drop_query>
+</test>

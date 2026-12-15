@@ -18,3 +18,33 @@ SELECT s, count() FROM t_prefix GROUP BY s ORDER BY s ASC COLLATE 'en' LIMIT 7;
 SELECT s, count() FROM t_prefix GROUP BY s ORDER BY s DESC COLLATE 'en' LIMIT 7;
 -- Numeric collation must compare digit runs as a whole.
 SELECT s, count() FROM t_prefix GROUP BY s ORDER BY s DESC COLLATE 'en-u-kn-true', hex(s) LIMIT 7;
+
+-- The same keys in `Nullable(String)` and `LowCardinality` columns, with NULLs and an empty string.
+-- A NULL row must not be decided as the empty string nested under it.
+CREATE TEMPORARY TABLE t_prefix_types (n Nullable(String), lc LowCardinality(String), lcn LowCardinality(Nullable(String))) ENGINE = Memory;
+INSERT INTO t_prefix_types
+SELECT x, ifNull(x, 'NULL'), x
+FROM (SELECT if(number % 7 = 3, NULL, ['', 'Key00010', 'kEY0002', 'KEY00002', 'key00003', 'key', 'Key00001z', 'KEY00001a', 'keY00001b',
+        'key00001', 'Key00002a', 'key00021', 'key00022', 'KEY00020', 'key1', 'Kéy10'][number % 16 + 1]) AS x FROM numbers(32768));
+
+SELECT n, count() FROM t_prefix_types GROUP BY n ORDER BY n ASC NULLS LAST COLLATE 'en' LIMIT 5;
+SELECT n, count() FROM t_prefix_types GROUP BY n ORDER BY n DESC NULLS LAST COLLATE 'en' LIMIT 5;
+SELECT n, count() FROM t_prefix_types GROUP BY n ORDER BY n ASC NULLS FIRST COLLATE 'en' LIMIT 5;
+SELECT n, count() FROM t_prefix_types GROUP BY n ORDER BY n DESC NULLS FIRST COLLATE 'en' LIMIT 5;
+SELECT lc, count() FROM t_prefix_types GROUP BY lc ORDER BY lc ASC COLLATE 'en' LIMIT 5;
+SELECT lc, count() FROM t_prefix_types GROUP BY lc ORDER BY lc DESC COLLATE 'en' LIMIT 5;
+SELECT lcn, count() FROM t_prefix_types GROUP BY lcn ORDER BY lcn ASC NULLS LAST COLLATE 'en' LIMIT 5;
+SELECT lcn, count() FROM t_prefix_types GROUP BY lcn ORDER BY lcn DESC NULLS FIRST COLLATE 'en' LIMIT 5;
+SELECT lcn, count() FROM t_prefix_types GROUP BY lcn ORDER BY lcn DESC NULLS LAST COLLATE 'en' LIMIT 5;
+
+-- Unique keys in shuffled order: each `LowCardinality` dictionary is larger than its block.
+SELECT s, count() FROM (SELECT toLowCardinality(leftPad(toString(number * 7919 % 5000), 6, '0')) AS s FROM numbers(5000))
+GROUP BY s ORDER BY s DESC COLLATE 'en' LIMIT 3;
+SELECT s, count() FROM (SELECT toLowCardinality(if(number % 10 = 0, NULL, leftPad(toString(number * 7919 % 5000), 6, '0'))) AS s FROM numbers(5000))
+GROUP BY s ORDER BY s DESC NULLS FIRST COLLATE 'en' LIMIT 3;
+SELECT s, count() FROM (SELECT toLowCardinality(if(number % 10 = 0, NULL, leftPad(toString(number * 7919 % 5000), 6, '0'))) AS s FROM numbers(5000))
+GROUP BY s ORDER BY s ASC NULLS LAST COLLATE 'en' LIMIT 3;
+
+-- Cyrillic keys have no primary ranks, so `Collator::compare` decides them.
+SELECT s, count() FROM (SELECT toLowCardinality(concat('д', toString(number % 100))) AS s FROM numbers(32768)) GROUP BY s ORDER BY s ASC COLLATE 'ru' LIMIT 3;
+SELECT s, count() FROM (SELECT toNullable(concat('д', toString(number % 100))) AS s FROM numbers(32768)) GROUP BY s ORDER BY s DESC COLLATE 'ru' LIMIT 3;

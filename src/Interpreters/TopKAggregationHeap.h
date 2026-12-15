@@ -162,7 +162,7 @@ protected:
     std::vector<int> directions;            /// per ranked column: +1/-1 for ASC/DESC
     std::vector<int> nulls_directions;      /// per ranked column: NULLs/NaNs placement for `compareAt`/`CompareHelper`
     std::vector<std::shared_ptr<Collator>> collators;  /// per ranked column, null without `COLLATE`
-    mutable std::unique_ptr<TopKRejectedKeyCache> rejected_keys;   /// only for a single collated `String` key
+    mutable std::unique_ptr<TopKRejectedKeyCache> rejected_keys;   /// only for a single collated `String` or `Nullable(String)` key
     TypeIndex typed_key_type = TypeIndex::Nothing;  /// single numeric key type for the inlined fast paths; `Nothing` means the virtual `compareAt` path
 
     std::vector<size_t> low_cardinality_columns;    /// positions of `ColumnLowCardinality` heap columns, for dictionary compaction after a trim
@@ -185,6 +185,7 @@ protected:
 
     /// Scratch buffers; members only to avoid per-batch/per-trim allocation.
     std::vector<UInt8> skip_bitmap;         /// per-row skip decisions of the current batch
+    std::vector<UInt8> entry_rejected;      /// per dictionary entry of a `LowCardinality` batch column: whether the boundary rejects it
     bool skip_bitmap_stale = false;         /// the boundary moved since the bitmap was filled, or there was none
     bool skip_bitmap_filled = false;        /// the bitmap of the current batch was compared with a boundary
     size_t batch_end = 0;                   /// the end of the current batch
@@ -392,13 +393,17 @@ private:
     /// Marks the rows from `begin` to `end` that rank below the boundary.
     void fillSkipBitmap(size_t begin, size_t end);
 
+    /// `fillSkipBitmap` for a single collated `String` key, also inside `Nullable` or `LowCardinality`, through the
+    /// collator's primary ranks. Returns false and marks nothing for other keys and for a NULL boundary.
+    bool fillSkipBitmapRanked(size_t begin, size_t end);
+
     /// Compares the row with the boundary key.
     [[nodiscard, gnu::hot]] bool aboveBoundary(size_t row) const;
 
     /// `aboveBoundary` for the keys that are not numeric; out of line, so the numeric path needs no stack frame.
     [[nodiscard]] NO_INLINE bool aboveBoundaryGeneric(size_t row) const;
 
-    /// `aboveBoundary` for a collated key; a single `String` key goes through `rejected_keys`.
+    /// `aboveBoundary` for a collated key; a single `String` or `Nullable(String)` key goes through `rejected_keys`.
     [[nodiscard]] bool aboveBoundaryCollated(size_t row) const;
 
     template <bool with_collation>
