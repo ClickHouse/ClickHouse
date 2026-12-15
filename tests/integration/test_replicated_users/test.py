@@ -459,16 +459,17 @@ churn() {
 # variable" before the loop even starts.
 victim() {
     local w=$1
+    local role="race_role_$w"
     local name="race_$w" out
     while [ "$(date +%s)" -lt "$END" ] && [ ! -e "$FOUND" ]; do
         if out=$($CLIENT --multiquery -q "
             DROP SETTINGS PROFILE IF EXISTS $name;
             DROP QUOTA IF EXISTS $name;
             DROP USER IF EXISTS $name;
-            DROP ROLE IF EXISTS $name;
+            DROP ROLE IF EXISTS $role;
             CREATE SETTINGS PROFILE $name SETTINGS max_execution_time=60;
-            CREATE ROLE $name SETTINGS PROFILE $name;
-            CREATE USER $name IDENTIFIED BY 'p' DEFAULT ROLE $name;
+            CREATE ROLE $role SETTINGS PROFILE $name;
+            CREATE USER $name IDENTIFIED BY 'p' DEFAULT ROLE $role;
             CREATE QUOTA $name KEYED BY user_name FOR INTERVAL 1 hour NO LIMITS TO $name;
         " 2>&1); then
             continue
@@ -519,7 +520,7 @@ def _race_cleanup(node):
         stmts += [
             f"DROP QUOTA IF EXISTS race_{w + 1}",
             f"DROP USER IF EXISTS race_{w + 1}",
-            f"DROP ROLE IF EXISTS race_{w + 1}",
+            f"DROP ROLE IF EXISTS race_role_{w + 1}",
             f"DROP SETTINGS PROFILE IF EXISTS race_{w + 1}",
         ]
     node.query(";\n".join(stmts))
