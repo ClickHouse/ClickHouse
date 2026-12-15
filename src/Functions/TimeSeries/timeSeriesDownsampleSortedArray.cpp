@@ -271,11 +271,11 @@ The `TTL` rules generated for the `samples_downsampling_periods` setting of a `T
     {
         "Usage example",
         R"(
-SELECT timeSeriesDownsampleSortedArray([(1502, 65.), (1509, 66.), (1512, 67.), (1515, 68.), (1520, 69.)]::Array(Tuple(UInt32, Float64)), 12) AS result
+SELECT timeSeriesDownsampleSortedArray([(1501, 66.), (1502, 67.), (1508, 68.), (1512, 69.)]::Array(Tuple(UInt32, Float64)), 6) AS result
         )",
         R"(
 ┌─result────────────────┐
-│ [(1512,67),(1520,69)] │
+│ [(1502,67),(1512,69)] │
 └───────────────────────┘
         )"
     }
