@@ -47,8 +47,9 @@ TEST(Extent, Layout)
 
     if constexpr (LOG2_PAGE == 12)
     {
+        /// The slab bitmap (64 bytes) is smaller than `ExtentProfilingInfo` (72 bytes), so the union has the size of the latter.
         CHECK_EQ(sizeof(SlabData), 64u);
-        CHECK_EQ(sizeof(Extent), 128u);
+        CHECK_EQ(sizeof(Extent), 136u);
     }
     else if constexpr (LOG2_PAGE == 14)
     {
