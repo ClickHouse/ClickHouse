@@ -105,6 +105,16 @@ private:
     template <typename TSortingQueue>
     Status mergeBatchImpl(TSortingQueue & queue);
 
+    /// Instantiated for every queue type of `queue_variants`, so they are defined in one translation unit per strategy:
+    /// `MergingSortedAlgorithmDefaultQueue.cpp` and `MergingSortedAlgorithmBatchQueue.cpp`.
+    void initializeDefaultQueue();
+    void pushToDefaultQueue(size_t source_num);
+    Status mergeDefaultQueue();
+
+    void initializeBatchQueue();
+    void pushToBatchQueue(size_t source_num);
+    Status mergeBatchQueue();
+
     /// Issue read-ahead for the next deferred sources up to the window size.
     void topUpPrefetch();
     /// Mark a deferred source as no longer reading ahead (its real data arrived or it
