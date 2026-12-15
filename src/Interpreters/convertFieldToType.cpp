@@ -634,23 +634,32 @@ const IDataType * unwrapNullableAndLowCardinalityHint(const IDataType * hint)
     return hint;
 }
 
-/// `IDataType::equals` treats `UInt8` and `Bool` as the same type, but a `UInt8` value of 2 is not a valid `Bool`:
-/// it has to go through the conversion, which normalizes it to 1.
-bool hintIsSameType(const IDataType & hint, const IDataType & type)
+bool hasEnum(const IDataType * type)
 {
-    if (!hint.equals(type))
+    type = unwrapNullableAndLowCardinalityHint(type);
+    if (!type)
         return false;
-    /// A `Bool` column can hold a raw byte (`reinterpret`), so even identical `Bool` types go through the conversion.
-    if (type.getName().contains("Bool"))
+    if (WhichDataType(*type).isEnum())
+        return true;
+    if (const auto * array_type = typeid_cast<const DataTypeArray *>(type))
+        return hasEnum(array_type->getNestedType().get());
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type))
+    {
+        for (const auto & element : tuple_type->getElements())
+            if (hasEnum(element.get()))
+                return true;
         return false;
-    /// A container hides the custom names of its elements (`Array(Bool)` vs `Array(UInt8)`), so compare the full names.
-    if (type.isNullable() || type.lowCardinality() || WhichDataType(type).isArray() || WhichDataType(type).isTuple()
-        || WhichDataType(type).isMap())
-        return hint.getName() == type.getName();
-    /// Two custom-named types (`SimpleAggregateFunction(max, UInt8)` and `Bool`) can share an underlying type, so compare the names.
-    if (hint.hasCustomName() || type.hasCustomName())
-        return hint.getName() == type.getName();
-    return true;
+    }
+    if (const auto * map_type = typeid_cast<const DataTypeMap *>(type))
+        return hasEnum(map_type->getKeyType().get()) || hasEnum(map_type->getValueType().get());
+    return false;
+}
+
+/// An `Enum` element is stored as its number, so it needs its type to be converted by name (to a `String`, for example).
+/// Other elements are converted without a hint.
+const IDataType * elementHint(const DataTypePtr & element_type)
+{
+    return hasEnum(element_type.get()) ? element_type.get() : nullptr;
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
@@ -675,7 +684,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             from_type_hint = unwrapped_hint;
     }
 
-    if (from_type_hint && hintIsSameType(*from_type_hint, type))
+    if (from_type_hint && from_type_hint->equals(type))
     {
         return src;
     }
@@ -738,13 +747,14 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// same way as the column path (`ToDateTransformFromTime64` / `ToDate32TransformFromTime64`).
     /// Route through `ToDateImpl` so that a `VALUES` constant and the runtime conversion of the same
     /// value agree under every `date_time_overflow_behavior`.
-    const auto seconds_to_date = [&](Int64 seconds, const DateLUTImpl & time_zone = DateLUT::instance("UTC")) -> Field
+    const auto seconds_to_date = [&](Int64 seconds) -> Field
     {
+        const auto & utc = DateLUT::instance("UTC");
         if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
-            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Throw>::execute(seconds, time_zone));
+            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Throw>::execute(seconds, utc));
         if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
-            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(seconds, time_zone));
-        return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(seconds, time_zone));
+            return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Saturate>::execute(seconds, utc));
+        return static_cast<UInt64>(ToDateImpl<FormatSettings::DateTimeOverflowBehavior::Ignore>::execute(seconds, utc));
     };
 
     /// Mirror `ToDateTimeImpl::execute(Int64)` - the column path used by `CAST` and `INSERT SELECT` - so that
@@ -775,20 +785,12 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// Conversion between Date and DateTime, Time and vice versa.
     if (which_type.isDate() && which_from_type.isDateTime())
     {
-        const auto & time_zone = static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone();
-        const auto day_num = time_zone.toDayNum(src.safeGet<UInt64>());
-        /// Strict: a timestamp that is not a midnight is not equal to any `Date`.
-        if (strict && time_zone.fromDayNum(day_num) != static_cast<Int64>(src.safeGet<UInt64>()))
-            return {};
-        return static_cast<UInt16>(day_num.toUnderType());
+        return static_cast<UInt16>(static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone().toDayNum(src.safeGet<UInt64>()).toUnderType());
     }
     if (which_type.isDate32() && which_from_type.isDateTime())
     {
-        const auto & time_zone = strict ? DateLUT::instance() : static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone();
-        const auto day_num = time_zone.toDayNum(src.safeGet<UInt64>());
-        if (strict && time_zone.fromDayNum(day_num) != static_cast<Int64>(src.safeGet<UInt64>()))
-            return {};
-        return static_cast<Int32>(day_num.toUnderType());
+        return static_cast<Int32>(
+            static_cast<const DataTypeDateTime &>(*from_type_hint).getTimeZone().toDayNum(src.safeGet<UInt64>()).toUnderType());
     }
     if (which_type.isDateTime() && which_from_type.isDate())
     {
@@ -801,33 +803,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
         /// 1973. The exact timestamp is kept even when it falls outside the range of `DateTime` - it is then
         /// simply outside the range of every stored value, which is what the exact-bound users
         /// (`SetUtils`, `KeyCondition`) need. This mirrors the `Date` -> `DateTime` branch above.
-        /// Strict: the comparison with the `Date32` happens in the session time zone, so the day is that midnight.
-        const auto & day_time_zone = strict ? DateLUT::instance() : static_cast<const DataTypeDateTime &>(type).getTimeZone();
-        const Int64 timestamp = day_time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
-        /// A non-strict caller stores the value, so apply `date_time_overflow_behavior` as `CAST` does
-        /// instead of letting the `UInt32` storage wrap the timestamp silently.
-        const Int64 day_number = src.safeGet<Int32>();
-        const bool day_out_of_range = day_number < 0 || day_number > MAX_DATETIME_DAY_NUM;
-        if (!strict && (day_out_of_range || !seconds_representable_as_datetime(timestamp)))
-        {
-            /// `Saturate` clamps the day number first, as `ToDateTimeImpl` does.
-            if (format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Saturate)
-            {
-                if (day_number < 0)
-                    return static_cast<UInt64>(0);
-                const Int64 day_num = std::min<Int64>(day_number, MAX_DATETIME_DAY_NUM);
-                const auto & time_zone = static_cast<const DataTypeDateTime &>(type).getTimeZone();
-                return static_cast<UInt64>(std::max<Int64>(time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))), 0));
-            }
-            /// Day zero east of UTC is a valid day whose midnight is negative: `CAST` clamps it to zero, except under `ignore`.
-            if (!day_out_of_range && timestamp < 0
-                && format_settings.date_time_overflow_behavior != FormatSettings::DateTimeOverflowBehavior::Ignore)
-                return static_cast<UInt64>(0);
-            if (day_out_of_range && format_settings.date_time_overflow_behavior == FormatSettings::DateTimeOverflowBehavior::Throw)
-                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Value {} is out of bounds of type DateTime", timestamp);
-            return seconds_to_datetime(timestamp);
-        }
-        return timestamp;
+        return static_cast<const DataTypeDateTime &>(type).getTimeZone().fromDayNum(ExtendedDayNum(static_cast<Int32>(src.safeGet<Int32>())));
     }
     if (which_type.isDateTime64() && which_from_type.isDate())
     {
@@ -910,24 +886,15 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
     /// As `DateTime` -> `Date` above, the day in the source time zone; a `DateTime64` also covers days a `Date` cannot hold.
     if (which_type.isDate() && which_from_type.isDateTime64())
     {
-        const auto & time_zone = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone();
-        const Int64 seconds = decimal64_to_seconds();
-        const Int64 day_num = time_zone.toDayNum(seconds).toUnderType();
-        if (strict
-            && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM || !decimal64_has_whole_seconds()
-                || time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))) != seconds))
+        const Int64 day_num = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone().toDayNum(decimal64_to_seconds()).toUnderType();
+        if (strict && (day_num < 0 || day_num > DATE_LUT_MAX_DAY_NUM))
             return {};
-        /// A non-strict caller stores the value, so apply `date_time_overflow_behavior` as `CAST` does.
-        return seconds_to_date(seconds, time_zone);
+        return static_cast<UInt16>(day_num);
     }
     if (which_type.isDate32() && which_from_type.isDateTime64())
     {
-        const auto & time_zone = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone();
-        const Int64 seconds = decimal64_to_seconds();
-        const Int64 day_num = time_zone.toDayNum(seconds).toUnderType();
-        if (strict
-            && (day_num < DATE_LUT_MIN_EXTEND_DAY_NUM || day_num > DATE_LUT_MAX_EXTEND_DAY_NUM || !decimal64_has_whole_seconds()
-                || time_zone.fromDayNum(ExtendedDayNum(static_cast<Int32>(day_num))) != seconds))
+        const Int64 day_num = static_cast<const DataTypeDateTime64 &>(*from_type_hint).getTimeZone().toDayNum(decimal64_to_seconds()).toUnderType();
+        if (strict && (day_num < DATE_LUT_MIN_EXTEND_DAY_NUM || day_num > DATE_LUT_MAX_EXTEND_DAY_NUM))
             return {};
         return static_cast<Int32>(day_num);
     }
@@ -1284,7 +1251,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
 
             const auto & element_type = *(type_array->getNestedType());
             const auto * from_type_array = typeid_cast<const DataTypeArray *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
-            const IDataType * element_hint = from_type_array ? from_type_array->getNestedType().get() : nullptr;
+            const IDataType * element_hint = from_type_array ? elementHint(from_type_array->getNestedType()) : nullptr;
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
             for (size_t i = 0; i < src_arr_size; ++i)
@@ -1326,7 +1293,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             for (size_t i = 0; i < dst_tuple_size; ++i)
             {
                 const auto & element_type = *(type_tuple->getElements()[i]);
-                const IDataType * element_hint = from_type_tuple ? from_type_tuple->getElements()[i].get() : nullptr;
+                const IDataType * element_hint = from_type_tuple ? elementHint(from_type_tuple->getElements()[i]) : nullptr;
                 res[i] = convertFieldToType(src_tuple[i], element_type, element_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(element_type) || (strict && !src_tuple[i].isNull())))
                 {
@@ -1504,8 +1471,8 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & value_type = *type_map->getValueType();
 
             const auto * from_type_map = typeid_cast<const DataTypeMap *>(unwrapNullableAndLowCardinalityHint(from_type_hint));
-            const IDataType * key_hint = from_type_map ? from_type_map->getKeyType().get() : nullptr;
-            const IDataType * value_hint = from_type_map ? from_type_map->getValueType().get() : nullptr;
+            const IDataType * key_hint = from_type_map ? elementHint(from_type_map->getKeyType()) : nullptr;
+            const IDataType * value_hint = from_type_map ? elementHint(from_type_map->getValueType()) : nullptr;
 
             const auto & map = src.safeGet<Map>();
             size_t map_size = map.size();
@@ -1796,7 +1763,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
     if (from_value.isNull())
         return from_value;
 
-    if (from_type_hint && hintIsSameType(*from_type_hint, to_type))
+    if (from_type_hint && from_type_hint->equals(to_type))
         return from_value;
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(&to_type))
@@ -1809,7 +1776,7 @@ Field convertFieldToType(const Field & from_value, const IDataType & to_type, co
         if (WhichDataType(nested_type).isNothing())
             return {};
 
-        if (from_type_hint && hintIsSameType(*from_type_hint, nested_type))
+        if (from_type_hint && from_type_hint->equals(nested_type))
             return from_value;
         return convertFieldToTypeImpl(from_value, nested_type, from_type_hint, format_settings, strict, convert_inexact_floats);
     }
