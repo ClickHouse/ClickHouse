@@ -116,13 +116,13 @@ DataTypePtr transformType(const DataTypePtr & type, UInt8 type_mode, size_t salt
     const WhichDataType which(type);
 
     if (which.isArray())
-        return std::make_shared<DataTypeArray>(
+        return make_intrusive<DataTypeArray>(
             transformType(assert_cast<const DataTypeArray &>(*type).getNestedType(), type_mode, salt + 1, depth + 1));
 
     if (which.isMap())
     {
         const auto & map_type = assert_cast<const DataTypeMap &>(*type);
-        return std::make_shared<DataTypeMap>(map_type.getKeyType(), transformType(map_type.getValueType(), type_mode, salt + 1, depth + 1));
+        return make_intrusive<DataTypeMap>(map_type.getKeyType(), transformType(map_type.getValueType(), type_mode, salt + 1, depth + 1));
     }
 
     if (which.isTuple())
@@ -131,7 +131,7 @@ DataTypePtr transformType(const DataTypePtr & type, UInt8 type_mode, size_t salt
         DataTypes elements;
         for (size_t i = 0; i != tuple_type.getElements().size(); ++i)
             elements.push_back(transformType(tuple_type.getElement(i), type_mode, salt + i + 1, depth + 1));
-        return std::make_shared<DataTypeTuple>(elements, tuple_type.getElementNames());
+        return make_intrusive<DataTypeTuple>(elements, tuple_type.getElementNames());
     }
 
     if (which.isNullable())

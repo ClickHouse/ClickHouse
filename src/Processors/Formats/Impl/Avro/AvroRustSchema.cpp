@@ -244,35 +244,35 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
         case AVRO_KIND_INT:
         {
             if (info.logical == AVRO_LOGICAL_DATE)
-                return std::make_shared<DataTypeDate32>();
+                return make_intrusive<DataTypeDate32>();
 
-            return std::make_shared<DataTypeInt32>();
+            return make_intrusive<DataTypeInt32>();
         }
         case AVRO_KIND_LONG:
         {
             if (info.logical == AVRO_LOGICAL_TIMESTAMP_MILLIS)
-                return std::make_shared<DataTypeDateTime64>(3);
+                return make_intrusive<DataTypeDateTime64>(3);
             if (info.logical == AVRO_LOGICAL_TIMESTAMP_MICROS)
-                return std::make_shared<DataTypeDateTime64>(6);
+                return make_intrusive<DataTypeDateTime64>(6);
 
-            return std::make_shared<DataTypeInt64>();
+            return make_intrusive<DataTypeInt64>();
         }
         case AVRO_KIND_BOOLEAN:
             return DataTypeFactory::instance().get("Bool");
         case AVRO_KIND_FLOAT:
-            return std::make_shared<DataTypeFloat32>();
+            return make_intrusive<DataTypeFloat32>();
         case AVRO_KIND_DOUBLE:
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         case AVRO_KIND_STRING:
         case AVRO_KIND_BYTES:
         {
             if (info.logical == AVRO_LOGICAL_UUID)
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
 
             if (info.logical == AVRO_LOGICAL_DECIMAL)
                 return createDecimal<DataTypeDecimal>(info.precision, info.scale);
 
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         }
         case AVRO_KIND_ENUM:
         {
@@ -282,7 +282,7 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
                 values.reserve(info.symbol_count);
                 for (UInt32 i = 0; i != info.symbol_count; ++i)
                     values.emplace_back(std::string(node.symbol(i)), static_cast<Int8>(i));
-                return std::make_shared<DataTypeEnum8>(std::move(values));
+                return make_intrusive<DataTypeEnum8>(std::move(values));
             }
             if (info.symbol_count < 32768)
             {
@@ -290,7 +290,7 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
                 values.reserve(info.symbol_count);
                 for (UInt32 i = 0; i != info.symbol_count; ++i)
                     values.emplace_back(std::string(node.symbol(i)), static_cast<Int16>(i));
-                return std::make_shared<DataTypeEnum16>(std::move(values));
+                return make_intrusive<DataTypeEnum16>(std::move(values));
             }
 
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "ClickHouse supports only 8 and 16-bit Enum.");
@@ -298,17 +298,17 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
         case AVRO_KIND_FIXED:
         {
             if (info.logical == AVRO_LOGICAL_UUID)
-                return std::make_shared<DataTypeUUID>();
+                return make_intrusive<DataTypeUUID>();
 
             if (info.logical == AVRO_LOGICAL_DECIMAL)
                 return createDecimal<DataTypeDecimal>(info.precision, info.scale);
 
-            return std::make_shared<DataTypeFixedString>(info.fixed_size);
+            return make_intrusive<DataTypeFixedString>(info.fixed_size);
         }
         case AVRO_KIND_ARRAY:
-            return std::make_shared<DataTypeArray>(inferTypeImpl(node.child(0), records_in_progress, allow_nullable_tuple_type));
+            return make_intrusive<DataTypeArray>(inferTypeImpl(node.child(0), records_in_progress, allow_nullable_tuple_type));
         case AVRO_KIND_NULL:
-            return std::make_shared<DataTypeNothing>();
+            return make_intrusive<DataTypeNothing>();
         case AVRO_KIND_UNION:
         {
             /// Treat union[T] as just T.
@@ -343,7 +343,7 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
 
                 nested_types.push_back(inferTypeImpl(branch, records_in_progress, allow_nullable_tuple_type));
             }
-            return std::make_shared<DataTypeVariant>(nested_types);
+            return make_intrusive<DataTypeVariant>(nested_types);
         }
         case AVRO_KIND_RECORD:
         {
@@ -366,12 +366,12 @@ DataTypePtr inferTypeImpl(Node node, UnorderedSetWithMemoryTracking<UInt32> & re
             }
 
             records_in_progress.erase(node.id());
-            return std::make_shared<DataTypeTuple>(nested_types, nested_names);
+            return make_intrusive<DataTypeTuple>(nested_types, nested_names);
         }
         case AVRO_KIND_MAP:
             /// Avro map keys are always strings.
-            return std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeString>(), inferTypeImpl(node.child(0), records_in_progress, allow_nullable_tuple_type));
+            return make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeString>(), inferTypeImpl(node.child(0), records_in_progress, allow_nullable_tuple_type));
     }
 
     throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Avro column {} is not supported for inserting.", nodeDescription(node, info));

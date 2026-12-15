@@ -80,17 +80,17 @@ String arrayField(const String & name, const String & items)
 
 DataTypePtr nothing()
 {
-    return std::make_shared<DataTypeNothing>();
+    return make_intrusive<DataTypeNothing>();
 }
 
 DataTypePtr nullableNothing()
 {
-    return std::make_shared<DataTypeNullable>(nothing());
+    return make_intrusive<DataTypeNullable>(nothing());
 }
 
 DataTypePtr arrayOf(const DataTypePtr & item)
 {
-    return std::make_shared<DataTypeArray>(item);
+    return make_intrusive<DataTypeArray>(item);
 }
 
 Block headerOf(std::initializer_list<std::pair<String, DataTypePtr>> columns)
@@ -180,7 +180,7 @@ TEST(AvroRustPlanItems, ArraysOfItemsWithoutDataKeepOnlyTheirLengths)
     const String empty_record = R"({"type":"record","name":"E","fields":[]})";
     for (const auto & [item_schema, item_type] :
          {std::pair<String, DataTypePtr>{R"("null")", nothing()},
-          std::pair<String, DataTypePtr>{empty_record, std::make_shared<DataTypeTuple>(DataTypes{})}})
+          std::pair<String, DataTypePtr>{empty_record, make_intrusive<DataTypeTuple>(DataTypes{})}})
     {
         const auto result = decodeRows(recordSchema(arrayField("a", item_schema)), headerOf({{"a", arrayOf(item_type)}}), input, rows);
         const auto & array = assert_cast<const ColumnArray &>(*result.columns[0]);
@@ -213,7 +213,7 @@ TEST(AvroRustPlanItems, DefaultItemsKeepTheirValues)
     }
     {
         /// A record of nulls is a tuple of the defaults of its elements.
-        const auto tuple_type = std::make_shared<DataTypeTuple>(DataTypes{nothing(), nullableNothing()}, Names{"x", "y"});
+        const auto tuple_type = make_intrusive<DataTypeTuple>(DataTypes{nothing(), nullableNothing()}, Names{"x", "y"});
         const String item = R"({"type":"record","name":"T","fields":[{"name":"x","type":"null"},{"name":"y","type":"null"}]})";
         const auto result = decodeRows(recordSchema(arrayField("a", item)), headerOf({{"a", arrayOf(tuple_type)}}), input, 3);
         const auto & array = assert_cast<const ColumnArray &>(*result.columns[0]);
@@ -229,7 +229,7 @@ TEST(AvroRustPlanItems, DefaultItemsKeepTheirValues)
     {
         /// A map written as an array of records, with a null key (the empty string) and a null value.
         const String entry = R"({"type":"record","name":"Entry","fields":[{"name":"key","type":"null"},{"name":"value","type":"null"}]})";
-        const auto map_type = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), nullableNothing());
+        const auto map_type = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), nullableNothing());
         const auto result = decodeRows(recordSchema(arrayField("m", entry)), headerOf({{"m", map_type}}), input, 3);
         const auto & map = assert_cast<const ColumnMap &>(*result.columns[0]);
         EXPECT_EQ(map.getNestedColumn().getOffsets()[2], 4);
@@ -299,8 +299,8 @@ TEST(AvroRustPlanItems, DefaultItemsAreStillValidatedAndLimited)
 TEST(AvroRustPlanItems, CancelledDecodeStopsInTheLoopsOverItemsAndLeavesNoRows)
 {
     constexpr UInt64 items = 200000;
-    const auto int16 = std::make_shared<DataTypeInt16>();
-    const auto string_to_int16 = std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), int16);
+    const auto int16 = make_intrusive<DataTypeInt16>();
+    const auto string_to_int16 = make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), int16);
     const String entry = R"({"type":"record","name":"Entry","fields":[{"name":"key","type":"null"},{"name":"value","type":"int"}]})";
     const String nested_item = R"({"type":"record","name":"I","fields":[{"name":"a","type":"null"},{"name":"b","type":"int"}]})";
 
@@ -315,7 +315,7 @@ TEST(AvroRustPlanItems, CancelledDecodeStopsInTheLoopsOverItemsAndLeavesNoRows)
     EXPECT_EQ(
         codeOfDecodeCancelled(
             recordSchema(R"({"name":"m","type":{"type":"map","values":"null"}})"),
-            headerOf({{"m", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), nullableNothing())}}), one_byte_items, 1),
+            headerOf({{"m", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), nullableNothing())}}), one_byte_items, 1),
         ErrorCodes::QUERY_WAS_CANCELLED);
     EXPECT_EQ(
         codeOfDecodeCancelled(recordSchema(arrayField("m", entry)), headerOf({{"m", string_to_int16}}), one_byte_items, 1),

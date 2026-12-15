@@ -49,7 +49,7 @@ class AvroForIcebergDeserializer
 private:
     Iceberg::IcebergPathFromMetadata manifest_file_path;
     DB::ColumnPtr parsed_column;
-    std::shared_ptr<const DB::DataTypeTuple> parsed_column_data_type;
+    boost::intrusive_ptr<const DB::DataTypeTuple> parsed_column_data_type;
     mutable std::optional<ColumnsWithTypeAndName> cache_parsed_columns TSA_GUARDED_BY(cache_mutex);
     mutable std::unordered_map<std::string, std::optional<std::pair<ColumnPtr, DataTypePtr>>>
         cache_extracted_subcolumns_with_types TSA_GUARDED_BY(cache_mutex);
@@ -71,7 +71,7 @@ private:
     /// The batch of a streamed file: `rows` rows of the top level fields in `columns`, in the order of the fields of the schema.
     AvroForIcebergDeserializer(
         const Iceberg::IcebergPathFromMetadata & manifest_file_path_,
-        std::shared_ptr<const DB::DataTypeTuple> data_type,
+        boost::intrusive_ptr<const DB::DataTypeTuple> data_type,
         MutableColumns columns,
         size_t rows_,
         UnorderedMapWithMemoryTracking<std::string, VectorWithMemoryTracking<UInt8>> null_rows_,

@@ -1,0 +1,90 @@
+---
+title: "De quels privilèges un utilisateur a-t-il besoin pour utiliser le tableau de bord avancé intégré ?"
+sidebarTitle: 'Privilèges pour le tableau de bord avancé'
+slug: /resources/support-center/knowledge-base/security/grants-for-advanced-dashboard
+description: "La page intégrée /dashboard exécute ses requêtes sous l’identité de l’utilisateur de base de données que vous saisissez. Plutôt que de partager l’utilisateur default, créez un rôle disposant du privilège SELECT sur system.dashboards et sur les tables de journaux de métriques."
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Tools and Utilities']
+keywords: ['tableau de bord avancé', 'system.dashboards', 'metric_log', 'GRANT', 'supervision']
+---
+
+Le [tableau de bord avancé](/fr/guides/oss/deployment-and-scaling/monitoring/monitoring#built-in-advanced-observability-dashboard) intégré, c’est-à-dire la page `/dashboard` de l’interface HTTP, exécute chaque requête sous l’identité de l’utilisateur de base de données dont vous saisissez le nom et le mot de passe dans la page. Il n’est pas nécessaire que cet utilisateur soit `default`. Il doit simplement disposer du privilège `SELECT` sur `system.dashboards`, `system.metric_log` et `system.asynchronous_metric_log`.
+
+## Créer un rôle pour le tableau de bord {#create-a-role-for-the-dashboard}
+
+```sql
+CREATE ROLE dashboard_viewer;
+
+GRANT SELECT ON system.dashboards TO dashboard_viewer;
+GRANT SELECT ON system.metric_log* TO dashboard_viewer;
+GRANT SELECT ON system.asynchronous_metric_log* TO dashboard_viewer;
+
+CREATE USER dashboard_user IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT dashboard_viewer TO dashboard_user;
+```
+
+Ouvrez le tableau de bord (par exemple `http://localhost:8123/dashboard`) et saisissez `dashboard_user` ainsi que son mot de passe. Sur un cluster autogéré, créez le rôle et l&#39;utilisateur sur chaque serveur dont vous ouvrez le tableau de bord, par exemple à l&#39;aide de [`ON CLUSTER`](/fr/reference/statements/distributed-ddl).
+
+## Ce que la page lit {#what-the-page-reads}
+
+La page charge la liste des graphiques depuis [`system.dashboards`](/fr/reference/system-tables/dashboards), puis exécute la requête de chaque graphique. Dans ClickHouse 26.12, tous les graphiques par défaut lisent depuis `merge('system', '^metric_log')` ou `merge('system', '^asynchronous_metric_log')`.
+
+La fonction de table [`merge`](/fr/reference/functions/table-functions/merge) lit toutes les tables dont le nom correspond au motif et que l’utilisateur est autorisé à voir. Une table correspondante qui est masquée pour l’utilisateur, faute du moindre privilège sur celle-ci, est ignorée sans erreur. En revanche, une table correspondante que l’utilisateur peut voir mais n’a pas le droit de lire fait échouer la requête avec `ACCESS_DENIED`. C’est pourquoi le rôle utilise des [autorisations avec caractères génériques](/fr/reference/statements/grant#wildcard-grants) : après une mise à niveau qui modifie la structure d’une table de journal système, les données plus anciennes sont conservées dans une table dotée d’un suffixe numérique, par exemple `metric_log_1` (voir [Exécution de requêtes sur plusieurs versions](/fr/reference/system-tables/overview#querying-multiple-versions)). `GRANT SELECT ON system.metric_log*` couvre également ces tables.
+
+Avec un grant portant uniquement sur `system.metric_log`, le résultat dépend des autres privilèges dont dispose l’utilisateur. Un utilisateur sans aucun autre privilège sur la base de données `system` obtient des graphiques qui n’affichent que les données de la table actuelle. Un utilisateur qui peut voir les tables plus anciennes, par exemple via `GRANT SHOW ON *.*` ou `GRANT SHOW TABLES ON system.*`, obtient une erreur `ACCESS_DENIED` pour chaque graphique.
+
+## Tableaux de bord qui interrogent toutes les répliques {#dashboards-that-query-all-replicas}
+
+`system.dashboards` contient plusieurs tableaux de bord, que vous pouvez sélectionner sur la page. Certains d&#39;entre eux collectent les métriques de toutes les répliques au moyen de la fonction de table [`clusterAllReplicas`](/fr/reference/functions/table-functions/cluster). Dans ClickHouse 26.12 :
+
+```sql
+SELECT
+    dashboard,
+    countIf(query LIKE '%clusterAllReplicas%') > 0 AS reads_all_replicas
+FROM system.dashboards
+GROUP BY dashboard
+ORDER BY dashboard;
+```
+
+```text
+   ┌─dashboard────────────────────────┬─reads_all_replicas─┐
+1. │ Cloud Memory (host)              │                  1 │
+2. │ Cloud overview                   │                  1 │
+3. │ Cloud overview (host)            │                  1 │
+4. │ Filesystem cache overview        │                  1 │
+5. │ Filesystem cache overview (host) │                  1 │
+6. │ Memory (host)                    │                  0 │
+7. │ Overview                         │                  0 │
+8. │ Overview (host)                  │                  0 │
+   └──────────────────────────────────┴────────────────────┘
+```
+
+`Overview` est le tableau de bord par défaut de ClickHouse autogéré, tandis que les tableaux de bord dont le nom commence par `Cloud` sont conçus pour ClickHouse Cloud. Un tableau de bord qui lit les données via `clusterAllReplicas` nécessite en outre le [privilège de source](/fr/reference/statements/grant#sources) `REMOTE` :
+
+```sql
+GRANT REMOTE ON *.* TO dashboard_viewer;
+```
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+La page Tableau de bord avancé de la Console ClickHouse Cloud est décrite dans [Tableau de bord avancé dans ClickHouse Cloud](/fr/products/cloud/features/monitoring/advanced-dashboard). Le tableau de bord avancé natif vers lequel renvoie cette page vous demande de vous authentifier. Utilisez un utilisateur de base de données disposant du rôle ci-dessus, y compris le grant `REMOTE`, car les tableaux de bord `Cloud` lisent les données sur toutes les répliques.
+
+## Points à connaître {#things-to-know}
+
+* Si un graphique affiche une erreur `ACCESS_DENIED`, le message indique le grant manquant. Ajoutez ce grant au rôle.
+
+* Ne définissez pas `readonly = 1` pour l&#39;utilisateur du tableau de bord. La page ajoute le paramètre `add_http_cors_header` à ses requêtes, et certaines requêtes de graphiques comportent une clause `SETTINGS`. Avec `readonly = 1`, ces requêtes sont rejetées avec une erreur telle que `Cannot modify 'add_http_cors_header' setting in readonly mode`. Si vous souhaitez restreindre davantage l&#39;accès, utilisez [`readonly = 2`](/fr/concepts/features/configuration/settings/permissions-for-queries#readonly), qui autorise la modification des paramètres :
+
+  ```sql
+  ALTER USER dashboard_user SETTINGS readonly = 2;
+  ```
+
+* La page peut également générer des graphiques à partir de toute autre table comportant les mêmes colonnes que `system.dashboards`. Pour un tableau de bord personnalisé, accordez `SELECT` sur cette table ainsi que sur les tables lues par ses requêtes.
+
+## Documentation associée {#related-documentation}
+
+* [`system.dashboards`](/fr/reference/system-tables/dashboards)
+* [`system.metric_log`](/fr/reference/system-tables/metric_log) et [`system.asynchronous_metric_log`](/fr/reference/system-tables/asynchronous_metric_log)
+* [`GRANT`](/fr/reference/statements/grant)

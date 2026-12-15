@@ -13,6 +13,10 @@ Introduzida na versão: v1.1.0
 
 Calcula a média aritmética.
 
+Para argumentos inteiros, a soma é acumulada em um inteiro com a mesma sinalização (`Int64` para `Int8`..`Int64`, `UInt64` para `UInt8`..`UInt64` e o próprio tipo do argumento para inteiros mais largos) e pode sofrer overflow, o que gera um resultado incorreto, por exemplo, com valores `Int64` próximos aos limites do tipo.
+Para evitar isso, converta o argumento para um tipo mais largo: com `avg(toInt128(x))`, a soma é acumulada de forma exata, desde que caiba em `Int128`; com `avg(toFloat64(x))`, ela é acumulada de forma aproximada.
+Em ambos os casos, o resultado é um `Float64`, portanto a própria média é aproximada para valores acima de 2^53; por exemplo, `avg(toInt128(9007199254740993))` retorna `9007199254740992`.
+
 **Sintaxe**
 
 ```sql

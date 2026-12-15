@@ -330,8 +330,8 @@ void collectReplacedFileGroups(
         auto buffer = createReadBuffer(instant, object_storage, context, log);
         AvroRust::OcfReader reader(*buffer);
         constexpr auto field_name = "partitionToReplaceFileIds";
-        const auto string_type = std::make_shared<DataTypeString>();
-        const Block header{{std::make_shared<DataTypeMap>(string_type, std::make_shared<DataTypeArray>(string_type)), field_name}};
+        const auto string_type = make_intrusive<DataTypeString>();
+        const Block header{{make_intrusive<DataTypeMap>(string_type, make_intrusive<DataTypeArray>(string_type)), field_name}};
         /// Validate original Avro kinds before column conversion loses null arrays or the distinction between bytes and strings.
         /// Logical annotations on an Avro string do not change its type for Hudi, so decode directly into `String`, not `UUID`.
         auto validate = [message = fmt::format(
@@ -519,7 +519,7 @@ void readArchivedCompletionTimes(
     read_settings.remote_fs_settings.random_access = FormatFactory::instance().checkIfFormatIsRandomAccessInput("Parquet", context);
     auto format_settings = getFormatSettings(context);
     format_settings.parquet.allow_missing_columns = true;
-    const auto type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+    const auto type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     const Block header{ColumnWithTypeAndName(type, "instantTime"), ColumnWithTypeAndName(type, "completionTime")};
 
     for (const auto & file_name : history_files)
