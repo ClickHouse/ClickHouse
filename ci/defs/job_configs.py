@@ -2370,7 +2370,7 @@ class JobConfigs:
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
-        runs_on=RunnerLabels.FUNC_TESTER_ARM,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
         run_in_docker="clickhouse/performance-comparison+--security-opt seccomp=unconfined",
         timeout=16 * 3600,
