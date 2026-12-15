@@ -123,6 +123,10 @@ drop table if exists atf_big_dist;
 drop table if exists atf_local;
 drop table if exists atf_remote;
 drop table if exists atf_big;
+drop table if exists atf_merge_phys;
+drop table if exists atf_phys_dist;
+drop table if exists atf_phys;
+drop table if exists atf_local_coin;
 
 create table atf_local (key Int32, value Int32) engine = MergeTree order by key;
 create table atf_remote (key Int32, value Int32) engine = MergeTree order by key;
@@ -159,3 +163,17 @@ select count() between 45000 and 55000 from atf_merge_big settings additional_ta
 select count() between 45000 and 55000 from atf_merge_big array join [1] as one settings additional_table_filters = {'atf_merge_big' : 'rand64() % 2 = 0'};
 select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'coin = 0'};
 select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : '`tup.b` = 0'};
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'arrayReduce(\'groupArraySample(1)\', [0, 1])[1] = 0'};
+
+-- { echoOff }
+
+create table atf_local_coin (key Int32, value Int32, coin UInt8) engine = MergeTree order by key;
+insert into atf_local_coin values (1, 10, 1);
+create table atf_phys as atf_local_coin;
+insert into atf_phys select number, number, number % 2 from numbers(100000);
+create table atf_phys_dist (key Int32, value Int32, coin UInt8 alias rand64() % 2) engine = Distributed(test_shard_localhost, currentDatabase(), atf_phys);
+create table atf_merge_phys as atf_local_coin engine = Merge(currentDatabase(), '^(atf_local_coin|atf_phys_dist)$');
+
+-- also when only the underlying table declares the ALIAS column
+-- { echoOn }
+select count() between 45000 and 55000 from atf_merge_phys settings additional_table_filters = {'atf_merge_phys' : 'coin = 0'};

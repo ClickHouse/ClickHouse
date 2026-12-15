@@ -309,3 +309,9 @@ select count() between 45000 and 55000 from atf_merge_big settings additional_ta
 1
 select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : '`tup.b` = 0'};
 1
+select count() between 45000 and 55000 from atf_merge_big settings additional_table_filters = {'atf_merge_big' : 'arrayReduce(\'groupArraySample(1)\', [0, 1])[1] = 0'};
+1
+-- also when only the underlying table declares the ALIAS column
+-- { echoOn }
+select count() between 45000 and 55000 from atf_merge_phys settings additional_table_filters = {'atf_merge_phys' : 'coin = 0'};
+1

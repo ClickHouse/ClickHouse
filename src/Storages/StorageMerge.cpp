@@ -2112,10 +2112,16 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     const bool select_only_required_columns
         = common_processed_stage == QueryProcessingStage::FetchColumns && storage->isRemote();
 
-    /// The planner applies this table's `additional_table_filters` above the read too, computing its ALIAS columns again.
+    /// The planner applies this table's `additional_table_filters` above the read too, computing the ALIAS columns of both tables again.
     if (select_only_required_columns && modified_query_info.additional_filter_ast
         && (astContainsFunctionVolatileInScopeOfQuery(modified_query_info.additional_filter_ast, modified_context)
-            || !readsOnlyPhysicalColumns(*modified_query_info.additional_filter_ast, merge_storage_snapshot->metadata->getColumns())))
+            || !readsOnlyPhysicalColumns(*modified_query_info.additional_filter_ast, merge_storage_snapshot->metadata->getColumns())
+            || !readsOnlyPhysicalColumns(*modified_query_info.additional_filter_ast, storage_snapshot_->metadata->getColumns())
+            || containsFunctionVolatileInScopeOfQuery(buildFilterQueryTree(
+                modified_query_info.additional_filter_ast,
+                modified_query_info.table_expression,
+                modified_context,
+                modified_query_info.planner_context && modified_query_info.planner_context->isViewSourceInSubqueries()))))
         modified_query_info.additional_filter_ast = nullptr;
 
     if (modified_query_info.table_expression)
