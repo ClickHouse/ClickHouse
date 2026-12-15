@@ -11751,7 +11751,7 @@ streaming query. It does not apply to the auxiliary expressions evaluated outsid
 those are evaluated by short-lived expression objects with no room for profiling, and they keep the static
 short-circuit behavior controlled by `short_circuit_function_evaluation`.
 )", 0, \
-        {"26.12", false, true, "New setting. Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed."}) \
+        {"27.1", false, true, "New setting. Enable dynamic evaluation of whether a short-circuit function's argument should be lazily executed."}) \
     \
     /* ####################################################### */ \
     /* ########### START OF EXPERIMENTAL FEATURES ############ */ \
