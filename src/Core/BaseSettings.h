@@ -341,8 +341,8 @@ public:
     /// With `skip_invalid_values`, a non-important setting whose value is rejected keeps its default instead of failing the read.
     void read(ReadBuffer & in, bool skip_invalid_values = false);
 
-    /// The second half of `read`: parse the values of a sequence read by `BaseSettingsHelpers::readUnparsed`
-    /// and replace the settings with them.
+    /// Do what `read` does with a sequence read by `BaseSettingsHelpers::readUnparsed`: parse the values and
+    /// replace the settings with them.
     void applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values = false);
 
     /// Write only changed settings in binary format.
@@ -464,6 +464,9 @@ private:
     SettingFieldCustom & getCustomSetting(std::string_view name);
     [[nodiscard]] const SettingFieldCustom & getCustomSetting(std::string_view name) const;
     [[nodiscard]] const SettingFieldCustom * tryGetCustomSetting(std::string_view name) const;
+
+    /// Parse one element of a sequence written by `write`, for `read` and `applyUnparsed`.
+    void applyUnparsedChange(const String & read_name, UInt64 flags, const String & value, bool skip_invalid_values);
 
 protected:
     std::conditional_t<Traits::allow_custom_settings, CustomSettingMap, boost::blank> custom_settings_map;
@@ -859,60 +862,78 @@ void BaseSettings<TTraits>::readBinary(ReadBuffer & in)
 template <typename TTraits>
 void BaseSettings<TTraits>::read(ReadBuffer & in, bool skip_invalid_values)
 {
-    applyUnparsed(BaseSettingsHelpers::readUnparsed(in), skip_invalid_values);
+    resetToDefault();
+    size_t num_settings = 0;
+    while (true)
+    {
+        String read_name = BaseSettingsHelpers::readName(in);
+        if (read_name.empty() /* empty string is a marker of the end of settings */)
+            break;
+
+        if (++num_settings > MAX_SETTINGS_IN_A_SEQUENCE)
+            BaseSettingsHelpers::throwTooManySettings("settings");
+
+        UInt64 flags = BaseSettingsHelpers::readFlags(in);
+        applyUnparsedChange(read_name, flags, BaseSettingsHelpers::readString(in), skip_invalid_values);
+    }
+    BaseSettingsHelpers::flushWarnings();
 }
 
 template <typename TTraits>
 void BaseSettings<TTraits>::applyUnparsed(const UnparsedSettingsChanges & changes, bool skip_invalid_values)
 {
     resetToDefault();
-    const auto & accessor = Traits::Accessor::instance();
     for (const auto & change : changes)
+        applyUnparsedChange(change.name, change.flags, change.value, skip_invalid_values);
+    BaseSettingsHelpers::flushWarnings();
+}
+
+template <typename TTraits>
+void BaseSettings<TTraits>::applyUnparsedChange(const String & read_name, UInt64 flags, const String & value, bool skip_invalid_values)
+{
+    const auto & accessor = Traits::Accessor::instance();
+    std::string_view name = TTraits::resolveName(read_name);
+    size_t index = accessor.find(name);
+
+    using Flags = BaseSettingsHelpers::Flags;
+    bool is_important = (flags & Flags::IMPORTANT);
+    bool is_custom = (flags & Flags::CUSTOM);
+
+    if (is_custom && Traits::allow_custom_settings && index == static_cast<size_t>(-1))
     {
-        std::string_view name = TTraits::resolveName(change.name);
-        size_t index = accessor.find(name);
-
-        using Flags = BaseSettingsHelpers::Flags;
-        bool is_important = (change.flags & Flags::IMPORTANT);
-        bool is_custom = (change.flags & Flags::CUSTOM);
-
-        if (is_custom && Traits::allow_custom_settings && index == static_cast<size_t>(-1))
+        getCustomSetting(read_name).parseFromString(value);
+    }
+    else if (index != static_cast<size_t>(-1))
+    {
+        if (is_custom)
         {
-            getCustomSetting(change.name).parseFromString(change.value);
-        }
-        else if (index != static_cast<size_t>(-1))
-        {
-            if (is_custom)
-            {
-                SettingFieldCustom temp;
-                temp.parseFromString(change.value);
-                accessor.setValue(*this, index, static_cast<Field>(temp));
-            }
-            else
-            {
-                try
-                {
-                    accessor.setValueString(*this, index, change.value);
-                }
-                catch (const Exception & e)
-                {
-                    if (!skip_invalid_values || is_important || !BaseSettingsHelpers::skipInvalidSettingValue(name, e))
-                        throw;
-                    /// A failed parse may have assigned the field already.
-                    accessor.resetValueToDefault(*this, index);
-                }
-            }
-        }
-        else if (is_important)
-        {
-            BaseSettingsHelpers::throwSettingNotFound(name);
+            SettingFieldCustom temp;
+            temp.parseFromString(value);
+            accessor.setValue(*this, index, static_cast<Field>(temp));
         }
         else
         {
-            BaseSettingsHelpers::warningSettingNotFound(name);
+            try
+            {
+                accessor.setValueString(*this, index, value);
+            }
+            catch (const Exception & e)
+            {
+                if (!skip_invalid_values || is_important || !BaseSettingsHelpers::skipInvalidSettingValue(name, e))
+                    throw;
+                /// A failed parse may have assigned the field already.
+                accessor.resetValueToDefault(*this, index);
+            }
         }
     }
-    BaseSettingsHelpers::flushWarnings();
+    else if (is_important)
+    {
+        BaseSettingsHelpers::throwSettingNotFound(name);
+    }
+    else
+    {
+        BaseSettingsHelpers::warningSettingNotFound(name);
+    }
 }
 
 template <typename TTraits>

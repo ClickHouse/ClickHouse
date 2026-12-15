@@ -4,6 +4,7 @@
 #include <mutex>
 #include <optional>
 #include <string_view>
+#include <utility>
 #include <Access/AccessControl.h>
 #include <Access/Credentials.h>
 #include <Client/SecondaryQuerySettings.h>
@@ -2787,11 +2788,15 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
         }
     }
 
-    /// Per query settings are also passed via TCP. Their values are parsed after the interserver hash check.
+    /// Per query settings are also passed via TCP. In interserver mode their values are parsed after the hash check.
+    Settings passed_settings;
     UnparsedSettingsChanges passed_settings_unparsed;
     if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS)
     {
-        passed_settings_unparsed = Settings::readUnparsed(header_in);
+        if (is_interserver_mode)
+            passed_settings_unparsed = Settings::readUnparsed(header_in);
+        else
+            passed_settings.read(header_in);
     }
     else
     {
@@ -2972,9 +2977,9 @@ void TCPHandler::processQuery(std::shared_ptr<QueryState> & state)
     else if (client_info.interface == ClientInfo::Interface::TCP_INTERSERVER)
         client_info.interface = ClientInfo::Interface::TCP;
 
-    /// The peer is authenticated, so the values of the settings can be parsed.
-    Settings passed_settings;
-    passed_settings.applyUnparsed(passed_settings_unparsed);
+    /// The peer is authenticated, so the values of the settings can be parsed. The raw values are freed after it.
+    if (is_interserver_mode)
+        passed_settings.applyUnparsed(std::exchange(passed_settings_unparsed, {}));
 
     /// `client_info` is what the upstream sent us about itself; the parallel-replicas protocol
     /// version, however, is negotiated at hello time per-connection — not over the wire as part of
