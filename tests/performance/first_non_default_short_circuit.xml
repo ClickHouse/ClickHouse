@@ -35,7 +35,7 @@
         FROM numbers(3000000)
     </query>
 
-    <!-- Masking half the rows costs more than these numeric conversions. -->
+    <!-- Half the rows need a cheap numeric conversion. -->
     <query>
         SELECT sum(firstNonDefault(toUInt32(number % 2), toUInt32(number % 3)))
         FROM numbers(50000000)
