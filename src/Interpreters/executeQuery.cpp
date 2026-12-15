@@ -2682,10 +2682,8 @@ static void checkQueryIsAllowedOnIntrospectionPort(const IAST & ast, const Conte
             ASTSystemQuery::typeToString(system_query->type));
 }
 
-/// Throws if the `http_response_headers` setting is invalid.
-static void fillHTTPResponseHeaders(const Settings & settings, QueryResultDetails & result_details)
+void fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDetails & result_details)
 {
-    const Map & additional_http_headers = settings[Setting::http_response_headers].value;
     for (const auto & key_value : additional_http_headers)
     {
         if (key_value.getType() != Field::Types::Tuple
@@ -3280,7 +3278,7 @@ static BlockIO executeQueryImpl(
             }
 
             if (client_interface == ClientInfo::Interface::HTTP && !internal)
-                fillHTTPResponseHeaders(settings, result_details);
+                fillHTTPResponseHeaders(settings[Setting::http_response_headers].value, result_details);
 
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
 

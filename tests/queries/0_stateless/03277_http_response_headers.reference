@@ -32,3 +32,11 @@ BAD_ARGUMENTS
 An error response carries no custom headers:
 0
 0
+An invalid SET does not change the session:
+BAD_ARGUMENTS
+1
+1
+0
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+4

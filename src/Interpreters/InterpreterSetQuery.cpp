@@ -9,6 +9,7 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterSetQuery.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
+#include <Interpreters/executeQuery.h>
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTExplainQuery.h>
@@ -39,6 +40,7 @@ namespace Setting
     extern const SettingsDefaultTableEngine default_temporary_table_engine;
     extern const SettingsString input_format;
     extern const SettingsString format;
+    extern const SettingsMap http_response_headers;
 }
 
 namespace
@@ -93,6 +95,16 @@ BlockIO InterpreterSetQuery::execute()
     /// Checked before anything is applied, so that a violation leaves the whole statement without effect.
     getContext()->checkSettingsConstraintsForSettingsReset(ast.default_settings, changes, SettingSource::QUERY);
     auto session_context = getContext()->getSessionContext();
+    /// An invalid value would fail every later HTTP query of the session, including the `SET` that resets it.
+    if (getContext()->getClientInfo().interface == ClientInfo::Interface::HTTP
+        && (changes.tryGet("http_response_headers") || changes.tryGet("profile")))
+    {
+        auto scratch_context = Context::createCopy(session_context);
+        scratch_context->applySettingsChanges(changes);
+        scratch_context->resetSettingsToDefaultValue(ast.default_settings);
+        QueryResultDetails result_details;
+        fillHTTPResponseHeaders(scratch_context->getSettingsRef()[Setting::http_response_headers].value, result_details);
+    }
     session_context->applySettingsChanges(changes);
     session_context->addQueryParameters(NameToNameMap{ast.query_parameters.begin(), ast.query_parameters.end()});
     session_context->resetSettingsToDefaultValue(ast.default_settings);

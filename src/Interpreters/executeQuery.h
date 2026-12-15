@@ -26,6 +26,7 @@ class IOutputFormat;
 struct QueryStatusInfo;
 struct QueryPlanAndSets;
 struct Settings;
+struct Map;
 
 struct QueryResultDetails
 {
@@ -51,6 +52,10 @@ struct QueryResultDetails
     /// executed with `QueryFlags::collect_result_column_origins`, and empty if they are unknown.
     ResultColumnOrigins result_column_origins = {};
 };
+
+/// Adds the headers of a value of the `http_response_headers` setting to `result_details`.
+/// Throws BAD_ARGUMENTS if they are not valid HTTP headers.
+void fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDetails & result_details);
 
 using SetResultDetailsFunc = std::function<void(const QueryResultDetails &)>;
 using HandleExceptionInOutputFormatFunc = std::function<void(IOutputFormat & output_format, const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings)>;
