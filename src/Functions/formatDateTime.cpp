@@ -23,7 +23,6 @@
 #include <IO/WriteHelpers.h>
 
 #include <Common/Concepts.h>
-#include <Common/memcpySmall.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <base/TypeList.h>
@@ -185,7 +184,7 @@ public:
         dest += shift;
         if constexpr (with_trailing_literal)
         {
-            memcpySmallAllowReadWriteOverflow15(dest, trailing_literal.data(), trailing_literal_size);
+            memcpy(dest, trailing_literal.data(), max_trailing_literal_size);
             dest += trailing_literal_size;
         }
         dest += extra_shift;
