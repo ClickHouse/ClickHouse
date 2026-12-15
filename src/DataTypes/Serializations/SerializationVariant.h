@@ -171,7 +171,7 @@ public:
     static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
-    static VectorWithMemoryTracking<std::pair<size_t, bool>> getVariantsDeserializeTextAttempts(const DataTypes & variant_types);
+    static VectorWithMemoryTracking<std::pair<size_t, bool>> getVariantsDeserializeTextAttempts(const DataTypes & variant_types, bool saturate_time_on_overflow);
 
     friend SerializationVariantElement;
     friend SerializationVariantElementNullMap;
@@ -277,6 +277,8 @@ private:
     /// to try it with: within one nesting depth, variants holding `Time` or `Time64` take an out-of-range integer only if no variant
     /// of that depth accepts it.
     VectorWithMemoryTracking<std::pair<size_t, bool>> deserialize_text_attempts;
+    /// The attempts when the caller does not allow saturation: each variant once, as a retry would repeat its first attempt.
+    VectorWithMemoryTracking<std::pair<size_t, bool>> deserialize_text_attempts_without_saturation;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };

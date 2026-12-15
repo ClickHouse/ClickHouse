@@ -109,7 +109,8 @@ SerializationVariant::SerializationVariant(
     : variant_types(variant_types_.begin(), variant_types_.end())
     , variant_serializations(variant_serializations_)
     , variant_names(variant_names_)
-    , deserialize_text_attempts(getVariantsDeserializeTextAttempts(variant_types_))
+    , deserialize_text_attempts(getVariantsDeserializeTextAttempts(variant_types_, true))
+    , deserialize_text_attempts_without_saturation(getVariantsDeserializeTextAttempts(variant_types_, false))
     , variant_name(variant_name_)
 {
 }
@@ -1130,7 +1131,7 @@ VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTex
     return order;
 }
 
-VectorWithMemoryTracking<std::pair<size_t, bool>> SerializationVariant::getVariantsDeserializeTextAttempts(const DataTypes & variant_types)
+VectorWithMemoryTracking<std::pair<size_t, bool>> SerializationVariant::getVariantsDeserializeTextAttempts(const DataTypes & variant_types, bool saturate_time_on_overflow)
 {
     VectorWithMemoryTracking<std::pair<size_t, bool>> attempts;
     VectorWithMemoryTracking<size_t> time_variants;
@@ -1153,8 +1154,8 @@ VectorWithMemoryTracking<std::pair<size_t, bool>> SerializationVariant::getVaria
         }
 
         bool has_time = hasTimeType(*variant_types[global_discr]);
-        attempts.emplace_back(global_discr, !has_time);
-        if (has_time)
+        attempts.emplace_back(global_discr, saturate_time_on_overflow && !has_time);
+        if (has_time && saturate_time_on_overflow)
             time_variants.push_back(global_discr);
     }
     retry_time_variants();
@@ -1171,9 +1172,10 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
-    for (const auto & [global_discr, saturate_time_on_overflow] : deserialize_text_attempts)
+    const auto & attempts = settings.saturate_time_on_overflow ? deserialize_text_attempts : deserialize_text_attempts_without_saturation;
+    for (const auto & [global_discr, saturate_time_on_overflow] : attempts)
     {
-        modified_settings.saturate_time_on_overflow = saturate_time_on_overflow && settings.saturate_time_on_overflow;
+        modified_settings.saturate_time_on_overflow = saturate_time_on_overflow;
         ReadBufferFromString variant_buf(field);
         auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
         size_t prev_size = variant_column.size();
@@ -1552,6 +1554,7 @@ size_t SerializationVariant::allocatedBytes() const
         bytes += name.capacity();
     bytes += variant_types.capacity() * sizeof(DataTypePtr);
     bytes += deserialize_text_attempts.capacity() * sizeof(std::pair<size_t, bool>);
+    bytes += deserialize_text_attempts_without_saturation.capacity() * sizeof(std::pair<size_t, bool>);
     bytes += variant_name.capacity();
     return bytes;
 }

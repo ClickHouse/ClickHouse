@@ -56,6 +56,8 @@ SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Map(Strin
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(UUID), Array(Time))', '{"v":[1700000000]}');
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(Variant(Time)), Array(String))', '{"v":[1700000000]}');
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(String), Array(Variant(Int8, Time)))', '{"v":[1700000000]}');
+-- The parsing work must not double with each nested Variant.
+SELECT toString(v) FROM format(JSONEachRow, concat('v ', repeat('Variant(Array(', 40), 'Time', repeat('))', 40)), concat('{"v":', repeat('[', 40), '1700000000', repeat(']', 40), '}'));
 SELECT toString(v), variantType(v) FROM format(TSV, 'v Variant(String, Time)', '1700000000');
 SET input_format_json_read_numbers_as_strings = 0;
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(String, Time)', '{"v":42}\n{"v":1700000000}\n{"v":-1700000000}') ORDER BY 1;
