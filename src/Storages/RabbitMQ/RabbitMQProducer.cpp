@@ -9,8 +9,6 @@
 namespace DB
 {
 
-static const auto FINISH_PRODUCER_NUM_TRIES = 50;
-
 namespace ErrorCodes
 {
     extern const int ABORTED;
@@ -57,7 +55,7 @@ void RabbitMQProducer::finishImpl()
     if (query_status)
         query_status->throwIfKilled();
     if (!publish_error.empty())
-        throw Exception(ErrorCodes::CANNOT_CONNECT_RABBITMQ, "{}", publish_error);
+        throw Exception(publish_error_code ? publish_error_code : ErrorCodes::CANNOT_CONNECT_RABBITMQ, "{}", publish_error);
 }
 
 void RabbitMQProducer::produce(const String & message, size_t, const Columns &, size_t)
@@ -100,7 +98,20 @@ void RabbitMQProducer::startProducingTaskLoop()
 
         if (query_status && query_status->isKilled())
             break;
-        publish_error = publisher->publishStep(payloads);
+        try
+        {
+            publish_error = publisher->publishStep(payloads);
+        }
+        catch (const Exception & e)
+        {
+            /// The task runs in a schedule pool, which would only log the exception: it fails the INSERT instead.
+            publish_error = e.message();
+            publish_error_code = e.code();
+        }
+        catch (...)
+        {
+            publish_error = getCurrentExceptionMessage(false);
+        }
         if (!publish_error.empty())
             break;
     }
@@ -113,20 +124,9 @@ void RabbitMQProducer::startProducingTaskLoop()
         return;
     }
 
-    size_t try_num = 0;
-    while (++try_num <= FINISH_PRODUCER_NUM_TRIES)
-    {
-        int res = publisher->iterateEventLoop();
-        if (!res)
-            break;
-        LOG_TEST(log, "Waiting for pending callbacks to finish (count: {}, try: {})", res, try_num);
-    }
-
     /// All messages are confirmed, so the next insert can continue on the same channel.
     if (!shutdown_called.load() && publisher->isReusable())
         can_reuse_publisher = true;
-    else
-        publisher->closeChannel();
 }
 
 }

@@ -77,6 +77,10 @@ public:
     /// Returns the ID of the authenticated user, or `std::nullopt` before the authentication.
     std::optional<UUID> getUserID() const { return user_id; }
 
+    /// Returns the name of the session context's user, which `EXECUTE AS` may have switched from the authenticated user,
+    /// or `std::nullopt` if that user no longer exists.
+    std::optional<String> tryGetSessionUserName() const;
+
     /// Modify the session's ClientInfo.
     void setClientInfo(const ClientInfo & client_info);
     void setClientName(const String & client_name);
@@ -84,6 +88,8 @@ public:
     void setClientVersion(UInt64 client_version_major, UInt64 client_version_minor, UInt64 client_version_patch, unsigned client_tcp_protocol_version);
     void setClientConnectionId(uint32_t connection_id);
     void setHTTPClientInfo(const Poco::Net::HTTPRequest & request);
+    /// The server name that the client asked for in the SNI extension of the TLS handshake of this connection.
+    void setTLSServerNameIndication(const String & tls_sni);
     void setForwardedFor(const String & forwarded_for);
     void setQuotaClientKey(const String & quota_key);
     void setConnectionClientVersion(UInt64 client_version_major, UInt64 client_version_minor, UInt64 client_version_patch, unsigned client_tcp_protocol_version);
