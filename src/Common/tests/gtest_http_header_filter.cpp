@@ -1,9 +1,9 @@
+#include <Common/Config/ConfigHelper.h>
 #include <Common/HTTPHeaderFilter.h>
 #include <IO/HTTPHeaderEntries.h>
 #include <Common/Exception.h>
 #include <Poco/Util/XMLConfiguration.h>
 #include <gtest/gtest.h>
-#include <sstream>
 
 using namespace DB;
 
@@ -12,8 +12,7 @@ namespace
 
 Poco::AutoPtr<Poco::Util::XMLConfiguration> configFromXML(const std::string & xml)
 {
-    std::istringstream stream(xml);
-    return new Poco::Util::XMLConfiguration(stream);
+    return ConfigHelper::createFromXMLString(xml);
 }
 
 /// HTTPHeaderFilter holds a std::mutex, so it is neither copyable nor movable;
