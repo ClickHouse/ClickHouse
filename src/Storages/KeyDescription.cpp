@@ -9,8 +9,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnFunction.h>
 #include <Functions/FunctionsMiscellaneous.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
-#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Functions/IFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTFunction.h>
@@ -327,9 +325,6 @@ KeyDescription KeyDescription::getKeyFromAST(
 
     {
         auto expr = result.expression_list_ast->clone();
-        /// Expanded here too, so `collectResultSettings` sees the functions in a body.
-        if (!UserDefinedSQLFunctionFactory::instance().empty())
-            UserDefinedSQLFunctionVisitor::visit(expr, context);
         auto all_columns = VirtualColumnUtils::getColumnsWithVirtualsForAnalysis(columns, virtuals);
         /// Build the analyzer DAG once: `analyzeExpressionToActionsDAG` runs
         /// `buildSetInplace` for any `IN (subquery)` set, so calling it twice
