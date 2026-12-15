@@ -567,7 +567,6 @@ void Reader::ensureColumnChunks(const ColumnIndices & column_indices)
         if (column_idx < cached_column_chunks.size() && cached_column_chunks[column_idx])
         {
             column_chunks[column_idx] = cached_column_chunks[column_idx];
-            /// For the readers that come after the cache dropped the cell.
             if (shared && (column_idx >= shared->size() || !(*shared)[column_idx]))
             {
                 if (column_idx >= shared->size())
@@ -1646,7 +1645,7 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
                 key_condition_column_ranges.push_back({.idx = idx, .ranges = {}, .bytes = 0});
     size_t key_condition_column_ranges_bytes = 0;
     const size_t num_row_groups = file_metadata().row_groups.size();
-    /// With the row group index, only the selected row groups are visited, unless the ranges of all of them are recorded.
+    /// Recording the key condition ranges needs all row groups.
     const VectorWithMemoryTracking<size_t> * first_rows
         = row_groups_to_read.has_value() && !record_key_condition_ranges ? getFirstRows() : nullptr;
     VectorWithMemoryTracking<size_t> selected_row_groups;

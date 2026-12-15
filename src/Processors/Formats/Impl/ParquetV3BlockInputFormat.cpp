@@ -192,7 +192,7 @@ void ParquetV3BlockInputFormat::prefetch()
         return;
     if (need_only_count)
     {
-        /// Holds the footer while the previous bucket of the file is still read, as an ordinary reader does.
+        /// Holds the footer while the previous bucket of the file is still read.
         if (buckets_to_read && usesSharedFooter())
             acquireSharedFileFooter();
         return;
@@ -517,7 +517,6 @@ Chunk ParquetV3BlockInputFormat::read()
         const auto row_group_selection = rowGroupSelection();
         if (shared_file_footer && !std::holds_alternative<std::monostate>(row_group_selection))
         {
-            /// The row group index of the file: O(selected row groups) instead of a walk over all of them.
             auto & shared = *shared_file_footer->column_chunks;
             const auto * range = std::get_if<Parquet::RowGroupByteRange>(&row_group_selection);
             const auto selected_row_groups = range

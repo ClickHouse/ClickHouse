@@ -282,7 +282,6 @@ Parquet::SharedFileFooterPtr ParquetMetadataCache::findSharedFooter(const Parque
 Parquet::SharedFileFooterPtr ParquetMetadataCache::registerSharedFooter(
     const ParquetMetadataCacheKey & key, std::shared_ptr<const Parquet::FileFooter> footer, UInt64 footer_memory_bytes)
 {
-    /// Owned by the readers that hold it, like the column chunks shared by the readers of a split file.
     auto new_shared = std::make_shared<const Parquet::SharedFileFooter>(std::move(footer));
     /// The map outlives the queries.
     ServerOwnedMemoryScope not_charged_to_query_or_user;
