@@ -37,9 +37,7 @@ namespace
     Int64 toTicks(DateTime64 timestamp) { return timestamp.value; }
 }
 
-/// Keeps the last sample of each interval `(k * interval, (k + 1) * interval]` counted from the Unix epoch,
-/// as the deduplication of VictoriaMetrics does, see
-/// https://github.com/VictoriaMetrics/VictoriaMetrics/blob/eeff96204e1a26f5a797f8b4523fa2ec30ccfd96/lib/storage/dedup.go#L35-L41
+/// Keeps the last sample of each interval `(k * interval, (k + 1) * interval]` counted from the Unix epoch.
 class FunctionTimeSeriesDownsampleSortedArray final : public IFunction
 {
 public:
