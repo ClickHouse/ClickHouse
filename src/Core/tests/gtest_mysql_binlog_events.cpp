@@ -668,6 +668,9 @@ TEST(MySQLBinaryJSON, EmptyAndNotFinite)
 
     /// A number: 1.5, and the ones which JSON does not have.
     EXPECT_EQ(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf8\x3f", 9)), "1.5");
+    /// The negative zero keeps its sign, as in the text of MySQL.
+    EXPECT_EQ(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\x00\x80", 9)), "-0.0");
+    EXPECT_EQ(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\x00\x00", 9)), "0.0");
     EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf8\x7f", 9)), Exception);
     EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf0\x7f", 9)), Exception);
     EXPECT_THROW(convert(std::string_view("\x0b\x00\x00\x00\x00\x00\x00\xf0\xff", 9)), Exception);

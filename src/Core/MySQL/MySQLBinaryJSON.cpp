@@ -547,7 +547,8 @@ void writeDoubleAsMySQL(Float64 value, WriteBuffer & out)
     double_conversion::DoubleToStringConverter::DoubleToAscii(
         value, double_conversion::DoubleToStringConverter::SHORTEST, 0, digits, sizeof(digits), &negative, &length, &point);
 
-    if (negative && value != 0)
+    /// MySQL keeps the sign of the negative zero in the text of a `JSON` value (`-0.0`).
+    if (negative)
         out.write('-');
 
     /// The same choice between the notations as in `my_gcvt` of MySQL with the widest field:
