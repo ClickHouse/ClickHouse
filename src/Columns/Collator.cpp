@@ -635,6 +635,15 @@ int Collator::compare(const char * str1, size_t length1, const char * str2, size
 #endif
 }
 
+const std::array<unsigned char, 256> & Collator::getPrimaryRanks() const
+{
+#if USE_ICU
+    return ranks->primary;
+#else
+    throw DB::Exception(DB::ErrorCodes::SUPPORT_IS_DISABLED, "Collations support is disabled, because ClickHouse was built without ICU library");
+#endif
+}
+
 const std::string & Collator::getLocale() const
 {
     return locale;

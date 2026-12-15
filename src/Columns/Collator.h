@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <optional>
 #include <string>
 
@@ -46,6 +47,9 @@ public:
     ~Collator();
 
     int compare(const char * str1, size_t length1, const char * str2, size_t length2) const;
+
+    /// Unconditional primary ranks by byte. Zero means the byte cannot decide a comparison here.
+    [[nodiscard]] const std::array<unsigned char, 256> & getPrimaryRanks() const;
 
     [[nodiscard]] const std::string & getLocale() const;
 

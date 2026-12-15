@@ -2,11 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <limits>
 #include <utility>
 
 #include <base/StringViewHash.h>
 #include <base/memcmpSmall.h>
 #include <base/unaligned.h>
+#include <Columns/Collator.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
@@ -393,9 +396,51 @@ void TopKAggregationHeapBase::fillSkipBitmap(size_t begin, size_t end)
     /// `compareColumn` has no collation.
     if (rejected_keys)
     {
-        rejected_keys->fill(
-            assert_cast<const ColumnString &>(*batch_columns[0]), bitmap, begin, end,
-            [this](size_t row) { return aboveBoundaryImpl<true>(row); });
+        const auto & column = assert_cast<const ColumnString &>(*batch_columns[0]);
+        const auto boundary = boundaryColumn().getDataAt(boundaryRow());
+        const auto & collator = *collators[0];
+        const auto & ranks = collator.getPrimaryRanks();
+        const int direction = directions[0];
+
+        /// Only a difference in primary weights can decide the order here. Mask off the ASCII case bit
+        /// at positions where changing that bit preserves the primary rank. Stop before the first byte
+        /// whose weight might depend on context. Identical primary prefixes still need the full comparison.
+        UInt64 prefix = 0;
+        UInt64 mask = 0;
+        std::array<unsigned char, sizeof(prefix)> boundary_ranks{};
+        for (size_t i = 0; i < std::min(boundary.size(), sizeof(prefix)); ++i)
+        {
+            const auto byte = static_cast<unsigned char>(boundary[i]);
+            const auto rank = ranks[byte];
+            if (!rank)
+                break;
+            boundary_ranks[i] = rank;
+            prefix |= UInt64{byte} << (8 * i);
+            mask |= (rank == ranks[byte ^ 0x20] ? 0xDFULL : 0xFFULL) << (8 * i);
+        }
+
+        rejected_keys->fill(column, bitmap, begin, end, [&](size_t row)
+        {
+            const auto key = column.getDataAt(row);
+            /// `ColumnString` pads the last key. Ignore bytes past the end of a shorter key and let
+            /// `Collator::compare` enforce the ICU length limit for either oversized string.
+            if (!key.empty() && std::max(key.size(), boundary.size()) <= std::numeric_limits<Int32>::max())
+            {
+                const auto diff = (unalignedLoadLittleEndian<UInt64>(key.data()) ^ prefix) & mask;
+                const size_t pos = static_cast<size_t>(std::countr_zero(diff)) / 8;
+                if (diff && pos < key.size())
+                {
+                    const auto rank = ranks[static_cast<unsigned char>(key[pos])];
+                    if (rank && rank != boundary_ranks[pos])
+                    {
+                        const bool rejected = direction > 0 ? rank > boundary_ranks[pos] : rank < boundary_ranks[pos];
+                        chassert(rejected == (direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0));
+                        return rejected;
+                    }
+                }
+            }
+            return direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0;
+        });
         return;
     }
     if (has_collators)
