@@ -22,6 +22,34 @@ SELECT '-- sum at the limit';
 SELECT timeSeriesAvg(value), avg(value)
 FROM (SELECT arrayJoin([1.7976931348623157e308, 9e291, 9e291]) AS value);
 
+-- The mean is the largest number, and the rounding errors collected with it would push it over the limit.
+SELECT '-- mean at the limit';
+SELECT timeSeriesAvg(1.7976931348623157e308), timeSeriesAvg(-1.7976931348623157e308) FROM numbers(110);
+
+-- The rounding errors collected with the mean are needed for the last digit.
+SELECT '-- rounding errors of the mean';
+SELECT timeSeriesAvg(value)
+FROM (SELECT arrayJoin([1.7976931348623157e308, 1.7976931348623157e308, 1.7976931348623157e308, -1.7976931348623157e308]) AS value);
+
+-- The same 40 values are collected in 2, 3, 4, 5 and 7 partial states: the mean does not depend on the grouping.
+SELECT '-- grouping';
+SELECT uniqExact(mean), any(mean)
+FROM
+(
+    SELECT groups, timeSeriesAvgMerge(state) AS mean
+    FROM
+    (
+        SELECT groups, number % groups AS group_number, timeSeriesAvgState(value) AS state
+        FROM
+        (
+            SELECT arrayJoin([2, 3, 4, 5, 7]) AS groups, number, sipHash64(number) % 2000001 / 1. - 1e6 + 0.1 AS value
+            FROM numbers(40)
+        )
+        GROUP BY groups, group_number
+    )
+    GROUP BY groups
+);
+
 -- The sum of the two negative values overflows before the positive values are added.
 SELECT '-- mixed signs';
 SELECT timeSeriesAvg(value)

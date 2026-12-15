@@ -42,22 +42,38 @@ class KahanBabuskaNeumaierMean
     State state = State::Sum;
 
     /// Turns the sum of the values into their mean, together with the rounding errors it has collected.
-    void convertToMean()
+    inline void convertToMean()
     {
         if (state == State::Mean)
             return;
-        accumulated.scale(1.0 / static_cast<Float64>(count));
+        /// Divided, like in Prometheus, and not multiplied by `1 / count`, which rounds twice.
+        const Float64 values_count = static_cast<Float64>(count);
+        accumulated.sum /= values_count;
+        accumulated.compensation /= values_count;
         state = State::Mean;
     }
 
     /// Adds a value to the mean: the mean of the earlier values is weighted by their share of the new count.
-    void addToMean(Float64 value)
+    inline void addToMean(Float64 value)
     {
         chassert(state == State::Mean);
         ++count;
         const Float64 new_count = static_cast<Float64>(count);
         accumulated.scale((new_count - 1) / new_count);
         accumulated.add(value / new_count);
+    }
+
+    /// The mean corrected by the rounding errors it has collected. The mean of finite values is never beyond the largest
+    /// `Float64`, but the correction can push a mean at that limit over it: the result is then the largest number of
+    /// the same sign. Prometheus returns an infinite value in this case.
+    [[nodiscard]] Float64 getCompensatedMean() const
+    {
+        chassert(state == State::Mean);
+        const Float64 compensated_mean = accumulated.get();
+        if (std::isinf(compensated_mean) && std::isfinite(accumulated.sum)) [[unlikely]]
+            return std::copysign(std::numeric_limits<Float64>::max(), compensated_mean);
+        else
+            return compensated_mean;
     }
 
 public:
@@ -80,7 +96,8 @@ public:
     }
 
     /// Merges the values of another accumulator. Prometheus only adds values one by one, so this rule is ours: it is
-    /// needed where partial results are combined, such as the states of an aggregate function.
+    /// needed where partial results are combined, such as the states of an aggregate function. When the sum of all
+    /// values does not fit, the last digits of the result can depend on the order of the two accumulators.
     void merge(const KahanBabuskaNeumaierMean & rhs)
     {
         if (rhs.count == 0)
@@ -120,12 +137,20 @@ public:
         if (count == 0)
             return std::numeric_limits<Float64>::quiet_NaN();
         else if (state == State::Mean)
-            return accumulated.get();
+            return getCompensatedMean();
         else
         {
-            /// Each part is divided on its own: the sum plus its compensation can be infinite where the mean is not.
             const Float64 values_count = static_cast<Float64>(count);
-            return accumulated.sum / values_count + accumulated.compensation / values_count;
+            const Float64 compensated_sum = accumulated.get();
+
+            /// The sum is divided as a whole, so that the result does not depend on how the values were grouped.
+            if (std::isfinite(compensated_sum)) [[likely]]
+                return compensated_sum / values_count;
+            else
+            {
+                /// The sum plus its compensation can be infinite where the mean is not, so each part is divided on its own.
+                return accumulated.sum / values_count + accumulated.compensation / values_count;
+            }
         }
     }
 
