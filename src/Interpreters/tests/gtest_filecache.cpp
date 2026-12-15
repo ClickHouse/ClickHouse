@@ -2074,10 +2074,10 @@ private:
         CountedReservation(ReservationPtr impl_, size_t & counter_) : impl(std::move(impl_)), counter(counter_) { counter += impl->getSize(); }
         ~CountedReservation() override { counter -= impl->getSize(); }
 
-        UInt64 getSize() const override { return impl->getSize(); }
-        std::optional<UInt64> getUnreservedSpace() const override { return impl->getUnreservedSpace(); }
-        DiskPtr getDisk(size_t i) const override { return impl->getDisk(i); }
-        Disks getDisks() const override { return impl->getDisks(); }
+        [[nodiscard]] UInt64 getSize() const override { return impl->getSize(); }
+        [[nodiscard]] std::optional<UInt64> getUnreservedSpace() const override { return impl->getUnreservedSpace(); }
+        [[nodiscard]] DiskPtr getDisk(size_t i) const override { return impl->getDisk(i); }
+        [[nodiscard]] Disks getDisks() const override { return impl->getDisks(); }
 
         void update(UInt64 new_size) override
         {
