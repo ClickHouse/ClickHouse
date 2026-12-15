@@ -9,6 +9,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --enable_database_overlay=1"
+
 dir=${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}
 src="${CLICKHOUSE_DATABASE}_src"
 ov="${CLICKHOUSE_DATABASE}_ov"
@@ -37,6 +39,7 @@ $CLICKHOUSE_LOCAL --path "$dir/1" -q "SELECT * FROM table_with_projectio" 2>&1 |
 
 echo "--- an Overlay database over the database of the table"
 $CLICKHOUSE_LOCAL --path "$dir/2" -q "
+    SET enable_database_overlay = 1;
     CREATE DATABASE d1;
     CREATE TABLE d1.source_table (b UInt32) ENGINE = MergeTree ORDER BY b;
     CREATE TABLE d1.table_with_projection (a UInt32, b UInt32, PROJECTION p (SELECT a, b WHERE b IN (SELECT b FROM d1.source_table) ORDER BY b)) ENGINE = MergeTree ORDER BY a;
