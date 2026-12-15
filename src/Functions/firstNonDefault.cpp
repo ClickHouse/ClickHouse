@@ -98,6 +98,7 @@ struct FirstNonDefaultRows
 {
     size_t argument = 0;
     IColumn::Offsets indices;
+    IColumn::Filter second_argument_mask;
 };
 
 FirstNonDefaultRows executeLazyArguments(ColumnsWithTypeAndName & arguments, size_t last_lazy_argument, size_t input_rows_count)
@@ -143,6 +144,9 @@ FirstNonDefaultRows executeLazyArguments(ColumnsWithTypeAndName & arguments, siz
         else
             maskedExecute(arguments[i + 1], unresolved);
     }
+
+    if (arguments.size() == 2)
+        first.second_argument_mask = std::move(unresolved);
     return first;
 }
 
@@ -250,6 +254,15 @@ public:
         if (input_rows_count == 0)
             return result_col;
 
+        /// The mask selects the result directly if casting the second argument preserves its default.
+        /// Widening a number preserves zero, but casting it to `Nullable` would produce zero instead of `NULL`.
+        if (!first_rows.second_argument_mask.empty()
+            && (arguments[1].type->equals(*result_type) || (isNativeNumber(*arguments[1].type) && isNativeNumber(*result_type))))
+        {
+            result_col->insertFromEither(*casted_columns[1], false, *casted_columns[0], false, first_rows.second_argument_mask);
+            return result_col;
+        }
+
         /// A value is "falsey" if it is the default of the ORIGINAL argument's type (NULL for Nullable).
         VectorWithMemoryTracking<ColumnPtr> default_probes(num_columns);
         auto get_default_probe = [&](size_t arg_idx) -> const IColumn &
@@ -259,7 +272,8 @@ public:
             return *default_probes[arg_idx];
         };
 
-        auto & [first, non_default_rows] = first_rows;
+        auto & first = first_rows.argument;
+        auto & non_default_rows = first_rows.indices;
         for (; non_default_rows.empty() && first < num_columns; ++first)
         {
             size_t num_defaults = get_default_probe(first).getNumberOfDefaultRows();

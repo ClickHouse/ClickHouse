@@ -4,6 +4,11 @@
         <short_circuit_function_evaluation>enable</short_circuit_function_evaluation>
     </settings>
 
+    <create_query>CREATE TABLE first_non_default_casts (a UInt32, b Float64) ENGINE = Memory</create_query>
+    <fill_query>
+        INSERT INTO first_non_default_casts SELECT number % 2, number % 3 FROM numbers(50000000)
+    </fill_query>
+
     <!-- Hash every row for a stable measurement when the regex is skipped entirely. -->
     <query>
         SELECT sum(firstNonDefault(
@@ -44,9 +49,14 @@
         FROM numbers(50000000)
     </query>
 
+    <!-- Keep the potentially throwing cast lazy and measure the cost of selecting its rows. -->
+    <query>SELECT sum(firstNonDefault(a, toUInt32(b))) FROM first_non_default_casts</query>
+
     <!-- Division with a variable divisor on the rows where the first argument is default. -->
     <query>
         SELECT sum(firstNonDefault(toUInt64(number % 2), intDiv(toUInt64(50000000), number + 1)))
         FROM numbers(50000000)
     </query>
+
+    <drop_query>DROP TABLE IF EXISTS first_non_default_casts</drop_query>
 </test>
