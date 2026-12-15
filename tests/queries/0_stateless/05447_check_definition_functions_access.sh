@@ -23,6 +23,7 @@ $CLICKHOUSE_CLIENT -q "
     GRANT CREATE DATABASE ON ${db}_pg.* TO $user;
     CREATE TABLE $db.src (s String) ENGINE = MergeTree ORDER BY demangle(s);
     CREATE TABLE $db.dst (s String, d DateTime) ENGINE = MergeTree ORDER BY s;
+    CREATE TABLE $db.lw (s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
     CREATE MATERIALIZED VIEW $db.mv_dst ENGINE = MergeTree ORDER BY s AS SELECT s FROM $db.dst;
     CREATE TABLE $db.dict_src (id UInt64, value UInt64) ENGINE = MergeTree ORDER BY id;
     CREATE DICTIONARY $db.dict (id UInt64, value UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'dict_src' DB '$db')) LAYOUT(FLAT()) LIFETIME(0);
@@ -35,7 +36,7 @@ function run()
 {
     echo "$1"
     local output
-    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 --enable_database_materialized_postgresql 1 -q "$2" 2>&1)
+    if output=$($CLICKHOUSE_CLIENT --user "$user" --allow_introspection_functions 1 --enable_database_materialized_postgresql 1 --allow_experimental_lightweight_update 1 -q "$2" 2>&1)
     then
         echo 'OK'
     elif grep -q -E 'necessary to have the grant (demangle|dictGet|SELECT)(\([^)]*\))? ON' <<< "$output"
@@ -61,6 +62,13 @@ run "ALTER ON CLUSTER ADD INDEX" "ALTER TABLE $db.dst ON CLUSTER test_shard_loca
 run "ALTER ON CLUSTER MODIFY TTL" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d + toIntervalDay(length(demangle(s)))"
 run "ALTER ON CLUSTER ADD COLUMN" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD COLUMN x String DEFAULT demangle(s)"
 run "ALTER ON CLUSTER ADD PROJECTION INDEX" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost ADD PROJECTION p INDEX demangle(s) TYPE basic()"
+# The hosts of `ON CLUSTER` run mutations without the user.
+run "ALTER ON CLUSTER UPDATE" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost UPDATE s = demangle(s) WHERE 1"
+run "ALTER ON CLUSTER DELETE" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost DELETE WHERE demangle(s) != ''"
+run "ALTER ON CLUSTER DROP PARTITION" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost DROP PARTITION tuple(demangle('a'))"
+run "ON CLUSTER lightweight DELETE" "DELETE FROM $db.dst ON CLUSTER test_shard_localhost WHERE demangle(s) != ''"
+run "ON CLUSTER lightweight DELETE through a SQL UDF" "DELETE FROM $db.dst ON CLUSTER test_shard_localhost WHERE ${db}_demangle(s) != ''"
+run "ON CLUSTER lightweight UPDATE" "UPDATE $db.lw ON CLUSTER test_shard_localhost SET s = demangle(s) WHERE 1"
 # `GROUP BY` keys and `SET` assignments of a TTL are not in `children` of the AST.
 run "ON CLUSTER TTL GROUP BY SET" "CREATE TABLE $db.t_ttl ON CLUSTER test_shard_localhost (s String, d DateTime, x String) ENGINE = MergeTree ORDER BY s TTL d GROUP BY s SET x = any(demangle(x))"
 run "ALTER ON CLUSTER MODIFY TTL GROUP BY SET" "ALTER TABLE $db.dst ON CLUSTER test_shard_localhost MODIFY TTL d GROUP BY s SET d = max(d + length(demangle(s)))"

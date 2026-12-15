@@ -711,7 +711,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (!UserDefinedSQLFunctionFactory::instance().empty())
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
-    /// Check the functions of the definition before the handoff to `ON CLUSTER` or the `Replicated` database.
+    /// Check the functions of the commands before the handoff to `ON CLUSTER` or the `Replicated` database.
     checkDefinitionFunctionsAccess(query_ptr->as<const ASTAlterQuery &>(), getContext());
 
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])

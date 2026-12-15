@@ -1,6 +1,8 @@
 #include <Interpreters/checkDefinitionFunctionsAccess.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
@@ -165,7 +167,20 @@ void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPt
         checkExpression(command.order_by, context);
         checkExpression(command.sample_by, context);
         checkExpression(command.ttl, context);
+        checkExpression(command.predicate, context);
+        checkExpression(command.update_assignments, context);
+        checkExpression(command.partition, context);
+        checkExpression(command.partitions, context);
     }
+}
+
+void checkQueryFunctionsAccess(const ASTPtr & query, const ContextPtr & context)
+{
+    /// Expand UDFs in a copy: the hosts receive the query as written.
+    ASTPtr expanded = query->clone();
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(expanded, context);
+    checkExpression(expanded.get(), context);
 }
 
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Interpreters/Context_fwd.h>
+#include <Parsers/IAST_fwd.h>
 
 namespace DB
 {
@@ -13,7 +14,10 @@ class ASTAlterQuery;
 /// replicas do not run as the user.
 void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const ContextPtr & context);
 
-/// Same for `ALTER`, except mutation commands and the query of `MODIFY QUERY`, which is analyzed with the user's context.
+/// Same for the commands of `ALTER`. Skips the query of `MODIFY QUERY`: `checkModifyQueryAccess` analyzes it.
 void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPtr & context);
+
+/// Same for all the expressions of `query`, after UDF expansion in a copy. For a lightweight `DELETE` or `UPDATE` with `ON CLUSTER`.
+void checkQueryFunctionsAccess(const ASTPtr & query, const ContextPtr & context);
 
 }

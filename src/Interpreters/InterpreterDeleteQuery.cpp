@@ -17,6 +17,7 @@
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/checkDefinitionFunctionsAccess.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserUpdateQuery.h>
@@ -213,6 +214,9 @@ BlockIO InterpreterDeleteQuery::execute()
         /// derives its delete mode and its own storage-check relaxation from its own settings.
         if (!delete_query.cluster.empty())
         {
+            /// Check the functions of the query before the handoff: the hosts run it without the user.
+            checkQueryFunctionsAccess(query_ptr, getContext());
+
             /// Substitute the database into table functions that use the current database implicitly, e.g.
             /// `merge('tables_regexp')`, before `executeDDLQueryOnCluster` replaces `currentDatabase()` with
             /// the database of the session. The table identifiers are qualified on each host instead.
