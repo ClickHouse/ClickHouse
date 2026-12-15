@@ -21,7 +21,7 @@ ColumnsWithTypeAndName makeStringBlock(std::vector<String> values)
     auto col = ColumnString::create();
     for (const auto & v : values)
         col->insert(v);
-    return {{std::move(col), DB::make_intrusive<DataTypeString>(), "s"}};
+    return {{std::move(col), std::make_shared<DataTypeString>(), "s"}};
 }
 
 /// Build a single-column ColumnsWithTypeAndName from a list of UInt64 values.
@@ -30,7 +30,7 @@ ColumnsWithTypeAndName makeUInt64Block(std::vector<UInt64> values)
     auto col = ColumnVector<UInt64>::create();
     for (auto v : values)
         col->insert(v);
-    return {{std::move(col), DB::make_intrusive<DataTypeUInt64>(), "n"}};
+    return {{std::move(col), std::make_shared<DataTypeUInt64>(), "n"}};
 }
 
 /// Build a two-column ColumnsWithTypeAndName (String, UInt64) from paired values.
@@ -44,8 +44,8 @@ ColumnsWithTypeAndName makeTwoColumnBlock(std::vector<std::pair<String, UInt64>>
         col_n->insert(n);
     }
     return {
-        {std::move(col_s), DB::make_intrusive<DataTypeString>(), "s"},
-        {std::move(col_n), DB::make_intrusive<DataTypeUInt64>(), "n"},
+        {std::move(col_s), std::make_shared<DataTypeString>(), "s"},
+        {std::move(col_n), std::make_shared<DataTypeUInt64>(), "n"},
     };
 }
 
@@ -111,7 +111,7 @@ TEST(FutureSetContentHash, MultiColumnRepeatedTypeOrderIndependent)
         auto col1 = ColumnString::create();
         auto col2 = ColumnString::create();
         for (const auto & [a, b] : rows) { col1->insert(a); col2->insert(b); }
-        auto type = DB::make_intrusive<DataTypeString>();
+        auto type = std::make_shared<DataTypeString>();
         return ColumnsWithTypeAndName{{std::move(col1), type, "s1"}, {std::move(col2), type, "s2"}};
     };
 
@@ -226,7 +226,7 @@ TEST(FutureSetContentHash, NullsFilteredWhenTransformNullInDisabled)
         }
         auto nullable = ColumnNullable::create(std::move(col), std::move(null_map));
         return ColumnsWithTypeAndName{
-            {std::move(nullable), DB::make_intrusive<DataTypeNullable>(DB::make_intrusive<DataTypeString>()), "s"}};
+            {std::move(nullable), std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "s"}};
     };
 
     /// transform_null_in = false: NULL rows are dropped, so {'a', NULL} == {'a'}

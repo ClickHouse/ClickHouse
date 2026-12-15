@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-parallel-replicas
+# Tags: no-fasttest, no-parallel
 # - no-fasttest: needs S3 (MinIO)
 # - no-parallel: other tests drop the query condition cache, which would remove the entries checked here
-# - no-parallel-replicas: asserts on `ProfileEvents` of the initial query, but with parallel replicas the replicas use the query condition cache
 
 # The Parquet reader does not apply TopN dynamic filtering to a file that does not store the sort
 # column. Such a file is read as without TopN, so a TopK read must still populate the query condition
@@ -27,9 +26,9 @@ ${CLICKHOUSE_CLIENT} --query "
 # A table, not a table function: the query condition cache is keyed by the table UUID.
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_05332_all (k Int64, v Int64) ENGINE = S3(s3_conn, filename = '${S3_DIR}/{a,b}.parquet', format = Parquet)"
 
-SETTINGS="use_query_condition_cache = 1, optimize_move_to_prewhere = 1,
+SETTINGS="use_query_condition_cache = 1, optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1,
     use_top_k_dynamic_filtering = 1, query_plan_max_limit_for_top_k_optimization = 1000,
-    input_format_parquet_filter_push_down = 1,
+    input_format_parquet_use_native_reader_v3 = 1, input_format_parquet_filter_push_down = 1,
     input_format_parquet_allow_missing_columns = 1, max_threads = 1, max_parsing_threads = 1"
 
 ${CLICKHOUSE_CLIENT} --log_comment "05332_top_k" --query "

@@ -18,8 +18,9 @@
 #include "Poco/Ascii.h"
 #include "Poco/TextConverter.h"
 #include "Poco/StringTokenizer.h"
-#include "Poco/Base64.h"
+#include "Poco/Base64Decoder.h"
 #include "Poco/UTF8Encoding.h"
+#include <sstream>
 
 
 namespace Poco {
@@ -94,18 +95,15 @@ void MessageHeader::read(std::istream& istr)
 	while (ch != eof && ch != '\r' && ch != '\n')
 	{
 		if (_fieldLimit > 0 && fields == _fieldLimit)
-			throw HTTPHeaderLimitException("Too many header fields");
+			throw MessageException("Too many header fields");
 		name.clear();
 		value.clear();
 		while (ch != eof && ch != ':' && ch != '\n' && name.length() < _nameLengthLimit) { name += ch; ch = buf.sbumpc(); }
 		if (ch == '\n') { ch = buf.sbumpc(); continue; } // ignore invalid header lines
-		// Any other character stops the name only at the limit.
-		if (ch != ':' && ch != eof) throw HTTPHeaderLimitException("Field name too long");
 		if (ch != ':') throw MessageException("Field name too long/no colon found");
 		if (ch != eof) ch = buf.sbumpc(); // ':'
 		while (ch != eof && Poco::Ascii::isSpace(ch) && ch != '\r' && ch != '\n') ch = buf.sbumpc();
 		while (ch != eof && ch != '\r' && ch != '\n' && value.length() < _valueLengthLimit) { value += ch; ch = buf.sbumpc(); }
-		if (ch != eof && ch != '\r' && ch != '\n') throw HTTPHeaderLimitException("Field value too long");
 		if (ch == '\r') ch = buf.sbumpc();
 		if (ch == '\n')
 			ch = buf.sbumpc();
@@ -114,7 +112,6 @@ void MessageHeader::read(std::istream& istr)
 		while (ch == ' ' || ch == '\t') // folding
 		{
 			while (ch != eof && ch != '\r' && ch != '\n' && value.length() < _valueLengthLimit) { value += ch; ch = buf.sbumpc(); }
-			if (ch != eof && ch != '\r' && ch != '\n') throw HTTPHeaderLimitException("Folded field value too long");
 			if (ch == '\r') ch = buf.sbumpc();
 			if (ch == '\n')
 				ch = buf.sbumpc();
@@ -313,25 +310,18 @@ void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, con
 	std::string encoding = toUpper(tokens[1]);
 	std::string text = tokens[2];
 
+	std::istringstream istr(text);
+
 	if (encoding == "B") 
 	{
 		// Base64 encoding.
-		tempout = Poco::base64Decode(text);
+		Base64Decoder decoder(istr);
+		for (char c; decoder.get(c); tempout += c) {}
 	}
 	else if (encoding == "Q") 
 	{
-		// Quoted encoding.
-		// Takes the next character of the text, if there is one, and otherwise leaves `c` as it is.
-		std::string::size_type pos = 0;
-		auto get = [&](char & c) -> bool
-		{
-			if (pos == text.size())
-				return false;
-			c = text[pos++];
-			return true;
-		};
-
-		for (char c; get(c);) 
+		// Quoted encoding.				
+		for (char c; istr.get(c);) 
 		{
 			if (c == '_') 
 			{
@@ -347,7 +337,7 @@ void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, con
 				std::string hex;
 				for (int i = 0; i < 2; i++) 
 				{
-					get(c);
+					istr.get(c);
 					hex += c;
 				}
 				hex = toUpper(hex);
