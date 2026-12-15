@@ -309,7 +309,7 @@ private:
 public:
     bool nextImpl() override;
 
-    /// Validate `Content-Range` on every ranged GET, including retries. A server may ignore a range
+    /// Validate `Content-Range` on every `206` response, including retries. A server may ignore a range
     /// starting at zero unless the caller requires exactly the requested bytes.
     void setExpectedRangeObjectSize(size_t size, bool require_exact_range_)
     {
