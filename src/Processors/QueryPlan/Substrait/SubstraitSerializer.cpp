@@ -960,7 +960,6 @@ constexpr bool QueryPlanOptimizationSettings::* substrait_compatible_optimizatio
     &QueryPlanOptimizationSettings::filter_push_down,
     &QueryPlanOptimizationSettings::propagate_predicate_across_join,
     &QueryPlanOptimizationSettings::fuse_filter_into_array_join,
-    &QueryPlanOptimizationSettings::lower_array_join_function,
     &QueryPlanOptimizationSettings::push_down_volume_reducing_functions,
     &QueryPlanOptimizationSettings::convert_outer_join_to_inner_join,
     &QueryPlanOptimizationSettings::convert_outer_join_to_inner_join_transitively,
