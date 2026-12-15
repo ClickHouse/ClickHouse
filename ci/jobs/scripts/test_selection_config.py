@@ -18,6 +18,9 @@ class SelectionConfig:
     # merge-queue check of the tests changed on `master` assumes no export is
     # older than its revision by more than this, and fails when one is.
     coverage_revision_lag_hours: int = 24
+    # The coverage export of a job is written this close to the end of the job
+    # (it is followed only by the upload of the job's results).
+    snapshot_job_end_slack_minutes: int = 30
     coverage_shards: int = 8
     min_exported_tests_per_shard: int = 100
     # Timestamps whose exported tests are counted per snapshot query.

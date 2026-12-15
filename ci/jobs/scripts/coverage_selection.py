@@ -404,26 +404,35 @@ def build_snapshot_revisions_query(snapshots, config=SELECTION_CONFIG):
     "snapshot_check_name", "commit_sha"}` rows. The aliases must not be the names
     of the columns they come from, or they would replace them in `WHERE`.
 
-    `checks_coverage_lines` has no commit. An export is stamped when its job
-    finishes, so its job is the last run of that check that started before the
-    export and at most `coverage_revision_lag_hours` earlier; its `checks` rows
-    have the commit. An empty `commit_sha` means no such job was found.
+    `checks_coverage_lines` has no commit. The export is written near the end of
+    its job and stamped with that time, so its job is the run of that check, at
+    most `coverage_revision_lag_hours` long, that started before the export and
+    ended within `snapshot_job_end_slack_minutes` after it (the job-level row,
+    `test_name = ''`, has the duration). Runs of the same check can overlap, so
+    matching by the end and not by the start time keeps a later run from being
+    credited with an earlier export. When no run or runs of several commits
+    match, `commit_sha` is empty: the revision is unknown.
     """
     if not snapshots:
         raise ValueError("Coverage snapshot is empty")
-    parts = [
-        f"""
+    parts = []
+    for s in snapshots:
+        export = f"toDateTime({sql_string(s['check_start_time'])}, 'UTC')"
+        parts.append(
+            f"""
         SELECT {sql_string(s["check_start_time"])} AS observed_at,
                {sql_string(s["check_name"])} AS snapshot_check_name,
-               argMax(commit_sha, check_start_time) AS commit_sha
+               if(uniqExact(commit_sha) = 1, any(commit_sha), '') AS commit_sha
         FROM checks
         WHERE check_name = {sql_string(s["check_name"])}
+          AND test_name = ''
           AND pull_request_number = 0
-          AND check_start_time <= toDateTime({sql_string(s["check_start_time"])}, 'UTC')
-          AND check_start_time > toDateTime({sql_string(s["check_start_time"])}, 'UTC')
-              - INTERVAL {config.coverage_revision_lag_hours} HOUR"""
-        for s in snapshots
-    ]
+          AND check_start_time <= {export}
+          AND check_start_time > {export} - INTERVAL {config.coverage_revision_lag_hours} HOUR
+          AND check_start_time + intDiv(check_duration_ms, 1000) >= {export}
+          AND check_start_time + intDiv(check_duration_ms, 1000)
+              <= {export} + INTERVAL {config.snapshot_job_end_slack_minutes} MINUTE"""
+        )
     return "\n        UNION ALL".join(parts) + "\n        FORMAT JSONEachRow\n"
 
 

@@ -630,8 +630,9 @@ class Targeting:
         merged `master` since, its merge base bounds the range more tightly, and
         `merge_queue_master_tests_lookback_hours` bounds it too.
 
-        Returns `{"tests": {test: commit}, "commits": [...], "lookback_bound": bool}`:
-        `commits` are the first-parent commits of the range, newest first, and
+        Returns `{"tests": {test: commit}, "commits": [...], "base": commit,
+        "lookback_bound": bool}`: `commits` are the first-parent commits of the
+        range, newest first, `base` is the commit the range starts after, and
         `lookback_bound` tells whether the lookback (not the PR CI) bounds it.
         Commits are abbreviated to `MERGE_QUEUE_COMMIT_PREFIX` characters.
         """
@@ -657,8 +658,11 @@ class Targeting:
         lookback_base = Shell.get_output(
             f"git rev-list -n 1 --first-parent --before={since} {queue_base}"
         )
-        lookback_bound = bool(lookback_base) and Shell.check(
-            f"git merge-base --is-ancestor {base} {lookback_base}"
+        # Bound by the lookback only when it actually shortens the range.
+        lookback_bound = (
+            bool(lookback_base)
+            and lookback_base != base
+            and Shell.check(f"git merge-base --is-ancestor {base} {lookback_base}")
         )
         if lookback_bound:
             base = lookback_base
@@ -667,10 +671,12 @@ class Targeting:
             f"({pr_head_time}) and after {since}: {base[:12]}..{queue_base[:12]}"
         )
         # One record per first-parent commit, newest first: `\0<commit>`, then the
-        # files it changed relative to its first parent.
+        # files it changed relative to its first parent. Deleted files count too: a
+        # deleted fixture changes the test that reads it, and `tests_from_changed_files`
+        # maps the files of a removed test to nothing.
         log = Shell.get_output_or_raise(
             f"git log --first-parent --diff-merges=first-parent --no-renames"
-            f" --diff-filter=AM --name-only --format=%x00%H {base}..{queue_base}"
+            f" --diff-filter=AMD --name-only --format=%x00%H {base}..{queue_base}"
             f" -- tests/queries/0_stateless/"
         )
         range_commits = Shell.get_output_or_raise(
@@ -690,6 +696,7 @@ class Targeting:
         return {
             "tests": dict(sorted(tests.items())),
             "commits": [c[: cls.MERGE_QUEUE_COMMIT_PREFIX] for c in range_commits],
+            "base": base[: cls.MERGE_QUEUE_COMMIT_PREFIX],
             "lookback_bound": lookback_bound,
         }
 
@@ -706,7 +713,10 @@ class Targeting:
         data = self.info.get_kv_data()["merge_queue_master_tests"]
         tests = data["tests"]
         uncovered = sorted(tests)
-        if tests:
+        # With the range bound by the PR CI and no tests in it, there is nothing to
+        # judge. With the range bound by the lookback, the coverage must account for
+        # the history before it even when no test changed inside it.
+        if tests or data["lookback_bound"]:
             order = {commit: i for i, commit in enumerate(data["commits"])}
             snapshots = self.coverage_snapshots()
             revisions = {
@@ -723,8 +733,8 @@ class Targeting:
             ]
             if data["lookback_bound"]:
                 # A test that landed before the window must be in the coverage of
-                # its shard: the newest export of every shard must have run on a
-                # revision inside the window.
+                # its shard: the newest export of every shard must have run on the
+                # commit the window starts after or on a commit inside it.
                 newest = {}
                 for snapshot in snapshots:
                     key = (snapshot["check_start_time"], snapshot["check_name"])
@@ -735,6 +745,7 @@ class Targeting:
                     name: revisions.get(key, "")
                     for name, key in newest.items()
                     if revisions.get(key, "") not in order
+                    and revisions.get(key, "") != data["base"]
                 }
                 if stale:
                     raise ValueError(
@@ -742,23 +753,24 @@ class Targeting:
                         "older than the window of tests changed on master, or its job "
                         f"was not found (coverage_revision_lag_hours): {stale}"
                     )
-            names = [self.selection_test_name(test).rstrip(".") for test in tests]
-            rows, _ = self._query_rows(
-                build_covered_tests_queries(names, snapshots, self.config)
-            )
-            covered = set()
-            for row in rows:
-                test = self.selection_test_name(row["test_name"])
-                revision = revisions.get((row["observed_at"], row["check_name"]), "")
-                # Commits are newest first: the snapshot ran on the commit of the
-                # test's last change or a later one.
-                if (
-                    test in tests
-                    and revision in order
-                    and order[revision] <= order[tests[test]]
-                ):
-                    covered.add(test)
-            uncovered = [test for test in sorted(tests) if test not in covered]
+            if tests:
+                names = [self.selection_test_name(test).rstrip(".") for test in tests]
+                rows, _ = self._query_rows(
+                    build_covered_tests_queries(names, snapshots, self.config)
+                )
+                covered = set()
+                for row in rows:
+                    test = self.selection_test_name(row["test_name"])
+                    revision = revisions.get((row["observed_at"], row["check_name"]), "")
+                    # Commits are newest first: the snapshot ran on the commit of the
+                    # test's last change or a later one.
+                    if (
+                        test in tests
+                        and revision in order
+                        and order[revision] <= order[tests[test]]
+                    ):
+                        covered.add(test)
+                uncovered = [test for test in sorted(tests) if test not in covered]
         self.selection_diagnostics["master_tests"] = {
             "changed_on_master": tests,
             "uncovered": uncovered,

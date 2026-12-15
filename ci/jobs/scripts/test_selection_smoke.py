@@ -215,7 +215,7 @@ class SelectionSmoke(unittest.TestCase):
             workflow_start_time=1788566400.0,
             sha="merge-group",
             get_kv_data=lambda: {
-                "merge_queue_master_tests": {"tests": {}, "commits": [], "lookback_bound": False}
+                "merge_queue_master_tests": {"tests": {}, "commits": [], "base": "", "lookback_bound": False}
             },
             get_change_diff=lambda: {
                 **FIXTURE_CHANGE_DIFF,
@@ -477,6 +477,7 @@ class SelectionSmoke(unittest.TestCase):
                         "merge_queue_master_tests": {
                             "tests": tests,
                             "commits": [c(1), c(2), c(3), c(4)],
+                            "base": c(5),
                             "lookback_bound": lookback_bound,
                         }
                     },
@@ -498,6 +499,9 @@ class SelectionSmoke(unittest.TestCase):
         revisions_query, covered_query = selector._cidb.queries
         self.assertIn("'00004_new.sh'", covered_query)
         self.assertIn("pull_request_number = 0", revisions_query)
+        self.assertIn("test_name = ''", revisions_query)
+        # The alias must not replace the column in `WHERE`.
+        self.assertNotIn("AS check_name", revisions_query)
 
         # When the lookback bounds the window, the newest export of every shard
         # must have run inside it, or older tests may be missing from coverage.
@@ -507,6 +511,18 @@ class SelectionSmoke(unittest.TestCase):
         # Bounded by the PR CI instead, older revisions are fine.
         tests, _ = target(master_tests).get_master_uncovered_tests_with_info()
         self.assertEqual(tests, ["00002_changed.", "00004_new."])
+        # The check holds even when no test changed inside the window: the export
+        # must still account for the history before it.
+        with self.assertRaises(ValueError):
+            target({}, lookback_bound=True).get_master_uncovered_tests_with_info()
+        # An export of the commit the window starts after accounts for it.
+        revisions[snapshots[1]["check_start_time"]] = c(5) + "0" * 28
+        tests, _ = target(master_tests, lookback_bound=True).get_master_uncovered_tests_with_info()
+        self.assertEqual(tests, ["00002_changed.", "00004_new."])
+        # An export whose job is unknown accounts for nothing.
+        revisions[snapshots[1]["check_start_time"]] = ""
+        with self.assertRaises(ValueError):
+            target(master_tests, lookback_bound=True).get_master_uncovered_tests_with_info()
 
         # Nothing changed on master: no queries.
         selector = target({})
@@ -562,7 +578,13 @@ class SelectionSmoke(unittest.TestCase):
             git("checkout", "-q", "master")
             commit(["00001_old.reference"], 250)
             commit(["00003_covered.sql", "00003_covered.reference"], 100)
-            commit(["00004_new.sql", "00004_new.reference", "00001_old.reference"], 2)
+            commit(["00005_fixture.sh", "00005_fixture.reference", "00005_fixture.tsv"], 99)
+            commit(["00004_new.sql", "00004_new.reference", "00001_old.reference"], 3)
+            # Deleting a fixture changes the test that reads it.
+            (Path(repo) / "tests/queries/0_stateless/00005_fixture.tsv").unlink()
+            git("add", "-A")
+            git("commit", "-q", "-m", "delete fixture", hours_ago=2)
+            previous = git("rev-parse", "HEAD~1")[: Targeting.MERGE_QUEUE_COMMIT_PREFIX]
             last = git("rev-parse", "HEAD")[: Targeting.MERGE_QUEUE_COMMIT_PREFIX]
             git("checkout", "-q", "-b", "queue")
             git("merge", "-q", "--no-ff", "-m", "queue", "pr", hours_ago=1)
@@ -571,9 +593,12 @@ class SelectionSmoke(unittest.TestCase):
                 tests = Targeting.get_merge_queue_master_tests(now=now)
             finally:
                 os.chdir(cwd)
-        self.assertEqual(tests["tests"], {"00001_old.": last, "00004_new.": last})
+        self.assertEqual(
+            tests["tests"],
+            {"00001_old.": previous, "00004_new.": previous, "00005_fixture.": last},
+        )
         # The queue base is the newest commit of `master`; the merge-queue commit is not in the range.
-        self.assertEqual(tests["commits"], [last])
+        self.assertEqual(tests["commits"], [last, previous])
         self.assertTrue(tests["lookback_bound"])
 
     def test_owning_test_modules(self):

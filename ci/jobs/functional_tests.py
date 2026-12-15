@@ -1069,9 +1069,17 @@ def main():
                 if changed_files is not None
                 else None
             )
+            if tests is not None and info.is_merge_queue_event:
+                # Without CIDB the selection cannot tell which of the tests changed on
+                # `master` since the PR CI coverage already knows, so run all of them
+                # rather than none (see `Targeting.get_merge_queue_master_tests`).
+                tests = sorted(
+                    set(tests) | set(info.get_kv_data()["merge_queue_master_tests"]["tests"])
+                )
             message = (
                 f"Coverage test selection unavailable ({cause}: {ex}); "
-                f"running only the {len(tests) if tests else 0} changed/new tests."
+                f"running only the {len(tests) if tests else 0} changed/new tests"
+                f"{' and tests changed on master' if info.is_merge_queue_event else ''}."
             )
             print(f"WARNING: {message}")
             info.add_workflow_warning(message)
