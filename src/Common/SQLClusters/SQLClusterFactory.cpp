@@ -197,11 +197,20 @@ void validateNoDuplicateProperties(const Properties & properties, std::string_vi
     }
 }
 
+/// `FieldVisitorConvertToNumber` truncates a `Float64` toward zero, so `port = 65535.5` would pass the range check
+/// and be stored as `65535`. Integer properties accept only integer values.
+Int64 integerPropertyValue(const Field & value, std::string_view name)
+{
+    if (value.getType() == Field::Types::Float64)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Property `{}` must be an integer, got {}", name, value);
+    return applyVisitor(FieldVisitorConvertToNumber<Int64>(), value);
+}
+
 /// `Cluster::Address` narrows the replica port to `UInt16`. Reject out-of-range
 /// values here so a SQL typo cannot be stored and then silently wrap (e.g. `70000` → `4464`).
 void validatePortProperty(const Field & value)
 {
-    Int64 port = applyVisitor(FieldVisitorConvertToNumber<Int64>(), value);
+    Int64 port = integerPropertyValue(value, "port");
     if (port < 1 || port > 65535)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Port must be in range 1..65535, got {}", port);
 }
@@ -212,7 +221,7 @@ void validatePortProperty(const Field & value)
 /// cannot be negative; `priority` is signed (`lower` means higher priority).
 void validateIntProperty(const Field & value, std::string_view name, Int64 min, Int64 max)
 {
-    Int64 parsed = applyVisitor(FieldVisitorConvertToNumber<Int64>(), value);
+    Int64 parsed = integerPropertyValue(value, name);
     if (parsed < min || parsed > max)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Property `{}` must be in range {}..{}, got {}", name, min, max, parsed);
 }
@@ -524,6 +533,16 @@ ClusterPtr SQLClusterFactory::materializeCluster(
             if (!tryGetProperty(shard_properties, "host"))
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "Shard {} in SQL cluster `{}` must have `host` or at least one REPLICA", shard_num, query.cluster_name);
 
+            /// `Cluster` reads `internal_replication` only for a `shard` element, not for a `node` element.
+            /// An inline shard that sets it is materialized as a shard with one replica, like `SHARD (REPLICA (...))`.
+            if (tryGetProperty(shard_properties, "internal_replication"))
+            {
+                const String shard_prefix = cluster_prefix + ".shard" + std::to_string(shard_num);
+                applyShardOnlyProperties(*config, shard_prefix + ".", shard_properties);
+                applyReplicaProperties(*config, shard_prefix + ".replica1", shard_properties);
+                continue;
+            }
+
             const String node_prefix = cluster_prefix + ".node" + std::to_string(shard_num);
             applyShardOnlyProperties(*config, node_prefix, shard_properties);
             applyReplicaProperties(*config, node_prefix, shard_properties);
@@ -684,7 +703,7 @@ void SQLClusterFactory::reloadFromStorage()
     new_stored_cluster_names.reserve(clusters.size());
     std::unordered_set<String> new_skipped_cluster_names;
 
-    for (const auto & [cluster_name, create_query] : clusters)
+    for (const auto & [cluster_name, create_statement_text] : clusters)
     {
         /// `CREATE CLUSTER` does not accept such a name. It is not retried: nothing can make it loadable.
         if (isSQLClusterNameChangedByMacros(cluster_name))
@@ -710,6 +729,7 @@ void SQLClusterFactory::reloadFromStorage()
             continue;
         }
 
+        const auto create_query = metadata_storage->parseCreateQuery(cluster_name, create_statement_text);
         auto create_statement = create_query.formatWithSecretsOneLine();
         materialized.emplace_back(cluster_name, materializeCluster(create_query, context, std::move(create_statement)));
         new_stored_cluster_names.insert(cluster_name);
@@ -847,14 +867,36 @@ void SQLClusterFactory::createFromSQL(const ASTCreateSQLClusterQuery & query)
     auto cluster = materializeCluster(resolved_query, context, create_statement);
     /// Track the name before the cluster is persisted and published (see `reloadFromStorage`).
     stored_cluster_names.insert(query.cluster_name);
-    context->installSQLCluster(
-        query.cluster_name,
-        cluster,
-        [&]
-        {
-            metadata_storage->writeCreateQuery(query.cluster_name, create_statement, false);
-        },
-        /*allow_replace_sql=*/ false);
+
+    /// Another server may have created the cluster in the shared metadata storage after the check above.
+    /// Its definition wins: ours is not published, and with `IF NOT EXISTS` the query does nothing. Only this
+    /// failure of the write is suppressed, not a collision with a cluster of another source in `installSQLCluster`.
+    bool created_concurrently = false;
+    try
+    {
+        context->installSQLCluster(
+            query.cluster_name,
+            cluster,
+            [&]
+            {
+                try
+                {
+                    metadata_storage->writeCreateQuery(query.cluster_name, create_statement, false);
+                }
+                catch (const Exception & e)
+                {
+                    created_concurrently = e.code() == ErrorCodes::CLUSTER_ALREADY_EXISTS;
+                    throw;
+                }
+            },
+            /*allow_replace_sql=*/ false);
+    }
+    catch (const Exception &)
+    {
+        if (created_concurrently && query.if_not_exists)
+            return;
+        throw;
+    }
 }
 
 void SQLClusterFactory::alterFromSQL(const ASTAlterSQLClusterQuery & query)
@@ -901,14 +943,38 @@ void SQLClusterFactory::alterFromSQL(const ASTAlterSQLClusterQuery & query)
     /// Register it, so that a later reload or `DROP CLUSTER` removes it once it is gone from the metadata storage.
     /// This is done before the cluster is persisted and published (see `reloadFromStorage`).
     stored_cluster_names.insert(query.cluster_name);
-    context->installSQLCluster(
-        query.cluster_name,
-        cluster,
-        [&]
-        {
-            metadata_storage->writeCreateQuery(query.cluster_name, create_statement, true);
-        },
-        /*allow_replace_sql=*/ true);
+
+    /// Another server may have dropped the cluster after the check above. Handle it as if the check had seen it.
+    bool dropped_concurrently = false;
+    try
+    {
+        context->installSQLCluster(
+            query.cluster_name,
+            cluster,
+            [&]
+            {
+                try
+                {
+                    metadata_storage->writeCreateQuery(query.cluster_name, create_statement, true);
+                }
+                catch (const Exception & e)
+                {
+                    dropped_concurrently = e.code() == ErrorCodes::CLUSTER_DOESNT_EXIST;
+                    throw;
+                }
+            },
+            /*allow_replace_sql=*/ true);
+    }
+    catch (const Exception &)
+    {
+        if (!dropped_concurrently)
+            throw;
+
+        removeStaleLocalCluster(query.cluster_name);
+        if (query.if_exists)
+            return;
+        throw;
+    }
 }
 
 void SQLClusterFactory::dropFromSQL(const ASTDropSQLClusterQuery & query)

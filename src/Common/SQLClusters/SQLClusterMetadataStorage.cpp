@@ -585,16 +585,16 @@ std::vector<String> SQLClusterMetadataStorage::listClusterNames() const
     return result;
 }
 
-SQLClusterCreateQueries SQLClusterMetadataStorage::readClusters(const std::vector<String> & cluster_names) const
+SQLClusterCreateStatements SQLClusterMetadataStorage::readClusters(const std::vector<String> & cluster_names) const
 {
-    SQLClusterCreateQueries result;
+    SQLClusterCreateStatements result;
     for (const auto & cluster_name : cluster_names)
     {
         if (result.contains(cluster_name))
             throw Exception(ErrorCodes::CLUSTER_ALREADY_EXISTS, "Found duplicate SQL cluster `{}`", cluster_name);
         try
         {
-            result.emplace(cluster_name, readCreateQuery(cluster_name));
+            result.emplace(cluster_name, storage->read(getFileName(cluster_name)));
         }
         catch (const Coordination::Exception & e)
         {
@@ -613,7 +613,7 @@ SQLClusterCreateQueries SQLClusterMetadataStorage::readClusters(const std::vecto
     return result;
 }
 
-SQLClusterCreateQueries SQLClusterMetadataStorage::getAll() const
+SQLClusterCreateStatements SQLClusterMetadataStorage::getAll() const
 {
     /// Listing only fixes the *child list* at one root version - the per-child reads happen afterwards, so
     /// without the version re-check below the reader could assemble a map that never existed atomically.
@@ -639,14 +639,13 @@ bool SQLClusterMetadataStorage::exists(const String & cluster_name) const
     return storage->exists(getFileName(cluster_name));
 }
 
-ASTCreateSQLClusterQuery SQLClusterMetadataStorage::readCreateQuery(const String & cluster_name) const
+ASTCreateSQLClusterQuery SQLClusterMetadataStorage::parseCreateQuery(const String & cluster_name, const String & create_statement) const
 {
     const auto path = getFileName(cluster_name);
-    const auto query = storage->read(path);
     const auto & settings = getContext()->getSettingsRef();
 
     ParserCreateSQLClusterQuery parser;
-    auto ast = parseQuery(parser, query, "in file " + path, 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
+    auto ast = parseQuery(parser, create_statement, "in file " + path, 0, settings[Setting::max_parser_depth], settings[Setting::max_parser_backtracks]);
     return ast->as<const ASTCreateSQLClusterQuery &>();
 }
 

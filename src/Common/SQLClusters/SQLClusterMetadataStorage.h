@@ -11,7 +11,8 @@
 namespace DB
 {
 
-using SQLClusterCreateQueries = std::unordered_map<String, ASTCreateSQLClusterQuery>;
+/// The text of the stored `CREATE CLUSTER` statement of each cluster, by the name of the cluster.
+using SQLClusterCreateStatements = std::unordered_map<String, String>;
 
 class SQLClusterMetadataStorage : private WithContext
 {
@@ -22,9 +23,11 @@ public:
     /// Read all stored CREATE CLUSTER statements as a consistent snapshot.
     /// Concurrently dropped children (Keeper `ZNONODE` between list and read) are skipped; for
     /// replicated storage the read is retried until the root version is unchanged across the child reads.
-    [[nodiscard]] SQLClusterCreateQueries getAll() const;
+    [[nodiscard]] SQLClusterCreateStatements getAll() const;
     [[nodiscard]] bool exists(const String & cluster_name) const;
-    [[nodiscard]] ASTCreateSQLClusterQuery readCreateQuery(const String & cluster_name) const;
+    /// The statements are parsed separately from `getAll`, so that a definition that cannot be parsed
+    /// does not hide which clusters are in the snapshot.
+    [[nodiscard]] ASTCreateSQLClusterQuery parseCreateQuery(const String & cluster_name, const String & create_statement) const;
     void writeCreateQuery(const String & cluster_name, const String & create_statement, bool replace);
     void remove(const String & cluster_name);
     bool removeIfExists(const String & cluster_name);
@@ -48,7 +51,7 @@ private:
 
     SQLClusterMetadataStorage(std::shared_ptr<ISQLClusterStorage> storage_, ContextPtr context_);
 
-    [[nodiscard]] SQLClusterCreateQueries readClusters(const std::vector<String> & cluster_names) const;
+    [[nodiscard]] SQLClusterCreateStatements readClusters(const std::vector<String> & cluster_names) const;
 };
 
 }
