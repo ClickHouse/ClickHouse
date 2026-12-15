@@ -192,27 +192,12 @@ void ArchiveStrategy::compress(bool flag)
 
 void ArchiveStrategy::moveFile(const std::string& oldPath, const std::string& newPath)
 {
-	bool compressed = false;
-	Path p(oldPath);
+	/// An archive keeps its form: one that is not compressed by now (its compression failed) stays uncompressed.
 	File f(oldPath);
-	if (!f.exists())
-	{
-		f = oldPath + ".gz";
-		compressed = true;
-	}
-	std::string mvPath(newPath);
-	if (_compress || compressed)
-		mvPath.append(".gz");
-	if (!_compress || compressed)
-	{
-		f.renameTo(mvPath);
-	}
-	else
-	{
+	if (f.exists())
 		f.renameTo(newPath);
-		if (!_pCompressor) _pCompressor = new ArchiveCompressor;
-		_pCompressor->compress(newPath);
-	}
+	else
+		File(oldPath + ".gz").renameTo(newPath + ".gz");
 }
 
 
@@ -291,7 +276,13 @@ void ArchiveStrategy::compressArchived(const std::string& path)
 	if (!_compress || path.empty())
 		return;
 	if (!_pCompressor) _pCompressor = new ArchiveCompressor;
-	_pCompressor->compress(path);
+	_compression.emplace(_pCompressor->compress(path));
+}
+
+
+bool ArchiveStrategy::isCompressing() const
+{
+	return _compression && !_compression->available();
 }
 
 

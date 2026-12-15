@@ -132,7 +132,9 @@ void FileChannel::log(const Message& msg)
         // NOTE: other reasons like quota exceeded are not handled.
         // NOTE: current log message will be lost.
 
-        if (errno == ENOSPC)
+        /// Not while an archive is compressed: the purge could remove the source of the compression,
+        /// which then fails without space as well, and the archive would be lost.
+        if (errno == ENOSPC && !(_pArchiveStrategy && _pArchiveStrategy->isCompressing()))
         {
             PurgeOneFileStrategy().purge(_path);
         }
@@ -402,6 +404,10 @@ void FileChannel::unsafeRotateIfDue()
 			return;
 		}
 		_rotationPending = true;
+		/// The compression of the previous archive works on file names: the renames and the purge wait for it to end.
+		/// Meanwhile logging continues in the current file, and the first message after the compression rotates it.
+		if (_pArchiveStrategy->isCompressing())
+			return;
 		archived = _pArchiveStrategy->archive(_pFile, _streamCompress);
 		/// The new file is in place: a failure below must not rotate it again.
 		_rotationPending = false;

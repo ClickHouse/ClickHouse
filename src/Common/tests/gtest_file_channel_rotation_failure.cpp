@@ -460,3 +460,61 @@ TEST_F(FileChannelRotation, CompressionCannotStartAfterRotation)
     EXPECT_EQ(1u, countOccurrences(stderr_text, "Cannot compress archived log file"));
     EXPECT_EQ(0u, countOccurrences(stderr_text, rotation_failed));
 }
+
+namespace
+{
+
+/// The compression of an archive runs until the test ends it.
+class CompressionUnderTestControl : public Poco::ArchiveByNumberStrategy
+{
+public:
+    void compressArchived(const std::string & archived) override
+    {
+        compressed.push_back(archived);
+        compressing = true;
+    }
+
+    bool isCompressing() const override { return compressing; }
+
+    std::vector<std::string> compressed;
+    bool compressing = false;
+};
+
+}
+
+TEST_F(FileChannelRotation, RotationWaitsForCompression)
+{
+    auto channel = makeChannel("1K", /* compress */ true);
+    auto strategy = std::make_unique<CompressionUnderTestControl>();
+    auto & compression = *strategy;
+    channel->setArchiveStrategy(std::move(strategy));
+
+    StderrCapture errors;
+    const std::string first = jsonRecord(std::string(2048, 'a'));
+    const std::string second = jsonRecord(std::string(2048, 'b'));
+    const std::string while_compressing = jsonRecord("while the archive is compressed");
+    const std::string after = jsonRecord("after the compression");
+    ASSERT_NO_THROW(channel->log(makeMessage(first)));
+    /// Rotates the file with `first`, whose compression then runs.
+    ASSERT_NO_THROW(channel->log(makeMessage(second)));
+    ASSERT_EQ(1u, compression.compressed.size());
+
+    /// The current file is over the limit, but it is not rotated while the archive is compressed.
+    ASSERT_NO_THROW(channel->log(makeMessage(while_compressing)));
+    EXPECT_EQ(1u, compression.compressed.size());
+    EXPECT_FALSE(std::filesystem::exists(path + ".1"));
+
+    /// The first message after the compression rotates the file.
+    compression.compressing = false;
+    ASSERT_NO_THROW(channel->log(makeMessage(after)));
+    channel->close();
+
+    EXPECT_EQ((std::vector<std::string>{path + ".0", path + ".0"}), compression.compressed);
+    /// Each message is in exactly one file, and a lower number means newer messages.
+    EXPECT_EQ(first + "\n", readFile(path + ".1"));
+    EXPECT_EQ(second + "\n" + while_compressing + "\n", readFile(path + ".0"));
+    EXPECT_EQ(after + "\n", readFile(path));
+    EXPECT_FALSE(std::filesystem::exists(path + ".2"));
+    /// Waiting for the compression is not a failure.
+    EXPECT_EQ(0u, countOccurrences(errors.take(), rotation_failed));
+}

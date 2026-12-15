@@ -18,6 +18,7 @@
 #define Foundation_ArchiveStrategy_INCLUDED
 
 
+#include "Poco/ActiveResult.h"
 #include "Poco/CompressedLogFile.h"
 #include "Poco/DateTimeFormatter.h"
 #include "Poco/File.h"
@@ -27,6 +28,7 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
 
 
 namespace Poco
@@ -58,6 +60,10 @@ public:
     /// Starts to compress the file returned by `archive` in the background, if compression is enabled.
     /// Throws if the background thread cannot start; the file then stays uncompressed.
 
+    virtual bool isCompressing() const;
+    /// Returns true while the compression started by `compressArchived` runs.
+    /// The compression works on file names, so `archive` and the purge must not run meanwhile.
+
     void compress(bool flag = true);
     /// Enables or disables compression of archived files.
 
@@ -82,6 +88,7 @@ private:
 
     bool _compress;
     ArchiveCompressor * _pCompressor;
+    std::optional<ActiveResult<void>> _compression;
 };
 
 
