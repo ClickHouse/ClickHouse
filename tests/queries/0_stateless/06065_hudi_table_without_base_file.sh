@@ -154,6 +154,7 @@ echo "A union of one type without null is a group with this type as member0, as 
 created union_of_one "hoodie.table.create.schema=$(schema '{"name":"one","type":["long"]}')\n"
 describe union_of_one
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE hudi_engine_union ENGINE = Hudi(s3_conn, filename='${TABLE_PATH}/union_of_one/')"
+echo '{}' | put union_of_one/.hoodie/20260101000000000.commit
 ${CLICKHOUSE_CLIENT} -q "
     INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/union_of_one/a_0-0-0_20260101000000000.parquet')
     SETTINGS s3_truncate_on_insert = 1
