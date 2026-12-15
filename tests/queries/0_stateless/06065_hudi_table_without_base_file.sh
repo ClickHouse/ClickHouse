@@ -174,6 +174,26 @@ ${CLICKHOUSE_CLIENT} -q "
     SELECT one FROM hudi_engine_union;
     DROP TABLE hudi_engine_union"
 
+echo "A uuid has the same value in a base file with UUID annotations and in one without them"
+UUID_AS_FIXED='{"name":"as_fixed","type":{"type":"fixed","name":"uuid_bytes","size":16,"logicalType":"uuid"}}'
+UUID_AS_STRING='{"name":"as_string","type":{"type":"string","logicalType":"uuid"}}'
+created uuid "hoodie.table.create.schema=$(schema "$UUID_AS_FIXED" "$UUID_AS_STRING")\n"
+describe uuid
+${CLICKHOUSE_CLIENT} -q "CREATE TABLE hudi_engine_uuid ENGINE = Hudi(s3_conn, filename='${TABLE_PATH}/uuid/')"
+echo '{}' | put uuid/.hoodie/20260101000000000.commit
+${CLICKHOUSE_CLIENT} -q "
+    INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/uuid/annotated_0-0-0_20260101000000000.parquet')
+    SETTINGS s3_truncate_on_insert = 1
+    SELECT toUUID('12345678-1234-5678-9abc-123456789abc') AS as_fixed, toUUID('12345678-1234-5678-9abc-123456789abc') AS as_string"
+${CLICKHOUSE_CLIENT} -q "
+    INSERT INTO FUNCTION s3(s3_conn, filename='${TABLE_PATH}/uuid/plain_0-0-0_20260101000000000.parquet')
+    SETTINGS s3_truncate_on_insert = 1
+    SELECT toFixedString(unhex('12345678123456789abc123456789abc'), 16) AS as_fixed, '12345678-1234-5678-9abc-123456789abc' AS as_string"
+${CLICKHOUSE_CLIENT} -q "
+    SELECT count() FROM hudi_engine_uuid
+    WHERE as_fixed = toUUID('12345678-1234-5678-9abc-123456789abc') AND as_string = '12345678-1234-5678-9abc-123456789abc';
+    DROP TABLE hudi_engine_uuid"
+
 echo "A schema that cannot be written to a Parquet file is refused"
 created union "hoodie.table.create.schema=$(schema '{"name":"either","type":["int","string"]}')\n"
 describe union 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1

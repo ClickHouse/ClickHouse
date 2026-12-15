@@ -185,6 +185,11 @@ annotationOfAvroType(const ParquetSchemaOfAvro & schema, const String & type, co
         annotation.__set_DECIMAL(decimal);
         return annotation;
     }
+    if (logical_type == "uuid" && type == "fixed" && definition->getValue<Int32>("size") == 16)
+    {
+        annotation.__set_UUID({});
+        return annotation;
+    }
     if (logical_type == "date" && type == "int")
     {
         annotation.__set_DATE({});
