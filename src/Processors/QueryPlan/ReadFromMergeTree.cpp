@@ -1064,7 +1064,7 @@ Pipe ReadFromMergeTree::readFromPoolParallelReplicas(
 }
 
 
-void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context) const
+void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildContextPtr & index_build_context, size_t in_order_task_marks) const
 {
     const auto & settings = context->getSettingsRef();
     /// The refiner cuts ranges of one mark after a cut it rejects, and an evaluation per cut costs more than the one per
@@ -1090,6 +1090,10 @@ void ReadFromMergeTree::setEvaluateSkipIndexesPerTask(const MergeTreeIndexBuildC
     /// its part.
     if (max_granularity > 1 && common::mulOverflow(max_granularity, size_t{4}, min_marks_to_evaluate))
         min_marks_to_evaluate = std::numeric_limits<size_t>::max();
+    /// A read in order starts every part with tasks of 1, 2, 4... marks, which would decide for the part, while its later
+    /// tasks are large enough. Then every task evaluates over its own ranges: the first ones read a few granules more.
+    if (in_order_task_marks && in_order_task_marks >= min_marks_to_evaluate)
+        min_marks_to_evaluate = 0;
     index_build_context->min_marks_to_evaluate_skip_indexes_per_task = min_marks_to_evaluate;
     if (index_build_context->min_marks_to_evaluate_skip_indexes_per_task)
         for (const auto & [part_index, _] : index_build_context->read_ranges)
@@ -1448,7 +1452,7 @@ Pipe ReadFromMergeTree::readInOrder(
             query_condition_cache_read_ranges,
             createIndexReadRangesRefiner(index_build_context, storage_snapshot->metadata, context->getSettingsRef())));
 
-        setEvaluateSkipIndexesPerTask(index_build_context);
+        setEvaluateSkipIndexesPerTask(index_build_context, in_order_pool->getMinMarksPerTask());
 
         /// The response tells us exactly which parts this stream owns: phantom parts are skipped
         /// during source construction below, so the pool never sees `getTask` for them.
