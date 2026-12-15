@@ -391,6 +391,7 @@ enum class AccessType : uint8_t
     \
     M(dictGet, "dictHas, dictGetHierarchy, dictIsIn", DICTIONARY, ALL) /* allows to execute functions dictGet(), dictHas(), dictGetHierarchy(), dictIsIn() */\
     M(displaySecretsInShowAndSelect, "", GLOBAL, ALL) /* allows to show plaintext secrets in SELECT and SHOW queries. display_secrets_in_show_and_select format and server settings must be turned on */\
+    M(INHERIT_TABLE_SECRETS, "", TABLE, ALL) /* allows to execute CREATE TABLE ... AS a table which has secrets in its definition; the new table uses the secrets, though SHOW CREATE TABLE does not show them. It is checked if access_control_improvements.inherit_table_secrets_requires_grant is turned on */\
     \
     M(addressToLine, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLine() */\
     M(addressToLineWithInlines, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLineWithInlines() */\

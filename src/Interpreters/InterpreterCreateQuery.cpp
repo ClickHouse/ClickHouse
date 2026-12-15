@@ -3,6 +3,8 @@
 #include <filesystem>
 
 #include <Access/AccessControl.h>
+#include <Access/ContextAccess.h>
+#include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 
 #include <Core/Settings.h>
@@ -42,6 +44,7 @@
 
 #include <Storages/IndicesDescription.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/checkAndGetLiteralArgument.h>
@@ -57,6 +60,7 @@
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -865,6 +869,62 @@ void InterpreterCreateQuery::materializeBlockColumnSettings(ASTCreateQuery & cre
     add_if_enabled_and_absent("enable_block_offset_column", server_settings[MergeTreeSetting::enable_block_offset_column]);
 }
 
+namespace
+{
+
+void checkAccessToCopyMaskedDefinition(
+    const ContextPtr & context, const String & database, const String & table, const IAST & definition)
+{
+    if (!definition.hasSecretParts())
+        return;
+
+    const bool require_grant = context->getAccessControl().doesInheritTableSecretsRequireGrant();
+    if (require_grant && canDisplaySecrets(context))
+        return;
+
+    const auto required_access = require_grant ? AccessType::INHERIT_TABLE_SECRETS : AccessType::SELECT;
+    context->checkAccess(required_access, database, table);
+
+    auto storage = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable({database, table}, context));
+    auto check_policy = [&](const StorageID & id)
+    {
+        auto filter = context->getRowPolicyFilter(id.getDatabaseName(), id.getTableName(), RowPolicyFilterType::SELECT_FILTER);
+        if (filter && !filter->isAlwaysTrue())
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Cannot copy the credentials in the definition of {}.{} because a row policy applies to it. "
+                "The new table would read the rows that the policy hides",
+                backQuoteIfNeed(database), backQuoteIfNeed(table));
+    };
+
+    if (!require_grant)
+        check_policy(StorageID{database, table});
+
+    if (const auto * alias = storage->as<StorageAlias>())
+    {
+        auto target = alias->getTargetTable();
+        const auto target_id = target->getStorageID();
+        if (!context->getAccess()->isGranted(required_access, target_id.getDatabaseName(), target_id.getTableName()))
+            throw Exception(
+                ErrorCodes::ACCESS_DENIED,
+                "Not enough privileges to copy credentials exposed by {}: it requires the grant {} on its target",
+                StorageID{database, table}.getNameForLogs(), toString(required_access));
+        if (!require_grant)
+            check_policy(target_id);
+        storage = resolveStorageProxyLoading(target);
+    }
+
+    if (!require_grant)
+    {
+        check_policy(storage->getStorageID());
+        if (const auto * time_series = storage->as<StorageTimeSeries>())
+            for (auto kind : {ViewTarget::Data, ViewTarget::Tags, ViewTarget::Metrics})
+                check_policy(time_series->getTargetTableId(kind));
+    }
+}
+
+}
+
 InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTablePropertiesAndNormalizeCreateQuery(
     ASTCreateQuery & create, LoadingStrictnessLevel mode)
 {
@@ -932,10 +992,18 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         StoragePtr as_storage = resolveStorageProxyLoading(
             DatabaseCatalog::instance().getTable({as_database_name, create.as_table}, getContext()));
 
+        if (const auto * alias = as_storage->as<StorageAlias>())
+            alias->getTargetTable(StorageAlias::TargetAccess{getContext(), AccessType::SHOW_COLUMNS});
+
         /// as_storage->getColumns() and setEngine(...) must be called under structure lock of other_table for CREATE ... AS other_table.
         as_storage_lock = as_storage->lockForShare(getContext()->getCurrentQueryId(), getContext()->getSettingsRef()[Setting::lock_acquire_timeout]);
         auto as_storage_metadata = as_storage->getInMemoryMetadataPtr();
         properties.columns = as_storage_metadata->getColumns();
+
+        auto check_copied = [&](const IAST & definition)
+        {
+            checkAccessToCopyMaskedDefinition(getContext(), as_database_name, create.as_table, definition);
+        };
 
         if (!create.comment && !as_storage_metadata->comment.empty())
             create.set(create.comment, make_intrusive<ASTLiteral>(as_storage_metadata->comment));
@@ -961,16 +1029,28 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
                 if (merge_tree_data->format_version >= MERGE_TREE_DATA_MIN_FORMAT_VERSION_WITH_CUSTOM_PARTITIONING)
                 {
                     if (!create.storage->primary_key && as_storage_metadata->isPrimaryKeyDefined() && as_storage_metadata->hasPrimaryKey())
+                    {
+                        check_copied(*as_storage_metadata->getPrimaryKeyAST());
                         create.storage->set(create.storage->primary_key, as_storage_metadata->getPrimaryKeyAST()->clone());
+                    }
 
                     if (!create.storage->partition_by && as_storage_metadata->isPartitionKeyDefined() && as_storage_metadata->hasPartitionKey())
+                    {
+                        check_copied(*as_storage_metadata->getPartitionKeyAST());
                         create.storage->set(create.storage->partition_by, as_storage_metadata->getPartitionKeyAST()->clone());
+                    }
 
                     if (!create.storage->order_by && as_storage_metadata->isSortingKeyDefined() && as_storage_metadata->hasSortingKey())
+                    {
+                        check_copied(*as_storage_metadata->getSortingKeyAST());
                         create.storage->set(create.storage->order_by, as_storage_metadata->getSortingKeyAST()->clone());
+                    }
 
                     if (!create.storage->sample_by && as_storage_metadata->isSamplingKeyDefined() && as_storage_metadata->hasSamplingKey())
+                    {
+                        check_copied(*as_storage_metadata->getSamplingKeyAST());
                         create.storage->set(create.storage->sample_by, as_storage_metadata->getSamplingKeyAST()->clone());
+                    }
                 }
             }
         }
@@ -981,6 +1061,11 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         }
 
         properties.constraints = as_storage_metadata->getConstraints();
+
+        for (const auto & copied :
+             {formatColumns(properties.columns), formatIndices(properties.indices),
+              formatProjections(properties.projections), formatConstraints(properties.constraints)})
+            check_copied(*copied);
 
         if (create.is_clone_as)
         {
@@ -1398,6 +1483,19 @@ namespace
 
 void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 {
+    /// The release normalizer copies missing `TimeSeries` inner engines even when the outer engine is explicit.
+    if (create.is_time_series_table && !create.as_table.empty())
+    {
+        const auto database = getContext()->resolveDatabase(create.as_database);
+        getContext()->checkAccess(AccessType::SHOW_COLUMNS, database, create.as_table);
+        auto source_query = DatabaseCatalog::instance().getDatabase(database)->getCreateTableQuery(create.as_table, getContext());
+        const auto & source = source_query->as<ASTCreateQuery &>();
+        if (source.targets)
+            for (const auto & target : source.targets->targets)
+                if (target.inner_engine && !create.getTargetInnerEngine(target.kind))
+                    checkAccessToCopyMaskedDefinition(getContext(), database, create.as_table, *target.inner_engine);
+    }
+
     if (create.as_table_function)
     {
         if (getContext()->getSettingsRef()[Setting::restore_replace_external_table_functions_to_null])
@@ -1503,12 +1601,10 @@ void InterpreterCreateQuery::setEngine(ASTCreateQuery & create) const
 
         const String qualified_name = backQuoteIfNeed(as_database_name) + "." + backQuoteIfNeed(as_table_name);
 
-        /// SHOW CREATE TABLE masks credentials, so inheriting the definition could expose data to a user
-        /// who cannot SELECT from the source. SHOW COLUMNS already authorizes the rest of the definition.
+        /// `SHOW CREATE TABLE` masks credentials that the inherited definition can use.
         auto check_access_to_inherited_definition = [&](const IAST & definition)
         {
-            if (definition.hasSecretParts())
-                getContext()->checkAccess(AccessType::SELECT, as_database_name, as_table_name);
+            checkAccessToCopyMaskedDefinition(getContext(), as_database_name, as_table_name, definition);
         };
 
         if (as_create.is_ordinary_view)
@@ -2748,6 +2844,36 @@ BlockIO InterpreterCreateQuery::execute()
                 ASTPtr inherited_query = query_ptr->clone();
                 auto & inherited = inherited_query->as<ASTCreateQuery &>();
                 InterpreterCreateQuery(inherited_query, preflight_context).setEngine(inherited);
+
+                if (!inherited.columns_list)
+                {
+                    getContext()->checkAccess(AccessType::SHOW_COLUMNS, create.as_database, create.as_table);
+                    auto source = resolveStorageProxyLoading(
+                        DatabaseCatalog::instance().getTable({create.as_database, create.as_table}, getContext()));
+                    if (const auto * alias = source->as<StorageAlias>())
+                        alias->getTargetTable(StorageAlias::TargetAccess{getContext(), AccessType::SHOW_COLUMNS});
+                    auto metadata = source->getInMemoryMetadataPtr();
+                    auto check_copied = [&](const ASTPtr & definition)
+                    {
+                        if (definition)
+                            checkAccessToCopyMaskedDefinition(getContext(), create.as_database, create.as_table, *definition);
+                    };
+                    check_copied(formatColumns(metadata->getColumns()));
+                    check_copied(formatConstraints(metadata->getConstraints()));
+                    if (inherited.storage && inherited.storage->engine && endsWith(inherited.storage->engine->name, "MergeTree"))
+                    {
+                        check_copied(formatIndices(metadata->getSecondaryIndices()));
+                        check_copied(formatProjections(metadata->getProjections()));
+                        if (!inherited.storage->primary_key && metadata->isPrimaryKeyDefined() && metadata->hasPrimaryKey())
+                            check_copied(metadata->getPrimaryKeyAST());
+                        if (!inherited.storage->partition_by && metadata->isPartitionKeyDefined() && metadata->hasPartitionKey())
+                            check_copied(metadata->getPartitionKeyAST());
+                        if (!inherited.storage->order_by && metadata->isSortingKeyDefined() && metadata->hasSortingKey())
+                            check_copied(metadata->getSortingKeyAST());
+                        if (!inherited.storage->sample_by && metadata->isSamplingKeyDefined() && metadata->hasSamplingKey())
+                            check_copied(metadata->getSamplingKeyAST());
+                    }
+                }
 
                 if (inherited.storage && inherited.storage->engine)
                     getContext()->checkAccess(AccessType::TABLE_ENGINE, inherited.storage->engine->name);
