@@ -1,12 +1,13 @@
 # Experimental, for benchmarks only: build ClickHouse with an allocator other than jemalloc.
 #
-#   -DENABLE_JEMALLOC=0 -DALT_ALLOCATOR=<mimalloc|tcmalloc|snmalloc|rpmalloc> -DALT_ALLOCATOR_SOURCE_DIR=<checkout of the allocator>
+#   -DENABLE_JEMALLOC=0 -DALT_ALLOCATOR=<mimalloc|tcmalloc|snmalloc|rpmalloc|fibmalloc> -DALT_ALLOCATOR_SOURCE_DIR=<checkout of the allocator>
 #
-# The sources of the allocator are not in the repository: point ALT_ALLOCATOR_SOURCE_DIR to a checkout.
+# The sources of the allocator are not in the repository: point ALT_ALLOCATOR_SOURCE_DIR to a checkout
+# (for fibmalloc: to the directory made by its `scripts/standalone.py --headers-only --prefix <dir>`).
 # The allocator is called through `alt_allocator.h` from `AllocationInterceptors.h`, `memory.h` and `malloc.cpp`
 # in the same way as jemalloc: its functions are called directly, with memory tracking around them.
 
-set (ALT_ALLOCATOR "" CACHE STRING "Alternative allocator for benchmarks: mimalloc, tcmalloc, snmalloc or rpmalloc")
+set (ALT_ALLOCATOR "" CACHE STRING "Alternative allocator for benchmarks: mimalloc, tcmalloc, snmalloc, rpmalloc or fibmalloc")
 set (ALT_ALLOCATOR_SOURCE_DIR "" CACHE PATH "Checkout of the alternative allocator")
 set (ALT_ALLOCATOR_DEFINES "" CACHE STRING "Extra compile definitions for the alternative allocator (a list)")
 
@@ -86,6 +87,20 @@ elseif (ALT_ALLOCATOR STREQUAL "rpmalloc")
     target_compile_definitions (_alt_allocator PRIVATE NDEBUG=1 ENABLE_OVERRIDE=0 ENABLE_PRELOAD=0 _GNU_SOURCE=1)
     target_compile_options (_alt_allocator PRIVATE -O3)
     target_compile_definitions (_alt_allocator PUBLIC ALT_ALLOCATOR_RPMALLOC=1)
+
+elseif (ALT_ALLOCATOR STREQUAL "fibmalloc")
+    # Header-only, on top of the `micron` library of the same author. The directory is the standalone include tree:
+    # `micron` at the commit that fibmalloc pins, with fibmalloc in `micron/memory/allocation/abcmalloc`.
+    if (NOT EXISTS "${SRC}/include/fibmalloc.hpp")
+        message (FATAL_ERROR "ALT_ALLOCATOR_SOURCE_DIR must be made by `scripts/standalone.py --headers-only --prefix <dir>` of fibmalloc")
+    endif ()
+    add_library (_alt_allocator STATIC "${CMAKE_CURRENT_SOURCE_DIR}/fibmalloc_shim.cpp")
+    set_target_properties (_alt_allocator PROPERTIES CXX_STANDARD 23)
+    target_include_directories (_alt_allocator SYSTEM PRIVATE "${SRC}/include")
+    # `ABCMALLOC_DISABLE`: without the weak `malloc`, `free` and the others of fibmalloc, which ClickHouse defines itself.
+    target_compile_definitions (_alt_allocator PRIVATE NDEBUG=1 ABCMALLOC_DISABLE)
+    target_compile_options (_alt_allocator PRIVATE -O3 -fomit-frame-pointer -ftls-model=initial-exec)
+    target_compile_definitions (_alt_allocator PUBLIC ALT_ALLOCATOR_FIBMALLOC=1)
 
 else ()
     message (FATAL_ERROR "Unknown ALT_ALLOCATOR=${ALT_ALLOCATOR}")

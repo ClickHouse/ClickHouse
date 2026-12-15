@@ -4,7 +4,7 @@ import sys, subprocess, re
 label = sys.argv[1]; lim = sys.argv[2] if len(sys.argv) > 2 else '0.5'
 out = subprocess.run(['sudo', 'perf', 'report', '-f', '-i', f'/work/prof/{label}.data', '--children', '-g', 'none', '--percent-limit', lim, '--stdio'],
                      capture_output=True, text=True).stdout
-user = re.compile(r'^(tcmalloc::|absl::|mi_|_mi_|snmalloc::|sn_|je_|jemalloc::|Allocator<|operator new|operator delete|malloc|free|realloc|calloc|posix_memalign|aligned_alloc|syscall|mem(cpy|move|set)|__mem|TcmallocSlab|TCMallocInternal|Memory::|CurrentMemoryTracker|MemoryTracker|AllocatorWithMemoryTracking|pthread_mutex|__pthread_mutex|__lock|__unlock|__futex|__wait|__wake|madvise|mmap|munmap|mremap|sched_yield|rp|_rp|nallocx|sdallocx|__libc_|a_cas|alloc_|__malloc|__bin|expand_heap)')
+user = re.compile(r'^(tcmalloc::|absl::|mi_|_mi_|snmalloc::|sn_|abc::|micron::|fib_alt_|je_|jemalloc::|Allocator<|operator new|operator delete|malloc|free|realloc|calloc|posix_memalign|aligned_alloc|syscall|mem(cpy|move|set)|__mem|TcmallocSlab|TCMallocInternal|Memory::|CurrentMemoryTracker|MemoryTracker|AllocatorWithMemoryTracking|pthread_mutex|__pthread_mutex|__lock|__unlock|__futex|__wait|__wake|madvise|mmap|munmap|mremap|sched_yield|rp|_rp|nallocx|sdallocx|__libc_|a_cas|alloc_|__malloc|__bin|expand_heap)')
 kern = re.compile(r'(futex|spin_lock|mmap|madvise|fault|clear_page|clear_huge|folio_zero|zap_|unmap|tlb|mremap|sched_yield|^schedule$|compact|rwsem|mmap_lock|rmqueue|free_unref|free_pages|alloc_pages|mm_cid|rseq|do_anonymous|huge_pmd|lru_|move_page|move_vma|copy_page)')
 seen = {}
 for line in out.splitlines():

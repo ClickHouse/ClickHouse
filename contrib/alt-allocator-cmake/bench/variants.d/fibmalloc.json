@@ -1,0 +1,44 @@
+{
+ "fibmalloc": {
+  "bin": "fibmalloc"
+ },
+ "fibmalloc_p": {
+  "bin": "fibmalloc_p"
+ },
+ "fibmalloc_p1": {
+  "bin": "fibmalloc_p1"
+ },
+ "fibmalloc_p2": {
+  "bin": "fibmalloc_p2"
+ },
+ "fibmalloc_p3": {
+  "bin": "fibmalloc_p3"
+ },
+ "fibmalloc_p4": {
+  "bin": "fibmalloc_p4"
+ },
+ "fibmalloc_p5": {
+  "bin": "fibmalloc_p5"
+ },
+ "fibmalloc_p6": {
+  "bin": "fibmalloc_p6"
+ },
+ "fibmalloc_p7": {
+  "bin": "fibmalloc_p7"
+ },
+ "fibmalloc_p8": {
+  "bin": "fibmalloc_p8"
+ },
+ "fibmalloc_p9": {
+  "bin": "fibmalloc_p9"
+ },
+ "fibmalloc_p10": {
+  "bin": "fibmalloc_p10"
+ },
+ "fibmalloc_p11": {
+  "bin": "fibmalloc_p11"
+ },
+ "fibmalloc_p12": {
+  "bin": "fibmalloc_p12"
+ }
+}

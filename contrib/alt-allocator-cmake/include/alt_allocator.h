@@ -93,6 +93,34 @@ size_t sn_alt_usable_size(void * ptr) noexcept;
 #define alt_good_size(size) (size)
 #define alt_usable_size(ptr) rpmalloc_usable_size(ptr)
 
+#elif defined(ALT_ALLOCATOR_FIBMALLOC)
+
+/// fibmalloc is a C++23 header-only library with its own basic types: its interface is in `fibmalloc_shim.cpp`.
+extern "C"
+{
+void * fib_alt_malloc(size_t size) noexcept;
+void * fib_alt_calloc(size_t nmemb, size_t size) noexcept;
+void * fib_alt_realloc(void * ptr, size_t size) noexcept;
+int fib_alt_posix_memalign(void ** memptr, size_t alignment, size_t size) noexcept;
+void * fib_alt_aligned_alloc(size_t alignment, size_t size) noexcept;
+void fib_alt_free(void * ptr) noexcept;
+void fib_alt_free_sized(void * ptr, size_t size) noexcept;
+void fib_alt_free_aligned_sized(void * ptr, size_t size, size_t alignment) noexcept;
+size_t fib_alt_good_size(size_t size) noexcept;
+size_t fib_alt_usable_size(void * ptr) noexcept;
+}
+
+#define alt_malloc(size) fib_alt_malloc(size)
+#define alt_calloc(nmemb, size) fib_alt_calloc(nmemb, size)
+#define alt_realloc(ptr, size) fib_alt_realloc(ptr, size)
+#define alt_posix_memalign(memptr, alignment, size) fib_alt_posix_memalign(memptr, alignment, size)
+#define alt_aligned_alloc(alignment, size) fib_alt_aligned_alloc(alignment, size)
+#define alt_free fib_alt_free
+#define alt_free_sized(ptr, size) fib_alt_free_sized(ptr, size)
+#define alt_free_aligned_sized(ptr, size, alignment) fib_alt_free_aligned_sized(ptr, size, alignment)
+#define alt_good_size(size) fib_alt_good_size(size)
+#define alt_usable_size(ptr) fib_alt_usable_size(ptr)
+
 #else
 #error "Unknown alternative allocator"
 #endif
