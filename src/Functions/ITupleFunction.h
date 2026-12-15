@@ -2,13 +2,22 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnTuple.h>
+#include <Core/Settings.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Interpreters/Context_fwd.h>
 
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool decimal_check_overflow;
+    extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsTimezone session_timezone;
+}
+
 namespace ErrorCodes
 {
     extern const int ILLEGAL_TYPE_OF_ARGUMENT;
@@ -20,7 +29,17 @@ protected:
     ContextPtr context;
 
 public:
+    /// The elements are computed by `plus`, `minus` and the other arithmetic functions, which declare these settings.
+    static constexpr FunctionResultSetting result_settings[]
+        = {Setting::decimal_check_overflow, Setting::date_time_overflow_behavior, Setting::session_timezone};
+
     explicit ITupleFunction(ContextPtr context_) : context(context_) {}
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return arithmeticResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     [[nodiscard]] Columns getTupleElements(const IColumn & column) const
     {

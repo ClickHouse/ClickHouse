@@ -90,9 +90,12 @@ namespace Setting
 {
 extern const SettingsBool least_greatest_legacy_null_behavior;
 extern const SettingsBool decimal_check_overflow;
+extern const SettingsTimezone session_timezone;
 }
 
-constexpr FunctionResultSetting result_settings[] = {Setting::least_greatest_legacy_null_behavior, Setting::decimal_check_overflow};
+/// `session_timezone`: the common type of a `Date32` and a `DateTime` is a `DateTime64` in the time zone of the session.
+constexpr FunctionResultSetting result_settings[]
+    = {Setting::least_greatest_legacy_null_behavior, Setting::decimal_check_overflow, Setting::session_timezone};
 
 REGISTER_FUNCTION(Least)
 {

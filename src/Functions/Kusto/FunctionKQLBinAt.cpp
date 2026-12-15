@@ -35,6 +35,7 @@ namespace Setting
 {
 extern const SettingsBool decimal_check_overflow;
 extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -635,7 +636,9 @@ from SQL.
         .category = FunctionDocumentation::Category::Arithmetic,
     });
 
-    constexpr FunctionResultSetting bin_at_result_settings[] = {Setting::date_time_overflow_behavior, Setting::decimal_check_overflow};
+    /// `session_timezone`: a `Date` becomes a `DateTime64` at the midnight of the session.
+    constexpr FunctionResultSetting bin_at_result_settings[]
+        = {Setting::date_time_overflow_behavior, Setting::decimal_check_overflow, Setting::session_timezone};
 
     factory.registerFunction(
         FunctionKQLBinAtOverloadResolver::name,

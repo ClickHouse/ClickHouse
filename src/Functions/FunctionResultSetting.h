@@ -85,7 +85,8 @@ struct CapturedResultSettings
     M(Timezone, session_timezone) \
     M(String, bool_true_representation) \
     M(String, bool_false_representation) \
-    M(Bool, precise_float_parsing)
+    M(Bool, precise_float_parsing) \
+    M(Bool, input_format_read_datetime_number_as_raw_value)
 
 /// More settings of inferring the type of a value from `JSON` text, for a `Dynamic`, `Variant` or `JSON` result. See
 /// `conversionResultDependsOnSetting`.

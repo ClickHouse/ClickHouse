@@ -41,6 +41,7 @@ namespace Setting
     extern const SettingsBool input_format_json_try_infer_numbers_from_strings;
     extern const SettingsBool input_format_null_as_default;
     extern const SettingsBool input_format_read_datetime_number_as_raw_value;
+    extern const SettingsBool allow_simdjson;
     extern const SettingsBool input_format_try_infer_dates;
     extern const SettingsBool input_format_try_infer_datetimes;
     extern const SettingsBool input_format_try_infer_datetimes_only_datetime64;
@@ -695,7 +696,7 @@ FunctionResultSettings getConversionResultSettings(ConversionResultKind kind)
         Setting::type_json_skip_invalid_typed_paths, Setting::type_json_use_partial_match_to_skip_paths_by_regexp,
         Setting::type_json_skip_null_typed_paths, Setting::type_json_skip_duplicated_paths,
         Setting::type_json_allow_duplicated_key_with_literal_and_nested_object, Setting::type_json_skip_duplicate_key_detection,
-        Setting::input_format_json_max_depth, Setting::json_type_escape_dots_in_keys, Setting::date_time_output_format,
+        Setting::input_format_json_max_depth, Setting::allow_simdjson, Setting::json_type_escape_dots_in_keys, Setting::date_time_output_format,
         Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
         Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
         Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,

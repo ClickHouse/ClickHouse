@@ -59,9 +59,11 @@ using FunctionMidpointBinary = FunctionBinaryArithmetic<MidpointImpl, NameMidpoi
 namespace Setting
 {
 extern const SettingsBool decimal_check_overflow;
+extern const SettingsTimezone session_timezone;
 }
 
-constexpr FunctionResultSetting result_settings[] = {Setting::decimal_check_overflow};
+/// `session_timezone`: the common type of a `Date32` and a `DateTime` is a `DateTime64` in the time zone of the session.
+constexpr FunctionResultSetting result_settings[] = {Setting::decimal_check_overflow, Setting::session_timezone};
 
 REGISTER_FUNCTION(Midpoint)
 {
