@@ -1,0 +1,18 @@
+--- File target ---
+ACCESS_DENIED
+NORMAL
+ROW_1
+ROW_2
+TRUNC
+--- S3 target ---
+BAD_ARGUMENTS
+S3_ROW
+--- the profile of the definer still applies ---
+NEW
+--- settings seen by the body ---
+definer	0	0	0	0	0
+empty	1	1	1	1	1
+none	0	0	0	0	0
+--- refresh appending into the source ---
+E_NEW
+E_OLD
