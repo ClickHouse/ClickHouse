@@ -31,13 +31,13 @@ chCli() {
   chCli SELECT 1
 
 # The policy's disk was prepared for the server's uid like every other `storage_configuration` disk.
-server_uid="$(docker exec "$cid" sed -n 's/^Uid:[[:space:]]*\([0-9][0-9]*\).*/\1/p' /proc/1/status)"
+# The default image has no coreutils, so inspect the container from the host with the `lib.sh` helpers.
+server_uid="$(serverUid "$cid")"
 [ -n "$server_uid" ]
 [ "$server_uid" != 0 ]
-docker exec -u "$server_uid" "$cid" test -d /var/lib/clickhouse/docker_test_user_files
-[ "$(docker exec -u "$server_uid" "$cid" stat -c '%u' /var/lib/clickhouse/docker_test_user_files)" = "$server_uid" ]
+[ "$(directoryOwner "$cid" /var/lib/clickhouse/docker_test_user_files)" = "$server_uid" ]
 
 # User files are served from `user_files_path` inside the policy's disk.
 chCli "INSERT INTO FUNCTION file('numbers.csv', 'CSV', 'c1 UInt64') VALUES (1), (2), (3)"
-docker exec -u "$server_uid" "$cid" test -f /var/lib/clickhouse/docker_test_user_files/dev/null/user_files/numbers.csv
+pathExists "$cid" /var/lib/clickhouse/docker_test_user_files/dev/null/user_files/numbers.csv
 [ "$(chCli "SELECT sum(c1) FROM file('numbers.csv', 'CSV', 'c1 UInt64')")" = 6 ]
