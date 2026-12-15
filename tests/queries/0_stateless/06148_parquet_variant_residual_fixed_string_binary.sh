@@ -4,6 +4,8 @@
 
 # With `output_format_parquet_string_as_string = 0`, a residual `FixedString` value of a `Parquet` `VARIANT`
 # is written as the `binary` primitive, like a `String` one: it may hold bytes that are not valid UTF-8.
+# With `output_format_parquet_string_as_string = 1`, a value that is not valid UTF-8 is still written as `binary`,
+# because `VARIANT` strings must be UTF-8.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
