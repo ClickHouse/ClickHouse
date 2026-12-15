@@ -2304,8 +2304,9 @@ MergeTreeIndexConditionBloomSliced::predicateFromFunctionNode(const RPNBuilderFu
     /// `processConstant`, so pruning must guarantee: whenever a raw row satisfies the raw
     /// predicate, the index admits the row. Two regimes provide that guarantee:
     ///
-    /// * No preprocessor, or a pure case fold: `lower`, `lowerUTF8`, `upper` or `upperUTF8`
-    ///   applied directly to the index column (`isASCIILowerOrUpper`). Case folding maps characters in
+    /// * No preprocessor, or a pure ASCII case fold: `lower` or `upper` applied directly to the
+    ///   index column (`isASCIILowerOrUpper`; `lowerUTF8` and `upperUTF8` are treated as lossy,
+    ///   because ICU full case mapping can turn `ß` into `SS`). Case folding maps characters in
     ///   place: letters stay letters and token separators stay separators, so if a needle (or a
     ///   required substring of a LIKE pattern or regexp) occurs in a raw row, its case-folded
     ///   form occurs at the same position in the case-folded row and yields the same tokens. For
