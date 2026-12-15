@@ -105,6 +105,11 @@ const DataTypePtr & getVariantFloat64Type()
     return type;
 }
 
+bool isValidVariantUTF8String(std::string_view value)
+{
+    return UTF8::isValidUTF8(reinterpret_cast<const UInt8 *>(value.data()), value.size());
+}
+
 const DataTypePtr & getVariantStringType()
 {
     static const DataTypePtr type = make_intrusive<DataTypeString>();
@@ -954,10 +959,15 @@ std::optional<Field> tryConvertVariantScalarToShreddedField(const Field & field,
         case TypeIndex::Float32:
         case TypeIndex::Float64:
             return passthrough_if(Field::Types::Float64);
+        /// A shredded string leaf may be annotated as `STRING`, which must hold UTF-8, so a value that is not valid
+        /// UTF-8 stays in the residual, which encodes it as binary.
         case TypeIndex::String:
-            return passthrough_if(Field::Types::String);
         case TypeIndex::FixedString:
-            return passthrough_if(Field::Types::String);
+        {
+            if (field.getType() != Field::Types::String || !isValidVariantUTF8String(field.safeGet<String>()))
+                return std::nullopt;
+            return field;
+        }
         case TypeIndex::UUID:
             return passthrough_if(Field::Types::UUID);
         case TypeIndex::IPv4:
@@ -1078,6 +1088,9 @@ DataTypePtr getVariantAnalyzeScalarType(const Field & field, const DataTypePtr &
         case Field::Types::Float64:
             return getVariantFloat64Type();
         case Field::Types::String:
+            /// A value that is not valid UTF-8 cannot be shredded as a string, see `tryConvertVariantScalarToShreddedField`.
+            if (!isValidVariantUTF8String(field.safeGet<String>()))
+                return nullptr;
             return getVariantStringType();
         default:
             return nullptr;
@@ -1732,12 +1745,14 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
 }
 
 /// Encodes the value of a `String` or `FixedString`, which may hold arbitrary bytes, while `VARIANT` strings must be
-/// UTF-8. `output_format_parquet_string_as_string = 0` requests binary output, as for the shredded `typed_value`.
+/// UTF-8 (https://github.com/apache/parquet-format/blob/master/VariantEncoding.md#string-values-must-be-utf-8-encoded),
+/// so a value that is not valid UTF-8 is always encoded as binary. `output_format_parquet_string_as_string = 0`
+/// requests binary output for every value, as for the shredded `typed_value`.
 /// Both the measure and the write sinks go through here, so the measured size always matches the written one.
 template <typename Sink>
 void writeVariantStringCarrierValue(std::string_view value, const FormatSettings & format_settings, Sink & sink)
 {
-    if (format_settings.parquet.output_string_as_string)
+    if (format_settings.parquet.output_string_as_string && isValidVariantUTF8String(value))
         sink.writeString(value);
     else
         sink.writeBinary(value);

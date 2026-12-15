@@ -1342,7 +1342,10 @@ bool SchemaConverter::processSubtreePrimitive(TraversalNode & node)
         }
     }
     /// Force map key to be non-nullable because clickhouse Map doesn't support nullable map key.
-    else if (!options.schema_inference_force_not_nullable && node.schema_context != SchemaContext::MapKey)
+    /// A `typed_value` leaf of a `VARIANT` keeps its null map whatever `schema_inference_make_columns_nullable` is:
+    /// it is the presence of the shredded value, which distinguishes a missing value from a present default.
+    else if ((!options.schema_inference_force_not_nullable || (node.variant && node.variant->inside_typed_value))
+        && node.schema_context != SchemaContext::MapKey)
     {
         if (levels.back().is_array == false)
         {
