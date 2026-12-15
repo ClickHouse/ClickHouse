@@ -17,7 +17,7 @@
 #include <Interpreters/InterpreterUpdateQuery.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
-#include <Interpreters/checkDefinitionFunctionsAccess.h>
+#include <Interpreters/checkQueryFunctionsAccess.h>
 #include <Parsers/parseQuery.h>
 #include <Parsers/ParserAlterQuery.h>
 #include <Parsers/ParserUpdateQuery.h>
@@ -215,7 +215,7 @@ BlockIO InterpreterDeleteQuery::execute()
         if (!delete_query.cluster.empty())
         {
             /// Check the functions of the query before the handoff: the hosts run it without the user.
-            checkQueryFunctionsAccess(query_ptr, getContext());
+            checkQueryFunctionsAccess(delete_query, getContext());
 
             /// Substitute the database into table functions that use the current database implicitly, e.g.
             /// `merge('tables_regexp')`, before `executeDDLQueryOnCluster` replaces `currentDatabase()` with

@@ -82,7 +82,7 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterCreateQuery.h>
-#include <Interpreters/checkDefinitionFunctionsAccess.h>
+#include <Interpreters/checkQueryFunctionsAccess.h>
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/InterpreterInsertQuery.h>
@@ -2856,7 +2856,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// Check the functions of the definition after UDF expansion and `AS` resolution, before the handoff to `ON CLUSTER`
     /// or the `Replicated` database. Skip definitions rebuilt from stored metadata (checked when created) and `RESTORE`.
     if (isFreshDefinition(mode) && mode != LoadingStrictnessLevel::RESTORE && !getContext()->isRecoveryFromStoredMetadata())
-        checkDefinitionFunctionsAccess(create, getContext());
+        checkQueryFunctionsAccess(create, getContext());
 
     /// The definition persisted below must not depend on the session setting, because reloads and
     /// replicas re-derive the key type from the stored text. This must happen after normalization:
@@ -4642,7 +4642,7 @@ BlockIO InterpreterCreateQuery::execute()
         ASTPtr expanded = query_ptr->clone();
         if (!UserDefinedSQLFunctionFactory::instance().empty())
             UserDefinedSQLFunctionVisitor::visit(expanded, getContext());
-        checkDefinitionFunctionsAccess(expanded->as<const ASTCreateQuery &>(), getContext());
+        checkQueryFunctionsAccess(expanded->as<const ASTCreateQuery &>(), getContext());
     }
 
     if (!create.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))

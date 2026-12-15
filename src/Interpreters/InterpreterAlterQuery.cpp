@@ -1,6 +1,6 @@
 #include <Interpreters/ApplyWithSubqueryVisitor.h>
 #include <Interpreters/InterpreterAlterQuery.h>
-#include <Interpreters/checkDefinitionFunctionsAccess.h>
+#include <Interpreters/checkQueryFunctionsAccess.h>
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 
@@ -112,7 +112,7 @@ namespace
 
 /// Analyze the new query of `MODIFY QUERY` with the user's context, as `CREATE MATERIALIZED VIEW` does, before the handoff:
 /// the hosts of `ON CLUSTER` and the replicas of a `Replicated` database analyze it without the user.
-/// Cannot use `checkDefinitionFunctionsAccess` here, it does not check tables read or resolve aliases.
+/// Cannot use `checkQueryFunctionsAccess` here, it does not check tables read or resolve aliases.
 void checkModifyQueryAccess(const ASTSelectWithUnionQuery & select, const StoragePtr & view, const ContextPtr & context)
 {
     auto select_context = Context::createCopy(context);
@@ -712,7 +712,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         UserDefinedSQLFunctionVisitor::visit(query_ptr, getContext());
 
     /// Check the functions of the commands before the handoff to `ON CLUSTER` or the `Replicated` database.
-    checkDefinitionFunctionsAccess(query_ptr->as<const ASTAlterQuery &>(), getContext());
+    checkQueryFunctionsAccess(query_ptr->as<const ASTAlterQuery &>(), getContext());
 
     if (getContext()->getSettingsRef()[Setting::use_legacy_to_time])
         normalizeLegacyToTimeInAlterMetadataDefinitions(query_ptr->as<ASTAlterQuery &>());

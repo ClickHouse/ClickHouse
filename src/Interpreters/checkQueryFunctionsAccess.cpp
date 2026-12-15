@@ -1,4 +1,4 @@
-#include <Interpreters/checkDefinitionFunctionsAccess.h>
+#include <Interpreters/checkQueryFunctionsAccess.h>
 
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -7,12 +7,14 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDeleteQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTTableOverrides.h>
+#include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ASTViewTargets.h>
 
 namespace DB
@@ -125,9 +127,18 @@ void checkStorage(const ASTStorage * storage, const ContextPtr & context)
     checkExpression(storage->unique_key, context);
 }
 
+/// Expand UDFs in a copy, then check all the expressions: the hosts receive the query as written.
+void checkExpandedQuery(const IAST & query, const ContextPtr & context)
+{
+    ASTPtr expanded = query.clone();
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(expanded, context);
+    checkExpression(expanded.get(), context);
 }
 
-void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const ContextPtr & context)
+}
+
+void checkQueryFunctionsAccess(const ASTCreateQuery & create, const ContextPtr & context)
 {
     checkColumns(create.columns_list, context);
     checkStorage(create.storage, context);
@@ -155,7 +166,7 @@ void checkDefinitionFunctionsAccess(const ASTCreateQuery & create, const Context
     }
 }
 
-void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPtr & context)
+void checkQueryFunctionsAccess(const ASTAlterQuery & alter, const ContextPtr & context)
 {
     for (const auto & child : alter.command_list->children)
     {
@@ -174,13 +185,14 @@ void checkDefinitionFunctionsAccess(const ASTAlterQuery & alter, const ContextPt
     }
 }
 
-void checkQueryFunctionsAccess(const ASTPtr & query, const ContextPtr & context)
+void checkQueryFunctionsAccess(const ASTDeleteQuery & query, const ContextPtr & context)
 {
-    /// Expand UDFs in a copy: the hosts receive the query as written.
-    ASTPtr expanded = query->clone();
-    if (!UserDefinedSQLFunctionFactory::instance().empty())
-        UserDefinedSQLFunctionVisitor::visit(expanded, context);
-    checkExpression(expanded.get(), context);
+    checkExpandedQuery(query, context);
+}
+
+void checkQueryFunctionsAccess(const ASTUpdateQuery & query, const ContextPtr & context)
+{
+    checkExpandedQuery(query, context);
 }
 
 }
