@@ -59,7 +59,8 @@ SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
 -- Every mark is evaluated once, by the task that reads it, and the runtime filter is applied while reading. The
--- replicas log their own queries.
+-- replicas log their own queries. With the top-K, the initiator cancels a replica that has not finished once it has the
+-- rows of the limit, which a replica sends only after all its reads.
 SELECT
     i.log_comment,
     sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks'])
@@ -73,7 +74,7 @@ INNER JOIN
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
         AND log_comment IN ('06139_top_k', '06139_runtime_filter')
 ) AS i ON q.initial_query_id = i.query_id
-WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
+WHERE q.event_date >= yesterday() AND q.type IN ('QueryFinish', 'ExceptionWhileProcessing')
 GROUP BY i.log_comment
 ORDER BY i.log_comment;
 
