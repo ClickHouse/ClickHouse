@@ -182,13 +182,18 @@ bool sameTable(const StorageID & a, const StorageID & b)
     return a.uuid != UUIDHelpers::Nil && a.uuid == b.uuid;
 }
 
-/// an entry under the same table name whose uuid is gone: the table was dropped and recreated,
+/// an entry under the same table name whose table is gone: the table was dropped and recreated,
 /// so the entry can never be looked up again
 template <typename EntryT>
-bool isStale(const EntryT & e, const QualifiedTableName & table_name, const String & name)
+bool isStale(const EntryT & e, const StorageID & table_id, const QualifiedTableName & table_name, const String & name)
 {
-    if (e.name() != name || e.table_name != table_name)
+    if (e.name() != name || e.table_name != table_name || sameTable(e.table_id, table_id))
         return false;
+
+    /// a temporary table cannot be renamed, so its session name naming another table means it was dropped,
+    /// even while a query that started before the drop still holds it
+    if (e.table_id.database_name == DatabaseCatalog::TEMPORARY_DATABASE)
+        return true;
 
     return e.table_id.uuid == UUIDHelpers::Nil || !DatabaseCatalog::instance().tryGetByUUID(e.table_id.uuid).second;
 }
@@ -214,7 +219,7 @@ bool prepareInsert(
         }
     }
 
-    std::erase_if(entries, [&](const EntryT & e) { return !sameTable(e.table_id, table_id) && isStale(e, table_name, name); });
+    std::erase_if(entries, [&](const EntryT & e) { return isStale(e, table_id, table_name, name); });
     return true;
 }
 
@@ -227,7 +232,7 @@ typename std::vector<EntryT>::iterator findForRemoval(
         entries.begin(), entries.end(), [&](const EntryT & e) { return e.name() == name && sameTable(e.table_id, table_id); });
     if (pos != entries.end())
         return pos;
-    return std::find_if(entries.begin(), entries.end(), [&](const EntryT & e) { return isStale(e, table_name, name); });
+    return std::find_if(entries.begin(), entries.end(), [&](const EntryT & e) { return isStale(e, table_id, table_name, name); });
 }
 
 template <typename EntryT>

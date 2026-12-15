@@ -59,6 +59,9 @@ void StorageSystemHypotheticalIndexes::fillData(
         /// as in `system.tables`, a temporary table is shown by its name in the session, without a database
         if (database_name == DatabaseCatalog::TEMPORARY_DATABASE)
         {
+            /// a dropped temporary table stays registered while a query that started before the drop holds it
+            if (context->tryResolveStorageID(StorageID("", entry.table_name.table), Context::ResolveExternal).uuid != entry.table_id.uuid)
+                continue;
             database_name = entry.table_name.database;
             table_name = entry.table_name.table;
         }
