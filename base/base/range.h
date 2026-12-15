@@ -64,8 +64,8 @@ namespace internal
         constexpr CountingRange() = default;
         constexpr CountingRange(CountingType begin_, CountingType end_) : first(begin_), last(end_) {}
 
-        constexpr iterator begin() const { return first; }
-        constexpr iterator end() const { return last; }
+        [[nodiscard]] constexpr iterator begin() const { return first; }
+        [[nodiscard]] constexpr iterator end() const { return last; }
 
     private:
         iterator first;
