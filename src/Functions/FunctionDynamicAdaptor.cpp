@@ -611,6 +611,7 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
     };
 
     ColumnsWithTypeAndName arguments_for_type = arguments_;
+    bool some_type_is_accepted = false;
     for (const auto & type : types_of_value)
     {
         arguments_for_type[dynamic_argument_index] = {nullptr, type, arguments_[dynamic_argument_index].name};
@@ -628,8 +629,15 @@ FunctionStability FunctionBaseDynamicAdaptor::getStability(const ColumnsWithType
             continue;
         }
 
+        some_type_is_accepted = true;
         res |= function->getStability(arguments_for_type);
     }
+
+    /// The function takes none of the types above, so the `Dynamic` holds values of other types, such as tuples
+    /// for `tuplePlus`, whose elements can be any of the types above. Answer for any arguments.
+    if (!some_type_is_accepted)
+        res |= function_overload_resolver->getStability({});
+
     return res;
 }
 

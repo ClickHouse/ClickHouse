@@ -2722,9 +2722,9 @@ public:
         if (prepared_interval_function)
             return prepared_interval_function->getStability(new_arguments);
 
-        /// A tuple of intervals can have any units.
-        new_arguments.pop_back();
-        return getStabilityOfTimeZoneFromFunctionArguments(new_arguments, 1, 0);
+        /// The function for a tuple of intervals asks the functions built for each of its intervals, such as
+        /// `plus` of a `Date` and an `IntervalDay`, which is stable. The tuple is its second argument.
+        return prepared_date_tuple_of_intervals_function->getStability(new_arguments);
     }
 
     [[nodiscard]] FunctionOverloadResolverPtr recreateOverloadResolver() const override;
@@ -5169,6 +5169,16 @@ public:
     String getName() const override { return name; }
     size_t getNumberOfArguments() const override { return 2; }
     bool isVariadic() const override { return false; }
+
+    /// The function built for the types of the arguments knows its stability. The resolver answers only for unknown
+    /// arguments (empty `arguments`), where `plus` and `minus` can add an interval to a point in time, which depends on
+    /// the time zone. Functions such as `tuplePlus` ask it so for the elements of tuples they cannot see.
+    FunctionStability getStability(const ColumnsWithTypeAndName & arguments) const override
+    {
+        if (arguments.empty() && (IsOperation<Op>::plus || IsOperation<Op>::minus))
+            return FunctionStability::DependsOnDefaultTimeZone;
+        return FunctionStability::Stable;
+    }
 
     /// Per-Op opt-in to declarative signatures:
     /// - `Op<UInt8, UInt8>::signature` (authoritative): the DSL is used for
