@@ -451,7 +451,8 @@ private:
             if (is_hexadecimal)
                 ++p;
             const char * const digits_begin = p;
-            for (; p < limit; ++p)
+            /// The reference is not bounded in length: leading zeroes can make it gigabytes.
+            scanTokenWithInterrupt(p, limit, [&]
             {
                 UInt32 digit = 0;
                 if (isDigit(*p))
@@ -461,10 +462,12 @@ private:
                 else if (is_hexadecimal && *p >= 'A' && *p <= 'F')
                     digit = static_cast<UInt32>(*p - 'A' + 10);
                 else
-                    break;
+                    return false;
                 /// A number that is too large stays too large.
                 code = std::min<UInt32>(code * (is_hexadecimal ? 16 : 10) + digit, 0x110000);
-            }
+                ++p;
+                return true;
+            });
             if (p == digits_begin || p == limit || *p != ';')
                 fail("a reference to a character is not valid");
             ++p;
@@ -477,8 +480,13 @@ private:
         else
         {
             const char * const name_begin = p;
-            while (p < limit && isNameChar(*p))
+            scanTokenWithInterrupt(p, limit, [&]
+            {
+                if (!isNameChar(*p))
+                    return false;
                 ++p;
+                return true;
+            });
             const std::string_view entity(name_begin, static_cast<size_t>(p - name_begin));
             if (p == limit || *p != ';')
                 fail("a reference to an entity is not valid");

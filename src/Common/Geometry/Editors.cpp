@@ -177,9 +177,14 @@ int compareSequences(PointsView a, PointsView b)
 {
     if (a.size() != b.size())
         return a.size() < b.size() ? -1 : 1;
+    /// The comparison is called from a sort, which does not look at the query: two long components with a long
+    /// common prefix are a long pass, done for every comparison.
     for (size_t i = 0; i < a.size(); ++i)
+    {
+        checkInterruptAtStep(i);
         if (const int by_point = comparePoints(a[i], b[i]))
             return by_point;
+    }
     return 0;
 }
 
@@ -198,8 +203,11 @@ int comparePolygons(const Geometry & geometry, size_t a, size_t b)
     if (a_rings != b_rings)
         return a_rings < b_rings ? -1 : 1;
     for (size_t i = 1; i < a_rings; ++i)
+    {
+        checkInterruptAtStep(i);
         if (const int by_hole = compareSequences(geometry.part(a_begin + i), geometry.part(b_begin + i)))
             return by_hole;
+    }
     return 0;
 }
 
