@@ -1,14 +1,14 @@
 {
   "groups": [
     {
-      "group": "Primeros pasos",
+      "group": "Get started",
       "pages": [
         "es/products/managed-postgres/overview",
         "es/products/managed-postgres/quickstart"
       ]
     },
     {
-      "group": "Características",
+      "group": "Features",
       "pages": [
         "es/products/managed-postgres/connection",
         "es/products/managed-postgres/settings",
@@ -44,7 +44,7 @@
       ]
     },
     {
-      "group": "Guías",
+      "group": "Guides",
       "pages": [
         "es/products/managed-postgres/guides/bun",
         "es/products/managed-postgres/guides/cloudflare-workers",
@@ -64,20 +64,20 @@
       ]
     },
     {
-      "group": "Precios",
+      "group": "Pricing",
       "pages": [
         "es/products/managed-postgres/pricing"
       ]
     },
     {
-      "group": "Integración con ClickHouse",
+      "group": "ClickHouse Integration",
       "pages": [
         "es/products/managed-postgres/sync-to-clickhouse/clickpipes",
         "es/products/managed-postgres/sync-to-clickhouse/walshadow"
       ]
     },
     {
-      "group": "Migraciones",
+      "group": "Migrations",
       "pages": [
         "es/products/managed-postgres/migrations/overview",
         "es/products/managed-postgres/migrations/clickpipes",
@@ -90,7 +90,7 @@
       ]
     },
     {
-      "group": "Monitorización",
+      "group": "Monitoring",
       "pages": [
         "es/products/managed-postgres/monitoring/overview",
         "es/products/managed-postgres/monitoring/dashboard",
@@ -101,7 +101,7 @@
       ]
     },
     {
-      "group": "Preguntas frecuentes",
+      "group": "FAQ",
       "pages": [
         "es/products/managed-postgres/faq"
       ]
