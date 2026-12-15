@@ -49,6 +49,11 @@ private:
 
     const char * getStorageEngineName() const override { return "KDB"; }
 
+    /// A table that is created with `CREATE TABLE ... AS kdb(...)` is a `KDB` table, and its storage is made on the first
+    /// query to it. So a new definition is checked here as a `CREATE TABLE` query with the engine checks it:
+    /// a table is not created over the files that the server must not use, or with the columns that it cannot have.
+    void checkNewTableDefinition(const ColumnsDescription & columns, const ContextPtr & context) const override;
+
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
@@ -73,6 +78,23 @@ StoragePtr TableFunctionKDB::executeImpl(
 
     result->startup();
     return result;
+}
+
+void TableFunctionKDB::checkNewTableDefinition(const ColumnsDescription & columns, const ContextPtr & context) const
+{
+    configuration->policy.check(configuration->path);
+
+    /// The checks are the ones of a table of the engine, so they are done by a table that is made for them only:
+    /// its name is not used.
+    std::make_shared<StorageKDB>(
+        StorageID(getDatabaseName(), getName()),
+        *configuration,
+        columns,
+        ConstraintsDescription{},
+        String{},
+        partition_by,
+        nullptr,
+        context)->checkDefinitionOfNewTable(context);
 }
 
 ColumnsDescription TableFunctionKDB::getActualTableStructure(ContextPtr context, bool /*is_insert_query*/) const
@@ -162,6 +184,10 @@ A column that is stored as one serialized object is an exception: such a file do
 `INSERT INTO FUNCTION kdb(...) SELECT ...` appends rows to a table. If the table does not exist, it is created with the columns of the `SELECT` query. To create a table of a partitioned database, write `PARTITION BY` with the name of the column of the partitions (`date`, `month`, `year` or `int`) after the function.
 
 If the table exists, the columns of the query go to the columns of the table by position, and the values are converted to the types of the columns of the table, as in any `INSERT ... SELECT` query. An integer that does not fit into the type of a column wraps around in such a conversion, so insert the values of the types of the table.
+
+## Creating a table {#creating-a-table}
+
+`CREATE TABLE t AS kdb(...)` creates a table over the kdb+ table, like a table with the [`KDB` table engine](/reference/engines/table-engines/integrations/kdb) and the same arguments: with the columns that are found in the files, or with the columns that the query lists. The query is checked as a `CREATE TABLE` query with the engine is (see [Creating a table](/reference/engines/table-engines/integrations/kdb#creating-a-table)): it is refused if the path is not one that the server can use, if the kdb+ table exists and does not have a column that the query lists, or if the table does not exist and an `INSERT` could not create it with these columns. `PARTITION BY` and `ORDER BY` can be specified only for a table with the engine.
 
 ## Examples {#examples}
 
