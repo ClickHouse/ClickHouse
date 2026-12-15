@@ -46,9 +46,9 @@ SELECT count(), cityHash64(groupArray(tuple(*))) FROM (SELECT n, s, number FROM 
 SELECT count(), cityHash64(groupArray(tuple(*))) FROM (SELECT n, s, a FROM t_merge_sorter_deferred_rows ORDER BY s, n SETTINGS max_block_size = 1000);
 
 -- `DISTINCT` with a spill merges the sorted runs keeping one row of each key.
-SELECT count(), sum(cityHash64(*)) FROM (SELECT DISTINCT k % 300 AS x, toString(k % 7) AS y, if(k % 5 = 0, NULL, k % 3) AS z FROM t_merge_sorter_deferred_rows)
+SELECT count(), sum(cityHash64(tuple(*))) FROM (SELECT DISTINCT k % 300 AS x, toString(k % 7) AS y, if(k % 5 = 0, NULL, k % 3) AS z FROM t_merge_sorter_deferred_rows)
 SETTINGS max_bytes_before_external_distinct = 0;
-SELECT count(), sum(cityHash64(*)) FROM (SELECT DISTINCT k % 300 AS x, toString(k % 7) AS y, if(k % 5 = 0, NULL, k % 3) AS z FROM t_merge_sorter_deferred_rows)
+SELECT count(), sum(cityHash64(tuple(*))) FROM (SELECT DISTINCT k % 300 AS x, toString(k % 7) AS y, if(k % 5 = 0, NULL, k % 3) AS z FROM t_merge_sorter_deferred_rows)
 SETTINGS max_bytes_before_external_distinct = 1, max_bytes_ratio_before_external_distinct = 0, max_block_size = 1000, max_untracked_memory = 0;
 
 DROP TABLE t_merge_sorter_deferred_rows;
