@@ -14,6 +14,7 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int CANNOT_PARSE_TEXT;
     extern const int LOGICAL_ERROR;
 }
 
@@ -79,7 +80,18 @@ XmlNode XmlReader::Read()
     {
         context.nodes.clear();
         context.next = 0;
-        if (!context.parser.parseNextTag())
+        bool has_tag = false;
+        try
+        {
+            has_tag = context.parser.parseNextTag();
+        }
+        catch (const DB::XML::Exception & e)
+        {
+            throw DB::Exception(DB::ErrorCodes::CANNOT_PARSE_TEXT,
+                "Cannot parse an XML response of Azure Blob Storage: {}, at line {}, column {}",
+                DB::XML::getErrorMessage(e.code), e.position.line, e.position.column);
+        }
+        if (!has_tag)
             return XmlNode{XmlNodeType::End};
 
         /// As in the SDK, skip whitespace-only nodes between tags.
