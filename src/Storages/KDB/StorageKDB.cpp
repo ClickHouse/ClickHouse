@@ -1321,7 +1321,7 @@ void registerStorageKDB(StorageFactory & factory)
     },
     Documentation{
         .description = R"DOCS_MD(
-The `KDB` engine reads and writes the tables that kdb+ and KDB-X keep on disk: splayed tables, the tables of partitioned and segmented databases, and tables that are serialized into one file.
+The `KDB` engine reads the tables that kdb+ and KDB-X keep on disk: splayed tables, the tables of partitioned and segmented databases, and tables that are serialized into one file. It writes splayed tables and the tables of partitioned and segmented databases; a table in one file can only be read.
 
 ClickHouse reads and writes the files itself. Neither kdb+ nor its libraries are needed, and the data does not go through a kdb+ process.
 

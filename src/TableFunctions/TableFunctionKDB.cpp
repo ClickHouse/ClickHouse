@@ -143,7 +143,7 @@ void TableFunctionKDB::parseArguments(const ASTPtr & ast_function, ContextPtr co
 void registerTableFunctionKDB(TableFunctionFactory & factory)
 {
     factory.registerFunction<TableFunctionKDB>({.description = R"DOCS_MD(
-Reads and writes the tables that kdb+ and KDB-X keep on disk: splayed tables, the tables of partitioned and segmented databases, and tables that are serialized into one file.
+Reads the tables that kdb+ and KDB-X keep on disk: splayed tables, the tables of partitioned and segmented databases, and tables that are serialized into one file. Writes splayed tables and the tables of partitioned and segmented databases; a table in one file can only be read.
 
 ClickHouse reads and writes the files itself: neither kdb+ nor its libraries are needed.
 
