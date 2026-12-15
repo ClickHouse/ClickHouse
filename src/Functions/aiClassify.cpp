@@ -37,11 +37,10 @@ class FunctionAiClassify final : public FunctionBaseAI
 public:
     static constexpr auto name = "aiClassify";
 
-    explicit FunctionAiClassify(ContextPtr context_) : FunctionBaseAI(context_) {}
+    explicit FunctionAiClassify(ContextPtr context_) : FunctionBaseAI(context_, AccessType::aiClassify) {}
 
     static FunctionPtr create(ContextPtr context_)
     {
-        context_->checkAccess(AccessType::aiClassify);
         return std::make_shared<FunctionAiClassify>(context_);
     }
 
@@ -66,7 +65,7 @@ public:
             {"params", static_cast<FunctionArgumentDescriptor::TypeValidator>(&FunctionBaseAI::isStringToStringMap), &isConstArgumentColumn, "const Map(String, String)"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
-        return wrapReturnTypeForNullablePrompt(arguments, 0, std::make_shared<DataTypeString>());
+        return wrapReturnTypeForNullablePrompt(arguments, 0, make_intrusive<DataTypeString>());
     }
 
 private:
