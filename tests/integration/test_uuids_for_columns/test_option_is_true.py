@@ -1,5 +1,6 @@
 import pytest
 
+from helpers.client import QueryRuntimeException
 from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
@@ -523,6 +524,79 @@ def test_nested_explicit_uuid_in_create_and_alter(started_cluster):
         altered = column_uuid(node_1, "uuid_nested_explicit_alter", name)
         assert created != "00000000-0000-0000-0000-000000000000"
         assert created == altered
+
+
+
+def test_duplicate_column_uuid_rejected(started_cluster):
+    """
+    One UUID has to identify one column inside a table: reusing an explicit `COLUMN_UUID` on another
+    column in `CREATE` or `ALTER ... ADD COLUMN` is rejected.
+    """
+    explicit_uuid = "12121212-3434-5656-7878-9a9a9a9a9a9a"
+    other_uuid = "56565656-7878-9a9a-bcbc-dededededede"
+
+    node_1.query("DROP TABLE IF EXISTS uuid_duplicate_create")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"CREATE TABLE uuid_duplicate_create (a UInt8 COLUMN_UUID '{explicit_uuid}', "
+            f"b UInt8 COLUMN_UUID '{explicit_uuid}') ENGINE = MergeTree ORDER BY tuple()"
+        )
+    assert "Column UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+            "AND name = 'uuid_duplicate_create'"
+        ).strip()
+        == "0"
+    )
+
+    # A `Nested` declaration competes with its siblings for the same namespace.
+    node_1.query("DROP TABLE IF EXISTS uuid_duplicate_nested")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"CREATE TABLE uuid_duplicate_nested (a UInt8 COLUMN_UUID '{explicit_uuid}', "
+            f"n Nested(x UInt8, y UInt8) COLUMN_UUID '{explicit_uuid}') ENGINE = MergeTree ORDER BY tuple()"
+        )
+    assert "Column UUID" in str(exc.value)
+
+    # ALTER cannot reuse the UUID of an existing column.
+    node_1.query("DROP TABLE IF EXISTS uuid_duplicate_alter")
+    node_1.query(
+        f"CREATE TABLE uuid_duplicate_alter (a UInt8 COLUMN_UUID '{explicit_uuid}', b UInt8) "
+        "ENGINE = MergeTree ORDER BY tuple()"
+    )
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"ALTER TABLE uuid_duplicate_alter ADD COLUMN c UInt8 COLUMN_UUID '{explicit_uuid}'"
+        )
+    assert "Column UUID" in str(exc.value)
+    assert column_uuid(node_1, "uuid_duplicate_alter", "a") == explicit_uuid
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.columns WHERE table = 'uuid_duplicate_alter' AND name = 'c'"
+        ).strip()
+        == "0"
+    )
+
+    # Two ADD COLUMNs of one statement cannot share a UUID either.
+    node_1.query("DROP TABLE IF EXISTS uuid_duplicate_two_adds")
+    node_1.query("CREATE TABLE uuid_duplicate_two_adds (a UInt8) ENGINE = MergeTree ORDER BY tuple()")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"ALTER TABLE uuid_duplicate_two_adds "
+            f"ADD COLUMN b UInt8 COLUMN_UUID '{other_uuid}', "
+            f"ADD COLUMN c UInt8 COLUMN_UUID '{other_uuid}'"
+        )
+    assert "Column UUID" in str(exc.value)
+
+    # Distinct explicit UUIDs keep working.
+    node_1.query("DROP TABLE IF EXISTS uuid_distinct_create")
+    node_1.query(
+        f"CREATE TABLE uuid_distinct_create (a UInt8 COLUMN_UUID '{explicit_uuid}', "
+        f"b UInt8 COLUMN_UUID '{other_uuid}') ENGINE = MergeTree ORDER BY tuple()"
+    )
+    assert column_uuid(node_1, "uuid_distinct_create", "a") == explicit_uuid
+    assert column_uuid(node_1, "uuid_distinct_create", "b") == other_uuid
 
 
 def test_create_as_table_after_disabling(started_cluster):
