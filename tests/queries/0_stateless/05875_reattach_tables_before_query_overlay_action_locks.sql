@@ -4,6 +4,8 @@
 -- `reattach_tables_before_query_execution_probability` must keep the action locks taken through an `Overlay` database:
 -- it creates a new `StorageAlias` on every lookup, so the lock must be found by the source table, not by the alias object.
 
+SET enable_database_overlay = 1;
+
 CREATE TABLE mt (x UInt64) ENGINE = MergeTree ORDER BY x;
 
 DROP DATABASE IF EXISTS {CLICKHOUSE_DATABASE_1:Identifier};

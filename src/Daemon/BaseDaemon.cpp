@@ -805,7 +805,7 @@ void BaseDaemon::setupWatchdog()
         if (config().getString("logger.stream_compress", "false") == "true")
         {
             Poco::AutoPtr<OwnPatternFormatter> pf = getFormatForChannel(config(), "console");
-            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel(std::cerr));
+            Poco::AutoPtr<OwnFormattingChannel> log = new OwnFormattingChannel(pf, new Poco::ConsoleChannel);
             logger().setChannel(log);
         }
 
