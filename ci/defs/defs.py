@@ -36,6 +36,8 @@ class RunnerLabels:
     ARM_MEDIUM_STORAGE = ["self-hosted", "arm-medium-storage"]
     AMD_SMALL = ["self-hosted", "amd-small"]
     ARM_SMALL = ["self-hosted", "arm-small"]
+    AMD_SMALL_CI_SERVICE = ["self-hosted", "amd-small-ci-service"]
+    ARM_SMALL_CI_SERVICE = ["self-hosted", "arm-small-ci-service"]
     AMD_SMALL_MEM = ["self-hosted", "amd-small-mem"]
     ARM_SMALL_MEM = ["self-hosted", "arm-small-mem"]
     MACOS_ARM_SMALL = ["self-hosted", "macos-m2"]
