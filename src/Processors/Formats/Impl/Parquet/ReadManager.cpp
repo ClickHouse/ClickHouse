@@ -1,6 +1,7 @@
 #include <Processors/Formats/Impl/Parquet/ReadManager.h>
 
 #include <Common/BitHelpers.h>
+#include <Common/FailPoint.h>
 #include <Common/Logger.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
@@ -12,6 +13,7 @@
 #include <Processors/TopKThresholdTracker.h>
 #include <Common/logger_useful.h>
 #include <base/scope_guard.h>
+#include <base/sleep.h>
 
 #include <limits>
 #include <mutex>
@@ -22,9 +24,15 @@
 
 namespace DB::ErrorCodes
 {
+    extern const int FAULT_INJECTED;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
+}
+
+namespace DB::FailPoints
+{
+    extern const char parquet_read_manager_throw_after_row_group_read[];
 }
 
 namespace ProfileEvents
@@ -642,7 +650,14 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
         case ReadStage::ColumnData:
         {
             if (row_subgroup.filter.rows_pass == 0)
+            {
+                /// A filter step dropped all the rows at the previous step (the last one if this is the main step), so the
+                /// row subgroup delivers no chunk, but its rows were read. Not if there were no rows to read from the
+                /// start: then `rows_pass_before_prewhere` is 0.
+                if (row_subgroup.rows_pass_before_prewhere > 0)
+                    countReadWithoutChunk(row_group, row_subgroup, step_idx > 0 ? step_idx - 1 : reader.steps.size());
                 break;
+            }
             if (step_idx > 0 && step_idx <= reader.steps.size())
             {
                 reader.applyPrewhere(row_subgroup, row_group, step_idx);
@@ -752,6 +767,15 @@ void ReadManager::finishRowSubgroupStage(size_t row_group_idx, size_t row_subgro
             /// since we scheduled ColumnData prefetches for all of them and must release the memory.
             for (size_t i = 0; i < reader.primitive_columns.size(); ++i)
                 clearColumnChunk(row_group.columns.at(i), diff);
+
+            fiu_do_on(FailPoints::parquet_read_manager_throw_after_row_group_read,
+            {
+                /// Throw only after read() saw every row group done and started joining the tasks.
+                if (!parser_shared_resources->parsing_runner.isManual())
+                    for (size_t i = 0; i < 1000 && !shutdown->shutdown_requested(); ++i)
+                        sleepForMilliseconds(10);
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault after reading a row group");
+            });
 
             reader.flushColumnsCacheWrites(row_group);
 
@@ -1652,6 +1676,10 @@ ReadManager::ReadResult ReadManager::read()
                     shutdown->shutdown();
                     lock.lock();
 
+                    /// A task that failed after its row group was read did not flush its accounting.
+                    if (exception)
+                        std::rethrow_exception(copyMutableException(exception));
+
                     for (const RowGroup & row_group : reader.row_groups)
                     {
                         chassert(row_group.stage.load(std::memory_order_relaxed) == ReadStage::Deallocated);
@@ -1671,7 +1699,12 @@ ReadManager::ReadResult ReadManager::read()
                     }
                     if (size_t n = column_data_read_ahead_count.load(std::memory_order_relaxed))
                         throw Exception(ErrorCodes::LOGICAL_ERROR, "Leak in parquet reader: {} column data read-ahead slots are held", n);
-                    return {};
+
+                    /// The row subgroups read after the last chunk, which delivered no chunk.
+                    ReadResult res;
+                    res.virtual_bytes_read = bytes_read_without_chunk.exchange(0, std::memory_order_relaxed);
+                    res.virtual_rows_read = rows_read_without_chunk.exchange(0, std::memory_order_relaxed);
+                    return res;
                 }
 
                 if (parser_shared_resources->parsing_runner.isManual())
@@ -1751,9 +1784,8 @@ ReadManager::ReadResult ReadManager::read()
     /// TODO: Fix progress bar in many ways:
     ///        1. use number of rows instead of bytes;
     ///           don't lie about number of bytes read (getApproxBytesReadForChunk()),
-    ///        2. estimate total rows to read after filtering row groups;
-    ///           for rows filtered out by PREWHERE, either report them as read or reduce the
-    ///           estimate of number of rows to read (make it signed),
+    ///        2. estimate total rows to read after filtering row groups
+    ///           (the rows filtered out by `PREWHERE` are reported as read, see `virtual_rows_read`),
     ///        3. report uncompressed deserialized IColumn bytes instead of file bytes, for
     ///           consistency with MergeTree reads,
     ///        4. correctly extrapolate progress when reading many files in sequence, e.g.
@@ -1764,14 +1796,24 @@ ReadManager::ReadResult ReadManager::read()
     ///       ISource::progress()/addTotalRowsApprox instead.
     ///       For (4) and (5), either add things to struct Progress or make progress bar use
     ///       ProfileEvents instead of Progress.
-    size_t virtual_bytes_read = reader.approxBytesRead(row_group, row_subgroup.filter.rows_total);
+    size_t virtual_bytes_read = reader.approxBytesRead(row_group, row_subgroup.filter.rows_total)
+        + bytes_read_without_chunk.exchange(0, std::memory_order_relaxed);
+    size_t virtual_rows_read = row_subgroup.rows_pass_before_prewhere + rows_read_without_chunk.exchange(0, std::memory_order_relaxed);
 
     /// This updates `memory_usage` of previous stages, which may allow more tasks to be scheduled.
     MemoryUsageDiff diff(ReadStage::Deliver);
     finishRowSubgroupStage(task.row_group_idx, task.row_subgroup_idx, ReadStage::Deliver, /*step_idx=*/ 0, diff);
     flushMemoryUsageDiff(std::move(diff));
 
-    return {std::move(chunk), std::move(block_missing_values), virtual_bytes_read};
+    return {std::move(chunk), std::move(block_missing_values), virtual_bytes_read, virtual_rows_read};
+}
+
+void ReadManager::countReadWithoutChunk(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t last_step)
+{
+    rows_read_without_chunk.fetch_add(row_subgroup.rows_pass_before_prewhere, std::memory_order_relaxed);
+    /// Only the columns of the filter steps: the other columns of the row subgroup are never read.
+    bytes_read_without_chunk.fetch_add(
+        reader.approxBytesReadByFilterSteps(row_group, row_subgroup.filter.rows_total, last_step), std::memory_order_relaxed);
 }
 
 }

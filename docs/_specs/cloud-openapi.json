@@ -55231,6 +55231,13 @@
             "description": "Normalized hash of the query this recommendation applies to.",
             "type": "string"
           },
+          "createdAt": {
+            "description": "When this recommendation was created.",
+            "example": "2026-12-07T21:16:00Z",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
           "status": {
             "description": "`dismissed` once the recommendation was dismissed; it then no longer appears in the list, so list items are always `active`. One of `active`, `dismissed`.",
             "example": "active",
@@ -55244,6 +55251,7 @@
           "metadata",
           "message",
           "normalizedQueryHash",
+          "createdAt",
           "status"
         ],
         "additionalProperties": false
@@ -55337,6 +55345,13 @@
             "example": "planning",
             "type": "string"
           },
+          "createdAt": {
+            "description": "When plan generation started.",
+            "example": "2026-12-07T21:16:00Z",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
           "errorMessage": {
             "description": "Why the plan failed. Null when the plan has no error.",
             "anyOf": [
@@ -55364,6 +55379,7 @@
         "required": [
           "planId",
           "status",
+          "createdAt",
           "errorMessage",
           "errorCode"
         ],
@@ -55398,8 +55414,300 @@
             "example": "planning",
             "type": "string"
           },
-          "plan": {
-            "$ref": "#/components/schemas/SchemaAdvisorExecutionPlan"
+          "title": {
+            "description": "Short human-readable name for the schema change. Until the plan is generated, a placeholder naming the source table. Null when the plan has no title.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "description": "Concise phrase adding one concrete detail beyond the plan title. Null when the plan has none.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "prompt": {
+            "description": "The prompt the plan was generated from. Null when the plan was generated from a recommendation.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recommendationId": {
+            "description": "ID of the recommendation the plan was generated from. Null when the plan was generated from a prompt.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "createdAt": {
+            "description": "When plan generation started.",
+            "example": "2026-12-07T21:16:00Z",
+            "type": "string",
+            "format": "date-time",
+            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
+          },
+          "sourceTable": {
+            "description": "Production table whose schema the plan changes.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "database": {
+                    "description": "Database name.",
+                    "type": "string"
+                  },
+                  "table": {
+                    "description": "Table name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "database",
+                  "table"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baselineSandboxTable": {
+            "description": "Sandbox table with the original schema. A benchmark fills it with sample data from the source table. Dismissing the plan or finalization `cleanup` drops it, so it may not exist. Null until the plan is generated.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "database": {
+                    "description": "Database name.",
+                    "type": "string"
+                  },
+                  "table": {
+                    "description": "Table name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "database",
+                  "table"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "candidateSandboxTable": {
+            "description": "Sandbox table with the recommended schema. A benchmark fills it with the same sample data, and a promotion fills it with a full copy of the source table. For `cutover` plans, finalization `apply` swaps it with the source table, so afterwards it holds the previous table. Dismissing the plan or finalization `cleanup` drops it, so it may not exist. Null until the plan is generated.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "database": {
+                    "description": "Database name.",
+                    "type": "string"
+                  },
+                  "table": {
+                    "description": "Table name.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "database",
+                  "table"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "originalSchema": {
+            "description": "Schema of the source table when the plan was generated. Null until the plan is generated.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "sql": {
+                    "description": "`CREATE TABLE` statement for the source table.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sql"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "recommendedSchema": {
+            "description": "Recommended schema for the source table. Null until the plan is generated.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "sql": {
+                    "description": "`CREATE TABLE` statement for the source table.",
+                    "type": "string"
+                  }
+                },
+                "required": [
+                  "sql"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "unresolvedIssues": {
+            "description": "Issues the automated review found and the plan still has. While the list is not empty, the plan status is `plan_waiting_for_approval`: read the issues, then approve or dismiss the plan. Null until the plan is generated.",
+            "anyOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "severity": {
+                      "description": "How serious the issue is. One of `critical`, `warning`, `info`.",
+                      "example": "critical",
+                      "type": "string"
+                    },
+                    "message": {
+                      "description": "What the reviewer found.",
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "severity",
+                    "message"
+                  ],
+                  "additionalProperties": false
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "support": {
+            "description": "What the plan supports. These capabilities are fixed once the plan is generated. Null until the plan is generated.",
+            "anyOf": [
+              {
+                "type": "object",
+                "properties": {
+                  "benchmark": {
+                    "description": "Whether you can start a benchmark for this plan. When `supported` is `false`, starting one fails with `BENCHMARK_NOT_SUPPORTED`.",
+                    "type": "object",
+                    "properties": {
+                      "supported": {
+                        "description": "Whether the plan can be benchmarked.",
+                        "type": "boolean"
+                      },
+                      "reasons": {
+                        "description": "Why the plan cannot be benchmarked. Empty when `supported` is `true`.",
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "description": "Why benchmarking is not supported. One of `MISSING_BENCHMARK_DECLARATION`, `INVALID_BENCHMARK_DECLARATION`, `MISSING_SOURCE_SCHEMA`, `ACCELERATOR_METADATA_UNAVAILABLE`, `UNSUPPORTED_ENGINE_CHANGE`, `UNSUPPORTED_CANDIDATE_COLUMN_ATTRIBUTE`, `SOURCE_DATA_SKIPPING_INDEX`, `SOURCE_PROJECTION`, `PLANNED_DATA_SKIPPING_INDEX`, `PLANNED_PROJECTION`, `PLANNED_MATERIALIZED_VIEW`, `COLUMN_RENAMED_OR_REORDERED`, `UNSUPPORTED_SOURCE_COLUMN_KIND`, `MISSING_CANDIDATE_SCHEMA`, `INVALID_CANDIDATE_SCHEMA`, `INVALID_CANDIDATE_ORDER_BY`, `INVALID_CANDIDATE_TYPE`, `MISSING_OR_INVALID_ORDER_BY`, `NO_SUPPORTED_CHANGE`.",
+                              "example": "MISSING_BENCHMARK_DECLARATION",
+                              "type": "string"
+                            },
+                            "message": {
+                              "description": "Human-readable explanation of `code`.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "supported",
+                      "reasons"
+                    ],
+                    "additionalProperties": false
+                  },
+                  "deployment": {
+                    "description": "Whether you can start a promotion or apply this plan. When `supported` is `false`, those requests fail with `DEPLOYMENT_NOT_SUPPORTED`.",
+                    "type": "object",
+                    "properties": {
+                      "supported": {
+                        "description": "Whether the plan can be deployed.",
+                        "type": "boolean"
+                      },
+                      "reasons": {
+                        "description": "Why the plan cannot be deployed. Empty when `supported` is `true`.",
+                        "type": "array",
+                        "items": {
+                          "type": "object",
+                          "properties": {
+                            "code": {
+                              "description": "Why the plan cannot be promoted. One of `MISSING_DEPLOYMENT_DECLARATION`, `INVALID_DEPLOYMENT_DECLARATION`, `IN_PLACE_FINALIZATION`, `SOURCE_TABLE_METRICS_UNAVAILABLE`, `DEPENDENCY_GRAPH_UNAVAILABLE`, `SOURCE_TABLE_TOO_LARGE`, `MULTI_LAYER_MATERIALIZED_VIEW_DEPENDENCIES`, `SOURCE_TABLE_DEFINITION_UNAVAILABLE`, `ROW_COUNT_UNSTABLE`.",
+                              "example": "MISSING_DEPLOYMENT_DECLARATION",
+                              "type": "string"
+                            },
+                            "message": {
+                              "description": "Human-readable explanation of `code`.",
+                              "type": "string"
+                            }
+                          },
+                          "required": [
+                            "code",
+                            "message"
+                          ],
+                          "additionalProperties": false
+                        }
+                      }
+                    },
+                    "required": [
+                      "supported",
+                      "reasons"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "required": [
+                  "benchmark",
+                  "deployment"
+                ],
+                "additionalProperties": false
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "errorMessage": {
             "description": "Why the plan failed. Null when the plan has no error.",
@@ -55427,414 +55735,21 @@
         },
         "required": [
           "planId",
-          "status"
-        ],
-        "additionalProperties": false
-      },
-      "SchemaAdvisorExecutionPlan": {
-        "type": "object",
-        "properties": {
-          "planId": {
-            "description": "ID of the Schema Advisor plan.",
-            "type": "string"
-          },
-          "createdAt": {
-            "description": "When the plan was generated.",
-            "example": "2026-12-07T21:16:00Z",
-            "type": "string",
-            "format": "date-time",
-            "pattern": "^(?:(?:\\d\\d[2468][048]|\\d\\d[13579][26]|\\d\\d0[48]|[02468][048]00|[13579][26]00)-02-29|\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|(?:02)-(?:0[1-9]|1\\d|2[0-8])))T(?:(?:[01]\\d|2[0-3]):[0-5]\\d(?::[0-5]\\d(?:\\.\\d+)?)?(?:Z))$"
-          },
-          "title": {
-            "description": "Short human-readable name for the schema change.",
-            "type": "string"
-          },
-          "description": {
-            "description": "Concise phrase adding one concrete detail beyond the plan title.",
-            "type": "string"
-          },
-          "prompt": {
-            "description": "The prompt the plan was generated from. Null when the plan was generated from a recommendation.",
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "metadata": {
-            "description": "Context the plan was generated for.",
-            "type": "object",
-            "properties": {
-              "sourceTable": {
-                "description": "Production table whose schema the plan changes.",
-                "type": "object",
-                "properties": {
-                  "database": {
-                    "description": "Database name.",
-                    "type": "string"
-                  },
-                  "table": {
-                    "description": "Table name.",
-                    "type": "string"
-                  }
-                },
-                "required": [
-                  "database",
-                  "table"
-                ],
-                "additionalProperties": false
-              }
-            },
-            "required": [
-              "sourceTable"
-            ],
-            "additionalProperties": false
-          },
-          "compiledSteps": {
-            "description": "Sandbox SQL compiled from `steps`, or why compilation failed. Absent until the plan is compiled.",
-            "oneOf": [
-              {
-                "type": "object",
-                "properties": {
-                  "ok": {
-                    "description": "Always `true`: the plan steps compiled.",
-                    "type": "boolean",
-                    "const": true
-                  },
-                  "baseline": {
-                    "description": "Definition of the source table, which the candidate is compared against.",
-                    "readOnly": true,
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "sql": {
-                          "description": "SQL statement to run in the sandbox.",
-                          "type": "string"
-                        },
-                        "planStepId": {
-                          "description": "ID of the plan step the instruction comes from. Absent in `baseline`.",
-                          "type": "number"
-                        },
-                        "kind": {
-                          "description": "Kind of SQL statement.",
-                          "type": "string",
-                          "const": "create_table"
-                        },
-                        "engine": {
-                          "description": "Table engine. One of `MergeTree`, `SharedMergeTree`, `ReplacingMergeTree`, `SharedReplacingMergeTree`, `AggregatingMergeTree`, `SharedAggregatingMergeTree`, `SummingMergeTree`, `SharedSummingMergeTree`, `CollapsingMergeTree`, `SharedCollapsingMergeTree`.",
-                          "example": "MergeTree",
-                          "type": "string"
-                        },
-                        "columnChanges": {
-                          "description": "Columns whose type differs from the source table.",
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "name": {
-                                "description": "Column name.",
-                                "type": "string"
-                              },
-                              "fromType": {
-                                "description": "Column type in the source table.",
-                                "type": "string"
-                              },
-                              "toType": {
-                                "description": "Column type in the created table.",
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "name",
-                              "fromType",
-                              "toType"
-                            ],
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "required": [
-                        "sql",
-                        "kind",
-                        "engine"
-                      ],
-                      "additionalProperties": false
-                    }
-                  },
-                  "candidate": {
-                    "description": "Definition of the proposed table.",
-                    "readOnly": true,
-                    "type": "array",
-                    "items": {
-                      "type": "object",
-                      "properties": {
-                        "sql": {
-                          "description": "SQL statement to run in the sandbox.",
-                          "type": "string"
-                        },
-                        "planStepId": {
-                          "description": "ID of the plan step the instruction comes from. Absent in `baseline`.",
-                          "type": "number"
-                        },
-                        "kind": {
-                          "description": "Kind of SQL statement.",
-                          "type": "string",
-                          "const": "create_table"
-                        },
-                        "engine": {
-                          "description": "Table engine. One of `MergeTree`, `SharedMergeTree`, `ReplacingMergeTree`, `SharedReplacingMergeTree`, `AggregatingMergeTree`, `SharedAggregatingMergeTree`, `SummingMergeTree`, `SharedSummingMergeTree`, `CollapsingMergeTree`, `SharedCollapsingMergeTree`.",
-                          "example": "MergeTree",
-                          "type": "string"
-                        },
-                        "columnChanges": {
-                          "description": "Columns whose type differs from the source table.",
-                          "type": "array",
-                          "items": {
-                            "type": "object",
-                            "properties": {
-                              "name": {
-                                "description": "Column name.",
-                                "type": "string"
-                              },
-                              "fromType": {
-                                "description": "Column type in the source table.",
-                                "type": "string"
-                              },
-                              "toType": {
-                                "description": "Column type in the created table.",
-                                "type": "string"
-                              }
-                            },
-                            "required": [
-                              "name",
-                              "fromType",
-                              "toType"
-                            ],
-                            "additionalProperties": false
-                          }
-                        }
-                      },
-                      "required": [
-                        "sql",
-                        "kind",
-                        "engine"
-                      ],
-                      "additionalProperties": false
-                    }
-                  }
-                },
-                "required": [
-                  "ok",
-                  "baseline",
-                  "candidate"
-                ],
-                "additionalProperties": false
-              },
-              {
-                "type": "object",
-                "properties": {
-                  "ok": {
-                    "description": "Always `false`: the plan steps failed to compile.",
-                    "type": "boolean",
-                    "const": false
-                  },
-                  "code": {
-                    "description": "Why the plan did not compile. One of `MULTI_STATEMENT_STEP`, `PARSE_ERROR`, `UNSUPPORTED_KIND`, `SCHEMA_DRIFT`, `UNSAFE_TABLE_REF`, `UNSAFE_ENGINE`, `SANDBOX_ISOLATION`, `SOURCE_GRAPH_UNAVAILABLE`, `UNSUPPORTED_DEPENDENCY`, `CANDIDATE_SCHEMA`, `UNRECOGNIZED_STEP`, `CANDIDATE_CREATE`, `UNSUPPORTED_TYPE_CHANGE`.",
-                    "example": "MULTI_STATEMENT_STEP",
-                    "type": "string"
-                  },
-                  "message": {
-                    "description": "Why the compilation failed.",
-                    "type": "string"
-                  },
-                  "sql": {
-                    "description": "SQL that failed to compile.",
-                    "type": "string"
-                  },
-                  "startOffset": {
-                    "description": "Start offset of the failing fragment in `sql`.",
-                    "type": "number"
-                  },
-                  "endOffset": {
-                    "description": "End offset of the failing fragment in `sql`.",
-                    "type": "number"
-                  },
-                  "planStepId": {
-                    "description": "ID of the plan step that failed to compile.",
-                    "type": "number"
-                  }
-                },
-                "required": [
-                  "ok",
-                  "code",
-                  "message"
-                ],
-                "additionalProperties": false
-              }
-            ],
-            "type": "object"
-          },
-          "steps": {
-            "description": "The planner's proposed changes, for review. They are not run directly.",
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "stepId": {
-                  "description": "ID of the step within the plan.",
-                  "type": "number"
-                },
-                "description": {
-                  "description": "What the step does.",
-                  "type": "string"
-                },
-                "sql": {
-                  "description": "SQL statement the step runs.",
-                  "type": "string"
-                },
-                "notes": {
-                  "description": "Caveats or warnings for the reviewer.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "stepId",
-                "description",
-                "sql"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "summary": {
-            "description": "Plan-wide notes.",
-            "type": "object",
-            "properties": {
-              "caveats": {
-                "description": "Warnings about the plan as a whole to read before approving it.",
-                "type": "array",
-                "items": {
-                  "type": "string"
-                }
-              }
-            },
-            "required": [
-              "caveats"
-            ],
-            "additionalProperties": false
-          },
-          "unresolvedIssues": {
-            "description": "Issues the automated review found and the plan still has. While the list is not empty, the plan status is `plan_waiting_for_approval`: read the issues, then approve or dismiss the plan.",
-            "type": "array",
-            "items": {
-              "type": "object",
-              "properties": {
-                "severity": {
-                  "description": "How serious the issue is. One of `critical`, `warning`, `info`.",
-                  "example": "critical",
-                  "type": "string"
-                },
-                "message": {
-                  "description": "What the reviewer found.",
-                  "type": "string"
-                }
-              },
-              "required": [
-                "severity",
-                "message"
-              ],
-              "additionalProperties": false
-            }
-          },
-          "benchmarkSupport": {
-            "description": "Whether you can start a benchmark for this plan. When `supported` is `false`, starting one fails with `BENCHMARK_NOT_SUPPORTED`.",
-            "type": "object",
-            "properties": {
-              "supported": {
-                "description": "Whether the plan can be benchmarked.",
-                "type": "boolean"
-              },
-              "reasons": {
-                "description": "Why the plan cannot be benchmarked. Empty when `supported` is `true`.",
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "description": "Why benchmarking is not supported. One of `MISSING_BENCHMARK_DECLARATION`, `INVALID_BENCHMARK_DECLARATION`, `MISSING_SOURCE_SCHEMA`, `ACCELERATOR_METADATA_UNAVAILABLE`, `UNSUPPORTED_ENGINE_CHANGE`, `UNSUPPORTED_CANDIDATE_COLUMN_ATTRIBUTE`, `SOURCE_DATA_SKIPPING_INDEX`, `SOURCE_PROJECTION`, `PLANNED_DATA_SKIPPING_INDEX`, `PLANNED_PROJECTION`, `PLANNED_MATERIALIZED_VIEW`, `COLUMN_RENAMED_OR_REORDERED`, `UNSUPPORTED_SOURCE_COLUMN_KIND`, `MISSING_CANDIDATE_SCHEMA`, `INVALID_CANDIDATE_SCHEMA`, `INVALID_CANDIDATE_ORDER_BY`, `INVALID_CANDIDATE_TYPE`, `MISSING_OR_INVALID_ORDER_BY`, `NO_SUPPORTED_CHANGE`.",
-                      "example": "MISSING_BENCHMARK_DECLARATION",
-                      "type": "string"
-                    },
-                    "message": {
-                      "description": "Human-readable explanation of `code`.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "additionalProperties": false
-                }
-              }
-            },
-            "required": [
-              "supported",
-              "reasons"
-            ],
-            "additionalProperties": false
-          },
-          "deploymentSupport": {
-            "description": "Whether you can start a promotion or apply this plan. When `supported` is `false`, those requests fail with `DEPLOYMENT_NOT_SUPPORTED`.",
-            "type": "object",
-            "properties": {
-              "supported": {
-                "description": "Whether the plan can be promoted.",
-                "type": "boolean"
-              },
-              "reasons": {
-                "description": "Why the plan cannot be promoted. Empty when `supported` is `true`.",
-                "type": "array",
-                "items": {
-                  "type": "object",
-                  "properties": {
-                    "code": {
-                      "description": "Why the plan cannot be promoted. One of `MISSING_DEPLOYMENT_DECLARATION`, `INVALID_DEPLOYMENT_DECLARATION`, `IN_PLACE_FINALIZATION`, `SOURCE_TABLE_METRICS_UNAVAILABLE`, `DEPENDENCY_GRAPH_UNAVAILABLE`, `SOURCE_TABLE_TOO_LARGE`, `MULTI_LAYER_MATERIALIZED_VIEW_DEPENDENCIES`, `SOURCE_TABLE_DEFINITION_UNAVAILABLE`, `ROW_COUNT_UNSTABLE`.",
-                      "example": "MISSING_DEPLOYMENT_DECLARATION",
-                      "type": "string"
-                    },
-                    "message": {
-                      "description": "Human-readable explanation of `code`.",
-                      "type": "string"
-                    }
-                  },
-                  "required": [
-                    "code",
-                    "message"
-                  ],
-                  "additionalProperties": false
-                }
-              }
-            },
-            "required": [
-              "supported",
-              "reasons"
-            ],
-            "additionalProperties": false
-          }
-        },
-        "required": [
-          "planId",
-          "createdAt",
+          "status",
+          "title",
+          "description",
           "prompt",
-          "steps",
-          "summary",
+          "recommendationId",
+          "createdAt",
+          "sourceTable",
+          "baselineSandboxTable",
+          "candidateSandboxTable",
+          "originalSchema",
+          "recommendedSchema",
           "unresolvedIssues",
-          "benchmarkSupport",
-          "deploymentSupport"
+          "support",
+          "errorMessage",
+          "errorCode"
         ],
         "additionalProperties": false
       },
@@ -55904,12 +55819,6 @@
       "SchemaAdvisorStartBenchmarkResult": {
         "type": "object",
         "properties": {
-          "planId": {
-            "description": "ID of the Schema Advisor plan.",
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$"
-          },
           "benchmarkId": {
             "description": "ID of the Schema Advisor benchmark run.",
             "type": "string",
@@ -55918,7 +55827,6 @@
           }
         },
         "required": [
-          "planId",
           "benchmarkId"
         ],
         "additionalProperties": false
@@ -55932,11 +55840,10 @@
             "format": "uuid",
             "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$"
           },
-          "planId": {
-            "description": "ID of the Schema Advisor plan.",
-            "type": "string",
-            "format": "uuid",
-            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$"
+          "target": {
+            "description": "Where the benchmark runs. One of `source` (the source service) or `ephemeral` (a temporary service restored from the latest backup).",
+            "example": "source",
+            "type": "string"
           },
           "status": {
             "description": "Benchmark run status. One of `queued`, `creating_ephemeral_service`, `extracting_workload`, `materializing_data`, `tables_ready`, `running`, `completed`, `failed`, `cancelled`.",
@@ -55989,13 +55896,6 @@
               "$ref": "#/components/schemas/SchemaAdvisorBenchmarkQueryTemplate"
             }
           },
-          "measurements": {
-            "description": "Per-query reads and errors for each schema. Empty until `status` is `completed`.",
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/SchemaAdvisorBenchmarkMeasurement"
-            }
-          },
           "summaries": {
             "description": "Per-template comparison of the source and candidate schemas. Empty until `status` is `completed`.",
             "type": "array",
@@ -56006,13 +55906,12 @@
         },
         "required": [
           "benchmarkId",
-          "planId",
+          "target",
           "status",
           "startedAt",
           "completedAt",
           "errorMessage",
           "queryTemplates",
-          "measurements",
           "summaries"
         ],
         "additionalProperties": false
@@ -56032,71 +55931,6 @@
         "required": [
           "id",
           "templateSql"
-        ],
-        "additionalProperties": false
-      },
-      "SchemaAdvisorBenchmarkMeasurement": {
-        "type": "object",
-        "properties": {
-          "queryTemplateId": {
-            "description": "ID of the replayed query template.",
-            "type": "string"
-          },
-          "variant": {
-            "description": "Schema the query ran against. One of `baseline`, `candidate`.",
-            "example": "candidate",
-            "type": "string"
-          },
-          "parameterSetIndex": {
-            "description": "Index of the parameter set the query ran with.",
-            "type": "integer"
-          },
-          "iteration": {
-            "description": "Repetition number of the query run.",
-            "type": "integer"
-          },
-          "readRows": {
-            "description": "Rows read, as a decimal string.",
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "readBytes": {
-            "description": "Bytes read, as a decimal string.",
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          },
-          "errorCode": {
-            "description": "ClickHouse error code when the query failed.",
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ]
-          }
-        },
-        "required": [
-          "queryTemplateId",
-          "variant",
-          "parameterSetIndex",
-          "iteration",
-          "readRows",
-          "readBytes",
-          "errorCode"
         ],
         "additionalProperties": false
       },
@@ -56168,7 +56002,9 @@
         "properties": {
           "planId": {
             "description": "ID of the Schema Advisor plan.",
-            "type": "string"
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$"
           },
           "mode": {
             "description": "How the schema change is applied. One of `cutover`, `in_place`.",
@@ -56232,7 +56068,7 @@
                 "additionalProperties": false
               },
               "materialize": {
-                "description": "Runs `materializeStatements` to build the added indexes or projections for existing data. In-place plans only, once the schema change is applied, including after cleanup. Not allowed while a materialization is running.",
+                "description": "Runs `materializeSql` to build the added indexes or projections for existing data. In-place plans only, once the schema change is applied, including after cleanup. Not allowed while a materialization is running.",
                 "type": "object",
                 "properties": {
                   "allowed": {
@@ -56268,15 +56104,8 @@
             "description": "SQL that applies the schema change to the live table.",
             "type": "string"
           },
-          "materializeStatements": {
-            "description": "In-place plans only. One MATERIALIZE INDEX or MATERIALIZE PROJECTION statement per added index or projection. The apply covers new data only; run these with the materialize action, or yourself, to build them for existing data.",
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
           "materializeSql": {
-            "description": "In-place plans only. `materializeStatements` joined into one string; send it as `expectedSql` to run the materialize action.",
+            "description": "In-place plans only. One MATERIALIZE INDEX or MATERIALIZE PROJECTION statement per added index or projection, separated by semicolons. The apply covers new data only; send this SQL as `expectedSql` to run the materialize action, or run it yourself, to build them for existing data.",
             "type": "string"
           },
           "materialization": {
@@ -56329,7 +56158,7 @@
             "additionalProperties": false
           },
           "candidateSandboxTable": {
-            "description": "Sandbox table with the proposed schema.",
+            "description": "Sandbox table with the recommended schema. While a `cutover` plan is `applied`, it holds the previous live table, with the original schema.",
             "type": "object",
             "properties": {
               "database": {
@@ -56370,7 +56199,9 @@
         "properties": {
           "planId": {
             "description": "ID of the Schema Advisor plan.",
-            "type": "string"
+            "type": "string",
+            "format": "uuid",
+            "pattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}|00000000-0000-0000-0000-000000000000)$"
           },
           "status": {
             "description": "Run status. `completed` means the new table holds the copied data and is ready to exchange. One of `queued`, `preparing_candidate`, `truncating`, `copying`, `verifying`, `completed`, `failed`, `cancelled`.",
@@ -56476,8 +56307,8 @@
             ]
           },
           "errorCode": {
-            "description": "Machine-readable reason for `errorMessage`. Null when the run has not failed. One of `PLAN_NOT_FOUND`, `PLAN_NOT_READY`, `PLAN_NOT_COMPILED`, `PLAN_FINALIZED`, `LEGACY_PLAN_UNSUPPORTED`, `BENCHMARK_NOT_SUPPORTED`, `BENCHMARK_NOT_FOUND`, `BENCHMARK_IN_PROGRESS`, `BENCHMARK_ALREADY_COMPLETED`, `DEPLOYMENT_NOT_SUPPORTED`, `DEPLOYMENT_NOT_FOUND`, `DEPLOYMENT_IN_PROGRESS`, `DEPLOYMENT_ALREADY_COMPLETED`, `PROMOTION_NOT_APPLICABLE`, `PROMOTION_NOT_FOUND`, `PROMOTION_IN_PROGRESS`, `PROMOTION_ALREADY_COMPLETED`, `PROMOTION_STARTED`, `FINALIZATION_SQL_CHANGED`, `MATERIALIZE_NOT_APPLICABLE`, `MATERIALIZATION_IN_PROGRESS`, `PLAN_GENERATION_CANCELLED`, `SOURCE_TABLE_NOT_FOUND`, `SOURCE_SCHEMA_CHANGED`, `SOURCE_TABLE_TOO_LARGE`, `SOURCE_HAS_PENDING_DELETES`, `SANDBOX_UNAVAILABLE`, `CANDIDATE_TABLE_CONFLICT`, `BENCHMARK_CANDIDATE_UNAVAILABLE`, `CANDIDATE_DDL_MISMATCH`, `CANDIDATE_COLUMN_MISMATCH`, `TYPE_CONVERSION_FAILED`, `DEPENDENT_MV_INCOMPATIBLE`, `COPY_FAILED`, `VERIFICATION_FAILED`, `PROMOTION_CANCELLED`, `INTERNAL_ERROR`.",
-            "example": "PLAN_NOT_FOUND",
+            "description": "Machine-readable reason for `errorMessage`. Null when the run has not failed. One of `COPY_FAILED`, `VERIFICATION_FAILED`, `PROMOTION_CANCELLED`, `PLAN_NOT_FOUND`, `DEPLOYMENT_NOT_SUPPORTED`, `SOURCE_TABLE_NOT_FOUND`, `SOURCE_SCHEMA_CHANGED`, `SOURCE_TABLE_TOO_LARGE`, `SOURCE_HAS_PENDING_DELETES`, `SANDBOX_UNAVAILABLE`, `BENCHMARK_CANDIDATE_UNAVAILABLE`, `CANDIDATE_DDL_MISMATCH`, `CANDIDATE_COLUMN_MISMATCH`, `TYPE_CONVERSION_FAILED`, `DEPENDENT_MV_INCOMPATIBLE`, `INTERNAL_ERROR`.",
+            "example": "COPY_FAILED",
             "anyOf": [
               {
                 "type": "string"
@@ -56488,8 +56319,15 @@
             ]
           },
           "errorMessage": {
-            "description": "Why the run failed or was cancelled.",
-            "type": "string"
+            "description": "Why the run failed or was cancelled. Null while the run is active or after it completes.",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "required": [
@@ -56499,7 +56337,8 @@
           "candidateSource",
           "bypassedBenchmark",
           "verification",
-          "errorCode"
+          "errorCode",
+          "errorMessage"
         ],
         "additionalProperties": false
       },
