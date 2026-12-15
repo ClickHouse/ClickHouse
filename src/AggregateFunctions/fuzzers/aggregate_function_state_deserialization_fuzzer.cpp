@@ -169,9 +169,10 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         ///   example: quantile(0.5), Float64
         /// - the serialized aggregation state,
         /// - optionally, a second serialized state right after the first one.
-        /// The first state is merged with itself, and with the second one in both orders, each time into a new state.
-        /// The first state and the merged ones are serialized and finalized, as `arrayReduce('<f>Merge', ...)` and
-        /// `finalizeAggregation` do.
+        /// The states are read with the version of the type, as a column of this type reads them.
+        /// The first state is merged with itself, and with the second one in both orders, each time into a new state,
+        /// as `arrayReduce('<f>Merge', ...)` does. The first state and the merged ones are serialized, as a column of
+        /// this type writes them, and finalized, as `finalizeAggregation` does.
 
         /// Compile the code as follows:
         ///   mkdir build_asan_fuzz
@@ -220,7 +221,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             return 0;
         }
 
-        AggregateFunctionPtr func = assert_cast<const DataTypeAggregateFunction &>(*type).getFunction();
+        const auto & aggregate_type = assert_cast<const DataTypeAggregateFunction &>(*type);
+        AggregateFunctionPtr func = aggregate_type.getFunction();
+        const size_t version = aggregate_type.getVersion();
 
         Arena arena;
         VectorWithMemoryTracking<AggregateDataPtr> places;
@@ -241,16 +244,27 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         auto deserialize_state = [&]
         {
             AggregateDataPtr place = create_state();
-            func->deserialize(place, in, {}, &arena);
+            func->deserialize(place, in, version, &arena);
             return place;
         };
 
-        MutableColumnPtr result = func->getResultType()->createColumn();
         NullWriteBuffer out;
+
+        auto attempt = [](auto && step)
+        {
+            try
+            {
+                step();
+            }
+            catch (...) // NOLINT(bugprone-empty-catch) Ok: a malformed state is rejected with an exception.
+            {
+            }
+        };
 
         auto serialize_and_finalize = [&](AggregateDataPtr place)
         {
-            func->serialize(place, out);
+            attempt([&] { func->serialize(place, out, version); });
+            MutableColumnPtr result = func->getResultType()->createColumn();
             func->insertMergeResultInto(place, *result, &arena);
         };
 
@@ -263,14 +277,14 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         };
 
         AggregateDataPtr first = deserialize_state();
-        merge_into_new(first, first);
+        attempt([&] { merge_into_new(first, first); });
         serialize_and_finalize(first);
 
         if (!in.eof())
         {
             AggregateDataPtr second = deserialize_state();
-            merge_into_new(first, second);
-            merge_into_new(second, first);
+            attempt([&] { merge_into_new(first, second); });
+            attempt([&] { merge_into_new(second, first); });
         }
     }
     catch (...)
