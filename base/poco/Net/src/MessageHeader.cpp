@@ -434,7 +434,15 @@ std::string MessageHeader::decodeWord(const std::string& text, const std::string
 
 		}
 		// At this place, there are a valid rfc2047 chunk, so decode and copy the result.
-		decodeRFC2047(tmp.substr(0, pos3), tmp2, charset);
+		try
+		{
+			decodeRFC2047(tmp.substr(0, pos3), tmp2, charset);
+		}
+		catch (const DataFormatException &)
+		{
+			// A word with Base64 that cannot be decoded is copied as it is.
+			tmp2 = "=?" + tmp.substr(0, pos3) + "?=";
+		}
 		outs += tmp2;
 
 		// Jump at the rest of the string and repeat the whole process.

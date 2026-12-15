@@ -12,6 +12,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/Session.h>
 
+#include <Poco/Exception.h>
 #include <Poco/Net/HTTPBasicCredentials.h>
 
 #include <optional>
@@ -257,9 +258,18 @@ bool authenticateUserByHTTP(
 
         if (Poco::icompare(scheme, "Basic") == 0)
         {
-            Poco::Net::HTTPBasicCredentials credentials(auth_info);
-            user = credentials.getUsername();
-            password = credentials.getPassword();
+            try
+            {
+                Poco::Net::HTTPBasicCredentials credentials(auth_info);
+                user = credentials.getUsername();
+                password = credentials.getPassword();
+            }
+            catch (const Poco::DataFormatException &)
+            {
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Invalid `Authorization` HTTP header: the credentials of the 'Basic' scheme are not valid Base64");
+            }
             /// An empty user name in Basic credentials means the default session user.
             if (user.empty())
                 user = default_session_user;
@@ -328,9 +338,21 @@ bool authenticateUserByHTTP(
         if (!gss_acceptor_context)
             throw Exception(ErrorCodes::AUTHENTICATION_FAILED, "Invalid authentication: unexpected 'Negotiate' HTTP Authorization scheme expected");
 
+        std::string spnego_token;
+        try
+        {
+            spnego_token = base64Decode(spnego_challenge);
+        }
+        catch (const Poco::DataFormatException &)
+        {
+            throw Exception(
+                ErrorCodes::INCORRECT_DATA,
+                "Invalid `Authorization` HTTP header: the token of the 'Negotiate' scheme is not valid Base64");
+        }
+
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wunreachable-code"
-        const auto spnego_response = base64Encode(gss_acceptor_context->processToken(base64Decode(spnego_challenge), log));
+        const auto spnego_response = base64Encode(gss_acceptor_context->processToken(spnego_token, log));
 #pragma clang diagnostic pop
         if (!spnego_response.empty())
             response.set("WWW-Authenticate", "Negotiate " + spnego_response);
