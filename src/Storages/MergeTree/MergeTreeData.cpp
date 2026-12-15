@@ -1853,6 +1853,7 @@ void MergeTreeData::checkProperties(
                                 old_index = &candidate;
 
                     bloomFilterIndexTextCheckTotalSize(index, old_index);
+                    textIndexCheckPhraseSearchCodec(index, effective_settings, old_index, *getSettings());
                 }
 
                 /// An index the server generates from a setting is not the user's declaration, so it

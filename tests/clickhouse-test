@@ -3003,6 +3003,9 @@ class TestCase:
             ["grep", "-iqE", "implicit_transaction|begin transaction", self.case_file]
         )
 
+    def has_phrase_search_index_in_test(self):
+        return not subprocess.call(["grep", "-qF", "support_phrase_search", self.case_file])
+
     def test_observes_create_query_text(self):
         # True if the test would be perturbed by the client rewriting CREATE ... MergeTree
         # queries (which the codec injection enables via --allow_merge_tree_settings):
@@ -3570,6 +3573,12 @@ class TestCase:
                 args, self.tags
             )
             self.apply_random_settings_limits(base_mt_settings)
+            # A text index with `support_phrase_search = 1` rejects the posting list codec `none`.
+            if (
+                base_mt_settings.get("text_index_posting_list_codec") == "none"
+                and self.has_phrase_search_index_in_test()
+            ):
+                base_mt_settings["text_index_posting_list_codec"] = random.choice(["bitpacking", "pfor"])
 
         # The automatic parallel replicas plan is adopted only with one storage snapshot per table for
         # the whole query: with `enable_shared_storage_snapshot_in_query` = 0 it is not even built
