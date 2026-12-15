@@ -324,15 +324,17 @@ bool searchDirectly(const ColumnsWithTypeAndName & arguments, const SearchTypes 
     const DataTypePtr needle_value = removeNullable(needle);
     if (!elem_value->isValueRepresentedByNumber() && !isStringOrFixedString(elem_value))
         return false;
+    /// Needles of the same type are not converted to the type of the elements, which can differ in the values, as `Bool`.
+    DataTypePtr needle_target = needle;
     if (!elem_value->equals(*needle_value))
     {
         const DataTypePtr common
             = isNumber(elem_value) && isNumber(needle_value) ? tryGetLeastSupertype(DataTypes{elem_value, needle_value}) : nullptr;
         if (!common || !common->equals(*elem_value))
             return false;
+        needle_target = needle->isNullable() ? makeNullable(elem_value) : elem_value;
     }
 
-    const DataTypePtr needle_target = needle->isNullable() ? makeNullable(elem_value) : elem_value;
     const ColumnPtr arr_column = castColumn(arguments[0], make_intrusive<DataTypeArray>(elem));
     const ColumnPtr x_column
         = castColumn(arguments[1], types.needles_are_array ? DataTypePtr(make_intrusive<DataTypeArray>(needle_target)) : needle_target);
@@ -451,6 +453,17 @@ public:
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
+        /// The result for constant arguments is constant, as with `useDefaultImplementationForConstants`.
+        if (isColumnConst(*arguments[0].column) && isColumnConst(*arguments[1].column))
+            return ColumnConst::create(execute(arguments, 1), input_rows_count);
+        return execute(arguments, input_rows_count);
+    }
+
+private:
+    FunctionOverloadResolverPtr comparison_resolver;
+
+    [[nodiscard]] ColumnPtr execute(const ColumnsWithTypeAndName & arguments, size_t input_rows_count) const
+    {
         const auto types = getSearchTypes(getName(), arguments[0].type, arguments[1].type);
         const auto args = Arguments::unwrap(arguments[0].column, arguments[1].column, types.needles_are_array);
 
@@ -482,9 +495,6 @@ public:
             return result;
         return ColumnArray::create(std::move(result), offsets);
     }
-
-private:
-    FunctionOverloadResolverPtr comparison_resolver;
 
     /// An element and a needle: a constant needle stays constant.
     static ColumnsWithTypeAndName comparisonArguments(const ColumnsWithTypeAndName & arguments, const SearchTypes & types)
