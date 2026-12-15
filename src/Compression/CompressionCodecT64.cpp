@@ -552,6 +552,53 @@ ALWAYS_INLINE void reverseTranspose(const char * src, char * dst, UInt32 num_bit
     }
 }
 
+/// On big-endian, the transposition puts the bytes of a value into the rows in memory order and keeps the bit planes in
+/// native order, which is what the min/max variants store there. The mask variants store the little-endian layout on every
+/// host: on big-endian the values are byte-swapped before the transposition, and the bit planes after it and before the
+/// reverse transposition.
+template <bool full>
+ALWAYS_INLINE void swapBitPlanes(char * planes, UInt32 num_bits)
+{
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        /// In the byte variant, the planes of the whole bytes are rows of bytes.
+        const UInt32 first = full ? 0 : num_bits - num_bits % 8;
+        for (UInt32 i = first; i < num_bits; ++i)
+        {
+            char * plane = planes + i * sizeof(UInt64);
+            unalignedStore<UInt64>(plane, std::byteswap(unalignedLoad<UInt64>(plane)));
+        }
+    }
+}
+
+template <typename T, bool full>
+ALWAYS_INLINE void transposeWithMask(T * values, char * dst, UInt32 num_bits, UInt32 tail = CompressionCodecT64::MATRIX_SIZE)
+{
+    if constexpr (std::endian::native == std::endian::big && sizeof(T) > 1)
+    {
+        for (UInt32 i = 0; i < tail; ++i)
+            values[i] = static_cast<T>(std::byteswap(static_cast<std::make_unsigned_t<T>>(values[i])));
+    }
+    transpose<T, full>(values, dst, num_bits, tail);
+    swapBitPlanes<full>(dst, num_bits);
+}
+
+template <typename T, bool full>
+ALWAYS_INLINE void reverseTransposeWithMask(const char * src, T * values, UInt32 num_bits, UInt32 tail = CompressionCodecT64::MATRIX_SIZE)
+{
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        UInt64 planes[64];
+        memcpy(planes, src, num_bits * sizeof(UInt64));
+        swapBitPlanes<full>(reinterpret_cast<char *>(planes), num_bits);
+        reverseTranspose<T, full>(reinterpret_cast<const char *>(planes), reinterpret_cast<char *>(values), num_bits, T{}, T{}, T{}, tail);
+    }
+    else
+    {
+        reverseTranspose<T, full>(src, reinterpret_cast<char *>(values), num_bits, T{}, T{}, T{}, tail);
+    }
+}
+
 
 UInt32 getValuableBitsNumber(UInt64 min, UInt64 max)
 {
@@ -1025,8 +1072,14 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     {
         load<T>(src, buf, CompressionCodecT64::MATRIX_SIZE);
         if constexpr (with_mask)
+        {
             mask_coder.compress(buf, CompressionCodecT64::MATRIX_SIZE);
-        transpose<T, full>(buf, dst, layout.valuable_bits);
+            transposeWithMask<T, full>(buf, dst, layout.valuable_bits);
+        }
+        else
+        {
+            transpose<T, full>(buf, dst, layout.valuable_bits);
+        }
         src += src_shift;
         dst += dst_shift;
     }
@@ -1035,8 +1088,14 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     {
         load<T>(src, buf, layout.tail_elements);
         if constexpr (with_mask)
+        {
             mask_coder.compress(buf, layout.tail_elements);
-        transpose<T, full>(buf, dst, layout.valuable_bits, layout.tail_elements);
+            transposeWithMask<T, full>(buf, dst, layout.valuable_bits, layout.tail_elements);
+        }
+        else
+        {
+            transpose<T, full>(buf, dst, layout.valuable_bits, layout.tail_elements);
+        }
     }
 
     return layout.total_size;
@@ -1119,8 +1178,7 @@ UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, U
         const UInt32 matrices = std::min(num_full - i, chunk_matrices);
         for (UInt32 j = 0; j < matrices; ++j)
         {
-            reverseTranspose<T, full>(
-                src, reinterpret_cast<char *>(buf + j * CompressionCodecT64::MATRIX_SIZE), num_bits, T{}, T{}, T{});
+            reverseTransposeWithMask<T, full>(src, buf + j * CompressionCodecT64::MATRIX_SIZE, num_bits);
             src += src_shift;
         }
         mask_coder.expand(buf, matrices * CompressionCodecT64::MATRIX_SIZE);
@@ -1131,7 +1189,7 @@ UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, U
 
     if (tail)
     {
-        reverseTranspose<T, full>(src, reinterpret_cast<char *>(buf), num_bits, T{}, T{}, T{}, tail);
+        reverseTransposeWithMask<T, full>(src, buf, num_bits, tail);
         mask_coder.expand(buf, tail);
         store<T>(buf, dst, tail);
         dst += tail * sizeof(T);
