@@ -2943,15 +2943,20 @@ MergeTreeIndexFormat MergeTreeIndexText::getPhysicalFormat(
         {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"}
     };
 
+    /// `.pos` and `.dl` are probed only if the definition writes them, because only then are they read: with
+    /// `escape_index_filenames = 0` the file of another index named `<name>.pos` or `<name>.dl` has the same name.
+    /// A stale substream left by an earlier definition is still found by `getAllSubstreamsInPart`.
+
     /// V2: the part has the positions substream.
-    if (indexFileExistsInChecksums(checksums, relative_path_prefix + ".pos", ".idx", &storage))
+    if (params.enable_positions && indexFileExistsInChecksums(checksums, relative_path_prefix + ".pos", ".idx", &storage))
     {
         substreams.push_back({MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"});
         version = 2;
     }
 
-    /// V3: doc lengths file exists on disk.
-    if (indexFileExistsInChecksums(checksums, relative_path_prefix + ".dl", ".idx", &storage))
+    /// V3: the part has the document lengths substream.
+    if (params.scoring == TextIndexScoringKind::BM25
+        && indexFileExistsInChecksums(checksums, relative_path_prefix + ".dl", ".idx", &storage))
     {
         substreams.push_back({MergeTreeIndexSubstream::Type::TextIndexDocLengths, ".dl", ".idx"});
         version = 3;
