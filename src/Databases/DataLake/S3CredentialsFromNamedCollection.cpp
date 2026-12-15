@@ -50,7 +50,7 @@ std::shared_ptr<S3Credentials> getS3CredentialsFromNamedCollection(const DB::Nam
                 DATABASE_ENGINE_NAME);
     }
 
-    if (collection.getOrDefault<bool>("no_sign_request", false) || collection.getOrDefault<UInt64>("use_environment_credentials", 0) != 0)
+    if (collection.getOrDefault<bool>("no_sign_request", false) || collection.getOrDefault<bool>("use_environment_credentials", false))
         throw DB::Exception(
             DB::ErrorCodes::BAD_ARGUMENTS,
             "The keys `no_sign_request` and `use_environment_credentials` of the named collection `{}` are not supported "
