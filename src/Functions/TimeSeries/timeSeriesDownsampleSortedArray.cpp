@@ -208,7 +208,7 @@ private:
             res_tuples = std::move(mutable_tuples);
         }
 
-        return ColumnArray::create(std::move(res_tuples), std::move(res_offsets));
+        return ColumnArray::create(res_tuples, std::move(res_offsets));
     }
 
     /// Whether the samples are the histogram tuples, as `TimeSeriesHistogramsColumns::tryGetTimestampType` checks.
