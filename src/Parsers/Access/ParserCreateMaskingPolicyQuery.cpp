@@ -18,6 +18,12 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int SYNTAX_ERROR;
+}
+
 namespace
 {
     bool parseRenameTo(IParserBase::Pos & pos, Expected & expected, String & new_name)
@@ -60,6 +66,10 @@ namespace
             ParserExpression parser;
             if (!parser.parse(pos, condition, expected))
                 return false;
+
+            /// Only a top-level alias is a problem: a nested one stays inside its parentheses when formatted.
+            if (!condition->tryGetAlias().empty())
+                throw Exception(ErrorCodes::SYNTAX_ERROR, "Top-level aliases are not allowed in masking policy WHERE conditions.");
 
             return true;
         });
