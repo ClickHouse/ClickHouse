@@ -233,7 +233,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         }
         else
         {
-            const auto & table_id = storage->getStorageID();
+            const auto & table_id = select_query_info.getStorageIDFor(*storage);
             auto table_identifier = make_intrusive<ASTTableIdentifier>(table_id.database_name, table_id.table_name);
             table_expression->children.push_back(table_identifier);
             table_identifier->uuid = table_id.uuid;
@@ -316,7 +316,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
 
         /// Reads of a serialized plan bypass the planner, which records what a read accesses.
         if (context->hasQueryContext())
-            context->getQueryContext()->addQueryAccessInfo(storage->getStorageID(), column_names);
+            context->getQueryContext()->addQueryAccessInfo(select_query_info.getStorageIDFor(*storage), column_names);
 
         /// Preserve the mutable_context for the lifetime of query execution
         /// because source processors (e.g., StorageKeeperMapSource) may hold weak_ptr to it

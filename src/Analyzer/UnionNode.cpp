@@ -214,6 +214,7 @@ void UnionNode::dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, s
         buffer << ", is_recursive_cte: " << is_recursive_cte;
 
     if (recursive_cte_table)
+        /// NOLINT(storage-live-name): for the dump of the query tree
         buffer << ", recursive_cte_table: " << recursive_cte_table->storage->getStorageID().getNameForLogs();
 
     if (!recursive_cte_key_columns.empty())
@@ -254,6 +255,7 @@ bool UnionNode::isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const
     const auto & rhs_typed = assert_cast<const UnionNode &>(rhs);
 
     if (recursive_cte_table && rhs_typed.recursive_cte_table &&
+        /// NOLINT(storage-live-name): `RecursiveCTETable`, not a storage
         recursive_cte_table->getStorageID() != rhs_typed.recursive_cte_table->getStorageID())
         return false;
     if ((recursive_cte_table && !rhs_typed.recursive_cte_table) || (!recursive_cte_table && rhs_typed.recursive_cte_table))
@@ -280,6 +282,7 @@ void UnionNode::updateTreeHashImpl(HashState & state, CompareOptions) const
 
     if (recursive_cte_table)
     {
+        /// NOLINT(storage-live-name): `RecursiveCTETable`, not a storage
         auto full_name = recursive_cte_table->getStorageID().getFullNameNotQuoted();
         state.update(full_name.size());
         state.update(full_name);

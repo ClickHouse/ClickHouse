@@ -654,6 +654,7 @@ static bool readsFromRemoteTable(
     {
         return storage_merge->hasChildTable([&](const StoragePtr & source)
         {
+            /// NOLINT(storage-live-name): walks the sources of views, which are found by their current names
             return readsFromRemoteTable(source, source->getStorageID(), context, visited, depth + 1);
         });
     }

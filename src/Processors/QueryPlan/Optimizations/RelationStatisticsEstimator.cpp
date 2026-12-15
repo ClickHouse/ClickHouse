@@ -528,6 +528,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
     {
         return RelationStats{
             .estimated_rows = {},
+            /// NOLINT(storage-live-name): statistics for the cost estimate only
             .table_name = stream->getStorageSnapshot()->storage.getStorageID().getTableName(),
             .imprecise_estimate = true,
             .source = RowEstimateSource::NoStatistics};
@@ -762,6 +763,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
             const bool rows_exact = !filter && !mayStopReadingEarly(reading->getQueryInfo());
             return RelationStats{
                 .estimated_rows = *total_rows,
+                /// NOLINT(storage-live-name): statistics for the cost estimate only
                 .table_name = storage->getStorageID().getTableName(),
                 .imprecise_estimate = !rows_exact,
                 .rows_exact = rows_exact,

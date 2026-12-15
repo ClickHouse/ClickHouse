@@ -415,6 +415,7 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
         /// The UUID is from the query, and the UUID of a temporary table is not a secret (it is in the internal name
         /// of the table), while every privilege on a temporary table is granted to everyone.
         /// So a temporary table, which belongs to some session, is not given out this way.
+        /// NOLINT(storage-live-name): a table found by its UUID has only its current name
         DatabaseCatalog::assertNotTemporaryDatabase(source_table->getStorageID().database_name);
     }
     else
