@@ -2725,6 +2725,9 @@ def test_row_policy_on_replica_does_not_block_replay(started_cluster):
     assert "ALTER_OF_COLUMN_IS_FORBIDDEN" in dummy_node.query_and_get_error(
         f"ALTER TABLE {db_name}.t DROP COLUMN tenant"
     )
+    assert f"row policy p ON {db_name}.t mentions it" in dummy_node.query_and_get_error(
+        f"ALTER TABLE {db_name}.t RENAME COLUMN note TO comment"
+    )
 
     main_node.query(f"ALTER TABLE {db_name}.t DROP COLUMN tenant")
     main_node.query(f"ALTER TABLE {db_name}.t RENAME COLUMN note TO comment")
