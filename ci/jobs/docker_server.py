@@ -23,16 +23,18 @@ from ci.jobs.scripts.docker_server.docker_library import (
 )
 from ci.jobs.scripts.workflow_hooks.pr_labels_and_category import Labels
 from ci.praktika import Secret
+from ci.praktika.docker import Docker
 from ci.praktika.info import Info
 from ci.praktika.result import Result
+from ci.praktika.settings import Settings
 from ci.praktika.utils import Shell, Utils
 
 ARCH = ("amd64", "arm64")
 
 # The variants of each image: `docker/<image>/Dockerfile.<variant>`. The first one is the default,
 # published without a tag suffix; the others get a `-<variant>` suffix.
-SERVER_VARIANTS = ("scratch", "ubuntu", "alpine", "distroless")
-KEEPER_VARIANTS = ("ubuntu", "alpine", "distroless")
+SERVER_VARIANTS = ("scratch", "ubuntu", "alpine")
+KEEPER_VARIANTS = ("ubuntu", "alpine", "scratch")
 
 temp_path = Path(f"{Utils.cwd()}/ci/tmp")
 
@@ -74,16 +76,14 @@ def docker_login(relogin: bool = True) -> None:
     if relogin or not Shell.check(
         "docker system info | grep --quiet -E 'Username|Registry'"
     ):
-        Shell.check(
-            "docker login --username 'robotclickhouse' --password-stdin",
-            strict=True,
-            stdin_str=Secret.Config(
-                "dockerhub_robot_password",
+        creds = json.loads(
+            Secret.Config(
+                Settings.SECRET_DOCKER_REGISTRY,
                 type=Secret.Type.AWS_SSM_PARAMETER,
                 region="us-east-1",
-            ).get_value(),
-            encoding="utf-8",
+            ).get_value()
         )
+        Docker.login(creds["username"], user_password=creds["password"])
 
 
 def parse_args() -> argparse.Namespace:
@@ -122,7 +122,7 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--push", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument(
         "--os",
-        default=["scratch", "ubuntu", "alpine", "distroless"],
+        default=["scratch", "ubuntu", "alpine"],
         help=argparse.SUPPRESS,
     )
     parser.add_argument(
@@ -130,7 +130,7 @@ def parse_args() -> argparse.Namespace:
         action=DelOS,
         nargs=0,
         default=argparse.SUPPRESS,
-        help="don't build the scratch image (the server's default one)",
+        help="don't build the scratch image (the server's default one, `-scratch` of Keeper)",
     )
     parser.add_argument(
         "--no-ubuntu",
@@ -145,13 +145,6 @@ def parse_args() -> argparse.Namespace:
         nargs=0,
         default=argparse.SUPPRESS,
         help="don't build alpine image",
-    )
-    parser.add_argument(
-        "--no-distroless",
-        action=DelOS,
-        nargs=0,
-        default=argparse.SUPPRESS,
-        help="don't build distroless image",
     )
     parser.add_argument(
         "--allow-build-reuse",
@@ -275,9 +268,9 @@ def build_and_push_image(
         dockerfile = f"{image.path}/Dockerfile.{os}"
         urls = []
         if direct_urls:
-            # scratch, distroless and ubuntu-server use an Ubuntu builder with dpkg, so
-            # they need .deb packages. alpine and ubuntu-keeper use .tgz packages.
-            uses_deb = os in ("scratch", "distroless") or (
+            # scratch and ubuntu-server use an Ubuntu builder with dpkg, so they
+            # need .deb packages. alpine and ubuntu-keeper use .tgz packages.
+            uses_deb = os == "scratch" or (
                 os == "ubuntu" and "clickhouse-server" in image.name
             )
             if uses_deb:
@@ -309,11 +302,6 @@ def build_and_push_image(
                 "--progress=plain",
             ]
         )
-        # Distroless Dockerfiles have a multi-stage build with both production
-        # (no shell) and debug (busybox) targets. Build the production target
-        # explicitly to ensure the published image has no shell.
-        if os == "distroless":
-            cmd_args.append("--target=production")
         build_result = build_rotating_apt_mirrors(
             f"{image.name}:{tag}-{arch}",
             apt_mirror_region,
@@ -452,7 +440,7 @@ def main():
                 # Both packages are needed by all three keeper image variants:
                 # clickhouse-common-static provides the clickhouse binary, and
                 # clickhouse-keeper provides the config and the clickhouse-keeper
-                # symlinks to it. The distroless image installs the .deb packages,
+                # symlinks to it. The scratch image installs the .deb packages,
                 # alpine and ubuntu install the .tgz packages.
                 PACKAGES = ["clickhouse-common-static", "clickhouse-keeper"]
             else:

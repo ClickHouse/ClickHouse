@@ -37,7 +37,7 @@ constexpr size_t max_chunk_bytes = 64 * 1024;
 template <typename... Columns>
 bool isOneOf(const IColumn & column)
 {
-    return ((typeid(column) == typeid(Columns)) || ...);
+    return (typeidEquals(typeid(column), typeid(Columns)) || ...);
 }
 
 /// The columns whose `updateHashWithValue` hashes the bytes of the value as they are in the column. The types are
@@ -51,12 +51,14 @@ bool isNumberColumn(const IColumn & column)
         ColumnVector<UInt64>,
         ColumnVector<UInt128>,
         ColumnVector<UInt256>,
+        ColumnVector<UInt512>,
         ColumnVector<Int8>,
         ColumnVector<Int16>,
         ColumnVector<Int32>,
         ColumnVector<Int64>,
         ColumnVector<Int128>,
         ColumnVector<Int256>,
+        ColumnVector<Int512>,
         ColumnVector<BFloat16>,
         ColumnVector<Float32>,
         ColumnVector<Float64>,
@@ -67,6 +69,7 @@ bool isNumberColumn(const IColumn & column)
         ColumnDecimal<Decimal64>,
         ColumnDecimal<Decimal128>,
         ColumnDecimal<Decimal256>,
+        ColumnDecimal<Decimal512>,
         ColumnDecimal<DateTime64>,
         ColumnDecimal<Time64>>(column);
 }
@@ -130,7 +133,7 @@ bool Hash128ManyRows::addParts(const IColumn & column, std::vector<Part> & parts
         const size_t nested_part = parts.size();
         if (!addParts(nullable->getNestedColumn(), parts) || parts.size() != nested_part + 1 || parts.back().null_map)
             return false;
-        parts.back().null_map = nullable->getNullMapData().data();
+        parts.back().null_map = nullable->getNullMapRawDataOrZeros();
         return true;
     }
     if (const auto * string = typeid_cast<const ColumnString *>(&column))

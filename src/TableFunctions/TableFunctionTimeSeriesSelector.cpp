@@ -80,7 +80,7 @@ ColumnsDescription TableFunctionTimeSeriesSelector::getActualTableStructure(Cont
         case ReturnColumns::Tags:
             return ColumnsDescription({
                 {TimeSeriesColumnNames::ID, config.table_id_type},
-                {TimeSeriesColumnNames::Tags, std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>())}
+                {TimeSeriesColumnNames::Tags, make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>())}
             });
     }
     UNREACHABLE();
