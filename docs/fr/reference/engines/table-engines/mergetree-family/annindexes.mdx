@@ -33,13 +33,17 @@ Le vecteur de référence est un tableau constant, défini comme une expression 
 N’importe laquelle des [fonctions de distance](/fr/reference/functions/regular-functions/distance-functions) disponibles peut être utilisée à cette fin.
 `<N>` indique le nombre de voisins à renvoyer.
 
-## Recherche vectorielle exacte {#exact-nearest-neighbor-search}
+<div id="exact-nearest-neighbor-search">
+  ## Recherche vectorielle exacte
+</div>
 
 Une recherche vectorielle exacte peut être effectuée en utilisant telle quelle la requête SELECT ci-dessus.
 Le temps d’exécution de ces requêtes est généralement proportionnel au nombre de vecteurs stockés, au nombre d’éléments vectoriels (= la dimension) et à la largeur en bits des éléments vectoriels.
 Par ailleurs, comme ClickHouse effectue un balayage exhaustif de tous les vecteurs, le temps d’exécution dépend également du nombre de threads utilisés par la requête (voir le paramètre [max&#95;threads](/fr/reference/settings/session-settings/max-threads#max_threads)).
 
-### Exemple {#exact-nearest-neighbor-search-example}
+<div id="exact-nearest-neighbor-search-example">
+  ### Exemple
+</div>
 
 ```sql
 CREATE TABLE tab
@@ -69,9 +73,13 @@ renvoie
    └────┴─────────┘
 ```
 
-## recherche vectorielle approximative {#approximate-nearest-neighbor-search}
+<div id="approximate-nearest-neighbor-search">
+  ## recherche vectorielle approximative
+</div>
 
-### Index de similarité vectorielle {#vector-similarity-index}
+<div id="vector-similarity-index">
+  ### Index de similarité vectorielle
+</div>
 
 ClickHouse fournit un index spécial de « similarité vectorielle » permettant d’effectuer une recherche vectorielle approximative.
 
@@ -80,7 +88,9 @@ ClickHouse fournit un index spécial de « similarité vectorielle » permetta
   Si vous rencontrez des problèmes, veuillez ouvrir une issue dans le [dépôt ClickHouse](https://github.com/clickhouse/clickhouse/issues).
 </Note>
 
-#### Création d’un index de similarité vectorielle {#creating-a-vector-similarity-index}
+<div id="creating-a-vector-similarity-index">
+  #### Création d’un index de similarité vectorielle
+</div>
 
 Un index de similarité vectorielle peut être créé sur une nouvelle table comme suit :
 
@@ -148,29 +158,28 @@ ORDER BY [...]
 
 Les paramètres spécifiques à HNSW suivants sont disponibles :
 
-* `<quantization>` contrôle la quantification des vecteurs dans le graphe de proximité. Les valeurs possibles sont `f64`, `f32`, `f16`, `bf16`, `i8` ou `b1`. La valeur par défaut est `bf16`. Notez que ce paramètre n’affecte pas la représentation des vecteurs dans la colonne sous-jacente.
-* `<hnsw_max_connections_per_layer>` contrôle le nombre de voisins par nœud du graphe, également appelé hyperparamètre HNSW `M`. La valeur par défaut est `32`. La valeur `0` signifie que la valeur par défaut est utilisée. La valeur maximale est `512`.
-* `<hnsw_candidate_list_size_for_construction>` contrôle la taille de la liste dynamique de candidats lors de la construction du graphe HNSW, également appelée hyperparamètre HNSW `ef_construction`. La valeur par défaut est `128`. La valeur `0` signifie que la valeur par défaut est utilisée. La valeur maximale est `3200`.
+* `<quantization>` contrôle la quantification des vecteurs dans le graphe de proximité. Les valeurs possibles sont `f64`, `f32`, `f16`, `bf16`, `i8` ou `b1`. La valeur par défaut est `bf16`. Notez que ce paramètre n’affecte pas la représentation des vecteurs dans la colonne source.
+* `<hnsw_max_connections_per_layer>` contrôle le nombre de voisins par nœud du graphe, également appelé hyperparamètre HNSW `M`. La valeur par défaut est `32`. La valeur `0` signifie que la valeur par défaut est utilisée.
+* `<hnsw_candidate_list_size_for_construction>` contrôle la taille de la liste dynamique de candidats lors de la construction du graphe HNSW, également appelée hyperparamètre HNSW `ef_construction`. La valeur par défaut est `128`. La valeur `0` signifie que la valeur par défaut est utilisée.
 
 Les valeurs par défaut de tous les paramètres spécifiques à HNSW fonctionnent correctement dans la grande majorité des cas d’usage.
 Nous ne recommandons donc pas de personnaliser les paramètres spécifiques à HNSW.
 
-D’autres restrictions s’appliquent :
+D’autres restrictions s’appliquent :
 
-* Les index de similarité vectorielle ne peuvent être construits que sur des colonnes de type [Array(Float32)](/fr/reference/data-types/array), [Array(Float64)](/fr/reference/data-types/array) ou [Array(BFloat16)](/fr/reference/data-types/array). Les tableaux de nombres à virgule flottante nullable ou à faible cardinalité, tels que `Array(Nullable(Float32))` et `Array(LowCardinality(Float32))`, ne sont pas autorisés.
+* Les index de similarité vectorielle ne peuvent être construits que sur des colonnes de type [Array(Float32)](/fr/reference/data-types/array), [Array(Float64)](/fr/reference/data-types/array) ou [Array(BFloat16)](/fr/reference/data-types/array). Les tableaux de flottants nullable ou à faible cardinalité, tels que `Array(Nullable(Float32))` et `Array(LowCardinality(Float32))`, ne sont pas autorisés.
 * Les index de similarité vectorielle doivent être construits sur une seule colonne.
 * Les index de similarité vectorielle peuvent être construits sur des expressions calculées (par exemple, `INDEX index_name arraySort(vectors) TYPE vector_similarity([...])`), mais ces index ne pourront pas être utilisés ensuite pour la recherche approximative de voisins.
-* Les index de similarité vectorielle exigent que tous les tableaux de la colonne sous-jacente contiennent `<dimension>` éléments ; cela est vérifié lors de la création de l’index. Pour détecter les violations de cette exigence le plus tôt possible, les utilisateurs peuvent ajouter une [contrainte](/fr/reference/statements/create/table#constraints) sur la colonne vectorielle, par exemple `CONSTRAINT same_length CHECK length(vectors) = 256`.
-* De même, les valeurs de tableau dans la colonne sous-jacente ne doivent pas être vides (`[]`) ni avoir la valeur par défaut (également `[]`).
-* Les index de similarité vectorielle ne peuvent être créés que sur des tables utilisant le moteur `MergeTree` ou `ReplicatedMergeTree`. Les autres moteurs de la famille, par exemple `ReplacingMergeTree` ou `CollapsingMergeTree`, sont refusés, car `SELECT ... FINAL` peut renvoyer des résultats incorrects avec l’index. Le paramètre MergeTree `allow_vector_similarity_index_in_specialized_merge_tree` permet de passer outre cette restriction.
+* Les index de similarité vectorielle exigent que tous les tableaux de la colonne source contiennent `<dimension>` éléments ; cela est vérifié lors de la création de l’index. Pour détecter les violations de cette exigence le plus tôt possible, les utilisateurs peuvent ajouter une [contrainte](/fr/reference/statements/create/table#constraints) sur la colonne vectorielle, par exemple `CONSTRAINT same_length CHECK length(vectors) = 256`.
+* De même, les valeurs de tableau dans la colonne source ne doivent pas être vides (`[]`) ni avoir la valeur par défaut (également `[]`).
 
 **Estimation de la consommation de stockage et de mémoire**
 
 Un vecteur généré pour être utilisé avec un modèle d’IA classique (par exemple un Large Language Model, [LLM](https://en.wikipedia.org/wiki/Large_language_model)) se compose de centaines, voire de milliers, de valeurs en virgule flottante.
 Ainsi, une seule valeur vectorielle peut consommer plusieurs kilo-octets de mémoire.
-Les utilisateurs qui souhaitent estimer l’espace de stockage requis pour la colonne vectorielle sous-jacente dans la table, ainsi que la mémoire principale nécessaire pour l’index de similarité vectorielle, peuvent utiliser les deux formules ci-dessous :
+Les utilisateurs qui souhaitent estimer l’espace de stockage requis pour la colonne vectorielle source dans la table, ainsi que la mémoire vive nécessaire pour l’index de similarité vectorielle, peuvent utiliser les deux formules ci-dessous :
 
-Consommation de stockage de la colonne vectorielle dans la table (non compressée) :
+Consommation de stockage de la colonne vectorielle dans la table (non compressée) :
 
 ```text
 Storage consumption = Number of vectors * Dimension * Size of column data type
@@ -185,7 +194,7 @@ Storage consumption = 1 million * 1536 * 4 (for Float32) = 6.1 GB
 L’index de similarité vectorielle doit être entièrement chargé du disque vers la mémoire principale pour exécuter les recherches.
 De même, l’index vectoriel est lui aussi entièrement construit en mémoire, puis enregistré sur disque.
 
-Consommation mémoire requise pour charger un index vectoriel :
+Consommation mémoire requise pour charger un index vectoriel :
 
 ```text
 Memory for vectors in the index (mv) = Number of vectors * Dimension * Size of quantized data type
@@ -194,7 +203,7 @@ Memory for in-memory graph (mg) = Number of vectors * hnsw_max_connections_per_l
 Memory consumption: mv + mg
 ```
 
-Exemple avec le [jeu de données dbpedia](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M) :
+Exemple avec le [jeu de données dbpedia](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M) :
 
 ```text
 Memory for vectors in the index (mv) = 1 million * 1536 * 2 (for BFloat16) = 3072 MB
@@ -205,7 +214,9 @@ Memory consumption = 3072 + 512 = 3584 MB
 
 La formule ci-dessus ne prend pas en compte la mémoire supplémentaire dont les indexes de similarité vectorielle ont besoin pour allouer des structures de données d’exécution, comme des tampons préalloués et des caches.
 
-#### Utilisation d&#39;un index de similarité vectorielle {#using-a-vector-similarity-index}
+<div id="using-a-vector-similarity-index">
+  #### Utilisation d&#39;un index de similarité vectorielle
+</div>
 
 <Note>
   Pour utiliser les index de similarité vectorielle, le paramètre [compatibility](/fr/reference/settings/session-settings/compatibility#compatibility) doit être défini sur `''` (la valeur par défaut), `'25.1'` ou une version ultérieure.
@@ -268,7 +279,7 @@ peut renvoyer
     └─────────────────────────────────────────────────────────────────────────────────────────────────┘
 ```
 
-Dans cet exemple, 1 million de vecteurs issus du [jeu de données dbpedia](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M), chacun de dimension 1536, sont stockés dans 575 granules, soit 1,7k lignes par granule.
+Dans cet exemple, 1 million de vecteurs issus du [dbpedia dataset](https://huggingface.co/datasets/KShivendu/dbpedia-entities-openai-1M), chacun de dimension 1536, sont stockés dans 575 granules, soit 1,7k lignes par granule.
 La requête demande 10 voisins et l’index de similarité vectorielle les identifie dans 10 granules distincts.
 Ces 10 granules seront lus lors de l&#39;exécution de la requête.
 
@@ -277,13 +288,13 @@ Dans ce cas, l&#39;index de similarité vectorielle a éliminé deux des quatre 
 Plus le nombre de granules pouvant être éliminés est important, plus l&#39;utilisation de l&#39;index est efficace.
 
 <Tip>
-  Pour forcer l’utilisation de l’index, vous pouvez exécuter la requête SELECT avec le paramètre [force&#95;data&#95;skipping&#95;indices](/fr/reference/settings/session-settings/force#force_data_skipping_indexes) (indiquez le nom de l’index comme valeur du paramètre).
+  Pour forcer l’utilisation de l’index, vous pouvez exécuter la requête SELECT avec le paramètre [force&#95;data&#95;skipping&#95;indices](/fr/reference/settings/session-settings/force#force_data_skipping_indices) (indiquez le nom de l’index comme valeur du paramètre).
 </Tip>
 
 **Post-filtrage et pré-filtrage**
 
-Les utilisateurs peuvent éventuellement spécifier une clause `WHERE` avec des conditions de filtrage supplémentaires pour la requête SELECT.
-ClickHouse évaluera ces conditions de filtrage selon une stratégie de post-filtrage ou de pré-filtrage.
+Les utilisateurs peuvent éventuellement spécifier une clause `WHERE` avec des conditions de filtre supplémentaires pour la requête SELECT.
+ClickHouse évaluera ces conditions de filtre selon une stratégie de post-filtrage ou de pré-filtrage.
 En résumé, les deux stratégies déterminent l&#39;ordre dans lequel les filtres sont évalués :
 
 * Le post-filtrage signifie que l’index de similarité vectorielle est évalué en premier, puis ClickHouse évalue le ou les filtres supplémentaires spécifiés dans la clause `WHERE`.
@@ -414,14 +425,16 @@ Query id: a2a9d0c8-a525-45c1-96ca-c5a11fa66f47
   Une requête exécutée sans rescoring (`vector_search_with_rescoring = 0`) et avec les réplicas parallèles activés peut revenir au rescoring.
 </Note>
 
-#### Optimisation des performances {#performance-tuning}
+<div id="performance-tuning">
+  #### Optimisation des performances
+</div>
 
 **Réglage de la compression**
 
 Dans pratiquement tous les cas d’usage, les vecteurs de la colonne sous-jacente sont denses et se compressent mal.
 Par conséquent, la [compression](/fr/reference/statements/create/table/codec) ralentit les insertions et les lectures de la colonne vectorielle.
 Nous recommandons donc de désactiver la compression.
-Pour ce faire, spécifiez `CODEC(NONE)` pour la colonne vectorielle comme ceci :
+Pour ce faire, spécifiez `CODEC(NONE)` pour la colonne vectorielle comme ceci :
 
 ```sql
 CREATE TABLE tab
@@ -441,17 +454,17 @@ Cela se produit généralement lorsque des données sont [insérées](/fr/concep
 Malheureusement, HNSW est connu pour ses temps de création d&#39;index élevés, ce qui peut considérablement ralentir les insertions et les fusions.
 Dans l&#39;idéal, les index de similarité vectorielle ne doivent être utilisés que si les données sont immuables ou rarement modifiées.
 
-Pour accélérer la création des index, les techniques suivantes peuvent être utilisées :
+Pour accélérer la création des index, les techniques suivantes peuvent être utilisées :
 
 Premièrement, la création des index peut être parallélisée.
 Le nombre maximal de threads de création d&#39;index peut être configuré à l&#39;aide du paramètre serveur [max&#95;build&#95;vector&#95;similarity&#95;index&#95;thread&#95;pool&#95;size](/fr/reference/settings/server-settings/settings/max#max_build_vector_similarity_index_thread_pool_size).
 Pour des performances optimales, la valeur du paramètre doit être réglée sur le nombre de cœurs CPU.
 
-Deuxièmement, pour accélérer les instructions INSERT, les utilisateurs peuvent désactiver la création des index de saut de données sur les parts nouvellement insérées à l&#39;aide du paramètre de session [materialize&#95;skip&#95;indexes&#95;on&#95;insert](/fr/reference/settings/session-settings/materialize#materialize_skip_indexes_on_insert).
+Deuxièmement, pour accélérer les instructions INSERT, les utilisateurs peuvent désactiver la création des index de saut sur les parts nouvellement insérées à l&#39;aide du paramètre de session [materialize&#95;skip&#95;indexes&#95;on&#95;insert](/fr/reference/settings/session-settings/materialize#materialize_skip_indexes_on_insert).
 Les requêtes SELECT sur ces parts reviendront alors à une recherche exacte.
 Comme les parts insérées ont tendance à être petites par rapport à la taille totale de la table, l&#39;impact sur les performances devrait être négligeable.
 
-Troisièmement, pour accélérer les fusions, les utilisateurs peuvent désactiver la création des index de saut de données sur les parts fusionnées à l&#39;aide du paramètre de session [materialize&#95;skip&#95;indexes&#95;on&#95;merge](/fr/reference/settings/merge-tree-settings/materialize#materialize_skip_indexes_on_merge).
+Troisièmement, pour accélérer les fusions, les utilisateurs peuvent désactiver la création des index de saut sur les parts fusionnées à l&#39;aide du paramètre de session [materialize&#95;skip&#95;indexes&#95;on&#95;merge](/fr/reference/settings/merge-tree-settings/materialize#materialize_skip_indexes_on_merge).
 Cela, associé à l&#39;instruction [ALTER TABLE [...] MATERIALIZE INDEX [...]](/fr/reference/statements/alter/skipping-index#materialize-index), fournit un contrôle explicite sur le cycle de vie des index de similarité vectorielle.
 Par exemple, la création des index peut être différée jusqu&#39;à ce que toutes les données aient été ingérées, ou jusqu&#39;à une période de faible charge du système, comme le week-end.
 
@@ -461,11 +474,7 @@ Les requêtes SELECT doivent charger les index de similarité vectorielle en mé
 Pour éviter qu&#39;un même index de similarité vectorielle soit chargé de façon répétée en mémoire principale, ClickHouse fournit un cache en mémoire dédié à ces index.
 Plus ce cache est grand, moins il y aura de chargements inutiles.
 La taille maximale du cache peut être configurée à l&#39;aide du paramètre serveur [vector&#95;similarity&#95;index&#95;cache&#95;size](/fr/reference/settings/server-settings/settings/vector-similarity#vector_similarity_index_cache_size).
-Dans ClickHouse OSS, le cache peut atteindre 5 Go par défaut.
-
-Dans ClickHouse Cloud, la taille maximale du cache dépend de la taille du pod.
-La taille exacte peut être vérifiée dans [system.server&#95;settings](/fr/reference/system-tables/server_settings).
-Comme les paramètres du serveur ne peuvent pas être modifiés depuis SQL ou la console, contactez l’assistance pour configurer une taille plus importante.
+Par défaut, le cache peut atteindre 5 Go.
 
 Les messages de journal suivants (`system.text_log`) indiquent que l&#39;index de similarité vectorielle est en cours de chargement.
 Si de tels messages apparaissent de façon répétée pour différentes requêtes de recherche vectorielle, cela indique que la taille du cache est trop faible.
@@ -479,14 +488,14 @@ Si de tels messages apparaissent de façon répétée pour différentes requête
 ```
 
 <Note>
-  Le cache d’index de similarité vectorielle stocke les granules d’index vectoriel.
-  Si certains granules d’index vectoriel sont plus volumineux que la taille du cache, ils ne seront pas mis en cache.
-  Veillez donc à calculer la taille de l’index vectoriel (à l’aide de la formule de la section « Estimation de la consommation de stockage et de mémoire » ou de [system.data&#95;skipping&#95;indices](/fr/reference/system-tables/data_skipping_indices)) et à dimensionner le cache en conséquence.
+  Le cache de l’index de similarité vectorielle stocke des granules d’index vectoriel.
+  Si la taille de chaque granule d’index vectoriel dépasse celle du cache, elle ne sera pas mise en cache.
+  Veillez donc à calculer la taille de l’index vectoriel (à partir de la formule indiquée dans &quot;Estimation de la consommation du stockage et de la mémoire&quot; ou [system.data&#95;skipping&#95;indices](/fr/reference/system-tables/data_skipping_indices)) et à dimensionner le cache en conséquence.
 </Note>
 
-*Rappelons-le : lorsque des requêtes de recherche vectorielle sont lentes, la première chose à faire est de vérifier le cache d’index vectoriel et, si nécessaire, d’en augmenter la taille.*
+*Nous rappelons que la vérification du cache de l’index vectoriel et, si nécessaire, son augmentation doivent constituer la première étape lors de l’analyse de requêtes de recherche vectorielle lentes.*
 
-La taille actuelle du cache d’index de similarité vectorielle est indiquée dans [system.metrics](/fr/reference/system-tables/metrics) :
+La taille actuelle du cache de l’index de similarité vectorielle est indiquée dans [system.metrics](/fr/reference/system-tables/metrics) :
 
 ```sql
 SELECT metric, value
@@ -494,7 +503,7 @@ FROM system.metrics
 WHERE metric = 'VectorSimilarityIndexCacheBytes'
 ```
 
-Les succès et échecs du cache pour une requête avec un certain identifiant de requête peuvent être obtenus à partir de [system.query&#95;log](/fr/reference/system-tables/query_log) :
+Les succès et échecs du cache pour une requête avec un certain identifiant de requête peuvent être obtenus à partir de [system.query&#95;log](/fr/reference/system-tables/query_log):
 
 ```sql
 SYSTEM FLUSH LOGS query_log;
@@ -505,19 +514,12 @@ WHERE type = 'QueryFinish' AND query_id = '<...>'
 ORDER BY event_time_microseconds;
 ```
 
-L’instruction [`SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE`](/fr/reference/statements/system#drop-vector-similarity-index-cache) supprime tous les index de similarité vectorielle du cache.
-Pour ne supprimer du cache que les index d’une seule table, ajoutez la clause `FOR TABLE` :
-
-```sql
-SYSTEM CLEAR VECTOR SIMILARITY INDEX CACHE FOR TABLE tab;
-```
-
 Pour les cas d’usage en production, nous recommandons de dimensionner le cache de façon à ce que tous les index vectoriels restent en mémoire en permanence.
 
 **Réglage de la quantification**
 
 La [quantification](https://huggingface.co/blog/embedding-quantization) est une technique qui permet de réduire l’empreinte mémoire des vecteurs ainsi que les coûts de calcul liés à la construction et au parcours des index vectoriels.
-Les index vectoriels de ClickHouse prennent en charge les options de quantification suivantes :
+Les index vectoriels de ClickHouse prennent en charge les options de quantification suivantes :
 
 | Quantification    | Nom                          | Stockage par dimension |
 | ----------------- | ---------------------------- | ---------------------- |
@@ -528,7 +530,7 @@ Les index vectoriels de ClickHouse prennent en charge les options de quantificat
 | b1                | Binaire                      | 1 bit                  |
 
 La quantification réduit la précision des recherches vectorielles par rapport à une recherche sur les valeurs d’origine en virgule flottante en pleine précision (`f32`).
-Cependant, sur la plupart des jeux de données, la quantification en brain float demi-précision (`bf16`) entraîne une perte de précision négligeable ; c’est pourquoi les index de similarité vectorielle utilisent cette technique par défaut.
+Cependant, sur la plupart des jeux de données, la quantification en brain float demi-précision (`bf16`) entraîne une perte de précision négligeable ; c’est pourquoi les index de similarité vectorielle utilisent cette technique par défaut.
 La quantification en quart de précision (`i8`) et la quantification binaire (`b1`) entraînent une perte de précision notable dans les recherches vectorielles.
 Nous ne recommandons ces deux quantifications que si la taille de l’index de similarité vectorielle dépasse nettement la taille de DRAM disponible.
 Dans ce cas, nous suggérons également d’activer le rescoring ([vector&#95;search&#95;index&#95;fetch&#95;multiplier](/fr/reference/settings/session-settings/vector-search#vector_search_index_fetch_multiplier), [vector&#95;search&#95;with&#95;rescoring](/fr/reference/settings/session-settings/vector-search#vector_search_with_rescoring)) afin d’améliorer la précision.
@@ -555,12 +557,12 @@ result = chclient.query(
 Les vecteurs d’embedding (`search_v` dans l’extrait ci-dessus) peuvent avoir un très grand nombre de dimensions.
 Par exemple, OpenAI fournit des modèles qui génèrent des vecteurs d’embedding à 1536, voire 3072 dimensions.
 Dans le code ci-dessus, le driver Python de ClickHouse remplace le vecteur d’embedding par une chaîne lisible, puis envoie la requête SELECT entièrement sous forme de chaîne.
-En supposant que le vecteur d’embedding se compose de 1536 valeurs en virgule flottante simple précision, la chaîne envoyée atteint une longueur de 20 kB.
+En supposant que le vecteur d’embedding se compose de 1536 valeurs en virgule flottante simple précision, la chaîne envoyée atteint une longueur de 20 kB.
 Cela entraîne une forte utilisation du CPU pour la tokenisation, l’analyse syntaxique et l’exécution de milliers de conversions de chaînes en nombres à virgule flottante.
 En outre, un espace important est requis dans le fichier journal du serveur ClickHouse, ce qui entraîne également un gonflement de `system.query_log`.
 
 Notez que la plupart des modèles de LLM renvoient un vecteur d’embedding sous la forme d’une liste ou d’un tableau NumPy de flottants natifs.
-Nous recommandons donc aux applications Python de lier le paramètre du vecteur de référence sous forme binaire en utilisant le style suivant :
+Nous recommandons donc aux applications Python de lier le paramètre du vecteur de référence sous forme binaire en utilisant le style suivant :
 
 ```python
 search_v = openai_client.embeddings.create(input = "[Good Books]", model='text-embedding-3-large', dimensions=1536).data[0].embedding
@@ -576,7 +578,9 @@ result = chclient.query(
 Dans l’exemple, le vecteur de référence est envoyé tel quel sous forme binaire, puis réinterprété en tableau de nombres à virgule flottante sur le serveur.
 Cela réduit le temps CPU côté serveur et évite de surcharger les logs du serveur ainsi que `system.query_log`.
 
-#### Administration et surveillance {#administration}
+<div id="administration">
+  #### Administration et surveillance
+</div>
 
 La taille sur disque des index de similarité vectorielle peut être obtenue à partir de [system.data&#95;skipping&#95;indices](/fr/reference/system-tables/data_skipping_indices) :
 
@@ -594,15 +598,9 @@ Exemple de sortie :
 └──────────┴───────┴──────┴──────────────────────────┘
 ```
 
-#### Lignes supprimées {#deleted-rows}
-
-Un index de similarité vectorielle est construit lorsqu&#39;une partie de données est écrite, fusionnée ou modifiée par une mutation, et il n&#39;a pas connaissance des lignes supprimées ultérieurement par un [`DELETE` léger](/fr/reference/statements/delete) ou par une mutation `ALTER TABLE ... DELETE` encore en attente.
-Ces lignes seraient malgré tout renvoyées comme candidats par l&#39;index, puis écartées après la lecture : la requête pourrait alors renvoyer moins de `LIMIT N` lignes, voire manquer les plus proches voisins restants.
-Pour garantir l&#39;exactitude des résultats, ClickHouse n&#39;utilise pas l&#39;index de similarité vectorielle pour les parties de données contenant des lignes supprimées et lit à la place ces parties de données dans leur intégralité (recherche exacte).
-L&#39;index est de nouveau utilisé pour une partie de données dès qu&#39;une fusion ou une mutation l&#39;a réécrite, par exemple après `OPTIMIZE TABLE ... FINAL`.
-Avec le paramètre `apply_deleted_mask = 0`, les lignes supprimées par un `DELETE` léger sont renvoyées par la requête ; l&#39;index reste donc utilisé, sauf si la requête filtre explicitement sur `_row_exists`.
-
-#### Différences par rapport aux index de saut de données classiques {#differences-to-regular-skipping-indexes}
+<div id="differences-to-regular-skipping-indexes">
+  #### Différences par rapport aux index de saut de données classiques
+</div>
 
 Comme tous les [index de saut de données](/fr/concepts/features/performance/skip-indexes/skipping-indexes) classiques, les index de similarité vectorielle sont construits sur des granules, et chaque bloc indexé se compose de `GRANULARITY = [N]` granules (`[N]` = 1 par défaut pour les index de saut de données classiques).
 Par exemple, si la granularité de l&#39;index primaire de la table est de 8192 (paramètre `index_granularity = 8192`) et que `GRANULARITY = 2`, alors chaque bloc indexé contiendra 16384 lignes.
@@ -628,7 +626,9 @@ Notez que, dans les deux cas, la précision de la recherche est équivalente ; 
 Il est généralement recommandé d&#39;utiliser une valeur élevée de `GRANULARITY` pour les index de similarité vectorielle et de revenir à des valeurs plus faibles uniquement en cas de problèmes, comme une consommation mémoire excessive des structures de similarité vectorielle.
 Si aucune valeur de `GRANULARITY` n&#39;a été spécifiée pour les index de similarité vectorielle, la valeur par défaut est de 100 millions.
 
-#### Exemple {#approximate-nearest-neighbor-search-example}
+<div id="approximate-nearest-neighbor-search-example">
+  #### Exemple
+</div>
 
 Requêtes :
 
@@ -666,14 +666,18 @@ Autres jeux de données d’exemple pour la recherche vectorielle approximative�
 * [dbpedia](/fr/get-started/sample-datasets/dbpedia)
 * [hackernews](/fr/get-started/sample-datasets/hacker-news-vector-search)
 
-### Recherche vectorielle avec des codecs quantifiés {#vector-search-with-quantized-codecs}
+<div id="vector-search-with-quantized-codecs">
+  ### Recherche vectorielle avec des codecs quantifiés
+</div>
 
 <ExperimentalBadge />
 
-Pour activer le codec `Quantized`, exécutez d&#39;abord `SET enable_quantized_codec = 1`.
+Pour activer le codec `Quantized`, activez d&#39;abord `SET allow_experimental_codecs = 1`.
 Si vous rencontrez des problèmes, veuillez ouvrir une issue sur le [dépôt ClickHouse](https://github.com/clickhouse/clickhouse/issues).
 
-#### Introduction {#quantized-codecs-introduction}
+<div id="quantized-codecs-introduction">
+  #### Introduction
+</div>
 
 Un [index de similarité vectorielle](#vector-similarity-index) répond à une requête de plus proches voisins en parcourant un graphe et est très performant lorsque le graphe peut être conservé en mémoire.
 Deux facteurs limitent toutefois son applicabilité :
@@ -698,12 +702,14 @@ Ce codec convient bien à ClickHouse, car la partie coûteuse — le parcours �
 * **Distribué.** Sur un cluster partitionné, le travail est réparti entre les machines : chaque segment parcourt sa propre tranche en parallèle et le coordinateur fusionne les listes restreintes.
 * **Aucun coût de construction supplémentaire.** Les codes quantifiés sont produits lors de l’écriture des vecteurs. Aucun index supplémentaire n’est à construire, à régler ou à reconstruire ; une table est donc prête à être interrogée dès l’arrivée de ses données.
 
-#### Appliquer le codec {#quantized-codecs-declaring}
+<div id="quantized-codecs-declaring">
+  #### Appliquer le codec
+</div>
 
-Spécifiez le codec `Quantized(...)` pour la colonne `Array(Float32)` (ou `Array(Float64)` / `Array(BFloat16)` / `Array(Int8)` / `Array(UInt8)`).
+Spécifiez le codec `Quantized(...)` pour la colonne `Array(Float32)` (ou `Array(Float64)` / `Array(BFloat16)`).
 
 ```sql
-SET enable_quantized_codec = 1;
+SET allow_experimental_codecs = 1;
 
 CREATE TABLE vectors
 (
@@ -716,26 +722,26 @@ ORDER BY ...;
 
 Le codec ne peut pas être ajouté ni modifié ultérieurement avec `ALTER TABLE`.
 
-#### Méthodes de quantification {#quantized-codecs-methods}
+<div id="quantized-codecs-methods">
+  #### Méthodes de quantification
+</div>
 
 Chaque méthode de quantification présente différents compromis entre taille et précision.
 L&#39;argument `dimensions` correspond à la longueur du vecteur.
 
-* `Quantized('rabitq', dimensions)` — un bit de signe par coordonnée, plus un facteur de correction du cosinus non biaisé (`dimensions/8 + 4` octets). Une option par défaut solide, compacte et peu coûteuse en `popcount`. Estime uniquement la distance cosinus ; voir ci-dessous pour `L2Distance`.
-* `Quantized('turboquant', dimensions)` — deux bits par coordonnée : le code Lloyd-Max sur 2 bits de chaque coordonnée ayant subi une rotation aléatoire, plus un facteur de correction du cosinus non biaisé (`dimensions/4 + 4` octets). Un rappel supérieur à celui de `rabitq`, pour une taille deux fois plus grande. Estime uniquement la distance cosinus ; voir ci-dessous pour `L2Distance`.
-* `Quantized('int8', dimensions)` — un code `Int8` par coordonnée, plus la norme du vecteur (`dimensions + 4` octets) ; c&#39;est le code plat le plus volumineux, mais aussi le plus fidèle. Prend en charge `L2Distance` et `cosineDistance`.
-* `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka : ne conserve que les `leading_dimensions` premières dimensions, en `Int8` (avec un facteur d&#39;échelle par vecteur) ou en `BFloat16`. Des codes minuscules pour les plongements vectoriels entraînés avec Matryoshka Representation Learning. Prend en charge `L2Distance` et `cosineDistance`.
-* `Quantized('product', dimensions, nbits, m)` — quantification de produit : un dictionnaire par part entraîné avec k-means ; chaque vecteur devient `m` codes de `nbits` bits (`dimensions` doit donc être un multiple de `m`). L&#39;option la plus compacte et celle qui offre le meilleur rappel par octet, au prix d&#39;une étape d&#39;entraînement lors de l&#39;insertion. Prend en charge `L2Distance` et `cosineDistance`.
+* `Quantized('rabitq', dimensions)` — un bit de signe par coordonnée, plus un facteur de correction du cosinus non biaisé (`dimensions/8 + 4` octets). Une option par défaut solide, compacte et peu coûteuse en `popcount`. `cosineDistance` uniquement.
+* `Quantized('turboquant', dimensions)` — deux bits par coordonnée (un code MSE sur 1 bit et un code résiduel sur 1 bit) pour des candidats plus fidèles (`dimensions/4 + 4` octets). `cosineDistance` uniquement.
+* `Quantized('int8', dimensions)` — un code `Int8` par coordonnée, plus la norme du vecteur (`dimensions + 4` octets) ; c&#39;est le code plat le plus volumineux, mais aussi le plus fidèle. Prend en charge `L2Distance` et `cosineDistance`.
+* `Quantized('prefix', dimensions, leading_dimensions, 'int8'|'bf16')` — Matryoshka : ne conserve que les `leading_dimensions` premières dimensions, en `Int8` (avec un facteur d&#39;échelle par vecteur) ou en `BFloat16`. Des codes minuscules pour les embeddings entraînés avec Matryoshka Representation Learning. Prend en charge `L2Distance` et `cosineDistance`.
+* `Quantized('product', dimensions, nbits, m)` — quantification de produit : un dictionnaire par partie entraîné avec k-means ; chaque vecteur devient `m` codes de `nbits` bits (`dimensions` doit donc être un multiple de `m`). L&#39;option la plus compacte et celle qui offre le meilleur rappel par octet, au prix d&#39;une étape d&#39;entraînement lors de l&#39;insertion. Prend en charge `L2Distance` et `cosineDistance`.
 
 `rabitq` et `turboquant` nécessitent que `dimensions` soit un multiple de 8.
 
-Pour les colonnes `Array(Int8)` et `Array(UInt8)`, les méthodes `int8` et `prefix` avec le format `int8` ne sont pas prises en charge, car leurs codes ne sont pas plus petits que les vecteurs d&#39;origine.
-Les plongements vectoriels `UInt8` sont généralement des valeurs signées décalées de 128. Les méthodes `rabitq` et `turboquant` partent du principe que les vecteurs sont répartis autour de l&#39;origine ; pour les colonnes `Array(UInt8)`, elles soustraient donc 128 à chaque élément des vecteurs stockés et du vecteur de référence avant l&#39;encodage.
-Par conséquent, la liste restreinte est classée selon la distance cosinus des vecteurs décalés, tandis que l&#39;ensemble de résultats final est réévalué à l&#39;aide de la `cosineDistance` exacte des vecteurs d&#39;origine.
+<div id="quantized-codecs-searching">
+  #### Utiliser le codec
+</div>
 
-#### Utiliser le codec {#quantized-codecs-searching}
-
-Le codec est automatiquement utilisé par le format de requête top-`k` habituel (voir la [recherche exacte](#exact-nearest-neighbor-search)) :
+Le codec est automatiquement utilisé par le format de requête top-`k` habituel (voir la [recherche exacte](#exact-nearest-neighbor-search)) :
 
 ```sql
 WITH [...] AS reference_vec
@@ -746,28 +752,18 @@ LIMIT 10
 SETTINGS vector_search_use_quantized_codes = 1;
 ```
 
-Le paramètre `vector_search_use_quantized_codes = 1` permet à l’optimiseur de réécrire la requête sous la forme d’un parcours en deux phases.
-Ce paramètre est désactivé par défaut.
+Le réglage `vector_search_use_quantized_codes = 1` permet à l’optimiseur de réécrire la requête sous la forme d’un parcours en deux phases.
+Ce réglage est désactivé par défaut.
 Sans lui, la même requête s’exécute sous la forme d’un parcours exact classique sur les vecteurs d’origine.
-Toutes les méthodes prennent en charge les fonctions de distance `cosineDistance` et `L2Distance`.
-Les méthodes `int8`, `prefix` et `product` estiment les deux distances.
-Les méthodes `rabitq` et `turboquant` ne stockent pas les normes vectorielles et n’estiment que la distance cosinus : pour `L2Distance`, la liste restreinte est classée selon la distance cosinus, puis l’ensemble de résultats est réévalué à l’aide de la distance `L2Distance` exacte.
-Les distances renvoyées sont exactes, mais le rappel dépend de la variabilité des normes vectorielles. Pour des vecteurs normalisés, les deux classements sont identiques.
+Toutes les méthodes prennent en charge la fonction de distance `cosineDistance` ; les méthodes `int8`, `prefix` et `product` prennent également en charge `L2Distance`.
 
-Le paramètre `vector_search_index_fetch_multiplier` indique le nombre de candidats présélectionnés par rapport à la clause `LIMIT` de la requête.
-Des multiplicateurs plus élevés améliorent le rappel, au prix d’un recalcul des scores plus important.
-La valeur par défaut est `1` (sans suréchantillonnage) ; il est généralement nécessaire de l’augmenter (par exemple à `10`) pour obtenir un bon rappel.
+Le réglage `vector_search_index_fetch_multiplier` indique le nombre de candidats présélectionnés par rapport à la clause `LIMIT` de la requête.
+Des multiplicateurs plus élevés améliorent le rappel, au prix d’un rescoring plus important.
+La valeur par défaut est `1` (sans suréchantillonnage) ; il est généralement nécessaire de l’augmenter (par exemple à `10`) pour obtenir un bon rappel.
 
-Le paramètre `vector_search_quantized_codes_with_rescoring = 0` désactive le recalcul des scores.
-Les lignes sont alors classées selon la distance approximative calculée à partir des codes.
-Les vecteurs d’origine ne sont pas lus, sauf si la requête les utilise par ailleurs.
-Une distance `L2Distance` ou `cosineDistance` sélectionnée renvoie alors la distance approximative.
-Pour la méthode `prefix`, il s’agit de la distance calculée sur les premières dimensions stockées.
-Le paramètre `vector_search_index_fetch_multiplier` reste alors sans effet.
-Les méthodes `rabitq` et `turboquant` ne peuvent estimer ni `L2Distance`, ni `cosineDistance` sur une colonne `Array(UInt8)`.
-Sans recalcul des scores, de telles requêtes lèvent une exception.
-
-### Quantized Bit (QBit) {#approximate-nearest-neighbor-search-qbit}
+<div id="approximate-nearest-neighbor-search-qbit">
+  ### Quantized Bit (QBit)
+</div>
 
 Une approche courante pour accélérer la recherche vectorielle exacte consiste à utiliser un [type de données flottant](/fr/reference/data-types/float) de plus faible précision.
 Par exemple, si les vecteurs sont stockés sous la forme `Array(BFloat16)` au lieu de `Array(Float32)`, la taille des données est réduite de moitié, et le temps d’exécution des requêtes devrait diminuer dans les mêmes proportions.
@@ -794,7 +790,9 @@ Où :
 * `dimension` – le nombre d’éléments de chaque vecteur
 * `stride` – facultatif. Un diviseur de `dimension` qui partitionne les dimensions en `dimension / stride` groupes contigus stockés dans des flux distincts, de sorte qu’une recherche portant uniquement sur les premières dimensions lise moins de flux (utile pour les embeddings Matryoshka). La valeur par défaut est `dimension`, auquel cas le type est identique, octet pour octet, à un `QBit` sans stride. Voir la [page du type de données `QBit`](/fr/reference/data-types/qbit) pour plus de détails.
 
-#### Création d’une table `QBit` et ajout de données {#qbit-create}
+<div id="qbit-create">
+  #### Création d’une table `QBit` et ajout de données
+</div>
 
 ```sql
 CREATE TABLE fruit_animal (
@@ -812,7 +810,9 @@ INSERT INTO fruit_animal VALUES
     ('horse', [-0.61435682, 0.48542571, 1.21091247, -0.62530446, -1.33082533]);
 ```
 
-#### Recherche vectorielle avec `QBit` {#qbit-search}
+<div id="qbit-search">
+  #### Recherche vectorielle avec `QBit`
+</div>
 
 Cherchons les plus proches voisins d’un vecteur représentant le mot &#39;lemon&#39; à l’aide de la distance L2. Le troisième paramètre de la fonction de distance indique la précision en bits : des valeurs plus élevées offrent une meilleure précision, mais nécessitent davantage de calculs.
 
@@ -862,14 +862,18 @@ ORDER BY distance;
 
 Notez qu’avec une quantification sur 12 bits, on obtient une bonne approximation des distances et une exécution plus rapide des requêtes. L’ordre relatif reste globalement le même, &#39;apple&#39; demeurant toujours la correspondance la plus proche.
 
-#### Considérations relatives aux performances {#qbit-performance}
+<div id="qbit-performance">
+  #### Considérations relatives aux performances
+</div>
 
 Le gain de performances apporté par `QBit` vient de la réduction des opérations d’E/S, car moins de données doivent être lues depuis le stockage lorsqu’on utilise une précision plus faible. De plus, lorsque `QBit` contient des données `Float32`, si le paramètre de précision est inférieur ou égal à 16, la réduction des calculs apporte aussi des gains supplémentaires. Le paramètre de précision contrôle directement le compromis entre précision et vitesse :
 
 * **Précision plus élevée** (plus proche de la largeur des données d’origine) : résultats plus précis, requêtes plus lentes
 * **Précision plus faible** : requêtes plus rapides avec des résultats approximatifs, utilisation de la mémoire réduite
 
-### Références {#references}
+<div id="references">
+  ### Références
+</div>
 
 Articles de blog :
 
