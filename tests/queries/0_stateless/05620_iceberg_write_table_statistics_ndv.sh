@@ -233,6 +233,11 @@ local_query "CREATE TABLE t_nested (id Int64, a Array(Int32), t Tuple(x Int32, y
     INSERT INTO t_nested SELECT number + 1000, [number % 3], (number % 5, toString(number)), map('k', number % 7), toString(number % 10 + 10) FROM numbers(1000);"
 stats t_nested "id s"
 
+echo "an ORC insert sketches the stored timestamps: ORC stores the ones between -1 and 0 seconds as the epoch"
+local_query "CREATE TABLE t_orc (id Int64, ts DateTime64(6, 'UTC')) ENGINE = IcebergLocal('${WORK_DIR}/t_orc/', 'ORC');
+    INSERT INTO t_orc SELECT number, fromUnixTimestamp64Micro(-1000000 + toInt64(number) * 250000) FROM numbers(5);"
+stats t_orc "id ts"
+
 echo "expire_snapshots removes the statistics of the expired snapshots"
 run t_insert "INSERT INTO t_insert $(values 30000 100); ALTER TABLE t_insert EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1);" \
     | grep statistics
