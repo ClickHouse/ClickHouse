@@ -662,6 +662,7 @@ public:
     /// relation stays correct and only query settings go unapplied.
     explicit FunctionArrayIndex(ContextPtr context)
         : equals_resolver(FunctionFactory::instance().get("equals", context))
+        , context_for_unchecked_equals(context)
         , skip_null_typed_paths(context && context->getSettingsRef()[Setting::type_json_skip_null_typed_paths])
     {
     }
@@ -1706,27 +1707,22 @@ private:
         }
 
         ColumnsWithTypeAndName equals_arguments{compared_elements, compared_needles};
-        ColumnPtr equality_result;
+        FunctionBasePtr equals_function;
         try
         {
-            auto equals_function = equals_resolver->build(equals_arguments);
-            equality_result
-                = equals_function->execute(equals_arguments, equals_function->getResultType(), compared_rows, /* dry_run = */ false);
+            equals_function = equals_resolver->build(equals_arguments);
         }
         catch (const Exception & e)
         {
-            /// The peeled types are not comparable, which the comparison subsystem alone can decide:
-            /// its String arms are admitted by type and then converted per value, and a supertype it
-            /// does accept may still have no conversion. Decline, so the existing dispatch answers
-            /// exactly as it does today. A `Decimal` side may also overflow when the other is scaled to
-            /// it, as an out-of-range integer needle does, which the existing dispatch answers as no match.
-            if (e.code() != ErrorCodes::NO_COMMON_TYPE && e.code() != ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
-                && e.code() != ErrorCodes::NOT_IMPLEMENTED && e.code() != ErrorCodes::DECIMAL_OVERFLOW)
+            if (!isIncomparableTypesError(e))
                 throw;
             return {};
         }
 
-        auto matches = foldEqualityResult(equality_result, *compared_elements.column, *compared_needles.column, compared_rows);
+        auto compared_matches = evaluateEqualityOverflowingAsNoMatch(equals_function, compared_elements, compared_needles);
+        if (!compared_matches)
+            return {};
+        auto matches = std::move(*compared_matches);
         if (compared_filter)
         {
             /// Spread the compared positions back; the hidden ones are left for the null maps to decide.
@@ -1740,6 +1736,150 @@ private:
         }
         foldNullMaps(matches->getData(), bare_elements, elements_null_map_column, bare_needles, needles_null_map_column);
         return matches;
+    }
+
+    /// The peeled types are not comparable, which the comparison subsystem alone can decide: its
+    /// String arms are admitted by type and then converted per value, and a supertype it does accept
+    /// may still have no conversion. The caller declines, so the existing dispatch answers exactly as
+    /// it does today.
+    static bool isIncomparableTypesError(const Exception & e)
+    {
+        return e.code() == ErrorCodes::NO_COMMON_TYPE || e.code() == ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT
+            || e.code() == ErrorCodes::NOT_IMPLEMENTED;
+    }
+
+    /// Compare both operands with `equals` and fold the result into a match bitmap. A `Decimal` side
+    /// may overflow when the other is scaled to it, as an out-of-range integer needle does. That
+    /// depends on the value, not on the types: the overflowing value lies outside the range of the
+    /// other side, so it equals nothing there, as the existing dispatch answers too. Only those
+    /// positions answer as no match; the others in the block keep the answer of `equals`.
+    /// Returns nothing when the types are not comparable, for the caller to decline.
+    [[nodiscard]] std::optional<ColumnUInt8::MutablePtr> evaluateEqualityOverflowingAsNoMatch(
+        const FunctionBasePtr & equals_function, const ColumnWithTypeAndName & elements, const ColumnWithTypeAndName & needles) const
+    {
+        const size_t size = elements.column->size();
+        try
+        {
+            return executeEquality(equals_function, elements, needles);
+        }
+        catch (const Exception & e)
+        {
+            if (isIncomparableTypesError(e))
+                return {};
+            if (e.code() != ErrorCodes::DECIMAL_OVERFLOW)
+                throw;
+        }
+
+        /// Without the overflow check, an overflowing position wraps around and may compare equal by
+        /// accident, but a position whose values are equal never overflows: the scaled value equals
+        /// the other one, so it fits in its type. So this pass misses no match, and only its matches
+        /// are compared again with the check, which leaves the accidental ones to overflow there.
+        auto context = context_for_unchecked_equals.lock();
+        if (!context)
+            return {};
+        auto unchecked_context = Context::createCopy(context);
+        unchecked_context->setSetting("decimal_check_overflow", Field(false));
+        ColumnsWithTypeAndName equals_arguments{elements, needles};
+        auto unchecked_equals = FunctionFactory::instance().get("equals", unchecked_context)->build(equals_arguments);
+
+        ColumnUInt8::MutablePtr matches;
+        try
+        {
+            matches = executeEquality(unchecked_equals, elements, needles);
+        }
+        catch (const Exception & e)
+        {
+            if (!isIncomparableTypesError(e) && e.code() != ErrorCodes::DECIMAL_OVERFLOW)
+                throw;
+            return {};
+        }
+
+        auto & matches_data = matches->getData();
+        IColumn::Filter to_verify(size, UInt8(0));
+        size_t verified_rows = 0;
+        for (size_t row = 0; row < size; ++row)
+        {
+            /// Two NULLs match without a comparison.
+            if (matches_data[row] && !elements.column->isNullAt(row) && !needles.column->isNullAt(row))
+            {
+                to_verify[row] = 1;
+                ++verified_rows;
+            }
+        }
+
+        if (verified_rows == 0)
+            return matches;
+
+        ColumnWithTypeAndName verified_elements = elements;
+        ColumnWithTypeAndName verified_needles = needles;
+        verified_elements.column = elements.column->filter(to_verify, verified_rows);
+        verified_needles.column = needles.column->filter(to_verify, verified_rows);
+        auto verified = evaluateEqualityBisectingOverflow(equals_function, verified_elements, verified_needles, 0, verified_rows);
+        if (!verified)
+            return {};
+
+        const auto & verified_data = (*verified)->getData();
+        for (size_t row = 0, verified_row = 0; row < size; ++row)
+            if (to_verify[row])
+                matches_data[row] = verified_data[verified_row++];
+        return matches;
+    }
+
+    static ColumnUInt8::MutablePtr executeEquality(
+        const FunctionBasePtr & equals_function, const ColumnWithTypeAndName & elements, const ColumnWithTypeAndName & needles)
+    {
+        const size_t size = elements.column->size();
+        ColumnsWithTypeAndName equals_arguments{elements, needles};
+        auto equality_result = equals_function->execute(equals_arguments, equals_function->getResultType(), size, /* dry_run = */ false);
+        return foldEqualityResult(equality_result, *elements.column, *needles.column, size);
+    }
+
+    /// Compare the positions `[begin, end)` with `equals`, splitting the range until the overflowing
+    /// positions are alone, which answer as no match. The positions passed here are expected to be
+    /// equal, so there are few such splits.
+    static std::optional<ColumnUInt8::MutablePtr> evaluateEqualityBisectingOverflow(
+        const FunctionBasePtr & equals_function,
+        const ColumnWithTypeAndName & elements,
+        const ColumnWithTypeAndName & needles,
+        size_t begin,
+        size_t end)
+    {
+        const size_t size = end - begin;
+        ColumnWithTypeAndName range_elements = elements;
+        ColumnWithTypeAndName range_needles = needles;
+        if (size != elements.column->size())
+        {
+            range_elements.column = elements.column->cut(begin, size);
+            range_needles.column = needles.column->cut(begin, size);
+        }
+
+        try
+        {
+            return executeEquality(equals_function, range_elements, range_needles);
+        }
+        catch (const Exception & e)
+        {
+            if (isIncomparableTypesError(e))
+                return {};
+            if (e.code() != ErrorCodes::DECIMAL_OVERFLOW)
+                throw;
+        }
+
+        if (size == 1)
+            return ColumnUInt8::create(1, UInt8(0));
+
+        const size_t middle = begin + size / 2;
+        auto left = evaluateEqualityBisectingOverflow(equals_function, elements, needles, begin, middle);
+        if (!left)
+            return {};
+        auto right = evaluateEqualityBisectingOverflow(equals_function, elements, needles, middle, end);
+        if (!right)
+            return {};
+
+        auto & left_data = (*left)->getData();
+        const auto & right_data = (*right)->getData();
+        left_data.insert(right_data.begin(), right_data.end());
+        return left;
     }
 
     /// Whether one row of an operand holds no value: either a wrapper level said so, or the column
@@ -3578,6 +3718,9 @@ private:
     /// Null only when default-constructed, i.e. no context was supplied at all; executeErasedEquality
     /// then declines.
     FunctionOverloadResolverPtr equals_resolver;
+
+    /// To compare without the `Decimal` overflow check, see `evaluateEqualityOverflowingAsNoMatch`.
+    ContextWeakPtr context_for_unchecked_equals;
 
     bool skip_null_typed_paths = false;
 };
