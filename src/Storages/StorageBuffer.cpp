@@ -655,13 +655,26 @@ void StorageBuffer::read(
 
                 if (src_table_query_info.row_level_filter)
                 {
+                    const auto & source_filter = *src_table_query_info.row_level_filter;
                     auto row_level_filter = std::make_shared<FilterDAGInfo>();
-                    row_level_filter->column_name = src_table_query_info.row_level_filter->column_name;
-                    row_level_filter->do_remove_column = src_table_query_info.row_level_filter->do_remove_column;
+                    row_level_filter->column_name = source_filter.column_name;
+                    row_level_filter->do_remove_column = source_filter.do_remove_column;
+                    row_level_filter->has_additional_table_filters = source_filter.has_additional_table_filters;
                     row_level_filter->actions = merge_converting_prefix(
-                        src_table_query_info.row_level_filter->actions.clone(),
+                        source_filter.actions.clone(),
                         row_level_filter->column_name,
                         row_level_filter->do_remove_column);
+                    if (source_filter.row_policy_step)
+                    {
+                        auto row_policy_step = std::make_shared<FilterDAGInfo>();
+                        row_policy_step->column_name = source_filter.row_policy_step->column_name;
+                        row_policy_step->do_remove_column = source_filter.row_policy_step->do_remove_column;
+                        row_policy_step->actions = merge_converting_prefix(
+                            source_filter.row_policy_step->actions.clone(),
+                            row_policy_step->column_name,
+                            row_policy_step->do_remove_column);
+                        row_level_filter->row_policy_step = std::move(row_policy_step);
+                    }
                     src_table_query_info.row_level_filter = std::move(row_level_filter);
                 }
 
@@ -780,15 +793,18 @@ void StorageBuffer::read(
         if (query_info.row_level_filter)
         {
             ExpressionActionsSettings actions_settings(local_context);
-            auto actions = std::make_shared<ExpressionActions>(query_info.row_level_filter->actions.clone(), actions_settings);
-            pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
+            for (auto & row_level_step : getRowLevelFilterSteps(*query_info.row_level_filter))
             {
-                return std::make_shared<FilterTransform>(
-                        header,
-                        actions,
-                        query_info.row_level_filter->column_name,
-                        query_info.row_level_filter->do_remove_column);
-            });
+                auto actions = std::make_shared<ExpressionActions>(std::move(row_level_step.actions), actions_settings);
+                pipe_from_buffers.addSimpleTransform([&](const SharedHeader & header)
+                {
+                    return std::make_shared<FilterTransform>(
+                            header,
+                            actions,
+                            row_level_step.column_name,
+                            row_level_step.do_remove_column);
+                });
+            }
         }
 
         if (query_info.prewhere_info)

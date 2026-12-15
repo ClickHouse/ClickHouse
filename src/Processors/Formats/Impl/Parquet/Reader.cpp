@@ -2428,7 +2428,8 @@ void Reader::preparePrewhere()
     }
 
     if (row_level_filter)
-        add_step(row_level_filter->actions, row_level_filter->column_name, true);
+        for (const auto & row_level_step : getRowLevelFilterSteps(*row_level_filter))
+            add_step(row_level_step.actions, row_level_step.column_name, true);
     const size_t first_prewhere_step = steps.size();
     if (prewhere_info)
         add_step(prewhere_info->prewhere_actions, prewhere_info->prewhere_column_name, prewhere_info->need_filter);

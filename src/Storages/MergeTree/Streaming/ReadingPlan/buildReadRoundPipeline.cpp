@@ -127,8 +127,8 @@ Pipe buildPartitionReadingPipeline(
     if (!plan)
         return {};
 
-    if (const auto & filter = reading_context.row_level_filter)
-        plan->addStep(std::make_unique<FilterStep>(plan->getCurrentHeader(), filter->actions.clone(), filter->column_name, filter->do_remove_column));
+    for (const auto & filter : reading_context.row_level_filter_steps)
+        plan->addStep(std::make_unique<FilterStep>(plan->getCurrentHeader(), filter.actions.clone(), filter.column_name, filter.do_remove_column));
 
     if (const auto & filter = reading_context.prewhere_filter)
         plan->addStep(std::make_unique<FilterStep>(plan->getCurrentHeader(), filter->actions.clone(), filter->column_name, filter->do_remove_column));

@@ -113,14 +113,36 @@ void StorageFromMergeTreeProjection::read(
         }
 
         /// don't clobber a filter the planner already set for a policy on the table function (`_table_function.*`)
-        if (query_info.row_level_filter)
+        const auto & incoming_filter = query_info.row_level_filter;
+        if (incoming_filter && (!incoming_filter->has_additional_table_filters || incoming_filter->row_policy_step))
             throw Exception(ErrorCodes::ACCESS_DENIED,
                 "Cannot read from projection `{}` of table {}: a row policy already applies to the table "
                 "function itself and cannot be combined with the parent table's row policy",
                 projection->name, parent_storage_id.getNameForLogs());
 
         /// row-level filter runs before any user PREWHERE (a post-read filter would let PREWHERE see hidden rows)
-        query_info.row_level_filter = std::make_shared<FilterDAGInfo>(std::move(filter_info));
+        if (incoming_filter)
+        {
+            /// `additional_table_filters` of the table function, applied after the parent table's policy
+            for (const auto & name : incoming_filter->actions.getRequiredColumnsNames())
+            {
+                if (not_row_preserving.contains(name))
+                    throw Exception(ErrorCodes::ACCESS_DENIED,
+                        "Cannot read from projection `{}` of table {} because additional_table_filters uses virtual column "
+                        "`{}`, whose value the projection does not preserve",
+                        projection->name, parent_storage_id.getNameForLogs(), name);
+                if (std::find(read_column_names.begin(), read_column_names.end(), name) == read_column_names.end())
+                    read_column_names.push_back(name);
+            }
+
+            auto combined = combineRowLevelFilters(
+                filter_info, *incoming_filter, storage_snapshot->metadata->getColumns().getAll(), /*pass_through_all_inputs=*/ false);
+            combined.filter.row_policy_step = makeRowPolicyStep(filter_info, combined.first_filter_column_name);
+            combined.filter.has_additional_table_filters = true;
+            query_info.row_level_filter = std::make_shared<FilterDAGInfo>(std::move(combined.filter));
+        }
+        else
+            query_info.row_level_filter = std::make_shared<FilterDAGInfo>(std::move(filter_info));
 
         /// planner left trivial-LIMIT on (it checks this tf's storage id, which has no policy); n rows then filter could yield < n
         query_info.trivial_limit = 0;

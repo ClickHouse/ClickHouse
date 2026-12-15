@@ -1,9 +1,11 @@
 #include <gtest/gtest.h>
 
+#include <Columns/ColumnConst.h>
 #include <Core/Defines.h>
 #include <Core/ProtocolDefines.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseMemory.h>
+#include <Functions/FunctionFactory.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/WriteBufferFromString.h>
@@ -157,7 +159,7 @@ struct TableFixture
 
     /// A read of the (empty) table, built through the same `readFromParts` entry point the
     /// deserializer uses, so both sides of the round-trip are shaped identically.
-    [[nodiscard]] std::unique_ptr<ReadFromMergeTree> makeRead() const
+    [[nodiscard]] std::unique_ptr<ReadFromMergeTree> makeRead(FilterDAGInfoPtr row_level_filter = nullptr) const
     {
         const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
@@ -166,6 +168,7 @@ struct TableFixture
         /// falls back to dereferencing `query` when they are absent.
         SelectQueryInfo query_info;
         query_info.table_expression_modifiers.emplace(/*has_final=*/false, std::nullopt, std::nullopt);
+        query_info.row_level_filter = std::move(row_level_filter);
 
         MergeTreeDataSelectExecutor executor(*storage);
         auto step = executor.readFromParts(
@@ -248,6 +251,35 @@ std::unique_ptr<ReadFromMergeTree> deserializeRead(const String & bytes, const T
 }
 
 constexpr UInt64 too_old_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG - 1;
+
+constexpr UInt64 too_old_version_for_row_level_filter_steps = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER_STEPS - 1;
+
+/// A filter `<function>(k, <value>)` over the column `k`, which it passes through, like a row policy the planner builds.
+FilterDAGInfo makeFilter(const String & function_name, UInt64 value, const ContextPtr & context)
+{
+    auto type = make_intrusive<DataTypeUInt64>();
+    ActionsDAG dag({NameAndTypePair("k", type)});
+    const auto * input = dag.getInputs().front();
+    auto constant_column = type->createColumnConst(1, Field(value));
+    const auto & constant
+        = dag.addColumn(typeid_cast<const ColumnConst *>(constant_column.get())->getPtr(), type, std::to_string(value));
+    const auto & filter = dag.addFunction(FunctionFactory::instance().get(function_name, context), {input, &constant}, {});
+    dag.getOutputs() = {&filter, input};
+    String filter_column_name = filter.result_name;
+    return FilterDAGInfo{std::move(dag), std::move(filter_column_name), /*do_remove_column=*/ true};
+}
+
+/// The row-level filter of a read that applies a row policy, then `additional_table_filters`.
+FilterDAGInfoPtr makePolicyAndAdditionalFilters(const TableFixture & fixture)
+{
+    auto policy = makeFilter("greater", 0, fixture.context);
+    auto additional_filters = makeFilter("notEquals", 5, fixture.context);
+    auto combined = combineRowLevelFilters(
+        policy, additional_filters, fixture.metadata_handle->getColumns().getAll(), /*pass_through_all_inputs=*/ false);
+    combined.filter.row_policy_step = makeRowPolicyStep(policy, combined.first_filter_column_name);
+    combined.filter.has_additional_table_filters = true;
+    return std::make_shared<FilterDAGInfo>(std::move(combined.filter));
+}
 
 }
 
@@ -333,4 +365,61 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, DeserializationOnEmptyTableIsEmpt
         auto step = deserializeStep(bytes, empty_fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
         EXPECT_NE(typeid_cast<ReadNothingStep *>(step.get()), nullptr) << "cache_disabled = " << cache_disabled;
     }
+}
+
+/// A read that applies a row policy and then `additional_table_filters` keeps them as two steps on the peer, and
+/// keeps the flag that the filter includes `additional_table_filters`.
+TEST(ReadFromMergeTreeRowLevelFilterSteps, RoundTripKeepsRowPolicyStep)
+{
+    TableFixture fixture;
+
+    auto read = fixture.makeRead(makePolicyAndAdditionalFilters(fixture));
+
+    String bytes = serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    auto restored = deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+
+    const auto & original_filter = read->getRowLevelFilter();
+    const auto & restored_filter = restored->getRowLevelFilter();
+    ASSERT_NE(restored_filter, nullptr);
+    ASSERT_NE(restored_filter->row_policy_step, nullptr);
+    EXPECT_EQ(restored_filter->row_policy_step->column_name, original_filter->row_policy_step->column_name);
+    EXPECT_TRUE(restored_filter->has_additional_table_filters);
+    EXPECT_EQ(getRowLevelFilterSteps(*restored_filter).size(), 2);
+    EXPECT_EQ(serializeRead(*restored, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
+}
+
+/// `additional_table_filters` alone round-trip as one step with the flag.
+TEST(ReadFromMergeTreeRowLevelFilterSteps, RoundTripKeepsAdditionalFiltersFlag)
+{
+    TableFixture fixture;
+
+    auto additional_filters = std::make_shared<FilterDAGInfo>(makeFilter("notEquals", 5, fixture.context));
+    additional_filters->has_additional_table_filters = true;
+    auto read = fixture.makeRead(additional_filters);
+
+    String bytes = serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    auto restored = deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+
+    ASSERT_NE(restored->getRowLevelFilter(), nullptr);
+    EXPECT_EQ(restored->getRowLevelFilter()->row_policy_step, nullptr);
+    EXPECT_TRUE(restored->getRowLevelFilter()->has_additional_table_filters);
+    EXPECT_EQ(serializeRead(*restored, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
+}
+
+/// An older peer would run the row policy and `additional_table_filters` as one step, so such a read is not shipped
+/// to it. A read with only a row policy carries nothing new and stays shippable.
+TEST(ReadFromMergeTreeRowLevelFilterSteps, SerializationRejectsOlderPeer)
+{
+    TableFixture fixture;
+
+    auto read = fixture.makeRead(makePolicyAndAdditionalFilters(fixture));
+    EXPECT_THROW(serializeRead(*read, too_old_version_for_row_level_filter_steps), Exception);
+
+    auto additional_filters = std::make_shared<FilterDAGInfo>(makeFilter("notEquals", 5, fixture.context));
+    additional_filters->has_additional_table_filters = true;
+    auto additional_filters_read = fixture.makeRead(additional_filters);
+    EXPECT_THROW(serializeRead(*additional_filters_read, too_old_version_for_row_level_filter_steps), Exception);
+
+    auto policy_read = fixture.makeRead(std::make_shared<FilterDAGInfo>(makeFilter("greater", 0, fixture.context)));
+    EXPECT_NO_THROW(serializeRead(*policy_read, too_old_version_for_row_level_filter_steps));
 }

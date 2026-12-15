@@ -2211,6 +2211,9 @@ When the policy is deferred this way, PREWHERE is deferred with it so that the p
 When disabled, row policies are applied before FINAL, which can cause different results when the policy
 filters out rows that should be used for deduplication in ReplacingMergeTree or similar engines.
 
+Since version 27.1, `additional_table_filters` over a column not in `ORDER BY` are applied after FINAL whatever this
+setting says, and a row policy of the same table is applied with them.
+
 If the row policy expression is deterministic and depends only on non-floating-point columns in ORDER BY, it will still be
 applied before FINAL as an optimization, since such filtering cannot affect the deduplication result. A value computed
 once for the whole query, such as `currentUser()`, `now()` or the set of `IN (subquery)`, does not prevent this
@@ -9009,7 +9012,7 @@ This is a query-construction setting applied by the engine on the parsed query (
 It shapes result-producing `SELECT` / `UNION` queries. For a write query (`INSERT … SELECT`, `CREATE … AS SELECT`) it takes effect only when the source `SELECT` carries it in its own `SETTINGS` clause; a value inherited from a profile or session, or set on the `INSERT` / `CREATE` statement itself, does not propagate into the source `SELECT` — the same non-propagation rule that applies to any other setting.
 
 <Danger>
-`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management). It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied: a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security when the goal is to restrict which rows a user may access.
+`filter` is **not** an access-control mechanism and must not be used as a substitute for [row-level security policies](/concepts/features/security/access-rights#row-policy-management) or the `additional_table_filters` setting. It only adds a `WHERE` over the wrapping subquery, so the underlying data is still read and processed before the filter is applied — a query can observe the filtered-out rows during processing (for example with `throwIf` to leak information through the error path). Use row-level security or `additional_table_filters` when the goal is to restrict which rows a user may access.
 </Danger>
 )", 0, \
         {"26.8", "", "", "New setting to add a WHERE clause around a query."}) \
@@ -9560,13 +9563,6 @@ SETTINGS additional_table_filters = {'table_1': 'x != 2'}
 ```
 
 Filters keyed on a table read through a view with `SQL SECURITY DEFINER` or `NONE` are not applied inside the view.
-
-<Warning>
-`additional_table_filters` is not an access-control mechanism, even when a [settings constraint](/concepts/features/configuration/settings/constraints-on-settings) prevents users from changing it.
-Conditions of the query, such as `PREWHERE`, can be evaluated before this filter, so they can see the rows it excludes.
-For example, an exception from such a condition can show a value of an excluded row.
-To restrict which rows a user can read, use [row policies](/concepts/features/security/access-rights#row-policy-management).
-</Warning>
 )", 0) \
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.

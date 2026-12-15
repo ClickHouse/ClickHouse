@@ -1,0 +1,70 @@
+additional_table_filters alone, conversion error
+1
+1
+additional_table_filters alone, throwIf over a hidden row and over an absent row
+1
+1
+1
+additional_table_filters in the read
+1
+0
+1
+row policy and additional_table_filters
+1
+1
+1
+[0]
+row policy, then additional_table_filters, as two steps
+1	1	1
+row policy, then throwing additional_table_filters
+2
+2
+2
+Memory
+1
+1
+1
+2
+Memory, a column that the read cannot filter by
+1
+1
+Merge
+2
+2
+3
+2
+Merge, a child policy that the read cannot apply
+[2]
+Buffer
+2
+2
+1
+FINAL
+0
+0
+0
+0
+1
+1
+remote
+2
+2
+projection
+1
+1
+[0]
+1
+view
+1
+1
+a row policy with a stateful function runs once
+1
+query condition cache and a row-dependent filter
+4
+4
+1
+1
+Parquet
+2
+2
+1

@@ -229,6 +229,16 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
     {
         if (const auto & row_level_filter = reading->getRowLevelFilter())
         {
+            /// The projection read applies all the conditions as one PREWHERE, which loses the order of the steps.
+            if (row_level_filter->row_policy_step)
+                return false;
+            if (row_level_filter->has_additional_table_filters)
+            {
+                if (reading->getPrewhereInfo() || hasRowDependentFunctions(row_level_filter->actions))
+                    return false;
+                reads_additional_table_filters = true;
+            }
+
             appendExpression(row_level_filter->actions);
             if (const auto * filter_expression = findInOutputs(*dag, row_level_filter->column_name, row_level_filter->do_remove_column))
                 filter_nodes.push_back(filter_expression);
@@ -266,6 +276,9 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
 
     if (auto * filter = typeid_cast<FilterStep *>(step))
     {
+        if (reads_additional_table_filters)
+            return false;
+
         const auto & actions = filter->getExpression();
         if (actions.hasArrayJoin())
             return false;
@@ -292,6 +305,7 @@ bool QueryDAG::buildImpl(QueryPlan::Node & node, ActionsDAG::NodeRawConstPtrs & 
 
 bool QueryDAG::build(QueryPlan::Node & node)
 {
+    reads_additional_table_filters = false;
     ActionsDAG::NodeRawConstPtrs filter_nodes;
     if (!buildImpl(node, filter_nodes))
         return false;

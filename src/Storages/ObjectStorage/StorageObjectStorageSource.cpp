@@ -2357,6 +2357,16 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                         = substituteIdentityPartitionColumns(row_level_filter->actions, identity_partition_columns);
                     substituted->column_name = row_level_filter->column_name;
                     substituted->do_remove_column = row_level_filter->do_remove_column;
+                    substituted->has_additional_table_filters = row_level_filter->has_additional_table_filters;
+                    if (const auto & row_policy_step = row_level_filter->row_policy_step)
+                    {
+                        auto substituted_policy = std::make_shared<FilterDAGInfo>();
+                        substituted_policy->actions
+                            = substituteIdentityPartitionColumns(row_policy_step->actions, identity_partition_columns);
+                        substituted_policy->column_name = row_policy_step->column_name;
+                        substituted_policy->do_remove_column = row_policy_step->do_remove_column;
+                        substituted->row_policy_step = std::move(substituted_policy);
+                    }
                     row_level_filter = std::move(substituted);
                     filters_substituted = true;
                 }
@@ -2927,18 +2937,18 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         /// files in mixed-format tables may not support it at format level.
         /// `update_row_numbers_info = true`: safe here because every transform between the format
         /// reader (which attaches `ChunkInfoRowNumbers`) and these filters preserves or maintains it.
-        if (stripped_row_level_filter)
+        for (const auto & row_level_step : stripped_row_level_filter ? getRowLevelFilterSteps(*stripped_row_level_filter) : std::vector<FilterDAGInfo>{})
         {
             /// The row-level filter keeps its input columns, see the comment for `ReadFromFormatInfo::prewhere_info`.
             /// The outputs are the filter column and all inputs. If the filter column is an input
             /// itself (e.g. `USING a`), it must not be removed.
-            const auto & filter_node = stripped_row_level_filter->actions.findInOutputs(stripped_row_level_filter->column_name);
+            const auto & filter_node = row_level_step.actions.findInOutputs(row_level_step.column_name);
             auto row_level_dag = ActionsDAG::cloneSubDAG({&filter_node}, /*remove_aliases=*/ true);
             auto & row_level_outputs = row_level_dag.getOutputs();
             const auto * row_level_filter_node = row_level_outputs.front();
             row_level_outputs.clear();
 
-            bool remove_row_level_filter_column = stripped_row_level_filter->do_remove_column;
+            bool remove_row_level_filter_column = row_level_step.do_remove_column;
             if (row_level_filter_node->type == ActionsDAG::ActionType::INPUT)
                 remove_row_level_filter_column = false;
             else

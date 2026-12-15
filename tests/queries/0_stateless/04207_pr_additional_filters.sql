@@ -43,9 +43,8 @@ SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'
     parallel_replicas_local_plan = 1,
     serialize_query_plan = 0;
 
--- With `serialize_query_plan = 1` the initiator lowers the additional filter into an
--- explicit `FilterStep` and ships the serialized plan, so the follower never
--- re-resolves the setting and the combination works.
+-- `serialize_query_plan = 1` is rejected too: the shipped plan reads through a step that cannot carry the filter
+-- into the read, where it must run before the conditions of the query.
 SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
 SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'},
     enable_parallel_replicas = 2,
@@ -54,25 +53,7 @@ SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1,
     parallel_replicas_local_plan = 1,
-    serialize_query_plan = 1;
-
--- Verify the additional filter is present in the serialized plan shipped to followers.
--- Pinned to the query-based implementation: this asserts the exact plan text, and
--- `parallel_replicas_plan_based` builds a differently shaped (but equally filtered) fragment. The
--- queries above, which check that the filter is actually applied, run on the default implementation.
-SYSTEM ENABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
-EXPLAIN PLAN actions = 1, distributed = 1
-SELECT count() FROM atf_p SETTINGS additional_table_filters = {'atf_p': 'x <= 2'},
-    enable_parallel_replicas = 2,
-    automatic_parallel_replicas_mode = 0,
-    max_parallel_replicas = 3,
-    cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
-    parallel_replicas_for_non_replicated_merge_tree = 1,
-    query_plan_remove_unused_columns = 1,
-    parallel_replicas_local_plan = 1,
-    serialize_query_plan = 1,
-    distributed_aggregation_memory_efficient = 1, -- pin (randomized in CI): `MergingAggregated` prints its mode only when it is set
-    parallel_replicas_plan_based = 0;
+    serialize_query_plan = 1; -- { serverError SUPPORT_IS_DISABLED }
 
 SYSTEM DISABLE FAILPOINT parallel_replicas_wait_for_unused_replicas;
 DROP TABLE atf_p;

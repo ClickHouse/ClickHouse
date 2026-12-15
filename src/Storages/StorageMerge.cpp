@@ -1751,13 +1751,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             if (modified_query_info.prewhere_info)
                 modified_query_info.prewhere_info = std::make_shared<PrewhereInfo>(modified_query_info.prewhere_info->clone());
             if (modified_query_info.row_level_filter)
-            {
-                auto row_level_filter_copy = std::make_shared<FilterDAGInfo>();
-                row_level_filter_copy->actions = modified_query_info.row_level_filter->actions.clone();
-                row_level_filter_copy->column_name = modified_query_info.row_level_filter->column_name;
-                row_level_filter_copy->do_remove_column = modified_query_info.row_level_filter->do_remove_column;
-                modified_query_info.row_level_filter = std::move(row_level_filter_copy);
-            }
+                modified_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(modified_query_info.row_level_filter->clone());
 
             Names column_names_to_read = column_names_as_aliases.empty() ? std::move(real_column_names) : std::move(column_names_as_aliases);
 
@@ -2421,6 +2415,7 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
 
     QueryPlan plan;
     bool applies_row_policy = false;
+    FilterDAGInfoPtr additional_filters_after_row_policy;
 
     bool must_return_interpreter_select_query_plan
         = processed_stage > QueryProcessingStage::FetchColumns && dynamic_cast<StorageMerge *>(storage.get());
@@ -2436,10 +2431,39 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
 
         if (row_policy_data_opt)
         {
-            if (auto row_level_filter = row_policy_data_opt->makeRowLevelFilter(*storage, modified_query_info.row_level_filter, modified_context))
+            /// The forwarded filter is the `Merge` table's own row policy, its `additional_table_filters`, or both.
+            const auto & forwarded = modified_query_info.row_level_filter;
+            FilterDAGInfoPtr forwarded_policy;
+            FilterDAGInfoPtr forwarded_additional_filters;
+            if (forwarded && forwarded->row_policy_step)
             {
+                forwarded_policy = std::make_shared<FilterDAGInfo>(forwarded->row_policy_step->clone());
+                forwarded_additional_filters = std::make_shared<FilterDAGInfo>(std::move(getRowLevelFilterSteps(*forwarded).back()));
+            }
+            else if (forwarded && forwarded->has_additional_table_filters)
+                forwarded_additional_filters = forwarded;
+            else
+                forwarded_policy = forwarded;
+
+            if (auto row_level_filter = row_policy_data_opt->makeRowLevelFilter(*storage, forwarded_policy, modified_context))
+            {
+                if (forwarded_additional_filters)
+                {
+                    auto combined = combineRowLevelFilters(
+                        *row_level_filter, *forwarded_additional_filters, storage_snapshot_->metadata->getColumns().getAll(),
+                        /*pass_through_all_inputs=*/ true);
+                    combined.filter.row_policy_step = makeRowPolicyStep(*row_level_filter, combined.first_filter_column_name);
+                    combined.filter.has_additional_table_filters = true;
+                    row_level_filter = std::make_shared<FilterDAGInfo>(std::move(combined.filter));
+                }
                 modified_query_info.row_level_filter = std::move(row_level_filter);
                 applies_row_policy = true;
+            }
+            else if (forwarded_additional_filters)
+            {
+                /// The child's policy is applied after the read, and the `additional_table_filters` after it.
+                modified_query_info.row_level_filter = forwarded_policy;
+                additional_filters_after_row_policy = std::move(forwarded_additional_filters);
             }
         }
 
@@ -2504,7 +2528,11 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
         applies_row_policy = true;
     }
 
-    return ChildPlan{.plan = std::move(plan), .stage = storage_stage, .applies_row_policy = applies_row_policy};
+    return ChildPlan{
+        .plan = std::move(plan),
+        .stage = storage_stage,
+        .applies_row_policy = applies_row_policy,
+        .additional_filters_after_row_policy = std::move(additional_filters_after_row_policy)};
 }
 
 namespace
@@ -2753,7 +2781,7 @@ StorageMetadataPtr ReadFromMerge::getChildMetadataSnapshot(const StoragePtr & st
 }
 
 FilterDAGInfoPtr ReadFromMerge::RowPolicyData::makeRowLevelFilter(
-    const IStorage & storage, const FilterDAGInfoPtr & forwarded, ContextPtr local_context) const
+    const IStorage & storage, const FilterDAGInfoPtr & forwarded, ContextPtr /*local_context*/) const
 {
     const auto & columns = storage_metadata_snapshot->getColumns();
     const auto required_columns = filter_actions->getRequiredColumns();
@@ -2765,57 +2793,12 @@ FilterDAGInfoPtr ReadFromMerge::RowPolicyData::makeRowLevelFilter(
         if (!columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name))
             return nullptr;
 
-    auto row_level_filter = std::make_shared<FilterDAGInfo>();
-    row_level_filter->do_remove_column = true;
-
+    FilterDAGInfo policy{actions_dag.clone(), filter_column_name, /*do_remove_column=*/ true};
     if (!forwarded)
-    {
-        row_level_filter->actions = actions_dag.clone();
-        row_level_filter->column_name = filter_column_name;
-        return row_level_filter;
-    }
+        return std::make_shared<FilterDAGInfo>(std::move(policy));
 
-    /// `forwarded` may be another `Merge`'s child policy filter, named like ours.
-    NameSet forwarded_names;
-    for (const auto * node : forwarded->actions.getInputs())
-        forwarded_names.insert(node->result_name);
-    for (const auto * node : forwarded->actions.getOutputs())
-        forwarded_names.insert(node->result_name);
-
-    auto policy_dag = actions_dag.clone();
-    const auto & policy_filter = policy_dag.findInOutputs(filter_column_name);
-    const auto & policy_alias = policy_dag.addAlias(
-        policy_filter, makeUniqueRowPolicyFilterColumnName(policy_dag, columns.getAll(), forwarded_names));
-    for (auto & output : policy_dag.getOutputs())
-        if (output == &policy_filter)
-            output = &policy_alias;
-    const String policy_column_name = policy_alias.result_name;
-
-    auto dag = ActionsDAG::merge(std::move(policy_dag), forwarded->actions.clone());
-    const auto * policy_node = &dag.findInOutputs(policy_column_name);
-    const auto * forwarded_node = &dag.findInOutputs(forwarded->column_name);
-    const auto & conjunction_node = dag.addFunction(FunctionFactory::instance().get("and", local_context), {policy_node, forwarded_node}, {});
-
-    row_level_filter->column_name = makeUniqueRowPolicyFilterColumnName(dag, columns.getAll());
-    const auto & alias_node = dag.addAlias(conjunction_node, row_level_filter->column_name);
-
-    ActionsDAG::NodeRawConstPtrs outputs;
-    std::unordered_set<const ActionsDAG::Node *> output_set;
-    for (const auto * output : dag.getOutputs())
-    {
-        if (output == policy_node || (forwarded->do_remove_column && output == forwarded_node))
-            continue;
-        outputs.push_back(output);
-        output_set.insert(output);
-    }
-    for (const auto * input : dag.getInputs())
-        if (!output_set.contains(input))
-            outputs.push_back(input);
-    outputs.push_back(&alias_node);
-    dag.getOutputs() = std::move(outputs);
-
-    row_level_filter->actions = std::move(dag);
-    return row_level_filter;
+    auto combined = combineRowLevelFilters(policy, *forwarded, columns.getAll(), /*pass_through_all_inputs=*/ true);
+    return std::make_shared<FilterDAGInfo>(std::move(combined.filter));
 }
 
 StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
@@ -3124,6 +3107,10 @@ void ReadFromMerge::convertAndFilterSourceStream(
     /// This is the filter for the individual source table, that's why filtering has to be done before all structure adaptations.
     if (row_policy_data_opt && !child.applies_row_policy)
         row_policy_data_opt->addFilterTransform(child.plan, local_context);
+
+    if (const auto & additional_filters = child.additional_filters_after_row_policy)
+        child.plan.addStep(std::make_unique<FilterStep>(
+            child.plan.getCurrentHeader(), additional_filters->actions.clone(), additional_filters->column_name, additional_filters->do_remove_column));
 
     /** Output headers may differ from what StorageMerge expects in some cases.
       * When the child table engine produces a query plan for the stage after FetchColumns,
