@@ -6,6 +6,8 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
+#include <Common/NaNUtils.h>
+#include <Core/Field.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
@@ -14,6 +16,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool optimize_arithmetic_operations_in_aggregate_functions;
 }
 
@@ -67,6 +70,12 @@ public:
 
         const auto literal_type = literal->getResultType();
         if (!literal_type || !WhichDataType(literal_type).isNumber())
+            return;
+
+        /// With `aggregate_functions_skip_nan`, the rows in which the sum with the constant is NaN are skipped. For a constant
+        /// that is NaN or infinity, these are not the rows in which the column is NaN: `inf - inf` is NaN.
+        if (const auto & literal_value = literal->getValue(); getSettings()[Setting::aggregate_functions_skip_nan]
+            && literal_value.getType() == Field::Types::Float64 && !isFinite(literal_value.safeGet<Float64>()))
             return;
 
         const auto * column_node = func_plus_minus_nodes[column_id]->as<ColumnNode>();

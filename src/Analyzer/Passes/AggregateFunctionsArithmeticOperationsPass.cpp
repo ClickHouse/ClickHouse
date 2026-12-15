@@ -23,6 +23,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool optimize_arithmetic_operations_in_aggregate_functions;
 }
 
@@ -68,6 +69,11 @@ bool isFiniteNonZero(const Field & value)
     if (value.getType() == Field::Types::Float64)
         return isFinite(value.safeGet<Float64>()) && value.safeGet<Float64>() != 0;
     return value != zeroField(value);
+}
+
+bool isFiniteOrNotFloat(const Field & value)
+{
+    return value.getType() != Field::Types::Float64 || isFinite(value.safeGet<Float64>());
 }
 
 /** Rewrites:   sum([multiply|divide]) -> [multiply|divide](sum)
@@ -166,6 +172,11 @@ public:
         const auto * constant_node = right_argument_constant_node ? right_argument_constant_node : left_argument_constant_node;
         if ((arithmetic_function_name == "multiply" || arithmetic_function_name == "divide" || arithmetic_function_name == "divideExact")
             && !isFiniteNonZero(constant_node->getValue()))
+            return;
+
+        /// With `aggregate_functions_skip_nan`, the rows in which the operation gives NaN are skipped. For a constant
+        /// that is NaN or infinity, these are not the rows in which the argument is NaN: `inf - inf` is NaN.
+        if (getSettings()[Setting::aggregate_functions_skip_nan] && !isFiniteOrNotFloat(constant_node->getValue()))
             return;
 
         /** Need reverse max <-> min for:

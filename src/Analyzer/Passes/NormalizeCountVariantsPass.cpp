@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/NormalizeCountVariantsPass.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
@@ -15,6 +16,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsBool optimize_normalize_count_variants;
 }
 
@@ -47,6 +49,10 @@ public:
         auto & first_argument = function_node->getArguments().getNodes()[0];
         auto * first_argument_constant_node = first_argument->as<ConstantNode>();
         if (!first_argument_constant_node)
+            return;
+
+        /// With `aggregate_functions_skip_nan`, `count(nan)` is zero.
+        if (getSettings()[Setting::aggregate_functions_skip_nan] && canAggregateFunctionSkipNaN(*function_node->getAggregateFunction()))
             return;
 
         /// The column, not a `Field`: a constant argument of `count` can be too large to be a `Field`.

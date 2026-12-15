@@ -3,6 +3,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
@@ -1110,8 +1111,12 @@ QueryPlan decorrelateQueryPlan(
                 DataTypes argument_types = aggregate.function->getArgumentTypes();
                 argument_types.push_back(marker_type);
                 AggregateFunctionProperties properties;
+                const bool skip_nan = isAggregateFunctionSkippingNaN(*aggregate.function);
                 aggregate.function = AggregateFunctionFactory::instance().get(
                     aggregate.function->getName() + "If", NullsAction::EMPTY, argument_types, aggregate.parameters, properties);
+                /// The factory does not know about the setting `aggregate_functions_skip_nan` of the query.
+                if (skip_nan)
+                    aggregate.function = makeAggregateFunctionSkippingNaN(aggregate.function);
                 aggregate.argument_names.push_back(marker_name);
             }
 

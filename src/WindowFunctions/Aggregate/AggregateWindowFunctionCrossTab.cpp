@@ -2,6 +2,7 @@
 #include <WindowFunctions/Common/WindowArguments.h>
 #include <WindowFunctions/Common/WindowBounds.h>
 
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/AggregateFunctionTheilsU.h>
 #include <AggregateFunctions/CrossTab.h>
 #include <AggregateFunctions/UniqVariadicHash.h>
@@ -257,7 +258,9 @@ bool hasArgumentWithInternalNulls(const IAggregateFunction & function)
 AggregateWindowFunctionPtr tryCreateAggregateWindowFunctionCrossTab(const AggregateFunctionPtr & function, const WindowDescription & window)
 {
     const String name = getNameWithoutIf(*function);
-    if (window.frame.begin_type == WindowFrame::BoundaryType::Unbounded && !hasArgumentWithInternalNulls(*function))
+    /// These window functions read the arguments themselves, so they do not skip the rows that an adapter skips.
+    if (window.frame.begin_type == WindowFrame::BoundaryType::Unbounded && !hasArgumentWithInternalNulls(*function)
+        && !isAggregateFunctionSkippingNaN(*function))
     {
         const bool filters_rows = name != function->getName() || hasNullableArgument(*function);
         if (name == "cramersV")

@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypeNullable.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
+#include <AggregateFunctions/AggregateFunctionSkipNaN.h>
 #include <AggregateFunctions/IAggregateFunction.h>
 
 #include <Analyzer/ColumnNode.h>
@@ -19,6 +20,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool aggregate_functions_skip_nan;
     extern const SettingsUInt64 distributed_group_by_no_merge;
     extern const SettingsBool optimize_uniq_to_count;
 }
@@ -195,6 +197,11 @@ public:
             any_argument_can_contain_null |= canContainNull(*uniq_argument_node->getResultType());
 
         if (any_argument_can_contain_null && uniq_arguments_nodes.size() != 1)
+            return;
+
+        /// With `aggregate_functions_skip_nan`, `uniq` does not count NaN values either,
+        /// while `SELECT DISTINCT` and `GROUP BY` emit rows for them.
+        if (getSettings()[Setting::aggregate_functions_skip_nan] && canAggregateFunctionSkipNaN(*function_node->getAggregateFunction()))
             return;
 
         /// Whether query matches 'SELECT uniq(x ...) FROM (SELECT DISTINCT x ...)'

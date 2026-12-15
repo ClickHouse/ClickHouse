@@ -159,6 +159,9 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// `IMPORTANT`, so a peer at this version that does not know the name yet rejects the plan instead of
 /// skipping the name and aggregating with another method.
 /// Version 21 also adds `min_string_column_bytes_for_hash_join_row_store` to the join step settings.
+/// Version 22 also registers the `aggregate_functions_skip_nan` plan setting of the `Aggregating` and `Window` steps.
+/// It is written only if the aggregate functions of the step skip NaN values, and it is declared `IMPORTANT`, so a
+/// peer that does not know the name rejects the plan instead of processing NaN values.
 /// Version 22 adds the `window_sliding_aggregation_min_frame_rows` plan setting, written only towards a peer at this
 /// version or above. A peer below it adds the rows of every window frame again, which can change only the speed, the
 /// memory use and the last digits of floating-point results.
