@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <Core/Range.h>
 #include <Storages/Elasticsearch/ElasticsearchFieldCatalog.h>
 #include <Storages/Elasticsearch/ElasticsearchFilterTranslator.h>
 #include <Storages/MergeTree/KeyCondition.h>
@@ -117,9 +118,62 @@ TranslatedConjunct translateOr(const ActionsDAG::Node * node, const Elasticsearc
     return {.status = status, .translation = translation};
 }
 
+enum class CompareOp
+{
+    Equal = 0,
+    Less = 1,
+    Greater = 2,
+    LessOrEqual = 3,
+    GreaterOrEqual = 4,
+};
+
+struct ComparisonAtom
+{
+    CompareOp op{};
+    ColumnWithTypeAndName constant;
+};
+
+struct InSetAtom
+{
+    ColumnWithTypeAndName values;
+};
+
+struct IsNotNullAtom {}; 
+
+struct FieldRef
+{
+    String source_path;
+    DataTypePtr type;
+    bool missing_is_default;
+};
+
+struct CanonicalAtom
+{
+    FieldRef ref_field;
+    std::variant<ComparisonAtom, InSetAtom, IsNotNullAtom> predicate;
+};
+
 TranslatedConjunct translateAtom(const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog)
 {
-    
+    /// 1. Get canonical atom structure
+    ///     - get the operation name
+    ///         Comparison
+    ///         In
+    ///         isNotNull
+    ///     - Otherwise return NotAllowed
+    /// 2. For the comparison -- get the concrete comparison operator
+    ///     - find the field, and find the column
+    ///     - in case comparison is made between Input and Column -> return NotAllowed
+    /// 3. Parse the path for the input column
+    ///     - get the path without document prefix
+    ///     - get the type to which we are casting our input
+    ///     - different cases for filling missing_is_default
+    /// 4. Compare the type in ClickHouse and in Elastic
+    ///     - we can prefill the matrix that explains how to compare the type in clickhouse and in elastic, and which operations are allowed
+    ///     - if something doesn't match -- NotAllowed
+    /// 5. Take the constant -- column in the comparison 
+    ///     which comparisons should be done??
+    /// 6.
 }
 
 TranslatedConjunct translate(const ActionsDAG::Node * node, const ElasticsearchFieldCatalog & catalog)
