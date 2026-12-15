@@ -32,7 +32,7 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-تفعيل دوال التجزئة التجريبية
+ليس لهذا الإعداد أي تأثير. لا تتطلب أي دالة تجزئة هذا الإعداد حاليًا، ويُحتفظ به لضمان استمرار عمل الاستعلامات وملفات تعريف الإعدادات التي تضبطه.
 
 ## allow_experimental_iceberg_compaction {#allow_experimental_iceberg_compaction}
 
@@ -58,9 +58,11 @@ import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/Exp
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "0"},{"label": "أصبحت ميزة Parallel replicas مع مهام القراءة ضمن مستوى Beta. يُعرف هذا الإعداد أيضًا باسمه البديل `enable_parallel_replicas`."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "24.10"},{"label": "0"},{"label": "أصبحت ميزة النسخ المتماثلة المتوازية مع مهام القراءة ضمن مستوى Beta. يُعرف هذا الإعداد أيضًا باسمه البديل `enable_parallel_replicas`."}]}]} />
 
 استخدم ما يصل إلى `max_parallel_replicas` من النسخ المتماثلة من كل shard لتنفيذ استعلام SELECT. تجري القراءة بالتوازي ويُنسَّق بينها ديناميكيًا. 0 - معطّل، 1 - مفعّل، مع تعطيلها بصمت عند الفشل، 2 - مفعّل، مع إصدار استثناء عند الفشل
+
+عند استخدام [parallel&#95;replicas&#95;plan&#95;based](/ar/reference/settings/session-settings/parallel-replicas#parallel_replicas_plan_based)، لا تقبل النسخ المتماثلة أجزاء الخطة الواردة من المُبادِر إلا إذا كان للعنقود المحدد في [cluster&#95;for&#95;parallel&#95;replicas](/ar/reference/settings/session-settings/cluster#cluster_for_parallel_replicas) قيمة `secret` موحّدة على جميع خوادمه، أو إذا فعّلت النسخ المتماثلة إعداد الخادم `process_query_plan_packet`. وبخلاف ذلك، يفشل أي استعلام يستخدم النسخ المتماثلة المتوازية. وفي حالة جدول `Distributed` أو دالتي الجدول `cluster` و`remote` عند تطبيقهما على عنقود مُسمّى، تكون النسخ المتماثلة هي نسخ ذلك العنقود، وهو العنقود الذي يلزم أن يحتوي على `secret`.
 
 ## allow_experimental_shuffle_query {#allow_experimental_shuffle_query}
 

@@ -134,7 +134,7 @@ ColumnWithTypeAndName getPreparedSetInfo(const ConstSetPtr & prepared_set)
 
         set_elements.emplace_back(set_element->convertToFullColumnIfConst());
 
-    return {ColumnTuple::create(set_elements), std::make_shared<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
+    return {ColumnTuple::create(set_elements), make_intrusive<DataTypeTuple>(prepared_set->getElementsTypes()), "dummy"};
 }
 
 /// The value that a missing map key or an absent JSON path produces. `arrayElement` and JSON subcolumns
@@ -193,7 +193,7 @@ bool maybeTrueOnBinaryFuseFilter(const IColumn * hash_column, const BinaryFuseFi
     if (const_column)
         return binaryFuseFilterMayContain(*binary_fuse_filter, const_column->getValue<UInt64>());
 
-    const ColumnUInt64::Container & hashes = non_const_column->getData();
+    ColumnUInt64::ContainerView hashes = non_const_column->getData();
 
     if (match_all)
     {
@@ -667,7 +667,8 @@ bool MergeTreeIndexConditionBinaryFuseFilter::traverseTreeIn(
 
         /// A NULL of a set built for `toNullable(key)` does not cast to the key type and matches no stored value.
         const auto * nullable_column = typeid_cast<const ColumnNullable *>(column.get());
-        if (nullable_column && !index_type->isNullable() && std::ranges::any_of(nullable_column->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+        const auto null_map = nullable_column ? nullable_column->tryGetNullMapData() : std::nullopt;
+        if (null_map && !index_type->isNullable() && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
             return false;
 
         if (!setTypeIsHashCompatibleWithIndexType(type, index_type))
