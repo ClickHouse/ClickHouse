@@ -79,6 +79,17 @@ if (ENABLE_TESTS OR ENABLE_BENCHMARKS)
     endfunction ()
 endif ()
 
+# Compile options for code that includes gtest: `unit_tests_dbms` and `clickhouse_wyrd_enabled`.
+# gtest framework has substandard code
+set (CLICKHOUSE_GTEST_COMPILE_OPTIONS
+    -Wno-sign-compare
+    # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
+    -UFMT_DISALLOW_POINTERS
+    -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+    # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+    -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
+)
+
 add_subdirectory (Access)
 add_subdirectory (Backups)
 add_subdirectory (Columns)
@@ -1075,19 +1086,10 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
-    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
-    # gtest framework has substandard code
-    target_compile_options(unit_tests_dbms PRIVATE
-        -Wno-sign-compare
-        # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
-        -UFMT_DISALLOW_POINTERS
-        -U_LIBCPP_DISALLOW_PRINTING_POINTERS
-        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
-        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
-    )
+    target_compile_options(unit_tests_dbms PRIVATE ${CLICKHOUSE_GTEST_COMPILE_OPTIONS})
 
     target_compile_definitions(unit_tests_dbms PRIVATE
         CLICKHOUSE_TESTS_CONFIG_DIR="${ClickHouse_SOURCE_DIR}/tests/config"
@@ -1161,18 +1163,15 @@ if (ENABLE_TESTS)
     if (TARGET ch_contrib::silk_fibers)
         target_link_libraries(unit_tests_dbms PRIVATE ch_contrib::silk_fibers)
     endif()
-endif ()
 
-if (ENABLE_TESTS)
-    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
-    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
+    # The `Wyrd` tests (`src/Common/Wyrd/tests/gtest_wyrd*.cpp`) need its instrumented facades.
+    target_link_libraries(unit_tests_dbms PRIVATE clickhouse_wyrd_enabled)
 
-    target_link_libraries(unit_tests_wyrd PRIVATE
-        clickhouse_wyrd_enabled
-        clickhouse_functions
-        clickhouse_storages_system
-        dbms
-    )
+    # `unit_tests_wyrd` is a link to `unit_tests_dbms` that runs only the `Wyrd` tests by default.
+    add_custom_command(TARGET unit_tests_dbms POST_BUILD
+        COMMAND ${CMAKE_COMMAND} -E create_symlink unit_tests_dbms unit_tests_wyrd
+        WORKING_DIRECTORY ${CMAKE_CURRENT_BINARY_DIR}
+        VERBATIM)
 endif ()
 
 if (TARGET ch_contrib::jwt-cpp)

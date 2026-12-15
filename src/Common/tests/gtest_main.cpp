@@ -8,6 +8,8 @@
 #include <Parsers/SecretArguments.h>
 #include <Common/tests/gtest_global_context.h>
 
+#include <filesystem>
+
 class ContextEnvironment : public testing::Environment
 {
 public:
@@ -23,6 +25,10 @@ int main(int argc, char ** argv)
         DB::StaticThreadPool::shutdownAll();
         GlobalThreadPool::shutdown();
     });
+
+    /// `unit_tests_wyrd` links here; an explicit `--gtest_filter` still overrides this default.
+    if (argc > 0 && std::filesystem::path(argv[0]).filename() == "unit_tests_wyrd")
+        GTEST_FLAG_SET(filter, "Wyrd*:*.Adversary.*:*.Simulation.*");
 
     testing::InitGoogleTest(&argc, argv);
 

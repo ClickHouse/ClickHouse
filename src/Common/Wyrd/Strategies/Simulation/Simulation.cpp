@@ -10,11 +10,8 @@
 
 #include <fmt/format.h>
 
-#include <atomic>
 #include <optional>
 #include <tuple>
-
-static std::atomic<bool> leaked_unfinished_threads = false;
 
 namespace DB
 {
@@ -152,8 +149,12 @@ void Simulation::leakUnfinishedThreads()
         if (thread->finished())
             continue;
 
+#if defined(ADDRESS_SANITIZER)
+        /// The fiber stack is not scanned by LSan; without this, whatever only the stack references is reported as a leak.
+        const auto stack = thread->stack();
+        __lsan_register_root_region(stack.begin, stack.size);
+#endif
         std::ignore = thread.release();
-        leaked_unfinished_threads.store(true);
     }
 }
 
@@ -258,10 +259,3 @@ UInt64 Simulation::advanceClock()
 }
 
 }
-
-#if defined(ADDRESS_SANITIZER)
-extern "C" int __lsan_is_turned_off()
-{
-    return leaked_unfinished_threads.load() ? 1 : 0;
-}
-#endif
