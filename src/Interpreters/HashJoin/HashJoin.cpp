@@ -73,7 +73,7 @@
 
 namespace ProfileEvents
 {
-    extern const Event HashJoinSaveKeysMicroseconds;
+    extern const Event HashJoinSketchKeysMicroseconds;
     extern const Event HashJoinBuildRounds;
     extern const Event HashJoinBuildRoundMicroseconds;
     extern const Event HashJoinBuiltWithParallelLayout;
@@ -406,10 +406,7 @@ struct HashJoin::WaitingBlock
     /// The stored columns were copied to fit when the block was stored, or by the round that inserted it, so a round that
     /// shrinks does not copy them again.
     bool shrunk = false;
-    /// The keys that the sketch saved for the insert of the first clause, see `HashJoinTable::sketchKeys`.
-    PaddedPODArray<UInt128> saved_keys{};
-    /// What `key_columns`, `join_masks`, `selector` and `saved_keys` hold beyond the columns of the stored block, see
-    /// `bytesBeyondStoredBlock`.
+    /// What `key_columns`, `join_masks` and `selector` hold beyond the columns of the stored block, see `bytesBeyondStoredBlock`.
     size_t bytes = 0;
     /// Its part of `DelayedBuild::waiting_key_bytes`.
     size_t key_bytes = 0;
@@ -426,27 +423,7 @@ struct HashJoin::WaitingBlock
                 res += mask.getSize();
         if (!selector.isContinuousRange())
             res += selector.getIndexes().allocatedBytes();
-        res += savedKeysBytes();
         return res;
-    }
-
-    /// An empty array allocates nothing, but its `allocated_bytes` counts the padding.
-    [[nodiscard]] size_t savedKeysBytes() const { return saved_keys.capacity() ? saved_keys.allocated_bytes() : 0; }
-
-    /// What `saved_keys` allocates for the keys of `rows` rows, see `HashJoinTable::sketchKeys`.
-    static size_t savedKeysBytesFor(size_t rows)
-    {
-        using Keys = PaddedPODArray<UInt128>;
-        return PODArrayDetails::minimum_memory_for_elements(rows, sizeof(UInt128), Keys::pad_left, Keys::pad_right);
-    }
-
-    /// Frees `saved_keys` and takes their bytes out of `bytes`. Returns them.
-    size_t freeSavedKeys()
-    {
-        const size_t freed = savedKeysBytes();
-        PaddedPODArray<UInt128>().swap(saved_keys);
-        bytes -= freed;
-        return freed;
     }
 };
 
@@ -496,9 +473,8 @@ struct HashJoin::DelayedBuild
     /// Shared while a build stream stores a block: taken before its acquire from the spill budget and held until the block is
     /// stored, through the refresh of the estimate and the shrink decision, then released before `maybeRunRepeatedRound`.
     /// Also shared while a build step runs, and for the lookups of `dropRowsOfKnownKeys`. Exclusive while a repeated round runs,
-    /// from the take of the waiting blocks to the end of the round, to open or close the last round, and for a refused store to
-    /// free the saved keys of every stream. So the estimate, the lookups and the plan of a round read the tables while no round
-    /// inserts, and a round sees no store.
+    /// from the take of the waiting blocks to the end of the round, and to open or close the last round. So the estimate, the
+    /// lookups and the plan of a round read the tables while no round inserts, and a round sees no store.
     SharedMutex mutex;
     VectorWithMemoryTracking<Stream> streams;
     std::atomic<Stage> stage = Stage::Storing;
@@ -1600,6 +1576,7 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             .join_masks = std::move(join_masks),
             .selector = copySelector(stored_columns->selector),
             .shrunk = shrunk};
+        waiting.bytes = waiting.bytesBeyondStoredBlock();
 
         /// The sketch takes the keys that the insert takes. Before the lock, which a round that opens waits for, and before the
         /// block is registered, so that a throw leaves no block that the waiting counters do not count. A block that is refused
@@ -1612,17 +1589,11 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
             for (const auto & name : table_join->getOnlyClause().key_names_right)
                 key_columns.push_back(waiting.key_columns.at(name).get());
             null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
-            const auto & table = *data->tables.front();
-            /// The insert reuses the keys that the sketch builds, if the memory limits have room for them twice: they only spare the
-            /// insert building them again, and the room that `getQueryRoom` sees does not count what the threads have not tracked yet.
-            const size_t saved_keys_bytes = WaitingBlock::savedKeysBytesFor(key_columns.front()->size());
-            const bool save_keys = table.buildsKeysAhead() && JoinSpillBudget::add(saved_keys_bytes, saved_keys_bytes) <= getQueryRoom();
             {
-                ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSaveKeysMicroseconds);
-                table.sketchKeys(
+                ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::HashJoinSketchKeysMicroseconds);
+                data->tables.front()->sketchKeys(
                     {key_columns, stored_columns->selector, /*stored_block_no=*/0, null_map, waiting.join_masks.front()},
-                    delayed->sketchOf(context.getStream()),
-                    save_keys ? &waiting.saved_keys : nullptr);
+                    delayed->sketchOf(context.getStream()));
             }
             if (delayed->copies_keys_to_arena)
                 waiting.key_bytes = keyColumnBytes(key_columns);
@@ -1635,13 +1606,8 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                     waiting.key_bytes += waiting.key_columns.at(name)->byteSize();
         }
 
-        waiting.bytes = waiting.bytesBeyondStoredBlock();
-
-        /// A refused block comes again once after a repeated round, and once after the waiting blocks of every stream freed their
-        /// saved keys.
-        bool retried_after_round = false;
-        bool freed_saved_keys_of_all_streams = false;
-        while (true)
+        /// A refused block comes again once, after a repeated round.
+        for (size_t attempt = 0;; ++attempt)
         {
             /// So that every stream inserts while a round runs, a stream helps the round to its end before it stores another block.
             /// Right before the lock: a stream that passed this check and then waits for the lock waits out the round without
@@ -1661,42 +1627,13 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
 
             /// A stored block must leave room in the spill budget and in the memory of the query for what inserting the stored blocks
             /// adds.
-            size_t block_bytes = data_allocated_bytes + waiting.bytes;
+            const size_t block_bytes = data_allocated_bytes + waiting.bytes;
             const bool checks_budget = spill_check == SpillCheck::RefuseIfNoRoom && !data->budget->isUnlimited();
             if (checks_budget)
             {
                 const size_t next_round_min = delayed->estimated_min_next_round_bytes.load(std::memory_order_relaxed);
-                auto acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
-                /// Without room, this block and the blocks that wait in this stream free the keys that the sketch saved, which only
-                /// spare the inserts building them again. No round runs while the store lock is held.
-                if (acquired != SpillAcquireResult::Acquired)
-                {
-                    size_t freed_waiting = 0;
-                    for (auto & other : stream_state.waiting)
-                        freed_waiting += other.freeSavedKeys();
-                    data->subBytes(data->waiting_bytes, freed_waiting);
-                    if (waiting.freeSavedKeys() + freed_waiting != 0)
-                    {
-                        block_bytes = data_allocated_bytes + waiting.bytes;
-                        acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
-                    }
-                }
-                /// Then the blocks that wait in every stream free them. Each stream changes its list under the shared lock, so this
-                /// takes the lock exclusively, as a round does.
-                if (acquired != SpillAcquireResult::Acquired && !freed_saved_keys_of_all_streams && delayed->streams.size() > 1
-                    && table_join->oneDisjunct() && data->tables.front()->buildsKeysAhead())
-                {
-                    freed_saved_keys_of_all_streams = true;
-                    store_lock.unlock();
-                    std::lock_guard lock(delayed->mutex);
-                    size_t freed = 0;
-                    for (auto & other_stream : delayed->streams)
-                        for (auto & other : other_stream.waiting)
-                            freed += other.freeSavedKeys();
-                    data->subBytes(data->waiting_bytes, freed);
-                    continue;
-                }
-                if (acquired != SpillAcquireResult::Acquired)
+                if (const auto acquired = tryAcquireForSpill(*data->budget, block_bytes, next_round_min, next_round_min);
+                    acquired != SpillAcquireResult::Acquired)
                 {
                     if (acquired == SpillAcquireResult::NoMemoryRoom)
                         LOG_TRACE(
@@ -1735,12 +1672,8 @@ HashJoin::AddBlockResult HashJoin::tryAddBlockToJoin(const Block & source_block,
                     maybeRunRepeatedRound(context.getStream(), spill_check);
                     helpRepeatedRounds(context.getStream());
                     /// A round that did not fit refuses the block again, see the check after the lock.
-                    if (!retried_after_round && canRunRepeatedRounds()
-                        && delayed->rounds_closed.load(std::memory_order_acquire) != rounds_closed)
-                    {
-                        retried_after_round = true;
+                    if (attempt == 0 && canRunRepeatedRounds() && delayed->rounds_closed.load(std::memory_order_acquire) != rounds_closed)
                         continue;
-                    }
                     return AddBlockResult::Refused;
                 }
             }
@@ -1916,12 +1849,7 @@ HashJoin::BlockState HashJoin::insertStoredBlock(const WaitingBlock & waiting, s
                 ArenaReservation arena_reservation;
                 result = data->tables[onexpr_idx]->insert<Maps>(
                     settings,
-                    {key_columns,
-                     waiting.selector,
-                     stored_columns->block_no,
-                     null_map,
-                     join_mask_col,
-                     onexpr_idx == 0 && !waiting.saved_keys.empty() ? &waiting.saved_keys : nullptr},
+                    {key_columns, waiting.selector, stored_columns->block_no, null_map, join_mask_col},
                     stream,
                     [&](size_t bytes, bool buffers)
                     {
@@ -3983,35 +3911,19 @@ bool HashJoin::openRound(BuildRound & round, bool checked)
             return true;
         };
         /// The sparser tables only make lookups faster, so they are taken only with room for them twice: the round keeps the
-        /// slack that its inserts may need. Without room, the blocks free the keys that the sketch saved, and the round tries again.
-        auto free_saved_keys = [&]
+        /// slack that its inserts may need.
+        bool acquired = sparser && acquire(*sparser, sparser->bytes());
+        if (acquired)
+            plan = *sparser;
+        else
+            acquired = acquire(plan);
+        if (!acquired)
         {
-            size_t freed = 0;
-            for (auto & block : round.blocks)
-                freed += block.waiting.freeSavedKeys();
-            data->subBytes(data->waiting_bytes, freed);
-            return freed != 0;
-        };
-        const RoundPlan initial_plan = plan;
-        bool acquired = false;
-        for (bool freed_saved_keys = false;; freed_saved_keys = true)
-        {
-            plan = initial_plan;
-            acquired = sparser && acquire(*sparser, sparser->bytes());
-            if (acquired)
-                plan = *sparser;
-            else
-                acquired = acquire(plan);
-            if (!acquired)
+            if (const auto smaller = planWithSmallerBuckets(keys, plan))
             {
-                if (const auto smaller = planWithSmallerBuckets(keys, plan))
-                {
-                    plan = withOldBuffers(*smaller, round.max_workers);
-                    acquired = acquire(plan);
-                }
+                plan = withOldBuffers(*smaller, round.max_workers);
+                acquired = acquire(plan);
             }
-            if (acquired || freed_saved_keys || !free_saved_keys())
-                break;
         }
         if (!acquired)
         {
@@ -4143,7 +4055,6 @@ void HashJoin::insertRoundBlocks(BuildRound & round, size_t stream)
             data->subBytes(data->waiting_bytes, waiting.bytes);
             waiting.key_columns.clear();
             waiting.join_masks.clear();
-            PaddedPODArray<UInt128>().swap(waiting.saved_keys);
             /// Read after the insert, which acquired the growth of the tables past the plan, and after the block released its
             /// waiting bytes.
             const bool exhausted = round.checked && data->budget->exhausted();

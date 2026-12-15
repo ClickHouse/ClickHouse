@@ -39,7 +39,6 @@ one key, then NULL keys	1000000	499999500000	65409
 NULL keys, then one key	1000000	499999500000	934591
 NULL keys, then one key, left semi	1
 LowCardinality keys spill	129374	170081251	170081251
-saved keys of another stream	10	400
 serial_fits	0	0
 serial_spills	1	1
 serial_fits_near	0	0
@@ -77,7 +76,6 @@ uint16_keys_long_rows	0	1
 one_key_then_nulls	0	1
 nulls_then_one_key	0	1
 nulls_then_one_key_semi	0	0
-saved_keys_of_another_stream	0	0
 serial_spills	1
 parallel_spills	1
 parallel16_spills	1

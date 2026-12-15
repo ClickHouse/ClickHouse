@@ -38,8 +38,7 @@ FROM (SELECT [toUInt32(0)] AS k) AS l
 LEFT SEMI JOIN rhs_array_06075 AS r USING (k)
 SETTINGS max_memory_usage = 5000000;
 
--- The keys that the sketch saves for the insert of a packed `String` key take 16 MiB for this block, so they are saved only
--- with room for them: the block fits in a 24 MiB limit.
+-- A block of 1M rows of one packed `String` key fits in a 24 MiB limit.
 SELECT count(), sum(r.n)
 FROM (SELECT 'key0' AS k) AS l
 ANY LEFT JOIN rhs_one_key_06075 AS r USING (k)

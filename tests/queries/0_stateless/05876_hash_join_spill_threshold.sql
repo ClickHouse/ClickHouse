@@ -261,16 +261,6 @@ INNER JOIN (SELECT toLowCardinality(concat(toString(number % 3101), repeat('x', 
 SETTINGS hash_join_layout = 'serial', max_threads = 1, max_block_size = 4096, max_bytes_before_external_join = 1500000,
     max_memory_usage = 500000000;
 
--- Two build threads store a block each, and `ANY` with `join_any_take_last_row` keeps both until the end. The keys that the
--- sketch saved for the insert of the first block do not make the second one switch: the join, about 145 MB, stays in memory.
-SELECT 'saved keys of another stream', count(), sum(length(r.p))
-FROM (SELECT toString(number) AS k FROM numbers(10)) AS l
-ANY LEFT JOIN (SELECT toString(number % 1000) AS k, repeat('x', 40) AS p FROM numbers(1048576)
-    UNION ALL SELECT toString(number % 1000) AS k, repeat('y', 40) AS p FROM numbers(1048576)) AS r USING (k)
-SETTINGS hash_join_layout = 'parallel', max_threads = 2, max_block_size = 1048576, join_any_take_last_row = 1,
-    enable_packed_string_keys_in_hash_join = 1, min_rows_for_packed_string_keys_in_hash_join = 0, enable_hash_join_row_store = 0,
-    max_bytes_before_external_join = 160000000, log_comment = 'spill_at_threshold_saved_keys_of_another_stream';
-
 SYSTEM FLUSH LOGS query_log;
 
 SELECT

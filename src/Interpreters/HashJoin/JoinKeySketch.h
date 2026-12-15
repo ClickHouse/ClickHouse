@@ -114,9 +114,9 @@ private:
     std::atomic<bool> changed{false};
 };
 
-/// The 64-bit hash that `JoinKeySketch` takes, of a number key or of a hash of any other key. The sketch takes the register
-/// index from the top bits, which a small number and the 32-bit CRC32 hash of most join maps leave zero: without the mix,
-/// all their keys would fall into one register. The salt keeps a number key's hash independent of the map's hash.
+/// The 64-bit hash that `JoinKeySketch` takes of a number key. The sketch takes the register index from the top bits, which a
+/// small number leaves zero: without the mix, all such keys would fall into one register. The salt keeps the hash independent
+/// of the hash of the join map.
 ALWAYS_INLINE inline UInt64 joinKeySketchHash(UInt64 key) { return intHash64(key ^ 0x9e3779b97f4a7c15ULL); }
 
 }

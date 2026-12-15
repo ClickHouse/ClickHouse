@@ -44,8 +44,7 @@ struct InsertKeysArgs
     /// The insert adds its count of new keys here, also when it throws: the keys added before the throw stay in the map.
     std::atomic<size_t> & num_keys;
     /// For a key getter that builds many keys at once (`PreparedJoinKeys`): the skip bytes of the block, and, if set, the
-    /// keys that the sketch saved, or that the slot scatter of the parallel layout built for every row of the block that it
-    /// routed (`buildAllKeys`).
+    /// keys that the slot scatter of the parallel layout built for every row of the block that it routed (`buildAllKeys`).
     const UInt8 * skip = nullptr;
     const PaddedPODArray<UInt128> * prebuilt_keys = nullptr;
     /// Set when the rows may fill a bucket that must not grow, see `JoinGrowthStop`.
@@ -306,15 +305,13 @@ BuildResult HashJoinTable::insertTyped(
     }
     else
         chassert(slots.size() == 1);
-    /// The keys that the sketch saved, or else those that the scatter built.
-    const PaddedPODArray<UInt128> * ready_keys = rows.saved_keys ? rows.saved_keys : (prebuilt_keys.empty() ? nullptr : &prebuilt_keys);
     if constexpr (!PreparedKeyGetter<KeyGetter>)
-        chassert(!ready_keys, "Join keys were built ahead for a key getter that does not read them");
-    if (ready_keys && ready_keys->size() != rows.key_columns.at(0)->size())
+        chassert(prebuilt_keys.empty(), "Join keys were built ahead for a key getter that does not read them");
+    if (!prebuilt_keys.empty() && prebuilt_keys.size() != rows.key_columns.at(0)->size())
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
             "{} join keys were built ahead for a block of {} rows",
-            ready_keys->size(),
+            prebuilt_keys.size(),
             rows.key_columns.at(0)->size());
 
     KeyGetter key_getter = createJoinKeyGetter<KeyGetter, is_asof_join>(rows.key_columns, key_sizes);
@@ -326,7 +323,7 @@ BuildResult HashJoinTable::insertTyped(
         .pool = arena,
         .enable_prefetch = settings.enable_software_prefetch,
         .num_keys = num_keys,
-        .prebuilt_keys = ready_keys,
+        .prebuilt_keys = prebuilt_keys.empty() ? nullptr : &prebuilt_keys,
         .block_no = rows.stored_block_no,
         .any_take_last_row = settings.any_take_last_row,
     };

@@ -244,8 +244,6 @@ public:
         UInt32 stored_block_no;
         std::optional<NullMapView> null_map;
         const JoinCommon::JoinMask & join_mask;
-        /// The keys that `sketchKeys` saved for these rows, or nullptr.
-        const PaddedPODArray<UInt128> * saved_keys = nullptr;
     };
 
     /// What `insert` reads from the join.
@@ -319,11 +317,8 @@ public:
     size_t grownBucketCells(size_t keys) const;
 
     /// Adds to `sketch` the keys of the rows that `insert` takes, skipping those with a `NULL` key or filtered out by the
-    /// `ON` mask. The sketch belongs to the caller's build stream. If `saved_keys` is set and `buildsKeysAhead`, it also gets
-    /// the key of each row that `rows.selector` lists, at the index of the row, for `InsertRows::saved_keys`.
-    void sketchKeys(const InsertRows & rows, JoinKeySketch & sketch, PaddedPODArray<UInt128> * saved_keys) const;
-    /// Whether the key getter of the map builds its keys ahead (`PreparedJoinKeys`): the `hashed` and packed `String` maps.
-    bool buildsKeysAhead() const;
+    /// `ON` mask. The sketch belongs to the caller's build stream.
+    void sketchKeys(const InsertRows & rows, JoinKeySketch & sketch) const;
 
     /// Scans for the non-joined rows of a join with a used flag per cell. Walks the buckets `b` with `b % num_shares == share`
     /// from `cursor`. Appends to `words` the refs of the cells whose flag is unset, and stops once `max_rows` rows are appended.
@@ -484,12 +479,7 @@ private:
 
         /// The rows are routed by these keys below, and the slot inserts read them too.
         if constexpr (PreparedKeyGetter<KeyGetter>)
-        {
-            if (rows.saved_keys)
-                key_getter.usePrebuiltKeys(*rows.saved_keys, selector[0]);
-            else
-                key_getter.buildAllKeys(selector, prebuilt_keys);
-        }
+            key_getter.buildAllKeys(selector, prebuilt_keys);
 
         /// Nothing here outlives the call: the key holders are read for their hash, never persisted.
         Arena scratch_pool;
@@ -631,7 +621,7 @@ private:
     bool tryConvertToFixedHashMapImpl(Maps & maps_);
 
     template <Type TYPE, typename Maps>
-    void sketchKeysTyped(const InsertRows & rows, JoinKeySketch & sketch, PaddedPODArray<UInt128> * saved_keys) const;
+    void sketchKeysTyped(const InsertRows & rows, JoinKeySketch & sketch) const;
 
     Type key_type;
     JoinKeyRange key_range;
