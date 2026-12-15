@@ -47,6 +47,13 @@ as_name	Nullable(Int64)
 as_object	Nullable(Int64)
 A field of type null has no column, as the Avro writer of Hudi does not write it
 a	FixedString(4)
+A record without a written field gives the meta fields of Hudi alone, and no column without them
+_hoodie_commit_time	Nullable(String)
+_hoodie_commit_seqno	Nullable(String)
+_hoodie_record_key	Nullable(String)
+_hoodie_partition_path	Nullable(String)
+_hoodie_file_name	Nullable(String)
+CANNOT_EXTRACT_TABLE_STRUCTURE
 A union of one type without null is a group with this type as member0, as the Avro writer of Hudi writes it
 one	Tuple(member0 Nullable(Int64))
 (42)

@@ -386,7 +386,7 @@ void addAvroTypeByName(
         return;
     }
     /// `null` is a primitive type too, so it never refers to a type named `null`. It is supported only in a union and as the
-    /// type of a record field, which is skipped.
+    /// type of a skipped record field.
     if (type == "null")
         throw unsupportedAvroType(schema, "the type 'null'");
 
@@ -500,6 +500,9 @@ NamesAndTypesList getColumnsOfHudiAvroSchema(
     {
         throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot parse the Avro schema of Hudi table {}: {}", table_path, e.displayText());
     }
+
+    if (schema.elements.front().num_children == 0)
+        return {};
 
     parq::FileMetaData file_metadata;
     file_metadata.__set_version(1);

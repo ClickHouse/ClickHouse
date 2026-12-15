@@ -155,6 +155,12 @@ echo "A field of type null has no column, as the Avro writer of Hudi does not wr
 created null_alone 'hoodie.table.create.schema={"type":"record","name":"t","namespace":"shop","fields":[{"name":"a","type":{"type":"fixed","name":"null","size":4}},{"name":"b","type":"null"},{"name":"c","type":{"type":"null"}}]}\n'
 describe null_alone
 
+echo "A record without a written field gives the meta fields of Hudi alone, and no column without them"
+printf 'hoodie.timeline.layout.version=1\nhoodie.table.create.schema=%s\n' "$(schema '{"name":"ignored","type":"null"}')" | put only_null/.hoodie/hoodie.properties
+describe only_null
+created no_field "hoodie.table.create.schema=$(schema)\n"
+describe no_field 2>&1 | grep -o "CANNOT_EXTRACT_TABLE_STRUCTURE" | head -1
+
 echo "A union of one type without null is a group with this type as member0, as the Avro writer of Hudi writes it"
 created union_of_one "hoodie.table.create.schema=$(schema '{"name":"one","type":["long"]}')\n"
 describe union_of_one
