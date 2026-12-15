@@ -3,10 +3,13 @@
 #include <Access/Common/AccessFlags.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
+#include <Columns/FilterDescription.h>
 #include <Common/Exception.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/Context.h>
@@ -23,11 +26,13 @@
 #include <Storages/KDB/KDBRowSelector.h>
 #include <Storages/KDB/KDBSettings.h>
 #include <Storages/KDB/KDBWriter.h>
+#include <Storages/MergeTree/MergeTreeSplitPrewhereIntoReadSteps.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 
 #include <base/pathToString.h>
+#include <base/unaligned.h>
 
 #include <fmt/ranges.h>
 
@@ -44,6 +49,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_kdb;
+    extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsUInt64Auto schema_inference_make_columns_nullable;
     extern const SettingsBool use_kdb_sort_order;
 }
@@ -61,6 +67,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_EXTRACT_TABLE_STRUCTURE;
     extern const int FILE_DOESNT_EXIST;
+    extern const int INCORRECT_DATA;
     extern const int NO_SUCH_COLUMN_IN_TABLE;
     extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
     extern const int SUPPORT_IS_DISABLED;
@@ -86,6 +93,78 @@ ColumnPtr makePartitionColumn(PartitionKind kind, Int64 value, size_t rows)
     return type->createColumnConst(rows, Field(value))->convertToFullColumnIfConst();
 }
 
+/// The conditions that a source calculates itself, before it reads the columns that they do not need:
+/// the filter of a row policy, and then `PREWHERE`. Several conditions of `PREWHERE` are several steps
+/// (`enable_multiple_prewhere_read_steps`), the ones on the columns that take less first. A step is calculated
+/// for the rows that the steps before it left, and its columns are read from the files for these rows only.
+struct SourceFilter
+{
+    struct Step
+    {
+        ExpressionActionsPtr actions;
+        String filter_column_name;
+        /// A column of a filter that is not removed has its own values in the rows that pass:
+        /// for `PREWHERE k` it is the column `k`, which is not read again.
+        bool remove_filter_column = false;
+        /// The columns of the table that the actions take.
+        NamesAndTypesList input_columns;
+    };
+
+    VectorWithMemoryTracking<Step> steps;
+};
+
+/// Calculates the steps of `filter` for `num_rows` rows. `read_columns` puts the columns of the table that a step takes
+/// into `block`, for the rows that are left. `leave_rows` is told which of the rows that are left pass a step, if not all do.
+/// What is left in `block` is the rows that pass all steps, and `num_rows` is the number of them.
+/// Returns false if no rows pass.
+template <typename ReadColumns, typename LeaveRows>
+bool executeSourceFilter(const SourceFilter & filter, Block & block, size_t & num_rows, ReadColumns && read_columns, LeaveRows && leave_rows)
+{
+    for (const auto & step : filter.steps)
+    {
+        read_columns(step.input_columns);
+        step.actions->execute(block, num_rows);
+
+        size_t filter_position = block.getPositionByName(step.filter_column_name);
+        ColumnPtr filter_column = block.getByPosition(filter_position).column;
+
+        ConstantFilterDescription constant_filter(*filter_column);
+        if (constant_filter.always_false)
+            return false;
+
+        if (!constant_filter.always_true)
+        {
+            FilterDescription filter_description(*filter_column);
+            size_t num_passed_rows = filter_description.countBytesInFilter();
+            if (!num_passed_rows)
+                return false;
+
+            if (num_passed_rows != num_rows)
+            {
+                for (auto & column : block)
+                    column.column = filter_description.filter(*column.column, num_passed_rows);
+                leave_rows(*filter_description.data, num_passed_rows);
+                num_rows = num_passed_rows;
+            }
+        }
+
+        if (step.remove_filter_column)
+            block.erase(filter_position);
+    }
+    return true;
+}
+
+/// The columns of a block in the order of `header`. They are found by name: where the columns that the steps of a filter
+/// make are in the block depends on the steps.
+Columns getColumnsOfHeader(const Block & block, const Block & header)
+{
+    Columns columns;
+    columns.reserve(header.columns());
+    for (const auto & column : header)
+        columns.push_back(block.getByName(column.name).column);
+    return columns;
+}
+
 /// What the sources of a query that reads a splayed or a partitioned table share.
 struct ReadState
 {
@@ -93,22 +172,33 @@ struct ReadState
     struct Task
     {
         size_t part = 0;
+        /// The number of the rows of the part, as its first column tells it.
+        UInt64 part_rows = 0;
         RowRanges ranges;
         UInt64 rows = 0;
     };
 
     ReadState(
         TableLocation location_,
+        const Block & source_header,
         const Block & header_,
+        SourceFilter filter_,
         size_t max_block_size_,
         UInt64 max_repeated_objects_size_,
         std::shared_ptr<const RowSelector> row_selector_)
         : location(std::move(location_))
         , header(header_)
+        , filter(std::move(filter_))
         , max_block_size(std::max<size_t>(max_block_size_, 1))
         , max_repeated_objects_size(max_repeated_objects_size_)
         , row_selector(std::move(row_selector_))
     {
+        for (const auto & column : source_header)
+        {
+            source_columns.emplace_back(column.name, column.type);
+            if (header.has(column.name))
+                output_columns.emplace_back(column.name, column.type);
+        }
     }
 
     /// The next rows to read. The number of rows of a table is the number of rows of its first column
@@ -133,6 +223,7 @@ struct ReadState
 
             const String & path = location.parts[current_part].path;
             UInt64 rows = countSplayedTableRows(path);
+            current_part_rows = rows;
             if (row_selector)
                 current_ranges = row_selector->select(path, location.root, domains, rows);
             else if (rows)
@@ -143,6 +234,7 @@ struct ReadState
         /// would take longer than the rows of it.
         Task task;
         task.part = current_part;
+        task.part_rows = current_part_rows;
         while (task.rows < max_block_size && current_range < current_ranges.size())
         {
             RowRange & range = current_ranges[current_range];
@@ -158,7 +250,13 @@ struct ReadState
     }
 
     const TableLocation location;
+    /// What a source gives: the columns of the table that the query asked for, as the filter leaves them.
     const Block header;
+    const SourceFilter filter;
+    /// The columns of the table that the query takes: the ones of the filter and the ones of `header`.
+    NamesAndTypesList source_columns;
+    /// The columns of the table that are in `header`: the ones that the filter did not read are read after it.
+    NamesAndTypesList output_columns;
     const size_t max_block_size;
     const UInt64 max_repeated_objects_size;
     SymbolDomainCache domains;
@@ -169,9 +267,97 @@ private:
     std::mutex mutex;
     size_t next_part = 0;
     size_t current_part = 0;
+    UInt64 current_part_rows = 0;
     /// The rows of the current part that are not read yet.
     RowRanges current_ranges;
     size_t current_range = 0;
+};
+
+/// The first position from `pos` where `data` is not zero, or `size`.
+size_t skipZeros(const UInt8 * data, size_t pos, size_t size)
+{
+    while (pos + sizeof(UInt64) <= size && unalignedLoad<UInt64>(data + pos) == 0)
+        pos += sizeof(UInt64);
+    while (pos < size && !data[pos])
+        ++pos;
+    return pos;
+}
+
+/// The rows of a block that the conditions have left so far, and the rows that are read from the files for them:
+/// the rows between two rows that are left are read as well if they are few, see `max_rows_between_ranges`.
+struct RowSelection
+{
+    explicit RowSelection(const ReadState::Task & task)
+        : ranges(task.ranges), rows_to_read(task.rows), rows(task.rows)
+    {
+    }
+
+    /// Leaves the rows that `passed` is not zero for. `passed` is about the rows that are left now.
+    void leave(IColumnFilterView passed, size_t num_passed_rows)
+    {
+        chassert(passed.size() == rows);
+
+        /// Which of the rows that were read are left now.
+        IColumn::Filter left(rows_to_read);
+        if (mask.empty())
+        {
+            for (size_t i = 0; i < rows_to_read; ++i)
+                left[i] = passed[i] != 0;
+        }
+        else
+        {
+            size_t pos = 0;
+            for (size_t i = 0; i < rows_to_read; ++i)
+                left[i] = mask[i] && passed[pos++];
+        }
+
+        RowRanges new_ranges;
+        IColumn::Filter new_mask;
+        size_t offset = 0;
+        for (const auto & range : ranges)
+        {
+            const UInt8 * data = left.data() + offset;
+            size_t size = range.end - range.begin;
+            offset += size;
+
+            size_t pos = 0;
+            while (true)
+            {
+                pos = skipZeros(data, pos, size);
+                if (pos == size)
+                    break;
+
+                /// Up to the last row that is left before more rows that are not left than it is worth to read.
+                size_t begin = pos;
+                size_t last = pos;
+                for (++pos; pos < size; ++pos)
+                {
+                    if (data[pos])
+                        last = pos;
+                    else if (pos - last > max_rows_between_ranges)
+                        break;
+                }
+
+                new_ranges.push_back({range.begin + begin, range.begin + last + 1});
+                new_mask.insert(data + begin, data + last + 1);
+            }
+        }
+
+        ranges = std::move(new_ranges);
+        rows_to_read = new_mask.size();
+        rows = num_passed_rows;
+        if (rows_to_read == rows)
+            new_mask = {};
+        mask = std::move(new_mask);
+    }
+
+    /// The rows to read from the files.
+    RowRanges ranges;
+    UInt64 rows_to_read;
+    /// Which of the rows to read are left. Empty if all of them are.
+    IColumn::Filter mask;
+    /// The number of the rows that are left.
+    UInt64 rows;
 };
 
 class KDBSource final : public ISource
@@ -185,7 +371,9 @@ public:
     [[nodiscard]] String getName() const override { return "KDB"; }
 
 protected:
-    Chunk generate() override
+    /// The rows of a block that pass the filter of the source. If none of them pass, it is a block without rows, and not
+    /// the next block: so the query sees what was read, checks its limits, and can be cancelled, whatever the filter leaves.
+    std::optional<Chunk> tryGenerate() override
     {
         auto task = state->getTask();
         if (!task)
@@ -199,47 +387,100 @@ protected:
             for (auto & name : readColumnNames(part.path))
                 part_columns.insert(std::move(name));
             open_part = task->part;
+
+            /// The files of all columns of the query are opened here, and not when their rows are needed. So what is wrong
+            /// with a file (it is not there, it is not a column, it has less rows than the table, its list of symbols
+            /// is not there) fails the query whatever rows the filter leaves: if a query fails does not depend on where
+            /// its conditions are calculated. What is wrong with the rows that are not read is not found.
+            for (const auto & column : state->source_columns)
+                if (!isPartitionColumn(column.name))
+                    getReader(part, column, task->part_rows);
         }
 
-        bool is_partitioned = state->location.form == TableForm::Partitioned;
-        const char * partition_column_name = partitionColumnName(state->location.partition_kind);
+        RowSelection selection(*task);
+        Block block;
+        size_t num_rows = task->rows;
+        size_t read_bytes = 0;
 
-        Columns columns;
-        columns.reserve(state->header.columns());
-        for (const auto & column : state->header)
+        /// A column is read for the rows that are left when it is needed for the first time.
+        auto read_columns = [&](const NamesAndTypesList & columns)
         {
-            if (is_partitioned && column.name == partition_column_name)
-            {
-                /// The partition is not a file: it is the name of the directory.
-                columns.push_back(convertColumn(
-                    makePartitionColumn(state->location.partition_kind, part.partition_value, task->rows),
-                    getPartitionDataType(state->location.partition_kind),
-                    column.type));
-                continue;
-            }
+            for (const auto & column : columns)
+                if (!block.has(column.name))
+                    block.insert({readColumn(part, column, task->part_rows, selection, read_bytes), column.type, column.name});
+        };
 
-            if (!part_columns.contains(column.name))
-                throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
-                    "The kdb+ table in the directory {} does not have the column {}", part.path, column.name);
+        bool has_rows = executeSourceFilter(state->filter, block, num_rows, read_columns,
+            [&](IColumnFilterView passed, size_t num_passed_rows) { selection.leave(passed, num_passed_rows); });
 
-            auto & reader = readers[column.name];
-            if (!reader)
-                reader = std::make_unique<ColumnReader>(
-                    pathToString(pathFromString(part.path) / column.name), state->location.root, state->domains, tryGetKindForDataType(column.type));
+        if (has_rows)
+            read_columns(state->output_columns);
 
-            columns.push_back(convertColumn(readRanges(*reader, *task), reader->getKind(), column.type));
-        }
+        /// What was read is the rows of the block, as `ReadFromMergeTree` tells it for its `PREWHERE`: so `max_rows_to_read`
+        /// and the like are about the rows that were looked at, and not about the rows that pass.
+        progress(task->rows, read_bytes);
 
-        return Chunk(std::move(columns), task->rows);
+        if (!has_rows)
+            return Chunk();
+        return Chunk(getColumnsOfHeader(block, state->header), num_rows);
     }
 
 private:
-    /// The rows of a block, as they are in the file of a column.
-    ColumnPtr readRanges(ColumnReader & reader, const ReadState::Task & task) const
+    /// The rows of a column that are left, as the query reads them.
+    [[nodiscard]] bool isPartitionColumn(const String & name) const
     {
-        const auto & ranges = task.ranges;
+        return state->location.form == TableForm::Partitioned && name == partitionColumnName(state->location.partition_kind);
+    }
+
+    /// The file of a column of the part that is open.
+    ColumnReader & getReader(const TablePart & part, const NameAndTypePair & column, UInt64 part_rows)
+    {
+        auto & reader = readers[column.name];
+        if (reader)
+            return *reader;
+
+        if (!part_columns.contains(column.name))
+            throw Exception(ErrorCodes::NO_SUCH_COLUMN_IN_TABLE,
+                "The kdb+ table in the directory {} does not have the column {}", part.path, column.name);
+
+        String path = pathToString(pathFromString(part.path) / column.name);
+        auto new_reader = std::make_unique<ColumnReader>(path, state->location.root, state->domains, tryGetKindForDataType(column.type));
+        if (new_reader->rows() < part_rows)
+            throw Exception(ErrorCodes::INCORRECT_DATA,
+                "The column {} has {} rows, and the table has {} rows. The columns of the table have different numbers of rows",
+                path, new_reader->rows(), part_rows);
+        new_reader->loadSymbols();
+
+        reader = std::move(new_reader);
+        return *reader;
+    }
+
+    ColumnPtr readColumn(
+        const TablePart & part, const NameAndTypePair & column, UInt64 part_rows, const RowSelection & selection, size_t & read_bytes)
+    {
+        if (isPartitionColumn(column.name))
+        {
+            /// The partition is not a file: it is the name of the directory.
+            return convertColumn(
+                makePartitionColumn(state->location.partition_kind, part.partition_value, selection.rows),
+                getPartitionDataType(state->location.partition_kind),
+                column.type);
+        }
+
+        ColumnReader & reader = getReader(part, column, part_rows);
+        ColumnPtr rows = readRanges(reader, selection);
+        read_bytes += rows->byteSize();
+        if (!selection.mask.empty())
+            rows = rows->filter(selection.mask, selection.rows);
+        return convertColumn(rows, reader.getKind(), column.type);
+    }
+
+    /// The rows to read, as they are in the file of a column.
+    ColumnPtr readRanges(ColumnReader & reader, const RowSelection & selection) const
+    {
+        const auto & ranges = selection.ranges;
         if (ranges.size() == 1)
-            return reader.read(ranges.front().begin, task.rows, state->max_repeated_objects_size);
+            return reader.read(ranges.front().begin, selection.rows_to_read, state->max_repeated_objects_size);
 
         MutableColumnPtr res;
         for (const auto & range : ranges)
@@ -248,7 +489,7 @@ private:
             if (!res)
             {
                 res = rows->cloneEmpty();
-                res->reserve(task.rows);
+                res->reserve(selection.rows_to_read);
             }
             res->insertRangeFrom(*rows, 0, rows->size());
         }
@@ -265,8 +506,12 @@ private:
 class KDBFlatSource final : public ISource
 {
 public:
-    KDBFlatSource(const Block & header_, String path_, size_t max_block_size_)
-        : ISource(std::make_shared<const Block>(header_)), header(header_), path(std::move(path_))
+    KDBFlatSource(const Block & source_header_, const Block & header_, SourceFilter filter_, String path_, size_t max_block_size_)
+        : ISource(std::make_shared<const Block>(header_))
+        , source_header(source_header_)
+        , header(header_)
+        , filter(std::move(filter_))
+        , path(std::move(path_))
         , max_block_size(std::max<size_t>(max_block_size_, 1))
     {
     }
@@ -274,7 +519,8 @@ public:
     [[nodiscard]] String getName() const override { return "KDBFlat"; }
 
 protected:
-    Chunk generate() override
+    /// As in `KDBSource`: a block without rows if none of its rows pass the filter.
+    std::optional<Chunk> tryGenerate() override
     {
         if (!loaded)
         {
@@ -282,7 +528,7 @@ protected:
             FlatTable table = readFlatTable(path, [&](const String & name)
             {
                 FlatColumnRequest request;
-                if (const auto * column = header.findByName(name))
+                if (const auto * column = source_header.findByName(name))
                 {
                     request.needed = true;
                     request.hint = tryGetKindForDataType(column->type);
@@ -291,7 +537,7 @@ protected:
             });
 
             rows = table.rows;
-            for (const auto & column : header)
+            for (const auto & column : source_header)
             {
                 size_t pos = 0;
                 while (pos < table.columns.size() && table.columns[pos].name != column.name)
@@ -307,16 +553,32 @@ protected:
             return {};
 
         size_t count = std::min<UInt64>(max_block_size, rows - offset);
-        Columns res;
-        res.reserve(columns.size());
-        for (const auto & column : columns)
-            res.push_back(column->cut(offset, count));
+        Block block;
+        size_t read_bytes = 0;
+        for (size_t i = 0; i < columns.size(); ++i)
+        {
+            const auto & column = source_header.getByPosition(i);
+            block.insert({columns[i]->cut(offset, count), column.type, column.name});
+            read_bytes += block.getByPosition(i).column->byteSize();
+        }
         offset += count;
-        return Chunk(std::move(res), count);
+
+        /// All columns are loaded already, so the filter has nothing to read.
+        size_t num_rows = count;
+        bool has_rows = executeSourceFilter(filter, block, num_rows, [](const NamesAndTypesList &) {}, [](IColumnFilterView, size_t) {});
+
+        progress(count, read_bytes);
+
+        if (!has_rows)
+            return Chunk();
+        return Chunk(getColumnsOfHeader(block, header), num_rows);
     }
 
 private:
+    /// The columns of the table that the query asked for, and what the source gives: these columns as the filter leaves them.
+    Block source_header;
     Block header;
+    SourceFilter filter;
     String path;
     size_t max_block_size;
     bool loaded = false;
@@ -337,7 +599,12 @@ public:
         size_t max_block_size_,
         size_t num_streams_)
         : SourceStepWithFilter(
-            std::make_shared<const Block>(storage_snapshot_->getSampleBlockForColumns(column_names_)),
+            /// The query can have `PREWHERE` and the filter of a row policy already. The sources calculate them,
+            /// so what the step gives is the columns as they leave them.
+            std::make_shared<const Block>(SourceStepWithFilter::applyPrewhereActions(
+                storage_snapshot_->getSampleBlockForColumns(column_names_),
+                query_info_.row_level_filter,
+                query_info_.prewhere_info)),
             column_names_,
             query_info_,
             storage_snapshot_,
@@ -353,6 +620,16 @@ public:
     void applyFilters(ActionDAGNodes added_filter_nodes) override
     {
         SourceStepWithFilter::applyFilters(std::move(added_filter_nodes));
+
+        /// The sources calculate `PREWHERE` and the filter of a row policy, and they start as soon as the query is run.
+        /// So the sets of the conditions like `k IN (SELECT ...)` are made here, as `ReadFromMemoryStorageStep` does it
+        /// and for the reasons that it tells: the step of the plan that makes the sets is not always done before a source reads.
+        if (query_info.row_level_filter)
+            VirtualColumnUtils::buildSetsForDAG(query_info.row_level_filter->actions, context);
+        if (query_info.prewhere_info)
+            VirtualColumnUtils::buildSetsForDAG(query_info.prewhere_info->prewhere_actions, context);
+        filters_applied = true;
+
         if (!filter_actions_dag)
             return;
 
@@ -382,22 +659,35 @@ public:
         }
     }
 
+    /// The conditions of `WHERE` that the optimizer moves to `PREWHERE` come here, after `applyFilters`.
+    void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override
+    {
+        SourceStepWithFilter::updatePrewhereInfo(prewhere_info_value);
+
+        /// Their sets are made here then, apart from the ones of `GLOBAL IN`: see `ReadFromMemoryStorageStep::updatePrewhereInfo`.
+        if (filters_applied && query_info.prewhere_info)
+            VirtualColumnUtils::buildSetsForDAGExcludingGlobalIn(query_info.prewhere_info->prewhere_actions, context);
+    }
+
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override
     {
         locate();
         const Block & header = *getOutputHeader();
+        Block source_header = storage_snapshot->getSampleBlockForColumns(required_source_columns);
+        SourceFilter filter = makeSourceFilter(source_header);
 
         Pipe pipe;
         if (location->form == TableForm::Flat)
         {
-            pipe = Pipe(std::make_shared<KDBFlatSource>(header, location->path, max_block_size));
+            pipe = Pipe(std::make_shared<KDBFlatSource>(source_header, header, std::move(filter), location->path, max_block_size));
         }
         else
         {
             /// Every source opens the files that it reads, so there is no use of more sources than partitions,
             /// unless the table is one directory that all sources read.
             auto state = std::make_shared<ReadState>(
-                std::move(*location), header, max_block_size, configuration.max_repeated_objects_size, row_selector);
+                std::move(*location), source_header, header, std::move(filter), max_block_size,
+                configuration.max_repeated_objects_size, row_selector);
             location.reset();
 
             Pipes pipes;
@@ -415,6 +705,65 @@ public:
     }
 
 private:
+    /// What the sources calculate themselves: see `SourceFilter`.
+    [[nodiscard]] SourceFilter makeSourceFilter(const Block & source_header) const
+    {
+        SourceFilter res;
+        ExpressionActionsSettings actions_settings(context);
+
+        /// The filter of a row policy is the first, so that the conditions of the query are never calculated
+        /// for the rows that the policy hides.
+        if (query_info.row_level_filter)
+        {
+            const auto & row_level_filter = *query_info.row_level_filter;
+            res.steps.push_back({
+                .actions = std::make_shared<ExpressionActions>(row_level_filter.actions.clone(), actions_settings),
+                .filter_column_name = row_level_filter.column_name,
+                .remove_filter_column = row_level_filter.do_remove_column,
+                .input_columns = {},
+            });
+        }
+
+        if (query_info.prewhere_info)
+        {
+            /// A function whose result depends on the rows that it is calculated for (`rowNumberInBlock`, `rand`)
+            /// has to see all rows, and not only the ones that the conditions before it left: such a `PREWHERE` is one step.
+            PrewhereExprInfo prewhere_steps;
+            if (context->getSettingsRef()[Setting::enable_multiple_prewhere_read_steps]
+                && !query_info.prewhere_info->prewhere_actions.hasNonDeterministicOrStatefulFunctions()
+                && tryBuildPrewhereSteps(query_info.prewhere_info, actions_settings, prewhere_steps, /*force_short_circuit_execution=*/ false))
+            {
+                for (const auto & step : prewhere_steps.steps)
+                    res.steps.push_back({
+                        .actions = step->actions,
+                        .filter_column_name = step->filter_column_name,
+                        .remove_filter_column = step->remove_filter_column,
+                        .input_columns = {},
+                    });
+            }
+            else
+            {
+                const auto & prewhere_info = *query_info.prewhere_info;
+                res.steps.push_back({
+                    .actions = std::make_shared<ExpressionActions>(prewhere_info.prewhere_actions.clone(), actions_settings),
+                    .filter_column_name = prewhere_info.prewhere_column_name,
+                    .remove_filter_column = prewhere_info.remove_prewhere_column,
+                    .input_columns = {},
+                });
+            }
+        }
+
+        for (auto & step : res.steps)
+        {
+            const Names required_columns = step.actions->getRequiredColumns();
+            const NameSet required_names(required_columns.begin(), required_columns.end());
+            for (const auto & column : source_header)
+                if (required_names.contains(column.name))
+                    step.input_columns.emplace_back(column.name, column.type);
+        }
+        return res;
+    }
+
     /// The partitions are chosen by the conditions on the column of the partition, if the table has this column.
     void choosePartitions(const String & partition_column_name)
     {
@@ -471,6 +820,7 @@ private:
     size_t num_streams;
     std::optional<TableLocation> location;
     std::shared_ptr<const RowSelector> row_selector;
+    bool filters_applied = false;
 };
 
 class KDBSink final : public SinkToStorage
@@ -796,6 +1146,34 @@ void StorageKDB::read(
         column_names, query_info, storage_snapshot, context, configuration, max_block_size, num_streams));
 }
 
+IStorage::ColumnSizeByName StorageKDB::getColumnSizes(const Names & columns, bool) const
+{
+    /// A value of a fixed size takes its size, and a symbol is a position in a list of symbols.
+    /// A string or a list is a reference to another file, with the bytes of it there: it is not known how many,
+    /// and it is more than every value of a fixed size takes.
+    static constexpr UInt64 bytes_of_symbol = 8;
+    static constexpr UInt64 bytes_of_variable_size = 64;
+
+    const auto metadata = getInMemoryMetadataPtr(nullptr, false);
+    const auto & table_columns = metadata->getColumns();
+    ColumnSizeByName res;
+    for (const auto & name : columns)
+    {
+        auto column = table_columns.tryGetPhysical(name);
+        if (!column)
+            continue;
+
+        UInt64 bytes = bytes_of_variable_size;
+        if (column->type->lowCardinality())
+            bytes = bytes_of_symbol;
+        else if (DataTypePtr type = removeNullable(column->type); type->haveMaximumSizeOfValue())
+            bytes = type->getMaximumSizeOfValueInMemory();
+
+        res[name] = ColumnSize{.marks = 0, .data_compressed = bytes, .data_uncompressed = bytes};
+    }
+    return res;
+}
+
 SinkToStoragePtr StorageKDB::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, bool)
 {
     /// What is found here tells the columns that the query has to insert, and what cannot be inserted is refused before
@@ -1081,11 +1459,13 @@ An `INSERT` appends rows to the files of the columns, and creates the table, the
 
 - Only the files of the columns that a query needs are read, and only the partitions that the conditions on the column of the partition allow.
 - If a column has the attribute `s#` or `p#`, or the table has a key, only the rows that the conditions of the query can hold for are read: see [Sorted tables](#sorted-tables).
+- `PREWHERE` is supported, and the conditions of `WHERE` are moved to it as for a `MergeTree` table (the setting [optimize_move_to_prewhere](/reference/settings/session-settings/optimize-move-to-prewhere#optimize_move_to_prewhere)). The columns of a condition are read first, and the other columns of the query are read only for the rows that the condition holds for: if a few rows of a block of the table are left, only the pieces of the files with these rows are read, and if none is left, the other columns of the block are not read at all. The files of all columns of a query are still opened in every part of the table that is read: a file that is not there, is not a column, or has less rows than the table, and a list of symbols that is not there, fail the query whatever rows are left, so if a query fails does not depend on where its conditions are calculated. What is wrong with the rows that are not read is not found: a row that refers to a symbol that the list of symbols does not have, or a row of another type in a column of lists. The conditions on the columns that take less are calculated first, each for the rows that the previous ones left (the setting [enable_multiple_prewhere_read_steps](/reference/settings/session-settings/enable#enable_multiple_prewhere_read_steps)). A file does not tell what a column takes without being read, so the types tell it: a number takes its size, a symbol takes 8 bytes, a string or a list is taken for 64 bytes. The filter of a row policy is calculated the same way, before `PREWHERE`.
 - A table is read by several threads, and the rows of different parts of it come in any order. Use `ORDER BY`, or [max_threads](/reference/settings/session-settings/max-threads#max_threads) `= 1` to get the rows in the order of the table.
 - kdb+ appends to a list in a file without changing the number of the items in the header of the file: the lists of symbols and the logs of a tickerplant are such files. So in a file with a serialized list, what follows the items of the list is more items of it, and they are read. What follows an object of another kind, such as a table in one file, is not a part of it: the file is incorrect, and the query fails.
 - The rows of a column go up to the end of its file, unless an index of an attribute follows them. A file that ends in the middle of a row was cut, or something was added to it: a query that reads this column fails, and so does every query to the table if it is the first column, which tells the number of the rows. The same holds for the file of the values of a column of lists in the format of kdb+ before 3.6.
 - In a column with the attribute `p#` or `g#`, an index follows the rows, and both the header of the file and the index tell the number of the rows. A file where the two numbers differ is not read: a part of its index would be taken for rows, or a part of its rows would be left out. The index of `u#` does not tell the number of the rows, so the header alone tells where the rows of such a column end.
 - A compressed file is read by blocks, of the size that the file tells: a power of two from 4096 to 1048576 bytes, as kdb+ and ClickHouse write them. A file that tells another size of a block is not read.
+- A compressed file tells the size of its content itself. The memory is taken for the blocks that have been decompressed, not for that size: a small file that tells more than its blocks have is found at its first wrong block, also when it is read as a whole, as the list of symbols, the names of the columns and a table in one file are.
 - The files that kdb+ 3 and 4 and KDB-X write are read, compressed or not. The files in the format of kdb+ 2 are not supported, and an enumeration in the format of kdb+ before 3.6 is supported only if the name of its list of symbols is short, as `sym` is.
 
 ## Sorted tables {#sorted-tables}
@@ -1210,4 +1590,3 @@ SELECT max(price) FROM trade_by_sym WHERE date = '2024-01-02' AND sym = 'AAPL' A
 }
 
 }
-- A compressed file tells the size of its content itself. The memory is taken for the blocks that have been decompressed, not for that size: a small file that tells more than its blocks have is found at its first wrong block, also when it is read as a whole, as the list of symbols, the names of the columns and a table in one file are.

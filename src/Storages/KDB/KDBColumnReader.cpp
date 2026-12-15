@@ -485,13 +485,18 @@ ColumnPtr ColumnReader::readEnum(UInt64 offset, UInt64 count)
     return makeEnumColumn(count, "row", offset);
 }
 
+void ColumnReader::loadSymbols()
+{
+    if (info.layout != ColumnLayout::Enum || domain)
+        return;
+
+    domain = domains.get(pathToString(pathFromString(root) / info.enum_domain));
+    domain_positions.resize_fill(domain->size());
+}
+
 ColumnPtr ColumnReader::makeEnumColumn(UInt64 count, std::string_view what, UInt64 first)
 {
-    if (!domain)
-    {
-        domain = domains.get(pathToString(pathFromString(root) / info.enum_domain));
-        domain_positions.resize_fill(domain->size());
-    }
+    loadSymbols();
 
     /// The dictionary of the result has only the symbols that the rows have.
     const ColumnString & names = domain->getNames();

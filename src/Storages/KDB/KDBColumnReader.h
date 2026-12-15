@@ -95,6 +95,11 @@ public:
 
     [[nodiscard]] UInt64 rows() const { return num_rows; }
     [[nodiscard]] const ColumnKind & getKind() const { return kind; }
+
+    /// Finds the list of symbols of an enumeration. It is found when the first rows are read otherwise, so that the columns
+    /// of a table can be told without it. A source of a query calls this for every column that the query takes:
+    /// a list of symbols that is not there fails the query whatever rows it reads.
+    void loadSymbols();
     /// False if the content of the column does not tell the kind: it is a column of lists, and all of them are empty.
     [[nodiscard]] bool isKindTold() const { return kind_is_told; }
     /// The type of the columns that `read` returns.

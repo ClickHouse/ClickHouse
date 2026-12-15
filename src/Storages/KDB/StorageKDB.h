@@ -58,6 +58,16 @@ public:
 
     [[nodiscard]] bool supportsPartitionBy() const override { return true; }
 
+    /// The sources of a query calculate `PREWHERE` and the filter of a row policy, and read the other columns
+    /// only for the rows that pass.
+    [[nodiscard]] bool supportsPrewhere() const override { return true; }
+
+    /// What a row of the columns takes in the files, told by the types of the columns: nothing is read for it.
+    /// The sizes are only compared with each other, to choose the conditions of `WHERE` that are calculated
+    /// as `PREWHERE` and the order of them. The sizes of the columns of the table are not known without
+    /// looking at every partition, so the method without arguments tells nothing.
+    [[nodiscard]] ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override;
+
     std::optional<UInt64> totalRows(ContextPtr query_context) const override;
 
     /// Makes the configuration out of the arguments of the table engine or of the table function: `path[, table]`.

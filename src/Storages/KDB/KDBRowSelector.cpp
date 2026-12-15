@@ -47,10 +47,6 @@ namespace
 /// A look at a row is a read of a small piece of a file, so the rows are not searched down to one.
 constexpr UInt64 max_rows_without_search = 8192;
 
-/// The rows between two ranges of rows to read are read as well if they are not more than this many:
-/// to start reading at another place of every file takes as long as reading this many rows.
-constexpr UInt64 max_rows_between_ranges = 512;
-
 /// True if the row of a column that is read from a file is a null of kdb+.
 bool isNull(const IColumn & column, size_t row)
 {

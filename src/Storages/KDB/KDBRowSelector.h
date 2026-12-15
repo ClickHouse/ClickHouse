@@ -32,6 +32,10 @@ struct RowRange
 /// In the order of the table, and apart from each other.
 using RowRanges = VectorWithMemoryTracking<RowRange>;
 
+/// The rows between two ranges of rows to read are read as well if they are not more than this many:
+/// to start reading at another place of every file takes as long as reading this many rows.
+constexpr UInt64 max_rows_between_ranges = 512;
+
 /** Tells for which rows of a table the conditions of a query can hold, so that only these rows are read. What tells it:
   * - the attribute `s#` of a column: the values of the column do not decrease;
   * - the attribute `p#` of a column: the rows with the same value are together, and the file of the column has an index of them;
