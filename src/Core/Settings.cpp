@@ -5052,7 +5052,7 @@ Memory consumption is also restricted by the parameters [`max_memory_usage_for_u
 and [`max_server_memory_usage`](/reference/settings/server-settings/settings/max-server-memory-usage#max_server_memory_usage).
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the global level.
+It represents the soft memory limit when the hard limit is reached on the user level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
@@ -5078,7 +5078,7 @@ SELECT getSetting('max_memory_usage_for_user');
 ```
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator_for_user, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the user level.
+It represents the soft memory limit when the hard limit is reached on the global level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
@@ -5633,7 +5633,7 @@ Use buffering before merging while reading in order of primary key. It increases
 )", 0, \
         {"24.7", false, true, "Use buffering before merging while reading in order of primary key"}) \
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
-Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, there is no limit by bytes, and every stream reads ahead only a couple of blocks.
+Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(

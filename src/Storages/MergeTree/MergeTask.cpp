@@ -56,6 +56,7 @@
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/RowsSourcesTemporaryFile.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyMergedIndex.h>
 #include <fmt/ranges.h>
 #include <Common/DimensionalMetrics.h>
 #include <Common/ErrorCodes.h>
@@ -722,6 +723,18 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     global_ctx->storage_columns = global_ctx->metadata_snapshot->getColumns().getAllPhysical();
     global_ctx->virtual_columns = global_ctx->metadata_snapshot->virtuals.getSampleBlock(VirtualsKind::All, VirtualsMaterializationPlace::Reader).getNamesAndTypesList();
 
+    /// The input filter, the row map and the commit's late-kill diff read the sources' bitmaps at
+    /// the merge transaction's snapshot, so a kill committed after it began is a late kill. A projection
+    /// sub-merge's metadata has no unique key.
+    global_ctx->is_unique_key_merge = global_ctx->metadata_snapshot->hasUniqueKey();
+
+    if (global_ctx->is_unique_key_merge)
+    {
+        if (!global_ctx->txn)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "UNIQUE KEY merge into {} has no transaction", global_ctx->future_part->name);
+        global_ctx->delete_bitmap_snapshot = global_ctx->data->makeDeleteBitmapSnapshot(global_ctx->txn);
+    }
+
     ctx->need_remove_expired_values = false;
     ctx->force_ttl = false;
 
@@ -1378,8 +1391,12 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
                     ctx->ttl_skip_flags = std::make_shared<TemporaryDataBuffer>(
                         global_ctx->context->getTempDataOnDisk()->childScope({CurrentMetrics::TemporaryFilesForMerge}));
 
+                const bool has_bitmap_dead_rows = global_ctx->is_unique_key_merge
+                    && std::ranges::any_of(global_ctx->future_part->parts,
+                        [&](const auto & part) { return !global_ctx->delete_bitmap_snapshot->bitmapAt(part->info)->empty(); });
+
                 /// The merging algorithm writes `merged_rows_sources`; `finalizeRowsSources` rewrites it into the final file.
-                if (global_ctx->vertical_lightweight_delete || ctx->ttl_skip_flags)
+                if (global_ctx->vertical_lightweight_delete || ctx->ttl_skip_flags || has_bitmap_dead_rows)
                     ctx->merged_rows_sources = std::make_shared<RowsSourcesOnTemporaryDisk>(global_ctx->context->getTempDataOnDisk());
             }
 
@@ -1640,6 +1657,11 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 {
     const auto & metadata = *global_ctx.metadata_snapshot;
     const auto mode = global_ctx.merging_params.mode;
+
+    /// The UNIQUE KEY input filter skips bitmap-dead rows, so projections and
+    /// minmax indexes must be rebuilt from the merge output, not inherited.
+    if (global_ctx.is_unique_key_merge)
+        return RowsReduction::Any;
 
     /// Rows are reduced in cases such as TTL expiration, cleanup merges, deduplication,
     /// or special merge modes like Collapsing/Replacing. Then projections and minmax indexes need to be updated.
@@ -2382,7 +2404,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::finalizeRowsSources() const
         return false;
 
     /// `rows_sources` gets the rows dropped outside the merging algorithm that the gather stage still reads: lightweight-deleted
-    /// rows when it reads without the mask, and the rows `TTLTransform` drops.
+    /// rows when it reads without the mask, the rows a delete bitmap kills, and the rows `TTLTransform` drops.
     Stopwatch watch;
     const size_t num_kept_row_sources = rewriteRowsSources(
         *ctx->merged_rows_sources->getTemporaryFileForReading(RowsSourcesTemporaryFile::FILE_ID),
@@ -3029,7 +3051,8 @@ bool MergeTask::MergeProjectionsStage::executeProjections() const
     }
 
     /// Release offset mapping when all projections with _part_offset has been merged.
-    if (global_ctx->merged_part_offsets && !(*ctx->projections_iterator)->global_ctx->merged_part_offsets)
+    if (global_ctx->merged_part_offsets && !(*ctx->projections_iterator)->global_ctx->merged_part_offsets
+        && !global_ctx->is_unique_key_merge)
         global_ctx->merged_part_offsets->clear();
 
     const auto & projection_name = (*ctx->projections_iterator)->global_ctx->future_part->name;
@@ -3089,6 +3112,20 @@ bool MergeTask::MergeProjectionsStage::finalizeProjectionsAndWholeMerge() const
         auto part = task->takeResultPart();
         part->getDataPartStorage().commitTransaction();
         global_ctx->new_data_part->addProjectionPart(part->name, std::move(part));
+    }
+
+    /// Before `finalizePart`, so the dense index's checksum lands in `checksums.txt`, as on INSERT.
+    if (global_ctx->is_unique_key_merge && global_ctx->rows_written > 0)
+    {
+        writeDenseIndexOnMerge(
+            global_ctx->future_part->parts,
+            *global_ctx->delete_bitmap_snapshot,
+            assert_cast<const MergedPartOffsets &>(*global_ctx->merged_part_offsets),
+            global_ctx->new_data_part->getDataPartStorage(),
+            global_ctx->data->getContext(),
+            *global_ctx->data_settings,
+            global_ctx->gathered_data.checksums,
+            ctx->need_sync);
     }
 
     if (global_ctx->chosen_merge_algorithm != MergeAlgorithm::Vertical)
@@ -3339,7 +3376,8 @@ bool MergeTask::MergeTextIndexStage::finalize() const
     if (global_ctx->parent_part)
         return false;
 
-    if (global_ctx->merged_part_offsets && global_ctx->projections_to_merge.empty())
+    /// A unique-key merge still needs the mapping at its commit.
+    if (global_ctx->merged_part_offsets && global_ctx->projections_to_merge.empty() && !global_ctx->is_unique_key_merge)
         global_ctx->merged_part_offsets->clear();
 
     if (global_ctx->temporary_text_index_storage)
@@ -3482,6 +3520,12 @@ void MergeTask::cancel() noexcept
         tryUndoTransaction(part->getDataPartStorage());
         part->removeIfNeeded();
     }
+}
+
+const MergedPartOffsets & MergeTask::getUniqueKeyMergedPartOffsets() const
+{
+    chassert(global_ctx->merged_part_offsets);
+    return assert_cast<const MergedPartOffsets &>(*global_ctx->merged_part_offsets);
 }
 
 void tryUndoTransaction(IDataPartStorage & storage) noexcept
@@ -4029,6 +4073,16 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         }
     }
 
+    /// A unique-key merge maps the rows killed after its snapshot onto the merged part through it.
+    /// Its reader drops the rows dead at the snapshot, so every row it reads survives the merge.
+    if (global_ctx->is_unique_key_merge)
+    {
+        chassert(global_ctx->merged_part_offsets == nullptr);
+        chassert(std::find(merging_column_names.begin(), merging_column_names.end(), "_part_index") == merging_column_names.end());
+        global_ctx->merged_part_offsets = std::make_shared<MergedPartOffsets>(global_ctx->future_part->parts.size());
+        merging_column_names.push_back("_part_index");
+    }
+
     /// Text indexes need the recorded mapping, which also serves projections of a merge without a sorting key.
     if (!global_ctx->rebuild_text_indexes
         && !global_ctx->text_indexes_to_merge.empty()
@@ -4054,12 +4108,20 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::createMergedStream() const
         if (part->getMarksCount() == 0)
             LOG_TRACE(ctx->log, "Part {} is empty", part->name);
 
+        RangesInDataPart part_ranges(part, nullptr, i, part_starting_offset);
+        if (global_ctx->is_unique_key_merge)
+        {
+            part_ranges.delete_bitmap = global_ctx->delete_bitmap_snapshot->bitmapAt(part->info);
+            /// The reader drops these rows, so the merging algorithm writes no row source for them.
+            *global_ctx->input_rows_filtered += part_ranges.delete_bitmap->cardinality();
+        }
+
         createReadFromPartStep(
             MergeTreeSequentialSourceType::Merge,
             *plan_for_part,
             *global_ctx->data,
             global_ctx->storage_snapshot,
-            RangesInDataPart(part, nullptr, i, part_starting_offset),
+            std::move(part_ranges),
             global_ctx->alter_conversions[i],
             global_ctx->merged_part_offsets,
             merging_column_names,
