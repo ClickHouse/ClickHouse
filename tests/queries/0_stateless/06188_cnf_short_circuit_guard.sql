@@ -37,6 +37,12 @@ SETTINGS convert_query_to_cnf = 1, short_circuit_function_evaluation = 'force_en
 SELECT x FROM data GROUP BY x HAVING (x != 0 AND intDiv(10, x) > 1) OR x = 0 ORDER BY x
 SETTINGS convert_query_to_cnf = 0, short_circuit_function_evaluation = 'force_enable';
 
+SELECT 'a nondeterministic function in the first conjunct';
+SELECT number FROM numbers(10) WHERE (blockSize() = 10 AND number < 3) OR number >= 7 ORDER BY number
+SETTINGS convert_query_to_cnf = 1, max_block_size = 100, max_threads = 1;
+SELECT number FROM numbers(10) WHERE (blockSize() = 10 AND number < 3) OR number >= 7 ORDER BY number
+SETTINGS convert_query_to_cnf = 0, max_block_size = 100, max_threads = 1;
+
 DROP TEMPORARY TABLE data;
 CREATE TEMPORARY TABLE data (id UInt8, x Int32, s String) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO data VALUES (1, -3, 'bad'), (2, 0, 'true'), (3, 5, 'false');

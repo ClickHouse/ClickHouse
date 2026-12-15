@@ -742,11 +742,11 @@ bool isLogicalFunctionName(std::string_view name)
     return name == "and" || name == "or" || name == "not";
 }
 
-/// The same test as `mustFollowPrecedingConditions` in MergeTreeWhereOptimizer.cpp. A function is guarded when the filter
-/// runs it only on the rows that the atoms written before it pass: every function of a conjunct of the top-level `and` after
-/// the first one (they are filtered one after another), and in the first conjunct the functions that short-circuit evaluation
-/// executes lazily. The CNF puts the atoms in another order, so it can run the first atom on fewer rows and any other atom on
-/// more rows.
+/// The CNF puts the atoms in another order, so it can run any atom on fewer or on more rows than the filter as written.
+/// A stateful, side-effecting or query-nondeterministic function anywhere in the filter therefore keeps it as written.
+/// A function that can throw keeps it only when it is guarded and not in the first atom: it is in a conjunct of the top-level
+/// `and` after the first one (they are filtered one after another), or short-circuit evaluation executes it lazily in the
+/// first one (the laziness of `mustFollowPrecedingConditions` in MergeTreeWhereOptimizer.cpp).
 bool conversionCanChangeEvaluatedRows(const QueryTreeNodePtr & filter, ShortCircuitFunctionEvaluation short_circuit_function_evaluation)
 {
     enum class Laziness : uint8_t
@@ -803,9 +803,9 @@ bool conversionCanChangeEvaluatedRows(const QueryTreeNodePtr & filter, ShortCirc
         const bool lazy = laziness == Laziness::ALL
             || (laziness == Laziness::BY_FUNCTION && (has_lazy_child || function->isSuitableForShortCircuitArgumentsExecution(arguments)));
 
-        if (lazy && !isLogicalFunctionName(function_node->getFunctionName())
+        if (!isLogicalFunctionName(function_node->getFunctionName())
             && (function->isStateful() || function->hasObservableSideEffects() || !function->isDeterministicInScopeOfQuery()
-                || (!is_first_atom && function->canThrow(arguments))))
+                || (lazy && !is_first_atom && function->canThrow(arguments))))
             result = true;
 
         return lazy;
@@ -873,7 +873,7 @@ void optimizeNode(QueryTreeNodePtr & node, const TableExpressionNodes & table_ex
     if (containsCorrelatedSubquery(node))
         return;
 
-    /// The written order guards a function that can throw or must run on exactly the same rows, so keep it.
+    /// The CNF could run a guarded function that can throw, or a stateful, side-effecting or nondeterministic one, on other rows.
     if (conversionCanChangeEvaluatedRows(node, settings[Setting::short_circuit_function_evaluation]))
         return;
 

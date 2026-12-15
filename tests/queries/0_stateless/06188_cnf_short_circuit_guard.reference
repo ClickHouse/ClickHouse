@@ -22,6 +22,19 @@ HAVING
 5
 0
 5
+a nondeterministic function in the first conjunct
+0
+1
+2
+7
+8
+9
+0
+1
+2
+7
+8
+9
 MergeTree, WHERE
 1
 2
