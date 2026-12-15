@@ -33,7 +33,7 @@ CREATE MATERIALIZED VIEW $db.mv_none ENGINE = MergeTree ORDER BY id
 SQL SECURITY NONE
 AS SELECT id, ''::String AS secret FROM $db.src;
 GRANT ALTER VIEW MODIFY QUERY, ALTER VIEW MODIFY SQL SECURITY, ALTER DELETE, SELECT ON $db.mv TO $author;
-GRANT ALTER VIEW MODIFY QUERY, ALTER VIEW MODIFY SQL SECURITY, ALTER DELETE, SELECT ON $db.mv_none TO $author;
+GRANT ALTER VIEW MODIFY QUERY, ALTER VIEW MODIFY SQL SECURITY, ALTER MODIFY COMMENT, ALTER DELETE, SELECT ON $db.mv_none TO $author;
 "
 
 # Prints the error code the statement failed with, or `accepted` when it succeeded.
@@ -64,6 +64,10 @@ run 'split, no error' "ALTER TABLE $db.mv MODIFY QUERY SELECT id, ''::String AS 
 run 'together       ' "ALTER TABLE $db.mv MODIFY QUERY SELECT id, ''::String AS secret FROM $db.src WHERE 1, MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
 echo -n 'applied         '
 ${CLICKHOUSE_CLIENT} --query "SELECT as_select LIKE '%WHERE 1%' AND position(create_table_query, '$author') > 0 FROM system.tables WHERE database = '$db' AND name = 'mv'"
+# A command that changes the definition of the view in between keeps the two in one step.
+run 'with comment   ' "ALTER TABLE $db.mv_none MODIFY QUERY SELECT id, ''::String AS secret FROM $db.src WHERE 1, MODIFY COMMENT 'c', MODIFY SQL SECURITY DEFINER DEFINER = CURRENT_USER"
+echo -n 'applied comment '
+${CLICKHOUSE_CLIENT} --query "SELECT as_select LIKE '%WHERE 1%' AND position(create_table_query, '$author') > 0 AND comment = 'c' FROM system.tables WHERE database = '$db' AND name = 'mv_none'"
 
 ${CLICKHOUSE_CLIENT} --query "
 DROP TABLE $db.mv SYNC;
