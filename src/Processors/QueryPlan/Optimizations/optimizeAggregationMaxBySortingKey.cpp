@@ -160,7 +160,7 @@ static bool hasFunctionCall(const ASTPtr & ast)
 /// be present, which keeping at least one granule per run guarantees.
 static bool dependsOnlyOnDistinctValues(const String & function_name)
 {
-    static const std::unordered_set<String> names{
+    static const UnorderedSetWithMemoryTracking<String> names{
         "min", "max", "any", "uniq", "uniqExact", "uniqCombined", "uniqCombined64", "uniqHLL12", "uniqTheta",
         "groupUniqArray", "groupBitOr", "groupBitAnd", "sumDistinct", "avgDistinct"};
     return names.contains(function_name);
