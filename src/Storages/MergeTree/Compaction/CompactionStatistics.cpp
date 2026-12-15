@@ -377,12 +377,15 @@ std::optional<UInt64> boundRegroupedSkipIndexData(
 /// An index some source part lacks is materialized by this merge with an unknown volume, and the sizes of a projection part are calculated
 /// against the parent table's indexes, so both are priced at the worst case, and so is a merge that applies
 /// patch parts (they carry no skip indexes, so passing them in `source_parts` disables the cap). Pass empty `source_parts` when no source part represents the
-/// written index (a rebuilt projection).
+/// written index (a rebuilt projection). `output_uncompressed_bytes` is the uncompressed volume the merge writes,
+/// which exceeds the source parts' columns when the merge synthesizes values (columns added by `ALTER ADD COLUMN`
+/// that some source part lacks): the writer computes the adaptive granularity from the output block.
 UInt64 estimatePackedSkipIndexAccumulators(
     const StorageMetadataPtr & metadata_snapshot,
     const MergeTreeSettings & settings,
     const ContextPtr & context,
     const MergeTreeDataPartsVector & source_parts,
+    UInt64 output_uncompressed_bytes,
     UInt64 compress_block_size)
 {
     const UInt64 spill_threshold = settings[MergeTreeSetting::packed_skip_index_max_bytes];
@@ -412,7 +415,8 @@ UInt64 estimatePackedSkipIndexAccumulators(
             rows = saturatingAdd(rows, part->rows_count);
             uncompressed_bytes = saturatingAdd(uncompressed_bytes, part->getTotalColumnsSize().data_uncompressed);
         }
-        output_granules = std::max(source_granules, estimateOutputGranules(rows, uncompressed_bytes, settings));
+        output_granules = std::max(
+            source_granules, estimateOutputGranules(rows, std::max(uncompressed_bytes, output_uncompressed_bytes), settings));
     }
     const auto scale_to_output_granules = [&](UInt64 source_bytes) -> UInt64
     {
@@ -2516,6 +2520,10 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     UInt64 multipart_written_bytes = sum_input_bytes_uncompressed;
     if (__builtin_add_overflow(multipart_written_bytes, default_filled_value_bytes, &multipart_written_bytes))
         multipart_written_bytes = std::numeric_limits<UInt64>::max();
+    /// The uncompressed volume of the output blocks, including the synthesized values above. The writer computes
+    /// the adaptive granularity from the output blocks, so the granule counts of the marks and the skip indexes
+    /// follow this volume, not the source columns alone.
+    const UInt64 output_uncompressed_bytes = multipart_written_bytes;
 
     /// Every writer stream is TWO buffer chains, not one: MergeTreeWriterStream eagerly creates the data
     /// chain (plain_file / compressor) AND the marks chain (marks_file / marks_compressor), and on object
@@ -2542,7 +2550,7 @@ static UInt64 estimateNeededMemoryForMergeImpl(
         return saturatingStreamsTimesBuffer(saturatingStreamsTimesBuffer(granules, MARK_BYTES_ON_DISK), marks_per_granule);
     };
     const bool output_is_compact = future_part.part_format.part_type != MergeTreeDataPartType::Wide;
-    const UInt64 output_granules = estimateOutputGranules(sum_rows, sum_input_bytes_uncompressed, settings);
+    const UInt64 output_granules = estimateOutputGranules(sum_rows, output_uncompressed_bytes, settings);
     size_t output_marks_per_granule = 1;
     if (output_is_compact)
     {
@@ -3406,7 +3414,8 @@ static UInt64 estimateNeededMemoryForMergeImpl(
     /// disables the cap by the source parts' index bytes for a merge that applies patches.
     output_memory = saturatingAdd(
         output_memory,
-        estimatePackedSkipIndexAccumulators(metadata_snapshot, settings, context, source_and_patch_parts, skip_index_block_size));
+        estimatePackedSkipIndexAccumulators(
+            metadata_snapshot, settings, context, source_and_patch_parts, output_uncompressed_bytes, skip_index_block_size));
 
     /// The primary index is one more writer chain held for the whole merge: `MergedBlockOutputStream`
     /// rewrites the primary key, and `MergeTreeDataPartWriterOnDisk::initPrimaryIndex` opens the `primary`
@@ -3953,7 +3962,8 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                     saturatingStreamsTimesBuffer(
                         projection_skip_index_streams, eager_stream_buffers_with_marks(projection_skip_index_block_size)),
                     estimatePackedSkipIndexAccumulators(
-                        projection.metadata, settings, context, /*source_parts=*/ {}, projection_skip_index_block_size));
+                        projection.metadata, settings, context, /*source_parts=*/ {}, projection_uncompressed_bytes,
+                        projection_skip_index_block_size));
                 /// A packed parent part gives every projection its own packed storage
                 /// (DataPartStorageOnDiskPacked::getProjection), with its own PackedFilesWriter: the temporary
                 /// projection parts and the read-back result are buffered in an archive of their own while
