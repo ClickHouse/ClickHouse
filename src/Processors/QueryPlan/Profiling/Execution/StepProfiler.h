@@ -55,7 +55,9 @@ public:
     [[nodiscard]] UInt64 getExecutionStartNs() const { return execution_start_ns.load(std::memory_order_acquire); }
 
     [[nodiscard]] bool needCollectWorkIntervals() const;
-    /// Whether the executor updates the wall clock of a stage, `findClockForStep`, on every processor call.
+    /// Whether the executor updates the wall clock of a stage, `findClockForStep`, and times each processor
+    /// on every processor call. Without it, processors are timed only if something else needs it, such as
+    /// `processors_profile_log`, and the time of each processor is 0 otherwise.
     [[nodiscard]] bool needTimeStages() const { return time_stages; }
     void addWorkIntervals(WorkIntervals intervals);
     WorkIntervalsPerThread extractWorkIntervals(UInt64 rebase_origin_ns);

@@ -71,7 +71,8 @@ struct CollectedStatistics
     bool work_intervals = false;
     /// The extra bookkeeping in joins behind the matched rows metrics that cannot be derived.
     bool join_matches = false;
-    /// The wall-clock time of each stage, `WallClockTimeNs`, updated on every processor call.
+    /// The time of each stage, its wall clock `WallClockTimeNs` and that of each processor `ProcessorTimeNs`,
+    /// updated on every processor call.
     bool stage_time = false;
 };
 

@@ -88,9 +88,11 @@ void StepProfiler::addProcessors(const Processors & processors)
     for (const auto & processor : processors)
     {
         const UInt64 step_id = processor->getQueryPlanStepIndex();
-        const UInt64 elapsed_ns = processor->getElapsedNs();
-        if (step_id == PlanStepIndex::NONE || elapsed_ns == 0)
+        /// A processor that did work counts even if it was not timed; its time is 0 then.
+        if (step_id == PlanStepIndex::NONE || processor->getNumExecutedJobs() == 0)
             continue;
+
+        const UInt64 elapsed_ns = processor->getElapsedNs();
 
         auto & time = processors_elapsed_times[{step_id, processor->getQueryPlanStepGroup()}];
         if (time.sampled_times_ns.size() < ProcessorsElapsedTime::max_sampled_times)
