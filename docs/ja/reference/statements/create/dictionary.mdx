@@ -46,19 +46,21 @@ SOURCE(SOURCE_NAME([param1 value1 ... paramN valueN]))
 LAYOUT(LAYOUT_NAME([param_name param_value]))
 LIFETIME({MIN min_val MAX max_val | max_val})
 SETTINGS(setting_name = setting_value, setting_name = setting_value, ...)
+[DEFINER = { user | CURRENT_USER }] [SQL SECURITY { DEFINER | NONE }]
 COMMENT 'Comment'
 ```
 
-| 句                                                                    | 説明                                                                       |
-| -------------------------------------------------------------------- | ------------------------------------------------------------------------ |
-| [Attributes](/ja/reference/statements/create/dictionary/attributes)     | Dictionary の属性は、テーブルのカラムと同様に指定します。必須のプロパティは type のみで、それ以外はデフォルト値を設定できます。 |
-| PRIMARY KEY                                                          | Dictionary のルックアップに使用するキーカラムを定義します。layout に応じて、1 つ以上の属性をキーとして指定できます。     |
-| [`SOURCE`](/ja/reference/statements/create/dictionary/sources/overview) | Dictionary のデータソース (例: ClickHouse テーブル、HTTP、PostgreSQL) を定義します。          |
-| [`LAYOUT`](/ja/reference/statements/create/dictionary/layouts/overview) | Dictionary をメモリ内でどのように格納するかを制御します (例: `FLAT`、`HASHED`、`CACHE`) 。         |
-| [`LIFETIME`](/ja/reference/statements/create/dictionary/lifetime)       | Dictionary の更新間隔を設定します。                                                  |
-| [`ON CLUSTER`](/ja/reference/statements/distributed-ddl)                | クラスター上に Dictionary を作成します。省略可能です。                                        |
-| `SETTINGS`                                                           | Dictionary に対する追加設定です。省略可能です。                                            |
-| `COMMENT`                                                            | Dictionary にテキストコメントを追加します。省略可能です。                                       |
+| 句                                                                    | 説明                                                                                                                                                                            |
+| -------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [属性](/ja/reference/statements/create/dictionary/attributes)     | Dictionary の属性は、テーブルのカラムと同様に指定します。必須のプロパティは type のみで、それ以外はデフォルト値を設定できます。                                                                                                      |
+| PRIMARY KEY                                                          | Dictionary のルックアップに使用するキーカラムを定義します。レイアウト に応じて、1 つ以上の属性をキーとして指定できます。                                                                                                          |
+| [`SOURCE`](/ja/reference/statements/create/dictionary/sources/overview) | Dictionary のデータソース (例: ClickHouse テーブル、HTTP、PostgreSQL) を定義します。                                                                                                               |
+| [`LAYOUT`](/ja/reference/statements/create/dictionary/layouts/overview) | Dictionary をメモリ内でどのように格納するかを制御します (例: `FLAT`、`HASHED`、`CACHE`) 。                                                                                                              |
+| [`LIFETIME`](/ja/reference/statements/create/dictionary/lifetime)       | Dictionary の更新間隔を設定します。                                                                                                                                                       |
+| [`ON CLUSTER`](/ja/reference/statements/distributed-ddl)                | クラスター上に Dictionary を作成します。省略可能です。                                                                                                                                             |
+| `SETTINGS`                                                           | Dictionary に対する追加設定です。省略可能です。                                                                                                                                                 |
+| `DEFINER`, `SQL SECURITY`                                            | `user` と `password` を指定せずに同一サーバー上の [ClickHouse ソース](/ja/reference/statements/create/dictionary/sources/clickhouse#sql-security) を使用する場合に、ソースの読み取り時にどのユーザーの権限を使用するかを設定します。省略可能です。 |
+| `COMMENT`                                                            | Dictionary にテキストコメントを追加します。省略可能です。                                                                                                                                            |
 
 ## 設定ファイルを使用したDictionaryの作成 {#creating-a-dictionary-with-a-configuration-file}
 

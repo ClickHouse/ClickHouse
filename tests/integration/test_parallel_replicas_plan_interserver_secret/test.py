@@ -66,6 +66,30 @@ def test_plan_fragment_over_cluster_without_secret():
         settings={**PLAN_BASED_SETTINGS, "cluster_for_parallel_replicas": "without_secret"},
     )
     assert "SUPPORT_IS_DISABLED" in error
+    # The replica names what a plan fragment of parallel replicas needs, and for which cluster.
+    assert "A plan fragment of parallel replicas is accepted only from a server of a cluster with a `secret`" in error
+    assert "for the cluster `without_secret`" in error
+
+
+def test_plan_fragment_of_distributed_table():
+    # A `Distributed` table reads with the replicas of its own cluster, so it is that cluster that needs the `secret`.
+    node1.query("CREATE TABLE IF NOT EXISTS t_dist_without_secret AS t ENGINE = Distributed(without_secret, default, t)")
+    node1.query("CREATE TABLE IF NOT EXISTS t_dist_with_secret AS t ENGINE = Distributed(with_secret, default, t)")
+
+    error = node1.query_and_get_error(
+        "SELECT sum(key) FROM t_dist_without_secret",
+        settings={**PLAN_BASED_SETTINGS, "cluster_for_parallel_replicas": "with_secret"},
+    )
+    assert "SUPPORT_IS_DISABLED" in error
+    assert "for the cluster `without_secret`" in error
+
+    assert (
+        node1.query(
+            "SELECT sum(key) FROM t_dist_with_secret",
+            settings={**PLAN_BASED_SETTINGS, "cluster_for_parallel_replicas": "without_secret"},
+        ).strip()
+        == str(sum(range(100000)))
+    )
 
 
 def test_plan_from_client():
@@ -74,3 +98,4 @@ def test_plan_from_client():
         settings={"serialize_query_plan": 1},
     )
     assert "SUPPORT_IS_DISABLED" in error
+    assert "Reading of QueryPlan packet from a client is disabled" in error
