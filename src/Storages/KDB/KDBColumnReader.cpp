@@ -767,14 +767,21 @@ std::optional<ColumnKind> ColumnReader::inferArenaKind(UInt64 slot, size_t depth
         return {};
 
     /// Any item can be the one that tells: the items before it can be empty lists without a type.
+    /// The items are read by portions: the number of them is what the file tells, a list can refer to a list
+    /// that takes the same bytes of the file, and every level of the lists keeps what it has read.
+    constexpr UInt64 items_in_portion = 8192;
     PODArray<char> slots;
-    companion->readTo(slots, object.data_offset, object.count * 8);
-    for (size_t i = 0; i < object.count; ++i)
+    for (UInt64 first = 0; first < object.count; first += items_in_portion)
     {
-        if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(slots.data() + i * 8), depth + 1, lists_without_kind))
+        size_t items = std::min(items_in_portion, object.count - first);
+        companion->readTo(slots, object.data_offset + first * 8, items * 8);
+        for (size_t i = 0; i < items; ++i)
         {
-            ++res->depth;
-            return res;
+            if (auto res = inferArenaKind(unalignedLoadLittleEndian<UInt64>(slots.data() + i * 8), depth + 1, lists_without_kind))
+            {
+                ++res->depth;
+                return res;
+            }
         }
     }
     lists_without_kind.insert(offset);

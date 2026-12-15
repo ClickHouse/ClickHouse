@@ -224,6 +224,14 @@ std::optional<CompressedFileInfo> readCompressedFileInfo(int fd, const String & 
             /// Every block has content, and no codec keeps it in no bytes.
             if (!block.size)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The block {} of the compressed file {} is empty", first + i, path);
+            /// A block is read as a whole before it is decompressed, so its size is memory, and it is what the file tells.
+            /// No codec makes a block twice as large as its content, and a block that a codec does not make smaller
+            /// is stored as it is by kdb+ and by ClickHouse.
+            if (block.size > 2 * block_size)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "The block {} of the compressed file {} has {} bytes, while the content of a block is {} bytes: "
+                    "no codec makes a block that much larger",
+                    first + i, path, block.size, block_size);
             offset += block.size;
             if (offset > tail_offset)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "The blocks of the compressed file {} do not fit in the file", path);
