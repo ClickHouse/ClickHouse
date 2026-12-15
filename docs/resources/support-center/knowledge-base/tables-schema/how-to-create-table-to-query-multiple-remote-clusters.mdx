@@ -88,7 +88,7 @@ Create the database:
 create database db1;
 ```
 
-Create persistent remote tables on Cluster C to connect to the other clusters. Store the connection credentials in [named collections](/concepts/features/configuration/server-config/named-collections) rather than passing the password positionally, so the password does not appear in `SHOW CREATE TABLE`. In ClickHouse Cloud, SQL-created named collections are in private preview; contact Support to enable them for your service.
+Create persistent remote tables on Cluster C to connect to the other clusters. The recommended way to supply the credentials is a [named collection](/concepts/features/configuration/server-config/named-collections): the password is masked in `SHOW CREATE TABLE` either way, but a named collection also keeps it out of the table's on-disk `.sql` metadata file and lets you rotate it in one place.
 
 ```
 CREATE NAMED COLLECTION cluster_a AS
@@ -168,12 +168,7 @@ Query id: 46b6e741-bbd1-47ed-b40e-69ddb6e0c364
 
 ## Referencing shards and replicas {#referencing-shards-and-replicas}
 
-The examples above point each table at a single host. A `RemoteSecure` table can also span shards and replicas, using the same address patterns as the [`remote`](/reference/functions/table-functions/remote#globs-in-addresses) table function:
-
-- `,`, `{a,b,c}` and `{N..M}` add **shards** — servers that hold different data and are read in parallel;
-- `{a|b}` (values separated by `|`) lists the **replicas** of one shard — interchangeable copies tried in turn.
-
-Multiple brace groups form the direct product, so `shard-{01,02}-{a|b}.clickhouse.example.com` is two shards of two replicas each.
+The examples above point each table at a single host. A `RemoteSecure` table can also span shards and replicas: the address expression uses `,`, `{a,b,c}` and `{N..M}` for **shards** (servers holding different data, read in parallel) and `{a|b}` for the **replicas** of a shard, so `shard-{01,02}-{a|b}.clickhouse.example.com` is two shards of two replicas each. (With the default `load_balancing`, one replica per shard serves each query and the rest are failover.) See the [address patterns](/reference/functions/table-functions/remote#globs-in-addresses) of the `remote` table function for the full rules.
 
 This is the same topology you would otherwise declare for a [`Distributed`](/reference/engines/table-engines/special/distributed) table in the `<remote_servers>` section of the server configuration. The two are equivalent — a cluster defined in configuration versus the same layout written into a named collection:
 

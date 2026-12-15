@@ -3196,11 +3196,13 @@ void registerStorageRemote(StorageFactory & factory)
     };
 
     const String common_description = R"DOCS_MD(
-The `Remote` and `RemoteSecure` table engines are the persistent counterparts of the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions. They are implemented on top of the [`Distributed`](/reference/engines/table-engines/special/distributed) table engine, building the cluster from the supplied address expression instead of from the `<remote_servers>` server configuration. The table stores no data of its own and forwards queries to the remote servers.
+The `Remote` and `RemoteSecure` table engines create a persistent table over one or more remote ClickHouse servers. They are the persistent counterparts of the [`remote` and `remoteSecure`](/reference/functions/table-functions/remote) table functions and are implemented on top of the [`Distributed`](/reference/engines/table-engines/special/distributed) table engine: the table stores no data of its own and forwards queries to the remote servers, with reads parallelized across shards. Available from ClickHouse 26.7.
+
+Reach for them for the same jobs as `Distributed`, but when defining a cluster in the server configuration is impractical or impossible — for example in ClickHouse Cloud, where `Distributed` is unavailable. The difference is only how the servers are configured: a `Distributed` table reads its shards and replicas from the `<remote_servers>` section of the server configuration file, while a `Remote` or `RemoteSecure` table takes them from the address expression, with the credentials supplied positionally or, as recommended, in a [named collection](/concepts/features/configuration/server-config/named-collections).
 
 `Remote` connects over the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` over a secure TLS connection on the secure TCP port (`tcp_port_secure`, `9440` by default), when the port is omitted.
 
-The addresses and credentials are stored in the table definition, so the password is hidden in `SHOW CREATE TABLE`. The engine is exposed as `Distributed` in `system.tables.engine`; use `SHOW CREATE TABLE` to see the `Remote` or `RemoteSecure` declaration you wrote.
+The engine is exposed as `Distributed` in `system.tables.engine`; use `SHOW CREATE TABLE` to see the `Remote` or `RemoteSecure` declaration you wrote. The password is masked (`[HIDDEN]`) in `SHOW CREATE TABLE` whether it is given positionally or through a named collection. A named collection additionally keeps the password out of the table's on-disk `.sql` metadata file and lets it be rotated in one place, which is why it is the recommended way to configure these engines.
 
 ## Creating a table {#creating-a-table}
 
@@ -3216,7 +3218,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name
 
 `RemoteSecure` takes the same arguments and connects over TLS. The table structure may be omitted, in which case it is inferred from the remote table.
 
-Connection parameters can be supplied positionally or through a [named collection](/concepts/features/configuration/server-config/named-collections) — see [Example of using named collections with the Remote/RemoteSecure table engines](/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines), which also shows how a named collection describes shards and replicas.
+The recommended way to supply the connection parameters is a [named collection](/concepts/features/configuration/server-config/named-collections) — see [Example of using named collections with the Remote/RemoteSecure table engines](/concepts/features/configuration/server-config/named-collections#example-of-using-named-collections-with-the-remoteremotesecure-table-engines), which also shows how a collection describes shards and replicas and the `sharding_key`.
 
 ### Arguments {#arguments}
 
@@ -3224,12 +3226,12 @@ The arguments are interpreted exactly as for the [`remote` and `remoteSecure`](/
 
 | Argument | Description |
 |---|---|
-| `addresses_expr` | One or more remote server addresses, in the form `host` or `host:port`. The `host` may be a server name or an IPv4/IPv6 address (an IPv6 address must be given in `[]`). Several addresses are combined with commas and brace patterns: `,`, `{a,b,c}` and `{N..M}` add shards (servers holding different data, read in parallel), while `{a|b}` lists the replicas of a shard (interchangeable copies). When the port is omitted, `Remote` uses the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` uses the secure TCP port (`tcp_port_secure`, `9440` by default). |
+| `addresses_expr` | One or more remote server addresses, in the form `host` or `host:port`. The `host` may be a server name or an IPv4/IPv6 address (an IPv6 address must be given in `[]`). Several addresses are combined with commas and [brace patterns](/reference/functions/table-functions/remote#globs-in-addresses): `,`, `{a,b,c}` and `{N..M}` add shards (servers holding different data, read in parallel), while `{a|b}` lists the replicas of a shard (interchangeable copies; with the default `load_balancing`, one is chosen per query and the rest serve as failover). When the port is omitted, `Remote` uses the plain TCP port (`tcp_port`, `9000` by default) and `RemoteSecure` uses the secure TCP port (`tcp_port_secure`, `9440` by default). A `port` argument (or `port` collection key) is appended only to the last address of a comma-separated list, so write each `host:port` directly in the address expression for such a list; a port suffix is copied into every expansion of a brace pattern. |
 | `db` | Remote database name. If `db` and `table` are omitted, `system.one` is used. |
 | `table` | Remote table name. |
 | `user` | Remote user name. Optional, default: `default`. |
 | `password` | Remote user password. Optional, default: empty. |
-| `sharding_key` | Sharding key expression used to distribute inserted rows across shards. Optional. |
+| `sharding_key` | Sharding key expression that distributes inserted rows across shards. Optional, but give it in the engine definition rather than in a named collection: a `sharding_key` stored in the collection is accepted at `CREATE` and then ignored, and an `INSERT` into a multi-shard table then fails because no sharding key is effectively set. |
 
 ### Settings {#settings}
 
