@@ -8,7 +8,10 @@ cluster = ClickHouseCluster(__file__)
 instance = cluster.add_instance(
     "instance",
     main_configs=["configs/config_with_table_engine_grant.xml"],
-    user_configs=["configs/users.d/users.xml"],
+    user_configs=[
+        "configs/users.d/users.xml",
+        "configs/users.d/allow_alias_table_engine.xml",
+    ],
 )
 
 
