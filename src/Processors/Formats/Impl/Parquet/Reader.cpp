@@ -1183,6 +1183,35 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         return ch_name;
     };
 
+    /// Pass pre-parsed geo_meta to SchemaConverter only when allow_geoparquet_parser is set,
+    /// so that spatial_filter_push_down alone does not change column types to Geometry.
+    /// geo_meta is not moved so Phase B can still look up covering_bbox entries directly.
+    /// Pass std::nullopt when allow_geoparquet_parser is disabled so SchemaConverter skips
+    /// geo type resolution entirely (it will not re-parse).
+    SchemaConverter schemer(
+        *file_footer,
+        options,
+        &extended_sample_block,
+        options.format.parquet.allow_geoparquet_parser ? geo_meta : std::nullopt);
+    schemer.column_mapper = format_filter_info->column_mapper.get();
+    schemer.assignFieldIdsFromNameMapping();
+
+    /// The `geo` metadata names columns of the file, so its covering applies only if the reader reads them under these names.
+    auto is_read_under_file_name = [&](const String & path)
+    {
+        if (!schemer.column_mapper)
+            return true;
+        const std::optional<size_t> idx = findSchemaElement(file_metadata(), path);
+        if (!idx)
+            return false;
+        const std::optional<Int64> field_id = schemer.getFieldId(file_metadata().schema.at(*idx));
+        if (!field_id)
+            return schemer.name_mapped_field_ids.empty();
+        const auto & names = schemer.column_mapper->getFieldIdToClickHouseName();
+        auto name = names.find(*field_id);
+        return name != names.end() && name->second == path;
+    };
+
     /// The filter geometry column's `covering.bbox` columns, as raw names (see above).
     auto covering_bbox_columns = [&](const SpatialFilter & sf) -> std::optional<std::array<String, 4>>
     {
@@ -1190,9 +1219,12 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         if (geo_it == geo_meta->end() || !geo_it->second.covering_bbox.has_value())
             return std::nullopt;
         const auto & bbox_cov = *geo_it->second.covering_bbox;
-        return std::array<String, 4>{
+        std::array<String, 4> columns{
             bbox_cov.xmin_column, bbox_cov.ymin_column,
             bbox_cov.xmax_column, bbox_cov.ymax_column};
+        if (!is_read_under_file_name(geo_it->first) || !std::ranges::all_of(columns, is_read_under_file_name))
+            return std::nullopt;
+        return columns;
     };
 
     /// Phase A: inject covering.bbox sub-columns into extended_sample_block BEFORE
@@ -1244,16 +1276,6 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     const auto & row_level_filter = format_filter_info->row_level_filter;
     const auto & prewhere_info = format_filter_info->prewhere_info;
 
-    /// Pass pre-parsed geo_meta to SchemaConverter only when allow_geoparquet_parser is set,
-    /// so that spatial_filter_push_down alone does not change column types to Geometry.
-    /// geo_meta is not moved so Phase B can still look up covering_bbox entries directly.
-    /// Pass std::nullopt when allow_geoparquet_parser is disabled so SchemaConverter skips
-    /// geo type resolution entirely (it will not re-parse).
-    SchemaConverter schemer(
-        *file_footer,
-        options,
-        &extended_sample_block,
-        options.format.parquet.allow_geoparquet_parser ? geo_meta : std::nullopt);
     auto add_prewhere_outputs = [&](const ActionsDAG & actions)
     {
         for (const auto * node : actions.getOutputs())
@@ -1264,7 +1286,6 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
         add_prewhere_outputs(row_level_filter->actions);
     if (prewhere_info)
         add_prewhere_outputs(prewhere_info->prewhere_actions);
-    schemer.column_mapper = format_filter_info->column_mapper.get();
     schemer.prepareForReading();
     primitive_columns = std::move(schemer.primitive_columns);
     for (PrimitiveColumnInfo & column_info : primitive_columns)
@@ -2414,8 +2435,12 @@ void Reader::preparePrewhere()
     for (size_t i = first_prewhere_step; i < steps.size(); ++i)
     {
         steps[i].is_query_filter = true;
-        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`.
-        chassert(!filter_pass_condition || (steps[i].filter_column_name.has_value() && steps[i].idxs_in_output_block.empty()));
+        /// Otherwise the step could not be left out, see `prepareFilterPassCondition`. An intermediate slot is read
+        /// only by the later steps of the same PREWHERE, which are left out with it.
+        chassert(!filter_pass_condition
+            || (steps[i].filter_column_name.has_value()
+                && std::ranges::all_of(steps[i].idxs_in_output_block,
+                    [&](const auto & output) { return output.second >= extended_sample_block.columns(); })));
     }
 
     /// Assert that we found all columns of the sample block, either in the file or in prewhere outputs.
@@ -3540,6 +3565,16 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
     if (num_rows == 0)
         return;
 
+    /// A column of a row group is served from the columns cache only with all its chunks, and a chunk is written
+    /// only whole, see `addToColumnsCacheWrite` and `flushColumnsCacheWrites`. So when the column index (or the range
+    /// of the rows that lazy materialization asks for) leaves only a part of the row group, none of its columns can
+    /// be written. The writes are dropped here, before they decide how the row group is read (see below): it would
+    /// be decoded in whole chunks of the cache, which are larger blocks than the settings ask for (65536 strings of
+    /// 1 KB take 64 MiB), and the chunks decoded before the first incomplete one would be put into the cache,
+    /// evicting other entries, only to be removed again.
+    if (num_rows != size_t(std::max<Int64>(0, row_group.meta->num_rows)))
+        row_group.columns_cache_writes.clear();
+
     size_t rows_per_subgroup = num_rows;
     if (options.format.parquet.max_block_size > 0)
         rows_per_subgroup = std::min(rows_per_subgroup, size_t(options.format.parquet.max_block_size));
@@ -3652,6 +3687,7 @@ void Reader::intersectColumnIndexResultsAndInitSubgroups(RowGroup & row_group)
                     }
                 }
             }
+            row_subgroup.rows_pass_before_prewhere = row_subgroup.filter.rows_pass;
 
             row_subgroup.columns.resize(primitive_columns.size());
             row_subgroup.output = VectorWithMemoryTracking<OutputColumnState>(extended_sample_block.columns() + prewhere_intermediates.size());
@@ -5298,7 +5334,8 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
         }
         /// Normally output column is formed by decodePrimitiveColumn. But if the column is missing
         /// in the file, and we're returning default values, or if the column is served from the
-        /// columns cache, we form it here, i.e. during prewhere or delivery.
+        /// columns cache, we form it here, i.e. during prewhere or delivery, or in a task of the
+        /// main step if rows are copied out of the cache (see `ReadManager::addTasksToReadColumns`).
         chassert(state.column || cached_column || (info.primitive_start == info.primitive_end));
         if (!state.column && cached_column)
         {
@@ -5344,6 +5381,34 @@ ColumnPtr & Reader::getOrFormOutputColumn(const RowGroup & row_group, RowSubgrou
     return state.column;
 }
 
+bool Reader::copiesOutputColumnFromColumnsCache(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    if (row_subgroup.filter.rows_pass == 0)
+        return false;
+    if (row_group.cached_columns.empty() || row_group.cached_columns[idx_in_output_block].empty())
+        return false;
+    if (row_subgroup.output.at(idx_in_output_block).column)
+        return false;
+
+    /// The same conditions as in `getOrFormOutputColumn`.
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns[idx_in_output_block].at(chunk);
+    const bool is_whole_chunk = row_subgroup.filter.rows_pass == row_subgroup.filter.rows_total
+        && row_subgroup.start_row_idx == chunk * COLUMNS_CACHE_CHUNK_ROWS
+        && row_subgroup.filter.rows_total == cached_column->size();
+    return !is_whole_chunk;
+}
+
+double Reader::estimateCachedColumnMemoryBytes(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t idx_in_output_block) const
+{
+    const size_t chunk = row_subgroup.start_row_idx / COLUMNS_CACHE_CHUNK_ROWS;
+    const ColumnPtr & cached_column = row_group.cached_columns.at(idx_in_output_block).at(chunk);
+    if (cached_column->empty())
+        return 0;
+    return static_cast<double>(cached_column->byteSize()) * static_cast<double>(row_subgroup.filter.rows_pass)
+        / static_cast<double>(cached_column->size());
+}
+
 Chunk Reader::formChunk(const RowGroup & row_group, RowSubgroup & row_subgroup)
 {
     Columns output(sample_block->columns());
@@ -5363,6 +5428,18 @@ size_t Reader::approxBytesRead(const RowGroup & row_group, size_t num_rows) cons
         selected_columns_compressed_bytes += size_t(
             getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
     return selected_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
+}
+
+size_t Reader::approxBytesReadByFilterSteps(const RowGroup & row_group, size_t num_rows, size_t last_step) const
+{
+    /// `first_step_to_calculate` is the step that reads the column first: 0 for the main step, which never runs here,
+    /// and `SIZE_MAX` for a column that is never read.
+    size_t filter_columns_compressed_bytes = 0;
+    for (const auto & primitive_column : primitive_columns)
+        if (primitive_column.first_step_to_calculate >= 1 && primitive_column.first_step_to_calculate <= last_step)
+            filter_columns_compressed_bytes += size_t(
+                getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
+    return filter_columns_compressed_bytes * num_rows / std::max(size_t(1), size_t(row_group.meta->num_rows));
 }
 
 /// Shrinking reallocates a column, so it is skipped when only a little memory would be freed.
@@ -5533,9 +5610,13 @@ bool Reader::initColumnsCacheIdentities()
     /// and the same column can be read as different types. The owning table (the nil UUID for a
     /// table function) is a part of the identity too: the same file read by a table and by a table
     /// function gives different entries, so an entry never takes the access rules of another path
-    /// in `system.columns_cache`.
+    /// in `system.columns_cache`. An Iceberg name mapping decides which tuple element a column of a
+    /// file without field ids is read into, so its hash is a part of the identity too.
     columns_cache_identities.assign(extended_sample_block.columns(), 0);
     bool any_column = false;
+    const IcebergNameMapping * name_mapping = format_filter_info && format_filter_info->column_mapper
+        ? format_filter_info->column_mapper->getIcebergNameMapping().get()
+        : nullptr;
     /// A tuple can have elements absent from the file, filled with these defaults.
     const UInt64 defaults_hash = format_filter_info && format_filter_info->column_mapper
         ? format_filter_info->column_mapper->getIcebergInitialDefaultsHash()
@@ -5551,6 +5632,8 @@ bool Reader::initColumnsCacheIdentities()
 
         SipHash hash;
         hash.update(cache_options.file_identity);
+        if (name_mapping)
+            hash.update(name_mapping->hash);
         hash.update(info.input_type->getName());
         hash.update(info.output_type->getName());
         hash.update(info.nullable_group);
