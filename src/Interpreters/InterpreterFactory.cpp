@@ -28,7 +28,9 @@
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTShowEngineQuery.h>
+#include <Parsers/ASTShowCreateIcebergWarehouseQuery.h>
 #include <Parsers/ASTCreateIcebergWarehouseQuery.h>
+#include <Parsers/ASTAlterIcebergWarehouseQuery.h>
 #include <Parsers/ASTDropIcebergWarehouseQuery.h>
 #include <Parsers/ASTShowFunctionsQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
@@ -196,9 +198,17 @@ InterpreterFactory::InterpreterPtr InterpreterFactory::get(ASTPtr & query, Conte
     {
         interpreter_name = "InterpreterShowEnginesQuery";
     }
+    else if (query->as<ASTShowCreateIcebergWarehouseQuery>())
+    {
+        interpreter_name = "InterpreterShowCreateIcebergWarehouseQuery";
+    }
     else if (query->as<ASTCreateIcebergWarehouseQuery>())
     {
         interpreter_name = "InterpreterCreateIcebergWarehouseQuery";
+    }
+    else if (query->as<ASTAlterIcebergWarehouseQuery>())
+    {
+        interpreter_name = "InterpreterAlterIcebergWarehouseQuery";
     }
     else if (query->as<ASTDropIcebergWarehouseQuery>())
     {

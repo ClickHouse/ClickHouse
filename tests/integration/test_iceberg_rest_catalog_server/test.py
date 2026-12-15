@@ -1865,6 +1865,7 @@ def test_warehouse_management_grants(started_cluster):
         f"CREATE ICEBERG WAREHOUSE {warehouse} SETTINGS base_location = '{base_location}', role_arn = '{CREDENTIAL['role_arn']}', "
         f"external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'"
     )
+    alter_query = f"ALTER ICEBERG WAREHOUSE {warehouse} SET role_session_name = '{ROLE_SESSION_NAME}'"
     drop_query = f"DROP ICEBERG WAREHOUSE {warehouse}"
 
     def assert_sql_denied(query):
@@ -1876,6 +1877,7 @@ def test_warehouse_management_grants(started_cluster):
     # A user created by SQL starts with no grants.
     node.query(f"CREATE USER {user}")
     assert_sql_denied(create_query)
+    assert_sql_denied(f"SHOW CREATE ICEBERG WAREHOUSE {warehouse}")
     assert_rest_denied(create_warehouse(warehouse, base_location, auth=auth, expected_code=403))
     assert_rest_denied(catalog_request("GET", WAREHOUSES_URL, auth=auth, expected_code=403))
     assert_rest_denied(catalog_request("GET", warehouse_url, auth=auth, expected_code=403))
@@ -1883,8 +1885,10 @@ def test_warehouse_management_grants(started_cluster):
     # Each operation has its own grant.
     node.query(f"GRANT CREATE ICEBERG WAREHOUSE, SHOW ICEBERG WAREHOUSES ON *.* TO {user}")
     node.query(create_query, user=user)
+    node.query(f"SHOW CREATE ICEBERG WAREHOUSE {warehouse}", user=user)
     catalog_request("GET", WAREHOUSES_URL, auth=auth)
     catalog_request("GET", warehouse_url, auth=auth)
+    assert_sql_denied(alter_query)
     assert_rest_denied(catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=403))
     assert_sql_denied(drop_query)
     assert_rest_denied(delete_warehouse(warehouse, auth=auth, expected_code=403))
@@ -1892,6 +1896,7 @@ def test_warehouse_management_grants(started_cluster):
     # The group grants all four.
     node.query(f"GRANT ICEBERG WAREHOUSE ADMIN ON *.* TO {user}")
     catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=204)
+    node.query(alter_query, user=user)
     node.query(drop_query, user=user)
 
     node.query(f"DROP USER {user}")
@@ -1901,38 +1906,92 @@ def test_warehouse_sql(started_cluster):
     warehouse = f"sql_{uuid.uuid4().hex[:8]}"
     base_location = f"s3://{BUCKET}/{warehouse}"
     warehouse_url = f"{WAREHOUSES_URL}/{warehouse}"
+    role_arn = CREDENTIAL["role_arn"]
     settings = (
-        f"base_location = '{base_location}', role_arn = '{CREDENTIAL['role_arn']}', "
+        f"base_location = '{base_location}', role_arn = '{role_arn}', "
         f"external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'"
     )
     create_query = f"CREATE ICEBERG WAREHOUSE {warehouse} SETTINGS {settings}"
+    create_if_not_exists = f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS"
+    alter = f"ALTER ICEBERG WAREHOUSE {warehouse} SET"
     drop_query = f"DROP ICEBERG WAREHOUSE {warehouse}"
+    error = node.query_and_get_error
 
-    # A warehouse created by SQL is served by REST. Keeper holds all four settings.
+    def definition_in_keeper():
+        return stored_warehouse_definition(warehouse)
+
+    # CREATE
+
+    # REST serves a warehouse created by SQL. Keeper holds all four settings.
     node.query(create_query)
     catalog_request("GET", warehouse_url)
-    stored = stored_warehouse_definition(warehouse)
-    assert stored == warehouse_definition(base_location, stored["uuid"])
+    original = definition_in_keeper()
+    assert original == warehouse_definition(base_location, original["uuid"])
 
-    # `IF NOT EXISTS` accepts an existing warehouse.
-    assert "already exists" in node.query_and_get_error(create_query)
-    node.query(f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS {settings}")
+    # A second create passes only with `IF NOT EXISTS`.
+    assert "already exists" in error(create_query)
+    node.query(f"{create_if_not_exists} {settings}")
 
-    # Settings of an existing warehouse are not used. A location that overlaps another warehouse is accepted.
-    node.query(
-        f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS base_location = '{BASE_LOCATION}', role_arn = '{CREDENTIAL['role_arn']}'"
-    )
-    assert stored_warehouse_definition(warehouse) == stored
+    # `IF NOT EXISTS` keeps an existing warehouse as is. Its new settings are not used, so an overlapping location passes.
+    node.query(f"{create_if_not_exists} base_location = '{BASE_LOCATION}', role_arn = '{role_arn}'")
+    assert definition_in_keeper() == original
 
     # Settings are checked.
-    assert "Unknown setting" in node.query_and_get_error(f"CREATE ICEBERG WAREHOUSE other SETTINGS {settings}, foo = 'bar'")
-    assert "'role_arn' is required" in node.query_and_get_error(f"CREATE ICEBERG WAREHOUSE other SETTINGS base_location = '{base_location}'")
+    assert "Unknown setting" in error(f"CREATE ICEBERG WAREHOUSE other SETTINGS {settings}, foo = 'bar'")
+    assert "'role_arn' is required" in error(f"CREATE ICEBERG WAREHOUSE other SETTINGS base_location = '{base_location}'")
 
-    # A dropped warehouse is gone from REST. `IF EXISTS` accepts a missing warehouse.
+    # SHOW
+
+    row = node.query(f"SELECT uuid, base_location, role_arn FROM system.iceberg_warehouses WHERE name = '{warehouse}'")
+    assert row == f"{original['uuid']}\t{base_location}\t{role_arn}\n"
+
+    # `SHOW CREATE` hides secret settings.
+    statement = node.query(f"SHOW CREATE ICEBERG WAREHOUSE {warehouse} FORMAT TSVRaw")
+    assert f"base_location = '{base_location}'" in statement
+    assert f"role_arn = '{role_arn}'" in statement
+    assert "external_id = '[HIDDEN]'" in statement
+    assert "role_session_name = '[HIDDEN]'" in statement
+    assert EXTERNAL_ID not in statement
+
+    # ALTER
+
+    # A credential without access to the location is refused. Keeper keeps the old one.
+    assert "SignatureDoesNotMatch" in error(f"{alter} external_id = 'wrong'")
+    assert definition_in_keeper() == original
+
+    # An empty value removes one setting and keeps the others. Mock STS accepts a request without an external id.
+    node.query(f"{alter} external_id = ''")
+    credential_without_external_id = {k: v for k, v in CREDENTIAL.items() if k != "external_id"}
+    assert definition_in_keeper() == {**original, "credential": credential_without_external_id}
+
+    # Catalog server writes a table with the changed credential, with no restart.
+    namespace_url = f"/v1/{warehouse}/namespaces/ns"
+    table_url = f"{namespace_url}/tables/after_alter"
+    catalog_request("POST", f"/v1/{warehouse}/namespaces", json={"namespace": ["ns"]})
+    catalog_request("POST", f"{namespace_url}/tables", json={"name": "after_alter", "schema": DEFAULT_SCHEMA})
+    catalog_request("DELETE", table_url, expected_code=204)
+    catalog_request("DELETE", namespace_url, expected_code=204)
+
+    # One statement sets several settings. It brings back the original credential.
+    node.query(f"{alter} external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'")
+    assert definition_in_keeper() == original
+
+    # Only credential settings can be changed.
+    assert "cannot be changed" in error(f"{alter} base_location = 's3://{BUCKET}/other'")
+    assert "does not exist" in error("ALTER ICEBERG WAREHOUSE missing SET external_id = 'x'")
+
+    # DROP
+
+    # REST no longer serves a dropped warehouse. A second drop passes only with `IF EXISTS`.
     node.query(drop_query)
     catalog_request("GET", warehouse_url, expected_code=404)
-    assert "does not exist" in node.query_and_get_error(drop_query)
+    assert "does not exist" in error(drop_query)
     node.query(f"DROP ICEBERG WAREHOUSE IF EXISTS {warehouse}")
+
+    # SQL sees a warehouse created through REST.
+    create_warehouse(warehouse, base_location)
+    assert node.query(f"SELECT count() FROM system.iceberg_warehouses WHERE name = '{warehouse}'") == "1\n"
+    node.query(drop_query)
 
 
 def test_bucket_root_base_location(started_cluster):

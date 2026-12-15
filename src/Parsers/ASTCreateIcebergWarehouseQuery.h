@@ -7,6 +7,12 @@
 namespace DB
 {
 
+/// Values of these settings are hidden in logs and in `SHOW CREATE`.
+bool isIcebergWarehouseSecretSetting(std::string_view name);
+
+/// Writes `name = value, ...` with secret values hidden.
+void formatIcebergWarehouseSettings(const SettingsChanges & changes, WriteBuffer & ostr, const IAST::FormatSettings & settings);
+
 /// CREATE ICEBERG WAREHOUSE [IF NOT EXISTS] name SETTINGS base_location = '...', role_arn = '...' [, ...]
 class ASTCreateIcebergWarehouseQuery : public IAST
 {

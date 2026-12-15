@@ -21,10 +21,33 @@ private:
     ASTPtr query_ptr;
 };
 
+class InterpreterAlterIcebergWarehouseQuery : public IInterpreter, WithContext
+{
+public:
+    InterpreterAlterIcebergWarehouseQuery(const ASTPtr & query_ptr_, ContextPtr context_) : WithContext(context_), query_ptr(query_ptr_) {}
+
+    BlockIO execute() override;
+
+private:
+    ASTPtr query_ptr;
+};
+
 class InterpreterDropIcebergWarehouseQuery : public IInterpreter, WithContext
 {
 public:
     InterpreterDropIcebergWarehouseQuery(const ASTPtr & query_ptr_, ContextPtr context_) : WithContext(context_), query_ptr(query_ptr_) {}
+
+    BlockIO execute() override;
+
+private:
+    ASTPtr query_ptr;
+};
+
+/// Returns one row with one column `statement`.
+class InterpreterShowCreateIcebergWarehouseQuery : public IInterpreter, WithContext
+{
+public:
+    InterpreterShowCreateIcebergWarehouseQuery(const ASTPtr & query_ptr_, ContextPtr context_) : WithContext(context_), query_ptr(query_ptr_) {}
 
     BlockIO execute() override;
 
