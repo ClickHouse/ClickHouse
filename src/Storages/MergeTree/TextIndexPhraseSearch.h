@@ -73,7 +73,8 @@ public:
         const std::vector<std::span<const UInt64>> & ranks,
         PODArray<UInt32> & matching);
 
-    static constexpr size_t CHUNK = 1 << 16;
+    /// Candidates matched per batch, independent of the cache chunk: the batch's positions and bounds stay in L2.
+    static constexpr size_t CHUNK = 1 << 14;
     /// Rows per cached phrase result.
     static constexpr size_t PHRASE_CACHE_CHUNK_ROWS = 1 << 16;
 
