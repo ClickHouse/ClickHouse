@@ -1651,11 +1651,17 @@ bool isSameOrOuterScope(const IdentifierResolveScope * outer_scope, const Identi
   * WITH 10 AS v, tuple(v) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f SELECT g(number)
   * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
   *
+  * The names that the expression uses include the free names of the bodies of the lambdas that it calls, because
+  * they are resolved in the scope where the lambda is called:
+  *
+  * WITH 10 AS v, (x -> v) AS h, tuple(h(number)) AS t, (v -> f(t.*)) AS g, (x -> sum(x)) AS f SELECT g(number)
+  * FROM numbers(3) GROUP BY number WITH ROLLUP SETTINGS group_by_use_nulls = 1;
+  *
   * Only the scopes of lambdas are supported between them: a query or a table function there has columns,
   * which can capture an identifier as well.
   */
 bool isExpressionResolvedTheSameInInnerScope(
-    const QueryTreeNodePtr & expression, const IdentifierResolveScope & scope, const IdentifierResolveScope & alias_scope)
+    const QueryTreeNodePtr & expression, const IdentifierResolveScope & scope, IdentifierResolveScope & alias_scope)
 {
     std::unordered_set<std::string> bound_names;
     for (const auto * inner_scope = &scope; inner_scope != &alias_scope; inner_scope = inner_scope->parent_scope)
@@ -1679,25 +1685,82 @@ bool isExpressionResolvedTheSameInInnerScope(
     if (bound_names.empty())
         return true;
 
-    std::vector<const IQueryTreeNode *> nodes_to_check{expression.get()};
+    /// A node and the names that are hidden in it by the arguments of the lambdas that it is inside of.
+    using HiddenNames = std::shared_ptr<const std::unordered_set<std::string>>;
+    const auto no_hidden_names = std::make_shared<const std::unordered_set<std::string>>();
+    std::vector<std::pair<const IQueryTreeNode *, HiddenNames>> nodes_to_check{{expression.get(), no_hidden_names}};
+
+    /// The lambdas that the expression calls, which are checked. They can call each other in a cycle
+    /// (it is an error found later), so they are checked once, and their number is limited.
+    static constexpr size_t max_followed_lambdas = 100;
+    std::unordered_set<const IQueryTreeNode *> followed_lambdas;
+
     while (!nodes_to_check.empty())
     {
-        const auto * node = nodes_to_check.back();
+        auto [node, hidden_names] = std::move(nodes_to_check.back());
         nodes_to_check.pop_back();
 
         /// A matcher can match the names bound in the inner scopes too.
         if (node->getNodeType() == QueryTreeNodeType::MATCHER)
             return false;
 
-        if (const auto * identifier_node = node->as<IdentifierNode>(); identifier_node && bound_names.contains(identifier_node->getIdentifier().at(0)))
-            return false;
+        if (const auto * lambda_node = node->as<LambdaNode>())
+        {
+            auto lambda_hidden_names = std::make_shared<std::unordered_set<std::string>>(*hidden_names);
+            for (const auto & argument_name : lambda_node->getArguments().getNames())
+                lambda_hidden_names->insert(argument_name);
+            nodes_to_check.emplace_back(lambda_node->getExpression().get(), std::move(lambda_hidden_names));
+            continue;
+        }
 
-        if (const auto * function_node = node->as<FunctionNode>(); function_node && bound_names.contains(function_node->getFunctionName()))
-            return false;
+        if (const auto * identifier_node = node->as<IdentifierNode>())
+        {
+            const auto & name = identifier_node->getIdentifier().at(0);
+            if (!hidden_names->contains(name) && bound_names.contains(name))
+                return false;
+        }
+
+        if (const auto * function_node = node->as<FunctionNode>())
+        {
+            const auto & function_name = function_node->getFunctionName();
+            if (bound_names.contains(function_name))
+                return false;
+
+            /// A lambda with this name (or an alias of it) in the scope of the alias: its body is checked too.
+            const auto * lambda = findAliasInScopes(function_name, IdentifierLookupContext::FUNCTION, alias_scope);
+            for (size_t followed_aliases = 0; lambda && followed_aliases < max_followed_lambdas; ++followed_aliases)
+            {
+                const auto * lambda_identifier = lambda->as<IdentifierNode>();
+                if (!lambda_identifier)
+                    break;
+                if (!lambda_identifier->getIdentifier().isShort())
+                    return false;
+                const auto & lambda_name = lambda_identifier->getIdentifier().getFullName();
+                if (bound_names.contains(lambda_name))
+                    return false;
+                lambda = findAliasInScopes(lambda_name, IdentifierLookupContext::FUNCTION, alias_scope);
+            }
+
+            if (lambda && lambda->getNodeType() == QueryTreeNodeType::LAMBDA)
+            {
+                if (!followed_lambdas.contains(lambda))
+                {
+                    if (followed_lambdas.size() >= max_followed_lambdas)
+                        return false;
+                    followed_lambdas.insert(lambda);
+                    /// The free names of the body are resolved where the lambda is called, so nothing is hidden there yet.
+                    nodes_to_check.emplace_back(lambda, no_hidden_names);
+                }
+            }
+            else if (lambda)
+            {
+                return false;
+            }
+        }
 
         for (const auto & child : node->getChildren())
             if (child)
-                nodes_to_check.push_back(child.get());
+                nodes_to_check.emplace_back(child.get(), hidden_names);
     }
 
     return true;
