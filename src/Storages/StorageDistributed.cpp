@@ -47,6 +47,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/setThreadName.h>
 
+#include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -140,8 +141,10 @@
 
 #include <base/range.h>
 
-#include <memory>
+#include <algorithm>
 #include <filesystem>
+#include <functional>
+#include <memory>
 
 namespace fs = std::filesystem;
 
@@ -1381,72 +1384,98 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 namespace
 {
 
-/// The shard reads the source by its remote name, so a column written with the Distributed table's name
-/// is rewritten to the remote one. Table names in `IN` and nested subqueries keep their meaning.
-void renameSourceQualifiers(
-    ASTPtr & ast,
-    const DatabaseAndTableWithAlias & source,
-    const String & current_database,
-    const String & remote_database,
-    const String & remote_table)
+struct SourceName
 {
-    if (!ast || ast->as<ASTSubquery>() || ast->as<ASTTablesInSelectQuery>())
-        return;
+    String database;
+    String table;
+    String alias;
+    String remote_database;
+    String remote_table;
+};
 
-    const String & source_database = source.database.empty() ? current_database : source.database;
+/// How many leading parts of a compound name refer to the source table: 0 if none.
+size_t sourceQualifierSize(const std::vector<String> & parts, const SourceName & source, size_t min_extra_parts)
+{
+    if (parts.size() >= 1 + min_extra_parts && parts[0] == source.table)
+        return 1;
+    if (parts.size() >= 2 + min_extra_parts && parts[0] == source.database && parts[1] == source.table)
+        return 2;
+    return 0;
+}
+
+std::vector<String> remoteSourceQualifier(size_t size, const SourceName & source)
+{
+    if (!source.alias.empty())
+        return {source.alias};
+    if (size == 1)
+        return {source.remote_table};
+    return {source.remote_database, source.remote_table};
+}
+
+/// A column, an alias or a lambda argument named like the source table takes the name over, so it is not a qualifier.
+bool isNameShadowed(const ASTPtr & ast, const String & name)
+{
+    if (!ast)
+        return false;
+    if (ast->tryGetAlias() == name)
+        return true;
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda" && function->arguments
+        && !function->arguments->children.empty())
+    {
+        std::function<bool(const ASTPtr &)> has_argument = [&](const ASTPtr & node)
+        {
+            if (const auto * identifier = node->as<ASTIdentifier>())
+                return identifier->name() == name;
+            return std::any_of(node->children.begin(), node->children.end(), has_argument);
+        };
+        if (has_argument(function->arguments->children[0]))
+            return true;
+    }
+    return std::any_of(ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return isNameShadowed(child, name); });
+}
+
+void renameQualifier(ASTPtr & qualifier, ASTs & children, const SourceName & source)
+{
+    const auto * identifier = qualifier ? qualifier->as<ASTIdentifier>() : nullptr;
+    if (!identifier)
+        return;
+    size_t size = sourceQualifierSize(identifier->name_parts, source, 0);
+    if (!size || size != identifier->name_parts.size())
+        return;
+    ASTPtr new_qualifier = make_intrusive<ASTIdentifier>(remoteSourceQualifier(size, source));
+    std::replace(children.begin(), children.end(), qualifier, new_qualifier);
+    qualifier = new_qualifier;
+}
+
+/// The shard reads the source by its remote name, so a column written with the Distributed table's name
+/// is rewritten to the remote one. Table names and nested subqueries keep their meaning.
+void renameSourceQualifiers(ASTPtr & ast, const SourceName & source)
+{
+    if (!ast || ast->as<ASTSubquery>() || ast->as<ASTTableExpression>())
+        return;
 
     if (auto * qualified_asterisk = ast->as<ASTQualifiedAsterisk>())
+        renameQualifier(qualified_asterisk->qualifier, qualified_asterisk->children, source);
+    else if (auto * regexp_matcher = ast->as<ASTQualifiedColumnsRegexpMatcher>())
+        renameQualifier(regexp_matcher->qualifier, regexp_matcher->children, source);
+    else if (auto * list_matcher = ast->as<ASTQualifiedColumnsListMatcher>())
+        renameQualifier(list_matcher->qualifier, list_matcher->children, source);
+    else if (const auto * identifier = ast->as<ASTIdentifier>())
     {
-        const auto * qualifier = qualified_asterisk->qualifier ? qualified_asterisk->qualifier->as<ASTIdentifier>() : nullptr;
-        if (!qualifier)
-            return;
-        const auto & parts = qualifier->name_parts;
-        std::vector<String> renamed;
-        if (parts.size() == 1 && parts[0] == source.table)
-            renamed = {remote_table};
-        else if (parts.size() == 2 && parts[0] == source_database && parts[1] == source.table)
-            renamed = {remote_database, remote_table};
-        if (!renamed.empty())
-        {
-            ASTPtr new_qualifier = make_intrusive<ASTTableIdentifier>(std::move(renamed));
-            std::replace(qualified_asterisk->children.begin(), qualified_asterisk->children.end(), qualified_asterisk->qualifier, new_qualifier);
-            qualified_asterisk->qualifier = new_qualifier;
-        }
-        return;
-    }
-
-    if (const auto * identifier = ast->as<ASTIdentifier>())
-    {
-        if (ast->as<ASTTableIdentifier>())
-            return;
         const auto & parts = identifier->name_parts;
-        std::vector<String> renamed;
-        if (parts.size() > 1 && parts[0] == source.table)
-            renamed = {remote_table};
-        else if (parts.size() > 2 && parts[0] == source_database && parts[1] == source.table)
-            renamed = {remote_database, remote_table};
-        else
+        size_t size = sourceQualifierSize(parts, source, 1);
+        if (!size || ast->as<ASTTableIdentifier>())
             return;
-        renamed.insert(renamed.end(), parts.begin() + (renamed.size()), parts.end());
+        auto renamed = remoteSourceQualifier(size, source);
+        renamed.insert(renamed.end(), parts.begin() + size, parts.end());
         auto new_identifier = make_intrusive<ASTIdentifier>(std::move(renamed));
         new_identifier->setAlias(identifier->alias);
         ast = new_identifier;
         return;
     }
 
-    const auto * function = ast->as<ASTFunction>();
-    bool is_in = function && functionIsInOrGlobalInOperator(function->name);
     for (auto & child : ast->children)
-    {
-        if (is_in && child == function->arguments)
-        {
-            for (size_t i = 0; i < child->children.size(); ++i)
-                if (i == 0 || !child->children[i]->as<ASTIdentifier>())
-                    renameSourceQualifiers(child->children[i], source, current_database, remote_database, remote_table);
-        }
-        else
-            renameSourceQualifiers(child, source, current_database, remote_database, remote_table);
-    }
+        renameSourceQualifiers(child, source);
 }
 
 }
@@ -1479,10 +1508,17 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         if (const auto * source = getTableExpression(*select, 0))
         {
             DatabaseAndTableWithAlias source_name(*source);
-            if (source_name.alias.empty())
+            SourceName source_info{
+                source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
+                source_name.table,
+                source_name.alias,
+                src_distributed.getRemoteDatabaseName(),
+                src_distributed.getRemoteTableName()};
+            const auto source_metadata = src_distributed.getInMemoryMetadataPtr(local_context, false);
+            if (!source_metadata->getColumns().hasColumnOrSubcolumn(GetColumnsOptions::All, source_info.table)
+                && !isNameShadowed(new_select_query, source_info.table))
                 for (auto & child : new_select_query->children)
-                    renameSourceQualifiers(
-                        child, source_name, local_context->getCurrentDatabase(), src_distributed.getRemoteDatabaseName(), src_distributed.getRemoteTableName());
+                    renameSourceQualifiers(child, source_info);
         }
         source_table_name_is_generated = true;
     }
