@@ -1341,7 +1341,7 @@ static const std::vector<std::pair<DataTypePtr, MutableColumnPtr>> & renderingPr
     {
         try
         {
-            const auto settings = getDefaultFormatSettings();
+            const auto & settings = getDefaultFormatSettings();
             std::vector<std::pair<DataTypePtr, MutableColumnPtr>> result;
             const auto add = [&](std::string_view type_name, std::initializer_list<std::string_view> texts)
             {
