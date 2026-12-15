@@ -369,13 +369,36 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             /// This also applies to `DETACH ... PERMANENTLY` until the permanent-detach flag is written:
             /// `detachTablePermanently` detaches the table first and writes the flag after that, so if
             /// writing the flag fails, a plain detached table is left, which is attached on restart.
-            NamedCollectionFactory::instance().markDependenciesDetached(table_id);
+            /// The detached entries are allocated before the detach, but the active entries are kept until
+            /// it succeeds: if the detach throws before the table leaves the database, the table stays
+            /// attached and must keep its active entries (a later `RENAME TABLE` moves only those).
+            /// On that path the detached entries are recorded as well, because the detach may have failed
+            /// after the table left the database; an extra detached entry only keeps refusing the drop.
+            auto prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(table_id);
+
+            try
+            {
+                if (query.permanently)
+                {
+                    DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
+                    /// Drop table from memory, don't touch data, metadata file renamed and will be skipped during server restart
+                    database->detachTablePermanently(context_, table_id.table_name);
+                }
+                else
+                {
+                    /// Drop table from memory, don't touch data and metadata
+                    database->detachTable(context_, table_id.table_name);
+                }
+            }
+            catch (...)
+            {
+                /// Does not allocate: the nodes of the prepared entries are moved in.
+                NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
+                throw;
+            }
 
             if (query.permanently)
             {
-                DatabaseCatalog::instance().removeDependencies(table_id, check_ref_deps, check_loading_deps, is_drop_or_detach_database);
-                /// Drop table from memory, don't touch data, metadata file renamed and will be skipped during server restart
-                database->detachTablePermanently(context_, table_id.table_name);
                 /// A permanently detached table is not loaded at startup, so dropping a collection it
                 /// references cannot break the server start: now that the flag is written, its
                 /// dependencies (including a detached entry left over from an earlier plain detach) are
@@ -385,8 +408,10 @@ BlockIO InterpreterDropQuery::executeToTableImpl(const ContextPtr & context_, AS
             }
             else
             {
-                /// Drop table from memory, don't touch data and metadata
-                database->detachTable(context_, table_id.table_name);
+                /// The detached entries are recorded before the active ones are removed, so that the
+                /// collection stays protected at every moment.
+                NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
+                NamedCollectionFactory::instance().removeDependencies(table_id);
             }
         }
         else if (query.kind == ASTDropQuery::Kind::Truncate)
