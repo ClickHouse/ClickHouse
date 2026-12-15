@@ -1413,8 +1413,7 @@ struct FoldResult
 /// incoming edge, which is exponential for a chain such as `x1 = and(x0, x0)`, `x2 = and(x1, x1)`, ...
 using FoldCache = std::unordered_map<const ActionsDAG::Node *, std::optional<FoldResult>>;
 
-/// Keep this list deliberately narrow: the generic constant-folding contract does not cover
-/// functions that impose their own const-only requirement in `executeImpl`.
+/// keep it narrow, constant folding does not cover functions with their own const-only checks
 const std::unordered_set<std::string> & foldablePredicateFunctions()
 {
     static const std::unordered_set<std::string> functions{
@@ -1427,7 +1426,7 @@ const std::unordered_set<std::string> & foldablePredicateFunctions()
     return functions;
 }
 
-/// evaluates on one row and executes materialize, so every function gets its runtime argument shapes
+/// runs on one row and executes materialize, so functions see their runtime argument shapes
 /// If the evaluation throws, the predicate is left unfolded and runtime keeps its exact behavior,
 /// including `short_circuit_function_evaluation` semantics for `and` / `or` arguments.
 std::optional<FoldResult> tryFoldPredicate(const ActionsDAG::Node * node, FoldCache & cache);
