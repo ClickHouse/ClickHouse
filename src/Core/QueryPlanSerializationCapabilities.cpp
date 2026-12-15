@@ -15,14 +15,14 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
-static_assert((DBMS_QUERY_PLAN_SERIALIZATION_FORMATS & (1ULL << static_cast<UInt8>(QueryPlanSerializationFormat::Native))) != 0);
+static_assert((DBMS_QUERY_PLAN_SERIALIZATION_FORMATS & (1ULL << static_cast<UInt8>(QueryPlanSerializationFormat::Binary))) != 0);
 
 QueryPlanSerializationCapabilities QueryPlanSerializationCapabilities::legacyPeer(UInt64 max_version)
 {
     return {
         .min_version = QueryPlanSerializationVersion::min,
         .max_version = max_version,
-        .formats = 1ULL << static_cast<UInt8>(QueryPlanSerializationFormat::Native),
+        .formats = 1ULL << static_cast<UInt8>(QueryPlanSerializationFormat::Binary),
     };
 }
 

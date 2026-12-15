@@ -219,7 +219,7 @@ static constexpr auto DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION = 21;
 /// tree of the steps, the framing of a step and of its settings, the sets. What the steps and the settings are, and the
 /// bytes that a step writes, are the content, and `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` versions them. The formats are
 /// not ordered, so they are a set and not a range. A peer that does not send its formats (see
-/// `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE`) supports only the format `Native`.
+/// `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION_RANGE`) supports only the format `Binary`.
 static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_FORMATS = 1ULL << 0;
 /// First query-plan serialization version that writes the plan format after the version.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT = 22;

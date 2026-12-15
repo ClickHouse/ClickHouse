@@ -27,9 +27,9 @@ void registerReadNothingStep(QueryPlanStepRegistry & registry);
 namespace
 {
 
-constexpr UInt64 native_formats = 1ULL << static_cast<UInt8>(QueryPlanSerializationFormat::Native);
+constexpr UInt64 binary_formats = 1ULL << static_cast<UInt8>(QueryPlanSerializationFormat::Binary);
 
-QueryPlanSerializationCapabilities peer(UInt64 min_version, UInt64 max_version, UInt64 formats = native_formats)
+QueryPlanSerializationCapabilities peer(UInt64 min_version, UInt64 max_version, UInt64 formats = binary_formats)
 {
     return {.min_version = min_version, .max_version = max_version, .formats = formats};
 }
@@ -79,7 +79,7 @@ TEST(QueryPlanSerializationCapabilities, DefaultIsThisBinary)
     EXPECT_EQ(own.min_version, DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION);
     EXPECT_EQ(own.max_version, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
     EXPECT_EQ(own.formats, DBMS_QUERY_PLAN_SERIALIZATION_FORMATS);
-    EXPECT_TRUE(own.supportsFormat(QueryPlanSerializationFormat::Native));
+    EXPECT_TRUE(own.supportsFormat(QueryPlanSerializationFormat::Binary));
 
     const QueryPlanSerializationChoice choice;
     EXPECT_EQ(UInt64{choice.version}, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
@@ -97,7 +97,7 @@ TEST(QueryPlanSerializationCapabilities, ChoosesTheHighestCommonVersion)
     EXPECT_EQ(UInt64{chooseQueryPlanSerialization(peer(0, min)).version}, min);
     /// A newer peer that still reads the version of this binary.
     EXPECT_EQ(UInt64{chooseQueryPlanSerialization(peer(max, max + 10)).version}, max);
-    EXPECT_EQ(chooseQueryPlanSerialization(peer(min, max)).format, QueryPlanSerializationFormat::Native);
+    EXPECT_EQ(chooseQueryPlanSerialization(peer(min, max)).format, QueryPlanSerializationFormat::Binary);
 }
 
 TEST(QueryPlanSerializationCapabilities, RejectsDisjointVersions)
@@ -119,10 +119,10 @@ TEST(QueryPlanSerializationCapabilities, RejectsDisjointFormats)
     const UInt64 max = QueryPlanSerializationVersion::max;
 
     expectNoCommonSerialization(peer(min, max, 0));
-    expectNoCommonSerialization(peer(min, max, native_formats << 1));
+    expectNoCommonSerialization(peer(min, max, binary_formats << 1));
     /// A common format among unknown ones.
-    EXPECT_EQ(chooseQueryPlanSerialization(peer(min, max, native_formats | (native_formats << 5))).format,
-        QueryPlanSerializationFormat::Native);
+    EXPECT_EQ(chooseQueryPlanSerialization(peer(min, max, binary_formats | (binary_formats << 5))).format,
+        QueryPlanSerializationFormat::Binary);
 }
 
 TEST(QueryPlanSerializationCapabilities, LegacyPeer)
@@ -135,18 +135,18 @@ TEST(QueryPlanSerializationCapabilities, LegacyPeer)
     expectNoCommonSerialization(QueryPlanSerializationCapabilities::legacyPeer(min - 1));
     EXPECT_EQ(UInt64{chooseQueryPlanSerialization(QueryPlanSerializationCapabilities::legacyPeer(min)).version}, min);
     EXPECT_EQ(UInt64{chooseQueryPlanSerialization(QueryPlanSerializationCapabilities::legacyPeer(max + 1)).version}, max);
-    EXPECT_EQ(QueryPlanSerializationCapabilities::legacyPeer(max).formats, native_formats);
+    EXPECT_EQ(QueryPlanSerializationCapabilities::legacyPeer(max).formats, binary_formats);
 }
 
 TEST(QueryPlanSerializationCapabilities, CachedChoice)
 {
     const UInt64 min = QueryPlanSerializationVersion::min;
     const UInt64 max = QueryPlanSerializationVersion::max;
-    const QueryPlanSerializationChoice cached{.version = QueryPlanSerializationVersion(max), .format = QueryPlanSerializationFormat::Native};
+    const QueryPlanSerializationChoice cached{.version = QueryPlanSerializationVersion(max), .format = QueryPlanSerializationFormat::Binary};
 
     EXPECT_TRUE(peer(min, max).supports(cached));
     EXPECT_FALSE(peer(min, max - 1).supports(cached));
-    EXPECT_FALSE(peer(min, max, native_formats << 1).supports(cached));
+    EXPECT_FALSE(peer(min, max, binary_formats << 1).supports(cached));
 }
 
 TEST(QueryPlanSerializationCapabilities, ComponentVersions)
@@ -163,7 +163,7 @@ TEST(QueryPlanSerializationCapabilities, UnsupportedChoiceWritesNothing)
     for (const UInt64 version : {UInt64{0}, QueryPlanSerializationVersion::min - 1, QueryPlanSerializationVersion::max + 1})
     {
         WriteBufferFromOwnString out;
-        EXPECT_THROW(plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(version), .format = QueryPlanSerializationFormat::Native}), Exception) << version;
+        EXPECT_THROW(plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(version), .format = QueryPlanSerializationFormat::Binary}), Exception) << version;
         out.finalize();
         EXPECT_TRUE(out.str().empty()) << version;
     }
@@ -182,11 +182,11 @@ TEST(QueryPlanSerializationCapabilities, PlanHeaderOfEachSupportedVersion)
     for (UInt64 version = QueryPlanSerializationVersion::min; version <= QueryPlanSerializationVersion::max; ++version)
     {
         WriteBufferFromOwnString out;
-        plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(version), .format = QueryPlanSerializationFormat::Native});
+        plan.serialize(out, QueryPlanSerializationChoice{.version = QueryPlanSerializationVersion(version), .format = QueryPlanSerializationFormat::Binary});
         out.finalize();
         const auto data = out.str();
 
-        /// The version, then from version 22 the format `Native`, then `max_threads` (0).
+        /// The version, then from version 22 the format `Binary`, then `max_threads` (0).
         ASSERT_GE(data.size(), 3u);
         EXPECT_EQ(static_cast<UInt8>(data[0]), version);
         EXPECT_EQ(data[1], 0);

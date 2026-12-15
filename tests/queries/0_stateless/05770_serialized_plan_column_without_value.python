@@ -225,7 +225,7 @@ def queryPlanPacket(query_plan_version, dag_node):
     writeVarUInt(PACKET_QUERY_PLAN, ba)
     writeVarUInt(query_plan_version, ba)
     if query_plan_version >= WITH_FORMAT:
-        writeVarUInt(0, ba)  # format: Native
+        writeVarUInt(0, ba)  # format: Binary
     writeVarUInt(0, ba)  # max_threads
     ba.append(0)  # concurrency_control
 

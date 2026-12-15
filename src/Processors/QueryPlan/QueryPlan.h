@@ -325,7 +325,7 @@ private:
         /// Query-plan serialization version of the stream, set on deserialize from the leading version field.
         QueryPlanSerializationVersion version;
         /// The plan format of the stream, set on deserialize from the field after the version.
-        QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Native;
+        QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
         bool skip_data = false;
         /// See `serializeForDistributedTask`.
         bool sets_must_be_ready = false;

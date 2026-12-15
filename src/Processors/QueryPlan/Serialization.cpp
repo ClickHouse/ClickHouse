@@ -105,7 +105,7 @@ void checkSupportedFormat(UInt64 format)
 void writePlanHeader(QueryPlanSerializationVersion version, QueryPlanSerializationFormat format, WriteBuffer & out)
 {
     checkSupportedFormat(static_cast<UInt64>(format));
-    if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT && format != QueryPlanSerializationFormat::Native)
+    if (version < DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT && format != QueryPlanSerializationFormat::Binary)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "Cannot serialize a query plan in format {} for serialization version {}; version {} or newer is required",
             static_cast<UInt64>(format), version, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT);
@@ -131,7 +131,7 @@ void QueryPlan::serialize(WriteBuffer & out, QueryPlanSerializationChoice choice
 void QueryPlan::serializeForDistributedTask(WriteBuffer & out, QueryPlanSerializationVersion version, const SizeLimits & sets_transfer_limits) const
 {
     checkSupportedVersion(version);
-    writePlanHeader(version, QueryPlanSerializationFormat::Native, out);
+    writePlanHeader(version, QueryPlanSerializationFormat::Binary, out);
 
     SerializationFlags flags;
     flags.version = version;
@@ -252,7 +252,7 @@ QueryPlanAndSets QueryPlan::deserialize(ReadBuffer & in, const ContextPtr & cont
     const QueryPlanSerializationVersion version(version_in_stream);
     checkSupportedVersion(version);
 
-    UInt64 format = static_cast<UInt64>(QueryPlanSerializationFormat::Native);
+    UInt64 format = static_cast<UInt64>(QueryPlanSerializationFormat::Binary);
     if (version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_FORMAT)
         readVarUInt(format, in);
     checkSupportedFormat(format);

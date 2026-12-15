@@ -256,7 +256,7 @@ def buildQueryPlanPacket(plan_version, depth):
     body = bytearray()
     writeVarUInt(plan_version, body)
     if plan_version >= WITH_FORMAT:
-        writeVarUInt(0, body)      # format: Native
+        writeVarUInt(0, body)      # format: Binary
     if plan_version >= WITH_EXECUTION_LIMITS:
         writeVarUInt(0, body)      # max_threads
         body.append(0)             # concurrency_control

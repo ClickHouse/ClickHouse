@@ -15,14 +15,14 @@ namespace DB
 enum class QueryPlanSerializationFormat : UInt8
 {
     /// The binary encoding that `QueryPlan::serialize` writes.
-    Native = 0,
+    Binary = 0,
 };
 
 /// The version and the format with which a plan is written.
 struct QueryPlanSerializationChoice
 {
     QueryPlanSerializationVersion version;
-    QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Native;
+    QueryPlanSerializationFormat format = QueryPlanSerializationFormat::Binary;
 };
 
 /// What a peer can read and write: a range of query-plan serialization versions and a set of plan formats.
@@ -39,7 +39,7 @@ struct QueryPlanSerializationCapabilities
     /// Such a peer sends only its maximum version (or nothing, below `DBMS_MIN_REVISION_WITH_QUERY_PLAN_SERIALIZATION`). Its
     /// minimum version is not known, so it is the minimum of this binary: such releases do not have a higher minimum, and
     /// only the common range is used. If `max_version` is below it, the common range is empty, and no plan is sent to the
-    /// peer. It supports only the format `Native`.
+    /// peer. It supports only the format `Binary`.
     [[nodiscard]] static QueryPlanSerializationCapabilities legacyPeer(UInt64 max_version);
 
     [[nodiscard]] bool supportsVersion(UInt64 version) const { return min_version <= version && version <= max_version; }
