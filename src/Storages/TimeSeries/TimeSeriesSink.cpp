@@ -37,7 +37,7 @@
 #include <Storages/TimeSeries/getTimeSeriesBucket.h>
 #include <Storages/TimeSeries/normalizeTimeSeriesDefinition.h>
 #include <Storages/TimeSeries/splitTimeSeriesType.h>
-#include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
+#include <Storages/TimeSeries/TimeSeriesID.h>
 #include <Storages/TimeSeries/TimeSeriesTagNames.h>
 #include <Storages/TimeSeries/validateTimeSeriesHistograms.h>
 #include <base/EnumReflection.h>
@@ -1253,8 +1253,8 @@ void TimeSeriesSink::initTagsAndSamplesPipelines()
     if (!id_generator)
         id_generator = tags_id_col.default_desc.expression;
     if (!id_generator)
-        id_generator = TimeSeriesIDGenerator::getDefault(id_type, time_series_storage.getStorageID());
-    id_generator_uses_all_tags = TimeSeriesIDGenerator::usesAllTags(id_generator);
+        id_generator = TimeSeriesID::getDefaultExpression(id_type, time_series_storage.getStorageID());
+    id_generator_uses_all_tags = TimeSeriesID::expressionUsesAllTags(id_generator);
 
     /// Build the tags header WITHOUT the "id" column (matches what consume() produces before ID calculation).
     auto metric_name_type = tags_target_metadata->columns.get(TimeSeriesColumnNames::MetricName).type;

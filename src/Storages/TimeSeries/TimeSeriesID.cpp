@@ -1,13 +1,16 @@
-#include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
+#include <Storages/TimeSeries/TimeSeriesID.h>
 
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeFixedString.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeUUID.h>
+#include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/TimeSeriesColumnNames.h>
 
 
@@ -76,7 +79,16 @@ namespace
 }
 
 
-ASTPtr TimeSeriesIDGenerator::tryGetDefault(const DataTypePtr & id_type)
+DataTypePtr TimeSeriesID::getDefaultType(UInt64 version)
+{
+    DataTypePtr tags_hash_type = make_intrusive<DataTypeUUID>();
+    if (version < TimeSeriesVersion::MIN_WITH_PLAIN_DEFAULT_ID)
+        tags_hash_type = make_intrusive<DataTypeLowCardinality>(tags_hash_type);
+    return make_intrusive<DataTypeTuple>(DataTypes{make_intrusive<DataTypeUInt64>(), tags_hash_type});
+}
+
+
+ASTPtr TimeSeriesID::tryGetDefaultExpression(const DataTypePtr & id_type)
 {
     /// The `tags` column contains all the tags, including the `__name__` tag with the metric name
     /// and the tags stored in the columns specified in the `tags_to_columns` setting,
@@ -105,9 +117,9 @@ ASTPtr TimeSeriesIDGenerator::tryGetDefault(const DataTypePtr & id_type)
 }
 
 
-ASTPtr TimeSeriesIDGenerator::getDefault(const DataTypePtr & id_type, const StorageID & table_id)
+ASTPtr TimeSeriesID::getDefaultExpression(const DataTypePtr & id_type, const StorageID & table_id)
 {
-    if (auto expression = tryGetDefault(id_type))
+    if (auto expression = tryGetDefaultExpression(id_type))
         return expression;
 
     throw Exception(ErrorCodes::INCORRECT_QUERY,
@@ -119,7 +131,7 @@ ASTPtr TimeSeriesIDGenerator::getDefault(const DataTypePtr & id_type, const Stor
 }
 
 
-bool TimeSeriesIDGenerator::usesAllTags(const ASTPtr & id_generator)
+bool TimeSeriesID::expressionUsesAllTags(const ASTPtr & id_generator)
 {
     if (!id_generator)
         return false;
