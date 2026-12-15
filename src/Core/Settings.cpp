@@ -10363,7 +10363,7 @@ Use Iceberg partition pruning for Iceberg tables
     DECLARE(Bool, use_iceberg_partition_values_without_reading_files, true, R"(
 Do not read an Iceberg data file when the query needs only its identity partition columns, e.g. `SELECT p, count() FROM t GROUP BY p` or `SELECT count() FROM t WHERE p = 1` for a table partitioned by `p`. The values of these columns and the number of rows of the file are taken from the manifest file. Applies only to data files without delete files, written with the current schema.
 )", 0, \
-        {"26.12", false, true, "New setting to answer queries that need only identity partition columns of Iceberg tables from the manifest files."}) \
+        {"27.1", false, true, "New setting to answer queries that need only identity partition columns of Iceberg tables from the manifest files."}) \
     DECLARE(Bool, use_iceberg_manifest_list_partition_pruning, true, R"(
 Skip whole Iceberg manifest files whose partition summaries in the manifest list cannot match the query filter, without reading them. Requires [use_iceberg_partition_pruning](#use_iceberg_partition_pruning) to be enabled and only helps when a manifest file holds few distinct partition values, which is what `rewriteManifests` clustered by the partition columns produces.
 )", 0, \
