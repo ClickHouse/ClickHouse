@@ -12,7 +12,7 @@ rm -rf "$DIR"
 mkdir -p "$DIR/db/t" "$DIR/db/2024.01.01/t" "$DIR/db/2024.01.03" "$DIR/empty/t" "$DIR/empty/2024.01.01/p"
 
 echo "junk" > "$DIR/db/t/unrelated"
-# What an INSERT that was interrupted could leave: a file of a column and no list of the columns.
+# A file with the name of a column and no list of the columns: the files of something else as well.
 echo "junk" > "$DIR/db/2024.01.01/t/x"
 # A file in place of the directory of a table.
 echo "junk" > "$DIR/db/2024.01.03/t"

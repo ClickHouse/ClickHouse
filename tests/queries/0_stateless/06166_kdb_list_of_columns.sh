@@ -20,7 +20,7 @@ $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
 echo "--- The files of the new tables"
 ls -A "$DIR/t" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
 ls -A "$DIR/db/2/t" | LC_ALL=C sort | tr '\n' ' ' | sed 's/ $/\n/'
-[ -z "$(find "$DIR" -name '.d.tmp')" ] && echo "No file with the temporary name is left"
+[ -z "$(find "$DIR" -name '*.tmp')" ] && echo "Nothing with a temporary name is left"
 
 echo "--- The number of the names in the header is not looked at: kdb+ writes zero there for many tables"
 printf '\xff\x01\x0b\x00\x00\x00\x00\x00a\x00b\x00' > "$DIR/t/.d"

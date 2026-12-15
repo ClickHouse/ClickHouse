@@ -1,6 +1,6 @@
 --- compression_method = none
 --- A new table: the rows of the first partition are written, and the second partition fails
-what is left: 0 files
+what is left: ./2024.01.01/ ./2024.01.01/t/
 --- A table with rows: a partition that exists is written, and the next partition fails
 1000	499500	3	1000
 the table has 15 files and directories
@@ -13,7 +13,7 @@ the files of the table have the content that they had
 2024-01-03	500	250000	5	500
 --- compression_method = lz4
 --- A new table: the rows of the first partition are written, and the second partition fails
-what is left: 0 files
+what is left: ./2024.01.01/ ./2024.01.01/t/
 --- A table with rows: a partition that exists is written, and the next partition fails
 1000	499500	3	1000
 the table has 15 files and directories

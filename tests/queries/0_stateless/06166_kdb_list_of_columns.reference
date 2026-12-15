@@ -1,7 +1,7 @@
 --- The files of the new tables
 .d a b
 .d a
-No file with the temporary name is left
+Nothing with a temporary name is left
 --- The number of the names in the header is not looked at: kdb+ writes zero there for many tables
 1	2
 1	2

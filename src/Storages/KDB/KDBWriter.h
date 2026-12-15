@@ -97,8 +97,8 @@ std::optional<PartitionKind> getPartitionKindForInsert(
 /// A `CREATE TABLE` query checks it for a table without files, so that a table that no `INSERT` can write is not created.
 void checkColumnsOfNewTable(const NamesAndTypesList & columns, const String & table_path);
 
-/// What an `INSERT` requires of the directory where it creates a table: it does not exist, or it has nothing,
-/// and what exists on the way to it is a directory.
+/// What an `INSERT` requires of the directory where it creates a table: it does not exist, or it has nothing
+/// and is not a symbolic link, and what exists on the way to it is a directory.
 /// A `CREATE TABLE` query checks it as well, for a table that is not partitioned: the directories of a partitioned table
 /// are in its partitions, and the rows of an `INSERT` tell which of them are created.
 void checkDirectoryForNewTable(const String & table_path);
@@ -142,14 +142,23 @@ private:
     /// The rows of a block that go to one table: a splayed table, or the table in one partition.
     struct TableAppend
     {
+        /// Where the files of the table are written. For a new table it is a directory next to the place of the table,
+        /// with another name: see `table_directory`.
         std::filesystem::path directory;
         bool is_new_table = false;
+        /// The place of a new table: `directory` gets this name when the table is complete.
+        std::filesystem::path table_directory;
+        /// There was an empty directory in the place of the new table.
+        bool replaces_empty_directory = false;
+        /// The list of the columns of the new table is written, in the directory where the table is written.
+        bool has_columns_file = false;
+        /// The new table is in its place, so it is seen.
+        bool is_published = false;
         Names names;
-        /// The directories that this `INSERT` created for a new table, in the order of creation: down to the directory of the table.
+        /// The directories that this `INSERT` created for a new table, in the order of creation: down to the directory
+        /// where the table is written.
         VectorWithMemoryTracking<std::filesystem::path> created_directories;
         VectorWithMemoryTracking<std::unique_ptr<ColumnFiles>> columns;
-        /// The new table has got the list of its columns, so it is seen.
-        bool has_created_columns_file = false;
     };
 
     /// Appends the rows of the blocks to the tables in the directories: to all of them or to none.

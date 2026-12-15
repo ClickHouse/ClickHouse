@@ -12,9 +12,12 @@
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
+#include <Common/Hex.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/assert_cast.h>
+#include <Common/filesystemHelpers.h>
 #include <Common/logger_useful.h>
+#include <Common/thread_local_rng.h>
 #include <Core/SortDescription.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
@@ -45,6 +48,7 @@ namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_CLOSE_FILE;
+    extern const int CANNOT_CREATE_DIRECTORY;
     extern const int CANNOT_OPEN_FILE;
     extern const int CANNOT_TRUNCATE_FILE;
     extern const int FAULT_INJECTED;
@@ -67,9 +71,9 @@ namespace
 {
 
 constexpr auto columns_file_name = ".d";
-/// The list of the columns of a new table is written under this name and gets its name when it is complete.
-/// A column cannot have this name: the name of a column does not start with a dot.
-constexpr auto temporary_columns_file_name = ".d.tmp";
+/// A new table is written in a directory next to its place, with the name of the table, a random number and this suffix,
+/// and the directory gets the name of the table when the table is complete. Such a name is not the name of a partition.
+constexpr auto temporary_directory_suffix = ".tmp";
 constexpr auto default_enum_domain = "sym";
 
 /// The files of a table do not have a lock that kdb+ would respect, so at least the queries of this server do not write at the same time.
@@ -423,6 +427,28 @@ bool areSymbolsSorted(const PODArray<char> & data, size_t index_size, const Symb
     return true;
 }
 
+/// The directory of a table without what follows its name in the path: a slash at the end is not a part of the name.
+fs::path getPlaceOfTable(const String & table_path)
+{
+    fs::path place = pathFromString(table_path);
+    if (!place.has_filename())
+        place = place.parent_path();
+    return place;
+}
+
+/// Creates the directory where a new table is written before it gets its place: next to the place, so that it gets
+/// the name of the table at once, and with a name that nothing else has.
+fs::path createTemporaryDirectoryOfTable(const fs::path & place)
+{
+    while (true)
+    {
+        fs::path directory = place;
+        directory += fmt::format(".{}{}", getHexUIntLowercase(static_cast<UInt64>(thread_local_rng())), temporary_directory_suffix);
+        if (fs::create_directory(directory))
+            return directory;
+    }
+}
+
 }
 
 
@@ -453,12 +479,19 @@ void checkPlaceForNewDirectories(const String & path)
     }
 }
 
-/// A table is created in a directory that has nothing: the files of something else do not become a part of a table,
-/// and what an `INSERT` that was interrupted left is not completed with other rows.
+/// A table is created in a place that has nothing: the files of something else do not become a part of a table.
+/// The table is written next to its place and is put there as a whole directory (see `TableWriter::finishAppend`),
+/// in place of nothing or of an empty directory. So the place is not a symbolic link: the table would be put
+/// in place of the link, and not where the link leads to.
 void checkDirectoryForNewTable(const String & table_path)
 {
-    fs::path directory = pathFromString(table_path);
+    fs::path directory = getPlaceOfTable(table_path);
     std::error_code ec;
+    if (FS::isSymlinkNoThrow(directory))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Cannot create a kdb+ table in {}: it is a symbolic link. A new table is put into its place as a whole directory, "
+            "so its place cannot be a link. A link on the way to the place of a table is followed",
+            table_path);
     if (fs::exists(directory, ec) && (!fs::is_directory(directory, ec) || !fs::is_empty(directory, ec)))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "Cannot create a kdb+ table in {}: it is not an empty directory, and it is not a table, because it does not have the file .d",
@@ -1015,6 +1048,14 @@ void TableWriter::appendToTables(const VectorWithMemoryTracking<String> & table_
         for (size_t i = appends.size(); i > 0; --i)
             undoAppend(appends[i - 1]);
 
+        /// A new table that could not be taken back from its place stays with its rows (see `undoAppend`).
+        /// Then the names that its rows refer to stay as well, and what the writers know about the files is not kept.
+        bool has_table_that_stays = false;
+        for (const auto & append : appends)
+            has_table_that_stays |= append.is_published;
+        if (has_table_that_stays)
+            symbols_files.clear();
+
         /// The lists of symbols are removed before the directories that they are in.
         undoChangesOfSymbolsFiles();
 
@@ -1035,11 +1076,19 @@ void TableWriter::appendToTables(const VectorWithMemoryTracking<String> & table_
     /// The rows refer to the names that the files of symbols got for them.
     for (auto & symbols_file : symbols_files)
         symbols_file.second->keepChanges();
+
+    /// The files of the symbols of the columns of a new table were written where the table was written,
+    /// and they have other names now: the next rows of the table find them in its place.
+    for (const auto & append : appends)
+    {
+        if (append.is_published)
+            std::erase_if(symbols_files, [&](const auto & file) { return pathFromString(file.first).parent_path() == append.directory; });
+    }
 }
 
 void TableWriter::prepareAppend(TableAppend & append, const String & table_path, const Block & block)
 {
-    append.directory = pathFromString(table_path);
+    append.directory = getPlaceOfTable(table_path);
     /// A table has the file with the names of its columns. Something else with this name is refused as what a directory
     /// for a new table must not have.
     append.is_new_table = !fs::is_regular_file(append.directory / columns_file_name);
@@ -1055,17 +1104,28 @@ void TableWriter::prepareAppend(TableAppend & append, const String & table_path,
         for (const auto & name : append.names)
             checkNameOfColumn(name);
 
+        /// The table is written in a directory next to its place, and the directory gets the name of the table when
+        /// the table is complete: see `finishAppend`. Nothing is written to the place of the table before that,
+        /// so what an `INSERT` that was interrupted leaves is a directory with another name: it is not a table,
+        /// and it does not stand in the way of the next `INSERT`, which does not have to tell it from the files
+        /// of something else to remove it.
+        append.table_directory = append.directory;
+        append.replaces_empty_directory = fs::exists(append.table_directory);
+
         /// A directory is recorded when it is created, so what is removed if the rows are not written
         /// is only what this `INSERT` created.
         VectorWithMemoryTracking<fs::path> missing_directories;
-        for (fs::path missing = append.directory; !missing.empty() && !fs::exists(missing); missing = missing.parent_path())
+        for (fs::path missing = append.table_directory.parent_path(); !missing.empty() && !fs::exists(missing); missing = missing.parent_path())
             missing_directories.push_back(missing);
-        append.created_directories.reserve(missing_directories.size());
+        append.created_directories.reserve(missing_directories.size() + 1);
         for (size_t i = missing_directories.size(); i > 0; --i)
         {
             if (fs::create_directory(missing_directories[i - 1]))
                 append.created_directories.push_back(missing_directories[i - 1]);
         }
+
+        append.directory = createTemporaryDirectoryOfTable(append.table_directory);
+        append.created_directories.push_back(append.directory);
     }
     else
     {
@@ -1200,18 +1260,31 @@ void TableWriter::finishAppend(TableAppend & append)
 
     if (append.is_new_table)
     {
-        /// The table appears when it has the list of its columns, and the list appears as a whole:
-        /// a query that reads at this moment sees either no table or all of it. The file is closed before it gets its name.
-        /// If it is not written to its end, it removes itself.
-        fs::path temporary_columns_file_path = append.directory / temporary_columns_file_name;
+        /// The list of the columns is the last file of the table. If it is not written to its end, it removes itself.
         {
-            FileWriter columns_file(pathToString(temporary_columns_file_path), CompressionParams());
+            FileWriter columns_file(pathToString(append.directory / columns_file_name), CompressionParams());
             String content = serializeSymbolsFile(append.names);
             columns_file.append(content.data(), content.size());
             columns_file.finish();
         }
-        fs::rename(temporary_columns_file_path, append.directory / columns_file_name);
-        append.has_created_columns_file = true;
+        append.has_columns_file = true;
+
+        /// The table appears when its directory gets its name, and it has everything by then: a query that reads
+        /// at this moment sees either no table or all of it. An empty directory in the place of the table is replaced.
+        /// Something else there has appeared after the place was checked, and the table is not put over it.
+        std::error_code ec;
+#if defined(OS_WINDOWS)
+        /// A directory does not get the name of another directory there, also of an empty one.
+        if (append.replaces_empty_directory)
+            fs::remove(append.table_directory, ec);
+#endif
+        fs::rename(append.directory, append.table_directory, ec);
+        if (ec)
+            throw Exception(ErrorCodes::CANNOT_CREATE_DIRECTORY,
+                "Cannot put a new kdb+ table into its place {}: {}. A table is put there as a whole, "
+                "in place of nothing or of an empty directory",
+                pathToString(append.table_directory), ec.message());
+        append.is_published = true;
     }
 }
 
@@ -1219,12 +1292,28 @@ void TableWriter::undoAppend(TableAppend & append)
 {
     if (append.is_new_table)
     {
-        /// The list of the columns goes first, so that the table is not seen without its files.
-        /// Its temporary file is there if it was written and did not get its name.
         std::error_code ec;
-        if (append.has_created_columns_file)
+        if (append.is_published)
+        {
+            /// The table goes away as it appeared, as a whole: its directory gets back the name that it was written under,
+            /// and the files are removed there.
+            fs::rename(append.table_directory, append.directory, ec);
+            if (ec)
+            {
+                /// The files of a table that is seen are not removed one by one. It stays with its rows,
+                /// and with the names that they refer to: see `appendToTables`.
+                LOG_ERROR(getLogger("KDB"), "Cannot take the kdb+ table {} back after a failed INSERT: {}",
+                    pathToString(append.table_directory), ec.message());
+                return;
+            }
+            append.is_published = false;
+            if (append.replaces_empty_directory)
+                fs::create_directory(append.table_directory, ec);
+        }
+
+        /// Only the file that was written here: before that, something else with this name can be in the place of the table.
+        if (append.has_columns_file)
             fs::remove(append.directory / columns_file_name, ec);
-        fs::remove(append.directory / temporary_columns_file_name, ec);
     }
 
     for (auto & column : append.columns)

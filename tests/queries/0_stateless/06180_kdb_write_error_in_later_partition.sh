@@ -38,6 +38,10 @@ function checksums()
 
 for COMPRESSION in none lz4
 do
+    # An empty directory in the place of the table of the first partition: the table is put in place of it,
+    # and the directory is back when the table is taken away.
+    mkdir -p "$DIR/new_$COMPRESSION/2024.01.01/t"
+
     $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
         SELECT '--- compression_method = $COMPRESSION';
         SELECT '--- A new table: the rows of the first partition are written, and the second partition fails';
@@ -47,7 +51,7 @@ do
         INSERT INTO new_table VALUES ('2024-01-01', 'a', ['p'], 1), ('2024-01-02', 'b', ['q', 'r'], 2); -- { serverError FAULT_INJECTED }
         SYSTEM DISABLE FAILPOINT kdb_fail_after_first_table_of_block;
     "
-    echo "what is left: $(files "$DIR/new_$COMPRESSION" | wc -l | tr -d ' ') files"
+    echo "what is left: $(files "$DIR/new_$COMPRESSION" | tr '\n' ' ' | sed 's/ $//')"
 
     $CLICKHOUSE_CLIENT --enable_kdb 1 -q "
         SELECT '--- A table with rows: a partition that exists is written, and the next partition fails';
