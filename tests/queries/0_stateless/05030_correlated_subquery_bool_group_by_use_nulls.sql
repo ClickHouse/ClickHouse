@@ -1,3 +1,5 @@
+-- Tags: no-distributed-plan
+-- Tag no-distributed-plan: the query does not finish after it returns its result, https://github.com/ClickHouse/ClickHouse/issues/139480
 -- A correlated scalar subquery reading a `Bool` grouping key that `ROLLUP`, `CUBE` or `GROUPING SETS`
 -- turn into `Nullable(Bool)` because of `group_by_use_nulls`.
 -- It used to throw `Bad cast from type DB::ColumnNullable to DB::ColumnVector<char8_t>`.

@@ -388,7 +388,9 @@ def test_long_query(fn_setup_tables):
         table_name="test_rmv",
         refresh_interval=f"EVERY 1 HOUR OFFSET {opposite_minutes()} MINUTE",
         to_clause="tgt1",
-        select_query="SELECT now() a, sleep(1) b from numbers(10) settings max_block_size=1",
+        # A distributed plan also counts the rows that the exchanges carry, so the progress reaches 2:
+        # https://github.com/ClickHouse/ClickHouse/issues/141491
+        select_query="SELECT now() a, sleep(1) b from numbers(10) settings max_block_size=1, make_distributed_plan=0",
         with_append=False,
         empty=True,
     )

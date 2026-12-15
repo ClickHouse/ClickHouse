@@ -8,6 +8,7 @@
 02703_row_policy_for_database
 02796_calculate_text_stack_trace
 03236_squashing_high_memory
+03251_insert_sparse_all_formats
 03443_shared_storage_snapshots
 06069_sealed_view_trivial_limit_threads
 
@@ -63,6 +64,7 @@
 05298_sql_compatible_division_for_integers_optimizer
 05331_async_insert_quota_keyed_by_address
 05366_adaptive_aggregator_sequence_next_node
+05371_iceberg_maintenance_fuzzer
 05427_lwu_partition_pruning_sequential_consistency
 05441_window_functions_general_block_sizes
 05445_window_functions_stateful_parallel_partitions
@@ -78,9 +80,13 @@
 06057_int512_decimal512_sort_by_single_key
 
     A read inside a transaction ignores the snapshot of the transaction, https://github.com/ClickHouse/ClickHouse/issues/139470
+01167_isolation_hermitage
+01168_mutations_isolation
 01169_old_alter_partition_isolation_stress
+01170_alter_partition_isolation
 01171_mv_select_insert_isolation_long
 01174_select_insert_isolation
+02421_truncate_isolation_with_mutations
 05317_sync_merges_waits_for_commit
 
     `EXPLAIN` differs only when the plan is distributed: when the randomized settings make the query run locally, the test passes
@@ -132,3 +138,10 @@
 
     `runningAccumulate` restarts at every block, and the blocks of an `ORDER BY` subquery that crosses an exchange change from run to run
 00166_functions_of_aggregation_states
+
+    The `rows_read` of the query statistics also counts what the exchanges carry between the tasks, https://github.com/ClickHouse/ClickHouse/issues/141491, but only when the progress of the tasks arrives before the response headers are written
+03228_url_engine_response_headers
+
+    A read of the day's `system.processors_profile_log` can exceed the `max_rows_to_read` of the CI limits: the tasks log their processors too
+05507_lazy_materialization_object_storage_parallel_readers
+05507_lazy_materialization_object_storage_parallel_readers_vortex

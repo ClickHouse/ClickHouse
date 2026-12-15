@@ -149,6 +149,7 @@
 05864_join_shard_by_pk_ranges_inner_join_key
 05865_join_shard_by_pk_ranges_above_right_full_join
 05876_radix_uniq_exact_consecutive_duplicates
+05980_join_probe_side_without_columns
 06017_aggregation_in_order_layers
 06137_order_by_rand_shuffle_other_uses
 06169_explain_graph_label_escaping
@@ -236,7 +237,6 @@
 05019_settings_constraints_nested_settings_clamp
 
     `EXPLAIN` of a distributed plan differs: read-in-order, distinct-in-order and lazy materialization are skipped, exchange steps are added
-00175_partition_by_ignore
 00940_order_by_read_in_order_query_plan
 01655_plan_optimizations_optimize_read_in_window_order
 01710_projection_pk_trivial_count
@@ -252,8 +252,8 @@
 02286_parallel_final
 02317_distinct_in_order_optimization_explain
 02346_aggregation_in_order_fixed_prefix
+02346_read_in_order_fixed_prefix
 02346_text_index_hint_keeps_null
-02346_text_index_queries
 02354_vector_search_dotted_search_column
 02354_vector_search_drop_table_clear_cache
 02354_vector_search_final_prewhere
@@ -288,7 +288,6 @@
 02911_analyzer_order_by_read_in_order_query_plan
 03168_read_in_order_buffering_1
 03168_read_in_order_buffering_3
-03173_set_transformed_partition_pruning
 03217_filtering_in_storage_merge
 03273_group_by_in_order_still_used_when_group_by_key_doesnt_match_order_by_key
 03286_reverse_sorting_key_final
@@ -347,7 +346,6 @@
 04104_read_in_order_aggregation_parallelism
 04105_limit_by_into_sort_explain
 04117_top_k_optimization_with_final
-04201_minmax_index_for_pointinpolygon_with_holes
 04205_top_k_dynamic_filtering_variable_length
 04208_top_k_through_join_safety
 04209_top_k_through_join_read_in_order_gate
@@ -393,7 +391,6 @@
 04500_parallel_full_sorting_merge_join_sorted_inputs
 04500_read_in_order_through_partial_merge_join
 04506_read_in_reverse_order_final
-04509_key_condition_deterministic_transform_unsupported_cast
 04511_distinct_overflow_mode_break
 04511_key_condition_wrapped_set_injective_negation
 04512_min_max_aggregation_from_statistics
@@ -497,7 +494,6 @@
 05059_top_k_dynamic_filter_shares_prewhere
 05060_agg_if_null_map_span
 05060_minmax_count_projection_after_alter_column_zookeeper
-05061_key_condition_signed_zero_transform
 05062_limit_after_sorting_properties_across_streams
 05067_join_condition_merge_nondeterministic
 05076_hypothetical_projection_estimate
@@ -543,19 +539,16 @@
 05219_key_condition_multi_atom_set_candidates
 05224_null_safe_join_fixed_keys
 05227_final_across_partitions_float_key
-05227_key_condition_signed_zero_tuple_transform
 05227_parallel_external_distinct_limits
 05229_minmax_index_order_after_modify_column_after
 05230_columns_cache_lazy_materialization_second_pass
 05234_subplan_join_estimate_propagation
 05238_dpsub_conflict_detector_cross_join_kind
 05238_key_condition_multi_atom_tuple_nan_exactness
-05239_key_condition_nan_in_nested_set_values
 05240_keycondition_dag_timezone_attribute_pruning
 05241_dynamic_datetime64_key_in_join_set_filter
 05241_hypothetical_projection_scan_budget
 05241_relation_stats_final_provenance
-05243_key_condition_signed_zero_in_and_array_transform
 05243_read_in_order_through_spilling_join
 05255_filter_output_evaluated_before_its_filter
 05255_hypothetical_projection_prefer_optimize_projection
@@ -579,7 +572,6 @@
 05300_json_shared_typed_paths_merges_mutations
 05315_sql_security_view_transparent_projection
 05317_block_nested_loop_join_duplicate_input_names
-05317_key_condition_signed_zero_nested_transform
 05318_hypothetical_projection_unserved_order_by
 05319_hypothetical_projection_part_histories
 05320_aggregation_bucket_top_k_uniq_exact
@@ -763,6 +755,7 @@
 04652_query_result_cache_subquery_clone_min_query_duration
 05025_union_subquery_explicit_query_cache
 05055_subquery_profile_query_cache
+05141_settings_constraints_nested_settings_effective
 05154_subquery_duplicate_use_query_cache
 05325_union_subquery_opt_out_query_cache_arms
 05331_query_result_cache_subquery_partial_read
@@ -799,6 +792,7 @@
 02751_query_log_test_partitions
 02770_async_buffer_ignore
 02789_filesystem_cache_alignment
+02789_reading_from_s3_with_connection_pool
 02871_peak_threads_usage
 02875_merge_engine_set_index
 02907_preferred_optimize_projection_name
@@ -822,6 +816,7 @@
 03356_threshold_for_parallel_hash
 03362_filter_transform_profile_events
 03362_join_on_filterpushdown
+03394_filesystem_prefetches_limit
 03533_skip_index_on_data_reading
 03553_prefetch_buffer_size
 03578_distributed_kv_global_in
@@ -898,6 +893,7 @@
 05024_block_nested_loop_join_spill_accounting
 05042_query_log_join_columns_more_cases
 05043_parallel_distinct_serialized_plan
+05043_selected_rows_file_url_double_count
 05045_empty_in_set_short_circuit
 05045_query_log_join_columns_multiplicity
 05046_creating_set_deduplication_abandoning_event
@@ -937,10 +933,12 @@
 05184_query_plan_json_query_cache
 05185_query_plan_json_set_operations
 05210_join_runtime_filter_float_nan
+05217_json_metadata_streams_not_prefetched_remote
 05218_projection_index_filter_polarity
 05218_text_index_like_dictionary_scan_pruning
 05227_string_filters_row_policy_guard
 05230_declining_default_arguments_nullable_no_nulls_fast_path
+05233_deltalake_writes_query_log
 05233_query_log_join_columns_scalar_subquery_in_rebuilt_pipelines
 05233_string_filters_fixed_string_constant
 05235_processors_profile_log_on_exception
@@ -960,6 +958,7 @@
 05291_hash_table_sizes_stats_expression_constants
 05292_regexp_local_cache_profile_events
 05294_multi_match_profile_events_once_per_block
+05303_json_shared_typed_paths_s3
 05316_filesystem_cache_evicted_no_hit_bytes
 05316_refreshable_mv_depends_on_retries_exhausted
 05317_filesystem_cache_efficiency_reader_executor
@@ -1093,6 +1092,7 @@
 00877_memory_limit_for_new_delete
 01010_pmj_right_table_memory_limits
 01278_min_insert_block_size_rows_for_materialized_views
+01730_distributed_group_by_no_merge_order_by_long
 04614_group_array_state_resample_finalize_no_crash
 05024_workload_memory_spilling_grace_hash_join
 
@@ -1104,13 +1104,19 @@
 
     An error of a task is counted again by the initial query, and its message is wrapped in `Task ... did not finish successfully`
 01545_system_errors
+01783_parallel_formatting_memory
+02841_valid_json_and_xml_on_http_exception
 03312_system_errors_last_error
+03545_settings_over_cgi_overrides
 05059_asof_and_if_combinator_messages
+05217_network_compression_method_http_compress_error_frame
 06017_url_credentials_masked_in_free_text
 06019_query_secrets_hidden_in_query_messages
+06047_http_into_outfile
 
     A distributed plan does not report `rows_before_limit_at_least`
 00017_in_subquery_with_empty_result
+00295_global_in_one_shard_rows_before_limit
 00309_formats
 01913_exact_rows_before_limit
 01913_exact_rows_before_limit_full
@@ -1139,16 +1145,21 @@
 02270_stdin_with_query_or_infile_data
 02513_insert_without_materialized_columns
 02845_parquet_odd_decimals
+02878_use_structure_from_insertion_table_with_explicit_insert_columns
 03033_hive_text_read_variable_fields
 03198_orc_read_time_zone
 03233_async_insert_infile_format
+03277_async_insert
 03286_orc_reader_for_all_nulls_dictionary_v2_bug
 03312_issue_74708
 03320_insert_close_connection_on_error
+03354_tcp_handler_async_insert_bug
 03406_naive_bayes_classifier_codepoint
 03407_naive_bayes_classifier_byte
 03447_protobuf_format_oneof
 03512_naive_bayes_classifier_general
+03554_connection_crash
+03561_async_insert_crash
 03562_datetime_reading_overflow_check
 03746_buffers_input_output_format_misc
 03999_hive_text_variable_columns_off_and_extras
@@ -1161,7 +1172,9 @@
 04402_naive_bayes_classifier_accuracy
 04429_naive_bayes_pipeline
 04490_protobuf_format_oneof_subset
+04536_file_huge_read_buffer_size
 04657_hive_text_tuple_whole_field_null
+05045_document_snappy_compression_paths
 05402_insert_returning_client
 05772_async_insert_native_protocol_transaction
 
@@ -1387,9 +1400,12 @@
     `formatRow` writes the internal names of its arguments as field names, https://github.com/ClickHouse/ClickHouse/issues/139472
 01420_format_row
 02113_format_row
+03129_format_row_json_http
 04413_geojson_output_format_row
 
     The `rows_read` and `bytes_read` of the query statistics also count what the exchanges carry between the tasks, https://github.com/ClickHouse/ClickHouse/issues/141491
+00365_statistics_in_formats
+00416_pocopatch_progress_in_http_headers
 00612_pk_in_tuple_perf
 00636_partition_key_parts_pruning
 00837_minmax_index
@@ -1404,8 +1420,17 @@
 00975_indices_mutation_replicated_zookeeper_long
 01055_minmax_index_compact_parts
 01710_normal_projections
+01921_test_progress_bar
+02136_scalar_progress
 02136_scalar_read_rows_json
+02373_progress_contain_result
+02457_insert_select_progress_http
+02458_insert_select_progress_tcp
+02932_refreshable_materialized_views_1
+03221_refreshable_matview_progress
 03448_sparse_grams_bloom_filter
+03629_create_or_replace_as_select_with_progress_tcp
+05338_ast_fuzzer_does_not_report_progress_to_client
 
     Each task applies `max_rows_to_sort`, `max_rows_in_join`, `max_bytes_in_join` and the other size limits to its own share of the rows, so the query does not throw or break at the expected size
 01010_pmj_on_disk
@@ -1440,6 +1465,7 @@
 04726_streaming_queries_commit_order_snapshot_plan
 04812_multi_atom_injective_key_exact_ranges
 04909_cancel_in_subquery_set_build_partial_result
+05141_hypothetical_projection_verdict_rules
 05218_force_and_prefer_optimize_projection
 05233_incremental_refreshable_mv_count_not_from_metadata
 
@@ -1450,10 +1476,6 @@
 05076_with_fill_distinct_in_order_defaulted_sort_key
 05325_read_in_order_final_virtual_row
 05507_uniq_exact_in_order
-
-    After `KILL QUERY` the tasks keep running until their current step ends (`sleepEachRow`), so they keep their tables and locks, https://github.com/ClickHouse/ClickHouse/issues/141488
-02932_kill_query_sleep
-05616_lazy_load_tables_replace_proxy_held
 
     The state of `flameGraph` cannot be serialized, and a distributed aggregation always ships serialized states, https://github.com/ClickHouse/ClickHouse/issues/141487
 04113_flame_graph_string_traces
@@ -1515,8 +1537,12 @@
 05768_adaptive_aggregator_merge_chunk_squashing
 
     `EXPLAIN ESTIMATE` of a distributed plan returns no rows, https://github.com/ClickHouse/ClickHouse/issues/141486
+00175_partition_by_ignore
 02245_weird_partitions_pruning
+02346_text_index_queries
+03173_set_transformed_partition_pruning
 04038_ascii_cjk_tokenizer
+04201_minmax_index_for_pointinpolygon_with_holes
 04319_sparse_pk_index_analysis_const_false
 04328_key_condition_multi_atom_string_key
 04329_key_condition_multi_atom_relaxation_safety
@@ -1529,19 +1555,25 @@
 04500_key_condition_multi_atom_deterministic_alongside_direct
 04501_key_condition_null_containing_constant
 04509_icu_tokenizer
+04509_key_condition_deterministic_transform_unsupported_cast
 04510_key_condition_multi_atom_tuple_in_wrapped_set
 04648_multi_atom_null_and_fixed_string_guards
 04657_explain_estimates_rewrite
 04897_key_condition_multi_atom_tuple_membership_packed
+05061_key_condition_signed_zero_transform
 05186_to_day_of_week_mode_monotonicity
 05218_key_condition_multi_atom_sampling
 05221_key_condition_typed_constant_pruning
 05222_key_condition_multi_atom_whole_tuple_wrapped_set
+05227_key_condition_signed_zero_tuple_transform
+05239_key_condition_nan_in_nested_set_values
 05240_to_day_of_week_monotonicity_wrapped_modes
 05242_key_condition_negated_wrapped_set_candidates
 05243_key_condition_erased_fixed_string_transforms
+05243_key_condition_signed_zero_in_and_array_transform
 05244_key_condition_sparse_atom_groups
 05245_key_condition_wrapping_input_dependencies
+05317_key_condition_signed_zero_nested_transform
 05394_key_condition_fixed_string_constant_without_reverse_conversion
 05396_key_condition_curve_hyperrectangle_through_atom_groups
 
@@ -1549,8 +1581,10 @@
 01172_transaction_counters
 01943_query_id_check
 02985_shard_query_start_time
+03258_refreshable_mv_misc
 04659_connection_pool_zero_wait_blocks
 05499_query_log_columns_parallel_distributed_insert_select
+06046_http_host_and_tls_sni_after_interface_change
 
     The read settings in the `SETTINGS` of a subquery (`apply_prewhere_after_final`) are lost in a shipped `ReadFromMergeTree`, so the result is wrong, https://github.com/ClickHouse/ClickHouse/issues/141492
 04882_deferred_filter_after_final_bare_column
@@ -1610,3 +1644,30 @@
 05045_query_plan_json_in_query_log
 05316_query_plan_json_sampling
 05627_query_plan_json_lookup_join
+
+    `make_distributed_plan` turns off `correlated_subqueries_use_in_memory_buffer` (`SettingsQuirks.cpp`), so `SHOW CHANGED SETTINGS` lists it and a correlated subquery gets another plan
+01293_show_settings
+05043_correlated_subquery_substitution_usage_restriction
+
+    The tasks run without the user and the client info of the query: `initial_user`, `getClientHTTPHeader` and the per-user memory limits are lost, https://github.com/ClickHouse/ClickHouse/issues/141894
+03021_get_client_http_header
+05494_create_handler_sql_security
+
+    The progress of a running task reaches the client only with the status polls, which wait up to a second, so the first progress packets of a query count only what the exchanges carry
+03272_json_with_progress
+
+    With `correlated_subqueries_use_in_memory_buffer = 0`, which `make_distributed_plan` sets, a correlated subquery in the `WITH TOTALS` row is not `NULL` with `group_by_use_nulls`, https://github.com/ClickHouse/ClickHouse/issues/141895
+04053_correlated_subquery_group_by_use_nulls
+04516_correlated_subquery_return_type_group_by_use_nulls
+
+    A correlated subquery over a recursive CTE fails with `correlated_subqueries_use_in_memory_buffer = 0`, which `make_distributed_plan` sets, https://github.com/ClickHouse/ClickHouse/issues/138296
+04401_recursive_cte_correlated_subquery
+
+    A correlated subquery over `values` or the block pushed to a materialized view throws `Cannot clone ReadFromStorage plan step` with `correlated_subqueries_use_in_memory_buffer = 0`, which `make_distributed_plan` sets, https://github.com/ClickHouse/ClickHouse/issues/137939
+05021_trino_conformance
+05339_mv_source_table_in_expression_subqueries
+05567_correlated_subquery_null_outer_value
+
+    The AI assistant of the client sends `make_distributed_plan = 0` with its queries, which a session with `readonly = 1` refuses when its profile enables the setting
+05356_client_ai_hidden_readonly_profile
+05366_client_ai_set_profile_readonly_clickhouse_dialect

@@ -1,3 +1,5 @@
+-- Tags: no-distributed-plan
+-- Tag no-distributed-plan: the query does not finish after it returns its result, https://github.com/ClickHouse/ClickHouse/issues/139480
 -- A GROUP BY key `if`/`multiIf` with a constant condition always evaluates to one of its branches. When that
 -- branch is a column, the key read back by other clauses and a correlated subquery reading the column must return
 -- what they return when the column itself is the key, including the NULLs of ROLLUP/CUBE/GROUPING SETS under
