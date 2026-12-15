@@ -471,8 +471,12 @@ void SortingStep::mergingSorted(
         /// 0 is the budget under `compatibility` below 26.12, so it must give the merge of those versions.
         if (can_buffer && sort_settings.read_in_order_max_bytes_to_prefetch && !read_ahead_limit && input_streams_are_consecutive_ranges)
         {
-            pipeline.addTransform(std::make_shared<PrefetchingConcatProcessor>(
-                pipeline.getSharedHeader(), pipeline.getNumStreams(), sort_settings.read_in_order_max_bytes_to_prefetch));
+            /// The merge lets every stream buffer `max_block_bytes`. A smaller shared budget would read ahead less than the merge.
+            const size_t num_streams = pipeline.getNumStreams();
+            const size_t max_buffered_bytes
+                = std::max<size_t>(sort_settings.read_in_order_max_bytes_to_prefetch, num_streams * sort_settings.max_block_bytes);
+
+            pipeline.addTransform(std::make_shared<PrefetchingConcatProcessor>(pipeline.getSharedHeader(), num_streams, max_buffered_bytes));
 
             if (apply_virtual_row_conversions)
                 pipeline.addSimpleTransform(RemoveVirtualRowTransform::create);
