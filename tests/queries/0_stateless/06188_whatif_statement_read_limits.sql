@@ -248,3 +248,21 @@ DROP HYPOTHETICAL PROJECTION p_agg ON t_limits;
 
 DROP HYPOTHETICAL INDEX idx_b ON t_limits;
 DROP TABLE t_limits;
+
+-- the existing index idx_c leaves the baseline no granules, so the estimate of idx_nb reads nothing,
+-- and p_nb samples 200 of 200 marks, as when it is the only candidate
+SELECT '-- a candidate whose baseline has no granules takes no share of max_rows_to_read';
+DROP TABLE IF EXISTS t_no_granules;
+CREATE TABLE t_no_granules (a UInt64, b UInt64, c UInt64, INDEX idx_c c TYPE set(0) GRANULARITY 1)
+    ENGINE = MergeTree PARTITION BY intDiv(a, 1000) ORDER BY a
+    SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide_part = 0,
+             add_minmax_index_for_numeric_columns = 0;
+INSERT INTO t_no_granules SELECT number, number % 20, (number % 2) * 100 FROM numbers(2000);
+CREATE HYPOTHETICAL PROJECTION p_nb ON t_no_granules (SELECT a, b, c ORDER BY b);
+CREATE HYPOTHETICAL INDEX idx_nb ON t_no_granules (b) TYPE minmax GRANULARITY 1;
+SELECT replaceRegexpAll(trim(explain), '\\s+', ' ')
+FROM (EXPLAIN WHATIF SELECT a FROM t_no_granules WHERE b = 3 AND c = 77
+      SETTINGS max_rows_to_read = 2000, read_overflow_mode = 'break', use_skip_indexes_on_data_read = 1,
+               merge_tree_min_rows_for_seek = 0, merge_tree_min_bytes_for_seek = 0)
+WHERE match(explain, '^With |^ +(status|empirical_status|empirical_reason|sampled_marks):');
+DROP TABLE t_no_granules;

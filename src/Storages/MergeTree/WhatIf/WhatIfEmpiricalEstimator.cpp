@@ -210,7 +210,9 @@ bool tryEstimateEmpirical(
     }
     if (budget.count_only)
     {
-        ++budget.scans;
+        /// with no baseline granules the estimate reads nothing
+        if (rows_planned != 0)
+            ++budget.scans;
         return false;
     }
     if (!read_limits.check(
