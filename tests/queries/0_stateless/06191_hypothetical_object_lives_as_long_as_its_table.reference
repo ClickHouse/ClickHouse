@@ -1,0 +1,20 @@
+--- index, ordinary table
+0
+(none):
+t_index	idx
+t_index_renamed	idx
+0
+0
+--- index, temporary table
+(none):
+With idx (minmax, hypothetical):
+--- projection, ordinary table
+0
+(none):
+t_projection	p
+t_projection_renamed	p
+0
+0
+--- projection, temporary table
+(none):
+With p (normal projection, hypothetical):
