@@ -32,7 +32,10 @@ ALTER TABLE t_recompress_lossy_tuple_subcolumn RECOMPRESS COLUMN val; -- { serve
 -- Dropping the index first makes it work, as for a dependent that names the stored column directly.
 ALTER TABLE t_recompress_lossy_tuple_subcolumn DROP INDEX idx, RECOMPRESS COLUMN val;
 SELECT 'tuple subcolumn index dropped first', count() FROM t_recompress_lossy_tuple_subcolumn;
-CHECK TABLE t_recompress_lossy_tuple_subcolumn;
+-- `CHECK TABLE` is not used on the lossy column: the uncompressed checksum is computed over the values before
+-- the lossy codec approximates them. Compare the values against the source with the tolerance of the codec
+-- (0.01 per compression: one at the `INSERT`, one at the recompression) instead.
+SELECT greatest(max(abs(val.x - sin(key / 1000.) * 100)), max(abs(val.y - cos(key / 1000.) * 100))) < 0.03 FROM t_recompress_lossy_tuple_subcolumn;
 
 DROP TABLE t_recompress_lossy_tuple_subcolumn;
 
@@ -53,7 +56,7 @@ SELECT number, (sin(number / 1000.) * 100, cos(number / 1000.) * 100), sin(numbe
 
 ALTER TABLE t_recompress_lossy_other_subcolumn RECOMPRESS COLUMN val;
 SELECT 'index over a subcolumn of another column', count() FROM t_recompress_lossy_other_subcolumn;
-CHECK TABLE t_recompress_lossy_other_subcolumn;
+SELECT max(abs(val - sin(key / 1000.) * 100)) < 0.03 FROM t_recompress_lossy_other_subcolumn;
 
 DROP TABLE t_recompress_lossy_other_subcolumn;
 
