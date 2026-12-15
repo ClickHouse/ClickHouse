@@ -30,16 +30,12 @@ Foursquare OS Places 包含超过 1 亿个商业兴趣点 (POI) ，
 * 一个 [Foursquare Places Portal](https://places.foursquare.com/) 账户
 * 通过 **OS Places** 数据集的 **Access Data** 选项卡创建的访问令牌
 
-<div id="connect-to-the-foursquare-catalog">
-  ## 连接到 Foursquare 目录 {#connect-to-the-foursquare-catalog}
-</div>
+## 连接到 Foursquare 目录 {#connect-to-the-foursquare-catalog}
 
 请妥善保管访问令牌。启动 ClickHouse 客户端，然后将以下查询中的
 `<YOUR_ACCESS_TOKEN>` 替换为您的令牌：
 
 ```sql title="Query"
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE places
 ENGINE = DataLakeCatalog('https://catalog.h3-hub.foursquare.com/iceberg')
 SETTINGS
@@ -49,8 +45,14 @@ SETTINGS
     vended_credentials = 1;
 ```
 
-目录数据库为只读。`places_os` 表反映的是 Foursquare&#39;s 当前发布的发行版，
-而非固定在某个日期的 Parquet 版本，因此其行和 schema 可能会随时间变化。
+<Note>
+  在 25.8 至 26.11 版本中，或者当 [`compatibility`](/zh/reference/settings/session-settings/compatibility#compatibility)
+  设置被设为早于 26.12 的版本时，请在创建数据库之前使用
+  `SET allow_database_iceberg = 1;` 启用 Iceberg 目录。
+</Note>
+
+目录数据库为只读。`places_os` 表反映的是 Foursquare&#39;s 当前发布的版本发布，
+而非固定在某个日期 (date-pinned) 的 Parquet 版本发布，因此其行和 schema 可能会随时间变化。
 因此，不含 `ORDER BY` 子句的查询返回的样本行可能与本指南中显示的响应不同。
 
 <div id="verify-the-connection">

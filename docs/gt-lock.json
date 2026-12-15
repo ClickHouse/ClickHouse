@@ -7,42 +7,42 @@
       "versionId": "0e64a9feddb5aa92bdf847c8eaf3703bc43675980a6337b00f4a92a89b08e09f",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-15T22:13:29.471Z",
+          "updatedAt": "2026-12-15T22:16:42.984Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "zh": {
-          "updatedAt": "2026-12-15T22:13:29.262Z",
+          "updatedAt": "2026-12-15T22:16:42.768Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-15T22:13:29.053Z",
+          "updatedAt": "2026-12-15T22:16:42.549Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "es": {
-          "updatedAt": "2026-12-15T22:13:28.716Z",
+          "updatedAt": "2026-12-15T22:16:42.203Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ru": {
-          "updatedAt": "2026-12-15T22:13:29.157Z",
+          "updatedAt": "2026-12-15T22:16:42.659Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ar": {
-          "updatedAt": "2026-12-15T22:13:29.367Z",
+          "updatedAt": "2026-12-15T22:16:42.876Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ja": {
-          "updatedAt": "2026-12-15T22:13:28.839Z",
+          "updatedAt": "2026-12-15T22:16:42.320Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ko": {
-          "updatedAt": "2026-12-15T22:13:28.947Z",
+          "updatedAt": "2026-12-15T22:16:42.442Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         }
@@ -11439,47 +11439,47 @@
     },
     {
       "fileId": "04f25de9afcd7b65c44834dbd1848ee3974a273a096eb0e9b919a371b5fc4820",
-      "versionId": "581de58af18429bb6f949172f5656fbc1a5f9ce6cbc53f78e40aea2778a6af34",
+      "versionId": "b6f52cea549cf448e3b9be993e1183b6e402775eb5fe6b90c9979334dc9fe9fc",
       "translations": {
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:07.297Z",
-          "fileName": "ja/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "1f2aede2b1dfebae887d8bf87059a79eb68cf502537ea4fcb5f0cf2155c3b91d"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:07.297Z",
-          "fileName": "pt-BR/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "b5d85d2042fa3301f1aae239189c5fac0126948ce65ab76dd207c5d2a2a9aca8"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T19:23:07.297Z",
-          "fileName": "ar/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "4f4acdae3992f296a34b9f384be9be8ec7a0e116d496d92001f5218a5442ab9c"
-        },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.205Z",
+          "updatedAt": "2026-12-15T22:16:46.720Z",
           "fileName": "fr/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "3cfe18210ff44adaa6da7ca13d9f2a34b8ba775c7165f9f8311b2d1934a8ed59"
+          "postProcessHash": "6415ae3dd8204d63f8c5bd13e64b66aaa51356df22f32fc82d73dc90c77f9214"
         },
         "es": {
-          "updatedAt": "2026-11-17T19:23:10.471Z",
+          "updatedAt": "2026-12-15T22:16:46.721Z",
           "fileName": "es/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "339d4a8ac3ece0139e0576b1df100dd0ff73703990ef7ad76e84ba9e53dd68f4"
+          "postProcessHash": "8ff7e6f95949fb652da5010c741374cc967428e85e215492ed2ad1f8ac915be6"
+        },
+        "ja": {
+          "updatedAt": "2026-12-15T22:16:46.721Z",
+          "fileName": "ja/get-started/sample-datasets/foursquare-os-places.mdx",
+          "postProcessHash": "e4eb779ddbe107d5a81d25a93a6ddde58e85f714f392018ae046570b4e17d6f9"
+        },
+        "ar": {
+          "updatedAt": "2026-12-15T22:16:46.722Z",
+          "fileName": "ar/get-started/sample-datasets/foursquare-os-places.mdx",
+          "postProcessHash": "7ac3a7f81b209f32e2f7eb2798447040b22f9274f63bc07a2a7fc5172e7f7c0d"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:10.524Z",
+          "updatedAt": "2026-12-15T22:16:46.722Z",
           "fileName": "zh/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "057fab1d02f7d6c10669e432aab3f7fa5cff1bb329aff12a8133ccd1412e3b38"
+          "postProcessHash": "85da1c7cdf6073911d698c91ffa059e91f1f25d60b1fe84336a54f88720f82cb"
         },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.535Z",
-          "fileName": "ko/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "d491aaf3cfdffaeea9d0d0355d3ee337cd82bab183e5f82aec832902c69faaac"
+        "pt-BR": {
+          "updatedAt": "2026-12-15T22:16:46.723Z",
+          "fileName": "pt-BR/get-started/sample-datasets/foursquare-os-places.mdx",
+          "postProcessHash": "e9efa946d665eaeb02ff1a03997cb15cca07cb13d2e4553882a006a71c7cbbc7"
         },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:10.549Z",
+          "updatedAt": "2026-12-15T22:16:46.723Z",
           "fileName": "ru/get-started/sample-datasets/foursquare-os-places.mdx",
-          "postProcessHash": "541aacc1a0ee8ae2f4714c5fd9079b9a2abf635f3039421b1bcf41bf9a5bb6aa"
+          "postProcessHash": "3a0dda7071cd0fc373088e1bca527549d3b0d8a616d91acfba074e467d12c1b3"
+        },
+        "ko": {
+          "updatedAt": "2026-12-15T22:16:46.724Z",
+          "fileName": "ko/get-started/sample-datasets/foursquare-os-places.mdx",
+          "postProcessHash": "6ea8083bce51ff06572611af80816fbba2092703ffcbdd65b0210cab599c7e4d"
         }
       },
       "fileName": "get-started/sample-datasets/foursquare-os-places.mdx"

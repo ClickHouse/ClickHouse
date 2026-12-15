@@ -31,16 +31,12 @@ doc_type: 'guide'
 * حساب على [بوابة Foursquare Places](https://places.foursquare.com/)
 * رمز وصول مُنشأ من علامة التبويب **Access Data** ضمن مجموعة البيانات **OS Places**
 
-<div id="connect-to-the-foursquare-catalog">
-  ## الاتصال بكتالوج Foursquare {#connect-to-the-foursquare-catalog}
-</div>
+## الاتصال بكتالوج Foursquare {#connect-to-the-foursquare-catalog}
 
 حافظ على سرية رمز الوصول الخاص بك. شغّل عميل ClickHouse، ثم استبدل
 `<YOUR_ACCESS_TOKEN>` برمزك في الاستعلام التالي:
 
 ```sql title="Query"
-SET allow_database_iceberg = 1;
-
 CREATE DATABASE places
 ENGINE = DataLakeCatalog('https://catalog.h3-hub.foursquare.com/iceberg')
 SETTINGS
@@ -49,6 +45,12 @@ SETTINGS
     auth_header = 'Authorization: Bearer <YOUR_ACCESS_TOKEN>',
     vended_credentials = 1;
 ```
+
+<Note>
+  في الإصدارات من 25.8 إلى 26.11، أو عند ضبط إعداد [`compatibility`](/ar/reference/settings/session-settings/compatibility#compatibility)
+  على إصدار أقدم من 26.12، فعِّل كتالوجات Iceberg باستخدام
+  `SET allow_database_iceberg = 1;` قبل إنشاء قاعدة البيانات.
+</Note>
 
 قاعدة بيانات الكتالوج للقراءة فقط. يعكس جدول `places_os` الإصدار المنشور الحالي من Foursquare
 بدلًا من إصدار Parquet المثبّت بتاريخ، لذا قد تتغير صفوفه ومخططه
