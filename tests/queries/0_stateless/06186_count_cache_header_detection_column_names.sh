@@ -63,6 +63,13 @@ CREATE TEMPORARY TABLE hits AS SELECT sum(value) AS value FROM system.events WHE
 SELECT count() FROM file('${FILE}', 'CSV') SETTINGS ${SETTINGS};
 SELECT (SELECT sum(value) FROM system.events WHERE event = 'SchemaInferenceCacheNumRowsHits') - (SELECT value FROM hits);"
 
+echo "-- names that join into the same string"
+FILE="${DATA_FILE}_joined.csv"
+make_file "${FILE}" 'ab,c\n1,2\n3,4\n'
+${CLICKHOUSE_LOCAL} -m --query "
+SELECT count() FROM file('${FILE}', 'CSV', 'a String, bc String') SETTINGS ${SETTINGS};
+SELECT count() FROM file('${FILE}', 'CSV') SETTINGS ${SETTINGS};"
+
 echo "-- without header detection the names are not compared"
 FILE="${DATA_FILE}_no_detect.csv"
 make_file "${FILE}" 'a,b\n1,2\n3,4\n'

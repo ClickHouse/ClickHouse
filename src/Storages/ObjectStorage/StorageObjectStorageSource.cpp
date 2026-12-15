@@ -1867,10 +1867,10 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
     schema_cache.addNumRows(
         cache_key,
         num_rows,
-        getColumnNamesForNumRowsCache(
+        getColumnNamesHashForNumRowsCache(
             object_info.getFileFormat().value_or(configuration->format),
             format_settings,
-            read_from_format_info.format_header.getNames(),
+            read_from_format_info.format_header,
             read_context));
 }
 
@@ -2175,10 +2175,10 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         return schema_cache->tryGetNumRows(
             cache_key,
             get_last_mod_time,
-            getColumnNamesForNumRowsCache(
+            getColumnNamesHashForNumRowsCache(
                 object_info->getFileFormat().value_or(configuration->format),
                 format_settings,
-                read_from_format_info.format_header.getNames(),
+                read_from_format_info.format_header,
                 context_));
     };
 

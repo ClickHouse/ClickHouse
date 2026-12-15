@@ -33,6 +33,9 @@
 -- the count is read from the cache
 2
 1
+-- names that join into the same string
+3
+2
 -- without header detection the names are not compared
 3
 3
