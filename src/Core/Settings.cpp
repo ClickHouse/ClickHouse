@@ -12583,7 +12583,7 @@ The log is then read with the `JSONEachRow` and `Parquet` input formats through 
 
 Writes (`INSERT`, `CREATE TABLE`) use `delta-kernel-rs` regardless of this setting.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting to read the transaction log of Delta Lake tables without the `delta-kernel-rs` library."}) \
+        {"27.1", false, false, "New setting to read the transaction log of Delta Lake tables without the `delta-kernel-rs` library."}) \
     DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
 Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
 which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
