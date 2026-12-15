@@ -15,7 +15,7 @@ class WindowFunctionRowNumber final : public IGeneralWindowFunction
 {
 public:
     WindowFunctionRowNumber(const String & name_, const DataTypes & argument_types_, const Array & parameters_)
-        : IGeneralWindowFunction(name_, argument_types_, parameters_, std::make_shared<DataTypeUInt64>())
+        : IGeneralWindowFunction(name_, argument_types_, parameters_, make_intrusive<DataTypeUInt64>())
     {
     }
 

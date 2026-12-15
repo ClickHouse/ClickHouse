@@ -1,7 +1,15 @@
 #include <Common/HiddenSecret.h>
 #include <Common/maskSensitiveQueryParameters.h>
+#include <Common/CurrentThread.h>
+#include <Common/ThreadStatus.h>
 #include <Common/maskURIPassword.h>
 #include <Common/StringUtils.h>
+
+#include <algorithm>
+#include <array>
+
+namespace DB
+{
 
 /// Whether `authority` is `host [ ":" port ]` of RFC 3986, sections 3.2.2 and 3.2.3.
 static constexpr bool isURIHostAndPort(std::string_view authority)
@@ -67,7 +75,7 @@ static constexpr std::pair<size_t, size_t> findURIPasswordRange(std::string_view
             continue;
         }
 
-        size_t authority_end = std::min(text.find_first_of(DB::URI_AUTHORITY_TERMINATORS, authority_begin), text.length());
+        size_t authority_end = std::min(text.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin), text.length());
         std::string_view authority = text.substr(authority_begin, authority_end - authority_begin);
         size_t colon = authority.find(':');
 
@@ -81,14 +89,14 @@ static constexpr std::pair<size_t, size_t> findURIPasswordRange(std::string_view
     return {std::string_view::npos, std::string_view::npos};
 }
 
-bool DB::maskAzureConnectionStringSecrets(std::string & str)
+bool maskAzureConnectionStringSecrets(String & str)
 {
     static constexpr std::array<std::string_view, 2> secret_keys = {"AccountKey", "SharedAccessSignature"};
     auto is_secret_key = [](std::string_view key) { return std::ranges::find(secret_keys, key) != secret_keys.end(); };
 
-    const bool has_url_delimiters = str.find_first_of("?#@") != std::string::npos;
+    const bool has_url_delimiters = str.find_first_of("?#@") != String::npos;
     bool url_outside_values = false;
-    std::string result;
+    String result;
     size_t copied = 0;
     bool masked = false;
     for (size_t part_begin = 0; part_begin <= str.length();)
@@ -112,11 +120,11 @@ bool DB::maskAzureConnectionStringSecrets(std::string & str)
 
     if (masked)
     {
-        result.append(str, copied, std::string::npos);
+        result.append(str, copied, String::npos);
         str = std::move(result);
     }
 
-    if (str.find_first_of("?#@") != std::string::npos || (url_outside_values && has_url_delimiters))
+    if (str.find_first_of("?#@") != String::npos || (url_outside_values && has_url_delimiters))
     {
         str = HIDDEN_SECRET;
         return true;
@@ -124,17 +132,17 @@ bool DB::maskAzureConnectionStringSecrets(std::string & str)
     return masked;
 }
 
-bool DB::maskURIPassword(std::string & uri, std::string_view authority_terminators)
+bool maskURIPassword(String & uri, std::string_view authority_terminators)
 {
     auto [password_begin, password_end] = findURIPasswordRange(uri, authority_terminators);
-    if (password_begin == std::string::npos)
+    if (password_begin == String::npos)
         return false;
 
     uri.replace(password_begin, password_end - password_begin, HIDDEN_SECRET);
     return true;
 }
 
-bool DB::maskMongoDBConnectionString(std::string & str)
+bool maskMongoDBConnectionString(String & str)
 {
     static constexpr std::array<std::string_view, 2> secret_options = {"tlscertificatekeyfilepassword", "sslclientcertificatekeypassword"};
     /// The properties the driver accepts besides `AWS_SESSION_TOKEN`; their names are case-insensitive too.
@@ -158,7 +166,7 @@ bool DB::maskMongoDBConnectionString(std::string & str)
     for (size_t name_begin = 0; name_begin < str.length();)
     {
         size_t name_end = str.find_first_of("=?&", name_begin);
-        if (name_end == std::string::npos)
+        if (name_end == String::npos)
             break;
         if (str[name_end] != '=')
         {
@@ -172,7 +180,7 @@ bool DB::maskMongoDBConnectionString(std::string & str)
         bool is_secret = is_property_list || is_one_of(name, secret_options);
         /// Any other value also ends at a '?', so that one inside it, or inside the path, does not hide a later secret.
         size_t value_end = is_secret ? str.find('&', value_begin) : str.find_first_of("?&", value_begin);
-        if (value_end == std::string::npos)
+        if (value_end == String::npos)
             value_end = str.length();
 
         /// A list of `name:value` separated by ',', which the driver splits after percent-decoding it.
@@ -196,15 +204,24 @@ bool DB::maskMongoDBConnectionString(std::string & str)
         name_begin = value_end + 1;
     }
 
-    if (auto [password_begin, password_end] = findURIPasswordRange(str); password_begin != std::string::npos)
-        hidden.emplace_back(password_begin, password_end);
+    /// The whole userinfo, like `maskURIUserinfo`, but with the password found as the driver reads it.
+    if (auto [password_begin, password_end] = findURIPasswordRange(str); password_begin != String::npos)
+    {
+        hidden.emplace_back(str.rfind("://", password_begin) + std::string_view("://").size(), password_end);
+    }
+    else if (size_t authority_begin = findURIAuthority(str); authority_begin != String::npos)
+    {
+        size_t authority_end = std::min(str.find_first_of(URI_AUTHORITY_TERMINATORS, authority_begin), str.length());
+        if (size_t at_sign = str.rfind('@', authority_end); at_sign != String::npos && at_sign > authority_begin && at_sign < authority_end)
+            hidden.emplace_back(authority_begin, at_sign);
+    }
 
     if (hidden.empty())
         return false;
 
     std::ranges::sort(hidden);
 
-    std::string result;
+    String result;
     size_t copied = 0;
     for (size_t i = 0; i < hidden.size();)
     {
@@ -217,12 +234,12 @@ bool DB::maskMongoDBConnectionString(std::string & str)
         copied = range_end;
     }
 
-    result.append(str, copied, std::string::npos);
+    result.append(str, copied, String::npos);
     str = std::move(result);
     return true;
 }
 
-size_t DB::findURIAuthority(std::string_view uri)
+size_t findURIAuthority(std::string_view uri)
 {
     static constexpr std::string_view SEPARATOR = "://";
 
@@ -240,40 +257,40 @@ size_t DB::findURIAuthority(std::string_view uri)
     return scheme_end + SEPARATOR.length();
 }
 
-bool DB::maskURIUserinfo(std::string & url)
+bool maskURIUserinfo(String & url)
 {
     size_t authority_begin = findURIAuthority(url);
-    if (authority_begin == std::string::npos)
+    if (authority_begin == String::npos)
         return false;
 
     /// `[^/?#]+@` - the userinfo, greedy, so it ends at the last '@' before the path.
     size_t authority_end = url.find_first_of("/?#", authority_begin);
-    if (authority_end == std::string::npos)
+    if (authority_end == String::npos)
         authority_end = url.length();
 
     size_t at_sign = url.rfind('@', authority_end == 0 ? 0 : authority_end - 1);
-    if (at_sign == std::string::npos || at_sign < authority_begin || at_sign >= authority_end || at_sign == authority_begin)
+    if (at_sign == String::npos || at_sign < authority_begin || at_sign >= authority_end || at_sign == authority_begin)
         return false;
 
     url.replace(authority_begin, at_sign - authority_begin, HIDDEN_SECRET);
     return true;
 }
 
-bool DB::maskPresignedURLParameters(std::string & url)
+bool maskPresignedURLParameters(String & url)
 {
     auto is_secret_parameter = [](std::string_view raw_name)
     {
-        const std::string name = decodeQueryComponent(raw_name);
+        const String name = decodeQueryComponent(raw_name);
         return name == "sig" || name == "connection_string" || isPresignedURLParameterName(name);
     };
 
     /// Built in one pass rather than replacing in place: a replacement of a different length shifts
     /// the rest of the string, which is quadratic in the number of masked parameters. A setting value
     /// reaches this from the logging path and its length is chosen by whoever set the setting.
-    std::string result;
+    String result;
     size_t copied = 0;
 
-    for (size_t position = url.find_first_of("?&"); position != std::string::npos; position = url.find_first_of("?&", position + 1))
+    for (size_t position = url.find_first_of("?&"); position != String::npos; position = url.find_first_of("?&", position + 1))
     {
         size_t name_begin = position + 1;
 
@@ -281,7 +298,7 @@ bool DB::maskPresignedURLParameters(std::string & url)
         /// on a string of separators. None of the names above contains one, so a name that runs into
         /// a separator is not one of them anyway.
         size_t name_end = url.find_first_of("=?&", name_begin);
-        if (name_end == std::string::npos)
+        if (name_end == String::npos)
             break;
         if (url[name_end] != '=')
         {
@@ -296,7 +313,7 @@ bool DB::maskPresignedURLParameters(std::string & url)
         /// `[^&#]*` - the value.
         size_t value_begin = name_end + 1;
         size_t value_end = url.find_first_of("&#", value_begin);
-        if (value_end == std::string::npos)
+        if (value_end == String::npos)
             value_end = url.length();
 
         result.append(url, copied, value_begin - copied);
@@ -310,7 +327,404 @@ bool DB::maskPresignedURLParameters(std::string & url)
     if (copied == 0)
         return false;
 
-    result.append(url, copied, std::string::npos);
+    result.append(url, copied, String::npos);
     url = std::move(result);
     return true;
+}
+
+namespace
+{
+
+/// `maskURICredentials` of `url` alone, without the URLs inside it.
+bool maskOneURICredentials(String & url)
+{
+    bool masked = maskURIUserinfo(url);
+    if (url.starts_with("mongodb://") || url.starts_with("mongodb+srv://"))
+        masked |= maskMongoDBConnectionString(url);
+    masked |= maskPresignedURLParameters(url);
+    if (String without_credentials = maskSensitiveQueryParametersInURI(url); without_credentials != url)
+    {
+        url = std::move(without_credentials);
+        masked = true;
+    }
+    return masked;
+}
+
+bool isEndOfURLInText(char c)
+{
+    return static_cast<unsigned char>(c) <= ' ' || c == '\x7f' || c == '\'' || c == '"' || c == '`' || c == '<' || c == '>' || c == '\\';
+}
+
+bool isSchemeCharacter(char c)
+{
+    return isAlphaNumericASCII(c) || c == '+' || c == '.' || c == '-';
+}
+
+constexpr std::string_view URL_SEPARATOR = "://";
+
+/// Where the scheme of the URL whose `://` is at `separator` begins, not before `limit`; `separator` if it has none.
+size_t findSchemeBegin(std::string_view text, size_t separator, size_t limit)
+{
+    size_t begin = separator;
+    while (begin > limit && isSchemeCharacter(text[begin - 1]))
+        --begin;
+    while (begin < separator && !isAlphaASCII(text[begin]))
+        ++begin;
+    return begin;
+}
+
+/// Every URL in `token` masked, or nothing when none changed. `token` starts with a URL and has no terminators.
+/// Each URL runs to the end of the token, so a URL inside another one, like a failover option after `|` or a URL in a
+/// parameter, is masked on its own too.
+std::optional<String> maskURLsInToken(std::string_view token, size_t from = 0)
+{
+    /// Each URL rescans the rest of the token: past this many, the token is hidden rather than scanned again.
+    static constexpr size_t MAX_URLS_IN_TOKEN = 16;
+
+    size_t urls = 0;
+    for (size_t separator = token.find(URL_SEPARATOR); separator != std::string_view::npos; separator = token.find(URL_SEPARATOR, separator + 1))
+        ++urls;
+    if (urls > MAX_URLS_IN_TOKEN)
+        return String(token.substr(0, token.find(URL_SEPARATOR) + URL_SEPARATOR.size())) + String(HIDDEN_SECRET);
+
+    std::optional<String> result;
+    size_t limit = from;
+    while (true)
+    {
+        const std::string_view current = result ? std::string_view(*result) : token;
+        const size_t separator = current.find(URL_SEPARATOR, limit);
+        if (separator == std::string_view::npos)
+            break;
+
+        const size_t begin = findSchemeBegin(current, separator, limit);
+        limit = separator + URL_SEPARATOR.size();
+        if (begin == separator)
+            continue;
+
+        String url(current.substr(begin));
+        if (maskOneURICredentials(url))
+        {
+            if (!result)
+                result.emplace(token);
+            result->replace(begin, String::npos, url);
+        }
+    }
+    return result;
+}
+
+}
+
+bool maskURICredentials(String & url)
+{
+    bool masked = maskOneURICredentials(url);
+
+    /// A URL inside this one, like in a parameter `?next=https://u:p@host/`, is masked on its own too. The outer URL,
+    /// if it starts with a scheme, is already masked above.
+    const size_t authority = findURIAuthority(url);
+    if (auto nested = maskURLsInToken(url, authority == String::npos ? 0 : authority))
+    {
+        url = std::move(*nested);
+        masked = true;
+    }
+    return masked;
+}
+
+namespace
+{
+
+/// Every URL in `text` masked with `maskURICredentials`, or nothing when none changed.
+std::optional<String> maskURLsInText(std::string_view text)
+{
+    String result;
+    size_t copied = 0;
+    size_t position = 0;
+    for (size_t separator = text.find(URL_SEPARATOR); separator != std::string_view::npos; separator = text.find(URL_SEPARATOR, position))
+    {
+        size_t begin = findSchemeBegin(text, separator, position);
+        position = separator + URL_SEPARATOR.size();
+        if (begin == separator)
+            continue;
+
+        /// An apostrophe is valid in a URL, but also quotes one: it ends the URL only when the URL is quoted with it.
+        /// The escapes `\'` and `\\` of a literal do not end it.
+        const bool quoted = begin > 0 && text[begin - 1] == '\'';
+        size_t end = position;
+        while (end < text.size())
+        {
+            const char c = text[end];
+            if (c == '\\' && end + 1 < text.size() && (text[end + 1] == '\'' || text[end + 1] == '\\'))
+            {
+                end += 2;
+                continue;
+            }
+            if (c == '\'' ? quoted : isEndOfURLInText(c))
+                break;
+            ++end;
+        }
+        while (end > position && std::string_view("),;.:'").contains(text[end - 1]))
+            --end;
+        position = end;
+
+        if (auto masked = maskURLsInToken(text.substr(begin, end - begin)))
+        {
+            result.append(text, copied, begin - copied);
+            result.append(*masked);
+            copied = end;
+        }
+    }
+
+    if (copied == 0)
+        return std::nullopt;
+    result.append(text, copied);
+    return result;
+}
+
+/// The values of the secret keys of an Azure connection string in `text`, or nothing when there are none.
+std::optional<String> maskAzureSecretsInText(std::string_view text)
+{
+    static constexpr std::array<std::string_view, 2> secret_keys = {"AccountKey=", "SharedAccessSignature="};
+
+    /// The next match of each key, searched again only once passed, so the text is scanned once per key.
+    std::array<size_t, secret_keys.size()> next_match{};
+    auto find_key = [&](size_t key, size_t from)
+    {
+        size_t found = text.find(secret_keys[key], from);
+        while (found != std::string_view::npos && found > 0 && isAlphaNumericASCII(text[found - 1]))
+            found = text.find(secret_keys[key], found + 1);
+        return found;
+    };
+    for (size_t key = 0; key < secret_keys.size(); ++key)
+        next_match[key] = find_key(key, 0);
+
+    String result;
+    size_t copied = 0;
+    for (size_t position = 0; position < text.size();)
+    {
+        size_t key_begin = std::string_view::npos;
+        size_t key_size = 0;
+        for (size_t key = 0; key < secret_keys.size(); ++key)
+        {
+            if (next_match[key] != std::string_view::npos && next_match[key] < position)
+                next_match[key] = find_key(key, position);
+            if (next_match[key] < key_begin)
+            {
+                key_begin = next_match[key];
+                key_size = secret_keys[key].size();
+            }
+        }
+        if (key_begin == std::string_view::npos)
+            break;
+
+        size_t value_begin = key_begin + key_size;
+        size_t value_end = value_begin;
+        while (value_end < text.size() && text[value_end] != ';' && !isEndOfURLInText(text[value_end]))
+            ++value_end;
+
+        if (value_end > value_begin && text.substr(value_begin, value_end - value_begin) != HIDDEN_SECRET)
+        {
+            result.append(text, copied, value_begin - copied);
+            result.append(HIDDEN_SECRET);
+            copied = value_end;
+        }
+        position = value_end;
+    }
+
+    if (copied == 0)
+        return std::nullopt;
+    result.append(text, copied);
+    return result;
+}
+
+/// The values of the query of the current thread (`ThreadStatus::getQuerySecrets`) in `text`, where they are not
+/// part of a longer word, or nothing when there are none.
+std::optional<String> maskQuerySecretsInText(std::string_view text)
+{
+    if (!CurrentThread::isInitialized())
+        return std::nullopt;
+    const auto & secrets = CurrentThread::get().getQuerySecrets();
+    if (!secrets)
+        return std::nullopt;
+
+    /// Not `VectorWithMemoryTracking`: this runs while an exception is constructed, which must not throw another one.
+    std::vector<std::pair<size_t, size_t>> ranges;
+    for (const auto & secret : *secrets)
+    {
+        if (secret.empty())
+            continue;
+        for (size_t position = text.find(secret); position != std::string_view::npos; position = text.find(secret, position + 1))
+        {
+            const size_t end = position + secret.size();
+            if ((position > 0 && isWordCharASCII(text[position - 1])) || (end < text.size() && isWordCharASCII(text[end])))
+                continue;
+            ranges.emplace_back(position, end);
+        }
+    }
+    if (ranges.empty())
+        return std::nullopt;
+
+    std::ranges::sort(ranges);
+    String result;
+    size_t copied = 0;
+    for (const auto & [begin, end] : ranges)
+    {
+        if (end <= copied)
+            continue;
+        if (begin >= copied)
+        {
+            result.append(text, copied, begin - copied);
+            result.append(HIDDEN_SECRET);
+        }
+        copied = end;
+    }
+    result.append(text, copied);
+    return result;
+}
+
+}
+
+std::optional<String> maskCredentialsInText(std::string_view text)
+{
+    std::optional<String> result = maskURLsInText(text);
+    if (auto without_azure_secrets = maskAzureSecretsInText(result ? std::string_view(*result) : text))
+        result = std::move(without_azure_secrets);
+    return result;
+}
+
+bool maskCredentialsInText(String & text)
+{
+    auto masked = maskCredentialsInText(std::string_view(text));
+    if (!masked)
+        return false;
+    text = std::move(*masked);
+    return true;
+}
+
+std::optional<String> maskSecretsInText(std::string_view text)
+{
+    std::optional<String> result = maskCredentialsInText(text);
+    if (auto without_query_secrets = maskQuerySecretsInText(result ? std::string_view(*result) : text))
+        result = std::move(without_query_secrets);
+    return result;
+}
+
+Strings collectHiddenValues(std::string_view unmasked, std::string_view masked)
+{
+    /// How much of the masked text after a marker is looked for in the unmasked one, to find where the value ends.
+    static constexpr size_t MAX_ANCHOR_SIZE = 64;
+
+    Strings values;
+    /// A shorter value is not looked for: it is unlikely a credential, like `900` in `X-Amz-Expires=900`, which a
+    /// presigned URL hides with the rest, and would hide the same characters in unrelated text, like in `127.0.0.1`.
+    static constexpr size_t MIN_VALUE_SIZE = 8;
+
+    auto add = [&](std::string_view value)
+    {
+        if (value.size() < MIN_VALUE_SIZE || value == HIDDEN_SECRET)
+            return;
+        values.emplace_back(value);
+        /// A value is formatted as an escaped literal: a message can show it unescaped.
+        if (value.contains('\\'))
+        {
+            String unescaped;
+            for (size_t i = 0; i < value.size(); ++i)
+            {
+                if (value[i] == '\\' && i + 1 < value.size())
+                    ++i;
+                unescaped += value[i];
+            }
+            values.push_back(std::move(unescaped));
+        }
+    };
+
+    /// A marker can hide several literals, like `'[HIDDEN]'` for `'a', 'b'`: each one is added on its own too.
+    /// The value starts inside a literal when the marker was quoted.
+    auto add_with_literals = [&](std::string_view value)
+    {
+        add(value);
+        bool in_literal = true;
+        size_t literal_begin = 0;
+        bool has_quotes = false;
+        for (size_t k = 0; k < value.size(); ++k)
+        {
+            if (value[k] == '\\')
+            {
+                ++k;
+                continue;
+            }
+            if (value[k] != '\'')
+                continue;
+            has_quotes = true;
+            if (in_literal)
+                add(value.substr(literal_begin, k - literal_begin));
+            else
+                literal_begin = k + 1;
+            in_literal = !in_literal;
+        }
+        if (has_quotes && in_literal)
+            add(value.substr(literal_begin));
+    };
+
+    size_t i = 0;
+    size_t j = 0;
+    while (i < unmasked.size() && j < masked.size())
+    {
+        if (masked.substr(j).starts_with(HIDDEN_SECRET) && !unmasked.substr(i).starts_with(HIDDEN_SECRET))
+        {
+            j += HIDDEN_SECRET.size();
+            const size_t next_marker = std::min(masked.find(HIDDEN_SECRET, j), masked.size());
+            const std::string_view anchor = masked.substr(j, std::min(next_marker - j, MAX_ANCHOR_SIZE));
+            size_t value_end = anchor.empty() ? unmasked.size() : unmasked.find(anchor, i);
+            /// A quote escaped with an odd number of backslashes is inside the hidden literal, like the `')` of
+            /// `'abc\')def'`, not after it.
+            if (anchor.starts_with('\''))
+            {
+                auto is_escaped = [&](size_t position)
+                {
+                    size_t backslashes = 0;
+                    while (position > i + backslashes && unmasked[position - backslashes - 1] == '\\')
+                        ++backslashes;
+                    return backslashes % 2 == 1;
+                };
+                while (value_end != std::string_view::npos && is_escaped(value_end))
+                    value_end = unmasked.find(anchor, value_end + 1);
+            }
+            if (value_end == std::string_view::npos)
+                break;
+            const std::string_view value = unmasked.substr(i, value_end - i);
+            add_with_literals(value);
+            /// The userinfo of a URL, hidden whole: a message can show the user name or the password on its own, like
+            /// `<user>: Authentication failed` from a remote server, and the user name can be a token.
+            if (anchor.starts_with('@'))
+            {
+                if (const size_t colon = value.find(':'); colon != std::string_view::npos)
+                {
+                    add(value.substr(0, colon));
+                    add(value.substr(colon + 1));
+                }
+            }
+            i = value_end;
+        }
+        else if (unmasked[i] == masked[j])
+        {
+            ++i;
+            ++j;
+        }
+        else
+        {
+            /// The texts differ by something else, like a `query_masking_rules` replacement: stop aligning them.
+            break;
+        }
+    }
+    return values;
+}
+
+bool maskSecretsInText(String & text)
+{
+    auto masked = maskSecretsInText(std::string_view(text));
+    if (!masked)
+        return false;
+    text = std::move(*masked);
+    return true;
+}
+
 }

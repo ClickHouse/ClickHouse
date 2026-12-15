@@ -88,13 +88,34 @@ NativeReader::NativeReader(ReadBuffer & istr_, UInt64 server_revision_,
         return;
 
     index_column_it = index_block_it->columns.begin();
+    setHeaderFromIndex();
+}
 
-    /// Initialize header from the index.
-    for (const auto & column : index_block_it->columns)
+void NativeReader::setHeaderFromIndex()
+{
+    /// The blocks of a file with an index do not always have the same types of columns: for example, the data file
+    /// of a `StripeLog` table can contain blocks restored from a backup of a table with another definition,
+    /// and the backup of a `Memory` table contains its blocks as they are. So the header describes the current block,
+    /// and the reader of the file converts the blocks to the types it needs.
+    const auto & index_columns = index_block_it->columns;
+
+    bool is_same = header.columns() == index_columns.size();
+    for (size_t i = 0; is_same && i < index_columns.size(); ++i)
+    {
+        const auto & header_column = header.getByPosition(i);
+        is_same = header_column.name == index_columns[i].name && header_column.type->getName() == index_columns[i].type;
+    }
+
+    if (is_same)
+        return;
+
+    Block new_header;
+    for (const auto & column : index_columns)
     {
         auto type = DataTypeFactory::instance().get(column.type);
-        header.insert(ColumnWithTypeAndName{ type, column.name });
+        new_header.insert(ColumnWithTypeAndName{ type, column.name });
     }
+    header = std::move(new_header);
 }
 
 void NativeReader::resetParser()
@@ -202,6 +223,7 @@ Block NativeReader::read()
     }
     else
     {
+        setHeaderFromIndex();
         columns = index_block_it->num_columns;
         rows = index_block_it->num_rows;
     }
@@ -307,15 +329,6 @@ Block NativeReader::read()
 
                 if (!header_column.type->equals(*column.type))
                 {
-                    /// In the event of the same aggregate function but of a different variant (e.g. Window vs Aggregate),
-                    /// we should try to convert and read, since the difference in `Window` vs `Aggregate` is not a
-                    /// user-facing type difference but rather an internal implementation detail.
-                    /// This can happen when external sort spills blocks to disk: the header carries the Window variant from the query plan,
-                    /// but `NativeReader` deserializes the type name and resolves it via `AggregateFunctionFactory`, which always produces the
-                    /// Aggregation variant.
-                    const auto * header_agg_type = typeid_cast<const DataTypeAggregateFunction *>(header_column.type.get());
-                    bool convertible_agg_variant = header_agg_type && header_agg_type->equalsIgnoringVariant(*column.type);
-
                     /// Named tuples keep the pairing of `CAST`: this is also the receiving side of every Native INSERT.
                     /// Without type conversion LowCardinality may still differ, to support inserts from old clients without it.
                     castColumnToRequestedType(
@@ -323,8 +336,7 @@ Block NativeReader::read()
                         header_column.type,
                         {.null_as_default = format_settings && format_settings->null_as_default,
                          .tuple_elements_by_name = false,
-                         .allow_types_conversion
-                         = (format_settings && format_settings->native.allow_types_conversion) || convertible_agg_variant},
+                         .allow_types_conversion = format_settings && format_settings->native.allow_types_conversion},
                         header.getPositionByName(column.name),
                         block_missing_values);
                 }
@@ -362,7 +374,9 @@ Block NativeReader::read()
             index_column_it = index_block_it->columns.begin();
     }
 
-    if (rows && !header.empty())
+    /// A block without rows is brought to the header as well: otherwise it would go on with the columns written
+    /// in the data instead of the columns of the header. A block with neither rows nor columns marks the end of the data.
+    if (!header.empty() && (rows || columns))
     {
         /// Allow to skip columns. We will fill them with default values later.
         Block tmp_res;

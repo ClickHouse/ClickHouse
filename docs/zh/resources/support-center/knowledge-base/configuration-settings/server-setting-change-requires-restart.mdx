@@ -1,0 +1,82 @@
+---
+title: '如何确认服务器设置能否在不重启的情况下更改'
+sidebarTitle: '服务器设置与重启'
+slug: /resources/support-center/knowledge-base/configuration-settings/server-setting-change-requires-restart
+description: '通过 system.server_settings 的 changeable_without_restart 列，判断服务器设置的更改是在重新加载配置时生效，还是需要重启才能生效。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Settings', 'Server Admin', 'System Tables']
+keywords: ['服务器设置', 'system.server_settings', 'changeable_without_restart', '重启', '重新加载配置', 'SYSTEM RELOAD CONFIG']
+---
+
+在 [`system.server_settings`](/zh/reference/system-tables/server_settings) 表中查找该设置。`changeable_without_restart` 列表明服务器是在重新加载配置文件时应用新值，还是仅在启动时才应用。该列的类型是包含四个值的 `Enum8`，而非布尔类型。
+
+本文适用于自管理 ClickHouse，即由您自行编辑服务器配置文件的场景。
+
+## 查看设置 {#check-a-setting}
+
+```sql
+SELECT name, changeable_without_restart
+FROM system.server_settings
+WHERE name IN ('max_concurrent_queries', 'mark_cache_size', 'background_schedule_pool_size', 'max_thread_pool_size', 'async_insert_threads')
+ORDER BY name;
+```
+
+```text
+   ┌─name──────────────────────────┬─changeable_without_restart─┐
+1. │ async_insert_threads          │ No                         │
+2. │ background_schedule_pool_size │ IncreaseOnly               │
+3. │ mark_cache_size               │ Yes                        │
+4. │ max_concurrent_queries        │ Yes                        │
+5. │ max_thread_pool_size          │ No                         │
+   └───────────────────────────────┴────────────────────────────┘
+```
+
+各取值的含义如下：
+
+| 值              | 含义                                                                                                                                            |
+| -------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `Yes`          | 服务器重新加载配置时即应用新值，无需重启。                                                                                                                         |
+| `IncreaseOnly` | 重新加载时，调大的值会被应用；调小的值则会被忽略 (服务器会在日志中写入一条警告) ，直到下次重启才生效。在 26.12 版本中，此类设置包括各后台线程池的大小，例如 `background_pool_size` 和 `background_schedule_pool_size`。 |
+| `DecreaseOnly` | 预留给只能在运行时调低的设置。在 26.12 版本中，尚无任何设置使用该值。                                                                                                        |
+| `No`           | 该设置在启动时读取，修改后需重启才能生效。                                                                                                                         |
+
+由于该列是枚举类型，请使用名称而非数字进行比较。诸如 `changeable_without_restart != 0` 这样的条件还会匹配 `IncreaseOnly` 和 `DecreaseOnly`，而这两者仅在单一方向上生效：
+
+```sql
+SELECT name
+FROM system.server_settings
+WHERE changeable_without_restart = 'Yes'
+ORDER BY name;
+```
+
+[服务器设置](/zh/reference/settings/server-settings/settings)参考文档页面中的每个设置也会显示相同的信息。
+
+## 变更如何生效 {#how-a-change-is-applied}
+
+1. 将新值写入主配置文件所在位置下 `config.d` 目录中的某个文件 (参见[配置文件](/zh/concepts/features/configuration/server-config/configuration-files)) 。
+2. 服务器每隔 [`config_reload_interval_ms`](/zh/reference/settings/server-settings/settings/other#config_reload_interval_ms) 毫秒 (默认 2000) 检查一次配置文件是否有变更，如有变更则重新加载。如需立即重新加载，请运行 [`SYSTEM RELOAD CONFIG`](/zh/reference/statements/system#reload-config)。
+3. 如果该设置为 `No`，或者为 `IncreaseOnly` 且您调低了其值，请重启服务器。
+
+## 验证当前使用的值 {#verify-the-value-in-use}
+
+```sql
+SELECT name, value, default, changed, changeable_without_restart
+FROM system.server_settings
+WHERE name = 'max_concurrent_queries';
+```
+
+如果在配置中指定了该设置，则 `changed` 为 `1`。
+
+对于可在运行时更改的设置 (`Yes`、`IncreaseOnly`) ，`value` 是正在运行的服务器实际使用的值，因此重新加载后即可观察到它的变化。对于标记为 `No` 的设置，`value` 读取自已加载的配置：编辑文件后，它可能已经显示新值，但服务器在重启之前仍会沿用旧值。
+
+## 该表未涵盖的内容 {#what-the-table-does-not-cover}
+
+* 在 `users.xml` 或 `users.d` 中定义的用户及其设置不属于服务器设置，服务器会在运行时动态重新加载它们。
+* `MergeTree` 表的服务器级默认值 (配置文件中的 `merge_tree` 部分) 只计算一次，并在服务器进程的整个生命周期内保持不变；默认配置文件中的 `compatibility` 设置对这些默认值的影响同样如此。更改这些值需要重启。如需在不重启的情况下更改单个表的设置，请使用 `ALTER TABLE ... MODIFY SETTING`。
+
+## 相关页面 {#related-pages}
+
+* [`system.server_settings`](/zh/reference/system-tables/server_settings)
+* [服务器设置](/zh/reference/settings/server-settings/settings)
+* [配置文件](/zh/concepts/features/configuration/server-config/configuration-files)

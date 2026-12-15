@@ -316,10 +316,6 @@ static SplitExpressionStepResult splitExpressionStep(const ExpressionStep & expr
     }
     addRequiredInputDependenciesIntoNodesSet(expression, split_nodes);
 
-    // std::cerr << "split nodes: " << split_nodes.size() << std::endl;
-    // for (const auto * node : split_nodes)
-    //     std::cerr << "  " << node->result_name << std::endl;
-
     auto split_result = expression.split(split_nodes, true, true);
 
     VectorWithMemoryTracking<bool> new_required_inputs(expression_step.getOutputHeader()->columns(), false);
@@ -436,7 +432,7 @@ static ActionsDAG calculateGlobalOffset(ReadFromMergeTree & reading_step)
     const bool added_part_starting_offset = part_offset_columns.added_part_starting_offset;
     const bool added_part_offset = part_offset_columns.added_part_offset;
     ActionsDAG dag;
-    DataTypePtr uint64_type = std::make_shared<DataTypeUInt64>();
+    DataTypePtr uint64_type = make_intrusive<DataTypeUInt64>();
     dag.addInput("_part_starting_offset", uint64_type);
     dag.addInput("_part_offset", uint64_type);
 
@@ -595,11 +591,6 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         PlanStepWithRequiredDAGPositions step_to_split;
         step_to_split.step = step;
 
-        // std::cerr << "::: req columns (" << required_columns.size() << ") [";
-        // for (auto && required_column : required_columns)
-        //     std::cerr << required_column << " ";
-        // std::cerr << "]\n";
-
         if (const auto * expr_step = typeid_cast<ExpressionStep *>(step))
         {
             const auto & expr = expr_step->getExpression();
@@ -747,14 +738,12 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     ListWithMemoryTracking<std::variant<ActionsDAG, MainFilterStep>> main_steps;
     ListWithMemoryTracking<ActionsDAG> lazy_steps;
+    /// Each element of `main_steps` and `lazy_steps` is split from the step at the same position here, whose description
+    /// it takes. The steps stay in the plan until `replaceNodeWithPlan` below.
+    auto steps_to_split_reverse = steps_to_split | std::views::reverse;
 
-    for (const auto & step_to_split : steps_to_split | std::views::reverse)
+    for (const auto & step_to_split : steps_to_split_reverse)
     {
-        // std::cerr << " req columns (" << required_columns.size() << ") [";
-        // for (auto && required_column : required_columns)
-        //     std::cerr << required_column << " ";
-        // std::cerr << "]\n";
-
         if (const auto * expr_step = typeid_cast<ExpressionStep *>(step_to_split.step))
         {
             // std::cerr << "split_s: " << expr_step->getExpression().dumpDAG() << std::endl;
@@ -791,15 +780,21 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
     {
         auto main_global_offset_dag = calculateGlobalOffset(*read_from_merge_tree);
         auto main_global_offset_step = std::make_unique<ExpressionStep>(main_plan.getCurrentHeader(), std::move(main_global_offset_dag));
+        main_global_offset_step->setStepDescription("Calculate global row index");
         main_plan.addStep(std::move(main_global_offset_step));
     }
 
+    /// Every step of `steps_to_split` is split into one element of `main_steps` and one of `lazy_steps`.
+    chassert(main_steps.size() == steps_to_split.size() && lazy_steps.size() == steps_to_split.size());
+
+    auto main_split_step = steps_to_split_reverse.begin();
     for (auto & step : main_steps)
     {
+        QueryPlanStepPtr new_step;
         if (std::holds_alternative<ActionsDAG>(step))
         {
             auto dag = std::move(std::get<ActionsDAG>(step));
-            main_plan.addStep(std::make_unique<ExpressionStep>(main_plan.getCurrentHeader(), std::move(dag)));
+            new_step = std::make_unique<ExpressionStep>(main_plan.getCurrentHeader(), std::move(dag));
         }
         else
         {
@@ -809,8 +804,10 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
                 main_plan.getCurrentHeader(),
                 std::move(filter_dag_info.actions), filter_dag_info.column_name, filter_dag_info.do_remove_column);
             new_filter_step->setOptimizeConstantColumnsAfterFilter(main_filter_step.optimize_constant_columns_after_filter);
-            main_plan.addStep(std::move(new_filter_step));
+            new_step = std::move(new_filter_step);
         }
+        new_step->setStepDescription(*(main_split_step++)->step);
+        main_plan.addStep(std::move(new_step));
     }
 
     if (sorting_step || shuffle_step)
@@ -870,26 +867,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
 
     result_plan.unitePlans(std::move(join_lazy_columns), {std::move(plans)});
 
-    // {
-    //     WriteBufferFromOwnString out;
-    //     result_plan.explainPlan(out, {.header=true, .actions=true});
-    //     std::cerr << out.str() << std::endl;
-    // }
-
     convertLogicalJoinToPhysical(*result_plan.getRootNode(), nodes, settings);
 
-    // {
-    //     WriteBufferFromOwnString out;
-    //     result_plan.explainPlan(out, {.header=true, .actions=true});
-    //     std::cerr << out.str() << std::endl;
-    // }
-
-    // {
-    //     WriteBufferFromOwnString out;
-    //     result_plan.explainPlan(out, {.header=true, .actions=true});
-    //     std::cerr << out.str() << std::endl;
-    // }
-
+    auto lazy_split_step = steps_to_split_reverse.begin();
     while (!lazy_steps.empty())
     {
         auto dag = std::move(lazy_steps.front());
@@ -897,7 +877,9 @@ bool optimizeLazyMaterialization2(QueryPlan::Node & root, QueryPlan & query_plan
         /// Remove dangling nodes from the DAG. Some of them may not exist anymore (e.g. filter column)
         if (!lazy_steps.empty())
             removeDanglingNodes(dag);
-        result_plan.addStep(std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag)));
+        auto lazy_step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
+        lazy_step->setStepDescription(*(lazy_split_step++)->step);
+        result_plan.addStep(std::move(lazy_step));
     }
 
     query_plan.replaceNodeWithPlan(&root, std::move(result_plan), std::move(expected_header));

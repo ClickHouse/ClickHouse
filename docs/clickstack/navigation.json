@@ -65,6 +65,7 @@
                     {
                       "group": "November",
                       "pages": [
+                        "clickstack/observability/demo-days/2026/2026-11-20",
                         "clickstack/observability/demo-days/2026/2026-11-12"
                       ]
                     },
@@ -236,6 +237,7 @@
             "clickstack/observability/integration-partners/index",
             "clickstack/observability/integration-partners/bindplane",
             "clickstack/observability/integration-partners/bitdrift",
+            "clickstack/observability/integration-partners/encore",
             "clickstack/observability/integration-partners/odigos",
             "clickstack/observability/integration-partners/telflo"
           ]
@@ -359,6 +361,7 @@
           "group": "Onboarding guides",
           "hidden": true,
           "pages": [
+            "clickstack/managed-onboarding/generating-a-dashboard-with-ai-serverless",
             "clickstack/managed-onboarding/instrument-application-serverless",
             "clickstack/managed-onboarding/instrument-application",
             "clickstack/managed-onboarding/managed-getting-started",
@@ -370,6 +373,7 @@
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector-serverless",
             "clickstack/managed-onboarding/setting-up-your-opentelemetry-collector",
             "clickstack/managed-onboarding/tuning-clickstack-schema",
+            "clickstack/managed-onboarding/using-the-mcp-server-serverless",
             "clickstack/observability/managed-onboarding/instrument-application",
             "clickstack/observability/managed-onboarding/monitoring-aws-cloudwatch-logs",
             "clickstack/observability/managed-onboarding/monitoring-kubernetes",
@@ -482,6 +486,7 @@
                     {
                       "group": "November",
                       "pages": [
+                        "clickstack/demo-days/2026/2026-11-20",
                         "clickstack/demo-days/2026/2026-11-12"
                       ]
                     },

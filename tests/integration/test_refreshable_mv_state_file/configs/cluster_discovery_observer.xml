@@ -1,0 +1,13 @@
+<clickhouse>
+    <allow_experimental_cluster_discovery>1</allow_experimental_cluster_discovery>
+    <!-- The tables start up before cluster discovery does, so a discovered cluster is not known to them yet. -->
+    <async_load_databases>false</async_load_databases>
+    <remote_servers>
+        <discovered_shard>
+            <discovery>
+                <path>/clickhouse/discovery/discovered_shard</path>
+                <observer/>
+            </discovery>
+        </discovered_shard>
+    </remote_servers>
+</clickhouse>

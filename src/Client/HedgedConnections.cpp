@@ -323,7 +323,7 @@ std::string HedgedConnections::dumpAddresses() const
     return addresses;
 }
 
-void HedgedConnections::sendCancel()
+void HedgedConnections::sendCancel(bool no_wait)
 {
     std::lock_guard lock(cancel_mutex);
 
@@ -343,9 +343,17 @@ void HedgedConnections::sendCancel()
     cancelled = true;
 
     for (auto & offset_status : offset_states)
+    {
         for (auto & replica : offset_status.replicas)
-            if (replica.connection)
+        {
+            if (!replica.connection)
+                continue;
+            if (no_wait)
+                replica.connection->sendCancelNoWait();
+            else
                 replica.connection->sendCancel();
+        }
+    }
 }
 
 Packet HedgedConnections::drain()
@@ -510,7 +518,7 @@ int HedgedConnections::getReadyFileDescriptor(AsyncCallback async_callback)
     {
         events_count = epoll.getManyReady(1, &event, blocking ? -1 : 0);
         if (!events_count && async_callback)
-            async_callback(epoll.getFileDescriptor(), 0, AsyncEventTimeoutType::NONE, epoll.getDescription(), AsyncTaskExecutor::Event::READ | AsyncTaskExecutor::Event::ERROR);
+            async_callback(epoll.getFileDescriptor(), 0, AsyncEventTimeoutType::NONE, epoll.getDescription(), AsyncEvent::READ | AsyncEvent::ERROR);
     }
     return event.data.fd;
 }
