@@ -7,42 +7,42 @@
       "versionId": "47823ce1355a73a482671f8ca915fe39d5142d58f6050f94701d6285b989145d",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-15T01:20:23.880Z",
+          "updatedAt": "2026-12-15T01:22:53.267Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-15T01:20:23.575Z",
+          "updatedAt": "2026-12-15T01:22:52.950Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "zh": {
-          "updatedAt": "2026-12-15T01:20:23.727Z",
+          "updatedAt": "2026-12-15T01:22:53.109Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ko": {
-          "updatedAt": "2026-12-15T01:20:23.497Z",
+          "updatedAt": "2026-12-15T01:22:52.868Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "es": {
-          "updatedAt": "2026-12-15T01:20:23.325Z",
+          "updatedAt": "2026-12-15T01:22:52.694Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ja": {
-          "updatedAt": "2026-12-15T01:20:23.420Z",
+          "updatedAt": "2026-12-15T01:22:52.788Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ar": {
-          "updatedAt": "2026-12-15T01:20:23.804Z",
+          "updatedAt": "2026-12-15T01:22:53.188Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         },
         "ru": {
-          "updatedAt": "2026-12-15T01:20:23.650Z",
+          "updatedAt": "2026-12-15T01:22:53.031Z",
           "fileName": "docs.json",
           "postProcessHash": "729d8104a69c39bb503237cae19fb3d66883951d5043a347412d809bf654eb85"
         }
@@ -65579,47 +65579,47 @@
     },
     {
       "fileId": "7ed5349a06a9e9f516a5f7b6af36a424875a6e22f174836fb8715f821a8cd318",
-      "versionId": "a66489a2c25318c83a6ad8a3f6e39dabd37c1900afd0102fb7ad73f405c42891",
+      "versionId": "b73e3314608de4b33fd4750034d1e341549c3c5b42809e417bab40923040794f",
       "translations": {
-        "es": {
-          "updatedAt": "2026-12-14T10:36:08.766Z",
-          "fileName": "es/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "c1a014b3f921d12a3c7778ffd248c98595424181c3c08f9df6c50be719a5f8ac"
-        },
-        "ru": {
-          "updatedAt": "2026-12-14T10:36:08.768Z",
-          "fileName": "ru/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "23f792dd378833fe23e6675f9305c2b7b3aedd5334beafe88b94082dadda47c9"
-        },
         "ar": {
-          "updatedAt": "2026-12-14T10:36:08.769Z",
+          "updatedAt": "2026-12-15T01:22:55.522Z",
           "fileName": "ar/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "fcbdfef836231a3b218206a899fb4b747d4b5d784e37f1b20cc906957d2e9f77"
-        },
-        "ja": {
-          "updatedAt": "2026-12-14T10:36:08.769Z",
-          "fileName": "ja/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "a5d76086eb74bcde1d3dbb0c8aa90767759d8d52aaada5411952ab2a8dbe1628"
-        },
-        "fr": {
-          "updatedAt": "2026-12-14T10:36:08.770Z",
-          "fileName": "fr/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "233dea72a3082160dbb98382007c3c3dd99aceccbad573fc296b397d9cce1072"
-        },
-        "zh": {
-          "updatedAt": "2026-12-14T10:36:08.771Z",
-          "fileName": "zh/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "faed0aa4b7f645551959eab37c793e9e0a28fae0eecdc9ee57d7bd0fb79c1023"
+          "postProcessHash": "a271e7676cd1d18aaccb8ae1d8a9e114320508db05e4f895a9845aac2d3ad7c2"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-14T10:36:08.771Z",
+          "updatedAt": "2026-12-15T01:22:55.523Z",
           "fileName": "pt-BR/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "ab3e09707cb209fbb070599092f858dce34a75f13ced386f8a16302c2275bd9c"
+          "postProcessHash": "95ebf82e4e43a16555f306d12fdfab388dfefb47251fdc17fb0e9b6df26a47de"
+        },
+        "ru": {
+          "updatedAt": "2026-12-15T01:22:55.524Z",
+          "fileName": "ru/reference/settings/server-settings/_server_settings_outside_source.mdx",
+          "postProcessHash": "64435a18d1fb846f181d778e26bd0258cfe50587b0674e8cfa75442d1f7207d7"
+        },
+        "fr": {
+          "updatedAt": "2026-12-15T01:22:55.524Z",
+          "fileName": "fr/reference/settings/server-settings/_server_settings_outside_source.mdx",
+          "postProcessHash": "6a18b42c9b28beac8bcbbf78cde2dbf41978e5fe05cb30878052accb55769362"
+        },
+        "es": {
+          "updatedAt": "2026-12-15T01:22:55.525Z",
+          "fileName": "es/reference/settings/server-settings/_server_settings_outside_source.mdx",
+          "postProcessHash": "50d3bc7ec21722cbe1148538664e6af30a4396bc0561f7553e315d3d4637e6c8"
         },
         "ko": {
-          "updatedAt": "2026-12-14T10:36:08.772Z",
+          "updatedAt": "2026-12-15T01:22:55.525Z",
           "fileName": "ko/reference/settings/server-settings/_server_settings_outside_source.mdx",
-          "postProcessHash": "f790e4c06b7e8b96492b923f45f5fbdbf29048d25c71bdb4480af26e88786aa2"
+          "postProcessHash": "cda7c203c2d4de0bdfce8e4d948445e505654ca23fe0ef59f17a41f16c1c17db"
+        },
+        "zh": {
+          "updatedAt": "2026-12-15T01:22:55.526Z",
+          "fileName": "zh/reference/settings/server-settings/_server_settings_outside_source.mdx",
+          "postProcessHash": "fcfee74a768faaa3f0f3614782a57512599f05c41e77e8cb28bd21823e4a61e4"
+        },
+        "ja": {
+          "updatedAt": "2026-12-15T01:22:55.526Z",
+          "fileName": "ja/reference/settings/server-settings/_server_settings_outside_source.mdx",
+          "postProcessHash": "aa7897da853e79929f4b7175b373c3da17a93994009155d6e600def551cf449a"
         }
       },
       "fileName": "reference/settings/server-settings/_server_settings_outside_source.mdx"
