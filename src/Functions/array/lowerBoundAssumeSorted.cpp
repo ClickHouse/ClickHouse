@@ -238,25 +238,29 @@ const UInt8 * unwrapNullable(const IColumn *& column)
     return nullable->getNullMapData().data();
 }
 
-bool containsEnum(const DataTypePtr & type)
+/// Whether the type or any of its nested types satisfies `predicate`.
+template <typename Predicate>
+bool containsType(const DataTypePtr & type, const Predicate & predicate)
 {
     const DataTypePtr not_nullable = removeNullable(type);
-    if (isEnum(not_nullable))
+    if (predicate(not_nullable))
         return true;
+
+    const auto contains = [&](const DataTypePtr & nested) { return containsType(nested, predicate); };
     if (const auto * array = typeid_cast<const DataTypeArray *>(not_nullable.get()))
-        return containsEnum(array->getNestedType());
+        return contains(array->getNestedType());
     if (const auto * tuple = typeid_cast<const DataTypeTuple *>(not_nullable.get()))
-        return std::ranges::any_of(tuple->getElements(), containsEnum);
+        return std::ranges::any_of(tuple->getElements(), contains);
     if (const auto * map = typeid_cast<const DataTypeMap *>(not_nullable.get()))
-        return containsEnum(map->getKeyType()) || containsEnum(map->getValueType());
+        return contains(map->getKeyType()) || contains(map->getValueType());
     return false;
 }
 
-/// The common type of the elements and the needles, but with the `Enum` types of the elements at any depth: the array is
+/// The common type of the elements and the needles, except for the `Enum` types of the elements at any depth: the array is
 /// sorted by the values of the enum, and a conversion of the elements to `String` would not keep their order.
 DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
 {
-    if (!containsEnum(elem))
+    if (!containsType(elem, [](const DataTypePtr & type) { return isEnum(type); }))
         return getLeastSupertype(DataTypes{elem, needle});
 
     const DataTypePtr elem_not_nullable = removeNullable(elem);
@@ -269,9 +273,22 @@ DataTypePtr getCommonType(const DataTypePtr & elem, const DataTypePtr & needle)
     const auto * needle_map = typeid_cast<const DataTypeMap *>(needle_not_nullable.get());
 
     DataTypePtr common;
-    if (isEnum(elem_not_nullable) || isNothing(needle_not_nullable))
+    if (isNothing(needle_not_nullable))
     {
         common = elem_not_nullable;
+    }
+    else if (isEnum(elem_not_nullable))
+    {
+        /// A number is compared with the values of the enum, and other needles, such as names, are converted to the enum.
+        if (isNumber(needle_not_nullable))
+        {
+            const DataTypePtr values = isEnum8(elem_not_nullable) ? DataTypePtr(make_intrusive<DataTypeInt8>()) : make_intrusive<DataTypeInt16>();
+            common = getLeastSupertype(DataTypes{values, needle_not_nullable});
+        }
+        else
+        {
+            common = elem_not_nullable;
+        }
     }
     else if (elem_array && needle_array)
     {
@@ -343,9 +360,9 @@ SearchTypes getSearchTypes(const String & function_name, const DataTypePtr & arr
     const DataTypePtr elem_not_nullable = removeNullable(elem);
     const DataTypePtr common = getCommonType(elem_not_nullable, removeNullable(needle));
 
-    /// The values of a `Variant` or `Dynamic` are ordered by their types first, so a needle of such a type would not be
-    /// compared with the elements by value.
-    if ((isVariant(common) || isDynamic(common)) && !common->equals(*elem_not_nullable))
+    /// The values of a `Variant` or `Dynamic` are ordered by their types first, so a needle that brings such a type, at any
+    /// depth, would not be compared with the elements by value.
+    if (!common->equals(*elem_not_nullable) && containsType(common, [](const DataTypePtr & type) { return isVariant(type) || isDynamic(type); }))
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
             "Function {} cannot search for a value of type {} in an array of {}",
