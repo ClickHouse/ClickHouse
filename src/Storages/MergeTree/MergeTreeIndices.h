@@ -409,7 +409,7 @@ struct MergeTreeIndexWithCondition
 
 struct MergeTreeSettings;
 
-class MergeTreeIndexFactory : private boost::noncopyable
+class MergeTreeIndexFactory : private noncopyable
 {
 public:
     static MergeTreeIndexFactory & instance();

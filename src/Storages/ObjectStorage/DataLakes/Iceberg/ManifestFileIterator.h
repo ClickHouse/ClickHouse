@@ -50,7 +50,7 @@ class SharedManifestFilesPruners;
  * └────────┴─────────────────────┴────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────┘
  */
 
-class ManifestFileIterator : public boost::noncopyable
+class ManifestFileIterator : public noncopyable
 {
 public:
     struct ManifestFileEntriesHandle

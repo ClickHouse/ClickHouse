@@ -22,7 +22,7 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/ManifestFileIterator.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB::Iceberg
 {
@@ -91,12 +91,12 @@ ManifestFileCacheKeys getManifestList(
 ManifestFileCacheKeys getEmbeddedManifests(const Poco::JSON::Object::Ptr & snapshot_object);
 
 /// Reads manifest files ahead, in order, on the IO thread pool. Not thread-safe.
-class ManifestFilesPrefetcher : private boost::noncopyable
+class ManifestFilesPrefetcher : private noncopyable
 {
 public:
     /// A manifest file that is read or being read. Holds one of the prefetcher's slots until destroyed,
     /// so it must not outlive the prefetcher.
-    class Fetch : private boost::noncopyable
+    class Fetch : private ::noncopyable
     {
     public:
         ~Fetch();

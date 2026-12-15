@@ -113,7 +113,7 @@ struct FixedHashTableCalculatedSize
   *  TwoLevelHashSet(Map) to contain different type of sets(maps).
   */
 template <typename Key, typename Cell, typename Size, typename Allocator, size_t size_bits = sizeof(Key) * 8>
-class FixedHashTable : private boost::noncopyable, protected Allocator, protected Cell::State, protected Size
+class FixedHashTable : private noncopyable, protected Allocator, protected Cell::State, protected Size
 {
     static constexpr size_t NUM_CELLS = 1ULL << size_bits;
 

@@ -1,6 +1,6 @@
 #pragma once
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Core/Block.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <Storages/MergeTree/MergeTreeReadTask.h>
@@ -11,7 +11,7 @@ namespace DB
 
 /// The interface that determines how tasks for reading (MergeTreeReadTask)
 /// are distributed among data parts with ranges.
-class IMergeTreeReadPool : private boost::noncopyable
+class IMergeTreeReadPool : private noncopyable
 {
 public:
     virtual ~IMergeTreeReadPool() = default;

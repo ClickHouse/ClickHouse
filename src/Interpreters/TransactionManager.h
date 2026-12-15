@@ -12,7 +12,7 @@
 #include <Interpreters/TransactionPayloads.h>
 #include <Interpreters/TransactionSession.h>
 #include <base/types.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Common/ThreadPool_fwd.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 
@@ -24,7 +24,7 @@ namespace DB
 /// We cannot simply use return-static-variable pattern,
 /// because a call to shutdown() may construct unnecessary object in this case.
 template <typename Derived>
-class SingletonHelper : private boost::noncopyable
+class SingletonHelper : private noncopyable
 {
 public:
     static Derived & instance()

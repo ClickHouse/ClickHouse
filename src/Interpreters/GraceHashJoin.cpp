@@ -138,7 +138,7 @@ namespace
     constexpr size_t RIGHT_PART_BYTES = 8 * DBMS_DEFAULT_BUFFER_SIZE;
 }
 
-class GraceHashJoin::FileBucket : boost::noncopyable
+class GraceHashJoin::FileBucket : noncopyable
 {
     enum class State : uint8_t
     {

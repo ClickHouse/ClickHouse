@@ -238,7 +238,7 @@ struct StringHashTableLookupResult
 };
 
 template <typename SubMaps>
-class StringHashTable : private boost::noncopyable
+class StringHashTable : private noncopyable
 {
 public:
     /// The submaps, one per key class of `dispatchOnKeyClass` (see `submapForClass`).

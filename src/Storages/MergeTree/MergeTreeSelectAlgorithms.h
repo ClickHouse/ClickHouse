@@ -2,14 +2,14 @@
 
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Storages/MergeTree/IMergeTreeReadPool.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
 
 class IMergeTreeReadPool;
 
-class IMergeTreeSelectAlgorithm : private boost::noncopyable
+class IMergeTreeSelectAlgorithm : private noncopyable
 {
 public:
     using BlockSizeParams = MergeTreeReadTask::BlockSizeParams;

@@ -3,7 +3,7 @@
 #include <memory>
 #include <functional>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Interpreters/StorageID.h>
 #include <Common/Priority.h>
 
@@ -57,7 +57,7 @@ using ExecutableTaskPtr = std::shared_ptr<IExecutableTask>;
 /**
  * Some background operations won't represent a coroutines (don't want to be executed step-by-step). For this we have this wrapper.
  */
-class ExecutableLambdaAdapter : public IExecutableTask, boost::noncopyable
+class ExecutableLambdaAdapter : public IExecutableTask, noncopyable
 {
 public:
     template <typename Job, typename Callback>

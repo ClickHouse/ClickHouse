@@ -15,7 +15,7 @@ using ValueSizeMap = std::map<std::string, double>;
 /// Reads the data between pairs of marks in the same part. When reading consecutive ranges, avoids unnecessary seeks.
 /// When ranges are almost consecutive, seeks are fast because they are performed inside the buffer.
 /// Avoids loading the marks file if it is not needed (e.g. when reading the whole part).
-class IMergeTreeReader : private boost::noncopyable
+class IMergeTreeReader : private noncopyable
 {
 public:
     using DeserializeBinaryBulkStateMap = std::unordered_map<std::string, ISerialization::DeserializeBinaryBulkStatePtr>;

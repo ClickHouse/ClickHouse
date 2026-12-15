@@ -11,7 +11,7 @@
 #include <Common/assert_cast.h>
 
 #include <deque>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
@@ -26,7 +26,7 @@ namespace
 {
 
 /// One part's `_row_exists`, pulled a block at a time as the rewrite reaches the part's rows.
-class PartRowExists : private boost::noncopyable
+class PartRowExists : private noncopyable
 {
 public:
     explicit PartRowExists(QueryPipeline pipeline_) : pipeline(std::move(pipeline_)), executor(pipeline) {}

@@ -1,7 +1,7 @@
 #pragma once
 
 #include <Common/VectorWithMemoryTracking.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <base/types.h>
 #include <Dictionaries/Embedded/GeodataProviders/IHierarchiesProvider.h>
 #include <Core/Defines.h>
@@ -15,7 +15,7 @@ class IRegionsHierarchyDataProvider;
   * Information about the hierarchy of regions is downloaded from a text file.
   * Can on request update the data.
   */
-class RegionsHierarchy : private boost::noncopyable
+class RegionsHierarchy : private noncopyable
 {
 private:
     /// Relationship parent; 0, if there are no parents, the usual lookup table.

@@ -16,7 +16,7 @@
 namespace DB
 {
 
-class Suggest : public LineReader::Suggest, boost::noncopyable
+class Suggest : public LineReader::Suggest, noncopyable
 {
 public:
     Suggest() = default;

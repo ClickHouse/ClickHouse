@@ -12,7 +12,7 @@
 #include <Parsers/CommonParsers.h>
 
 #include <Interpreters/SystemLogFlushPolicy.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #define LIST_OF_ALL_SYSTEM_LOGS(M) \
     M(QueryLog,              query_log,            DB::SYSTEM_LOG_DOCUMENTATION_QUERY_LOG) \
@@ -1826,7 +1826,7 @@ struct SystemLogElementInfo
 };
 
 /// A system log without the type of the log element: see `SystemLog` below.
-class SystemLogImpl : public SystemLogBase, private boost::noncopyable, public WithContext
+class SystemLogImpl : public SystemLogBase, private noncopyable, public WithContext
 {
 public:
     using Self = SystemLogImpl;

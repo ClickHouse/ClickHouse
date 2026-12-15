@@ -209,7 +209,7 @@ protected:
     size_t total_files_read = 0;
     LoggerPtr log = getLogger("StorageObjectStorageSource");
 
-    struct ReaderHolder : private boost::noncopyable
+    struct ReaderHolder : private ::noncopyable
     {
     public:
         ReaderHolder(

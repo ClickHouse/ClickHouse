@@ -8,7 +8,7 @@
 #include <mutex>
 #include <unordered_map>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {
@@ -27,7 +27,7 @@ class SessionTracker;
 class SessionTracker
 {
 public:
-    class Session : boost::noncopyable
+    class Session : ::noncopyable
     {
     public:
         explicit Session(SessionTracker & tracker_,

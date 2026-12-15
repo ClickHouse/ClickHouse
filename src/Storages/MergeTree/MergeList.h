@@ -10,7 +10,7 @@
 #include <Storages/MergeTree/BackgroundProcessList.h>
 #include <Interpreters/Context_fwd.h>
 #include <Interpreters/StorageID.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <memory>
 #include <mutex>
 #include <atomic>
@@ -77,7 +77,7 @@ using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 struct Settings;
 
 
-struct MergeListElement : boost::noncopyable
+struct MergeListElement : noncopyable
 {
     static const MergeTreePartInfo FAKE_RESULT_PART_FOR_PROJECTION;
 

@@ -5,7 +5,7 @@
 #include <mutex>
 #include <optional>
 #include <base/types.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <boost/intrusive/set.hpp>
 
 #include <Common/CurrentMetrics.h>

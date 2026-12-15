@@ -9,7 +9,7 @@
 #include <vector>
 #include <unordered_set>
 #include <unordered_map>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <base/types.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Priority.h>
@@ -58,7 +58,7 @@ enum class LoadStatus : uint8_t
 // Job encapsulates a function to be executed by `AsyncLoader` as soon as job functions of all dependencies are successfully executed.
 // Job can be waited for by an arbitrary number of threads. See `AsyncLoader` class description for more details.
 // WARNING: jobs are usually held with ownership by tasks (see `LoadTask`). You are encouraged to add jobs into a tasks as soon as the are created.
-class LoadJob : private boost::noncopyable
+class LoadJob : private noncopyable
 {
 public:
     // NOTE: makeLoadJob() helper should be used instead of direct ctor call
@@ -186,7 +186,7 @@ LoadJobPtr makeLoadJob(const LoadJobSet & dependencies, size_t pool_id, String n
 }
 
 // Represents a logically connected set of LoadJobs required to achieve some goals (final LoadJob in the set).
-class LoadTask : private boost::noncopyable
+class LoadTask : private noncopyable
 {
 public:
     LoadTask(AsyncLoader & loader_, LoadJobSet && jobs_, LoadJobSet && goal_jobs_ = {});
@@ -279,7 +279,7 @@ inline LoadTaskPtr makeLoadTask(AsyncLoader & loader, LoadJobSet && jobs, LoadJo
 // 6)  The job is no longer considered as scheduled and is instead moved to the finished jobs set. This is just for introspection of the finished jobs.
 // 7)  The task containing this job is destructed or `remove()` is explicitly called. The job is removed from the finished job set.
 // 8)  The job is destructed.
-class AsyncLoader : private boost::noncopyable
+class AsyncLoader : private noncopyable
 {
 public:
     using Metric = CurrentMetrics::Metric;

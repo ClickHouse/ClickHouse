@@ -3,7 +3,7 @@
 #include <memory>
 #include <unordered_map>
 #include <base/types.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 namespace DB
 {

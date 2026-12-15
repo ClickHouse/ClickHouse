@@ -8,7 +8,7 @@
 #include <base/defines.h>
 #include <base/types.h>
 
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <boost/intrusive/list.hpp>
 
 #include <memory>
@@ -89,7 +89,7 @@ struct SchedulerNodeInfo
 ///                         |                       |
 ///             RESOURCE:   | CPU, IO, QuerySlot    | MemoryReservation
 /// ________________________|_______________________|__________________________
-class ISchedulerNode : private boost::noncopyable
+class ISchedulerNode : private noncopyable
 {
 public:
     ISchedulerNode(

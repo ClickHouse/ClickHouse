@@ -2,7 +2,7 @@
 
 #include <mutex>
 #include <memory>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #include <mysqlxx/PoolWithFailover.h>
 
@@ -32,7 +32,7 @@ std::string getPoolEntryName(
  * PoolFactory.h
  * This class is a helper singleton to mutualize connections to MySQL.
  */
-class PoolFactory final : private boost::noncopyable
+class PoolFactory final : private noncopyable
 {
 public:
     static PoolFactory & instance();

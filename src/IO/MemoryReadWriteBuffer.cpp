@@ -1,12 +1,12 @@
 #include <IO/MemoryReadWriteBuffer.h>
 #include <base/scope_guard.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 
 namespace DB
 {
 
-class ReadBufferFromMemoryWriteBuffer : public ReadBuffer, boost::noncopyable, private Allocator<false>
+class ReadBufferFromMemoryWriteBuffer : public ReadBuffer, noncopyable, private Allocator<false>
 {
 public:
     explicit ReadBufferFromMemoryWriteBuffer(MemoryWriteBuffer && origin)

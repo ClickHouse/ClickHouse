@@ -103,7 +103,7 @@ struct FileCacheReserveStat
 
 /// Local cache for remote filesystem files, represented as a set of non-overlapping non-empty file segments.
 /// Different caching algorithms are implemented using IFileCachePriority.
-class FileCache : private boost::noncopyable
+class FileCache : private noncopyable
 {
 public:
     using Key = DB::FileCacheKey;

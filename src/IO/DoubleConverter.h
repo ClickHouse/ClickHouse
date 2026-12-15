@@ -5,7 +5,7 @@
 
 #include <base/defines.h>
 #include <double-conversion/double-conversion.h>
-#include <boost/noncopyable.hpp>
+#include <base/noncopyable.h>
 
 #pragma clang diagnostic pop
 
@@ -24,7 +24,7 @@ template <> struct DoubleToStringConverterFlags<true>
 };
 
 template <bool emit_decimal_point>
-class DoubleConverter : private boost::noncopyable
+class DoubleConverter : private noncopyable
 {
     DoubleConverter() = default;
 

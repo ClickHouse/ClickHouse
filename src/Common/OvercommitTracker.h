@@ -2,7 +2,7 @@
 
 #include <base/types.h>
 #include <Core/Types.h>
-#include <boost/core/noncopyable.hpp>
+#include <base/noncopyable.h>
 #include <Poco/Logger.h>
 #include <chrono>
 #include <condition_variable>
@@ -68,7 +68,7 @@ enum class QueryCancellationState : uint8_t
 // may use. It's allowed to exceed this limit. But if hard limit
 // is reached, query with the biggest overcommit ratio
 // is killed to free memory.
-struct OvercommitTracker : boost::noncopyable
+struct OvercommitTracker : noncopyable
 {
     OvercommitResult needToStopQuery(MemoryTracker * tracker, Int64 amount);
 
