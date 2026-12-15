@@ -59,6 +59,16 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsOverflowMode distinct_overflow_mode;
+    extern const SettingsOverflowModeGroupBy group_by_overflow_mode;
+    extern const SettingsOverflowMode join_overflow_mode;
+    extern const SettingsOverflowMode read_overflow_mode;
+    extern const SettingsOverflowMode read_overflow_mode_leaf;
+    extern const SettingsOverflowMode result_overflow_mode;
+    extern const SettingsOverflowMode set_overflow_mode;
+    extern const SettingsOverflowMode sort_overflow_mode;
+    extern const SettingsOverflowMode timeout_overflow_mode;
+    extern const SettingsOverflowMode transfer_overflow_mode;
     extern const SettingsBool enable_writes_to_query_cache;
     extern const SettingsBool extremes;
     extern const SettingsString obfuscate_seed;
@@ -72,6 +82,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int QUERY_CACHE_USED_WITH_NONDETERMINISTIC_FUNCTIONS;
+    extern const int QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE;
     extern const int QUERY_CACHE_USED_WITH_SYSTEM_TABLE;
 }
 
@@ -340,6 +351,39 @@ bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskP
     /// yet), or a maximum entry size of 0, never stores anything, so it must not trigger the checks which protect against storing
     /// wrong results.
     return canWriteToQueryResultCacheInMemory(context) || canWriteToQueryResultCacheOnDisk(context, on_disk_cache);
+}
+
+void checkQueryResultCacheOverflowModes(
+    const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache, const StorageLimitsList & storage_limits)
+{
+    if (!hasQueryResultCacheWriteBackend(context, on_disk_cache))
+        return;
+
+    const auto & settings = context->getSettingsRef();
+    if (settings[Setting::read_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::read_overflow_mode_leaf] != OverflowMode::THROW
+        || settings[Setting::group_by_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::sort_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::result_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::timeout_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::set_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::join_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::transfer_overflow_mode] != OverflowMode::THROW
+        || settings[Setting::distinct_overflow_mode] != OverflowMode::THROW)
+        throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE, "use_query_cache and overflow_mode != 'throw' cannot be used together");
+
+    /// An inner `SETTINGS` clause can override the mode and limit, but sources also enforce the outer
+    /// limits. These do not appear in the inner cache key, so a partial result could be reused without them.
+    for (const auto & limits : storage_limits)
+    {
+        const auto & local = limits.local_limits;
+        const bool has_timeout = local.speed_limits.max_execution_time != 0 || local.speed_limits.max_estimated_execution_time != 0;
+        if ((local.size_limits.hasLimits() && local.size_limits.overflow_mode != OverflowMode::THROW)
+            || (limits.leaf_limits.hasLimits() && limits.leaf_limits.overflow_mode != OverflowMode::THROW)
+            || (has_timeout && local.timeout_overflow_mode != OverflowMode::THROW))
+            throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE,
+                "Cannot cache a subquery when a limit of the enclosing query can return a partial result");
+    }
 }
 
 bool checkCanWriteQueryResultCache(ASTPtr ast, ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache, bool skip_context_check)

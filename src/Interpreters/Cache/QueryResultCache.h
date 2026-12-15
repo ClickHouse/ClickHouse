@@ -9,6 +9,7 @@
 #include <Processors/Chunk.h>
 #include <Processors/Sources/SourceFromChunks.h>
 #include <QueryPipeline/Pipe.h>
+#include <QueryPipeline/StreamLocalLimits.h>
 #include <Parsers/IAST_fwd.h>
 #include <base/UUID.h>
 
@@ -35,6 +36,11 @@ bool canWriteToQueryResultCacheOnDisk(ContextPtr context, QueryResultCacheOnDisk
 /// Can any backend of the query result cache store the result of the query? A configured but unavailable on-disk backend does not count,
 /// and neither does an in-memory cache with zero limits.
 bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache);
+
+/// A source can stop at a limit without signalling an error to the cache writer.
+/// Check both the query's settings and any limits inherited from enclosing queries.
+void checkQueryResultCacheOverflowModes(
+    const ContextPtr & context, const QueryResultCacheOnDiskPtr & on_disk_cache, const StorageLimitsList & storage_limits = {});
 
 /// Checks that query cache can be used for query.
 /// Only use the query cache if the query does not contain non-deterministic functions or system tables (which are typically non-deterministic)
