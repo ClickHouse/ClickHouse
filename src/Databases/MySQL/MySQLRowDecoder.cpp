@@ -434,7 +434,18 @@ Float64 ValueConverter::roundFloat(Float64 value) const
     const Float64 scaled = value * power;
     if (!std::isfinite(scaled))
         return value;
-    return std::rint(scaled) / power;
+    const Float64 rounded = std::rint(scaled) / power;
+
+    /// MySQL keeps the values as they are when the scale of the column is made smaller in place
+    /// (`ALTER TABLE ... MODIFY k DOUBLE(10, 1)`), and two values which differ beyond the scale are different keys.
+    /// A value of the key is not rounded: rows with such values could not be told apart.
+    if (is_key_column && rounded != value)
+        throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+            "The column {} of the key of the table of the type {} has the value {}, which has more digits than the scale "
+            "of the type. Such a value is not kept exactly in ClickHouse, and the rows with such values in the key "
+            "could not be told apart", definition.name, definition.type.toString(), value);
+
+    return rounded;
 }
 
 void ValueConverter::checkKeyValueIsExact(Int64 year, UInt32 month, UInt32 day) const

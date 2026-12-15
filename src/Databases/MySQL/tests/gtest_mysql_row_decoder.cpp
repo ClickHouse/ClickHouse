@@ -169,3 +169,23 @@ TEST(MySQLRowDecoder, RoundingOfFloatWithScale)
     EXPECT_EQ(round("double(10,2)", "-1.125"), -1.12);
     EXPECT_EQ(round("double(10,2)", "1.375"), 1.38);
 }
+
+TEST(MySQLRowDecoder, FloatWithScaleInKey)
+{
+    ColumnDefinition definition;
+    definition.name = "k";
+    definition.type = parseColumnDataType("double(10,1)");
+    /// The columns of a key are not nullable.
+    definition.nullable = false;
+
+    ValueConverter converter(definition);
+    converter.setKeyColumn(true);
+    auto column = converter.getType()->createColumn();
+
+    /// A value of the scale of the column is kept. A value with more digits (MySQL keeps it when the scale is made
+    /// smaller in place) is not rounded: two such values would be one row.
+    converter.insertFromText(*column, "1.2");
+    EXPECT_EQ((*column)[0].safeGet<Float64>(), 1.2);
+    EXPECT_THROW(converter.insertFromText(*column, "1.21"), Exception);
+    EXPECT_EQ(column->size(), 1);
+}
