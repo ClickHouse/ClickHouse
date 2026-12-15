@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <memory>
 #include <Storages/ObjectStorage/S3/Configuration.h>
@@ -193,6 +194,35 @@ StorageObjectStorageQuerySettings StorageS3Configuration::getQuerySettings(const
     };
 }
 
+static std::shared_ptr<S3::VendedBearerToken> makeVendedBearerToken(
+    const HTTPHeaderEntries & headers_from_ast,
+    const StorageObjectStorageConfiguration::CredentialsConfigurationCallback::value_type & load_credentials,
+    const ContextPtr & context)
+{
+    /// `GCSCredentials` supplies `NOSIGN` and a bearer header even on custom storage endpoints.
+    auto bearer = std::ranges::find_if(headers_from_ast, [](const auto & header)
+    {
+        return boost::iequals(header.name, "Authorization") && std::string_view(header.value).starts_with("Bearer ");
+    });
+    if (bearer == headers_from_ast.end())
+        return {};
+
+    auto refresh = [load_credentials, global_context = context->getGlobalContext()]() -> SecretString
+    {
+        auto credentials = load_credentials();
+        if (!credentials)
+            return {};
+        auto gcs = std::dynamic_pointer_cast<DataLake::GCSCredentials>(credentials);
+        if (!gcs || gcs->getToken().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a non-empty GCS bearer token from the catalog");
+
+        HTTPHeaderEntries headers{{"authorization", fmt::format("Bearer {}", gcs->getToken())}};
+        global_context->getHTTPHeaderFilter().checkHeaders(headers);
+        return std::move(headers.front().value);
+    };
+    return std::make_shared<S3::VendedBearerToken>(bearer->value, std::move(refresh));
+}
+
 ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context, bool /* is_readonly */, CredentialsConfigurationCallback refresh_credentials_callback) /// NOLINT
 {
     assertInitialized();
@@ -200,23 +230,42 @@ ObjectStoragePtr StorageS3Configuration::createObjectStorage(ContextPtr context,
     if (!headers_from_ast.empty())
         s3_settings->auth_settings.headers.append(headers_from_ast);
 
+    auto storage_settings = std::make_unique<S3Settings>(*s3_settings);
+    if (refresh_credentials_callback && storage_settings->auth_settings[S3AuthSetting::no_sign_request])
+        storage_settings->vended_bearer_token = makeVendedBearerToken(headers_from_ast, *refresh_credentials_callback, context);
+
     auto client = getClient(
-        url, *s3_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
+        url, *storage_settings, context, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, /*refresh_credentials_callback*/ std::nullopt,
         is_loading_from_existing_metadata, force_anonymous_load_fallback);
 
     S3ObjectStorage::S3CredentialsRefreshCallback client_refresher;
-    if (refresh_credentials_callback)
+    /// `S3::Client` refreshes vended bearer tokens in place for reads and writes.
+    /// Other credentials use `client_refresher` to rebuild the client. Enabling both
+    /// would let a failed read request a second refresh from the catalog.
+    if (refresh_credentials_callback && !storage_settings->vended_bearer_token)
     {
-        client_refresher = [refresh_credentials_callback, this, context_ = Context::createCopy(context)] () -> std::unique_ptr<S3::Client>
+        client_refresher = [
+            refresh_credentials_callback,
+            url_snapshot = url,
+            settings_snapshot = std::make_shared<const S3Settings>(*s3_settings),
+            context_snapshot = Context::createCopy(context),
+            is_loading_from_existing_metadata = is_loading_from_existing_metadata,
+            force_anonymous_load_fallback = force_anonymous_load_fallback]() -> std::unique_ptr<S3::Client>
         {
             return getClient(
-                url, *s3_settings, context_, /* for_disk_s3 */ false, /*opt_disk_name*/ {}, refresh_credentials_callback,
-                is_loading_from_existing_metadata, force_anonymous_load_fallback);
+                url_snapshot,
+                *settings_snapshot,
+                context_snapshot,
+                /*for_disk_s3=*/false,
+                /*opt_disk_name=*/{},
+                refresh_credentials_callback,
+                is_loading_from_existing_metadata,
+                force_anonymous_load_fallback);
         };
     }
     return std::make_shared<S3ObjectStorage>(
         std::move(client),
-        std::make_unique<S3Settings>(*s3_settings),
+        std::move(storage_settings),
         url,
         *s3_capabilities,
         /*key_generator=*/nullptr,

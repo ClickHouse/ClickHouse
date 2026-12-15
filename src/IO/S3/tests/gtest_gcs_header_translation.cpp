@@ -10,6 +10,7 @@
 #include <IO/S3/PocoHTTPClient.h>
 #include <IO/S3/Requests.h>
 #include <IO/S3/tests/TestPocoHTTPServer.h>
+#include <IO/S3Common.h>
 
 #include <Common/ProxyConfiguration.h>
 #include <Common/RemoteHostFilter.h>
@@ -21,6 +22,7 @@
 #include <chrono>
 #include <functional>
 #include <mutex>
+#include <stdexcept>
 #include <thread>
 
 namespace
@@ -361,7 +363,8 @@ std::unique_ptr<DB::S3::Client> makeClientTalkingToMockGCS(
     const std::string & access_key_id = "",
     const std::string & secret_access_key = "",
     unsigned int max_retries = 0,
-    const std::function<void(DB::S3::PocoHTTPClientConfiguration &)> & configure = {})
+    const std::function<void(DB::S3::PocoHTTPClientConfiguration &)> & configure = {},
+    DB::S3::ClientSettings client_settings = {})
 {
     auto client_configuration = DB::S3::ClientFactory::instance().createClientConfiguration(
         "us-east-1",
@@ -387,12 +390,6 @@ std::unique_ptr<DB::S3::Client> makeClientTalkingToMockGCS(
     };
     if (configure)
         configure(client_configuration);
-
-    DB::S3::ClientSettings client_settings{
-        .use_virtual_addressing = false,
-        .gcs_issue_compose_request = false,
-        .is_s3express_bucket = false,
-    };
 
     return DB::S3::ClientFactory::instance().create(
         client_configuration,
