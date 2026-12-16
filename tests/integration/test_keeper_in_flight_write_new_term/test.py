@@ -1,3 +1,5 @@
+import time
+
 import pytest
 from kazoo.exceptions import ConnectionLoss
 
@@ -6,7 +8,9 @@ from helpers.cluster import ClickHouseCluster
 
 cluster = ClickHouseCluster(__file__)
 nodes = [
-    cluster.add_instance(f"node{i}", main_configs=[f"configs/enable_keeper{i}.xml"])
+    cluster.add_instance(
+        f"node{i}", main_configs=[f"configs/enable_keeper{i}.xml"], stay_alive=True
+    )
     for i in range(1, 4)
 ]
 
@@ -68,3 +72,49 @@ def test_in_flight_write_fails_once_new_leader_commits(started_cluster):
     finally:
         writer.stop()
         writer.close()
+
+
+LEGACY_DISPATCHER_CONFIG = """<clickhouse>
+    <keeper_server>
+        <coordination_settings>
+            <use_new_dispatcher>false</use_new_dispatcher>
+        </coordination_settings>
+    </keeper_server>
+</clickhouse>"""
+
+
+def wait_until_not_serving(node):
+    for _ in range(600):
+        if (
+            keeper_utils.send_4lw_cmd(cluster, node, "mntr")
+            == keeper_utils.NOT_SERVING_REQUESTS_ERROR_MSG
+        ):
+            return
+        time.sleep(0.1)
+    assert False, f"{node.name} still has a leader"
+
+
+def test_legacy_dispatcher_read_waits_for_leader(started_cluster):
+    keeper_utils.wait_nodes(cluster, nodes)
+    node = nodes[2]
+    others = nodes[:2]
+    node.replace_config(
+        "/etc/clickhouse-server/config.d/legacy_dispatcher.xml", LEGACY_DISPATCHER_CONFIG
+    )
+    node.restart_clickhouse()
+    keeper_utils.wait_nodes(cluster, nodes)
+
+    zk = get_fake_zk(node)
+    try:
+        zk.create("/legacy_read", b"value")
+
+        with cluster.pause_container(others[0].name):
+            with cluster.pause_container(others[1].name):
+                # Alone, the node cannot elect a leader.
+                wait_until_not_serving(node)
+                read = zk.get_async("/legacy_read")
+            # A leader is elected again; the read is served instead of failing.
+            assert read.get(timeout=30)[0] == b"value"
+    finally:
+        zk.stop()
+        zk.close()

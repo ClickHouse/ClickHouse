@@ -41,6 +41,7 @@
 #include <chrono>
 #include <limits>
 #include <string>
+#include <thread>
 
 #include <fmt/ranges.h>
 
@@ -566,7 +567,9 @@ void KeeperRequestDispatcherOld::requestThread()
             /// Dispatch batched read requests
             if (!read_batch.empty())
             {
-                if (server->isLeaderAlive())
+                /// A leader change leaves no known leader for a moment; wait for it instead of
+                /// failing the reads, as the new dispatcher does.
+                if (waitForLeaderAlive())
                 {
                     ProfileEvents::increment(ProfileEvents::KeeperReadBatchCount);
                     ProfileEvents::increment(ProfileEvents::KeeperReadBatchTotalRequests, read_batch.size());
@@ -595,6 +598,20 @@ void KeeperRequestDispatcherOld::requestThread()
             tryLogCurrentException(__PRETTY_FUNCTION__);
         }
     }
+}
+
+bool KeeperRequestDispatcherOld::waitForLeaderAlive() const
+{
+    const auto & shutdown_called = keeper_context->isShutdownCalled();
+    const auto deadline = std::chrono::steady_clock::now() + saturatedWaitMilliseconds(
+        keeper_context->getCoordinationSettings()[CoordinationSetting::operation_timeout_ms].totalMilliseconds());
+    while (!server->isLeaderAlive())
+    {
+        if (shutdown_called || std::chrono::steady_clock::now() >= deadline)
+            return false;
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return true;
 }
 
 void KeeperRequestDispatcherOld::responseThread()
