@@ -644,6 +644,14 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
     StorageMetadataPtr storage_metadata_snapshot) const
 {
     checkWriteAccessIfErrorsAreRecorded(local_context);
+
+    /// A file on an SFTP server can change in place, and it is read only up to the size that the listing has given
+    /// (see `SFTPObjectStorage::readObject`). The worker asks the server for the attributes of the file again, so the
+    /// size from the listing of the initiator is sent along, and the worker reads up to it, as `sftp` does.
+    /// For explicit keys (a path whose only wildcard is one `{...}` group) the size is known only if the initiator
+    /// asks for the attributes of each file, so the metadata is not skipped for SFTP.
+    const bool send_listed_size = object_storage->getType() == ObjectStorageType::SFTP;
+
     auto iterator = StorageObjectStorageSource::createFileIterator(
         configuration,
         configuration->getQuerySettings(local_context),
@@ -658,7 +666,7 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         nullptr,
         local_context->getFileProgressCallback(),
         /*ignore_archive_globs=*/false,
-        /*skip_object_metadata=*/true,
+        /*skip_object_metadata=*/!send_listed_size,
         /*with_tags=*/false,
         format_settings);
 
@@ -691,11 +699,6 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
         /* send_over_whole_archive */!local_context->getSettingsRef()[Setting::cluster_function_process_archive_on_multiple_nodes],
         /* wait_for_owner */ std::chrono::milliseconds(local_context->getSettingsRef()[Setting::cluster_function_wait_for_replica_ms].totalMilliseconds()),
         local_context->getProcessListElementSafe());
-
-    /// A file on an SFTP server can change in place, and it is read only up to the size that the listing has given
-    /// (see `SFTPObjectStorage::readObject`). The worker asks the server for the attributes of the file again, so the
-    /// size from the listing of the initiator is sent along, and the worker reads up to it, as `sftp` does.
-    const bool send_listed_size = object_storage->getType() == ObjectStorageType::SFTP;
 
     auto callback = std::make_shared<TaskIterator>(
         [task_distributor, local_context, send_listed_size](size_t number_of_current_replica, const std::atomic_bool & stop_waiting) mutable -> ClusterFunctionReadTaskResponsePtr

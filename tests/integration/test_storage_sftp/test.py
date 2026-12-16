@@ -415,6 +415,15 @@ def test_globs(sftp):
         == "6\t5\n"
     )
 
+    # A path whose only wildcard is one `{...}` group is a list of explicit keys: the initiator of `sftpCluster`
+    # asks for the size of each file and sends it to the worker, which reads the file up to it.
+    assert node.query(
+        f"SELECT _path, _size, id FROM sftpCluster('cluster_simple', '{sftp.endpoint}{sftp.data}/2026-02/part-{{1,2}}.csv', {auth}) ORDER BY ALL"
+    ) == (
+        f"{sftp.data}/2026-02/part-1.csv\t13\t30\n"
+        f"{sftp.data}/2026-02/part-2.csv\t13\t31\n"
+    )
+
     # A path that starts with `/~/` is relative to the home directory. A symbolic link to a file is a file.
     assert (
         node.query(
