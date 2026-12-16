@@ -1436,10 +1436,6 @@ Total time a query was sleeping to conform native GCS disk PUT, POST and PATCH r
 
 Number of GCS API resumable upload (WriteObject) calls for a GCS disk.
 
-### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
-
-Time spent waiting for pending blob removal after committing metadata transaction
-
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 Number of directories created by the 'plain_rewritable' metadata storage for AzureObjectStorage.
@@ -2276,9 +2272,33 @@ Number of distinct hosts that were assigned at least one task when executing a q
 
 Set to 1 when a make_distributed_plan query was executed in-process via the local executor (distributed_plan_execute_locally) instead of being dispatched to remote workers.
 
+### DistributedPlanQueryCancelRequests {#distributedplanquerycancelrequests}
+
+Number of `cancel_query` requests a distributed query sent to stateless workers when it was torn down with tasks still unfinished there.
+
+### DistributedPlanQueryCleanupRequests {#distributedplanquerycleanuprequests}
+
+Number of `cleanup_query` requests a distributed query sent to the stateless workers it was opened on.
+
+### DistributedPlanQueryOpenRequests {#distributedplanqueryopenrequests}
+
+Number of stateless workers a distributed query was opened on (`open_query`), before its first `start_tasks` there.
+
 ### DistributedPlanRemoteTasks {#distributedplanremotetasks}
 
-Number of tasks dispatched to remote workers when executing a query with make_distributed_plan. A non-zero value means the query was actually executed distributedly.
+Number of tasks queued for remote workers, which are sent in `start_tasks` batches, when executing a query with make_distributed_plan. A non-zero value means the query was actually executed distributedly.
+
+### DistributedPlanRemoteTasksSent {#distributedplanremotetaskssent}
+
+Number of tasks of a query in the `start_tasks` batches that stateless workers accepted. Below `DistributedPlanRemoteTasks` when the query ends before all its batches are sent.
+
+### DistributedPlanTaskBatches {#distributedplantaskbatches}
+
+Number of `start_tasks` batches of a query that stateless workers accepted, each with tasks of one worker.
+
+### DistributedPlanTaskStatusRequests {#distributedplantaskstatusrequests}
+
+Number of `get_statuses` requests a distributed query sent to stateless workers, each polling the query's tasks on one worker.
 
 ### DistributedPlanWorkerPartsPruned {#distributedplanworkerpartspruned}
 
@@ -2291,6 +2311,22 @@ Number of data parts the coordinator assigned to a worker of a distributed query
 ### DistributedPlanWorkerPartsScanned {#distributedplanworkerpartsscanned}
 
 Number of the assigned data parts the worker keeps to read.
+
+### DistributedQueryTemporaryFilesNotRemovedAtShutdown {#distributedquerytemporaryfilesnotremovedatshutdown}
+
+Number of temporary files of distributed queries that waited for removal when the server stopped.
+
+### DistributedQueryTemporaryFilesRemoved {#distributedquerytemporaryfilesremoved}
+
+Number of temporary files of distributed queries that were removed.
+
+### DistributedQueryTemporaryFilesRemovedByQuery {#distributedquerytemporaryfilesremovedbyquery}
+
+Number of temporary files of distributed queries that a query removed itself, because the background removal was off or had too many files to remove.
+
+### DistributedQueryTemporaryFilesRemoveFailed {#distributedquerytemporaryfilesremovefailed}
+
+Number of temporary files of distributed queries that could not be removed.
 
 ### DistributedRejectedInserts {#distributedrejectedinserts}
 
@@ -3044,6 +3080,14 @@ Total time spent transferring batches of rows to a GPU and aggregating them ther
 
 Number of rows aggregated on a GPU by the experimental GPU aggregation.
 
+### GPUDecompressionBytes {#gpudecompressionbytes}
+
+Compressed bytes sent to a GPU to be expanded there by the experimental GPU aggregation.
+
+### GPUDecompressionHostBytes {#gpudecompressionhostbytes}
+
+Bytes the host expanded for the experimental GPU aggregation, of blocks of a codec the GPU does not expand, as a part written before an `ALTER` of the codec of a column holds.
+
 ### GranulesDroppedByPartitionKey {#granulesdroppedbypartitionkey}
 
 Number of marks (index granules) excluded from reading a MergeTree table by the partition key and its min-max index during index analysis.
@@ -3264,6 +3308,10 @@ Number of Iceberg manifest files skipped without being read, using the partition
 
 Number of Iceberg data files skipped because their manifest bounds cannot contain a key of a JOIN runtime filter
 
+### IcebergTopKPrunedFiles {#icebergtopkprunedfiles}
+
+Number of Iceberg data files of an ORDER BY ... LIMIT read skipped without being opened, because their manifest bound of the sort column was beyond the top-K threshold
+
 ### IcebergTrivialCountOptimizationApplied {#icebergtrivialcountoptimizationapplied}
 
 Trivial count optimization applied while reading from Iceberg
@@ -3464,6 +3512,10 @@ Number of single `String` join keys of 16 bytes or more that hash joins inserted
 
 Number of single `String` join keys of up to 15 bytes that hash joins inserted inline into their hash tables (see `enable_packed_string_keys_in_hash_join`). A join with `OR` inserts a key for each condition. A row is counted again when it is inserted again: after a `grace_hash` join splits its buckets, or after a spilling join switches to `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+Number of hash join probe rows processed by AMAC, including skipped rows (see `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 Total number of rows in the probe table for a JOIN operation.
@@ -3647,6 +3699,10 @@ Number of exists requests
 ### KeeperGetRequest {#keepergetrequest}
 
 Number of get requests
+
+### KeeperHandlerBufferedRequests {#keeperhandlerbufferedrequests}
+
+Requests that the Keeper connection handler read from a pipelined connection without a poll of the socket in between, because they were already buffered
 
 ### KeeperLatency {#keeperlatency}
 
@@ -4348,6 +4404,10 @@ Number of projections merged (not rebuilt) during MergeTree merges.
 
 Rows read for background merges. This is the number of rows before merge.
 
+### MergedTextIndexes {#mergedtextindexes}
+
+Number of text indexes merged (not rebuilt) during MergeTree merges.
+
 ### MergedUncompressedBytes {#mergeduncompressedbytes}
 
 Uncompressed bytes (for columns as they stored in memory) that was read for background merges. This is the number before merge.
@@ -4747,6 +4807,10 @@ Log entry to merge parts in ReplicatedMergeTree is not created due to concurrent
 ### NotCreatedLogEntryForMutation {#notcreatedlogentryformutation}
 
 Log entry to mutate parts in ReplicatedMergeTree is not created due to concurrent log update by another replica.
+
+### NullableNullMapMaterializations {#nullablenullmapmaterializations}
+
+Number of times a zero-filled null map was created for a `Nullable` column without a null map, because the column was modified by the code that needs the null map.
 
 ### ObjectStorageExclusiveLeasesAcquired {#objectstorageexclusiveleasesacquired}
 
@@ -5244,6 +5308,10 @@ Number of Parquet pages skipped because their page index cannot contain a key of
 
 Number of Parquet row groups skipped because their column statistics cannot contain a key of a JOIN runtime filter
 
+### ParquetTopKPrunedPages {#parquettopkprunedpages}
+
+The number of Parquet pages skipped because the column index showed that the `ORDER BY ... LIMIT` sort column values of the page are beyond the top-K threshold (see `use_top_k_dynamic_filtering`). Since version 26.12.
+
 ### ParquetTopKRowGroupsBoundedByDictionary {#parquettopkrowgroupsboundedbydictionary}
 
 The number of parquet row groups whose `ORDER BY ... LIMIT` sort column range was taken from the values of its dictionary that can pass the filter, because its min/max statistics could not bound it (see `use_top_k_dynamic_filtering`)
@@ -5588,6 +5656,10 @@ Total time a query was sleeping to conform 'max_remote_write_network_bandwidth' 
 
 Total time of all queries.
 
+### QueryTreeHashedNodes {#querytreehashednodes}
+
+Number of query tree nodes visited to calculate the hashes of query trees during the analysis and planning of a query. The analyzer and the planner hash expressions to find the equal ones. If the value is much larger than the size of the query tree, the same subtrees are hashed many times.
+
 ### QuorumFailedInserts {#quorumfailedinserts}
 
 Number of inserts failed due to quorum not reaching.
@@ -5804,6 +5876,10 @@ Total (wall clock) time spent in processing (queries and other tasks) threads (n
 
 Number of projections rebuilt from scratch during MergeTree merges.
 
+### RebuiltTextIndexes {#rebuilttextindexes}
+
+Number of text indexes rebuilt from scratch during MergeTree merges.
+
 ### RefreshableViewLockTableRetry {#refreshableviewlocktableretry}
 
 How many times a SELECT from refreshable materialized view had to switch to a new table because the old table was dropped
@@ -5931,6 +6007,10 @@ Total time spent while replacing sorted columns
 ### ReplicaPartialShutdown {#replicapartialshutdown}
 
 How many times Replicated table has to deinitialize its state due to session expiration in ZooKeeper. The state is reinitialized every time when ZooKeeper is available again.
+
+### ReplicatedColumnsRepeatedRowsSkipped {#replicatedcolumnsrepeatedrowsskipped}
+
+Number of rows that `GROUP BY` without aggregate functions, `DISTINCT`, `LIMIT BY` and the aggregate functions that ignore repeated values did not process, because the rows referred to the same values of replicated columns as other rows of the block.
 
 ### ReplicatedCoveredPartsInZooKeeperOnStart {#replicatedcoveredpartsinzookeeperonstart}
 
@@ -6326,7 +6406,7 @@ Number of times the number of rows is found in schema cache during count from fi
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Number of times the requested source is in cache but the number of rows is not in cache while count from files
+Number of times the requested source is in cache but the number of rows is not in cache or was counted with other column names while count from files
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6375,6 +6455,10 @@ Number of `IN` conditions whose selectivity was estimated from the size and boun
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 Number of `IN` conditions the selectivity estimator could not analyse because the set was not built yet, and it must not run the subquery to fill it
+
+### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
+
+Number of statistics of a column of a data part or of a data lake file merged into a selectivity estimator. Available since version 26.12.
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 
@@ -6736,6 +6820,10 @@ Number of times shared data parts lock has been acquired for MergeTree tables
 
 Total time spent waiting for shared data parts lock in MergeTree tables
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+Number of times a MergeTree table got the storage snapshot that the query had already taken for it, see `enable_shared_storage_snapshot_in_query`.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 Number of blocks on which the `and` or `or` function evaluated its arguments in an order different from the order in the query: a cheap argument before a heavy one, or according to the statistics collected on the previous blocks (setting `short_circuit_function_evaluation_reorder_arguments`). The reordering of the AND chain atoms in `WHERE` / `HAVING`, which is decided once when `FilterStep` builds its pipeline, is not counted.
@@ -7090,11 +7178,11 @@ How many times a streaming exchange source told its sender to stop before the st
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-Data packets read from streaming exchanges, one per chunk plus one end-of-stream packet per stream.
+Data packets read from streaming exchanges, one or more per chunk plus one end-of-stream packet per stream.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Data packets written whole to the sockets of streaming exchanges, one per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.
+Data packets written whole to the sockets of streaming exchanges, one or more per chunk plus one end-of-stream packet per stream. Packets that leave in one buffer are counted when the last of them is written whole; the packets of a buffer that is not written whole, because the receiver needed no more data, are not counted.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 
@@ -7728,6 +7816,10 @@ Time the pipeline spent waiting for a Vortex scan to deliver the next split
 
 Number of Vortex scan splits whose rows were all dropped by the pushed-down filter. Such a split is delivered, and so counted, only when the scan preserves the file order (`input_format_vortex_preserve_order`) - that is the only reader that has anything to do with it
 
+### VortexScanSkippedBuckets {#vortexscanskippedbuckets}
+
+Number of buckets (ranges of 65536 rows) of Vortex files that the reader did not read, because the query condition cache knows that they have no row of the condition
+
 ### VortexScanSplits {#vortexscansplits}
 
 Number of splits delivered by Vortex scans
@@ -7835,6 +7927,10 @@ Number of 'check' requests to ZooKeeper. Usually they don't make sense in isolat
 ### ZooKeeperClose {#zookeeperclose}
 
 Number of times connection with ZooKeeper has been closed voluntary.
+
+### ZooKeeperCoalescedRequests {#zookeepercoalescedrequests}
+
+Number of ZooKeeper requests that were sent with the same flush of the socket as an earlier request, on a connection with pipelined requests.
 
 ### ZooKeeperCreate {#zookeepercreate}
 

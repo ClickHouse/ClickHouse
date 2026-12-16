@@ -16,9 +16,6 @@
 [submodule "contrib/googletest"]
 	path = contrib/googletest
 	url = https://github.com/google/googletest
-[submodule "contrib/capnproto"]
-	path = contrib/capnproto
-	url = https://github.com/ClickHouse/capnproto
 [submodule "contrib/re2"]
 	path = contrib/re2
 	url = https://github.com/ClickHouse/re2
@@ -92,9 +89,6 @@
 [submodule "contrib/croaring"]
 	path = contrib/croaring
 	url = https://github.com/RoaringBitmap/CRoaring
-[submodule "contrib/miniselect"]
-	path = contrib/miniselect
-	url = https://github.com/danlark1/miniselect
 [submodule "contrib/rocksdb"]
 	path = contrib/rocksdb
 	url = https://github.com/ClickHouse/rocksdb
@@ -321,9 +315,6 @@
 [submodule "contrib/silk"]
 	path = contrib/silk
 	url = https://github.com/ClickHouse/silk.git
-[submodule "contrib/simdutf"]
-	path = contrib/simdutf
-	url = https://github.com/ClickHouse/simdutf
 [submodule "contrib/pcodec"]
 	path = contrib/pcodec
 	url = https://github.com/ClickHouse/pcodec.git

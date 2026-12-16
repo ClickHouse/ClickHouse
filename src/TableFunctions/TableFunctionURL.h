@@ -57,7 +57,7 @@ public:
         bool is_replayed_definition = false,
         bool replace_not_overridable = false)
     {
-        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, nullptr, nullptr, is_replayed_definition))
+        if (auto collection = tryGetNamedCollectionWithOverrides(args, context, urlSecretArguments(0), true, nullptr, nullptr, nullptr, is_replayed_definition))
         {
             /// In case of named collection, just add key-value pairs "format='...', structure='...'"
             /// at the end of arguments to override existed format and structure with "auto" values.
@@ -144,7 +144,7 @@ private:
         const std::string & table_name, const String & compression_method_, bool is_insert_query, bool is_table_definition) const override;
 
     const char * getStorageEngineName() const override { return delegate_engine_name; }
-    std::string_view getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
+    String getFunctionURI() const override { return delegate ? delegate_function_uri : filename; }
 
     std::optional<String> tryGetFormatFromFirstArgument() override;
 };
