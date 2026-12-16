@@ -2011,6 +2011,10 @@ StorageMergeTree::PreparedMutationEntry StorageMergeTree::prepareMutationEntry(
     /// `updateLightweight` and `killMutation` do, so the fence before `entry.commit` can reject an entry whose
     /// block number was allocated under a lease that was lost and reacquired at any moment after the gate.
 
+    /// Before the entry is written: the background task would refuse it and leave it queued.
+    if (hasUniqueKey())
+        throwIfInsideTransaction(query_context->getCurrentTransaction(), "A mutation");
+
     /// Choose any disk, because when we load mutations we search them at each disk
     /// where storage can be placed. See `loadMutations`.
     auto disk = getStoragePolicy()->getAnyDisk();
