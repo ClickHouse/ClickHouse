@@ -1450,12 +1450,15 @@ InputOrder buildInputOrderFromUnorderedKeys(
     return order_info;
 }
 
+/// With `only_whole_description`, an order that leaves a part of the sort description to the sorting is declined,
+/// and the read is not asked for it.
 InputOrderInfoPtr buildInputOrderInfo(
     SortingStep & sorting,
     bool & apply_virtual_row,
     ReadFromMergeTree *& virtual_row_reader,
     QueryPlan::Node & node,
-    const QueryPlanOptimizationSettings & optimization_settings)
+    const QueryPlanOptimizationSettings & optimization_settings,
+    bool only_whole_description = false)
 {
     FindReadingStepContext find_reading_ctx{
         .allow_existing_order = false,
@@ -1465,6 +1468,12 @@ InputOrderInfoPtr buildInputOrderInfo(
     QueryPlan::Node * reading_node = findReadingStep(node, find_reading_ctx);
     if (!reading_node)
         return nullptr;
+
+    const auto is_declined = [&](const InputOrderInfoPtr & input_order)
+    {
+        return only_whole_description
+            && (!input_order || input_order->sort_description_for_merging.size() < sorting.getSortDescription().size());
+    };
 
     SortDescription description = sorting.getSortDescription();
     size_t limit = sorting.getLimit();
@@ -1518,6 +1527,9 @@ InputOrderInfoPtr buildInputOrderInfo(
             fixed_columns,
             dag, description,
             limit);
+
+        if (is_declined(order_info.input_order))
+            return nullptr;
 
         if (order_info.input_order)
         {
@@ -1606,6 +1618,9 @@ InputOrderInfoPtr buildInputOrderInfo(
             dag, description,
             limit);
 
+        if (is_declined(order_info.input_order))
+            return nullptr;
+
         if (order_info.input_order)
         {
             bool can_read = merge->requestReadingInOrder(order_info.input_order, query_limit);
@@ -1630,6 +1645,9 @@ InputOrderInfoPtr buildInputOrderInfo(
             fixed_columns,
             dag, description,
             limit);
+
+        if (is_declined(order_info.input_order))
+            return nullptr;
 
         if (order_info.input_order)
         {
@@ -2243,6 +2261,78 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
         bool use_buffering = order_info->limit == 0;
         sorting->convertToFinishSorting(order_info->sort_description_for_merging, use_buffering, apply_virtual_row);
     }
+}
+
+bool tryReadInOrderOfSortDescription(
+    QueryPlan & query_plan,
+    std::optional<ActionsDAG> sorting_expression,
+    const SortDescription & description,
+    const Settings & settings,
+    const QueryPlanOptimizationSettings & optimization_settings)
+{
+    /// The steps of a distributed plan are sent to the workers, which decide on reading in order by themselves.
+    if (!optimization_settings.read_in_order || optimization_settings.make_distributed_plan || description.empty())
+        return false;
+
+    const SharedHeader header = query_plan.getCurrentHeader();
+
+    FindReadingStepContext find_reading_ctx{
+        .allow_existing_order = false,
+        .read_in_order_through_join = optimization_settings.read_in_order_through_join != 0,
+    };
+    const QueryPlan::Node * reading_node = findReadingStep(*query_plan.getRootNode(), find_reading_ctx);
+    if (!reading_node)
+        return false;
+
+    /// The merge of the streams that are read in order often takes the rows of one stream at a time (the streams of one part
+    /// do not overlap, and neither do parts that were written one after another), while the other streams wait with a few
+    /// blocks read ahead. Reading itself is cheap enough for that, but the work of the steps above it (a filter, functions,
+    /// a join) would be done by one thread instead of all of them.
+    if (find_reading_ctx.passed_residual_cpu_step || !find_reading_ctx.traversed_joins.empty())
+        return false;
+
+    /// Replicas that read one table together have to agree on the order, and this request is not known to the other ones.
+    if (const auto * reading = typeid_cast<const ReadFromMergeTree *>(reading_node->step.get());
+        reading && reading->isParallelReadingFromReplicas())
+        return false;
+
+    /// The steps go to the plan only if it can return the rows in this order, so the expression stays outside of it for now.
+    QueryPlan::Node expression_node;
+    QueryPlan::Node * input_node = query_plan.getRootNode();
+    if (sorting_expression)
+    {
+        expression_node.step = std::make_unique<ExpressionStep>(header, std::move(*sorting_expression));
+        expression_node.children.push_back(input_node);
+        input_node = &expression_node;
+    }
+
+    auto sorting = std::make_unique<SortingStep>(
+        input_node->step->getOutputHeader(), description, /*limit_=*/ 0, SortingStep::Settings(settings));
+
+    bool apply_virtual_row = true;
+    ReadFromMergeTree * virtual_row_reader = nullptr;
+    const auto order_info = buildInputOrderInfo(
+        *sorting, apply_virtual_row, virtual_row_reader, *input_node, optimization_settings, /*only_whole_description=*/ true);
+    if (!order_info)
+        return false;
+
+    /// The whole description is read in order, so this sorting only merges the streams.
+    sorting->convertToFinishSorting(order_info->sort_description_for_merging, /*use_buffering_=*/ true, apply_virtual_row);
+
+    if (!expression_node.step)
+    {
+        query_plan.addStep(std::move(sorting));
+        return true;
+    }
+
+    query_plan.addStep(std::move(expression_node.step));
+    query_plan.addStep(std::move(sorting));
+
+    /// The expression has appended the columns of the description to the header; they are not a part of the result.
+    ActionsDAG remove_sorting_columns(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
+    remove_sorting_columns.getOutputs().resize(header->columns());
+    query_plan.addStep(std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(remove_sorting_columns)));
+    return true;
 }
 
 void disableSpreadingSmallReadUnderFullSorting(QueryPlan::Node & node)
