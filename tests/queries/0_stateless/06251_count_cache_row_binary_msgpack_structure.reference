@@ -1,0 +1,75 @@
+-- RowBinary
+4
+2
+2
+2
+4
+-- RowBinaryWithDefaults
+4
+2
+2
+2
+4
+-- RowBinaryWithNames
+1
+2
+2
+2
+1
+-- RowBinaryWithNamesAndTypes
+1
+2
+2
+2
+1
+-- RowBinaryWithNamesAndTypesAndDefaults
+1
+2
+2
+2
+1
+-- MsgPack
+4
+2
+2
+2
+4
+-- RowBinaryWithNamesAndTypes_no_columns_in_header
+4
+2
+2
+2
+4
+-- RowBinary_other_names, from the cache
+4
+1
+-- RowBinaryWithNames_same_structure, from the cache
+1
+1
+-- MsgPack_other_types, from the cache
+4
+1
+-- with_names_use_header
+2
+1
+1
+1
+2
+-- column_name_matching_mode
+1
+2
+2
+2
+1
+-- QBit
+5
+2
+2
+2
+5
+-- aggregate_function_input_format
+4
+2
+2
+2
+4

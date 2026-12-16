@@ -964,7 +964,10 @@ void registerCSVSchemaReader(FormatFactory & factory)
             return result;
         });
         if (!with_names && !with_types)
-            factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.csv.try_detect_header; });
+            factory.registerNumRowsDependencyChecker(format_name, [](const FormatSettings & settings)
+            {
+                return settings.csv.try_detect_header ? FormatFactory::NumRowsDependency::ColumnNames : FormatFactory::NumRowsDependency::None;
+            });
     };
 
     registerWithNamesAndTypes("CSV", register_func);

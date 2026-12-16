@@ -9,6 +9,7 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Processors/Formats/AggregateFunctionStatesFromValuesInputFormat.h>
 #include <Processors/Formats/ISchemaReader.h>
 #include <Processors/Port.h>
 #include <Storages/IStorage.h>
@@ -707,17 +708,50 @@ SchemaCache::Keys getKeysForSchemaCache(
     return cache_keys;
 }
 
-std::optional<UInt128> getColumnNamesHashForNumRowsCache(
+std::optional<UInt128> getHeaderHashForNumRowsCache(
     const String & format, const std::optional<FormatSettings> & format_settings, const Block & header, const ContextPtr & context)
 {
-    if (!FormatFactory::instance().checkIfFormatNumRowsDependOnColumnNames(format, context, format_settings))
+    using NumRowsDependency = FormatFactory::NumRowsDependency;
+
+    const auto & checker = FormatFactory::instance().getNumRowsDependencyChecker(format);
+    if (!checker)
+        return std::nullopt;
+
+    std::optional<FormatSettings> settings_from_context;
+    const FormatSettings & settings = format_settings ? *format_settings : settings_from_context.emplace(getFormatSettings(context));
+    const auto dependency = checker(settings);
+    if (dependency == NumRowsDependency::None)
         return std::nullopt;
 
     SipHash hash;
-    for (const auto & column : header)
+    hash.update(static_cast<UInt8>(dependency));
+    hash.update(header.columns());
+    if (dependency == NumRowsDependency::ColumnNamesMapping)
+        hash.update(static_cast<UInt8>(settings.input_format_column_matching_case_sensitivity));
+
+    const bool with_names = dependency == NumRowsDependency::ColumnNames || dependency == NumRowsDependency::ColumnNamesMapping;
+    const bool with_types = dependency == NumRowsDependency::ColumnTypes || dependency == NumRowsDependency::ColumnNamesMapping;
+
+    /// The types are hashed as the format parses them (see `FormatFactory::getInput`).
+    std::optional<Block> header_to_parse;
+    if (with_types)
+        header_to_parse = AggregateFunctionStatesFromValuesInputFormat::getHeaderToParse(header, settings.aggregate_function_input_format);
+    const Block & parsed_header = header_to_parse ? *header_to_parse : header;
+
+    for (const auto & column : parsed_header)
     {
-        hash.update(column.name.size());
-        hash.update(column.name);
+        if (with_names)
+        {
+            hash.update(column.name.size());
+            hash.update(column.name);
+        }
+        /// The canonical name spells out every parameter of the type, `IDataType::updateHash` does not (e.g. for `QBit`).
+        if (with_types)
+        {
+            const auto type_name = column.type->getName();
+            hash.update(type_name.size());
+            hash.update(type_name);
+        }
     }
     return hash.get128();
 }

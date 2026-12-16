@@ -107,6 +107,17 @@ public:
     using FileSegmentationEngineCreator = std::function<FileSegmentationEngine(
         const FormatSettings & settings)>;
 
+    /// The parts of the header of a read that the number of rows read from the same data depends on
+    /// (e.g. a header row is detected by matching the column names, the column types decide the size of a binary row).
+    enum class NumRowsDependency : uint8_t
+    {
+        None,
+        NumberOfColumns, /// a row is as many values as there are columns
+        ColumnNames, /// a header row is detected by comparing it with the names
+        ColumnTypes, /// the types, in order, decide the size of a row
+        ColumnNamesMapping, /// the values are mapped to the columns by name (with the name matching mode) and read with their types
+    };
+
     [[nodiscard]] VectorWithMemoryTracking<String> getAllRegisteredNames() const override;
 private:
     // On the input side, there are two kinds of formats:
@@ -196,9 +207,7 @@ private:
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
-    /// The number of rows read from the same data can depend on the column names of the read
-    /// (e.g. a header row is detected by matching them).
-    using NumRowsDependOnColumnNamesChecker = std::function<bool(const FormatSettings & settings)>;
+    using NumRowsDependencyChecker = std::function<NumRowsDependency(const FormatSettings & settings)>;
 
     struct Creators
     {
@@ -229,7 +238,7 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
-        NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
+        NumRowsDependencyChecker num_rows_dependency_checker;
         Documentation documentation;
     };
 
@@ -409,8 +418,9 @@ public:
     void registerPrewhereSupportChecker(const String & name, PrewhereSupportChecker prewhere_support_checker);
     [[nodiscard]] bool checkIfFormatSupportsPrewhere(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
-    void registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker);
-    [[nodiscard]] bool checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
+    void registerNumRowsDependencyChecker(const String & name, NumRowsDependencyChecker checker);
+    /// Empty if the format registered none: then its number of rows does not depend on the header.
+    [[nodiscard]] const NumRowsDependencyChecker & getNumRowsDependencyChecker(const String & name) const;
 
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;

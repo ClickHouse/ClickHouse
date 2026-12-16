@@ -1391,22 +1391,17 @@ bool FormatFactory::checkIfFormatSupportsPrewhere(const String & name, const Con
     return target.prewhere_support_checker && target.prewhere_support_checker(format_settings);
 }
 
-void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)
+void FormatFactory::registerNumRowsDependencyChecker(const String & name, NumRowsDependencyChecker checker)
 {
-    auto & target = getOrCreateCreators(name).num_rows_depend_on_column_names_checker;
+    auto & target = getOrCreateCreators(name).num_rows_dependency_checker;
     if (target)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Number of rows checker for format {} is already registered", name);
     target = std::move(checker);
 }
 
-bool FormatFactory::checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+const FormatFactory::NumRowsDependencyChecker & FormatFactory::getNumRowsDependencyChecker(const String & name) const
 {
-    const auto & checker = getCreators(name).num_rows_depend_on_column_names_checker;
-    if (!checker)
-        return false;
-
-    auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
-    return checker(format_settings);
+    return getCreators(name).num_rows_dependency_checker;
 }
 
 void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(
