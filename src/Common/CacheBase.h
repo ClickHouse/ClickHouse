@@ -339,15 +339,18 @@ public:
     /// whether the entry was removed. Atomic with respect to concurrent
     /// set/get/remove (single mutex acquisition for lookup + remove).
     ///
+    /// The lookup is not an access (see `ICachePolicy::getWithoutAccess`): with `SLRU`,
+    /// an access promotes a probationary entry to the protected segment, which can evict
+    /// unrelated protected entries before the looked up entry is removed anyway.
+    ///
     /// Note: the predicate is invoked with a `MappedPtr` copy of the stored
-    /// shared_ptr (cache_policy->get also bumps LRU position as a side
-    /// effect), so the predicate sees `use_count() == stored_refs + 1`.
+    /// shared_ptr, so the predicate sees `use_count() == stored_refs + 1`.
     /// Callers reasoning about use_count should account for the extra ref.
     bool removeIfMatches(const Key & key, std::function<bool(const MappedPtr &)> predicate)
     {
         [[maybe_unused]] auto server_owned_scope = serverOwnedScope();
         std::lock_guard lock(mutex);
-        auto value = cache_policy->get(key);
+        auto value = cache_policy->getWithoutAccess(key);
         if (!value || !predicate(value))
             return false;
         cache_policy->remove(key);

@@ -399,3 +399,24 @@ TEST(SLRUCache, maxSizeOfEntry)
     check(0.75, mostly_protected, 4, 8);
     check(0.75, mostly_protected, 3, 15);
 }
+
+TEST(SLRUCache, removeIfMatchesDoesNotPromote)
+{
+    using SimpleCacheBase = DB::CacheBase<int, size_t, std::hash<int>, ValueWeight>;
+
+    /// The protected limit is 10, and the hot entry 1 fills it. Removing the probationary entry 2 must not promote it
+    /// first: the promotion would move entry 1 to the probationary segment, and the entries 3 and 4 would evict it there.
+    SimpleCacheBase slru_cache("SLRU", CurrentMetrics::end(), CurrentMetrics::end(), /*max_size_in_bytes=*/20, /*max_count=*/0, /*size_ratio*/0.5);
+    slru_cache.set(1, std::make_shared<size_t>(10));
+    ASSERT_NE(slru_cache.get(1), nullptr);
+    slru_cache.set(2, std::make_shared<size_t>(5));
+
+    ASSERT_TRUE(slru_cache.removeIfMatches(2, [](const auto &) { return true; }));
+    ASSERT_FALSE(slru_cache.contains(2));
+
+    slru_cache.set(3, std::make_shared<size_t>(6));
+    slru_cache.set(4, std::make_shared<size_t>(6));
+    ASSERT_TRUE(slru_cache.contains(1));
+    ASSERT_FALSE(slru_cache.contains(3));
+    ASSERT_TRUE(slru_cache.contains(4));
+}
