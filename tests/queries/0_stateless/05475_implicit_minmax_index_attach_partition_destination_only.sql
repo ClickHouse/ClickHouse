@@ -70,9 +70,11 @@ DROP TABLE dst_p;
 DROP TABLE dst_p_move;
 
 -- The destination reads the imported index files under the file names that its own `escape_index_filenames`
--- derives, so the check must look them up the same way, even after the source changed its policy.
+-- derives, so the check must look them up the same way. The setting is read-only, so the two policies come
+-- from two destination tables.
 DROP TABLE IF EXISTS src_e;
 DROP TABLE IF EXISTS dst_e;
+DROP TABLE IF EXISTS dst_e_escaped;
 
 CREATE TABLE src_e (a UInt64, `b-x` UInt64 ALIAS a + 1) ENGINE = MergeTree ORDER BY tuple()
 SETTINGS add_minmax_index_for_numeric_columns = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
@@ -82,29 +84,24 @@ CREATE TABLE dst_e (a UInt64, `b-x` UInt64 ALIAS a + 1000000) ENGINE = MergeTree
 SETTINGS add_minmax_index_for_numeric_columns = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
     min_bytes_for_full_part_storage = 0, packed_skip_index_max_bytes = 0, auto_statistics_types = '',
     escape_index_filenames = 0;
+CREATE TABLE dst_e_escaped (a UInt64, `b-x` UInt64 ALIAS a + 1000000) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS add_minmax_index_for_numeric_columns = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0,
+    min_bytes_for_full_part_storage = 0, packed_skip_index_max_bytes = 0, auto_statistics_types = '',
+    escape_index_filenames = 1;
 
 INSERT INTO src_e SELECT number FROM numbers(100000);
 ALTER TABLE src_e DROP COLUMN `b-x`;
-ALTER TABLE src_e MODIFY SETTING escape_index_filenames = 1;
 
+-- With the same policy, the destination would read the stale files under the raw file name.
 ALTER TABLE dst_e ATTACH PARTITION ALL FROM src_e; -- { serverError BAD_ARGUMENTS }
 SELECT count() FROM dst_e;
 
--- The same holds when both tables declare the index again: the source reads it under the escaped file name and
--- skips it in the old part, but the destination would read the raw file name, which still has the old files.
-ALTER TABLE src_e ADD COLUMN `b-x` UInt64 ALIAS a + 1000000;
-ALTER TABLE dst_e ATTACH PARTITION ALL FROM src_e; -- { serverError BAD_ARGUMENTS }
-SELECT count() FROM dst_e;
-SELECT count() FROM src_e WHERE `b-x` = 1000001;
-ALTER TABLE src_e DROP COLUMN `b-x`;
-
--- With the policies the other way around, the destination looks for the escaped file name, which the part does not
--- have, so the import is accepted and the index of the destination is absent from the imported part.
-ALTER TABLE src_e MODIFY SETTING escape_index_filenames = 0;
-ALTER TABLE dst_e MODIFY SETTING escape_index_filenames = 1;
-ALTER TABLE dst_e ATTACH PARTITION ALL FROM src_e;
-SELECT count() FROM dst_e WHERE `b-x` = 1000001;
-SELECT count() FROM dst_e WHERE `b-x` = 1000001 SETTINGS use_skip_indexes = 0;
+-- The escaping destination looks for the escaped file name, which the part does not have, so the import is
+-- accepted and the index of the destination is absent from the imported part.
+ALTER TABLE dst_e_escaped ATTACH PARTITION ALL FROM src_e;
+SELECT count() FROM dst_e_escaped WHERE `b-x` = 1000001;
+SELECT count() FROM dst_e_escaped WHERE `b-x` = 1000001 SETTINGS use_skip_indexes = 0;
 
 DROP TABLE src_e;
 DROP TABLE dst_e;
+DROP TABLE dst_e_escaped;
