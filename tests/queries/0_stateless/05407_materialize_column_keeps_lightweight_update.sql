@@ -1,4 +1,4 @@
--- MATERIALIZE COLUMN of a column the part does not store must keep the values set by a lightweight UPDATE.
+-- `MATERIALIZE COLUMN` of a column the part does not store must keep the values set by a lightweight `UPDATE`.
 -- https://github.com/ClickHouse/ClickHouse/issues/126611
 
 SET mutations_sync = 2;
@@ -28,7 +28,7 @@ SELECT part_type FROM system.parts
 WHERE database = currentDatabase() AND table = 't_mat_lwu_wide' AND active AND name NOT LIKE 'patch-%';
 SELECT id, a FROM t_mat_lwu_wide ORDER BY id SETTINGS apply_patch_parts = 0;
 
--- A patch of a DEFAULT input only: the column is still computed from the patched input.
+-- A patch of a `DEFAULT` input only: the column is still computed from the patched input.
 SELECT 'patched input';
 CREATE TABLE t_mat_lwu_input (id Int64, x Int64) ENGINE = MergeTree ORDER BY id
 SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
