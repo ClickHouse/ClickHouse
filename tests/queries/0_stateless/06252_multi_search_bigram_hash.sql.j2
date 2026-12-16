@@ -4,7 +4,7 @@ WITH
     arrayMap(i -> concat(lower(hex(sipHash64(i))), '.com'), range(251)) AS domains,
     arrayConcat(domains, ['Über', '猫猫', 'ab', 'xyz']) AS needles,
     concat('é', substring(hex(sipHash64(number)), 1, number % 16),
-           multiIf(number % 4 = 0, '', number % 4 = 1, upperUTF8(needles[1 + number % 255]),
+           multiIf(number % 4 = 0, '', number % 4 = 1, upper(needles[1 + number % 255]),
                    number % 4 = 2, needles[1 + number % 255], '猫猫ÜBERabxyz'),
            hex(sipHash64(number, 1))) AS haystack,
     arrayMap(n -> position{{ suffix }}(haystack, n), needles) AS positions
