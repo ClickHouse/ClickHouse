@@ -613,18 +613,15 @@ def test_table_engine(sftp):
         f"CREATE TABLE sftp_table ENGINE = SFTP('{sftp.endpoint}{sftp.data}/a.csv', 'CSVWithNames', password = '{sftp.password}', host_key = '{sftp.host_key}')"
     )
     try:
-        # The structure was inferred from the file by `CREATE TABLE`, and it is cached.
-        assert (
-            node.query(
-                f"SELECT count() FROM system.schema_inference_cache WHERE storage = 'SFTP' AND source LIKE '%{sftp.data}/a.csv%' AND schema IS NOT NULL"
-            )
-            != "0\n"
-        )
+        # The structure was inferred from the file by `CREATE TABLE`, but it is not cached:
+        # an SFTP read stops at the listed size, so a file that grew may be read only partially.
+        assert node.query(cached) == "0\n"
 
         expected = "1\tone\n2\ttwo\n3\tthree\n"
         assert node.query("SELECT * FROM sftp_table ORDER BY id") == expected
+        assert node.query(cached) == "0\n"
 
-        # The cache can be cleared.
+        # Clearing the cache of the storage is accepted.
         node.query("SYSTEM DROP SCHEMA CACHE FOR SFTP")
         assert node.query(cached) == "0\n"
 
