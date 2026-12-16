@@ -81,6 +81,10 @@ LOCAL_QUERIES = [
     " SOURCE(NULL()) LAYOUT(FLAT()) LIFETIME(0)",
     "CREATE TABLE local_disk_table (x UInt8) ENGINE = MergeTree ORDER BY x"
     " SETTINGS disk = disk(type = local, path = '/var/lib/clickhouse/disks/local_disk/')",
+    # Reads a local file in `user_files`, like the `file` source.
+    "CREATE DICTIONARY local_regexp_tree_dictionary (regexp String, value String) PRIMARY KEY regexp"
+    " SOURCE(YAMLRegExpTree(PATH '/var/lib/clickhouse/user_files/regexp_tree.yaml'))"
+    " LAYOUT(REGEXP_TREE) LIFETIME(0)",
 ]
 
 
@@ -90,7 +94,8 @@ def cleanup(instance):
         " DROP TABLE IF EXISTS local_source_table;"
         " DROP TABLE IF EXISTS local_disk_table SYNC;"
         " DROP DICTIONARY IF EXISTS remote_source_dictionary;"
-        " DROP DICTIONARY IF EXISTS local_source_dictionary;",
+        " DROP DICTIONARY IF EXISTS local_source_dictionary;"
+        " DROP DICTIONARY IF EXISTS local_regexp_tree_dictionary;",
         **DEFAULT,
     )
 
@@ -128,6 +133,11 @@ def started_cluster():
         for instance in (node, node_keeper_without_password):
             instance.query(
                 "INSERT INTO FUNCTION file('local_source.tsv', TSV, 'x UInt8') VALUES (1)",
+                **DEFAULT,
+            )
+            instance.query(
+                "INSERT INTO FUNCTION file('regexp_tree.yaml', TSVRaw, 's String')"
+                " VALUES ('- regexp: ''.*'''), ('  value: ''ok''')",
                 **DEFAULT,
             )
             instance.query(
@@ -299,6 +309,39 @@ def test_attach_detached_table_with_remote_disk():
 
     node.query("ATTACH TABLE local_disk_table", **ALICE)
     cleanup(node)
+
+
+def test_attach_detached_database_with_remote_metadata_disk():
+    # A short `ATTACH DATABASE` builds the metadata disk of the stored definition, which is checked like the engine.
+    # The stored definition is edited to define a remote disk: it is refused before the disk is built.
+    node.query(
+        "CREATE DATABASE local_disk_database ENGINE = Atomic"
+        " SETTINGS disk = disk(type = local, path = '/var/lib/clickhouse/disks/local_metadata_disk/')",
+        **DEFAULT,
+    )
+    node.query("DETACH DATABASE local_disk_database", **DEFAULT)
+    metadata_path = "/var/lib/clickhouse/metadata/local_disk_database.sql"
+
+    local_disk = "type = local"
+    remote_disk = "type = web, endpoint = 'http://localhost:8123/ping/'"
+
+    def edit_metadata(old, new):
+        node.exec_in_container(
+            ["bash", "-c", f"sed -i \"s|{old}|{new}|\" {metadata_path}"], user="root"
+        )
+
+    edit_metadata(local_disk, remote_disk)
+    node.query("CREATE USER nobody IDENTIFIED WITH no_password", **DEFAULT)
+    try:
+        error = node.query_and_get_error("ATTACH DATABASE local_disk_database", **ALICE)
+        assert "ACCESS_DENIED" in error
+        assert USERS_WITHOUT_PASSWORD in error
+    finally:
+        node.query("DROP USER nobody", **DEFAULT)
+        edit_metadata(remote_disk, local_disk)
+
+    node.query("ATTACH DATABASE local_disk_database", **ALICE)
+    node.query("DROP DATABASE local_disk_database SYNC", **ALICE)
 
 
 def test_on_cluster():

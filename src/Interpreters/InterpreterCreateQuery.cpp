@@ -355,6 +355,11 @@ BlockIO InterpreterCreateQuery::createDatabase(ASTCreateQuery & create)
                 create.storage->engine->name, /*is_database_engine=*/ true, /*required_before=*/ {}, getContext());
             getContext()->checkAccess(AccessType::TABLE_ENGINE, create.storage->engine->name);
         }
+        /// The same for a metadata disk of the stored definition (`SETTINGS disk = disk(...)`): it is built without
+        /// checks (see `DatabaseMetadataDiskSettings::loadFromQuery`), so a disk that connects to a network address
+        /// is checked here, as for a short `ATTACH TABLE`.
+        if (!internal && !getContext()->isDDLOrOnClusterInternal() && DiskFromAST::definesRemoteDisk(create.storage->ptr()))
+            getContext()->getAccess()->checkRemoteSourcesAllowed();
         getContext()->addReplayNamedCollectionRights(getNamedCollectionsOfDefinition(create).getRights());
     }
     else if (!create.storage || !create.storage->engine)
@@ -1152,7 +1157,7 @@ void throwIfEngineIsUnknownAndNotGranted(
 bool InterpreterCreateQuery::isRemoteDictionarySource(const String & source_name)
 {
     const String name = Poco::toLower(source_name);
-    return name != "file" && name != "null" && name != "executable" && name != "executable_pool";
+    return name != "file" && name != "yamlregexptree" && name != "null" && name != "executable" && name != "executable_pool";
 }
 
 std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySource(const ASTCreateQuery & create)
