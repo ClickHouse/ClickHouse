@@ -4137,7 +4137,9 @@ This is only supported when the query log is stored locally. If `query_log.engin
 When `query_log.enable_user_query_log` is enabled but the backing query log is not configured or its table has not been created yet, `system.user_query_log` exists but is empty.
 </Info>
 
-Conditions on the partition and key columns of the query log (`event_date`, `event_time`, `query_start_time`, `query_id`, `type`, and similar scalar columns) compared with constants are pushed down to the backing query log table, so ordinary lookups such as the example below keep partition pruning and do not scan the whole retained log.
+Conditions on the partition and time columns of the query log (`event_date`, `event_time`, `query_start_time`, `type`, and similar scalar columns) compared with constants are pushed down to the backing query log table, so ordinary lookups such as the example below keep partition pruning and do not scan the whole retained log.
+
+Conditions on `query_id`, `initial_query_id`, `user`, `initial_user` and `current_database` are not pushed down. They would be evaluated on the queries of all users before the filter by user, so the amount of data read would show whether another user's queries have that value. To look up a query by its id quickly, add a condition on `event_date` or `event_time`.
 
 <Warning>
 If a table named `system.user_query_log` was created before upgrading to a ClickHouse version that provides this table, the server will not start until the existing table is renamed or dropped, or `query_log.enable_user_query_log` is set to `0`.

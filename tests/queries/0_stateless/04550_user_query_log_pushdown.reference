@@ -7,3 +7,13 @@ pushdown
 0
 0
 0
+other users
+1
+0	[]
+1
+database	1	1	1	1
+databaselike	1	1	1	1
+initial_query_id	1	1	1	1
+initial_user	1	1	1	1
+query_id	1	1	1	1
+user	1	1	1	1

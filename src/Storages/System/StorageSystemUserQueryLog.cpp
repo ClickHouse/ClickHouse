@@ -56,10 +56,10 @@ namespace
 /// the value of a cell: a function like `throwIf`, or arithmetic that may overflow, would act as an
 /// error-based oracle on other users' rows.
 
-/// The columns that may appear in a pushed-down predicate: the partition / point-lookup columns
-/// (this is what makes the pushdown useful: `event_date` and the times prune partitions and ranges
-/// of the backing table) and the scalar identity columns. Comparing any of them with a constant
-/// cannot fail per row.
+/// The columns that may appear in a pushed-down predicate: the partition and time columns, which prune partitions
+/// and ranges of the backing table, and the scalar columns with a few values. Comparing any of them with a constant cannot fail per row.
+/// No column that names a query, a user or a database: a pushed-down predicate runs before the user filter (in the primary key,
+/// skip indexes and PREWHERE), so the amount of data read would tell whether rows of other users have that value.
 [[clang::no_destroy]] const std::unordered_set<std::string_view> pushable_columns
 {
     "type",
@@ -68,13 +68,8 @@ namespace
     "event_time_microseconds",
     "query_start_time",
     "query_start_time_microseconds",
-    "query_id",
-    "initial_query_id",
     "query_kind",
     "is_initial_query",
-    "user",
-    "initial_user",
-    "current_database",
 };
 
 /// The functions that may appear in a pushed-down predicate: logical connectives and comparisons.
@@ -447,8 +442,7 @@ void StorageSystemUserQueryLog::read(
     /// optimizations of the outer query (e.g. filter push-down and filter merging) must not move any
     /// expression of the outer query below the user filter, where it would observe other users' rows.
     /// Only the vetted subset of the outer predicate is pushed into the internal query (see
-    /// `ReadFromUserQueryLog`), keeping efficient partition pruning and point lookups on the backing
-    /// table.
+    /// `ReadFromUserQueryLog`), keeping partition pruning and time range lookups on the backing table.
     query_plan.addStep(std::make_unique<ReadFromUserQueryLog>(
         column_names, query_info, storage_snapshot, context, std::move(expected_header), source_table->getStorageID()));
 }
