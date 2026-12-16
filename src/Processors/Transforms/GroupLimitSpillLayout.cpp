@@ -1,7 +1,6 @@
 #include <Processors/Transforms/GroupLimitSpillLayout.h>
 
 #include <algorithm>
-#include <numeric>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
@@ -12,6 +11,7 @@
 #include <Processors/Merges/Algorithms/GroupLimitSortedAlgorithm.h>
 #include <Common/ColumnsHashing.h>
 #include <Common/assert_cast.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -95,7 +95,7 @@ GroupLimitSpillLayout::GroupLimitSpillLayout(
 
     if (attach_arrival_numbers)
     {
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         const auto name = uniqueColumnName(input, ARRIVAL_NUMBER_COLUMN_NAME);
         input.insert({type->createColumn(), type, name});
         arrival_number_sort_description.emplace_back(name, 1, 1);
@@ -105,7 +105,7 @@ GroupLimitSpillLayout::GroupLimitSpillLayout(
     Block seen;
     if (key_representation == SpillKeyRepresentation::Hash128)
     {
-        auto type = std::make_shared<DataTypeUInt128>();
+        auto type = make_intrusive<DataTypeUInt128>();
         input.insert({type->createColumn(), type, uniqueColumnName(input, FINGERPRINT_COLUMN_NAME)});
         seen.insert(input.getByPosition(input.columns() - 1));
     }
@@ -176,7 +176,7 @@ Chunk GroupLimitSpillLayout::prepareInputChunk(Chunk chunk, UInt64 first_arrival
     if (arrival_number_column_pos)
     {
         auto arrival_numbers = ColumnUInt64::create(num_rows);
-        std::iota(arrival_numbers->getData().begin(), arrival_numbers->getData().end(), first_arrival_number);
+        iota(arrival_numbers->getData().data(), arrival_numbers->getData().size(), first_arrival_number);
         columns.emplace_back(std::move(arrival_numbers));
     }
 

@@ -1,5 +1,3 @@
-#if defined(OS_LINUX) || defined(OS_DARWIN)
-
 #include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
 #include <Storages/MergeTree/Streaming/PartitionsClassification.h>
 #include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
@@ -39,6 +37,13 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
+#if defined(OS_LINUX) || defined(OS_DARWIN)
 
 namespace
 {
@@ -294,9 +299,10 @@ void MergeTreeCommitOrderSource::work()
     if (subscription->isDisabled())
         return;
 
-    auto [safe_block_numbers, was_updated] = subscription->snapshot();
+    auto [safe_block_numbers, subscription_updated] = subscription->snapshot();
     auto classification = classifyPartitions(read_state, safe_block_numbers, stream_settings);
-    read_state.updatePartitionSet(classification);
+    if (subscription_updated)
+        read_state.updatePartitionSet(classification);
 
     const bool has_work = read_state.hasWork(classification);
     if (!has_work)
@@ -389,6 +395,34 @@ void MergeTreeCommitOrderSource::onCancel() noexcept
     }
 }
 
+ProcessorPtr makeMergeTreeCommitOrderSource(
+    SharedHeader header,
+    const MergeTreeData & storage,
+    const SelectQueryInfo & query_info,
+    ContextPtr context,
+    Names user_requested_columns,
+    size_t requested_num_streams,
+    UInt64 max_block_size,
+    MergeTreeBoundsSubscriptionPtr subscription)
+{
+    return std::make_shared<MergeTreeCommitOrderSource>(
+        std::move(header),
+        storage,
+        query_info,
+        std::move(context),
+        std::move(user_requested_columns),
+        requested_num_streams,
+        max_block_size,
+        std::move(subscription));
+}
+
+#else
+
+ProcessorPtr makeMergeTreeCommitOrderSource(SharedHeader, const MergeTreeData &, const SelectQueryInfo &, ContextPtr, Names, size_t, UInt64, MergeTreeBoundsSubscriptionPtr)
+{
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Streaming queries are supported only on Linux and macOS");
 }
 
 #endif
+
+}

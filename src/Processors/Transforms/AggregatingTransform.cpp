@@ -5,6 +5,7 @@
 
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <Columns/ColumnDecimal.h>
+#include <DataTypes/DataTypeAggregateFunction.h>
 #include <Processors/Transforms/AggregatingTransform.h>
 
 #include <Common/Arena.h>
@@ -116,6 +117,91 @@ static Chunk convertToChunk(Aggregator::AggregatedChunk && agg_chunk)
 
 namespace
 {
+    /// Squashing copies states one by one: every copy creates a state and merges the old one into it. A
+    /// partial result holds states, and so does a final one with a column of states, of `sumState` or of
+    /// `any` over states, also inside `Dynamic` or `JSON`.
+    bool resultSquashesWithoutStates(const AggregatingTransformParams & params)
+    {
+        return params.final
+            && std::ranges::none_of(
+                params.getHeader(),
+                [](const ColumnWithTypeAndName & column)
+                { return hasAggregateFunctionType(column.type) || column.type->hasDynamicStructure(); });
+    }
+
+    /// Joins the chunks that the claims of a source of the adaptive bucket merge produce for a final result
+    /// without aggregate states (see `AdaptiveBucketMergingSource`) into blocks of `max_block_size` rows or
+    /// `adaptive_merge_block_bytes`, whichever comes first. The merge sources hand their chunks to one
+    /// processor, which forwards them one at a time, and a source takes its next claim only after its chunks
+    /// are gone, so a chunk per unit, thousands of them in a large aggregation, makes the merge tasks wait
+    /// for that processor. Consecutive chunks join until the next one would pass a block, and a unit converts
+    /// into chunks of about a block at most (see `Aggregator::mergeAndConvertAdaptiveBucket`). For example,
+    /// with `max_block_size` of 65,409 and narrow rows, a claim of 16 units of 24,000 rows gives 8 chunks of
+    /// 48,000 rows. After a claim, the joined chunk goes out once it holds an output stream's share of a
+    /// block, in rows or in bytes, or of the claims (see `Aggregator::singleLevelPartitionChunkEndsForFanOut`
+    /// for the latter). A smaller one waits for the chunks of the next claims: a claim is sized by its
+    /// records, so keys that repeat over many records, a top-K and a small result still give small chunks,
+    /// and a claim of 16 units of 10 rows leaves 160 rows waiting. The first chunk of a joined one is not
+    /// copied, so neither is a chunk that goes out alone.
+    class AdaptiveClaimChunkSquashing
+    {
+    public:
+        AdaptiveClaimChunkSquashing(size_t max_block_size_, size_t output_streams_, size_t claims_)
+            : max_block_size(max_block_size_)
+            , output_streams(output_streams_)
+            , claims(claims_)
+            , share_rows(max_block_size_ / output_streams_)
+            , share_bytes(adaptive_merge_block_bytes / output_streams_)
+        {
+        }
+
+        /// Takes the chunks of a claim and sends the blocks that they fill to `ready`.
+        void add(Aggregator::AggregatedChunks && claim_chunks, DequeWithMemoryTracking<Chunk> & ready)
+        {
+            for (auto & agg_chunk : claim_chunks)
+            {
+                const size_t rows = agg_chunk.chunk.getNumRows();
+                if (!rows)
+                    continue;
+                const size_t bytes = agg_chunk.chunk.bytes();
+                if (pending_rows + rows > max_block_size || pending_bytes + bytes > adaptive_merge_block_bytes)
+                    flush(ready);
+                chassert(!agg_chunk.is_overflows);
+                pending_rows += rows;
+                pending_bytes += bytes;
+                pending.push_back(std::move(agg_chunk.chunk));
+                if (pending_rows >= max_block_size || pending_bytes >= adaptive_merge_block_bytes)
+                    flush(ready);
+            }
+            ++pending_claims;
+            if (pending_rows >= share_rows || pending_bytes >= share_bytes
+                || Aggregator::singleLevelPartitionChunkEndsForFanOut(pending_rows, pending_claims, claims, output_streams))
+                flush(ready);
+        }
+
+        /// Sends the pending chunks to `ready` as one chunk.
+        void flush(DequeWithMemoryTracking<Chunk> & ready)
+        {
+            if (!pending.empty())
+                ready.push_back(convertToChunk(Aggregator::AggregatedChunk{.chunk = Squashing::squashWithoutChunkInfo(std::move(pending))}));
+            pending.clear();
+            pending_rows = 0;
+            pending_bytes = 0;
+            pending_claims = 0;
+        }
+
+    private:
+        const size_t max_block_size;
+        const size_t output_streams;
+        const size_t claims;
+        const size_t share_rows;
+        const size_t share_bytes;
+        Chunks pending;
+        size_t pending_rows = 0;
+        size_t pending_bytes = 0;
+        size_t pending_claims = 0;
+    };
+
     const AggregatedChunkInfo * getInfoFromChunk(const Chunk & chunk)
     {
         auto agg_info = chunk.getChunkInfos().get<AggregatedChunkInfo>();
@@ -217,6 +303,7 @@ namespace
                         task,
                         /*final=*/false,
                         bucket,
+                        /*buckets=*/1,
                         parallel_merge,
                         is_cancelled,
                         /*updater=*/nullptr,
@@ -336,7 +423,7 @@ public:
         /// that the top-K threshold merge and the adaptive top-K pruning skip go uncounted.
         std::atomic<size_t> two_level_merged_groups = 0;
 
-        /// How many of the claimed partitions of the single-level merge, or buckets of the adaptive merge (see
+        /// How many of the claimed partitions of the single-level merge, or claims of the adaptive merge (see
         /// `next_bucket_to_merge`), merged without a cancellation. Each takes the states out of the cells of the source
         /// tables that belong to it (a unit that the adaptive merge skips leaves those that need no destructor), so
         /// once all of them merged, the source tables hold no states to destroy, and the last one stops the tables
@@ -423,12 +510,14 @@ private:
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
 };
 
-/// Worker of the adaptive bucket merge: claims the buckets in the order of the session, which takes the heaviest first
-/// under the top-K pruning, and converts each into chunks of at least `max_block_size` rows and a last one of the rows
-/// left, or into one chunk per merge unit when the result holds aggregate states (see
-/// `Aggregator::mergeAndConvertAdaptiveBucket`). The chunks are handed out one per call, and the next bucket is claimed
-/// once the previous one's chunks are gone; the downstream transform forwards them as they come, since the adaptive
-/// output order is free. The task keeps the table of the bucket merged last, which the next bucket takes over.
+/// Worker of the adaptive bucket merge: claims runs of `buckets_per_claim` consecutive buckets (see
+/// `Aggregator::adaptiveMergeBucketsPerClaim`) in the order of the session, which takes the heaviest bucket
+/// first under the top-K pruning, and merges each run as one bucket, whose units convert into chunks of at
+/// most a block (see `Aggregator::mergeAndConvertAdaptiveBucket`). Without aggregate states in the result,
+/// the worker joins its chunks into blocks across its claims (see `AdaptiveClaimChunkSquashing`), and a
+/// result of states keeps them as they are. The chunks are handed out one per call, and the next run is
+/// claimed once the queued ones are gone; the downstream transform forwards them as they come, since the
+/// adaptive output order is free. The task keeps the table of the run merged last for the next run.
 class AdaptiveBucketMergingSource final : public ISource
 {
 public:
@@ -440,7 +529,9 @@ public:
         SharedDataPtr shared_data_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_,
         AdaptiveAggregationSessionPtr session_,
-        Aggregator::ParallelMergeThreshold parallel_merge_)
+        Aggregator::ParallelMergeThreshold parallel_merge_,
+        size_t buckets_per_claim_,
+        size_t output_streams)
         : ISource(std::make_shared<const Block>(params_->getHeader()), false)
         , params(std::move(params_))
         , data(std::move(data_))
@@ -448,9 +539,13 @@ public:
         , updater(std::move(updater_))
         , session(std::move(session_))
         , parallel_merge(parallel_merge_)
+        , buckets_per_claim(static_cast<UInt32>(buckets_per_claim_))
+        , claims(static_cast<UInt32>(ADAPTIVE_AGGREGATION_NUM_BUCKETS / buckets_per_claim_))
     {
         parallel_merge.taken = &shared_data->next_bucket_to_merge;
-        parallel_merge.total = ConvertingAggregatedToChunksWithMergingSource::NUM_BUCKETS;
+        parallel_merge.total = claims;
+        if (resultSquashesWithoutStates(*params))
+            squashing.emplace(params->params.max_block_size, output_streams, claims);
     }
 
     String getName() const override { return "AdaptiveBucketMergingSource"; }
@@ -468,32 +563,48 @@ public:
 protected:
     Chunk generate() override
     {
-        while (chunks.empty())
+        /// The source drops `data` once the claims run out.
+        while (chunks.empty() && data)
         {
             const UInt32 claim = shared_data->next_bucket_to_merge.fetch_add(1);
-            if (claim >= ConvertingAggregatedToChunksWithMergingSource::NUM_BUCKETS)
+            if (claim >= claims)
             {
                 params->aggregator.releaseAdaptiveMergeTable(*data, task);
                 data.reset();
-                return {};
+                if (squashing)
+                    squashing->flush(chunks);
+                break;
             }
-            const UInt32 bucket_num = session->bucketToMerge(claim);
+            const UInt32 bucket_num = session->bucketToMerge(claim, buckets_per_claim);
 
             size_t merged_group_count = 0;
             auto agg_chunks = params->aggregator.mergeAndConvertAdaptiveBucket(
-                *data, *session, task, params->final, bucket_num, parallel_merge, shared_data->is_cancelled, updater, &merged_group_count);
+                *data,
+                *session,
+                task,
+                params->final,
+                bucket_num,
+                buckets_per_claim,
+                parallel_merge,
+                shared_data->is_cancelled,
+                updater,
+                &merged_group_count);
             if (shared_data->is_cancelled.load(std::memory_order_seq_cst))
                 return {};
 
             params->aggregator.checkMergedGroupLimit(shared_data->two_level_merged_groups, merged_group_count);
-            shared_data->is_bucket_processed[bucket_num] = true;
-            if (shared_data->merged_claims.fetch_add(1) + 1 == ConvertingAggregatedToChunksWithMergingSource::NUM_BUCKETS)
+            if (shared_data->merged_claims.fetch_add(1) + 1 == claims)
                 params->aggregator.releaseAdaptiveMergeSources(*data, *session);
 
-            for (auto & agg_chunk : agg_chunks)
-                chunks.push_back(convertToChunk(std::move(agg_chunk)));
+            if (squashing)
+                squashing->add(std::move(agg_chunks), chunks);
+            else
+                for (auto & agg_chunk : agg_chunks)
+                    chunks.push_back(convertToChunk(std::move(agg_chunk)));
         }
 
+        if (chunks.empty())
+            return {};
         Chunk chunk = std::move(chunks.front());
         chunks.pop_front();
         return chunk;
@@ -506,8 +617,13 @@ private:
     RuntimeDataflowStatisticsCacheUpdaterPtr updater;
     AdaptiveAggregationSessionPtr session;
     Aggregator::ParallelMergeThreshold parallel_merge;
+    const UInt32 buckets_per_claim;
+    /// How many claims the merge has: they cover the buckets in runs of `buckets_per_claim`.
+    const UInt32 claims;
     DequeWithMemoryTracking<Chunk> chunks;
     AdaptiveMergeTask task;
+    /// None for a result that holds aggregate states, whose chunks are never squashed.
+    std::optional<AdaptiveClaimChunkSquashing> squashing;
 };
 
 /// Worker of the parallel single-level merge: atomically takes hash partitions one after another, merges them out of
@@ -811,6 +927,7 @@ public:
         size_t output_streams_,
         RuntimeDataflowStatisticsCacheUpdaterPtr updater_,
         AdaptiveAggregationSessionPtr adaptive_session_,
+        size_t adaptive_buckets_per_claim_,
         Aggregator::ParallelMergeThreshold parallel_merge_)
         : IProcessor({}, {params_->getHeader()})
         , params(std::move(params_))
@@ -820,6 +937,7 @@ public:
         , output_streams(output_streams_)
         , updater(std::move(updater_))
         , adaptive_session(std::move(adaptive_session_))
+        , adaptive_buckets_per_claim(adaptive_buckets_per_claim_)
         , parallel_merge(parallel_merge_)
     {
     }
@@ -1279,6 +1397,9 @@ private:
     /// The session of an adaptive aggregation whose tables take the adaptive bucket merge (see
     /// `AdaptiveAggregationSession::mergesByBuckets`).
     AdaptiveAggregationSessionPtr adaptive_session;
+    /// How many consecutive buckets a claim of the adaptive bucket merge takes (see
+    /// `Aggregator::adaptiveMergeBucketsPerClaim`).
+    size_t adaptive_buckets_per_claim;
     /// When the states of one group merge together on the pool (see `Aggregator::mergeSourceStates`), in the merge by
     /// partitions and in the adaptive merge. The sources complete it with their progress.
     Aggregator::ParallelMergeThreshold parallel_merge;
@@ -1313,7 +1434,7 @@ private:
         AggregatedDataVariantsPtr & first = data->at(0);
 
         /// At least we need one arena in first data item per thread. The sources of the adaptive bucket merge
-        /// take their arenas per bucket instead (see `createSources`), and they can outnumber the tables.
+        /// take their arenas per claim instead (see `createSources`), and they can outnumber the tables.
         if (!adaptive_session && num_threads > first->aggregates_pools.size())
         {
             Arenas & first_pool = first->aggregates_pools;
@@ -1422,11 +1543,18 @@ private:
 
         for (size_t thread = 0; thread < num_threads; ++thread)
         {
-            /// The adaptive workers pick their arena per bucket.
+            /// The adaptive workers pick their arena per claim.
             if (adaptive_session)
             {
-                processors.emplace_back(
-                    std::make_shared<AdaptiveBucketMergingSource>(params, data, shared_data, updater, adaptive_session, parallel_merge));
+                processors.emplace_back(std::make_shared<AdaptiveBucketMergingSource>(
+                    params,
+                    data,
+                    shared_data,
+                    updater,
+                    adaptive_session,
+                    parallel_merge,
+                    adaptive_buckets_per_claim,
+                    output_streams));
                 continue;
             }
 
@@ -2051,16 +2179,24 @@ void AggregatingTransform::initGenerate()
             auto prepared_data = params->aggregator.prepareVariantsToMerge(std::move(many_data->variants), session);
             auto prepared_data_ptr = std::make_shared<ManyAggregatedDataVariants>(std::move(prepared_data));
             /// A merge of the tables takes at most one thread per table, and each producer filled one. The
-            /// adaptive bucket merge is not bound by the tables: its sources claim the buckets one by one,
-            /// and each takes its table and its arena per bucket. Its work is the staged records, and a
+            /// adaptive bucket merge is not bound by the tables: its sources claim runs of buckets in turn,
+            /// and each takes its table and its arena per claim. Its work is the staged records, and a
             /// single aggregating stream can stage nearly every row it reads, so it takes the merge threads
-            /// of the step, up to one per bucket. The merge by cell index is not bound by the tables either: its
+            /// of the step, up to one per claim. The merge by cell index is not bound by the tables either: its
             /// workers claim the partitions of the indexes one by one (see
             /// `ConvertingAggregatedToChunksTransform::planPartitionMerge`), so it takes the merge threads of the
             /// step, up to one per partition.
             size_t merge_threads = many_data->num_producers;
+            size_t buckets_per_claim = 1;
             if (bucket_merge)
-                merge_threads = ADAPTIVE_AGGREGATION_NUM_BUCKETS;
+            {
+                buckets_per_claim = params->aggregator.adaptiveMergeBucketsPerClaim(
+                    *adaptive_context->session,
+                    params->final,
+                    std::min(max_threads, ADAPTIVE_AGGREGATION_NUM_BUCKETS),
+                    /*collects_statistics=*/updater != nullptr);
+                merge_threads = ADAPTIVE_AGGREGATION_NUM_BUCKETS / buckets_per_claim;
+            }
             else if (!prepared_data_ptr->empty() && params->aggregator.mergesByCellIndex(*prepared_data_ptr))
                 merge_threads = prepared_data_ptr->front()->cellIndex().numPartitions();
             merge_threads = std::min(max_threads, merge_threads);
@@ -2073,6 +2209,7 @@ void AggregatingTransform::initGenerate()
                 output_streams,
                 updater,
                 bucket_merge ? adaptive_context->session : nullptr,
+                buckets_per_claim,
                 params->aggregator.parallelMergeThreshold(session, merge_threads)));
         }
         else

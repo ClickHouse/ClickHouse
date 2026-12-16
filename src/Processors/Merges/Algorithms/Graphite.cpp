@@ -389,7 +389,7 @@ static const Pattern & appendGraphitePattern(
             auto action = NullsAction::EMPTY;
             AggregateFunctionProperties properties;
             pattern.function = AggregateFunctionFactory::instance().get(
-                aggregate_function_name, action, {std::make_shared<DataTypeFloat64>()}, params_row, properties);
+                aggregate_function_name, action, {make_intrusive<DataTypeFloat64>()}, params_row, properties);
         }
         else if (key == "rule_type")
         {

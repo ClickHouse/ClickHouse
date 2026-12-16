@@ -894,20 +894,23 @@ def test_rabbitmq_insert(rabbitmq_cluster, db, unique):
 def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique):
     # With rabbitmq_max_idle_producer_connections an insert publishes over the connection and channel of a previous
     # insert instead of connecting to RabbitMQ again. A dedicated vhost isolates the connections of this table.
-    def rabbitmqctl(*args):
-        # A rabbitmqctl call occasionally never returns, so give up on it and run it again. The repeated reads of an
-        # idle producer must still finish before the pool expires it, after half the heartbeat timeout of 60 s.
+    def rabbitmqctl(*args, already_done=None):
+        # Docker occasionally starts a rabbitmqctl call tens of seconds late, and a started call occasionally never
+        # returns, so give up on it after a minute and run it again. A call given up on can still complete, so a
+        # repeated call that fails with the error `already_done` found its work done.
         for attempt in range(3):
             try:
                 return rabbitmq_cluster.exec_in_container(
                     rabbitmq_cluster.rabbitmq_docker_id,
                     ["env", f"RABBITMQ_ERLANG_COOKIE={rabbitmq_cluster.rabbitmq_cookie}", "rabbitmqctl", *args],
-                    timeout=10,
+                    timeout=DEFAULT_TIMEOUT_SEC,
                 )
             except Exception as e:
+                if attempt > 0 and already_done is not None and already_done in str(e):
+                    return ""
                 if attempt == 2 or not isinstance(e.__cause__, subprocess.TimeoutExpired):
                     raise
-                logging.warning(f"rabbitmqctl {' '.join(args)} did not return within 10 s, running it again")
+                logging.warning(f"rabbitmqctl {' '.join(args)} did not return within {DEFAULT_TIMEOUT_SEC} s, running it again")
 
     def list_in_vhost(command, *columns):
         # The vhost is the first column and the name, which contains spaces, the last one.
@@ -984,7 +987,7 @@ def test_rabbitmq_insert_reuses_producer_connection(rabbitmq_cluster, db, unique
         instance.query(f"DROP TABLE {db}.rabbitmq SYNC")
         wait_for(lambda: not connections(), "connections are left after the table is dropped")
     finally:
-        rabbitmqctl("delete_vhost", unique)
+        rabbitmqctl("delete_vhost", unique, already_done=f"Virtual host '{unique}' does not exist")
 
 
 def test_rabbitmq_insert_headers_exchange(rabbitmq_cluster, db, unique):
