@@ -3191,6 +3191,10 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// running as the user.
         ContextPtr rename_context = is_plain_create ? ContextPtr{make_internal_context(/*bypass_size_guard=*/false)} : current_context;
         InterpreterRenameQuery interpreter_rename{ast_rename, rename_context};
+        /// The rename publishes the new table under the final name, with the row policies of this name, and moves
+        /// the replaced table to the temporary name only to drop it: no table gets a name without its row policies
+        /// for the user.
+        interpreter_rename.setSkipRowPolicyCheck(true);
         interpreter_rename.setPreSwapCheck(
             [&current_context](const StorageID & to_drop_id)
             {
