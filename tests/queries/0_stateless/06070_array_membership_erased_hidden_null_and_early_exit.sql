@@ -13,28 +13,37 @@ WITH nullIf(materialize(tuple(tuple('s'::Dynamic))), tuple(tuple('s'::Dynamic)))
 SELECT has(a, needle), indexOf(a, needle), countEqual(a, needle);
 
 -- The same rows in one block with a row whose elements really mix alternatives: that row keeps the
--- previous answer, the others are decided by their own elements.
+-- previous answer, the others are decided by their own elements. The NULL is materialized, so it keeps
+-- the String alternative beneath it, as above.
 SELECT number, has(a, tuple(1::UInt8::Dynamic)), indexOf(a, tuple(1::UInt8::Dynamic))
 FROM
 (
     SELECT number,
         if(number = 2,
             array(tuple('s'::Dynamic), tuple(1::UInt64::Dynamic)),
-            array(nullIf(tuple('s'::Dynamic), tuple('s'::Dynamic)), tuple(1::UInt64::Dynamic))) AS a
+            array(nullIf(materialize(tuple('s'::Dynamic)), tuple('s'::Dynamic)), tuple(1::UInt64::Dynamic))) AS a
     FROM numbers(4)
 )
 ORDER BY number;
 
 -- `has` and `indexOf` over an erased element holding one alternative stop at a row's first match.
--- Matches at, around and beyond every window boundary must agree with the scalar comparison.
+-- Matches at, around and beyond every window boundary must agree with the scalar comparison. The
+-- values of the first rows repeat every 50 elements, so their first match is below 50; the rows inserted
+-- next hold distinct values, and their only match is at index 63 or later, or nowhere.
 DROP TABLE IF EXISTS t_erased_early_exit;
-CREATE TABLE t_erased_early_exit (id UInt64, a Array(Dynamic), v Array(Variant(UInt64, String)), n Nullable(UInt8)) ENGINE = Memory;
+CREATE TABLE t_erased_early_exit (id UInt64, a Array(Dynamic), v Array(Variant(UInt64, String)), n Nullable(UInt8)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_erased_early_exit
 SELECT number,
     CAST(arrayMap(x -> (x % 50)::UInt64, range(number % 80)), 'Array(Dynamic)'),
     CAST(arrayMap(x -> (x % 50)::UInt64, range(number % 80)), 'Array(Variant(UInt64, String))'),
     if(number % 11 = 0, NULL, (number * 7) % 60)
 FROM numbers(2000);
+INSERT INTO t_erased_early_exit
+SELECT 2000 + number,
+    CAST(arrayMap(x -> x::UInt64, range(64 + number % 16)), 'Array(Dynamic)'),
+    CAST(arrayMap(x -> x::UInt64, range(64 + number % 16)), 'Array(Variant(UInt64, String))'),
+    63 + number % 20
+FROM numbers(200);
 
 SELECT 'Dynamic',
     countIf(has(a, n) != arrayExists(x -> x = n, a)),
@@ -65,7 +74,7 @@ DROP TABLE t_erased_early_exit;
 -- A block whose rows hold different alternatives is searched group by group, each group stopping at
 -- a row's first match too. Rows of one alternative, of another, all NULL, and empty share the block.
 DROP TABLE IF EXISTS t_erased_early_exit_mixed;
-CREATE TABLE t_erased_early_exit_mixed (id UInt64, a Array(Dynamic), n Dynamic) ENGINE = Memory;
+CREATE TABLE t_erased_early_exit_mixed (id UInt64, a Array(Dynamic), n Dynamic) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_erased_early_exit_mixed
 SELECT number,
     multiIf(
@@ -87,14 +96,17 @@ FROM t_erased_early_exit_mixed;
 SELECT 'mixed, small blocks', sum(has(a, n)), sum(indexOf(a, n)) FROM t_erased_early_exit_mixed SETTINGS max_block_size = 3;
 SELECT 'mixed, constant needle', sum(has(a, 7::UInt8)), sum(indexOf(a, 7::UInt8)) FROM t_erased_early_exit_mixed;
 
--- A row mixing alternatives keeps the previous answer, whichever rows share its block.
+-- A row mixing alternatives keeps the previous answer, whichever rows share its block. The elements
+-- are cast to `Dynamic` one by one, so row 0 keeps two alternatives, as its type names show.
 SELECT 'row mixing alternatives',
-    has(a, n), indexOf(a, n)
+    number, arrayMap(x -> dynamicType(x), a), has(a, n), indexOf(a, n)
 FROM
 (
-    SELECT CAST(if(number = 0, [1::UInt64, 2::Int64], [2::Int64, 1::Int64]), 'Array(Dynamic)') AS a, 1::UInt64::Dynamic AS n
+    SELECT number,
+        if(number = 0, [1::UInt64::Dynamic, 2::Int64::Dynamic], [2::Int64::Dynamic, 1::Int64::Dynamic]) AS a,
+        1::UInt64::Dynamic AS n
     FROM numbers(2)
 )
-ORDER BY indexOf(a, n);
+ORDER BY number;
 
 DROP TABLE t_erased_early_exit_mixed;

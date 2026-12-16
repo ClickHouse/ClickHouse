@@ -420,8 +420,10 @@ SELECT '-- the answer for a row never depends on which rows share its block';
 -- This is the cell that pins block-independence. The same two rows are read under three different
 -- block partitions; every partition must give the same answer, and the single-alternative row must
 -- get the fixed answer (1) rather than the one its heterogeneous neighbour would force.
+-- The tables read with `max_block_size = 1` are `MergeTree`: unlike `Memory`, which returns the
+-- inserted blocks as they are, its reads respect `max_block_size`, so those arms really split blocks.
 DROP TABLE IF EXISTS t_block_one;
-CREATE TABLE t_block_one (id UInt8, v Array(Dynamic)) ENGINE = Memory;
+CREATE TABLE t_block_one (id UInt8, v Array(Dynamic)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_block_one VALUES (0, [1::UInt64]), (1, ['s', 1::UInt8]);
 
 DROP TABLE IF EXISTS t_block_two;
@@ -436,7 +438,7 @@ SELECT 'two blocks  ', id, has(v, 1::UInt8) AS got FROM t_block_two ORDER BY id;
 -- The needle is erased too, and its alternative varies by row: row 0 must still answer from its own
 -- pair, so the three partitions have to agree here as well.
 DROP TABLE IF EXISTS t_block_needle;
-CREATE TABLE t_block_needle (id UInt8, v Array(Dynamic), n Dynamic) ENGINE = Memory;
+CREATE TABLE t_block_needle (id UInt8, v Array(Dynamic), n Dynamic) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_block_needle VALUES (0, [1::UInt64], 1::UInt8), (1, [2::UInt64], 'x');
 
 DROP TABLE IF EXISTS t_block_needle_two;
@@ -465,7 +467,7 @@ FROM t_block_needle WHERE id = 1;
 -- Here `=` on the same row is a usable oracle: the needle is compared against a constant, so no
 -- common type is asked of the column and NO_COMMON_TYPE cannot arise.
 DROP TABLE IF EXISTS t_block_const_array;
-CREATE TABLE t_block_const_array (id UInt8, n Dynamic(max_types = 1)) ENGINE = Memory;
+CREATE TABLE t_block_const_array (id UInt8, n Dynamic(max_types = 1)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_block_const_array VALUES (0, 2::UInt64), (1, 1::UInt8);
 
 SELECT 'const array one block   ', id, has([1::UInt64::Dynamic], n) AS got, indexOf([1::UInt64::Dynamic], n) AS index_of_got,
@@ -483,7 +485,7 @@ FROM t_block_const_array WHERE id = 1;
 
 -- Same shape with a declared Variant needle.
 DROP TABLE IF EXISTS t_block_needle_variant;
-CREATE TABLE t_block_needle_variant (id UInt8, v Array(Dynamic), n Variant(UInt64, String)) ENGINE = Memory;
+CREATE TABLE t_block_needle_variant (id UInt8, v Array(Dynamic), n Variant(UInt64, String)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_block_needle_variant VALUES (0, [1::UInt64], 1::UInt64), (1, [2::UInt64], 'x'::String);
 
 SELECT 'variant needle', id, has(v, n) AS got FROM t_block_needle_variant ORDER BY id;
@@ -494,7 +496,7 @@ SELECT 'variant needle alone', id, has(v, n) AS got FROM t_block_needle_variant 
 -- The elements erase nothing and only the needle does, so the grouping key has to be built from the
 -- needle side alone. The row-alone arm is the oracle, for the NO_COMMON_TYPE reason given above.
 DROP TABLE IF EXISTS t_block_plain_elements;
-CREATE TABLE t_block_plain_elements (id UInt8, v Array(UInt64), n Dynamic) ENGINE = Memory;
+CREATE TABLE t_block_plain_elements (id UInt8, v Array(UInt64), n Dynamic) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_block_plain_elements VALUES (0, [1], 1::UInt8), (1, [2], 'x');
 
 DROP TABLE IF EXISTS t_block_plain_elements_two;
@@ -516,7 +518,7 @@ FROM t_block_plain_elements WHERE id = 1;
 -- Nullable plain elements against the same varying erased needle, so the null maps are folded on the
 -- grouped path and not only on the whole-block one.
 DROP TABLE IF EXISTS t_block_plain_nullable;
-CREATE TABLE t_block_plain_nullable (id UInt8, v Array(Nullable(UInt64)), n Dynamic) ENGINE = Memory;
+CREATE TABLE t_block_plain_nullable (id UInt8, v Array(Nullable(UInt64)), n Dynamic) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_block_plain_nullable VALUES (0, [1, NULL], 1::UInt8), (1, [2], 'x'), (2, [NULL], NULL);
 
 SELECT 'plain nullable one block   ', id, has(v, n) AS got FROM t_block_plain_nullable ORDER BY id;
@@ -528,7 +530,7 @@ SELECT 'plain nullable row alone   ', id, has(v, n) AS got FROM t_block_plain_nu
 -- The erased needle nested inside a Tuple, so the needle-side path is descended rather than taken at
 -- the top level, with the element side wrapped to match.
 DROP TABLE IF EXISTS t_block_needle_tuple;
-CREATE TABLE t_block_needle_tuple (id UInt8, v Array(Tuple(Dynamic)), n Tuple(Dynamic)) ENGINE = Memory;
+CREATE TABLE t_block_needle_tuple (id UInt8, v Array(Tuple(Dynamic)), n Tuple(Dynamic)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_block_needle_tuple VALUES (0, [tuple(1::UInt64)], tuple(1::UInt8)), (1, [tuple(2::UInt64)], tuple('x'));
 
 SELECT 'tuple needle', id, has(v, n) AS got FROM t_block_needle_tuple ORDER BY id;
@@ -674,7 +676,7 @@ SELECT
 
 -- Materialized, so the key column is a real dictionary rather than a constant.
 SELECT has(m, NULL) AS got, has(mapKeys(m), NULL) AS want
-FROM (SELECT CAST(map('', 'v'), 'Map(LowCardinality(String), String)') AS m);
+FROM (SELECT materialize(CAST(map('', 'v'), 'Map(LowCardinality(String), String)')) AS m);
 
 SELECT
     mapContainsKey(CAST(map('', 'v'), 'Map(LowCardinality(String), String)'), NULL) AS empty_key,
@@ -708,7 +710,7 @@ SELECT has(map('a', 1, 'b', 2), 'b'), mapContainsKey(map('a', 1), 'a'), mapConta
 SELECT '-- constant array, varying needle: the rows are paired against the array in batches, so the answer must not depend on where a batch ends';
 
 DROP TABLE IF EXISTS t_const_batched;
-CREATE TABLE t_const_batched (n UInt64) ENGINE = Memory;
+CREATE TABLE t_const_batched (n UInt64) ENGINE = MergeTree ORDER BY n;
 INSERT INTO t_const_batched SELECT number FROM numbers(300);
 
 -- The arrays below have to reach the function as constants, which is the path this section measures:
@@ -817,3 +819,23 @@ DROP TABLE IF EXISTS t_block_plain_nullable;
 DROP TABLE IF EXISTS t_null_tuple;
 DROP TABLE IF EXISTS t_const_batched;
 DROP TABLE IF EXISTS t_rewritten;
+DROP TABLE IF EXISTS t_block_needle;
+DROP TABLE IF EXISTS t_block_needle_tuple;
+DROP TABLE IF EXISTS t_block_needle_two;
+DROP TABLE IF EXISTS t_block_needle_variant;
+DROP TABLE IF EXISTS t_date_alt;
+DROP TABLE IF EXISTS t_dyn_container;
+DROP TABLE IF EXISTS t_dyn_tuple_null;
+DROP TABLE IF EXISTS t_mixed_map;
+DROP TABLE IF EXISTS t_nested_null_tuple;
+DROP TABLE IF EXISTS t_nested_null_tuple_pos2;
+DROP TABLE IF EXISTS t_no_conversion;
+DROP TABLE IF EXISTS t_null_interleaved;
+DROP TABLE IF EXISTS t_null_tuple_container;
+DROP TABLE IF EXISTS t_setting;
+DROP TABLE IF EXISTS t_str_alt;
+DROP TABLE IF EXISTS t_tuple_null;
+DROP TABLE IF EXISTS t_tuple_null2;
+DROP TABLE IF EXISTS t_tuple_null_mixed;
+DROP TABLE IF EXISTS t_tuple_null_var;
+DROP TABLE IF EXISTS t_var_tuple_null;

@@ -13,7 +13,7 @@ DROP TABLE IF EXISTS t_three;
 DROP TABLE IF EXISTS t_nested;
 
 SELECT 'erased elements, rows differ in the second field';
-CREATE TABLE t_elements (id UInt8, a Array(Tuple(Dynamic, Dynamic))) ENGINE = Memory;
+CREATE TABLE t_elements (id UInt8, a Array(Tuple(Dynamic, Dynamic))) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_elements VALUES (0, [(1::UInt64, 2::UInt64)]), (1, [(1::UInt64, 'x')]), (2, [(1::UInt64, 3::UInt64), (1::UInt64, 2::UInt64)]);
 SELECT id,
     has(a, (1::UInt8, 2::UInt8)), arrayExists(e -> e = (1::UInt8, 2::UInt8), a),
@@ -24,7 +24,7 @@ SELECT 'the same, one row per block';
 SELECT id, has(a, (1::UInt8, 2::UInt8)) FROM t_elements ORDER BY id SETTINGS max_block_size = 1;
 
 SELECT 'erased needle, rows differ in the second field';
-CREATE TABLE t_needle (id UInt8, v Array(Tuple(UInt64, UInt64)), n Tuple(Dynamic, Dynamic)) ENGINE = Memory;
+CREATE TABLE t_needle (id UInt8, v Array(Tuple(UInt64, UInt64)), n Tuple(Dynamic, Dynamic)) ENGINE = MergeTree ORDER BY id;
 INSERT INTO t_needle VALUES (0, [(1, 2)], (1::UInt8, 2::UInt8)), (1, [(1, 3)], (1::UInt8, 'x')), (2, [(5, 5), (1, 7)], (1::UInt8, 7::UInt16));
 SELECT id,
     has(v, n), arrayExists(e -> e = n, v),
