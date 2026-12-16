@@ -6,6 +6,9 @@
 0	[7]	[]
 1	[]	[]
 2	[4]	[4]
+-- converted member stored only in a patch part, the other member dropped in the same ALTER and added back
+0	[7]	[1,2]
+1	[7]	[3]
 -- control: share_nested_offsets = 0
 0	[1,2]	['p','q']	[]
 1	[3]	['r']	[]
@@ -17,4 +20,5 @@
 t_added	1	0	0
 t_added_vertical	1	0	0
 t_no_shared_offsets	0	1	0
+t_patch_dropped	1	0	0
 t_vertical_normal	0	1	1
