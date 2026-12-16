@@ -228,6 +228,10 @@ StorageRabbitMQ::StorageRabbitMQ(
                 "Host or port is incorrect (host: {}, port: {})", parsed_address.first, parsed_address.second);
 
         context_->getRemoteHostFilter().checkHostAndPort(parsed_address.first, toString(parsed_address.second));
+
+        /// The brackets of an IPv6 address are not a part of the host, which the certificate of the broker is checked against.
+        if (parsed_address.first.starts_with('[') && parsed_address.first.ends_with(']'))
+            parsed_address.first = parsed_address.first.substr(1, parsed_address.first.size() - 2);
     }
     else
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "RabbitMQ requires either `rabbitmq_host_port` or `rabbitmq_address` setting");
