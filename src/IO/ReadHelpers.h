@@ -2096,12 +2096,14 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf) { readText(x, buf); 
 template <is_integer T>
 inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
 {
+    const auto number_start = buf.count();
     readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(x, buf);
     if (buf.eof())
         return;
 
+    const bool has_digits = buf.count() != number_start;
     /// Updates x depending on the suffix
-    auto finish = [&buf, &x] (UInt64 base, int power_of_two) mutable
+    auto finish = [&buf, &x, has_digits] (UInt64 base, int power_of_two) mutable
     {
         ++buf.position();
         UInt64 multiplier = 0;
@@ -2117,6 +2119,8 @@ inline void readTextWithSizeSuffix(T & x, ReadBuffer & buf)
         else
             return;
 
+        if (!has_digits)
+            throwNumberWithoutDigits();
         if (x == 0)
             return;
 
@@ -2211,20 +2215,10 @@ inline bool tryParse(T & res, std::string_view s)
 
 
 /** Skip UTF-8 BOM if it is under cursor.
-  * As BOM is usually located at start of stream, and buffer size is usually larger than three bytes,
-  *  the function expects, that all three bytes of BOM is fully in buffer (otherwise it don't skip anything).
+  * If BOM is split between buffers, it is skipped only for PeekableReadBuffer,
+  *  because other buffers cannot return to the start of BOM if it is not there.
   */
-inline void skipBOMIfExists(ReadBuffer & buf)
-{
-    if (!buf.eof()
-        && buf.position() + 3 < buf.buffer().end()
-        && buf.position()[0] == '\xEF'
-        && buf.position()[1] == '\xBB'
-        && buf.position()[2] == '\xBF')
-    {
-        buf.position() += 3;
-    }
-}
+void skipBOMIfExists(ReadBuffer & buf);
 
 
 /// Skip to next character after next \n. If no \n in stream, skip to end.

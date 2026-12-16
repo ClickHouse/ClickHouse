@@ -49,7 +49,8 @@ ReadBufferFromWebServer::ReadBufferFromWebServer(
     bool use_external_buffer_,
     size_t read_until_position_,
     HTTPHeaderEntries headers_,
-    String expected_etag_)
+    String expected_etag_,
+    bool follow_redirects_)
     : ReadBufferFromWebServer(
         std::vector<String>{url_},
         context_,
@@ -58,7 +59,8 @@ ReadBufferFromWebServer::ReadBufferFromWebServer(
         use_external_buffer_,
         read_until_position_,
         std::move(headers_),
-        std::move(expected_etag_))
+        std::move(expected_etag_),
+        follow_redirects_)
 {
 }
 
@@ -70,7 +72,8 @@ ReadBufferFromWebServer::ReadBufferFromWebServer(
     bool use_external_buffer_,
     size_t read_until_position_,
     HTTPHeaderEntries headers_,
-    String expected_etag_)
+    String expected_etag_,
+    bool follow_redirects_)
     /// No own memory: the working buffer is either the external one or the one of `impl`.
     : ReadBufferFromFileBase(0, nullptr, 0, getKnownFileSize(file_size_))
     , log(getLogger("ReadBufferFromWebServer"))
@@ -81,6 +84,7 @@ ReadBufferFromWebServer::ReadBufferFromWebServer(
     , read_settings(settings_)
     , headers(std::move(headers_))
     , expected_etag(std::move(expected_etag_))
+    , follow_redirects(follow_redirects_)
     , use_external_buffer(use_external_buffer_)
     , read_until_position(read_until_position_)
 {
@@ -112,7 +116,7 @@ std::unique_ptr<SeekableReadBuffer> ReadBufferFromWebServer::initialize()
     connection_timeouts.withReceiveTimeout(std::max<Poco::Timespan>(settings[Setting::http_receive_timeout], Poco::Timespan(20, 0)));
 
     const bool enable_url_encoding = settings[Setting::enable_url_encoding];
-    const auto max_redirects = settings[Setting::max_http_get_redirects];
+    const UInt64 max_redirects = follow_redirects ? settings[Setting::max_http_get_redirects] : 0;
 
     std::exception_ptr last_exception;
     for (const auto & url : urls)

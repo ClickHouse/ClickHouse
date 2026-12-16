@@ -1,0 +1,141 @@
+---
+title: 'merge 테이블 함수로 스키마가 서로 다른 테이블을 쿼리하는 방법'
+sidebarTitle: '스키마가 서로 다른 테이블에 merge 테이블 함수 사용하기'
+slug: /resources/support-center/knowledge-base/queries-sql/merge-table-function-with-schema-changes
+description: 'merge 테이블 함수 또는 Merge 테이블로 이전 테이블과 새 테이블을 함께 쿼리할 때, Map 키에서 별도 컬럼으로 옮겨진 필드를 읽는 방법을 설명합니다.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Data Modelling', 'Functions']
+keywords: ['merge table function', 'Merge engine', 'schema change', 'table rollover', 'Map', 'ALIAS column', 'UNKNOWN_IDENTIFIER']
+---
+
+[`merge`](/ko/reference/functions/table-functions/merge) 테이블 함수는 일치하는 모든 테이블의 컬럼을 합집합으로 묶어 structure를 구성합니다. 특정 컬럼이 없는 테이블의 행(rows)에서는 해당 컬럼이 기본값으로 채워집니다. 따라서 `Map`의 키에서 별도 컬럼으로 옮겨진 경우처럼 필드의 위치가 테이블마다 다르다면, 값이 어디에 있든 가져오는 표현식을 하나 작성하거나 이전 테이블에 `ALIAS` 컬럼을 추가하여 모든 테이블이 동일한 컬럼을 갖도록 할 수 있습니다.
+
+## 예시 {#example}
+
+기존 테이블은 상태 코드를 `Map` 안에 저장합니다. 새 테이블에는 상태 코드 전용 컬럼이 있습니다.
+
+```sql
+CREATE TABLE logs_v1
+(
+    ts DateTime,
+    attributes Map(LowCardinality(String), String),
+    message String
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+CREATE TABLE logs_v2
+(
+    ts DateTime,
+    status_code String,
+    message String
+)
+ENGINE = MergeTree
+ORDER BY ts;
+
+INSERT INTO logs_v1 VALUES
+    ('2024-09-01 10:00:00', {'status_code': '200', 'host': 'a'}, 'old 1'),
+    ('2024-09-01 11:00:00', {'status_code': '500'}, 'old 2');
+
+INSERT INTO logs_v2 VALUES
+    ('2024-09-05 10:00:00', '404', 'new 1'),
+    ('2024-09-05 11:00:00', '200', 'new 2');
+```
+
+`merge`로 두 테이블을 읽으면 두 테이블 컬럼의 합집합이 반환됩니다. `_table` 가상 컬럼에는 각 행이 어느 테이블에서 왔는지가 표시됩니다:
+
+```sql
+SELECT _table, *
+FROM merge(currentDatabase(), '^logs_v')
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─status_code─┬─attributes───────────────────────┬─message─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │             │ {'status_code':'200','host':'a'} │ old 1   │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │             │ {'status_code':'500'}            │ old 2   │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404         │ {}                               │ new 1   │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200         │ {}                               │ new 2   │
+   └─────────┴─────────────────────┴─────────────┴──────────────────────────────────┴─────────┘
+```
+
+## 옵션 1: 두 위치를 아우르는 하나의 표현식 {#option-1-one-expression-over-both-locations}
+
+통합된 structure에는 `attributes`와 `status_code`가 모두 있으므로, 하나의 표현식으로 둘 중 하나를 선택할 수 있습니다:
+
+```sql
+SELECT
+    _table,
+    ts,
+    if(mapContains(attributes, 'status_code'), attributes['status_code'], status_code) AS code
+FROM merge(currentDatabase(), '^logs_v')
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200  │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │ 500  │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404  │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200  │
+   └─────────┴─────────────────────┴──────┘
+```
+
+테이블은 전혀 변경되지 않지만, 모든 쿼리에서 표현식을 매번 반복해서 작성해야 합니다.
+
+## 옵션 2: 기존 테이블에 ALIAS 컬럼 추가하기 {#option-2-add-an-alias-column-to-the-old-table}
+
+기존 테이블에 `Map`에서 값을 계산하는 새 이름의 컬럼을 추가하십시오. 이렇게 하면 모든 테이블에서 새 컬럼명으로 쿼리할 수 있습니다:
+
+```sql
+ALTER TABLE logs_v1
+    ADD COLUMN status_code String ALIAS attributes['status_code'];
+
+SELECT _table, ts, status_code
+FROM merge(currentDatabase(), '^logs_v')
+WHERE status_code = '200'
+ORDER BY ts;
+```
+
+```text
+   ┌─_table──┬──────────────────ts─┬─status_code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200         │
+2. │ logs_v2 │ 2024-09-05 11:00:00 │ 200         │
+   └─────────┴─────────────────────┴─────────────┘
+```
+
+[`ALIAS`](/ko/reference/statements/create/table#alias) 컬럼은 저장되지 않습니다. 표현식은 컬럼을 읽을 때 평가되므로, 이 컬럼을 추가해도 테이블 메타데이터만 변경됩니다.
+
+값을 저장하려면 컬럼을 [`MATERIALIZED`](/ko/reference/statements/create/table#materialized)로 선언하십시오. `MATERIALIZED` 컬럼을 추가하는 것 역시 메타데이터만 변경하는 작업입니다. 기존 데이터 파트에서는 여전히 읽을 때 표현식이 계산되며, 값은 파트가 머지되거나 [`ALTER TABLE ... MATERIALIZE COLUMN`](/ko/reference/statements/alter/column#materialize-column)을 실행할 때 기록됩니다. 이 명령은 모든 파트의 컬럼을 재작성하는 뮤테이션입니다.
+
+## 유의 사항 {#things-to-keep-in-mind}
+
+* `merge`의 두 번째 인수는 glob 패턴이 아니라 정규식입니다. `'^logs_v'`는 이름이 `logs_v`로 시작하는 모든 테이블과 일치합니다. `merge('^logs_v')`처럼 인수를 하나만 지정하면 현재 데이터베이스(current database)가 사용됩니다.
+* ClickHouse 25.1 이상에서는 컬럼의 합집합이 도출됩니다. 검사하는 테이블 수는 [`merge_table_max_tables_to_look_for_schema_inference`](/ko/reference/settings/session-settings/other#merge_table_max_tables_to_look_for_schema_inference) 설정(기본값 1000)으로 제한됩니다. 이전 버전에서는 테이블 중 하나에서 structure를 가져오므로, 다른 테이블의 컬럼을 참조하는 쿼리는 `UNKNOWN_IDENTIFIER` 오류와 함께 실패합니다.
+* 같은 컬럼의 타입이 테이블마다 다르면 공통 타입이 도출됩니다. 예를 들어 `UInt16`과 `UInt64`는 `UInt64`가 됩니다. 이름이 같은 컬럼은 서로 호환되는 타입으로 유지하십시오.
+* 열 목록(column list) 없이 생성한 [`Merge`](/ko/reference/engines/table-engines/special/merge) 엔진 테이블도 같은 방식으로 structure를 도출하지만, 테이블 생성 시 한 번만 수행합니다. 이후 기반 테이블에 추가된 컬럼은 해당 테이블을 재생성하기 전까지 조회되지 않습니다. 반면 `merge` 테이블 함수는 쿼리마다 structure를 도출합니다.
+
+컬럼의 합집합을 지원하지 않는 버전에서는 테이블 레이아웃별로 `SELECT`를 하나씩 작성한 뒤 `UNION ALL`로 결합하십시오:
+
+```sql
+SELECT *
+FROM
+(
+    SELECT 'logs_v1' AS source, ts, attributes['status_code'] AS code
+    FROM logs_v1
+    UNION ALL
+    SELECT 'logs_v2' AS source, ts, status_code AS code
+    FROM logs_v2
+)
+ORDER BY ts;
+```
+
+```text
+   ┌─source──┬──────────────────ts─┬─code─┐
+1. │ logs_v1 │ 2024-09-01 10:00:00 │ 200  │
+2. │ logs_v1 │ 2024-09-01 11:00:00 │ 500  │
+3. │ logs_v2 │ 2024-09-05 10:00:00 │ 404  │
+4. │ logs_v2 │ 2024-09-05 11:00:00 │ 200  │
+   └─────────┴─────────────────────┴──────┘
+```
