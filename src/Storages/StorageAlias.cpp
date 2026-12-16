@@ -485,9 +485,8 @@ void StorageAlias::forwardAlter(
     if (auto metadata_cache = local_context->getQueryMetadataCache())
         metadata_cache->clear();
 
-    /// The commands were validated and prepared against the target's metadata before this lock: validate them as stated
-    /// (without what `prepare` derived, the type merged for `ADD ENUM VALUES` and the skips of `IF [NOT] EXISTS`) against
-    /// the locked target, and prepare them again.
+    /// The commands were validated and prepared before this lock. Validate them again against the locked target without
+    /// what `prepare` derived (the skips of `IF [NOT] EXISTS`, the merged type of `ADD ENUM VALUES`), then prepare again.
     AlterCommands commands = params;
     for (auto & command : commands)
     {
@@ -502,7 +501,6 @@ void StorageAlias::forwardAlter(
     for (const auto & id : aliases)
         checkRowPoliciesBeforeAlter(id, target_metadata->getColumns(), commands, local_context);
     target_storage->checkAlterIsPossible(commands, local_context);
-    /// An inner alias prepares the commands again under its target's lock, so it checks the policies of this one too.
     if (auto * inner_alias = target_storage->as<StorageAlias>())
         inner_alias->forwardAlter(commands, local_context, target_ddl_guard, std::move(aliases));
     else
