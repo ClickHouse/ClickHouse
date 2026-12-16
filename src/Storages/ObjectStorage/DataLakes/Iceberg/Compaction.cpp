@@ -280,6 +280,55 @@ static Plan getPlan(
     plan.initial_metadata_object = initial_metadata_object;
     plan.current_schema_fields = current_schema;
 
+    /// The history was collected from an earlier read of the metadata, while the rewrite is based on
+    /// `initial_metadata_object`. If another writer committed or rolled the table back in between, the
+    /// snapshot list, the parent links, or the `is_current_ancestor` flags of the history may not describe
+    /// this revision, and the rewrite could rebuild the table from snapshots that are no longer current.
+    /// Require the history to describe exactly this revision.
+    {
+        auto snapshots = initial_metadata_object->has(Iceberg::f_snapshots)
+            ? initial_metadata_object->getArray(Iceberg::f_snapshots)
+            : Poco::JSON::Array::Ptr(new Poco::JSON::Array);
+
+        std::unordered_map<Int64, Int64> parents;
+        for (UInt32 i = 0; i < snapshots->size(); ++i)
+        {
+            const auto snapshot = snapshots->getObject(i);
+            Int64 parent_id = 0;
+            if (snapshot->has(Iceberg::f_parent_snapshot_id) && !snapshot->isNull(Iceberg::f_parent_snapshot_id))
+                parent_id = snapshot->getValue<Int64>(Iceberg::f_parent_snapshot_id);
+            parents[snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id)] = parent_id;
+        }
+
+        std::unordered_set<Int64> current_ancestors;
+        if (initial_metadata_object->has(Iceberg::f_current_snapshot_id) && !initial_metadata_object->isNull(Iceberg::f_current_snapshot_id))
+        {
+            Int64 id = initial_metadata_object->getValue<Int64>(Iceberg::f_current_snapshot_id);
+            while (id != 0 && current_ancestors.insert(id).second)
+            {
+                auto it = parents.find(id);
+                if (it == parents.end())
+                    break;
+                id = it->second;
+            }
+        }
+
+        bool same_revision = snapshots_info.size() == snapshots->size();
+        for (size_t i = 0; same_revision && i < snapshots_info.size(); ++i)
+        {
+            const auto & record = snapshots_info[i];
+            const auto snapshot_id = snapshots->getObject(static_cast<UInt32>(i))->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
+            same_revision = record.snapshot_id == snapshot_id
+                && record.parent_id == parents[snapshot_id]
+                && record.is_current_ancestor == current_ancestors.contains(snapshot_id);
+        }
+        if (!same_revision)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The snapshots of the Iceberg table were changed concurrently while preparing the compaction. "
+                "The table is left unchanged, retry the query.");
+    }
+
     const auto & resolver = persistent_table_components.path_resolver;
     if (const auto statistics = initial_metadata_object->getArray(Iceberg::f_statistics))
         for (UInt32 i = 0; i < statistics->size(); ++i)
