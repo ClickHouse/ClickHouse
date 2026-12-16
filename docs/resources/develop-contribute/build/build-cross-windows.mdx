@@ -336,20 +336,29 @@ and `common`, that the same step runs right after `clickhouse.exe`. It covers th
 which is what a Windows container caps a process with. Add a check there for anything the port
 implements that a query does not exercise.
 
-The step also runs `utils/windows-selftest/server.sh`. First it runs
-`clickhouse.exe server --version`, which has to print the version and to exit. It did not
-before: Poco takes options in the style of Windows (`/version`) on the platforms that are not
-Unix, so `--version`, `--config-file` and the other options of the server were arguments that
-it ignored, and the command started a server. Then the script starts `clickhouse.exe server`
-without a configuration file in an empty directory, queries it over HTTP from the host and
-over the native protocol with `clickhouse.exe client`, stops it with `SYSTEM SHUTDOWN`, after
-which the server has to exit with 0, and starts it again on the data that it has left. The
-server is the only program of the binary that listens, so its startup, the accept loops of its
-protocols and its shutdown are checked nowhere else. What the script does not do is to press
-Ctrl+C or to close the console: these come from a console, and the job runs without one.
-It runs the clients with `--tcp_keep_alive_timeout 0`, because of another limit of Wine: of the
-socket options of TCP, Wine 9.0 implements only `TCP_NODELAY`, and a connection that sets the
-keepalive timeout (`TCP_KEEPIDLE`, which Windows has) fails there with `Protocol not available`.
+The step also runs `utils/windows-selftest/server.sh`, because the server is the only program
+of the binary that listens: its startup, the accept loops of its protocols and its shutdown
+are checked nowhere else. The script does three things.
+
+- It runs `clickhouse.exe server --version`, which has to print the version and to exit. It
+  did not before: Poco takes options in the style of Windows (`/version`) on the platforms
+  that are not Unix, so `--version`, `--config-file` and the other options of the server were
+  arguments that it ignored, and the command started a server.
+- It starts `clickhouse.exe server` without a configuration file in an empty directory,
+  queries it over HTTP from the host and over the native protocol with `clickhouse.exe client`,
+  and stops it with `SYSTEM SHUTDOWN`, after which the server has to exit with 0.
+- It starts the server again on the data that it has left, with a configuration file, a log
+  file and a pid file given by their Windows paths. The configuration file has to stay what it
+  was. It did not before: the name of the preprocessed configuration is made of the path of
+  the configuration file, with `/` replaced, and a path with a drive and backslashes was still
+  an absolute path after that, so the server wrote the preprocessed configuration over the
+  configuration file itself.
+
+What the script does not do is to press Ctrl+C or to close the console: these come from a
+console, and the job runs without one. It runs the clients with `--tcp_keep_alive_timeout 0`,
+because of another limit of Wine: of the socket options of TCP, Wine 9.0 implements only
+`TCP_NODELAY`, and a connection that sets the keepalive timeout (`TCP_KEEPIDLE`, which Windows
+has) fails there with `Protocol not available`.
 
 The step also runs `utils/windows-selftest/backup-non-ascii-names.sh`, which makes
 `clickhouse.exe local` back a table up to a `Disk` and to a `File` destination whose names are

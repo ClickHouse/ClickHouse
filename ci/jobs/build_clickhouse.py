@@ -1110,10 +1110,13 @@ def main():
                 # `clickhouse-local` takes. The script starts it without a configuration file,
                 # queries it over HTTP from the host and over the native protocol with
                 # `clickhouse.exe client`, stops it with `SYSTEM SHUTDOWN`, which must make it exit
-                # with 0, and starts it again on the data that it has left.
+                # with 0, and starts it again on the data that it has left, with a configuration
+                # file, a log file and a pid file given by their Windows paths.
                 (
                     "clickhouse.exe server",
-                    f"{wine_env} ./utils/windows-selftest/server.sh {server_dir} wine {build_dir}/programs/clickhouse.exe",
+                    f"{wine_env} ./utils/windows-selftest/server.sh"
+                    f" {server_dir} \"$({wine_env} winepath -w {server_dir})\""
+                    f" wine {build_dir}/programs/clickhouse.exe",
                 ),
             ]
             # Run all of them even after one fails: while the port is being brought up every

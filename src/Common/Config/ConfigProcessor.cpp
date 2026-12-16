@@ -1112,10 +1112,22 @@ void ConfigProcessor::savePreprocessedConfig(LoadedConfig & loaded_config, std::
         if (preprocessed_path.empty())
         {
             fs::path preprocessed_configs_path("preprocessed_configs/");
+            /// The name of the preprocessed file: the path of the config, relative to the directory of the main
+            /// config if it is under it, made a single name.
             auto new_path = loaded_config.config_path;
+#if defined(OS_WINDOWS)
+            /// `main_config_path` has `/` there as well, while the path of the config is as it was given.
+            std::replace(new_path.begin(), new_path.end(), '\\', '/');
+#endif
             if (new_path.starts_with(main_config_path))
                 new_path.erase(0, main_config_path.size());
             std::replace(new_path.begin(), new_path.end(), '/', '_');
+#if defined(OS_WINDOWS)
+            /// The colon of a drive. With it or with a backslash left in the name, the name is still a path, and an
+            /// absolute one (`D:/dir/config.xml`) replaces the directory that it is appended to below: the
+            /// preprocessed config was written over the config itself.
+            std::replace(new_path.begin(), new_path.end(), ':', '_');
+#endif
 
             /// If we have config file in YAML format, the preprocessed config will inherit .yaml extension
             /// but will contain config in XML format, so some tools like clickhouse extract-from-config won't work
