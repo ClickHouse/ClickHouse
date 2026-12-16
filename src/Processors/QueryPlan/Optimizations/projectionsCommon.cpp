@@ -67,6 +67,10 @@ std::expected<void, std::string> canUseProjectionForReadingStep(ReadFromMergeTre
     if (reading->getDistributedReadBucketCount() > 0)
         return std::unexpected("the read is part of a distributed plan");
 
+    /// The global row indexes of such a read are those of the rows of the table on the initiator.
+    if (reading->hasPartStartingOffsetsOfInitiator())
+        return std::unexpected("the read numbers its rows like the initiator");
+
     if (reading->isQueryWithFinal())
         return std::unexpected("the query uses FINAL");
 

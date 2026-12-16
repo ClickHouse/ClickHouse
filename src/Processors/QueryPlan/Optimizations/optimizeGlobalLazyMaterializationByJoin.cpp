@@ -27,6 +27,13 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 
+namespace DB::Setting
+{
+extern const SettingsBool force_index_by_date;
+extern const SettingsBool force_primary_key;
+extern const SettingsString force_data_skipping_indexes;
+}
+
 namespace DB::QueryPlanOptimizations
 {
 
@@ -133,11 +140,12 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
     if (auto reason = getReasonReadCannotBeDistributed(read, settings))
         return reject(reason->text);
 
-    /// A read of a projection numbers the rows of the projection parts.
-    if (settings.optimize_projection
-        && std::ranges::any_of(read->getStorageMetadata()->getProjections(),
-            [](const auto & projection) { return projection.type == ProjectionDescription::Type::Normal; }))
-        return reject("the table has a normal projection");
+    /// The read of the second pass has no filters, so a task that analyzes it again finds no condition on the indexes and
+    /// throws for these settings, although the read of the query passed their checks.
+    /// TODO: keep the conditions of the filters on the read of the second pass for the index analysis only.
+    if (const auto & query_settings = read->getContext()->getSettingsRef(); query_settings[Setting::force_primary_key]
+        || query_settings[Setting::force_index_by_date] || !query_settings[Setting::force_data_skipping_indexes].value.empty())
+        return reject("force_primary_key, force_index_by_date or force_data_skipping_indices");
 
     /// The names of the keys of the join.
     auto has_key_name = [](const Block & header)

@@ -846,6 +846,9 @@ public:
     /// read: a read that is not `FINAL` and exposes `_part_starting_offset`. A replica numbers the parts of its own
     /// snapshot otherwise, which can differ from the snapshot of the initiator.
     bool sendsPartStartingOffsets() const;
+    /// Worker side: whether the read numbers its rows with the starting offsets of the parts of the initiator, which are
+    /// offsets in the parts of the table, not of their projections.
+    bool hasPartStartingOffsetsOfInitiator() const { return part_starting_offsets_of_initiator.has_value(); }
     bool getEnableVerticalFinal() const { return enable_vertical_final; }
 
     /// Whether a FINAL read must merge parts within each partition independently instead of globally

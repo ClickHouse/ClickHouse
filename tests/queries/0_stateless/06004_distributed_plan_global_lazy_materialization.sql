@@ -15,6 +15,8 @@ DROP TABLE IF EXISTS t_dp_glm_mutation;
 DROP TABLE IF EXISTS t_dp_glm_conversion;
 DROP TABLE IF EXISTS t_dp_glm_clear;
 DROP TABLE IF EXISTS t_dp_glm_other;
+DROP TABLE IF EXISTS t_dp_glm_projection;
+DROP TABLE IF EXISTS t_dp_glm_forced;
 
 CREATE TABLE t_dp_glm (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
@@ -237,6 +239,38 @@ SELECT 'distributed IN plain', count(), sum(cityHash64(id, payload))
 FROM t_dp_glm_other WHERE (id, payload) IN (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10)
 SETTINGS make_distributed_plan = 1, distributed_plan_global_lazy_materialization = 0, log_comment = '06004_in_plain';
 
+SELECT '-- projections and forced indexes';
+-- A task does not serve a read that numbers its rows like the initiator from a projection, whose `_part_offset` is the
+-- offset in the projection part.
+CREATE TABLE t_dp_glm_projection (id UInt64, k UInt64, p String, PROJECTION by_k (SELECT id, k ORDER BY k))
+ENGINE = MergeTree ORDER BY id SETTINGS index_granularity = 256;
+INSERT INTO t_dp_glm_projection SELECT number, 20000 - number, toString(number) FROM numbers(20000);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, k, p FROM t_dp_glm_projection WHERE k <= 100 ORDER BY k LIMIT 5 SETTINGS make_distributed_plan = 1);
+SELECT 'local', groupArray(id), groupArray(k), groupArray(p)
+FROM (SELECT id, k, p FROM t_dp_glm_projection WHERE k <= 100 ORDER BY k LIMIT 5);
+SELECT 'distributed', groupArray(id), groupArray(k), groupArray(p)
+FROM (SELECT id, k, p FROM t_dp_glm_projection WHERE k <= 100 ORDER BY k LIMIT 5) SETTINGS make_distributed_plan = 1;
+SELECT 'distributed not bucketed', groupArray(id), groupArray(k), groupArray(p)
+FROM (SELECT id, k, p FROM t_dp_glm_projection WHERE k <= 100 ORDER BY k LIMIT 5)
+SETTINGS make_distributed_plan = 1, distributed_plan_max_rows_to_broadcast = 1000000;
+-- The read of the second pass has no condition on the indexes these settings require.
+CREATE TABLE t_dp_glm_forced (d Date, id UInt64, k UInt64, p String) ENGINE = MergeTree PARTITION BY d ORDER BY id
+SETTINGS index_granularity = 256;
+INSERT INTO t_dp_glm_forced SELECT toDate('2026-01-01') + number % 3, number, cityHash64(number), toString(number) FROM numbers(20000);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, p FROM t_dp_glm_forced WHERE id >= 19000 ORDER BY k LIMIT 5 SETTINGS make_distributed_plan = 1);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, p FROM t_dp_glm_forced WHERE id >= 19000 ORDER BY k LIMIT 5 SETTINGS make_distributed_plan = 1, force_primary_key = 1);
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
+FROM (EXPLAIN SELECT id, p FROM t_dp_glm_forced WHERE d = '2026-01-02' ORDER BY k LIMIT 5 SETTINGS make_distributed_plan = 1, force_index_by_date = 1);
+SELECT 'local', count(), sum(cityHash64(id, p)) FROM (SELECT id, p FROM t_dp_glm_forced WHERE id >= 19000 ORDER BY k LIMIT 5);
+SELECT 'distributed force_primary_key', count(), sum(cityHash64(id, p))
+FROM (SELECT id, p FROM t_dp_glm_forced WHERE id >= 19000 ORDER BY k LIMIT 5) SETTINGS make_distributed_plan = 1, force_primary_key = 1;
+SELECT 'local', count(), sum(cityHash64(id, p)) FROM (SELECT id, p FROM t_dp_glm_forced WHERE d = '2026-01-02' ORDER BY k LIMIT 5);
+SELECT 'distributed force_index_by_date', count(), sum(cityHash64(id, p))
+FROM (SELECT id, p FROM t_dp_glm_forced WHERE d = '2026-01-02' ORDER BY k LIMIT 5) SETTINGS make_distributed_plan = 1, force_index_by_date = 1;
+
 SELECT '-- part starting offsets';
 -- Every task numbers the rows like the initiator, in a bucketed read and in a read that is not split into buckets: the
 -- global row indexes of the table are 0 to 59999, whatever its parts are.
@@ -307,3 +341,5 @@ DROP TABLE t_dp_glm_mutation;
 DROP TABLE t_dp_glm_conversion;
 DROP TABLE t_dp_glm_clear;
 DROP TABLE t_dp_glm_other;
+DROP TABLE t_dp_glm_projection;
+DROP TABLE t_dp_glm_forced;
