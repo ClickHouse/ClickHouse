@@ -12,6 +12,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
+#include <base/wide_integer_to_string.h>
 
 #include <algorithm>
 #include <limits>
@@ -596,8 +597,9 @@ static std::optional<UInt64> findValueAboveInt64(PaddedSpan<const UInt64> data)
     return {};
 }
 
-template <typename T>
-static const ColumnVector<T> * getIntegerValues(const IColumn & column)
+/// The values of an integer argument, looking through a constant, `LowCardinality` and `Nullable`,
+/// and the null map of the `Nullable` (none if the column has no NULLs)
+static const IColumn & getIntegerArgumentValues(const IColumn & column, std::optional<NullMapView> & null_map)
 {
     const IColumn * values = &column;
     if (const auto * column_const = typeid_cast<const ColumnConst *>(values))
@@ -605,24 +607,78 @@ static const ColumnVector<T> * getIntegerValues(const IColumn & column)
     if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(values))
         values = column_low_cardinality->getDictionary().getNestedNotNullableColumn().get();
     if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(values))
+    {
+        null_map = column_nullable->tryGetNullMapData();
         values = &column_nullable->getNestedColumn();
-    return typeid_cast<const ColumnVector<T> *>(values);
+    }
+    return *values;
 }
 
-void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name)
+/// Includes the values under NULL
+template <typename T>
+static const ColumnVector<T> * getIntegerValues(const IColumn & column)
 {
-    /// Only UInt64 can exceed Int64, which `IColumn::getInt` returns: 2^63 or more would be read as a negative number
-    const auto * column_uint64 = getIntegerValues<UInt64>(column);
-    if (!column_uint64)
+    std::optional<NullMapView> null_map;
+    return typeid_cast<const ColumnVector<T> *>(&getIntegerArgumentValues(column, null_map));
+}
+
+/// The value of a row that is not NULL and lies outside the `Int64` range, to which `IColumn::getInt` narrows it.
+template <typename T>
+static std::optional<T> findValueOutsideInt64(PaddedSpan<const T> data, const std::optional<NullMapView> & null_map)
+{
+    if constexpr (std::is_same_v<T, UInt64>)
+    {
+        if (!null_map)
+            return findValueAboveInt64(data);
+    }
+
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        if (null_map && (*null_map)[i])
+            continue;
+        if (data[i] > static_cast<T>(std::numeric_limits<Int64>::max()))
+            return data[i];
+        if constexpr (is_signed_v<T>)
+        {
+            if (data[i] < static_cast<T>(std::numeric_limits<Int64>::min()))
+                return data[i];
+        }
+    }
+    return {};
+}
+
+template <typename T>
+static void checkValuesFitInt64(
+    const IColumn & values, const std::optional<NullMapView> & null_map, std::string_view function_name, std::string_view argument_name)
+{
+    const auto * column = typeid_cast<const ColumnVector<T> *>(&values);
+    if (!column)
         return;
 
-    if (const auto max_value = findValueAboveInt64(column_uint64->getData()))
+    if (const auto value = findValueOutsideInt64<T>(column->getData(), null_map))
         throw Exception(
             ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
             "The {} argument of function {} is out of range for Int64: {}",
             argument_name,
             function_name,
-            *max_value);
+            *value);
+}
+
+void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name)
+{
+    /// A function that handles NULLs itself (`arraySlice`) gets a `Nullable` argument: the values under NULL are not inputs.
+    std::optional<NullMapView> null_map;
+    const IColumn & values = getIntegerArgumentValues(column, null_map);
+
+    /// `IColumn::getInt` returns Int64: a UInt64 of 2^63 or more would be read as a negative number, and a wider
+    /// integer, which `arraySlice` and `arrayResize` accept, would lose its upper bits
+    checkValuesFitInt64<UInt64>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt128>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int128>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt256>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int256>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt512>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int512>(values, null_map, function_name, argument_name);
 }
 
 static bool canHoldValueOutsideInt64(const DataTypePtr & type)

@@ -189,8 +189,9 @@ public:
         return parent;
     }
 
-    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata.
-    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path)
+    /// Writes `sketches` as the Puffin file `path` and registers it in the `statistics` of the metadata, in place of the
+    /// parent snapshot's entry if `union_with_parent`.
+    void write(const SketchByFieldId & sketches, const Iceberg::IcebergPathFromMetadata & path, bool union_with_parent)
     {
         const Int64 snapshot_id = snapshot->getValue<Int64>(Iceberg::f_metadata_snapshot_id);
         /// Format version 1 has no sequence numbers.
@@ -219,13 +220,17 @@ public:
         statistics_entry->set(Iceberg::f_file_footer_size_in_bytes, footer_size);
         statistics_entry->set(Iceberg::f_blob_metadata, blob_metadata);
 
-        auto statistics_entries = metadata->getArray(Iceberg::f_statistics);
-        if (!statistics_entries)
+        const Int64 replaced_snapshot_id = union_with_parent ? snapshot->optValue<Int64>(Iceberg::f_parent_snapshot_id, -1) : -1;
+        const auto entries = metadata->getArray(Iceberg::f_statistics);
+        Poco::JSON::Array::Ptr statistics_entries = new Poco::JSON::Array;
+        for (unsigned i = 0; entries && i < entries->size(); ++i)
         {
-            statistics_entries = new Poco::JSON::Array;
-            metadata->set(Iceberg::f_statistics, statistics_entries);
+            const auto entry = entries->getObject(i);
+            if (entry->getValue<Int64>(Iceberg::f_metadata_snapshot_id) != replaced_snapshot_id)
+                statistics_entries->add(entry);
         }
         statistics_entries->add(statistics_entry);
+        metadata->set(Iceberg::f_statistics, statistics_entries);
     }
 
 private:
@@ -403,7 +408,7 @@ std::optional<String> writeStatisticsNdv(
 
         const auto path = generator.generateStatisticsFileName(snapshot_id);
         statistics_file_path = resolver.resolve(path);
-        snapshot_statistics.write(sketches, path);
+        snapshot_statistics.write(sketches, path, union_with_parent);
         LOG_DEBUG(log, "Snapshot {}: wrote statistics file {} with {} columns", snapshot_id, statistics_file_path, sketches.size());
         return statistics_file_path;
     }
