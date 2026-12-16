@@ -63,6 +63,7 @@ $CLICKHOUSE_CLIENT -q "
 
 $CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT multi_src_dist.x FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
 $CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(x)) FROM dst_local"
+$CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
 
 # A lambda argument named like the source table keeps the parallel mode when the destination has no sharding key
 $CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT arraySum(arrayMap(multi_src_dist -> multi_src_dist.x, [tuple(42) :: Tuple(x UInt64)])) FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
