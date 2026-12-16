@@ -426,33 +426,22 @@ public:
     /// Not `= default`: `ALPCodecEncoder<T>()` would then zero the block buffers for every chunk
     ALPCodecEncoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
 
-    UInt32 encode(const char * source, const UInt32 source_size, char * dest)
+    /// Encodes the blocks with the candidates of `estimateParamCandidates`. Returns the size of the output.
+    UInt32 encodeBlocks(const char * source, UInt32 float_count, char * dest)
     {
-        if (source_size % sizeof(T) != 0)
-            throw Exception(
-                ErrorCodes::CANNOT_COMPRESS, "Cannot compress with ALP codec, data size {} is not aligned to {}", source_size, sizeof(T));
+        const char * dest_start = dest;
 
-        const UInt32 float_count = source_size / sizeof(T);
+        while (float_count >= ALP_BLOCK_MAX_FLOAT_COUNT)
+        {
+            dest = encodeBlock(source, ALP_BLOCK_MAX_FLOAT_COUNT, dest);
+            source += ALP_BLOCK_MAX_FLOAT_COUNT * sizeof(T);
+            float_count -= ALP_BLOCK_MAX_FLOAT_COUNT;
+        }
 
-        estimateParamCandidates(source, float_count, false);
+        if (float_count > 0)
+            dest = encodeBlock(source, static_cast<UInt16>(float_count), dest);
 
-        return encodeBlocks(source, float_count, dest);
-    }
-
-    bool tryEncodeWithAuto(const char * source, const UInt32 source_size, char * dest, UInt32 & encoded_size)
-    {
-        if (source_size % sizeof(T) != 0)
-            throw Exception(
-                ErrorCodes::CANNOT_COMPRESS, "Cannot compress with ALP codec, data size {} is not aligned to {}", source_size, sizeof(T));
-
-        const UInt32 float_count = source_size / sizeof(T);
-
-        if (!estimateParamCandidates(source, float_count, true))
-            return false;
-
-        encoded_size = encodeBlocks(source, float_count, dest);
-
-        return true;
+        return static_cast<UInt32>(dest - dest_start);
     }
 
 private:
@@ -495,23 +484,6 @@ private:
     /// are overwritten by `encodeBlockToState` before being read. Default-initialization here would
     /// zero them on every chunk on the compression hot path; skip it deliberately.
     BlockState block; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
-
-    UInt32 encodeBlocks(const char * source, UInt32 float_count, char * dest)
-    {
-        const char * dest_start = dest;
-
-        while (float_count >= ALP_BLOCK_MAX_FLOAT_COUNT)
-        {
-            dest = encodeBlock(source, ALP_BLOCK_MAX_FLOAT_COUNT, dest);
-            source += ALP_BLOCK_MAX_FLOAT_COUNT * sizeof(T);
-            float_count -= ALP_BLOCK_MAX_FLOAT_COUNT;
-        }
-
-        if (float_count > 0)
-            dest = encodeBlock(source, static_cast<UInt16>(float_count), dest);
-
-        return static_cast<UInt32>(dest - dest_start);
-    }
 
     char * encodeBlock(const char * source, const UInt16 float_count, char * dest)
     {
@@ -642,7 +614,10 @@ private:
         return best_params;
     }
 
-    bool estimateParamCandidates(const char * source, const UInt32 float_count, bool is_auto_mode)
+public:
+    /// Selects the (exponent, fraction) candidates for `encodeBlocks` from samples of the data.
+    /// Returns false if `STD` is estimated to need too many bits per value: `AUTO` leaves such data to `RD`.
+    bool estimateParamCandidates(const char * source, const UInt32 float_count)
     {
         struct Estimation
         {
@@ -722,9 +697,6 @@ private:
                 estimations[estimation_count++] = best_estimation;
         }
 
-        if (is_auto_mode && best_size > ALPFloatTraits<T>::RD_SIZE_THRESHOLD_LIMIT)
-            return false;
-
         /// Sort estimations by occurred times desc, exponent asc, fraction asc
         std::sort(
             estimations.begin(),
@@ -745,9 +717,10 @@ private:
         for (UInt32 i = 0; i < param_candidate_count; ++i)
             param_candidates[i] = estimations[i].params;
 
-        return true;
+        return best_size <= ALPFloatTraits<T>::RD_SIZE_THRESHOLD_LIMIT;
     }
 
+private:
     /// NaN is skipped
     static Float64 maxMagnitude(const T * const source, const UInt32 float_count)
     {
@@ -1061,17 +1034,8 @@ class ALPRDCodecEncoder
 public:
     ALPRDCodecEncoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
 
-    UInt32 encode(const char * source, const UInt32 source_size, char * dest)
+    UInt32 encode(const char * source, UInt32 float_count, char * dest)
     {
-        if (source_size % sizeof(T) != 0)
-            throw Exception(
-                ErrorCodes::CANNOT_COMPRESS,
-                "Cannot compress with ALP(RD) codec, data size {} is not aligned to {}",
-                source_size,
-                sizeof(T));
-
-        UInt32 float_count = source_size / sizeof(T);
-
         const char * dest_start = dest;
 
         estimateDictParams(source, float_count);
@@ -1511,19 +1475,24 @@ UInt32 compressDataForType(CompressionCodecALP::Variant variant, const char * so
 {
     using Variant = CompressionCodecALP::Variant;
 
-    if (variant == Variant::STD)
-        return ALPCodecEncoder<T>().encode(source, source_size, dest);
+    if (source_size % sizeof(T) != 0)
+        throw Exception(
+            ErrorCodes::CANNOT_COMPRESS, "Cannot compress with ALP codec, data size {} is not aligned to {}", source_size, sizeof(T));
 
-    if (variant == Variant::DEFAULT || variant == Variant::AUTO)
+    const UInt32 float_count = source_size / sizeof(T);
+
+    if (variant == Variant::STD || variant == Variant::DEFAULT || variant == Variant::AUTO)
     {
-        if (UInt32 dest_size = 0; ALPCodecEncoder<T>().tryEncodeWithAuto(source, source_size, dest, dest_size))
-            return dest_size;
+        ALPCodecEncoder<T> encoder;
+        /// `AUTO` leaves the data to `RD` if `STD` is estimated to need too many bits per value
+        if (encoder.estimateParamCandidates(source, float_count) || variant == Variant::STD)
+            return encoder.encodeBlocks(source, float_count, dest);
     }
     else if (variant != Variant::RD)
         throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported variant {}", variant);
 
     is_rd = true;
-    return ALPRDCodecEncoder<T>().encode(source, source_size, dest);
+    return ALPRDCodecEncoder<T>().encode(source, float_count, dest);
 }
 
 }
