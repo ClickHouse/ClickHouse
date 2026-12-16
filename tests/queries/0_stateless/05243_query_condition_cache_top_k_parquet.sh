@@ -157,10 +157,13 @@ echo "--- the order of the files"
 # descending, so each read reads one row group. With a stream per file the pass does not run and the files are read in
 # the order of the directory listing, which matches at most one of the two. The key must not depend on the order, so
 # both reads without the pass reuse the entries.
+# With the page index the reader skips the pages of a row group it started before the threshold was set; without it the
+# TopN filter reads their rows, and they count as read.
 inserts=""
 for j in 1 2 3 4; do
     inserts+="INSERT INTO FUNCTION file('${DATA_DIR}_order/f_$j.parquet') SELECT number + $(((4 - j) * 10000)) AS k,
-        leftPad(toString(k), 5, '0') AS s FROM numbers(5000) SETTINGS output_format_parquet_row_group_size = 1000, engine_file_truncate_on_insert = 1;"
+        leftPad(toString(k), 5, '0') AS s FROM numbers(5000)
+        SETTINGS output_format_parquet_row_group_size = 1000, output_format_parquet_write_page_index = 1, engine_file_truncate_on_insert = 1;"
 done
 ${CLICKHOUSE_CLIENT} --query "$inserts"
 touch -d '2020-01-01 00:00:00' "${USER_FILES_PATH}/${DATA_DIR}_order"/*.parquet
@@ -185,7 +188,7 @@ STRING_ORDER="SELECT k FROM file('${DATA_DIR}_order/*.parquet', Parquet, 'k UInt
     WHERE cityHash64(k) = cityHash64(toUInt64(0)) ORDER BY s LIMIT 3"
 STRING_SETTINGS="${ORDER_SETTINGS} = 1, use_query_condition_cache_for_top_k = 0,
     use_top_k_dynamic_filtering_for_variable_length_types = 0, query_plan_optimize_lazy_materialization = 0,
-    optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1"
+    optimize_move_to_prewhere = 1"
 run string_asc_pass "${STRING_ORDER}" "${STRING_SETTINGS}"
 run string_asc_pass_rerun "${STRING_ORDER}" "${STRING_SETTINGS}"
 events order_asc_pass order_asc_no_pass order_desc_pass order_desc_no_pass
