@@ -57,7 +57,7 @@ ts = [threading.Thread(target=worker, args=(c,)) for c in range(1, 11)]
 for t in ts: t.start()
 peak = 0; load_rss = []
 while any(t.is_alive() for t in ts):
-    time.sleep(1); r = srv.stats().get('VmRSS', 0); peak = max(peak, r); load_rss.append(r)
+    time.sleep(1); r = srv.stats(rollup=False).get('VmRSS', 0); peak = max(peak, r); load_rss.append(r)
 for t in ts: t.join()
 if mode == '1':
     apply_khuge()

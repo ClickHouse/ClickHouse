@@ -110,9 +110,11 @@ was sampled, see below). `bench.py` runs a discarded test first.
 During a QPS test `bench.py` takes a sample of the memory of the server once per second, and until 2026-12-16 a
 sample included a read of `/proc/<pid>/smaps_rollup` (for `AnonHugePages`). The kernel answers it by walking all the
 mappings of the process with the lock of its address space held for reading. ClickHouse does not read this file. The
-hot runs, the load and the sequential runs were never sampled. `"no_rollup": true` in a variant or `BENCH_NO_ROLLUP=1`
-leaves the read out. The QPS columns above are of tests without it: the run of the patched allocators had no sampled
-test at all, the run of the stock allocators had every second test sampled.
+hot runs, the load and the sequential runs were never sampled. Now the sampler leaves the read out, unless a variant
+has `"sample_rollup": true` or `BENCH_SAMPLE_ROLLUP=1` is set, to measure what such a reader costs. The QPS columns
+above are of tests without it (`"no_rollup": true`, `BENCH_NO_ROLLUP=1`: no read at all, also not before and after a
+test): the run of the patched allocators had no sampled test, the run of the stock allocators had every second test
+sampled.
 
 The same binary with and without the read in one run, the order rotated between the rounds (QPS; 3 rounds of 60 s
 for the patched allocators with 10 connections, 2 rounds otherwise; fibmalloc without its last two gates; the tuned
@@ -189,7 +191,7 @@ writes `/work/results/<run>.jsonl`.
 |---|---|
 | `setup.sh <builder image tag>`, `checkout.sh <ref> <sha>`, `data.sh` | one-time setup of a machine: packages and the builder image, a shallow checkout with submodules into `/work/ch`, the ClickBench Parquet files into `/work/data` |
 | `build.sh <name> [cmake arguments]` | configure and build a variant inside the `clickhouse/binary-builder` image |
-| `bench.py --run <run> --variants a,b --tests seq,hot,qps,qpsh,load` | the tests; variants (a binary, an environment, a command to start the server with, such as `numactl`) are in `variants.json` and `variants.d/*.json`; the order of the variants is rotated between the rounds; `--clean-logs` drops the system log tables before every test, otherwise the startup time grows with every restart and the cold runs of later variants are slower; a discarded QPS test is run before the first one; `"no_rollup": true` in a variant (or `BENCH_NO_ROLLUP=1`) keeps the once-per-second memory sampler away from `/proc/<pid>/smaps_rollup` (see "The memory sampler") |
+| `bench.py --run <run> --variants a,b --tests seq,hot,qps,qpsh,load` | the tests; variants (a binary, an environment, a command to start the server with, such as `numactl`) are in `variants.json` and `variants.d/*.json`; the order of the variants is rotated between the rounds; `--clean-logs` drops the system log tables before every test, otherwise the startup time grows with every restart and the cold runs of later variants are slower; a discarded QPS test is run before the first one; the once-per-second memory sampler of a QPS test reads `/proc/<pid>/smaps_rollup` only with `"sample_rollup": true` in a variant or `BENCH_SAMPLE_ROLLUP=1` (see "The memory sampler"); `"no_rollup": true` or `BENCH_NO_ROLLUP=1` also leaves out the reads before and after a test |
 | `report.py --run <run>` | sums, geometric means of ratios, QPS, CPU time, page faults, RSS; leaves out the first QPS test of a run recorded without the discarded test |
 | `idle.py <variant> <label>` | memory of an idle server after a load; `KHUGE_FAST=1` makes khugepaged scan the process continuously, `KHUGE_MAX_PTES_NONE=0` sets its threshold for the time of the test |
 | `profq.py`, `aview.py`, `acmp.py` | a system-wide profile of the QPS test with hardware counters, and a comparison of two profiles by symbol |

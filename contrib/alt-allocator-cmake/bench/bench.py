@@ -110,8 +110,8 @@ class Server:
             time.sleep(0.05)
         self.startup = time.time() - t0
 
-    def stats(self):
-        """Peak RSS, CPU time and page faults of the server process so far."""
+    def stats(self, rollup=True):
+        """Peak RSS, CPU time and page faults of the server process so far; with `rollup`, also its transparent huge pages."""
         s = {}
         try:
             for line in open(f'/proc/{self.pid}/status'):
@@ -126,10 +126,11 @@ class Server:
             s['majflt'] = int(f[9])
             s['utime'] = int(f[11]) / tck
             s['stime'] = int(f[12]) / tck
-            # The walk of `smaps_rollup` takes the address-space lock of the server for reading and waits behind every
-            # mapping call. BENCH_NO_ROLLUP=1, or "no_rollup": true in a variant, skips it, to measure what the once-per-second
-            # sampling itself costs (the same binary with and without it in one run).
-            if not (os.environ.get('BENCH_NO_ROLLUP') or variants[self.variant].get('no_rollup')):
+            # The walk of `smaps_rollup` takes the address-space lock of the server for reading, for 0.3 to 3 s under a load,
+            # and changes the QPS by up to 20% (see "The memory sampler" in the README). So it is read before and after a
+            # test, and not by the sampler during it (`sample_rollup`). BENCH_NO_ROLLUP=1, or "no_rollup": true in a variant,
+            # leaves out every read.
+            if rollup and not (os.environ.get('BENCH_NO_ROLLUP') or variants[self.variant].get('no_rollup')):
                 thp = 0
                 for line in open(f'/proc/{self.pid}/smaps_rollup'):
                     if line.startswith('AnonHugePages:'):
@@ -235,9 +236,16 @@ def permutation(conn, nq, seed='clickbench'):
     return xs
 
 
+def sample_rollup(variant):
+    """Whether the sampler of a QPS test reads `smaps_rollup` too, as it always did until 2026-12-16: only on request
+    (BENCH_SAMPLE_ROLLUP=1, or "sample_rollup": true in a variant), to measure what such a reader costs the server."""
+    return bool(os.environ.get('BENCH_SAMPLE_ROLLUP') or variants[variant].get('sample_rollup'))
+
+
 def sample_server(srv, stop_event, samples, period=1.0):
+    rollup = sample_rollup(srv.variant)
     while not stop_event.wait(period):
-        st = srv.stats()
+        st = srv.stats(rollup=rollup)
         samples.append((time.time(), st.get('VmRSS', 0), st.get('utime', 0), st.get('stime', 0)))
 
 
@@ -309,6 +317,7 @@ def test_qps(variant, rnd, store, conns=10, duration=600, cold=True, use_http=Fa
           'rss_avg_kb': sum(rss) // len(rss), 'rss_max_kb': max(rss), 'hwm_kb': st1.get('VmHWM'),
           'utime': round(st1.get('utime', 0) - st0.get('utime', 0), 2), 'stime': round(st1.get('stime', 0) - st0.get('stime', 0), 2),
           'minflt': st1.get('minflt', 0) - st0.get('minflt', 0), 'thp_kb': st1.get('AnonHugePages'),
+          'sampled_rollup': sample_rollup(variant) and st1.get('AnonHugePages') is not None,
           'per_q': [[n, round(s, 3)] for n, s in per_q]})
 
 
