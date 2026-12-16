@@ -248,6 +248,13 @@ uint64_t KeeperLogStore::last_durable_index()
     return changelog.lastDurableIndex();
 }
 
+void KeeperLogStore::waitAllLogsDurable()
+{
+    /// Uses only the durability state of `Changelog`, which has its own mutex. Without `changelog_lock`,
+    /// other threads can append and request the flush during the wait.
+    TSA_SUPPRESS_WARNING_FOR_WRITE(changelog).waitAllLogsDurable();
+}
+
 void KeeperLogStore::setRaftServer(const nuraft::ptr<nuraft::raft_server> & raft_server)
 {
     ProfiledExclusiveLock lock(changelog_lock, ProfileEvents::KeeperChangelogLockWaitMicroseconds);

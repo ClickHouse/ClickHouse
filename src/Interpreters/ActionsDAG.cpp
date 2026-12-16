@@ -5238,7 +5238,11 @@ const ActionsDAG::Node * FindOriginalNodeForOutputName::find(const String & outp
 
 
 static void serializeCapture(
-    const LambdaCapture & capture, WriteBuffer & out, const SerializedSetsRegistry & registry, const Block * input_header)
+    const LambdaCapture & capture,
+    WriteBuffer & out,
+    DataTypeBinaryEncodingVersion type_encoding_version,
+    const SerializedSetsRegistry & registry,
+    const Block * input_header)
 {
     /// `return_name` and the captured names are composed by `calculateActionNodeName`, so they carry the
     /// analyzer's table qualifiers: a lambda capturing `__table1.a` in one plan build captures
@@ -5256,7 +5260,7 @@ static void serializeCapture(
     };
 
     write_name(capture.return_name);
-    encodeDataType(capture.return_type, out);
+    encodeDataType(capture.return_type, out, type_encoding_version);
 
     writeVarUInt(capture.captured_names.size(), out);
     for (const auto & name : capture.captured_names)
@@ -5264,13 +5268,13 @@ static void serializeCapture(
 
     writeVarUInt(capture.captured_types.size(), out);
     for (const auto & type : capture.captured_types)
-        encodeDataType(type, out);
+        encodeDataType(type, out, type_encoding_version);
 
     writeVarUInt(capture.lambda_arguments.size(), out);
     for (const auto & item : capture.lambda_arguments)
     {
         writeStringBinary(item.name, out);
-        encodeDataType(item.type, out);
+        encodeDataType(item.type, out, type_encoding_version);
     }
 }
 
@@ -5334,6 +5338,7 @@ static void serializeConstant(
     const IDataType & type,
     const IColumn & value,
     WriteBuffer & out,
+    ActionsDAGSerializationVersion version,
     SerializedSetsRegistry & registry,
     const Block * input_header)
 {
@@ -5399,15 +5404,15 @@ static void serializeConstant(
         /// the same header as the step whose payload this constant belongs to, so it is identified the same
         /// way too. Without the header a capture of `__table1.id` and one of `__table2.id` normalize onto
         /// one name and two different higher-order filters share a statistics entry.
-        serializeCapture(function_expression->getCapture(), out, registry, input_header);
-        function_expression->getAcionsDAG().serialize(out, registry, input_header);
+        serializeCapture(function_expression->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
+        function_expression->getAcionsDAG().serializeNodes(out, version, registry, input_header);
 
         const auto & captured_columns = column_function->getCapturedColumns();
         writeVarUInt(captured_columns.size(), out);
         for (const auto & captured_column : captured_columns)
         {
-            encodeDataType(captured_column.type, out);
-            serializeConstant(*captured_column.type, *captured_column.column, out, registry, input_header);
+            encodeDataType(captured_column.type, out, version.dataTypeEncodingVersion());
+            serializeConstant(*captured_column.type, *captured_column.column, out, version, registry, input_header);
         }
 
         return;
@@ -5560,6 +5565,7 @@ static void checkActionsDAGDeserializationDepth(size_t nesting_depth)
 static ColumnConst::Ptr deserializeConstant(
     const IDataType & type,
     ReadBuffer & in,
+    ActionsDAGSerializationVersion version,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
     size_t max_type_complexity,
@@ -5587,7 +5593,7 @@ static ColumnConst::Ptr deserializeConstant(
     {
         LambdaCapture capture;
         deserializeCapture(capture, in, type, max_type_complexity);
-        auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity, nesting_depth + 1);
+        auto capture_dag = ActionsDAG::deserializeNodes(in, version, registry, context, max_type_complexity, nesting_depth + 1);
         checkDeserializedLambda(capture_dag, capture, type);
 
         UInt64 num_captured_columns = 0;
@@ -5601,7 +5607,8 @@ static ColumnConst::Ptr deserializeConstant(
             auto & captured_column = captured_columns[i];
             captured_column.type = decodeDataType(in, max_type_complexity);
             checkDeserializedLambdaCapturedColumnType(capture, i, *captured_column.type);
-            captured_column.column = deserializeConstant(*captured_column.type, in, registry, context, max_type_complexity, nesting_depth + 1);
+            captured_column.column
+                = deserializeConstant(*captured_column.type, in, version, registry, context, max_type_complexity, nesting_depth + 1);
             /// `deserializeConstant` returns size-0 ColumnConsts to match the DAG node invariant,
             /// but a `ColumnFunction` requires its captured columns to share its `elements_size`
             /// (1 below) — `ColumnFunction::replicate` calls `replicate(offsets)` on each capture,
@@ -5646,8 +5653,25 @@ std::vector<const ActionsDAG::Node *> ActionsDAG::getIdToNode() const
     return std::ranges::to<std::vector>(nodes | std::views::transform([](const auto & node) { return &node; }));
 }
 
-/// A layout change bumps `DBMS_QUERY_PLAN_SERIALIZATION_VERSION`: many steps write a DAG, so no step version covers it.
-void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header) const
+/// A layout change bumps `DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`, and each container that can carry the new layout chooses
+/// it from its own version: for a query plan, from a new `DBMS_QUERY_PLAN_SERIALIZATION_VERSION` (see
+/// `QueryPlanSerializationVersion::actionsDAGVersion`). Many steps write a DAG, so no step version covers it.
+void ActionsDAG::serialize(
+    WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
+{
+    if (version.get() > ActionsDAGSerializationVersion::max)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "ActionsDAG serialization version {} is not supported. The last supported version is {}",
+            version, ActionsDAGSerializationVersion::max);
+
+    if (version.isVersioned())
+        writeVarUInt(version.get(), out);
+
+    serializeNodes(out, version, registry, input_header);
+}
+
+void ActionsDAG::serializeNodes(
+    WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const
 {
     size_t nodes_size = nodes.size();
     writeVarUInt(nodes_size, out);
@@ -5683,7 +5707,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
         }
         else
             writeStringBinary(node.result_name, out);
-        encodeDataType(node.result_type, out);
+        encodeDataType(node.result_type, out, version.dataTypeEncodingVersion());
 
         if (write_as_column)
             writeVarUInt(0, out);
@@ -5737,7 +5761,7 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
                 = !node.is_runtime_filter_id && (isConstantValueInCacheKey(node) || WhichDataType(node.result_type).isSet());
             if (!registry.for_cache_key || serialize_constant)
             {
-                serializeConstant(*node.result_type, *node.column, out, registry, input_header);
+                serializeConstant(*node.result_type, *node.column, out, version, registry, input_header);
             }
             else if (!node.is_runtime_filter_id && registry.for_autopr_plan_matching)
             {
@@ -5773,8 +5797,8 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
             }
             if (function_capture)
             {
-                serializeCapture(function_capture->getCapture(), out, registry, input_header);
-                function_capture->getAcionsDAG().serialize(out, registry, input_header);
+                serializeCapture(function_capture->getCapture(), out, version.dataTypeEncodingVersion(), registry, input_header);
+                function_capture->getAcionsDAG().serializeNodes(out, version, registry, input_header);
             }
         }
         else if (type == ActionType::ARRAY_JOIN)
@@ -5798,6 +5822,32 @@ void ActionsDAG::serialize(WriteBuffer & out, SerializedSetsRegistry & registry,
 
 ActionsDAG ActionsDAG::deserialize(
     ReadBuffer & in,
+    ActionsDAGSerializationVersion version,
+    DeserializedSetsRegistry & registry,
+    const ContextPtr & context,
+    size_t max_type_complexity)
+{
+    if (version.get() > ActionsDAGSerializationVersion::max)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "ActionsDAG serialization version {} is not supported. The last supported version is {}",
+            version, ActionsDAGSerializationVersion::max);
+
+    if (!version.isVersioned())
+        return deserializeNodes(in, version, registry, context, max_type_complexity, 0);
+
+    UInt64 stream_version = 0;
+    readVarUInt(stream_version, in);
+    if (stream_version == 0 || stream_version > version.get())
+        throw Exception(ErrorCodes::INCORRECT_DATA,
+            "Serialized ActionsDAG has version {}, but its container allows versions from 1 to {}",
+            stream_version, version);
+
+    return deserializeNodes(in, ActionsDAGSerializationVersion(stream_version), registry, context, max_type_complexity, 0);
+}
+
+ActionsDAG ActionsDAG::deserializeNodes(
+    ReadBuffer & in,
+    ActionsDAGSerializationVersion version,
     DeserializedSetsRegistry & registry,
     const ContextPtr & context,
     size_t max_type_complexity,
@@ -5868,7 +5918,7 @@ ActionsDAG ActionsDAG::deserialize(
             if ((column_flags & 2) == 0)
                 node.is_deterministic_constant = false;
 
-            node.column = deserializeConstant(*node.result_type, in, registry, context, max_type_complexity, nesting_depth);
+            node.column = deserializeConstant(*node.result_type, in, version, registry, context, max_type_complexity, nesting_depth);
         }
 
         if (node.type == ActionType::INPUT)
@@ -5922,7 +5972,7 @@ ActionsDAG ActionsDAG::deserialize(
             {
                 LambdaCapture capture;
                 deserializeCapture(capture, in, *node.result_type, max_type_complexity);
-                auto capture_dag = ActionsDAG::deserialize(in, registry, context, max_type_complexity, nesting_depth + 1);
+                auto capture_dag = ActionsDAG::deserializeNodes(in, version, registry, context, max_type_complexity, nesting_depth + 1);
                 checkDeserializedLambda(capture_dag, capture, *node.result_type);
 
                 checkDeserializedLambdaCapturedColumnsCount(capture, arguments.size());
