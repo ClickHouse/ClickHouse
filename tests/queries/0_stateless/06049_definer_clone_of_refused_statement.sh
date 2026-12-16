@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 db=${CLICKHOUSE_DATABASE}
 memory_db="${CLICKHOUSE_DATABASE}_memory"
 p="u_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-users="engine missing_source mv rmv rmv_grants mv_inner attach attach_validate attach_detached exists if_not_exists alter_engine alter_missing twice rmv_untracked view alter refreshable superseded final untracked untracked_alter partial on_cluster alter_on_cluster handler invoker alter_invoker"
+users="engine missing_source mv rmv rmv_grants mv_inner attach attach_validate attach_detached exists if_not_exists invoker_exists invoker_failed invoker_replace alter_engine alter_missing alter_invoker_missing twice rmv_untracked view alter refreshable superseded final untracked untracked_alter partial partial_invoker on_cluster alter_on_cluster handler invoker invoker_replaced invoker_temporary alter_invoker"
 
 clones()
 {
@@ -22,7 +22,7 @@ clones()
 error()
 {
     local code
-    code=$(${CLICKHOUSE_CLIENT} -q "$1" 2>&1 | grep -o -m1 -E '\([A-Z_]+\)' | tr -d '()')
+    code=$(${CLICKHOUSE_CLIENT} "${@:2}" -q "$1" 2>&1 | grep -o -m1 -E '\([A-Z_]+\)' | tr -d '()')
     echo "${code:-OK}"
 }
 
@@ -35,6 +35,8 @@ ${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON Memory TO ${p}_refreshable"
 ${CLICKHOUSE_CLIENT} <<EOF
 CREATE TABLE $db.t (x Int32) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE $db.t_log (x String) ENGINE = Log;
+CREATE TABLE $db.replaced (x Int32) ENGINE = MergeTree ORDER BY x;
+INSERT INTO $db.replaced VALUES (1);
 CREATE TABLE $db.detached (x Int32) ENGINE = Memory;
 DETACH TABLE $db.detached;
 CREATE VIEW $db.v AS SELECT 1 AS x;
@@ -44,6 +46,7 @@ CREATE VIEW $db.v_invoker AS SELECT 1 AS x;
 CREATE DATABASE $memory_db ENGINE = Memory;
 CREATE VIEW $memory_db.v AS SELECT 1 AS x;
 CREATE VIEW $memory_db.v3 AS SELECT 1 AS x;
+CREATE VIEW $memory_db.v4 AS SELECT 1 AS x;
 EOF
 
 echo "-- failed statements"
@@ -58,8 +61,12 @@ error "ATTACH MATERIALIZED VIEW $db.mv_attach UUID '$(${CLICKHOUSE_CLIENT} -q "S
 error "ATTACH VIEW $db.detached UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")' (x Int32) DEFINER = ${p}_attach_detached SQL SECURITY DEFINER AS SELECT 1 AS x"
 error "CREATE VIEW $db.v DEFINER = ${p}_exists SQL SECURITY DEFINER AS SELECT 1 AS x"
 error "CREATE VIEW IF NOT EXISTS $db.v DEFINER = ${p}_if_not_exists SQL SECURITY DEFINER AS SELECT 1 AS x"
+error "CREATE VIEW IF NOT EXISTS $db.v DEFINER = ${p}_invoker_exists SQL SECURITY INVOKER AS SELECT 1 AS x"
+error "CREATE VIEW $db.v6 DEFINER = ${p}_invoker_failed SQL SECURITY INVOKER AS SELECT * FROM $db.missing"
+error "CREATE OR REPLACE VIEW $db.replaced DEFINER = ${p}_invoker_replace SQL SECURITY INVOKER AS SELECT 1 AS x" --max_table_size_to_drop 1
 error "ALTER TABLE $db.t MODIFY SQL SECURITY DEFINER DEFINER = ${p}_alter_engine"
 error "ALTER TABLE $db.missing MODIFY SQL SECURITY DEFINER DEFINER = ${p}_alter_missing"
+error "ALTER TABLE $db.missing MODIFY SQL SECURITY INVOKER DEFINER = ${p}_alter_invoker_missing"
 error "ALTER TABLE $db.t MODIFY SQL SECURITY DEFINER DEFINER = ${p}_twice, MODIFY SQL SECURITY DEFINER DEFINER = ${p}_twice"
 error "CREATE MATERIALIZED VIEW $memory_db.rmv REFRESH EVERY 1 YEAR ENGINE = Memory EMPTY DEFINER = ${p}_rmv_untracked SQL SECURITY DEFINER AS SELECT 1 AS x"
 clones
@@ -77,6 +84,8 @@ ALTER TABLE $db.v_on_cluster ON CLUSTER test_shard_localhost MODIFY SQL SECURITY
 CREATE HANDLER h_${p} URL '/${p}' DEFINER = ${p}_handler SQL SECURITY DEFINER AS SELECT 1;
 CREATE VIEW $db.invoker DEFINER = ${p}_invoker SQL SECURITY INVOKER AS SELECT 1 AS x;
 CREATE VIEW $db.invoker_replayed DEFINER = \`${p}_invoker:definer\` SQL SECURITY INVOKER AS SELECT 1 AS x;
+CREATE OR REPLACE VIEW $db.invoker_replaced DEFINER = ${p}_invoker_replaced SQL SECURITY INVOKER AS SELECT 1 AS x;
+CREATE TEMPORARY VIEW invoker_temporary DEFINER = ${p}_invoker_temporary SQL SECURITY INVOKER AS SELECT 1 AS x;
 ALTER TABLE $db.v_invoker MODIFY SQL SECURITY DEFINER DEFINER = ${p}_alter_invoker, MODIFY SQL SECURITY INVOKER DEFINER = ${p}_alter_invoker;
 SYSTEM REFRESH VIEW $db.rmv;
 SYSTEM WAIT VIEW $db.rmv;
@@ -88,13 +97,15 @@ echo "-- a partly applied ALTER keeps the clone its view refers to"
 error "ALTER TABLE $memory_db.v3 MODIFY SQL SECURITY DEFINER DEFINER = ${p}_partial, UPDATE x = 1 WHERE 1"
 ${CLICKHOUSE_CLIENT} -q "SELECT countSubstrings(create_table_query, '${p}_partial:definer') > 0, (SELECT count() FROM system.users WHERE name = '${p}_partial:definer') FROM system.tables WHERE database = '$memory_db' AND name = 'v3'"
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $memory_db.v3"
+error "ALTER TABLE $memory_db.v4 MODIFY SQL SECURITY INVOKER DEFINER = ${p}_partial_invoker, UPDATE x = 1 WHERE 1"
+${CLICKHOUSE_CLIENT} -q "SELECT countSubstrings(create_table_query, '${p}_partial_invoker:definer') > 0, (SELECT count() FROM system.users WHERE name = '${p}_partial_invoker:definer') FROM system.tables WHERE database = '$memory_db' AND name = 'v4'"
 
 echo "-- a failed statement keeps a clone that an object refers to"
 error "CREATE VIEW $db.v5 DEFINER = ${p}_view SQL SECURITY DEFINER AS SELECT * FROM $db.missing"
 ${CLICKHOUSE_CLIENT} -q "SELECT x FROM $db.view"
 
 echo "-- dropping the objects collects their clones, as before"
-${CLICKHOUSE_CLIENT} -q "DROP TABLE $db.view, $db.v, $db.v2, $db.rmv, $db.on_cluster, $db.v_on_cluster, $db.invoker, $db.invoker_replayed, $db.v_invoker"
+${CLICKHOUSE_CLIENT} -q "DROP TABLE $db.view, $db.v, $db.v2, $db.rmv, $db.on_cluster, $db.v_on_cluster, $db.invoker, $db.invoker_replayed, $db.invoker_replaced, $db.v_invoker"
 ${CLICKHOUSE_CLIENT} -q "DROP HANDLER h_${p}"
 clones
 

@@ -2645,6 +2645,15 @@ void releaseQueryStorageSnapshots(const ContextPtr & context)
     }
 }
 
+/// The definer of an object that is not `SQL SECURITY DEFINER`, which does not register it.
+std::optional<String> getUntrackedDefiner(const ASTCreateQuery & create)
+{
+    const auto * sql_security = create.sql_security ? create.sql_security->as<ASTSQLSecurity>() : nullptr;
+    if (!sql_security || sql_security->type == SQLSecurityType::DEFINER || !sql_security->definer)
+        return {};
+    return sql_security->definer->toString();
+}
+
 }
 
 LoadingStrictnessLevel InterpreterCreateQuery::getTableLoadingStrictnessLevel(const ASTCreateQuery & create) const
@@ -3403,7 +3412,10 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         };
         auto temporary_table = TemporaryTableHolder(getContext(), creator, query_ptr);
 
+        const auto untracked_definer = getUntrackedDefiner(create);
         getContext()->getSessionContext()->addExternalTable(temporary_table_name, std::move(temporary_table));
+        if (untracked_definer)
+            DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
         return true;
     }
 
@@ -3577,15 +3589,22 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     bool only_replicated_engine_allowed = isOnlyReplicatedEngineAllowed(mode, database, getContext());
 
     StoragePtr res;
+    /// Computed before the table is stored, so that nothing can fail between storing it and keeping the clone it names.
+    const auto untracked_definer = creates_temporary_replace_table ? std::nullopt : getUntrackedDefiner(create);
 
     /// Until it is attached, a new storage that fails leaves no object behind, so the dependency on its definer is removed.
+    /// An attached one keeps the clone that it names.
     scope_guard cancel_definer_dependency;
     if (isFreshDefinition(mode) || !expectsExistingState(mode))
-        cancel_definer_dependency = scope_guard([&res]
+        cancel_definer_dependency = scope_guard([&res, &untracked_definer]
         {
             const UUID uuid = res ? res->getStorageID().uuid : UUIDHelpers::Nil;
-            if (uuid != UUIDHelpers::Nil && DatabaseCatalog::instance().tryGetByUUID(uuid).second != res)
+            if (uuid == UUIDHelpers::Nil)
+                return;
+            if (DatabaseCatalog::instance().tryGetByUUID(uuid).second != res)
                 DefinerDependencies::instance().cancelDependency(uuid);
+            else if (untracked_definer)
+                DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
         });
 
     /// NOTE: CREATE query may be rewritten by Storage creator or table function
@@ -3714,6 +3733,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
     database->createTable(getContext(), create.getTable(), res, query_ptr);
     cancel_definer_dependency.release();
+    if (untracked_definer)
+        DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations
     /// when data directory moved, but table has not been created due to some error.
@@ -4004,6 +4025,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
                 StorageID{create.getDatabase(), create.getTable()}.getFullTableName());
     };
 
+    const auto untracked_definer = getUntrackedDefiner(create);
     bool created = false;
     bool renamed = false;
     try
@@ -4012,6 +4034,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         DDLGuardPtr ddl_guard;
         InterpreterCreateQuery create_interpreter(query_ptr, create_context);
         create_interpreter.setInternal(internal);
+        create_interpreter.creates_temporary_replace_table = true;
         [[maybe_unused]] bool done = create_interpreter.doCreateTable(create, properties, ddl_guard, mode);
         ddl_guard.reset();
         chassert(done);
@@ -4147,6 +4170,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
             throw;
         }
         renamed = true;
+        if (untracked_definer)
+            DefinerDependencies::instance().addUntrackedDependency(*untracked_definer);
 
         if (!is_plain_create && !interpreter_rename.renamedInsteadOfExchange())
         {
@@ -5128,10 +5153,7 @@ void InterpreterCreateQuery::processSQLSecurityOption(
                 new_user->authentication_methods.clear();
                 new_user->authentication_methods.emplace_back(AuthenticationType::NO_AUTHENTICATION);
                 definer_holds.hold(definer_name);
-                /// Only a `DEFINER` object registers its definer, so the clone named by another one is never collected.
-                if (sql_security.type != SQLSecurityType::DEFINER)
-                    definer_holds.keep();
-                else if (!access_control.find<User>(definer_name))
+                if (!access_control.find<User>(definer_name))
                     definer_holds.created(definer_name);
                 access_control.insertOrReplace(new_user);
             }

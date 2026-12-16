@@ -31,12 +31,7 @@ void DefinerDependencies::addDependency(const String & definer, const StorageID 
     /// Objects without a UUID are not tracked.
     if (object_id.uuid == UUIDHelpers::Nil)
     {
-        if (definer.ends_with(":definer"))
-        {
-            std::lock_guard lock(mutex);
-            if (auto it = held.find(definer); it != held.end())
-                it->second.keep = true;
-        }
+        addUntrackedDependency(definer);
         return;
     }
 
@@ -70,6 +65,13 @@ void DefinerDependencies::cancelDependency(const UUID & object_uuid)
 {
     std::lock_guard lock(mutex);
     unregisterObject(object_uuid, /*release_definer=*/ false);
+}
+
+void DefinerDependencies::addUntrackedDependency(const String & definer)
+{
+    std::lock_guard lock(mutex);
+    if (auto it = held.find(definer); it != held.end())
+        it->second.keep = true;
 }
 
 void DefinerDependencies::unregisterObject(const UUID & object_uuid, bool release_definer)

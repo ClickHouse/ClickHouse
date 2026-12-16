@@ -163,7 +163,11 @@ void StorageInMemoryMetadata::updateDefinerDependency(const StorageID & table_id
     if (sql_security_type == SQLSecurityType::DEFINER)
         addDefinerDependency(table_id);
     else
+    {
+        if (definer)
+            DefinerDependencies::instance().addUntrackedDependency(*definer);
         DefinerDependencies::instance().removeDependencies(table_id);
+    }
 }
 
 void StorageInMemoryMetadata::removeDefinerDependency(const StorageID & table_id) const

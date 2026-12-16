@@ -272,6 +272,8 @@ private:
     bool need_ddl_guard = true;
     bool is_restore_from_backup = false;
     bool sql_security_processed = false;
+    /// `doCreateOrReplaceTable` renames the table into place and keeps the definer clone that it names then.
+    bool creates_temporary_replace_table = false;
     bool is_metadata_replay = false;
     bool is_system_log_table = false;
 

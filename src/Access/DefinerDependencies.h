@@ -36,6 +36,9 @@ public:
     /// Removes the dependency of an object whose construction failed. No object was made, so its definer is not released.
     void cancelDependency(const UUID & object_uuid);
 
+    /// An object that is not tracked here refers to `definer`, so a statement that holds it does not collect it.
+    void addUntrackedDependency(const String & definer);
+
     /// Get the UUIDs of all objects defined by a specific definer
     std::vector<UUID> getObjectsForDefiner(const String & definer) const;
 
