@@ -40,11 +40,12 @@ struct PartitionerFixture
         schema->add(field);
 
         Poco::JSON::Object::Ptr spec_field = new Poco::JSON::Object;
+        spec_field->set("name", "c0");
         spec_field->set("transform", transform);
         spec_field->set("source-id", 1);
         spec->add(spec_field);
 
-        DataTypePtr source_type = std::make_shared<DataTypeString>();
+        DataTypePtr source_type = DB::make_intrusive<DataTypeString>();
         if (nullable_source)
             source_type = makeNullable(source_type);
         header = std::make_shared<const Block>(Block{{source_type->createColumn(), source_type, "c0"}});
