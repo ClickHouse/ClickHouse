@@ -42,18 +42,20 @@ DROP DATABASE ${db}_explicit;
 CREATE DATABASE ${db}_explicit ENGINE = Backup('${db}', ${flat}) SETTINGS shard_num_in_backup = 1.0;
 SELECT * FROM ${db}_explicit.events;
 DROP DATABASE ${db}_explicit;
+DROP DATABASE IF EXISTS ${db}_escaped_flat;
+DROP DATABASE IF EXISTS ${db}_escaped_clustered;
 DROP DATABASE IF EXISTS \`${db}-escaped\`;
 CREATE DATABASE \`${db}-escaped\`;
 CREATE TABLE \`${db}-escaped\`.events (id UInt64) ENGINE = MergeTree ORDER BY id;
 INSERT INTO \`${db}-escaped\`.events VALUES (42);
 BACKUP DATABASE \`${db}-escaped\` TO ${escaped_flat} FORMAT Null;
-CREATE DATABASE ${db}_explicit ENGINE = Backup('${db}-escaped', ${escaped_flat});
-SELECT * FROM ${db}_explicit.events;
-DROP DATABASE ${db}_explicit;
+CREATE DATABASE ${db}_escaped_flat ENGINE = Backup('${db}-escaped', ${escaped_flat});
+SELECT * FROM ${db}_escaped_flat.events;
+DROP DATABASE ${db}_escaped_flat;
 BACKUP DATABASE \`${db}-escaped\` ON CLUSTER test_shard_localhost TO ${escaped_clustered} FORMAT Null;
-CREATE DATABASE ${db}_explicit ENGINE = Backup('${db}-escaped', ${escaped_clustered});
-SELECT * FROM ${db}_explicit.events;
-DROP DATABASE ${db}_explicit;
+CREATE DATABASE ${db}_escaped_clustered ENGINE = Backup('${db}-escaped', ${escaped_clustered});
+SELECT * FROM ${db}_escaped_clustered.events;
+DROP DATABASE ${db}_escaped_clustered;
 DROP DATABASE \`${db}-escaped\`;
 "
 
