@@ -89,7 +89,7 @@ cat > "${LAKE}/dotted/_delta_log/00000000000000000000.json" <<EOF
 EOF
 
 echo '--- T1: the setting is off'
-labels "" "deltaLakeLocal('${LAKE}/deletion_vectors')"
+labels "--use_datalake_metadata_statistics=0" "deltaLakeLocal('${LAKE}/deletion_vectors')"
 echo '--- T2: 3 data files of 100, 50 and 12 rows, deletion vectors of 39 and 11 rows'
 labels "${ON}" "deltaLakeLocal('${LAKE}/deletion_vectors')"
 echo '--- T2: WHERE id >= 100 skips the file with id 0..99'
