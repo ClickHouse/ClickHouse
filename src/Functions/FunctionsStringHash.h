@@ -145,19 +145,19 @@ public:
                             "Third argument (num hashes) of function {} cannot be greater then {}",
                             getName(), max_num_hashes);
 
-        auto type = std::make_shared<DataTypeUInt64>();
+        auto type = make_intrusive<DataTypeUInt64>();
         if constexpr (is_simhash)
             return type;
 
         if constexpr (is_arg)
         {
-            DataTypePtr string_type = std::make_shared<DataTypeString>();
+            DataTypePtr string_type = make_intrusive<DataTypeString>();
             DataTypes types(num_hashes, string_type);
-            auto tuple_type = std::make_shared<DataTypeTuple>(types);
-            return std::make_shared<DataTypeTuple>(DataTypes{tuple_type, tuple_type});
+            auto tuple_type = make_intrusive<DataTypeTuple>(types);
+            return make_intrusive<DataTypeTuple>(DataTypes{tuple_type, tuple_type});
         }
 
-        return std::make_shared<DataTypeTuple>(DataTypes{type, type});
+        return make_intrusive<DataTypeTuple>(DataTypes{type, type});
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
