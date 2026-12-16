@@ -50,7 +50,6 @@
 #include <Parsers/TokenIterator.h>
 #include <Server/TCPServer.h>
 #include <Storages/IStorage.h>
-#include <Storages/StorageAlias.h>
 #include <base/scope_guard.h>
 #include <Common/CurrentThread.h>
 #include <Common/FieldVisitorToString.h>
@@ -113,7 +112,6 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNSUPPORTED_METHOD;
     extern const int OPENSSL_ERROR;
-    extern const int REQUIRED_SECOND_FACTOR;
     extern const int SOCKET_TIMEOUT;
     extern const int SYNTAX_ERROR;
     extern const int TOO_MANY_COLUMNS;
@@ -917,9 +915,7 @@ void MySQLHandler::authenticate(const String & user_name, const String & auth_pl
     catch (const Exception & exc)
     {
         LOG_ERROR(log, "Authentication for user {} failed.", user_name);
-        /// Reply as `AccessControl::authenticate` does, whatever failed (e.g. no such user), so the reply does not reveal whether the user exists.
-        const int error_code = exc.code() == ErrorCodes::REQUIRED_SECOND_FACTOR ? ErrorCodes::REQUIRED_SECOND_FACTOR : ErrorCodes::AUTHENTICATION_FAILED;
-        packet_endpoint->sendPacket(ERRPacket(error_code, mysql_error_code, AccessControl::getAuthenticationFailedMessage(user_name)));
+        packet_endpoint->sendPacket(ERRPacket(exc.code(), mysql_error_code, exc.message()));
         throw;
     }
     LOG_DEBUG(log, "Authentication for user {} succeeded.", user_name);
@@ -950,7 +946,6 @@ void MySQLHandler::comFieldList(ReadBuffer & payload)
     /// Check before getTable() so this command does not become a table-existence oracle.
     session_context->checkAccess(AccessType::SHOW_COLUMNS, database, packet.table);
     StoragePtr table_ptr = DatabaseCatalog::instance().getTable({database, packet.table}, session_context);
-    StorageAlias::checkTargetGrantedIfAlias(table_ptr, session_context, AccessType::SHOW_COLUMNS, StorageID{database, packet.table});
     auto metadata_snapshot = table_ptr->getInMemoryMetadataPtr(session_context, false);
     for (const NameAndTypePair & column : metadata_snapshot->getColumns().getAll())
     {

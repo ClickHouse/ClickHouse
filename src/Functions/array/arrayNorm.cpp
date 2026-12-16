@@ -399,7 +399,7 @@ public:
         {
             case TypeIndex::BFloat16:
             case TypeIndex::Float32:
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat32>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat32>());
             case TypeIndex::UInt8:
             case TypeIndex::UInt16:
             case TypeIndex::UInt32:
@@ -409,7 +409,7 @@ public:
             case TypeIndex::Int32:
             case TypeIndex::Int64:
             case TypeIndex::Float64:
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
             default:
                 throw Exception(
                     ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

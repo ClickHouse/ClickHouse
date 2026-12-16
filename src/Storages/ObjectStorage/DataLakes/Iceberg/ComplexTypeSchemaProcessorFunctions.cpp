@@ -1,9 +1,7 @@
-#include <algorithm>
 #include <memory>
 #include <stack>
 #include <variant>
 
-#include <Columns/ColumnConst.h>
 #include <Columns/IColumn.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
@@ -17,7 +15,6 @@
 #include <Poco/JSON/Stringifier.h>
 #include <Poco/SharedPtr.h>
 #include <Common/Exception.h>
-#include <Common/assert_cast.h>
 
 namespace DB
 {
@@ -355,8 +352,8 @@ public:
             {
                 case TransformType::STRUCT:
                 {
-                    auto current_types = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
-                    auto element_names = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
+                    auto current_types = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
+                    auto element_names = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
 
                     size_t result_index = current_types.size();
                     for (size_t i = 0; i < current_types.size(); ++i)
@@ -377,15 +374,15 @@ public:
                 case TransformType::ARRAY:
                 {
                     index_path.push_back(-1);
-                    old_type = boost::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
+                    old_type = std::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
                     break;
                 }
                 case TransformType::MAP:
                 {
                     index_path.push_back(-1);
-                    old_type = boost::static_pointer_cast<const DataTypeTuple>(
-                                   boost::static_pointer_cast<const DataTypeArray>(
-                                       boost::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
+                    old_type = std::static_pointer_cast<const DataTypeTuple>(
+                                   std::static_pointer_cast<const DataTypeArray>(
+                                       std::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
                                        ->getNestedType())
                                    ->getElement(1);
                     break;
@@ -393,8 +390,8 @@ public:
             }
         }
 
-        auto current_types = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
-        auto element_names = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
+        auto current_types = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
+        auto element_names = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
 
         index_to_delete = current_types.size();
         for (size_t i = 0; i < current_types.size(); ++i)
@@ -429,8 +426,8 @@ public:
             {
                 case TransformType::STRUCT:
                 {
-                    auto old_current_types = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
-                    auto old_element_names = boost::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
+                    auto old_current_types = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElements();
+                    auto old_element_names = std::static_pointer_cast<const DataTypeTuple>(old_type)->getElementNames();
 
                     size_t old_result_index = old_current_types.size();
                     for (size_t i = 0; i < old_current_types.size(); ++i)
@@ -447,8 +444,8 @@ public:
                     index_path.push_back(static_cast<Int32>(old_result_index));
                     old_type = old_current_types[old_result_index];
 
-                    current_types = boost::static_pointer_cast<const DataTypeTuple>(type)->getElements();
-                    auto element_names = boost::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
+                    current_types = std::static_pointer_cast<const DataTypeTuple>(type)->getElements();
+                    auto element_names = std::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
 
                     size_t result_index = current_types.size();
                     for (size_t i = 0; i < current_types.size(); ++i)
@@ -468,21 +465,21 @@ public:
                 case TransformType::ARRAY:
                 {
                     index_path.push_back(-1);
-                    old_type = boost::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
-                    type = boost::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
+                    old_type = std::static_pointer_cast<const DataTypeArray>(old_type)->getNestedType();
+                    type = std::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
                     break;
                 }
                 case TransformType::MAP:
                 {
                     index_path.push_back(-1);
-                    old_type = boost::static_pointer_cast<const DataTypeTuple>(
-                                   boost::static_pointer_cast<const DataTypeArray>(
-                                       boost::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
+                    old_type = std::static_pointer_cast<const DataTypeTuple>(
+                                   std::static_pointer_cast<const DataTypeArray>(
+                                       std::static_pointer_cast<const DataTypeMap>(old_type)->getNestedType())
                                        ->getNestedType())
                                    ->getElement(1);
-                    type = boost::static_pointer_cast<const DataTypeTuple>(
-                               boost::static_pointer_cast<const DataTypeArray>(
-                                   boost::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
+                    type = std::static_pointer_cast<const DataTypeTuple>(
+                               std::static_pointer_cast<const DataTypeArray>(
+                                   std::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
                                    ->getNestedType())
                                ->getElement(1);
                     break;
@@ -490,8 +487,8 @@ public:
             }
         }
 
-        current_types = boost::static_pointer_cast<const DataTypeTuple>(type)->getElements();
-        auto element_names = boost::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
+        current_types = std::static_pointer_cast<const DataTypeTuple>(type)->getElements();
+        auto element_names = std::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
 
         index_to_insert = current_types.size();
         for (size_t i = 0; i < current_types.size(); ++i)
@@ -504,15 +501,7 @@ public:
 
         const auto & inserted_type = current_types[index_to_insert];
         inserted_value = getIcebergInitialDefault(subfield, inserted_type).value_or(inserted_type->getDefault());
-
-        if (std::ranges::all_of(operation_.getPath(), [](const auto & edge) { return edge.parent_type == TransformType::STRUCT; }))
-        {
-            auto column = inserted_type->createColumnConst(1, inserted_value);
-            bytes_per_row_added = assert_cast<const ColumnConst &>(*column).getDataColumn().byteSize();
-        }
     }
-
-    [[nodiscard]] size_t getBytesPerRowAdded() const override { return bytes_per_row_added; }
 
     void transformChildNode(Tuple & initial_node) override
     {
@@ -524,7 +513,6 @@ private:
     size_t index_to_insert;
     DataTypes current_types;
     Field inserted_value;
-    size_t bytes_per_row_added = 0;
 };
 
 class ReorderingTransform : public IIcebergSchemaTransform
@@ -540,8 +528,8 @@ public:
             {
                 case TransformType::STRUCT:
                 {
-                    current_types = boost::static_pointer_cast<const DataTypeTuple>(type)->getElements();
-                    auto element_names = boost::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
+                    current_types = std::static_pointer_cast<const DataTypeTuple>(type)->getElements();
+                    auto element_names = std::static_pointer_cast<const DataTypeTuple>(type)->getElementNames();
 
                     size_t result_index = current_types.size();
                     for (size_t i = 0; i < current_types.size(); ++i)
@@ -562,15 +550,15 @@ public:
                 case TransformType::ARRAY:
                 {
                     index_path.push_back(-1);
-                    type = boost::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
+                    type = std::static_pointer_cast<const DataTypeArray>(type)->getNestedType();
                     break;
                 }
                 case TransformType::MAP:
                 {
                     index_path.push_back(-1);
-                    type = boost::static_pointer_cast<const DataTypeTuple>(
-                               boost::static_pointer_cast<const DataTypeArray>(
-                                   boost::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
+                    type = std::static_pointer_cast<const DataTypeTuple>(
+                               std::static_pointer_cast<const DataTypeArray>(
+                                   std::static_pointer_cast<const DataTypeMap>(type)->getNestedType())
                                    ->getNestedType())
                                ->getElement(1);
                     break;
@@ -642,21 +630,6 @@ ColumnPtr ExecutableEvolutionFunction::executeImpl(
     }
 
     return result_column;
-}
-
-size_t ExecutableEvolutionFunction::getBytesPerRowOfAddedFields() const
-{
-    std::lock_guard lock(mutex);
-    if (!initialized)
-    {
-        lazyInitialize();
-        initialized = true;
-    }
-
-    size_t bytes = 0;
-    for (const auto & transform : transforms)
-        bytes += transform->getBytesPerRowAdded();
-    return bytes;
 }
 
 void ExecutableEvolutionFunction::fillMissingElementsInPermutation(std::vector<size_t> & permutation, size_t target_size)

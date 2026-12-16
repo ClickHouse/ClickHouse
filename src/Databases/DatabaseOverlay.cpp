@@ -1,7 +1,6 @@
 #include <Databases/DatabaseOverlay.h>
 
 #include <Common/quoteString.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
 #include <Common/AsyncLoader.h>
 #include <Access/ContextAccess.h>
@@ -28,7 +27,6 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool enable_database_overlay;
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
 }
@@ -41,7 +39,6 @@ namespace ErrorCodes
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
-    extern const int SUPPORT_IS_DISABLED;
 }
 
 DatabaseOverlay::DatabaseOverlay(const String & name_, ContextPtr context_)
@@ -384,16 +381,6 @@ DatabaseTablesIteratorPtr DatabaseOverlay::getTablesIterator(ContextPtr context_
     return std::make_unique<DatabaseTablesSnapshotIterator>(std::move(tables), getDatabaseName());
 }
 
-VectorWithMemoryTracking<String> DatabaseOverlay::getAllTableNames(ContextPtr context_) const
-{
-    /// Names only, from each member's own getAllTableNames: the default implementation waits for every table to load.
-    SetWithMemoryTracking<String> names;
-    for (const auto & db : databases)
-        for (auto & name : db->getAllTableNames(context_))
-            names.insert(std::move(name));
-    return {names.begin(), names.end()};
-}
-
 bool DatabaseOverlay::isExternal() const
 {
     for (const auto & db : databases)
@@ -670,27 +657,16 @@ DatabasePtr tryGetOverlaySource(const String & name)
     return database;
 }
 
-/// Whether the caller can see the table of the source database, i.e. has `SHOW_TABLES` on it.
-bool isSourceTableVisible(const String & source, const String & table_name, const ContextPtr & context)
-{
-    return context->getAccess()->isGranted(AccessType::SHOW_TABLES, source, table_name);
-}
-
-/// The caller's filter narrowed to the tables of the source that the caller can see. A source waits for the tables
-/// that pass its filter to load and reports a load failure to the caller, so an invisible table is excluded here, not after.
-IDatabase::FilterByNameFunction sourceFilter(const String & source, const IDatabase::FilterByNameFunction & filter_by_table_name, const ContextPtr & context)
-{
-    return [source, filter_by_table_name, context](const String & table_name)
-    {
-        return isSourceTableVisible(source, table_name, context) && (!filter_by_table_name || filter_by_table_name(table_name));
-    };
-}
-
 }
 
 DatabaseOverlayReadOnly::DatabaseOverlayReadOnly(const String & name_, Strings source_databases_, ContextPtr context_)
     : IDatabase(name_), WithContext(context_->getGlobalContext()), source_databases(std::move(source_databases_))
 {
+}
+
+bool DatabaseOverlayReadOnly::isSourceTableVisible(const String & source, const String & table_name, const ContextPtr & context_)
+{
+    return context_->getAccess()->isGranted(AccessType::SHOW_TABLES, source, table_name);
 }
 
 String DatabaseOverlayReadOnly::findSourceDatabase(const String & table_name, ContextPtr context_) const
@@ -739,10 +715,8 @@ DatabaseTablesIteratorPtr DatabaseOverlayReadOnly::getTablesIteratorWithHint(
         auto database = tryGetOverlaySource(source);
         if (!database)
             continue;
-        auto source_filter = sourceFilter(source, filter_by_table_name, context_);
-        for (auto it = database->getTablesIteratorWithHint(context_, source_filter, skip_not_loaded, tables_filter); it->isValid(); it->next())
+        for (auto it = database->getTablesIteratorWithHint(context_, filter_by_table_name, skip_not_loaded, tables_filter); it->isValid(); it->next())
         {
-            /// Re-checked in case the source ignored the filter.
             const String & name = it->name();
             if (isSourceTableVisible(source, name, context_) && seen.insert(name).second)
                 tables.emplace(name, std::make_shared<StorageAlias>(StorageID(getDatabaseName(), name), getContext(), source, name));
@@ -768,32 +742,14 @@ std::vector<LightWeightTableDetails> DatabaseOverlayReadOnly::getLightweightTabl
         auto database = tryGetOverlaySource(source);
         if (!database)
             continue;
-        auto source_filter = sourceFilter(source, filter_by_table_name, context_);
-        for (auto & table : database->getLightweightTablesIteratorWithHint(context_, source_filter, skip_not_loaded, tables_filter))
+        for (auto & table : database->getLightweightTablesIteratorWithHint(context_, filter_by_table_name, skip_not_loaded, tables_filter))
         {
-            /// Re-checked in case the source ignored the filter.
             if (isSourceTableVisible(source, table.name, context_) && seen.insert(table.name).second)
                 result.push_back(std::move(table));
         }
     }
     std::sort(result.begin(), result.end(), [](const auto & lhs, const auto & rhs) { return lhs.name < rhs.name; });
     return result;
-}
-
-VectorWithMemoryTracking<String> DatabaseOverlayReadOnly::getAllTableNames(ContextPtr context_) const
-{
-    /// Names only, from each source's own getAllTableNames: the default implementation waits for every table to load.
-    SetWithMemoryTracking<String> names;
-    for (const auto & source : source_databases)
-    {
-        auto database = tryGetOverlaySource(source);
-        if (!database)
-            continue;
-        for (auto & name : database->getAllTableNames(context_))
-            if (isSourceTableVisible(source, name, context_))
-                names.insert(std::move(name));
-    }
-    return {names.begin(), names.end()};
 }
 
 ASTPtr DatabaseOverlayReadOnly::getCreateTableQueryImpl(const String & table_name, ContextPtr context_, bool throw_on_error) const
@@ -833,12 +789,6 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
 {
     auto create_fn = [](const DatabaseFactory::Arguments & args)
     {
-        /// A database that is loaded from stored metadata was accepted when it was created, and it must load without the setting.
-        if (isFreshDefinition(args.mode) && !args.context->getSettingsRef()[Setting::enable_database_overlay])
-            throw Exception(
-                ErrorCodes::SUPPORT_IS_DISABLED,
-                "`Overlay` is an experimental database engine. Enable the setting `enable_database_overlay` to use it");
-
         Strings sources;
         for (auto & arg : args.engine_args)
         {
@@ -848,33 +798,17 @@ void registerDatabaseOverlay(DatabaseFactory & factory)
         if (sources.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Overlay database requires at least one source database");
 
-        if (isFreshDefinition(args.mode))
-        {
+        if (args.mode <= LoadingStrictnessLevel::CREATE)
             for (const auto & source : sources)
-            {
-                /// `DatabaseCatalog::tryGetDatabase` does not accept an empty name.
-                if (source.empty())
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Engine `Overlay` requires a non-empty source database name");
                 if (!tryGetOverlaySource(source))
                     throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} doesn't exist", backQuoteIfNeed(source));
-            }
-        }
 
         return std::make_shared<DatabaseOverlayReadOnly>(args.database_name, std::move(sources), args.context);
     };
 
     factory.registerDatabase("Overlay", create_fn, SecretArgumentsSpec{}, {.supports_arguments = true}, Documentation{
         .description = R"DOCS_MD(
-<ExperimentalBadge/>
-
 The `Overlay` database engine exposes the union of the tables of several existing databases.
-
-<Note>
-This database engine is experimental. To use it, set `enable_database_overlay` to 1 in your configuration files or by using the `SET` command:
-```sql
-SET enable_database_overlay=1
-```
-</Note>
 
 ## Creating a database {#creating-a-database}
 
@@ -901,7 +835,6 @@ A name is resolved in the first source database where the user can see a table w
         .examples = {{
             "Combining the tables of two databases",
             R"(
-SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

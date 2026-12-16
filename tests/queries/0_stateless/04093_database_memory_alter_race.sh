@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Tags: race, no-parallel
-# no-parallel: runs 20 concurrent ALTER workers, too heavy to share the server
+# no-parallel: runs 20 concurrent ALTER workers for 30 s — too heavy to share the server
 #              with other tests; under asan_ubsan the server hits the docker memory limit
 
 # Regression test for a data race in DatabaseMemory::alterTable.
@@ -44,7 +44,7 @@ function read_worker()
     done
 }
 
-TIMEOUT=8
+TIMEOUT=30
 
 # Keep worker count low so the cgroup memory limit (10 GB under asan_ubsan)
 # is not exceeded by many concurrent clickhouse-client ASan processes.

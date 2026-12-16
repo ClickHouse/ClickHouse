@@ -20,13 +20,10 @@
 
 #include "Poco/Net/HTTPMessage.h"
 #include "Poco/Net/Net.h"
-#include <string_view>
 
 
 namespace Poco
 {
-class URI;
-
 namespace Net
 {
 
@@ -73,13 +70,11 @@ namespace Net
         /// Sets the value of the Host header field.
 
         void setHost(const std::string & host, Poco::UInt16 port);
-        /// Includes the supplied port if nonzero.
-
-        void setHost(const std::string & host, Poco::UInt16 port, std::string_view scheme);
-        /// Includes a nonzero port unless it is the default for the given scheme.
-
-        void setHost(const Poco::URI & uri);
-        /// Sets Host from the URI's host and port, excluding userinfo.
+        /// Sets the value of the Host header field.
+        ///
+        /// If the given port number is a non-standard
+        /// port number (other than 80 or 443), it is
+        /// included in the Host header field.
 
         const std::string & getHost() const;
         /// Returns the value of the Host header field.

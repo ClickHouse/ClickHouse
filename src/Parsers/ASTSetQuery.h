@@ -3,7 +3,6 @@
 #include <Core/Names.h>
 #include <Parsers/IAST.h>
 #include <Common/SettingsChanges.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -25,7 +24,7 @@ public:
 
     SettingsChanges changes;
     /// settings that will be reset to default value
-    Strings default_settings;
+    std::vector<String> default_settings;
     NameToNameVector query_parameters;
 
     /** Get the text that identifies this element. */

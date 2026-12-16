@@ -1,12 +1,8 @@
 #include <Common/Exception.h>
 #include <Formats/RowInputMissingColumnsFiller.h>
 #include <Columns/ColumnArray.h>
-#include <Common/assert_cast.h>
-#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/NestedUtils.h>
 #include <boost/range/adaptor/map.hpp>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -18,10 +14,12 @@ namespace ErrorCodes
 }
 
 
+RowInputMissingColumnsFiller::RowInputMissingColumnsFiller() = default;
+
 RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const NamesAndTypesList & names_and_types_)
-  : names_and_types(names_and_types_), types(names_and_types_.getTypes())
+  : names_and_types(names_and_types_)
 {
-    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> nested_groups; /// Nested prefix -> column indices.
+    std::unordered_map<std::string_view, std::vector<size_t>> nested_groups; /// Nested prefix -> column indices.
     size_t i = 0;
     for (auto it = names_and_types_.begin(); it != names_and_types_.end(); ++it, ++i)
     {
@@ -36,10 +34,9 @@ RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const NamesAndTypesLi
     setNestedGroups(std::move(nested_groups), names_and_types_.size());
 }
 
-RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const Names & names, const DataTypes & types_)
-  : types(types_)
+RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const Names & names, const DataTypes & types)
 {
-    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> nested_groups; /// Nested prefix -> column indices.
+    std::unordered_map<std::string_view, std::vector<size_t>> nested_groups; /// Nested prefix -> column indices.
     for (size_t i = 0; i != names.size(); ++i)
     {
         if (isArray(types[i]))
@@ -53,13 +50,12 @@ RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(const Names & names, 
     setNestedGroups(std::move(nested_groups), names.size());
 }
 
-RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(size_t count, const std::string_view * names, const DataTypePtr * types_, bool check_nested)
-  : types(types_, types_ + count)
+RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(size_t count, const std::string_view * names, const DataTypePtr * types)
 {
-    UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> nested_groups; /// Nested prefix -> column indices.
+    std::unordered_map<std::string_view, std::vector<size_t>> nested_groups; /// Nested prefix -> column indices.
     for (size_t i = 0; i != count; ++i)
     {
-        if (check_nested && isArray(types[i]))
+        if (isArray(types[i]))
         {
             auto split = Nested::splitName(names[i]);
             if (!split.second.empty()) /// Is it really a column of Nested data structure?
@@ -70,7 +66,7 @@ RowInputMissingColumnsFiller::RowInputMissingColumnsFiller(size_t count, const s
     setNestedGroups(std::move(nested_groups), count);
 }
 
-void RowInputMissingColumnsFiller::setNestedGroups(UnorderedMapWithMemoryTracking<std::string_view, VectorWithMemoryTracking<size_t>> && nested_groups, size_t num_columns)
+void RowInputMissingColumnsFiller::setNestedGroups(std::unordered_map<std::string_view, std::vector<size_t>> && nested_groups, size_t num_columns)
 {
     if (!nested_groups.empty())
     {
@@ -79,7 +75,7 @@ void RowInputMissingColumnsFiller::setNestedGroups(UnorderedMapWithMemoryTrackin
         {
             if (nested_group.size() <= 1)
                 continue;
-            auto nested_group_shared = std::make_shared<VectorWithMemoryTracking<size_t>>(std::move(nested_group));
+            auto nested_group_shared = std::make_shared<std::vector<size_t>>(std::move(nested_group));
             for (size_t i : *nested_group_shared)
                 column_infos[i].nested_group = nested_group_shared;
         }
@@ -101,7 +97,7 @@ void RowInputMissingColumnsFiller::addDefaults(MutableColumns & columns, size_t 
 
         if ((i >= column_infos.size()) || !column_infos[i].nested_group)
         {
-            types[i]->insertDefaultInto(column);
+            column.insertDefault();
             continue;
         }
 
@@ -119,7 +115,7 @@ void RowInputMissingColumnsFiller::addDefaults(MutableColumns & columns, size_t 
                                     "Column with Array type is not represented by ColumnArray column: {}",
                                     column_j->dumpStructure());
                 const auto & offsets = column_array->getOffsets();
-                size_of_array = offsets[row_num] - offsets[static_cast<ssize_t>(row_num) - 1];
+                size_of_array = offsets[row_num] - offsets[row_num - 1];
                 break;
             }
         }
@@ -141,7 +137,8 @@ void RowInputMissingColumnsFiller::addDefaults(MutableColumns & columns, size_t 
 
                 auto & data = column_array->getData();
                 auto & offsets = column_array->getOffsets();
-                assert_cast<const DataTypeArray &>(*types[j]).getNestedType()->insertManyDefaultsInto(data, size_of_array);
+                for (size_t k = 0; k != size_of_array; ++k)
+                    data.insertDefault();
                 offsets.push_back(data.size());
             }
         }
