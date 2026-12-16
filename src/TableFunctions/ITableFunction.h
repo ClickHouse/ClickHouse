@@ -59,6 +59,8 @@ public:
       */
     virtual VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
 
+    /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
+    /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
     virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
 
     /// Returns actual table structure probably requested from remote server, may fail
@@ -126,6 +128,9 @@ public:
     /// Check that the user has the required source access (e.g. READ ON MYSQL, WRITE ON S3).
     void checkSourceAccess(ContextPtr context, bool is_insert_query) const;
 
+    /// Whether `checkSourceAccess` passes, without throwing.
+    bool isSourceAccessGranted(ContextPtr context, bool is_insert_query) const;
+
     /// Check the `CREATE TEMPORARY TABLE` grant, required to use a table function unless it is allowed
     /// in readonly mode and the query is not an insert.
     void checkCreateTemporaryTableAccess(ContextPtr context, bool is_insert_query) const;
@@ -152,13 +157,12 @@ public:
     static void checkSourceAccessForURI(
         const ContextPtr & context, const AccessFlags & flags, AccessTypeObjects::Source source, const String & uri);
 
+    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by `ITableFunctionCluster`.
+    virtual bool isClusterFunction() const { return false; }
+
     virtual ~ITableFunction() = default;
 
 protected:
-    /// Whether this is a `*Cluster` table function (e.g. `s3Cluster`, `urlCluster`). Overridden by
-    /// `ITableFunctionCluster`. Protected so derived functions can branch on the cluster context.
-    virtual bool isClusterFunction() const { return false; }
-
     /// Set only for `INSERT INTO FUNCTION ... PARTITION BY`. Each partition's destination then comes from the data,
     /// so it needs its own write access check.
     ASTPtr partition_by;

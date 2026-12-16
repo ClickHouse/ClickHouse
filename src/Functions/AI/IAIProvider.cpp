@@ -88,8 +88,7 @@ AIProviderPtr createAIProvider(
     else if (provider_name == "anthropic")
         provider = std::make_unique<AnthropicProvider>(endpoint, api_key, api_version);
     else
-        throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Unknown AI provider '{}'. Supported: 'openai', 'anthropic', 'huggingface', 'tei'", provider_name);
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown AI provider. Supported: 'openai', 'anthropic', 'huggingface', 'tei'");
 
     /// Rejects forbidden headers and CR/LF in values (the key comes from a named collection).
     auto headers = provider->getHeaders();

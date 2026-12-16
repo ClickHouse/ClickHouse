@@ -171,6 +171,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     else
         new_context->setClientInfo(context->getClientInfo());
     new_context->makeQueryContext();
+    new_context->setSQLSecurityOverriddenBody(true);
 
     const auto & database = context->getCurrentDatabase();
     if (!database.empty() && database != new_context->getCurrentDatabase())
@@ -211,6 +212,8 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     auto changed_settings = context->getSettingsRef().changes();
     /// Invoker filters must not be injected into a DEFINER/NONE body.
     changed_settings.removeSetting("additional_table_filters");
+    /// Nor may the invoker make a write through the view replace the data of its target.
+    changed_settings.removeSettings({"engine_file_truncate_on_insert", "s3_truncate_on_insert", "azure_truncate_on_insert", "hdfs_truncate_on_insert"});
 
     /// Internal initiator-set settings: kept for secondary queries so that followers read their slice of a body's SAMPLE,
     /// dropped for an initial query where only the invoker could supply them. The query kind is client-declared, not authenticated.
@@ -228,6 +231,7 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
         new_context->applySettingsChanges(changed_settings);
         if (drop_custom_key)
             dropParallelReplicasCustomKey(*new_context);
+        new_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
         return new_context;
     }
 
@@ -276,6 +280,9 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
     /// After the constraints: the definer's profile must not be able to keep the invoker's key alive.
     if (drop_custom_key)
         dropParallelReplicasCustomKey(*new_context);
+
+    /// After the definer's profile has been applied: it can enable parallel replicas on its own.
+    new_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
 
     return new_context;
 }
