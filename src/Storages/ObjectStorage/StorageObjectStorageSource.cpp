@@ -2238,7 +2238,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             else if (const auto * object_info_in_archive = dynamic_cast<const ArchiveIterator::ObjectInfoInArchive *>(object_info.get()))
             {
                 ProfileEvents::increment(ProfileEvents::ObjectStorageReadObjects);
-                compression_method = chooseCompressionMethod(configuration->getPathInArchive(), configuration->compression_method);
+                compression_method = chooseCompressionMethod(object_info->getFileName(), configuration->compression_method);
                 read_buf = object_info_in_archive->readFile();
             }
             else
