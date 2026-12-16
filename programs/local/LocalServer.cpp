@@ -1323,7 +1323,8 @@ void LocalServer::setupUsers()
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
-    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", false));
+    access_control.setReadonlyRestrictsSetRole(config.getBool("access_control_improvements.readonly_restricts_set_role", true));
+    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", true));
     access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
