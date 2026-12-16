@@ -240,7 +240,8 @@ private:
 
     /// Sorts the rows by sorting the rows of the nested column and placing next to each of them the rows that refer
     /// to it, so a value that many rows repeat takes part in the comparisons once, and the comparisons are those of
-    /// the nested column, without the indexes in between. `collator` is null for a sort without a collation,
+    /// the nested column, without the indexes in between. If a large part of the nested column is not referred to,
+    /// only the referenced rows of it are sorted. `collator` is null for a sort without a collation,
     /// `limit` is less than the number of rows. If `equal_ranges` is not null, it gets the ranges of two or more
     /// equal rows of the result. Returns false, and leaves `res` as it was, when the rows have to be sorted themselves:
     /// for a stable sort, and when this is not going to be cheaper.

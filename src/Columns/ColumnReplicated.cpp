@@ -7,6 +7,7 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Common/typeid_cast.h>
 
 namespace ProfileEvents
@@ -638,8 +639,8 @@ bool ColumnReplicated::getPermutationByNestedRows(
     const size_t nested_rows = nested_column->size();
 
     /// A stable sort needs the order of the rows of equal values that the nested column holds more than once,
-    /// and the order of the nested rows does not tell it. After a filter the rows may refer to a small part of
-    /// the nested column, and sorting all of it would be a waste. The positions below are 32-bit to keep
+    /// and the order of the nested rows does not tell it. After a filter the nested column may be much larger than
+    /// the rows, and a pass over it would cost more than sorting them. The positions below are 32-bit to keep
     /// the memory of the sort low.
     if (stability == PermutationSortStability::Stable || rows == 0 || nested_rows > rows || rows > std::numeric_limits<UInt32>::max())
         return false;
@@ -666,27 +667,86 @@ bool ColumnReplicated::getPermutationByNestedRows(
             ++positions[index];
     });
 
-    /// With a limit that covers the nested column it is sorted as a whole: this takes fewer comparisons
+    /// A join leaves in the nested column the rows without a match, and they may be most of it:
+    /// sorting them as well could take longer than sorting the rows.
+    const size_t referenced_rows = nested_rows - static_cast<size_t>(std::ranges::count(positions, 0U));
+
+    /// All the rows refer to one row of the nested column, as the rows of a block that a join made of one row
+    /// with many matches: they are equal, and there is nothing to sort.
+    if (referenced_rows == 1)
+    {
+        res.resize(rows);
+        iota(res.data(), rows, Permutation::value_type(0));
+
+        if (equal_ranges)
+        {
+            equal_ranges->clear();
+            if (rows > 1)
+                equal_ranges->emplace_back(0, rows);
+        }
+
+        return true;
+    }
+
+    /// With a limit that covers the referenced rows they are sorted as a whole: this takes fewer comparisons
     /// than a partial sort of the rows with this limit.
     size_t nested_limit = 0;
-    if (limit && limit < nested_rows)
+    if (limit && limit < referenced_rows)
     {
-        /// The first `limit` rows of the nested column in the sorted order hold the first `limit` rows of this column
-        /// only if rows refer to every one of them, and they do not tell where the rows equal to the last of them are.
-        /// Otherwise the whole nested column would have to be sorted, while a partial sort of the rows compares
-        /// each of them only a few times.
-        if (equal_ranges || std::ranges::find(positions, 0U) != positions.end())
+        /// The first `limit` referenced rows of the nested column in the sorted order hold the first `limit` rows
+        /// of this column, but they do not tell where the rows equal to the last of them are.
+        if (equal_ranges)
             return false;
 
         nested_limit = limit;
     }
 
+    /// The referenced rows alone are sorted through a permutation of them, which also finds the equal rows and
+    /// takes about a fifth more time per row than sorting the whole nested column. So this is done when at least
+    /// a quarter of the nested column is not referred to, and with a limit, which is in the referenced rows.
+    const bool sort_referenced_rows_only = referenced_rows < nested_rows && (nested_limit || referenced_rows <= nested_rows - nested_rows / 4);
+
+    /// The rows of the nested column in the sorted order: all of them, or the referenced ones.
     Permutation nested_permutation;
-    if (collator)
-        nested_column->getPermutationWithCollation(*collator, direction, stability, nested_limit, nan_direction_hint, nested_permutation);
+    if (!sort_referenced_rows_only)
+    {
+        if (collator)
+            nested_column->getPermutationWithCollation(*collator, direction, stability, nested_limit, nan_direction_hint, nested_permutation);
+        else
+            nested_column->getPermutation(direction, stability, nested_limit, nan_direction_hint, nested_permutation);
+
+        if (nested_limit)
+        {
+            /// With a limit, only the first `nested_limit` rows of the permutation are defined: a sparse column leaves
+            /// the others unset, and a column with a dictionary does not return them. Put the other rows after them.
+            PaddedPODArray<UInt8> is_sorted(nested_rows, 0);
+            for (size_t i = 0; i < nested_limit; ++i)
+                is_sorted[nested_permutation[i]] = 1;
+
+            nested_permutation.resize(nested_rows);
+            size_t size = nested_limit;
+            for (size_t nested_row = 0; nested_row < nested_rows; ++nested_row)
+                if (!is_sorted[nested_row])
+                    nested_permutation[size++] = nested_row;
+            chassert(size == nested_rows);
+        }
+    }
     else
-        nested_column->getPermutation(direction, stability, nested_limit, nan_direction_hint, nested_permutation);
-    chassert(nested_permutation.size() == nested_rows);
+    {
+        nested_permutation.reserve(referenced_rows);
+        for (size_t nested_row = 0; nested_row < nested_rows; ++nested_row)
+            if (positions[nested_row])
+                nested_permutation.push_back(nested_row);
+
+        /// A range of a permutation is sorted in place, and here the range is all the referenced rows.
+        EqualRanges nested_ranges{{0, referenced_rows}};
+        if (collator)
+            nested_column->updatePermutationWithCollation(*collator, direction, stability, nested_limit, nan_direction_hint, nested_permutation, nested_ranges);
+        else
+            nested_column->updatePermutation(direction, stability, nested_limit, nan_direction_hint, nested_permutation, nested_ranges);
+    }
+    const size_t sorted_rows = nested_permutation.size();
+    chassert(sorted_rows == (sort_referenced_rows_only ? referenced_rows : nested_rows));
 
     /// Turn the numbers of rows into the positions of the first of them in the result.
     UInt32 position = 0;
@@ -709,7 +769,7 @@ bool ColumnReplicated::getPermutationByNestedRows(
     {
         /// Equal rows are the rows that refer to one row of the nested column, and to the rows equal to it,
         /// which are next to each other. `positions` has the position after the last row of every row
-        /// of the nested column by now.
+        /// of the nested column by now, and for a row that is not referred to, the position after the rows before it.
         auto nested_equal = [&](size_t lhs, size_t rhs)
         {
             if (collator)
@@ -719,10 +779,10 @@ bool ColumnReplicated::getPermutationByNestedRows(
 
         equal_ranges->clear();
         size_t range_begin = 0;
-        for (size_t i = 0; i < nested_rows;)
+        for (size_t i = 0; i < sorted_rows;)
         {
             size_t j = i + 1;
-            while (j < nested_rows && nested_equal(nested_permutation[i], nested_permutation[j]))
+            while (j < sorted_rows && nested_equal(nested_permutation[i], nested_permutation[j]))
                 ++j;
 
             const size_t range_end = positions[nested_permutation[j - 1]];
