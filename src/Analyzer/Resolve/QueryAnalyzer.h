@@ -308,6 +308,8 @@ private:
     bool lambdaBodyMayDependOnArgument(
         const QueryTreeNodePtr & node, const std::string & argument_name, IdentifierResolveScope & scope, const Names & bound_names);
 
+    std::vector<bool> getArgumentsLiftedToLambdas(const FunctionNode & function_node, IdentifierResolveScope & scope);
+
     bool expandMatchersInsideProjectionExpression(QueryTreeNodePtr & node, IdentifierResolveScope & scope);
 
     bool expandMatchersInsideWindowDefinition(QueryTreeNodePtr & node, IdentifierResolveScope & scope);

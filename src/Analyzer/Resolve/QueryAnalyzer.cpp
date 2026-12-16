@@ -5364,6 +5364,45 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
   *
   * Returns true if a matcher was expanded.
   */
+/** `resolveFunction` rewrites some arguments to lambdas before resolving them, see `FunctionCompositionRewrite.h`:
+  * a composition `f | g` in any position, and the first argument of a higher-order function with free placeholders,
+  * as `tuple(_1, _1.*)` in `arrayMap(tuple(_1, _1.*), arr)`. The conditions are the same as in `resolveFunction`.
+  */
+std::vector<bool> QueryAnalyzer::getArgumentsLiftedToLambdas(const FunctionNode & function_node, IdentifierResolveScope & scope)
+{
+    const auto & arguments = function_node.getArguments().getNodes();
+    std::vector<bool> becomes_lambda(arguments.size(), false);
+    for (size_t i = 0; i < arguments.size(); ++i)
+        becomes_lambda[i] = isFunctionComposition(*arguments[i]);
+
+    if (arguments.size() >= 2 && arguments[0]->getNodeType() != QueryTreeNodeType::LAMBDA && !becomes_lambda[0])
+    {
+        IsHigherOrderFunction is_higher_order_function = [&](const String & name)
+        {
+            auto resolver = FunctionFactory::instance().tryGet(name, scope.context);
+            return resolver && resolver->isHigherOrderFunction();
+        };
+
+        if (is_higher_order_function(function_node.getFunctionName()))
+        {
+            auto placeholder_names = collectFreePlaceholderNames(arguments[0], is_higher_order_function);
+            bool any_placeholder_resolves = false;
+            for (const auto & placeholder_name : placeholder_names)
+            {
+                if (scope.hasFunctionAlias(placeholder_name)
+                    || tryResolveIdentifier({Identifier{placeholder_name}, IdentifierLookupContext::EXPRESSION}, scope, {}).isResolved())
+                {
+                    any_placeholder_resolves = true;
+                    break;
+                }
+            }
+            becomes_lambda[0] = !placeholder_names.empty() && !any_placeholder_resolves;
+        }
+    }
+
+    return becomes_lambda;
+}
+
 bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & node, IdentifierResolveScope & scope)
 {
     auto * function_node = node->as<FunctionNode>();
@@ -5427,42 +5466,11 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
         }
     }
 
-    /** `resolveFunction` rewrites some arguments to lambdas before resolving them, see `FunctionCompositionRewrite.h`:
-      * a composition `f | g` in any position, and the first argument of a higher-order function with free placeholders,
-      * as `tuple(_1, _1.*)` in `arrayMap(tuple(_1, _1.*), arr)`. The matchers of such an argument belong to the body
-      * of the lambda, as for an explicit lambda, so the argument is kept as it is. The conditions are the same
-      * as in `resolveFunction`.
+    /** The matchers of an argument that `resolveFunction` rewrites to a lambda belong to the body of the lambda,
+      * as for an explicit lambda, so the argument is kept as it is, see `getArgumentsLiftedToLambdas`.
       */
     {
-        std::vector<bool> becomes_lambda(arguments.size(), false);
-        for (size_t i = 0; i < arguments.size(); ++i)
-            becomes_lambda[i] = isFunctionComposition(*arguments[i]);
-
-        if (arguments.size() >= 2 && arguments[0]->getNodeType() != QueryTreeNodeType::LAMBDA && !becomes_lambda[0])
-        {
-            IsHigherOrderFunction is_higher_order_function = [&](const String & name)
-            {
-                auto resolver = FunctionFactory::instance().tryGet(name, scope.context);
-                return resolver && resolver->isHigherOrderFunction();
-            };
-
-            if (is_higher_order_function(function_node->getFunctionName()))
-            {
-                auto placeholder_names = collectFreePlaceholderNames(arguments[0], is_higher_order_function);
-                bool any_placeholder_resolves = false;
-                for (const auto & placeholder_name : placeholder_names)
-                {
-                    if (scope.hasFunctionAlias(placeholder_name)
-                        || tryResolveIdentifier({Identifier{placeholder_name}, IdentifierLookupContext::EXPRESSION}, scope, {}).isResolved())
-                    {
-                        any_placeholder_resolves = true;
-                        break;
-                    }
-                }
-                becomes_lambda[0] = !placeholder_names.empty() && !any_placeholder_resolves;
-            }
-        }
-
+        const auto becomes_lambda = getArgumentsLiftedToLambdas(*function_node, scope);
         std::erase_if(arguments_order, [&](size_t i) { return becomes_lambda[i]; });
     }
 
@@ -11360,15 +11368,36 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
                     children_lambda_aliases = std::move(aliases);
                 }
 
-                for (const auto & child : node->getChildren())
+                /// An argument that `resolveFunction` lifts to a lambda, as the first argument of `arrayMap(tuple(_1, COLUMNS('c') REPLACE (1 AS c)), arr)`,
+                /// is resolved with the rest of the projection, as an explicit lambda, see `getArgumentsLiftedToLambdas`.
+                const auto * function_with_lifted_arguments = node->as<FunctionNode>();
+                std::vector<bool> argument_is_lifted_to_lambda;
+                if (function_with_lifted_arguments && !children_are_inside_matcher)
+                    argument_is_lifted_to_lambda = getArgumentsLiftedToLambdas(*function_with_lifted_arguments, scope);
+
+                auto push_child = [&](const QueryTreeNodePtr & child)
                 {
                     if (!child || child->as<QueryNode>() || child->as<UnionNode>())
-                        continue;
+                        return;
 
                     if (child->as<LambdaNode>() && !children_are_inside_matcher)
-                        continue;
+                        return;
 
                     nodes_to_process.push_back({child.get(), is_inside_lambda || node->as<LambdaNode>() != nullptr, children_are_inside_matcher, children_lambda_arguments, children_lambda_aliases});
+                };
+
+                if (std::ranges::find(argument_is_lifted_to_lambda, true) != argument_is_lifted_to_lambda.end())
+                {
+                    push_child(function_with_lifted_arguments->getParametersNode());
+                    const auto & arguments = function_with_lifted_arguments->getArguments().getNodes();
+                    for (size_t i = 0; i < arguments.size(); ++i)
+                        if (!argument_is_lifted_to_lambda[i])
+                            push_child(arguments[i]);
+                }
+                else
+                {
+                    for (const auto & child : node->getChildren())
+                        push_child(child);
                 }
             }
 
