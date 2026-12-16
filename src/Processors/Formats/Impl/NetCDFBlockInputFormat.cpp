@@ -1505,7 +1505,7 @@ every byte, it cannot be written, and throws an exception.
 | [`input_format_netcdf_add_dimension_columns`](/reference/settings/formats/input-format#input_format_netcdf_add_dimension_columns) | Add a column with the index along every axis of the row space that has no coordinate variable.  | `false` |
 | [`input_format_netcdf_allow_missing_columns`](/reference/settings/formats/input-format#input_format_netcdf_allow_missing_columns) | Fill a requested column that the file has no variable for with the default values of its type.  | `true`  |
 )DOCS_MD",
-        .introduced_in = {26, 11},
+        .introduced_in = {27, 1},
         .related = {"Npy", "Parquet"}});
 }
 
