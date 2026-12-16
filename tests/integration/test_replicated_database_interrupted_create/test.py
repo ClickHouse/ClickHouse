@@ -3,7 +3,7 @@ import os
 import pytest
 
 from helpers.cluster import ClickHouseCluster
-from helpers.test_tools import assert_eq_with_retry
+from helpers.test_tools import assert_eq_with_retry, wait_condition
 
 cluster = ClickHouseCluster(__file__)
 
@@ -126,13 +126,22 @@ def test_recovery_keeps_directory_with_data(started_cluster):
         run_as_server(node2, f"touch /var/lib/clickhouse/{t2_dir}detached/keep")
 
         node2.start_clickhouse()
+        # The log is rotated on every start, so this is the current start's line. It is logged right
+        # after the server is completely started; before that, the check refuses any directory.
+        wait_condition(
+            lambda: int(node2.count_in_log("Ready for connections")),
+            lambda count: count >= 1,
+            max_attempts=120,
+            delay=0.5,
+        )
         # Logged by the recovery of the lost replica, after the replay failed
-        # `max_retries_before_automatic_recovery` times. `look_behind_lines=0`: only an attempt
-        # made after `start_clickhouse` returned, when the server is completely started.
+        # `max_retries_before_automatic_recovery` times. The second line comes from an attempt
+        # made after the first was logged, so after the server was completely started.
         node2.wait_for_log_line(
             f"Error on initialization of {db}: .*{t2_dir} already exists",
             timeout=180,
             look_behind_lines=0,
+            repetitions=2,
         )
         assert node2.query(f"EXISTS TABLE {db}.t2") == "0\n"
         assert node2.path_exists(f"/var/lib/clickhouse/{t2_dir}detached/keep")
