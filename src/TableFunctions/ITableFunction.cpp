@@ -343,7 +343,7 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
     if (scheme_end == String::npos)
         return {};
     const std::string_view path = std::string_view(prefix).substr(scheme_end + scheme_delimiter.size());
-    if (!std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
+    if (path.empty() || !std::ranges::all_of(path, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:/$").contains(c); })
         || hasDotSegment(path) || path.contains("//"))
         return {};
     /// A blob path is a name, used as written, but its dot and empty segments, and `\` as a separator, may be resolved on access.
@@ -352,8 +352,6 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
     /// The scheme and the host are case-insensitive, so they are matched in lower case.
     String uri = prefix + blob_path;
     const size_t authority_end = uri.find('/', scheme_end + scheme_delimiter.size());
-    if (authority_end == String::npos)
-        return {};
     std::transform(uri.begin(), uri.begin() + authority_end, uri.begin(), toLowerIfAlphaASCII);
     return uri;
 }
