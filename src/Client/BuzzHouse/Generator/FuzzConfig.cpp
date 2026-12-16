@@ -1506,8 +1506,14 @@ void FuzzConfig::validateClickHouseHealth()
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
         + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
-    /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected
-    static const String not_restore_database_replica_error = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'";
+    /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
+    /// So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
+    /// of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`
+    static const String expected_replica_already_exists
+        = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'"
+          " AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
+          "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%')"
+          " OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))";
 
     if (processServerQuery(
             false,
@@ -1529,7 +1535,7 @@ void FuzzConfig::validateClickHouseHealth()
                 " countIf(msg ILIKE concat('%','DATA','_AFTER','_MERGE','_DIFF','_FROM','_EXPECTED','%'))],"
                 "[toUInt64(3),toUInt64(8),toUInt64(10),toUInt64(11),toUInt64(12),toUInt64(13)])) AS t"
                 /// Match the server's own words: it echoes the statement at Debug/Trace and quotes it after `(in query:`.
-                " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg"
+                " FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message"
                 " FROM \"system\".\"text_log\""
                 " WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information')) tlog)"
                 " UNION ALL "
@@ -1554,7 +1560,7 @@ void FuzzConfig::validateClickHouseHealth()
                 "(SELECT count() x, 14 y FROM \"system\".\"replication_queue\""
                 " WHERE {} AND \"num_tries\" > 5)"
                 ") tx ORDER BY y SETTINGS use_query_cache = 0, use_query_condition_cache = 0",
-                    not_restore_database_replica_error,
+                    expected_replica_already_exists,
                     unexpected_part_error,
                     unexpected_queue_error,
                     unexpected_queue_error))))
@@ -1586,7 +1592,8 @@ void FuzzConfig::validateClickHouseHealth()
             /// A table stuck shutting down is readonly without any error recorded
             R"(SELECT "database", "table", "readonly_duration", multiIf("is_session_expired", 'Keeper session expired', "zookeeper_exception" != '', "zookeeper_exception", "last_queue_update_exception" != '', "last_queue_update_exception", 'no error recorded, the table may be stuck shutting down') FROM "system"."replicas" WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3)",
             R"(SELECT "database", "table", "part_name", "exception" FROM "system"."part_log" WHERE )" + unexpected_part_error + " AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND message NOT ILIKE '%/digest%already exists and contains unexpected value%' ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE msg ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND )"
+                + expected_replica_already_exists + " ORDER BY event_time DESC LIMIT 3",
             R"(SELECT "database", "table", "last_exception" FROM "system"."replication_queue" WHERE )" + unexpected_queue_error + " LIMIT 3",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3)",
