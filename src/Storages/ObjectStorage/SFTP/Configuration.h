@@ -100,7 +100,7 @@ public:
 
     [[nodiscard]] Path getRawPath() const override { return path; }
     void setRawPath(const Path & path_) override { path = path_; }
-    [[nodiscard]] std::string_view getRawURI() const override { return endpoint; }
+    [[nodiscard]] String getRawURI() const override { return endpoint; }
     /// The raw URI is only the server, so grants do not filter paths, and any path is checked as the server.
     [[nodiscard]] String getURIForAccessCheck(const String & /* write_path */) const override { return endpoint; }
 
