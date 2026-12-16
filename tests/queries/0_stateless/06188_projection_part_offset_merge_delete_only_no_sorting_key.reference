@@ -1,3 +1,5 @@
 3000	1500
 20
-1	0
+1
+t_proj_no_key	1	0
+t_proj_no_key_dynamic	0	1

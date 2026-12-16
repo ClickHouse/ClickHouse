@@ -1731,6 +1731,14 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
+/// a merge can change the layout of a dynamic column, and a sorting key over that layout changes with it
+static bool sortingKeyReadsDynamicColumn(const ProjectionDescription & projection)
+{
+    return std::ranges::any_of(
+        projection.metadata->getSortingKey().expression->getRequiredColumnsWithTypes(),
+        [](const auto & column) { return column.type->hasDynamicStructure(); });
+}
+
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && columns.hasAlias(identifier->name()))
@@ -1911,7 +1919,8 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
             && !projection.where_clause_ast
-            && !some_source_column_expired;
+            && !some_source_column_expired
+            && (global_ctx->metadata_snapshot->hasSortingKey() || !sortingKeyReadsDynamicColumn(projection));
 
         /// The IGNORE mode is checked here purely for backward compatibility.
         /// However, if the projection contains `_parent_part_offset`, it must still be rebuilt,
