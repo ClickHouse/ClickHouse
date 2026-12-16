@@ -29,6 +29,7 @@
 #include <set>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace DB
 {
@@ -287,7 +288,12 @@ Int64 getNextElementId(const Poco::JSON::Object & metadata, const MetadataList &
     Int64 max_id = -1;
     for (const auto & element : *getArray(metadata, list.array_key))
         max_id = std::max(max_id, getInteger(*element.extract<Poco::JSON::Object::Ptr>(), list.id_key));
-    return max_id + 1;
+
+    /// Readers accept only 32-bit ids.
+    const Int64 next_id = max_id + 1;
+    if (!std::in_range<Int32>(next_id))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Next '{}' {} is not a 32-bit integer", list.id_key, next_id);
+    return next_id;
 }
 
 /// Checks every field of a partition spec or sort order has its source column in `column_ids`.

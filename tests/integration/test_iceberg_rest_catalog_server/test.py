@@ -2744,6 +2744,9 @@ def test_commit_partition_spec_evolution(started_cluster):
     assert_commit_rejected(ns, "events", [add_spec(partition_field(1, 1002, "name"))])
     # Field id 1000 belongs to the identity transform of `id`.
     assert_commit_rejected(ns, "events", [add_spec(partition_field(2, 1000, "x_p"))])
+    # A field id is a 32-bit integer. After id 2147483647, `by_bucket` has no free id.
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(2, 2**31, "x_p", transform="truncate[4]"))])
+    assert_commit_rejected(ns, "events", [add_spec(partition_field(2, 2**31 - 1, "x_p", transform="truncate[4]"), by_bucket)])
 
     # Stale requirements. The default spec is 2, and `last-partition-id` is 1002.
     stale_requirements = [
@@ -2755,6 +2758,10 @@ def test_commit_partition_spec_evolution(started_cluster):
         assert_error_shape(response, "CommitFailedException")
 
     assert spec_state() == (2, [0, 1, 2, 3], 1002)
+
+    # Add two specs, then send the first one again. This commit added it, so `-1` refers to it.
+    commit_table(ns, "events", [], [add_spec(by_name), add_spec(by_name, by_id), add_spec(by_name), set_default_spec(-1)])
+    assert spec_state() == (4, [0, 1, 2, 3, 4, 5], 1002)
 
 
 def test_commit_sort_order_evolution(started_cluster):
