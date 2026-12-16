@@ -48,6 +48,7 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCopyQuery.h>
+#include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTCreateIndexQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -11574,6 +11575,11 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         /// The subquery can be replaced, e.g. EXPLAIN by its SELECT, or ALTER by a lightweight DELETE
         fuzzChildrenWithAlias(*execute_as, execute_as->subquery);
+    }
+    else if (auto * create_handler = typeid_cast<ASTCreateHandlerQuery *>(ast.get()))
+    {
+        /// CREATE / ALTER HANDLER: the handler's query can be replaced the same way
+        fuzzChildrenWithAlias(*create_handler, create_handler->query);
     }
     else if (auto * drop_function = typeid_cast<ASTDropFunctionQuery *>(ast.get()))
     {
