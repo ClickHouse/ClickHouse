@@ -1903,8 +1903,7 @@ size_t BackupImpl::copyFileToDisk(const String & file_name,
 {
     if (sync && destination_disk->isRemote())
     {
-        /// The data of a remote disk is durable once copied, so the copy keeps its server-side routes and
-        /// only the local metadata file mapping the path to that data is fsynced.
+        /// The data of a remote disk is durable once copied: only the local metadata file mapping the path to it needs an fsync.
         size_t size = copyFileToDisk(file_name, destination_disk, destination_path, write_mode, /* sync= */ false);
         destination_disk->getMetadataStorage()->syncMetadataFile(destination_path);
         return size;
