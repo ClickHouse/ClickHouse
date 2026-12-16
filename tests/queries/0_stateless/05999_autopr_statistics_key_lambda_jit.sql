@@ -82,7 +82,7 @@ SELECT log_comment,
        ProfileEvents['AggregationPreallocatedElementsInHashTables'] > 0 AS aggregation_preallocated,
        ProfileEvents['HashJoinPreallocatedElementsInHashTables'] > 0 AS join_preallocated
 FROM system.query_log
-WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase()
+WHERE event_date >= yesterday() AND type = 'QueryFinish' AND current_database = currentDatabase() AND query_id = initial_query_id
   AND startsWith(log_comment, '05999_key_')
 ORDER BY event_time_microseconds
 FORMAT TSVWithNames;
