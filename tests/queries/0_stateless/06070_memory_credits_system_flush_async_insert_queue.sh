@@ -2,6 +2,7 @@
 # The flush of asynchronous inserts run by `SYSTEM FLUSH ASYNC INSERT QUEUE` runs for the user that queued the inserts,
 # whose quota is charged from the profile events of the flush, so it reports its own `MemoryCredits` even though its
 # memory is also charged to the enclosing query.
+# The flush runs in a context made from the global one, so its `current_database` is not the database of the test.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -24,7 +25,7 @@ ${CLICKHOUSE_CLIENT} --query "
     SELECT count(), min(ProfileEvents['MemoryCredits'] > 0)
     FROM system.query_log
     WHERE event_date >= yesterday() AND type = 'QueryFinish' AND query_kind = 'AsyncInsertFlush'
-        AND has(tables, currentDatabase() || '.$TABLE')"
+        AND has(databases, currentDatabase()) AND has(tables, currentDatabase() || '.$TABLE')"
 
 ${CLICKHOUSE_CLIENT} --query "SELECT count() FROM $TABLE"
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE $TABLE"

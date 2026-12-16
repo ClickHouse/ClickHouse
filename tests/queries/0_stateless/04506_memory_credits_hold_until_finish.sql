@@ -23,6 +23,10 @@
 --
 -- Spilling of the set to disk is disabled explicitly: with a randomized `max_bytes_before_external_set`
 -- the set is not held in memory, and the bound below does not hold.
+--
+-- `max_untracked_memory` is pinned to its default: with a lower value, the allocations of the second block
+-- reach the query's memory tracker and charge the first sleep on the allocation path, so the bound would hold
+-- even without the finish-time accounting this test checks.
 
 SET log_queries = 1;
 
@@ -31,7 +35,7 @@ FROM numbers(2)
 WHERE sleepEachRow(3) = 0
   AND concat(repeat('x', 16384), toString(number)) IN (SELECT concat(repeat('x', 16384), toString(number)) FROM numbers(2000))
 FORMAT Null
-SETTINGS max_threads = 1, max_block_size = 1, max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0, log_comment = '04506_memory_credits_hold_long';
+SETTINGS max_threads = 1, max_block_size = 1, max_bytes_before_external_set = 0, max_bytes_ratio_before_external_set = 0, max_untracked_memory = 4194304, log_comment = '04506_memory_credits_hold_long';
 
 SYSTEM FLUSH LOGS query_log;
 
