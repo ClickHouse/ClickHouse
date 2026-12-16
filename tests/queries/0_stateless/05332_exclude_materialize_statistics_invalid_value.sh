@@ -82,7 +82,7 @@ ASYNC_INSERT="INSERT INTO t_exclude_stats_src
 ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "${ASYNC_INSERT}" | grep -om1 "${A_B_ON_INSERT}"
 
 $CLICKHOUSE_CLIENT -q "
-    SYSTEM FLUSH ASYNC INSERT QUEUE;
+    SYSTEM FLUSH ASYNC INSERT QUEUE t_exclude_stats_src;
     SELECT count() FROM t_exclude_stats_src;
     SELECT count() FROM t_exclude_stats;
     DROP VIEW t_exclude_stats_mv;
