@@ -2415,6 +2415,8 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
         };
         std::optional<ConditionBounds> condition_bounds;
         std::vector<EarlierBoundsVariant> earlier_bounds_variants;
+        /// Whether this execution found or wrote any entry under the hashes of this variant.
+        bool has_entries_of_this_variant = false;
         const UUID table_uuid = parts_with_ranges.empty() ? UUIDHelpers::Nil : parts_with_ranges.front().data_part->storage.getStorageID().uuid;
         if (settings[Setting::use_query_condition_cache_for_changing_bounds] && !(apply_top_k_salt && top_k_filter_info))
             condition_bounds = abstractConditionBounds(dag);
@@ -2508,8 +2510,11 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
                             marks_without_matches.emplace_back(mark, mark + 1);
                     }
                     if (!marks_without_matches.empty())
+                    {
                         query_condition_cache->write(
                             table_uuid, part_name, hash, dag->result_name, marks_without_matches, marks_count, /*has_final_mark=*/ false);
+                        has_entries_of_this_variant = true;
+                    }
 
                     return marks;
                 };
@@ -2564,6 +2569,8 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             std::optional<QueryConditionCache::MatchingMarks> skip_index_marks_opt;
             if (probe_profiled_condition_hash)
                 skip_index_marks_opt = read_marks(profiled_condition_hash);
+            if (row_level_marks_opt || skip_index_marks_opt)
+                has_entries_of_this_variant = true;
             std::optional<QueryConditionCache::MatchingMarks> topk_reuse_predicate_only_row_level_marks_opt;
             std::optional<QueryConditionCache::MatchingMarks> topk_reuse_predicate_only_skip_index_marks_opt;
             if (also_probe_topk_reuse_predicate_only_hash)
@@ -2660,8 +2667,11 @@ void MergeTreeDataSelectExecutor::filterPartsByQueryConditionCache(
             }
         }
 
-        /// The writers of this query store their entries under this variant.
-        if (condition_bounds)
+        /// The writers of this query store their entries under this variant. A `SAMPLE` read does not
+        /// write any (see `ReadFromMergeTree::initializePipeline`, where `use_query_condition_cache` is
+        /// turned off for it), so remember its variant only if it has entries already: the history keeps
+        /// a few variants per condition, and a variant without entries would push out a useful one.
+        if (condition_bounds && (!use_sampling || has_entries_of_this_variant))
             query_condition_cache->addBoundsVariant(table_uuid, condition_bounds->structure_hash, {condition_hash, condition_bounds->values()});
 
         return stats;
