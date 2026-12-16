@@ -8,6 +8,7 @@ UNKNOWN_IDENTIFIER
 ACCESS_DENIED
 ILLEGAL_COLUMN
 TABLE_ALREADY_EXISTS
+TABLE_ALREADY_EXISTS
 OK
 NOT_IMPLEMENTED
 UNKNOWN_TABLE
@@ -15,7 +16,7 @@ NOT_IMPLEMENTED
 INCORRECT_QUERY
 []
 -- created and altered objects
-['alter:definer','alter_on_cluster:definer','final:definer','handler:definer','on_cluster:definer','refreshable:definer','untracked:definer','untracked_alter:definer','view:definer']
+['alter:definer','alter_invoker:definer','alter_on_cluster:definer','final:definer','handler:definer','invoker:definer','on_cluster:definer','refreshable:definer','untracked:definer','untracked_alter:definer','view:definer']
 8
 -- a partly applied ALTER keeps the clone its view refers to
 NOT_IMPLEMENTED
@@ -25,4 +26,4 @@ NOT_IMPLEMENTED
 UNKNOWN_TABLE
 1
 -- dropping the objects collects their clones, as before
-['partial:definer','untracked:definer','untracked_alter:definer']
+['alter_invoker:definer','invoker:definer','partial:definer','untracked:definer','untracked_alter:definer']

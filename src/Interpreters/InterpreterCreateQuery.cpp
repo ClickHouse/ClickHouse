@@ -3577,6 +3577,17 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     bool only_replicated_engine_allowed = isOnlyReplicatedEngineAllowed(mode, database, getContext());
 
     StoragePtr res;
+
+    /// Until it is attached, a new storage that fails leaves no object behind, so the dependency on its definer is removed.
+    scope_guard cancel_definer_dependency;
+    if (isFreshDefinition(mode) || !expectsExistingState(mode))
+        cancel_definer_dependency = scope_guard([&res]
+        {
+            const UUID uuid = res ? res->getStorageID().uuid : UUIDHelpers::Nil;
+            if (uuid != UUIDHelpers::Nil && DatabaseCatalog::instance().tryGetByUUID(uuid).second != res)
+                DefinerDependencies::instance().cancelDependency(uuid);
+        });
+
     /// NOTE: CREATE query may be rewritten by Storage creator or table function
     if (create.as_table_function)
     {
@@ -3661,11 +3672,6 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
     }
 
-    /// Until it is attached, a new storage that fails leaves no object behind, so the dependency on its definer is removed.
-    scope_guard cancel_definer_dependency;
-    if ((isFreshDefinition(mode) || !expectsExistingState(mode)) && res->getStorageID().uuid != UUIDHelpers::Nil)
-        cancel_definer_dependency = scope_guard([uuid = res->getStorageID().uuid] { DefinerDependencies::instance().cancelDependency(uuid); });
-
     validateStorage(*res, create, mode, getContext(), create.isTemporary());
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
@@ -3706,8 +3712,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
         getContext()->clearCaches();
 
-    cancel_definer_dependency.release();
     database->createTable(getContext(), create.getTable(), res, query_ptr);
+    cancel_definer_dependency.release();
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations
     /// when data directory moved, but table has not been created due to some error.
@@ -5122,7 +5128,10 @@ void InterpreterCreateQuery::processSQLSecurityOption(
                 new_user->authentication_methods.clear();
                 new_user->authentication_methods.emplace_back(AuthenticationType::NO_AUTHENTICATION);
                 definer_holds.hold(definer_name);
-                if (!access_control.find<User>(definer_name))
+                /// Only a `DEFINER` object registers its definer, so the clone named by another one is never collected.
+                if (sql_security.type != SQLSecurityType::DEFINER)
+                    definer_holds.keep();
+                else if (!access_control.find<User>(definer_name))
                     definer_holds.created(definer_name);
                 access_control.insertOrReplace(new_user);
             }
