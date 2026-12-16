@@ -766,7 +766,7 @@ void checkDefinition(ASTStorage & engine_define, const ContextPtr & context, con
     replaceComputedOverrideKeys(engine_args, context);
 
     const auto named_collection = tryGetNamedCollectionWithOverrides(
-        engine_args, context, /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
+        engine_args, context, mysqlPostgreSQLSecretArguments(3), /*throw_unknown_collection=*/ true, /*complex_args=*/ nullptr,
         /*dependent_table_id=*/ nullptr, engine_define.settings, /*is_replayed_definition=*/ false, get_named_collection);
     checkSettingsOfDefinition(engine_define, named_collection.get(), context);
 }
