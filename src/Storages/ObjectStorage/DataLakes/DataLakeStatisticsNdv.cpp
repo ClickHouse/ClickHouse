@@ -40,14 +40,14 @@ namespace Setting
     extern const SettingsBool iceberg_write_table_statistics_ndv;
 }
 
-struct IcebergColumnSketches::ColumnSketch
+struct DataLakeColumnSketches::ColumnSketch
 {
     size_t position;
     Int32 field_id;
     PuffinColumnThetaSketch sketch;
 };
 
-IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
+DataLakeColumnSketches::DataLakeColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
     : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
 {
     for (size_t position = 0; position < header.columns(); ++position)
@@ -67,7 +67,7 @@ IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::J
     }
 }
 
-IcebergColumnSketches::IcebergColumnSketches(const Block & header)
+DataLakeColumnSketches::DataLakeColumnSketches(const Block & header)
     : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
 {
     for (size_t position = 0; position < header.columns(); ++position)
@@ -79,9 +79,9 @@ IcebergColumnSketches::IcebergColumnSketches(const Block & header)
     }
 }
 
-IcebergColumnSketches::~IcebergColumnSketches() = default;
+DataLakeColumnSketches::~DataLakeColumnSketches() = default;
 
-void IcebergColumnSketches::update(const Columns & columns)
+void DataLakeColumnSketches::update(const Columns & columns)
 {
     /// One task per column, running while the writer goes on with the next chunk, which waits for them here.
     /// A failure must not fail the write, so it only stops the sketches from being published.
@@ -103,12 +103,12 @@ void IcebergColumnSketches::update(const Columns & columns)
     catch (...)
     {
         tryLogCurrentException(
-            getLogger("IcebergTableStatisticsNdv"), "Cannot update the column sketches, no statistics will be written");
+            getLogger("DataLakeColumnSketches"), "Cannot update the column sketches, no statistics will be written");
         failed = true;
     }
 }
 
-IcebergColumnSketches::Finished IcebergColumnSketches::finish()
+DataLakeColumnSketches::Finished DataLakeColumnSketches::finish()
 {
     runner.waitForAllToFinishAndRethrowFirstError();
     if (failed)
@@ -346,7 +346,7 @@ namespace
 
 /// `finish_new_sketches` returns the sketches of the rows the commit writes; unset if it writes no rows.
 std::optional<String> writeStatisticsNdv(
-    const std::function<IcebergColumnSketches::Finished()> & finish_new_sketches,
+    const std::function<DataLakeColumnSketches::Finished()> & finish_new_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
     const Poco::JSON::Object::Ptr & snapshot,
@@ -428,7 +428,7 @@ std::optional<String> writeStatisticsNdv(
 }
 
 std::optional<String> writeIcebergTableStatisticsNdv(
-    IcebergColumnSketches * column_sketches,
+    DataLakeColumnSketches * column_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
     const Poco::JSON::Object::Ptr & snapshot,
@@ -437,14 +437,14 @@ std::optional<String> writeIcebergTableStatisticsNdv(
     const ObjectStoragePtr & object_storage,
     const ContextPtr & context)
 {
-    std::function<IcebergColumnSketches::Finished()> finish_new_sketches;
+    std::function<DataLakeColumnSketches::Finished()> finish_new_sketches;
     if (column_sketches)
         finish_new_sketches = [&] { return column_sketches->finish(); };
     return writeStatisticsNdv(finish_new_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context);
 }
 
 std::optional<String> writeIcebergTableStatisticsNdv(
-    const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & column_sketches,
+    const VectorWithMemoryTracking<DataLakeColumnSketches::Finished> & column_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
     const Poco::JSON::Object::Ptr & snapshot,
@@ -453,7 +453,7 @@ std::optional<String> writeIcebergTableStatisticsNdv(
     const ObjectStoragePtr & object_storage,
     const ContextPtr & context)
 {
-    const auto union_sketches = [&]() -> IcebergColumnSketches::Finished
+    const auto union_sketches = [&]() -> DataLakeColumnSketches::Finished
     {
         std::map<Int32, VectorWithMemoryTracking<std::string_view>> sketches_by_field;
         for (const auto & writer_sketches : column_sketches)

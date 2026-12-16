@@ -383,7 +383,7 @@ struct UpdatedDataFiles
 {
     DataFileWriteResultWithStats data_files;
     /// Null without statistics.
-    std::unique_ptr<IcebergColumnSketches> sketches;
+    std::unique_ptr<DataLakeColumnSketches> sketches;
     std::map<String, roaring::Roaring64Map> replaced_positions;
 };
 
@@ -406,7 +406,7 @@ static UpdatedDataFiles writeUpdatedDataFiles(
     DataFileStatisticsByPartitionKey update_data_statistics;
     PartitionWriteBuffers update_data_write_buffers;
     PartitionOutputFormats update_data_writers;
-    std::unique_ptr<IcebergColumnSketches> updated_rows_sketches;
+    std::unique_ptr<DataLakeColumnSketches> updated_rows_sketches;
     std::map<String, roaring::Roaring64Map> replaced_positions;
 
     bool written = false;
@@ -426,7 +426,7 @@ static UpdatedDataFiles writeUpdatedDataFiles(
     auto header = interpreter->getUpdatedHeader();
     auto update_sample_block = getNonVirtualColumns(header, /*remove_low_cardinality=*/ true);
     if (write_statistics)
-        updated_rows_sketches = std::make_unique<IcebergColumnSketches>(update_sample_block, data_schema->getArray(Iceberg::f_fields));
+        updated_rows_sketches = std::make_unique<DataLakeColumnSketches>(update_sample_block, data_schema->getArray(Iceberg::f_fields));
     if (preserve_row_lineage)
     {
         data_schema = addRowLineageFields(data_schema);
@@ -1025,7 +1025,7 @@ static void writeDeletionVectorManifests(
 static bool writeMetadataFiles(
     const DataFileWriteResultWithStats & delete_files,
     const DataFileWriteResultWithStats & data_files,
-    IcebergColumnSketches * updated_rows_sketches,
+    DataLakeColumnSketches * updated_rows_sketches,
     bool write_statistics,
     ObjectStoragePtr object_storage,
     ContextPtr context,

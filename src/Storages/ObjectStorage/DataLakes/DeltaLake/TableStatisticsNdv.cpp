@@ -188,7 +188,7 @@ TableStatisticsNdvWriter::TableStatisticsNdvWriter(
     , object_storage(std::move(object_storage_))
     , context(std::move(context_))
     , log(getLogger("DeltaLakeTableStatisticsNdv"))
-    , sketches(std::make_unique<DB::IcebergColumnSketches>(header))
+    , sketches(std::make_unique<DB::DataLakeColumnSketches>(header))
 {
 }
 

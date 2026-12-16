@@ -486,14 +486,14 @@ SinkToStoragePtr IcebergWriteSession::createSink()
         object_storage->supportParallelWrite() ? context->getSettingsRef()[Setting::iceberg_insert_max_data_files_in_upload].value : 0);
 }
 
-std::unique_ptr<IcebergColumnSketches> IcebergWriteSession::createColumnSketches() const
+std::unique_ptr<DataLakeColumnSketches> IcebergWriteSession::createColumnSketches() const
 {
     if (!write_column_sketches)
         return nullptr;
-    return std::make_unique<IcebergColumnSketches>(*sample_block, current_schema->getArray(Iceberg::f_fields));
+    return std::make_unique<DataLakeColumnSketches>(*sample_block, current_schema->getArray(Iceberg::f_fields));
 }
 
-IcebergColumnSketches::Finished IcebergWriteSession::finishColumnSketches(IcebergColumnSketches & sketches) const
+DataLakeColumnSketches::Finished IcebergWriteSession::finishColumnSketches(DataLakeColumnSketches & sketches) const
 {
     /// A failure must not fail the write, so it only stops the statistics from being written.
     try
@@ -507,7 +507,7 @@ IcebergColumnSketches::Finished IcebergWriteSession::finishColumnSketches(Iceber
     }
 }
 
-void IcebergWriteSession::addColumnSketches(IcebergColumnSketches & sketches)
+void IcebergWriteSession::addColumnSketches(DataLakeColumnSketches & sketches)
 {
     auto finished = finishColumnSketches(sketches);
     std::lock_guard lock(sinks_mutex);
@@ -747,7 +747,7 @@ void IcebergStorageSink::finalizeBuffers()
 void IcebergWriteSession::commit()
 {
     std::vector<PartitionWriter *> writers;
-    VectorWithMemoryTracking<IcebergColumnSketches::Finished> sketches;
+    VectorWithMemoryTracking<DataLakeColumnSketches::Finished> sketches;
     {
         std::lock_guard lock(sinks_mutex);
         /// A sink which got an error has cancelled its writers.
@@ -763,9 +763,9 @@ void IcebergWriteSession::commit()
     commitWriters(std::move(writers), sketches);
 }
 
-void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, IcebergColumnSketches * sketches)
+void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, DataLakeColumnSketches * sketches)
 {
-    VectorWithMemoryTracking<IcebergColumnSketches::Finished> finished_sketches;
+    VectorWithMemoryTracking<DataLakeColumnSketches::Finished> finished_sketches;
     if (sketches)
         finished_sketches.push_back(finishColumnSketches(*sketches));
 
@@ -774,7 +774,7 @@ void IcebergWriteSession::commitEarly(std::vector<PartitionWriter *> writers, Ic
 }
 
 void IcebergWriteSession::commitWriters(
-    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
+    std::vector<PartitionWriter *> writers, const VectorWithMemoryTracking<DataLakeColumnSketches::Finished> & sketches)
 {
     if (writers.empty())
         return;
@@ -981,7 +981,7 @@ void IcebergWriteSession::removeWrittenManifests()
     written_manifests.clear();
 }
 
-bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & sketches)
+bool IcebergWriteSession::initializeMetadata(const VectorWithMemoryTracking<DataLakeColumnSketches::Finished> & sketches)
 {
     const auto & resolver = persistent_table_components.path_resolver;
     auto metadata_info = filename_generator.generateMetadataPathWithInfo();

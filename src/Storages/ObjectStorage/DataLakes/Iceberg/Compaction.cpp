@@ -421,7 +421,7 @@ static void writeDataFiles(
     const std::optional<FormatSettings> & format_settings,
     ContextPtr context,
     const String & write_format,
-    IcebergColumnSketches * column_sketches)
+    DataLakeColumnSketches * column_sketches)
 {
     ColumnMapperPtr column_mapper;
     {
@@ -989,7 +989,7 @@ static bool writeMetadataFiles(
     SharedHeader sample_block_,
     String write_format,
     String table_path,
-    IcebergColumnSketches * column_sketches)
+    DataLakeColumnSketches * column_sketches)
 {
     auto log = getLogger("IcebergCompaction");
 
@@ -1467,7 +1467,7 @@ void compactIcebergTable(
                     default_spec_fields->size());
         }
 
-        std::optional<IcebergColumnSketches> column_sketches;
+        std::optional<DataLakeColumnSketches> column_sketches;
         if (shouldWriteIcebergTableStatisticsNdv(context_, /*catalog=*/ nullptr))
             column_sketches.emplace(*sample_block_, plan.current_schema_fields);
 

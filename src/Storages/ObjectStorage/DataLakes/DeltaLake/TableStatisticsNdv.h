@@ -17,7 +17,7 @@
 
 namespace DB
 {
-class IcebergColumnSketches;
+class DataLakeColumnSketches;
 }
 
 namespace DeltaLake
@@ -78,7 +78,7 @@ private:
     const DB::ContextPtr context;
     const LoggerPtr log;
 
-    std::unique_ptr<DB::IcebergColumnSketches> sketches;
+    std::unique_ptr<DB::DataLakeColumnSketches> sketches;
     String written_file;
 };
 

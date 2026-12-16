@@ -27,17 +27,17 @@ namespace DB
 
 class FileNamesGenerator;
 
-/// Theta sketches of the distinct values of the written columns, published per snapshot as the
-/// `apache-datasketches-theta-v1` blobs of an Iceberg Puffin statistics file.
-class IcebergColumnSketches
+/// Theta sketches of the distinct values of the written columns, published as the `apache-datasketches-theta-v1` blobs
+/// of a Puffin statistics file of an Iceberg snapshot or a Delta Lake version.
+class DataLakeColumnSketches
 {
 public:
     /// Sketches the columns of `header` whose type has an Iceberg single-value serialization.
-    IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields);
+    DataLakeColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields);
 
-    explicit IcebergColumnSketches(const Block & header);
+    explicit DataLakeColumnSketches(const Block & header);
 
-    ~IcebergColumnSketches();
+    ~DataLakeColumnSketches();
 
     /// `columns` start with the columns of the header, in its order.
     void update(const Columns & columns);
@@ -63,7 +63,7 @@ bool shouldWriteIcebergTableStatisticsNdv(const ContextPtr & context, const std:
 /// writes no rows). Writes nothing if the parent is used and has rows but no sketches. Never throws. Returns the
 /// storage path of the written file, to remove if the commit fails.
 std::optional<String> writeIcebergTableStatisticsNdv(
-    IcebergColumnSketches * column_sketches,
+    DataLakeColumnSketches * column_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
     const Poco::JSON::Object::Ptr & snapshot,
@@ -75,7 +75,7 @@ std::optional<String> writeIcebergTableStatisticsNdv(
 /// The same for a commit of several writers with the sketches `column_sketches` each, unioned.
 /// Writes nothing if one of them is nothing.
 std::optional<String> writeIcebergTableStatisticsNdv(
-    const VectorWithMemoryTracking<IcebergColumnSketches::Finished> & column_sketches,
+    const VectorWithMemoryTracking<DataLakeColumnSketches::Finished> & column_sketches,
     bool union_with_parent,
     Poco::JSON::Object::Ptr metadata,
     const Poco::JSON::Object::Ptr & snapshot,
