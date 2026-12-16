@@ -230,6 +230,17 @@ SELECT id, t.a FROM wm;
 SELECT id FROM wm WHERE t.a = 5;
 SELECT id, t, t.a FROM vm;
 
+DROP TABLE IF EXISTS u2;
+DROP TABLE IF EXISTS um;
+
+-- An `ALIAS` column of a child with an `EPHEMERAL` `t` reads the child's own `t.a`, which the `Merge` table gets too.
+CREATE TABLE u2 (id UInt32, t Tuple(a UInt8) EPHEMERAL tuple(7), `t.a` UInt8, x UInt8 ALIAS `t.a` + 1) ENGINE = Memory;
+INSERT INTO u2 (id, `t.a`) VALUES (4, 5);
+CREATE TABLE um (id UInt32, t Tuple(a UInt8), x UInt8) ENGINE = Merge(currentDatabase(), '^u2$');
+SELECT id, x, t.a FROM um;
+
+DROP TABLE um;
+DROP TABLE u2;
 DROP TABLE vm;
 DROP TABLE v2;
 DROP TABLE wm;

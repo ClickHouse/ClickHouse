@@ -499,6 +499,12 @@ bool StorageMerge::canMoveConditionsToPrewhere() const
     return traverseTablesUntil([](const auto & table) { return !table->canMoveConditionsToPrewhere(); }) == nullptr;
 }
 
+namespace
+{
+bool childResolvesSubcolumnToAnotherColumn(
+    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns);
+}
+
 std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 {
     bool supports_prewhere = true;
@@ -537,17 +543,17 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
                 supported_columns.erase(column.name);
             }
 
-            /// A PREWHERE the child evaluates would read its own column `t.a` for the subcolumn `t.a` of the `Merge` column `t`.
-            if (!columns.has(column.name))
-                if (auto merge_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column.name);
-                    merge_column && merge_column->isSubcolumn())
+            /// A PREWHERE that the child evaluates reads the name as the child resolves it (see `childResolvesSubcolumnToAnotherColumn`).
+            auto erase_column_of_subcolumn = [&](const String & name)
+            {
+                if (!childResolvesSubcolumnToAnotherColumn(name, table_columns, columns))
+                    return;
+                if (auto merge_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); merge_column && merge_column->isSubcolumn())
                     supported_columns.erase(merge_column->getNameInStorage());
-
-            /// Or its subcolumn `t.a.b` of `t` for the subcolumn `t.a.b` of the `Merge` column `t.a`.
+            };
+            erase_column_of_subcolumn(column.name);
             for (const auto & subcolumn : table_columns.getSubcolumns(column.name))
-                if (auto merge_column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, subcolumn.name);
-                    merge_column && merge_column->isSubcolumn() && merge_column->getNameInStorage() != column.name)
-                    supported_columns.erase(merge_column->getNameInStorage());
+                erase_column_of_subcolumn(subcolumn.name);
 
             /// Or a path `j.a.b` of the `Merge` column `j.a` through its column `j` with dynamic subcolumns.
             if (const auto * merge_column = columns.tryGet(column.name);
@@ -611,6 +617,7 @@ std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const Str
 /// The same holds for a subcolumn of an `ALIAS` column of the child, which `ColumnsDescription` does not register.
 /// The names that the child reads only for its own `ALIAS` columns or row policy are names of the child, not of the
 /// `Merge` table, so they are not checked here.
+/// A column of the child with that name is another column too when the child also has the `Merge` column owning the subcolumn.
 bool childResolvesSubcolumnToAnotherColumn(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
@@ -621,8 +628,11 @@ bool childResolvesSubcolumnToAnotherColumn(
     String child_name_in_storage;
     if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
     {
+        /// A column `t.a` of the child is another column than the subcolumn `t.a` of the `Merge` column `t` when the child has `t`
+        /// to read it from. Without `t` (or with an `EPHEMERAL` one) the child has nothing else to offer for the name.
         if (!child_column->isSubcolumn())
-            return false;
+            return merge_column->isSubcolumn()
+                && child_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, merge_column->getNameInStorage()).has_value();
         child_name_in_storage = child_column->getNameInStorage();
     }
     else if (auto alias_subcolumn = tryGetSubcolumnOfAliasColumn(child_columns, column_name))
@@ -690,19 +700,14 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
     return {};
 }
 
-/// The `Merge` column of the subcolumn `column_name` if the child resolves that name to a different column, else empty.
+/// The `Merge` column of the subcolumn `column_name` that a child declaring its own column of that name reads it from (see
+/// `childResolvesSubcolumnToAnotherColumn`), else empty. A subcolumn of another column of the child takes the other paths.
 std::optional<String> getColumnShadowedInChild(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
-    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
-    if (!merge_column || !merge_column->isSubcolumn())
+    if (!child_columns.has(column_name) || !childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns))
         return {};
-    auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
-    if (!child_column || child_column->getNameInStorage() == merge_column->getNameInStorage())
-        return {};
-    if (!child_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, merge_column->getNameInStorage()))
-        return {};
-    return merge_column->getNameInStorage();
+    return merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name)->getNameInStorage();
 }
 
 /// The name a child table reads to serve `column_name`: the name itself if the child declares it as a column or a
@@ -3391,11 +3396,11 @@ void ReadFromMerge::convertAndFilterSourceStream(
     /** A column that the child reads only for its `ALIAS` columns or its row policy (`a.size0` of its `Array` column `a`)
       * may have the name of a column of the `Merge` table that the child resolves to a subcolumn of another column
       * (`a.size0` next to the columns `a` of the `Merge` table, see `childResolvesSubcolumnToAnotherColumn`). It is not
-      * that column, which is filled from its default below.
+      * that column, which is filled from its default below. Only a child read at `FetchColumns` returns them.
       */
-    if (!aliases.empty() || row_policy_data_opt)
+    if (processed_stage == QueryProcessingStage::FetchColumns && (!aliases.empty() || row_policy_data_opt))
     {
-        const auto child_columns = snapshot->getAllColumnsDescription();
+        const auto & child_columns = snapshot->metadata->getColumns();
         auto current_header_ptr = child.plan.getCurrentHeader();
         NameSet columns_to_drop;
         for (const auto & column : *current_header_ptr)
