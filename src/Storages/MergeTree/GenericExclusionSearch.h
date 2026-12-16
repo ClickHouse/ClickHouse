@@ -57,6 +57,9 @@ struct GenericExclusionSearchResult
     bool reached_step_limit = false;
 };
 
+/// Appends a range that starts at or after the last one, merging them when the gap is at most max_gap marks.
+void appendWithMaxGap(MarkRanges & ranges, MarkRange range, size_t max_gap);
+
 /// Returns a BoolMask telling whether the condition can be true and whether it can be false for the
 /// rows of the given mark range.
 using MarkRangeCheck = std::function<BoolMask(const MarkRange &)>;
