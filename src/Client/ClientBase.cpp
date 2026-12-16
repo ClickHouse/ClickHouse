@@ -4761,8 +4761,14 @@ bool ClientBase::processQueryText(const String & text)
     /// `clientSlashCommands`.
     if (is_interactive || supportsLocalMetaCommands())
     {
+        /// In q, a `/` at the start of a line opens a comment: a q script (or a pasted multi-line input) that starts
+        /// with `/help` is a comment followed by the program, not the command.
+        const bool q_comment_lines = client_context->getSettingsRef()[Setting::dialect] == Dialect::q
+            && (!is_interactive || trimmed_input.contains('\n'));
         for (const std::string_view prefix : {"help", "/help", "man", "/man"})
         {
+            if (q_comment_lines && prefix.starts_with('/'))
+                continue;
             if (boost::iequals(trimmed_input, prefix))
                 return processHelpCommand({});
             if (trimmed_input.size() > prefix.size() && boost::istarts_with(trimmed_input, prefix)

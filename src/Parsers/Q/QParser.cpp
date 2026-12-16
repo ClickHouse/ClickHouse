@@ -599,6 +599,55 @@ std::shared_ptr<QNode> makeNumberList(const VectorWithMemoryTracking<const QToke
         return node;
     }
 
+    /// A vector of times of day: the suffix of the last item gives its type, else it is the finest type of its items.
+    /// The items without a suffix are converted, truncating the finer ones: `12:34 01:02:03` is `12:34:00 01:02:03`,
+    /// and `01:02:03 12:34 11:59:59.999u` is `01:02 12:34 11:59u`.
+    auto clock_rank = [](QType clock_type)
+    {
+        switch (clock_type)
+        {
+            case QType::Minute: return 1;
+            case QType::Second: return 2;
+            case QType::Time: return 3;
+            case QType::Timespan: return 4;
+            default: return 0;
+        }
+    };
+    auto has_suffix = [&](size_t i) { return isAlphaASCII(run[i]->text.back()); };
+    if (std::all_of(decoded.begin(), decoded.end(), [&](const DecodedNumber & item) { return !item.is_list && clock_rank(item.type) > 0; }))
+    {
+        QType clock_type = decoded.back().type;
+        if (!has_suffix(decoded.size() - 1))
+            for (const auto & item : decoded)
+                if (clock_rank(item.type) > clock_rank(clock_type))
+                    clock_type = item.type;
+        auto nanoseconds_in_unit = [](QType unit) -> Int64
+        {
+            switch (unit)
+            {
+                case QType::Minute: return 60'000'000'000;
+                case QType::Second: return 1'000'000'000;
+                case QType::Time: return 1'000'000;
+                default: return 1;
+            }
+        };
+        node->type = clock_type;
+        node->is_list = true;
+        for (size_t i = 0; i < decoded.size(); ++i)
+        {
+            auto & item = decoded[i];
+            if (item.type != clock_type && has_suffix(i))
+                throw Exception(ErrorCodes::SYNTAX_ERROR, "Items of different types in the list literal '{}' in the q program", run[i]->text);
+            for (auto & atom : item.atoms)
+            {
+                if (item.type != clock_type && !atom.is_null && !atom.infinity)
+                    atom.value = Field(clockToUnit(atom.value.safeGet<Int64>() * nanoseconds_in_unit(item.type), clock_type));
+                node->atoms.push_back(std::move(atom));
+            }
+        }
+        return node;
+    }
+
     /// The type of the list: the explicit type of the last item, or float when any item is a float, or the common type.
     QType type = decoded.back().type;
     bool explicit_type = decoded.back().explicit_type;
@@ -616,6 +665,8 @@ std::shared_ptr<QNode> makeNumberList(const VectorWithMemoryTracking<const QToke
         auto & item = decoded[i];
         bool compatible = item.type == type
             || (isFloating(type) && isIntegral(item.type) && !item.explicit_type)
+            /// A decimal without a suffix takes the type of the vector: `1.5 2.5e` is a real vector.
+            || (isFloating(type) && isFloating(item.type) && !item.explicit_type)
             || (isIntegral(type) && item.type == QType::Long && !item.explicit_type)
             || (item.atoms.size() == 1 && (item.atoms[0].is_null || item.atoms[0].infinity) && !item.explicit_type);
         if (!compatible || item.is_list)

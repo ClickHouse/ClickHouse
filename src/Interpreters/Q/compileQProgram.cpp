@@ -1387,6 +1387,28 @@ QValue QCompiler::compileList(const QNodePtr & node, QEnvironment & env, QScope 
     result.qtype = items.front().qtype;
     result.qtype_is_exact = std::all_of(items.begin(), items.end(),
         [&](const QValue & item) { return item.qtype_is_exact && item.qtype == items.front().qtype; });
+    /// A general list of numbers of different types, like `(1;2.5)`, is an array of ClickHouse of the promoted type, as of
+    /// arithmetic: a float, else a real, else a long, else an int. A fold over it widens its accumulator to that type:
+    /// `{x+y}/[0;(1;2.5)]` is 3.5. The q type of the list is not exact: in q it is a general list.
+    auto is_number = [](const QValue & item)
+    {
+        return !item.is_string && item.qtype && (*item.qtype == QType::Boolean || *item.qtype == QType::Byte
+            || *item.qtype == QType::Short || *item.qtype == QType::Int || *item.qtype == QType::Long
+            || *item.qtype == QType::Real || *item.qtype == QType::Float);
+    };
+    bool same_qtype = std::all_of(items.begin(), items.end(), [&](const QValue & item) { return item.qtype == items.front().qtype; });
+    if (!same_qtype && std::all_of(items.begin(), items.end(), is_number))
+    {
+        auto has = [&](QType type) { return std::any_of(items.begin(), items.end(), [&](const QValue & item) { return item.qtype == type; }); };
+        if (has(QType::Float))
+            result.qtype = QType::Float;
+        else if (has(QType::Real))
+            result.qtype = QType::Real;
+        else if (has(QType::Long))
+            result.qtype = QType::Long;
+        else
+            result.qtype = QType::Int;
+    }
     /// A list of strings, like `("abc";"de")`: its items are strings, so `count` of an item is its length.
     result.is_string = all_strings;
     return result;
@@ -1718,14 +1740,21 @@ QValue QCompiler::compileApply(const QNodePtr & node, QEnvironment & env, QScope
         if (group.kind != QValueKind::Column)
             throwQError(ErrorCodes::TYPE_MISMATCH, node->offset, "The right argument of 'fby' must be a column");
 
+        /// The groups of `fby` are within the groups of the by phrase: the partition of the template stays, and the
+        /// groups of `fby` divide it further. `update y:(sum;x) fby h by g from t` sums `x` by `h` within each `g`.
         QScope group_scope = *scope;
-        group_scope.partition = {group.ast};
+        for (auto & key : group_scope.partition)
+            key = cloneForQuery(key);
         /// The rows that the where phrase excludes do not compute the groups, which they do not use: like the arguments
         /// of the aggregates (see `columnForAggregation`), they are in a partition of their own, and
         /// `update y:(sum;x) fby 1 div x from t where x>0` does not divide by zero.
         if (scope->row_filter)
-            group_scope.partition = {
-                makeASTFunction("if", cloneForQuery(scope->row_filter), group.ast, makeLiteral(Field())), cloneForQuery(scope->row_filter)};
+        {
+            group_scope.partition.push_back(makeASTFunction("if", cloneForQuery(scope->row_filter), group.ast, makeLiteral(Field())));
+            group_scope.partition.push_back(cloneForQuery(scope->row_filter));
+        }
+        else
+            group_scope.partition.push_back(group.ast);
         QValue folded = applyValue(aggregate, {column}, env, &group_scope, node->offset);
         scope->uses_row_number |= group_scope.uses_row_number;
         if (folded.kind != QValueKind::Scalar || !folded.aggregated)

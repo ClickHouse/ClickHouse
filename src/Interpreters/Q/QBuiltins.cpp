@@ -516,6 +516,32 @@ QValue extremum(Call & call, bool minimum)
     return result;
 }
 
+/// The aggregates that q defines item by item for a list of lists of numbers (`sum`, `prd`, `min`, `max`, `avg`): the
+/// aggregate of the first items of the lists, of the second items, and so on. `sum (1 2;3 4)` is `4 6`, and
+/// `min (1 4;2 3)` is `1 3` (not the least of the lists by their order). Each aggregate is the same function on the list
+/// of the items at one position, so it skips the nulls and keeps its q type as for a simple list.
+std::optional<QValue> aggregateItemwise(Call & call, const String & function)
+{
+    if (call.args.size() != 1)
+        return std::nullopt;
+    const QValue & arg = call.arg(0);
+    if (arg.kind != QValueKind::Scalar || arg.depth != 2 || arg.is_string || (arg.qtype && !isNumberType(*arg.qtype)))
+        return std::nullopt;
+    String index = call.compiler.newLambdaParameter();
+    String row = call.compiler.newLambdaParameter();
+    QValue items = QCompiler::scalar(fn("arrayMap", makeLambda({row}, fn("arrayElement", ident(row), ident(index))), arg.ast->clone()), 1);
+    items.qtype = arg.qtype;
+    items.qtype_is_exact = arg.qtype_is_exact;
+    items.aggregated = arg.aggregated;
+    QValue item = call.compiler.callBuiltin(function, {items}, call.env, call.scope, call.offset);
+    QValue result = QCompiler::scalar(
+        fn("arrayMap", makeLambda({index}, item.ast), fn("arrayEnumerate", fn("arrayElement", arg.ast->clone(), one()))), 1);
+    result.qtype = item.qtype;
+    result.qtype_is_exact = item.qtype_is_exact;
+    result.aggregated = arg.aggregated;
+    return result;
+}
+
 /// The items of a list without the nulls, with the type of the items not nullable.
 ASTPtr withoutNulls(QCompiler & compiler, ASTPtr list)
 {
@@ -915,7 +941,8 @@ QValue castValue(Call & call, const String & type_name, QValue value)
     if (auto access = accessor(type_name); access && !number_to_type)
     {
         QValue result = call.compiler.atomic(call.name, {value}, [&](const ASTs & asts) { return access->first(asts[0]); }, call.scope);
-        result.qtype = access->second;
+        /// The accessor determines the q type of its result: `` `year$2024.01.01 `` is an int, so `` (`year$2024.01.01)~2024h `` is false.
+        result.setDeterminedQType(access->second);
         return result;
     }
 
@@ -1483,7 +1510,12 @@ QValue countValue(Call & call)
         return result;
     }
     if (call.arg(0).kind == QValueKind::Dictionary)
-        return QCompiler::scalar(fn("length", call.arg(0).dictionary->first.ast));
+    {
+        /// The count of a dictionary is a long, like any count: `` (count `a`b!1 2)~2h `` is false.
+        QValue result = QCompiler::scalar(fn("length", call.arg(0).dictionary->first.ast));
+        result.setDeterminedQType(QType::Long);
+        return result;
+    }
     QValue result = aggregate(call, [](ASTPtr) { return fn("count", ASTs{}); }, [](ASTPtr list) { return fn("length", std::move(list)); }, true, QType::Long);
     /// The count of the outer items is an atom, also for a list of lists: `count count (1 2;3 4)` is 1.
     result.depth = 0;
@@ -2009,24 +2041,30 @@ QValue xbar(Call & call)
 
     if (clock)
     {
-        /// Times of day are compiled into `Time` and `Time64`: round the seconds. The conversion keeps a null.
+        /// Times of day are rounded as integer counts of nanoseconds: the value and a width that is a time are exact
+        /// there, and a floating count of seconds would lose a nanosecond (`1 xbar 0D00:00:00.000000009` stays 9
+        /// nanoseconds). A width that is a number counts the units of the value. The conversions keep a null.
+        auto nanoseconds_in_unit = [](QType type) -> UInt64
+        {
+            switch (type)
+            {
+                case QType::Minute: return 60'000'000'000;
+                case QType::Second: return 1'000'000'000;
+                case QType::Time: return 1'000'000;
+                default: return 1;
+            }
+        };
         QType clock_type = *value.qtype;
-        Int64 unit_seconds_numerator = clock_type == QType::Minute ? 60 : 1;
-        Int64 unit_seconds_divisor = clock_type == QType::Time ? 1000 : (clock_type == QType::Timespan ? 1'000'000'000 : 1);
-        String type = clock_type == QType::Time ? "Time64(3)" : (clock_type == QType::Timespan ? "Time64(9)" : "Time");
+        std::optional<QType> step_type = step.qtype;
         return binary(call,
             [&](ASTPtr width, ASTPtr x)
             {
-                ASTPtr step_seconds;
-                if (step_is_clock)
-                    step_seconds = fn("toFloat64", std::move(width));
-                else
-                    step_seconds = ratio(fn("multiply", std::move(width), lit(Field(unit_seconds_numerator))), lit(Field(unit_seconds_divisor)));
-                ASTPtr seconds = fn("toFloat64", std::move(x));
-                ASTPtr rounded = fn("multiply", fn("floor", fn("divide", seconds, step_seconds)), step_seconds->clone());
-                if (type == "Time")
-                    rounded = fn("toInt64", std::move(rounded));
-                return castKeepingNulls(std::move(rounded), type);
+                ASTPtr width_nanoseconds = step_is_clock
+                    ? fn("multiply", temporalToNumber(std::move(width), *step_type, call), lit(Field(nanoseconds_in_unit(*step_type))))
+                    : fn("toInt64", fn("multiply", std::move(width), lit(Field(nanoseconds_in_unit(clock_type)))));
+                ASTPtr count = fn("multiply", temporalToNumber(std::move(x), clock_type, call), lit(Field(nanoseconds_in_unit(clock_type))));
+                ASTPtr rounded = fn("minus", count, fn("positiveModulo", count->clone(), std::move(width_nanoseconds)));
+                return numberToTemporal(fn("intDiv", std::move(rounded), lit(Field(nanoseconds_in_unit(clock_type)))), clock_type, call);
             },
             clock_type);
     }
@@ -2716,11 +2754,16 @@ const std::unordered_map<String, Handler> & handlers()
         h["sum"] = [](Call & c)
         {
             c.expectArgs(1);
+            if (auto itemwise = aggregateItemwise(c, "sum"))
+                return *itemwise;
             const QValue & arg = c.arg(0);
             bool numeric = !arg.is_string && arg.depth <= 1 && (!arg.qtype || isNumberType(*arg.qtype));
-            auto zero_for_nulls = [numeric](ASTPtr sum)
+            /// The sum of infinities of both signs is a NaN, which is the q null: `null sum 0w -0w` is 1.
+            bool floating = numeric && (arg.qtype == QType::Float || arg.qtype == QType::Real);
+            auto zero_for_nulls = [numeric, floating](ASTPtr sum)
             {
-                return numeric ? fn("ifNull", std::move(sum), lit(Field(static_cast<UInt64>(0)))) : sum;
+                ASTPtr result = numeric ? fn("ifNull", std::move(sum), lit(Field(static_cast<UInt64>(0)))) : sum;
+                return floating ? nanAsNull(std::move(result)) : result;
             };
             QValue result = aggregate(c,
                 [&](ASTPtr column) { return zero_for_nulls(fn("sum", std::move(column))); },
@@ -2731,13 +2774,25 @@ const std::unordered_map<String, Handler> & handlers()
         };
         h["avg"] = [](Call & c)
         {
+            if (auto itemwise = aggregateItemwise(c, "avg"))
+                return *itemwise;
             return aggregate(c,
                 [](ASTPtr column) { return nanAsNull(fn("avg", std::move(column))); },
                 [](ASTPtr list) { return nanAsNull(fn("arrayReduce", lit(Field(String("avg"))), std::move(list))); },
                 false, QType::Float);
         };
-        h["min"] = [](Call & c) { return extremum(c, true); };
-        h["max"] = [](Call & c) { return extremum(c, false); };
+        h["min"] = [](Call & c)
+        {
+            if (auto itemwise = aggregateItemwise(c, "min"))
+                return *itemwise;
+            return extremum(c, true);
+        };
+        h["max"] = [](Call & c)
+        {
+            if (auto itemwise = aggregateItemwise(c, "max"))
+                return *itemwise;
+            return extremum(c, false);
+        };
         h["med"] = [](Call & c)
         {
             /// The median of q is the mean of the two middle values when the count of the values is even.
@@ -2763,12 +2818,16 @@ const std::unordered_map<String, Handler> & handlers()
         h["prd"] = [](Call & c)
         {
             c.expectArgs(1);
+            if (auto itemwise = aggregateItemwise(c, "prd"))
+                return *itemwise;
             /// The product of integers is an integer: `arrayProduct` gives a float, which loses the precision above 2^53.
             bool integer = hasIntegerItems(c.arg(0));
-            auto product = [&c, integer](ASTPtr list)
+            /// The product of an infinity and zero is a NaN, which is the q null: `null prd 0w 0` is 1.
+            bool floating = !c.arg(0).is_string && (c.arg(0).qtype == QType::Float || c.arg(0).qtype == QType::Real);
+            auto product = [&c, integer, floating](ASTPtr list)
             {
                 if (!integer)
-                    return fn("arrayProduct", std::move(list));
+                    return floating ? nanAsNull(fn("arrayProduct", std::move(list))) : fn("arrayProduct", std::move(list));
                 String accumulator = c.compiler.newLambdaParameter();
                 String item = c.compiler.newLambdaParameter();
                 return fn("arrayFold", makeLambda({accumulator, item}, fn("multiply", ident(accumulator), fn("toInt64", ident(item)))),
@@ -2845,9 +2904,10 @@ const std::unordered_map<String, Handler> & handlers()
         h["wsum"] = [](Call & c)
         {
             c.expectArgs(2);
-            /// A floating point sum, as `wavg`: the products of integers would overflow.
+            /// A floating point sum, as `wavg`: the products of integers would overflow. A product that is a NaN is the q
+            /// null, as of `*`, so the sum skips it: `0w 1f wsum 0 2f` is 2, as `sum (0w 1f)*0 2f`.
             QValue product = c.compiler.atomic(c.name, {c.scalarArg(0), c.scalarArg(1)},
-                [](const ASTs & asts) { return fn("multiply", fn("toFloat64", asts[0]), fn("toFloat64", asts[1])); }, c.scope);
+                [](const ASTs & asts) { return nanAsNull(fn("multiply", fn("toFloat64", asts[0]), fn("toFloat64", asts[1]))); }, c.scope);
             product.setDeterminedQType(QType::Float);
             QValues sum_args{product};
             Call sum_call{c.compiler, c.name, sum_args, c.env, c.scope, c.offset};
@@ -2855,7 +2915,7 @@ const std::unordered_map<String, Handler> & handlers()
             /// The sum of nothing but nulls is zero, as for `sum`: `0N 0N wsum 1 2` is 0. The product of two atoms is
             /// not summed, and stays a null.
             if (result.ast != product.ast && result.depth == 0)
-                result.ast = fn("ifNull", result.ast, lit(Field(0.0)));
+                result.ast = nanAsNull(fn("ifNull", result.ast, lit(Field(0.0))));
             result.setDeterminedQType(QType::Float);
             return result;
         };
@@ -3073,10 +3133,11 @@ const std::unordered_map<String, Handler> & handlers()
         /// of lists is an empty list: `count each prev (1 2;3 4)` is `0 2`.
         auto shifted_null = [](const QValue & value)
         {
-            if (isSymbol(value) || value.is_string)
-                return lit(Field(String()));
+            /// A list of lists of symbols or of strings is a list of lists too: ``prev (`a`b;`c`d)`` is ``(();`a`b)``.
             if (value.kind != QValueKind::Column && value.depth >= 2)
                 return lit(Field(Array()));
+            if (isSymbol(value) || value.is_string)
+                return lit(Field(String()));
             return lit(Field());
         };
         auto shift_in_frame = [](Call & c, const String & function, ASTPtr column, UInt64 n, ASTPtr null, UInt64 preceding, UInt64 following)
@@ -3497,6 +3558,8 @@ const std::unordered_map<String, Handler> & handlers()
                 QValue result = QCompiler::scalar(pairs, left.depth + 1);
                 result.aggregated = left.aggregated || right.aggregated;
                 result.qtype = left.qtype;
+                /// The pairs have an exact q type when both lists have the same one.
+                result.qtype_is_exact = result.qtype && left.qtype == right.qtype && left.qtype_is_exact && right.qtype_is_exact;
                 /// The pairs are lists of strings when both lists are.
                 result.is_string = left.is_string && right.is_string;
                 return result;
@@ -3598,7 +3661,7 @@ QValue QCompiler::callBuiltin(const String & name, QValues args, QEnvironment & 
         if (!access)
             throwQError(ErrorCodes::UNKNOWN_IDENTIFIER, offset, fmt::format("Unknown field '{}' of a column", name.substr(1)));
         QValue result = atomic(name, {call.scalarArg(0)}, [&](const ASTs & asts) { return access->first(asts[0]); }, scope);
-        result.qtype = access->second;
+        result.setDeterminedQType(access->second);
         result.is_string = false;
         return result;
     }
