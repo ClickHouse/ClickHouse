@@ -151,7 +151,6 @@ std::optional<IASTHash> computePartialAggregateCacheQueryHash(
     SipHash hash;
     hash.update(semantic_query_key);
     hash.update(static_cast<UInt8>(group_by_use_nulls));
-    hash.update(static_cast<UInt8>(params.serialize_string_with_zero_byte));
     hash.update(static_cast<UInt8>(params.overflow_row));
     hash.update(static_cast<UInt8>(params.group_by_overflow_mode));
     hash.update(params.max_rows_to_group_by);

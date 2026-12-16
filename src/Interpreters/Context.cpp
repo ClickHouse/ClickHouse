@@ -6569,6 +6569,8 @@ void Context::clearPartialAggregateCache() const
 
     if (shared->partial_aggregate_cache)
         shared->partial_aggregate_cache->clear();
+}
+
 void Context::setAICallResultCache(size_t max_size_in_bytes, UInt64 ttl_seconds)
 {
     std::lock_guard lock(shared->mutex);
