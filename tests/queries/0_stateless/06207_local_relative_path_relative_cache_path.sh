@@ -1,0 +1,24 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# A filesystem cache with a relative `path` in clickhouse-local started with a relative `--path`.
+
+WORK_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
+rm -rf "${WORK_DIR}"
+mkdir -p "${WORK_DIR}"
+trap 'rm -rf "${WORK_DIR}"' EXIT
+cd "${WORK_DIR}" || exit 1
+
+cat > config.yaml <<EOF
+filesystem_caches:
+    cache:
+        path: 'relative_cache'
+        max_size: '1G'
+EOF
+
+$CLICKHOUSE_LOCAL --config-file config.yaml --path data --query "
+    SELECT cache_name, match(path, '^/.+/data/cache/relative_cache/?$') FROM system.filesystem_cache_settings ORDER BY cache_name
+"
