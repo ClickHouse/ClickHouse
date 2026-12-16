@@ -32,7 +32,6 @@ public:
     }
 
     typename Cell::Mapped & ALWAYS_INLINE operator[](const Key & x)
-    requires (!CellWithImplicitZeroMapped<Cell>)
     {
         LookupResult it;
         bool inserted = false;
@@ -71,7 +70,7 @@ template
 >
 using TwoLevelHashMapWithSavedHash = TwoLevelHashMapTable<Key, HashMapCellWithSavedHash<Key, Mapped, Hash>, Hash, Grower, Allocator, ImplTable, BITS_FOR_BUCKET>;
 
-/// Two-level maps of mapped values that are never zero, see `ImplicitZeroHashMapCell`.
+/// Two-level maps that keep the zero key in the buffers of their buckets, see `ZeroKeyInBufferCell`.
 template
 <
     typename Key,
@@ -82,8 +81,8 @@ template
     template <typename ...> typename ImplTable = HashMapTable,
     size_t BITS_FOR_BUCKET = DEFAULT_BITS_FOR_BUCKET
 >
-using TwoLevelImplicitZeroHashMap
-    = TwoLevelHashMapTable<Key, ImplicitZeroHashMapCell<HashMapCell<Key, Mapped, Hash>>, Hash, Grower, Allocator, ImplTable, BITS_FOR_BUCKET>;
+using TwoLevelHashMapWithZeroKeyInBuffer
+    = TwoLevelHashMapTable<Key, ZeroKeyInBufferCell<HashMapCell<Key, Mapped, Hash>>, Hash, Grower, Allocator, ImplTable, BITS_FOR_BUCKET>;
 
 
 template
@@ -96,5 +95,5 @@ template
     template <typename ...> typename ImplTable = HashMapTable,
     size_t BITS_FOR_BUCKET = DEFAULT_BITS_FOR_BUCKET
 >
-using TwoLevelImplicitZeroHashMapWithSavedHash = TwoLevelHashMapTable<
-    Key, ImplicitZeroHashMapCell<HashMapCellWithSavedHash<Key, Mapped, Hash>>, Hash, Grower, Allocator, ImplTable, BITS_FOR_BUCKET>;
+using TwoLevelHashMapWithSavedHashAndZeroKeyInBuffer = TwoLevelHashMapTable<
+    Key, ZeroKeyInBufferCell<HashMapCellWithSavedHash<Key, Mapped, Hash>>, Hash, Grower, Allocator, ImplTable, BITS_FOR_BUCKET>;

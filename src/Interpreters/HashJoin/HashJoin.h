@@ -437,13 +437,13 @@ public:
     using JoinHashMap = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
         TwoLevelHashSet<Key, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator, BITS_FOR_BUCKET_SERIAL>,
-        TwoLevelImplicitZeroHashMap<Key, Mapped, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator, HashMapTable, BITS_FOR_BUCKET_SERIAL>>;
+        TwoLevelHashMapWithZeroKeyInBuffer<Key, Mapped, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator, HashMapTable, BITS_FOR_BUCKET_SERIAL>>;
 
     template <typename Key, typename Mapped, typename Hash = DefaultHash<Key>>
     using JoinHashMapWithSavedHash = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
         TwoLevelHashSetWithSavedHash<Key, Hash, HashTableGrowerWithPrecalculation<>, HashTableAllocator, BITS_FOR_BUCKET_SERIAL>,
-        TwoLevelImplicitZeroHashMapWithSavedHash<
+        TwoLevelHashMapWithSavedHashAndZeroKeyInBuffer<
             Key,
             Mapped,
             Hash,
@@ -459,13 +459,13 @@ public:
     using JoinTwoLevelHashMap = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
         TwoLevelHashSet<Key, Hash, JoinTwoLevelHashTableGrower>,
-        TwoLevelImplicitZeroHashMap<Key, Mapped, Hash, JoinTwoLevelHashTableGrower>>;
+        TwoLevelHashMapWithZeroKeyInBuffer<Key, Mapped, Hash, JoinTwoLevelHashTableGrower>>;
 
     template <typename Key, typename Mapped>
     using JoinTwoLevelHashMapWithSavedHash = std::conditional_t<
         std::is_same_v<Mapped, VoidMapped>,
         TwoLevelHashSetWithSavedHash<Key, DefaultHash<Key>, JoinTwoLevelHashTableGrower>,
-        TwoLevelImplicitZeroHashMapWithSavedHash<Key, Mapped, DefaultHash<Key>, JoinTwoLevelHashTableGrower>>;
+        TwoLevelHashMapWithSavedHashAndZeroKeyInBuffer<Key, Mapped, DefaultHash<Key>, JoinTwoLevelHashTableGrower>>;
 
     template <typename Key, typename Mapped>
     using JoinFixedHashMap = std::conditional_t<

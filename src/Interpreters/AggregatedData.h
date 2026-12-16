@@ -38,8 +38,8 @@ using AggregatedDataWithoutKey = AggregateDataPtr;
 using AggregatedDataWithUInt8Key = FixedImplicitZeroHashMapWithCalculatedSize<UInt8, AggregateDataPtr>;
 using AggregatedDataWithUInt16Key = FixedImplicitZeroHashMap<UInt16, AggregateDataPtr>;
 
-using AggregatedDataWithUInt32Key = ImplicitZeroHashMap<UInt32, AggregateDataPtr, HashCRC32<UInt32>>;
-using AggregatedDataWithUInt64Key = ImplicitZeroHashMap<UInt64, AggregateDataPtr, HashCRC32<UInt64>>;
+using AggregatedDataWithUInt32Key = HashMapWithZeroKeyInBuffer<UInt32, AggregateDataPtr, HashCRC32<UInt32>>;
+using AggregatedDataWithUInt64Key = HashMapWithZeroKeyInBuffer<UInt64, AggregateDataPtr, HashCRC32<UInt64>>;
 
 /** For `GROUP BY` without aggregate functions (effectively `DISTINCT`) there is no per-key state to
   * store, so the "data" is a plain set rather than a map: we reuse the existing `HashSet` family instead
@@ -51,15 +51,15 @@ using AggregatedDataWithUInt64Key = ImplicitZeroHashMap<UInt64, AggregateDataPtr
 using AggregatedDataWithUInt32KeyVoid = HashSet<UInt32, HashCRC32<UInt32>>;
 using AggregatedDataWithUInt64KeyVoid = HashSet<UInt64, HashCRC32<UInt64>>;
 
-using AggregatedDataWithPackedStringKey = ImplicitZeroHashMap<PackedStringRef, AggregateDataPtr>;
+using AggregatedDataWithPackedStringKey = HashMapWithZeroKeyInBuffer<PackedStringRef, AggregateDataPtr>;
 using AggregatedDataWithShortStringKey = StringHashMap<AggregateDataPtr>;
-using AggregatedDataWithStringKey = ImplicitZeroHashMapWithSavedHash<std::string_view, AggregateDataPtr>;
+using AggregatedDataWithStringKey = HashMapWithSavedHashAndZeroKeyInBuffer<std::string_view, AggregateDataPtr>;
 /// Void (set) string-key data for the serialized / prealloc_serialized methods. The saved-hash set cell
 /// avoids recomputing the hash of the Arena-held serialized key on every probe.
 using AggregatedDataWithStringKeyVoid = HashSetWithSavedHash<std::string_view, DefaultHash<std::string_view>>;
 
-using AggregatedDataWithKeys128 = ImplicitZeroHashMap<UInt128, AggregateDataPtr, UInt128HashCRC32>;
-using AggregatedDataWithKeys256 = ImplicitZeroHashMap<UInt256, AggregateDataPtr, UInt256HashCRC32>;
+using AggregatedDataWithKeys128 = HashMapWithZeroKeyInBuffer<UInt128, AggregateDataPtr, UInt128HashCRC32>;
+using AggregatedDataWithKeys256 = HashMapWithZeroKeyInBuffer<UInt256, AggregateDataPtr, UInt256HashCRC32>;
 
 /// Fixed-width keys packed into 32, 64 or 128 bits and one `String` key; the fixed part of a key with an empty
 /// string is hashed like the `keys32`, `keys64` and `keys128` methods hash their keys.
@@ -74,8 +74,8 @@ using AggregatedDataWithKeys128AndPackedStringVoid = KeysAndPackedStringHashSet<
 using AggregatedDataWithKeys128Void = HashSet<UInt128, UInt128HashCRC32>;
 using AggregatedDataWithKeys256Void = HashSet<UInt256, UInt256HashCRC32>;
 
-using AggregatedDataWithUInt32KeyTwoLevel = TwoLevelImplicitZeroHashMap<UInt32, AggregateDataPtr, HashCRC32<UInt32>>;
-using AggregatedDataWithUInt64KeyTwoLevel = TwoLevelImplicitZeroHashMap<UInt64, AggregateDataPtr, HashCRC32<UInt64>>;
+using AggregatedDataWithUInt32KeyTwoLevel = TwoLevelHashMapWithZeroKeyInBuffer<UInt32, AggregateDataPtr, HashCRC32<UInt32>>;
+using AggregatedDataWithUInt64KeyTwoLevel = TwoLevelHashMapWithZeroKeyInBuffer<UInt64, AggregateDataPtr, HashCRC32<UInt64>>;
 
 using AggregatedDataWithUInt32KeyVoidTwoLevel = TwoLevelHashSet<UInt32, HashCRC32<UInt32>>;
 using AggregatedDataWithUInt64KeyVoidTwoLevel = TwoLevelHashSet<UInt64, HashCRC32<UInt64>>;
@@ -85,13 +85,13 @@ static_assert(HasConstructorOfNumberOfElements<AggregatedDataWithUInt64KeyTwoLev
 static_assert(HasConstructorOfNumberOfElements<AggregatedDataWithUInt64KeyVoidTwoLevel>::value);
 
 using AggregatedDataWithShortStringKeyTwoLevel = TwoLevelStringHashMap<AggregateDataPtr>;
-using AggregatedDataWithPackedStringKeyTwoLevel = TwoLevelImplicitZeroHashMap<PackedStringRef, AggregateDataPtr>;
+using AggregatedDataWithPackedStringKeyTwoLevel = TwoLevelHashMapWithZeroKeyInBuffer<PackedStringRef, AggregateDataPtr>;
 
-using AggregatedDataWithStringKeyTwoLevel = TwoLevelImplicitZeroHashMapWithSavedHash<std::string_view, AggregateDataPtr>;
+using AggregatedDataWithStringKeyTwoLevel = TwoLevelHashMapWithSavedHashAndZeroKeyInBuffer<std::string_view, AggregateDataPtr>;
 using AggregatedDataWithStringKeyVoidTwoLevel = TwoLevelHashSetWithSavedHash<std::string_view, DefaultHash<std::string_view>>;
 
-using AggregatedDataWithKeys128TwoLevel = TwoLevelImplicitZeroHashMap<UInt128, AggregateDataPtr, UInt128HashCRC32>;
-using AggregatedDataWithKeys256TwoLevel = TwoLevelImplicitZeroHashMap<UInt256, AggregateDataPtr, UInt256HashCRC32>;
+using AggregatedDataWithKeys128TwoLevel = TwoLevelHashMapWithZeroKeyInBuffer<UInt128, AggregateDataPtr, UInt128HashCRC32>;
+using AggregatedDataWithKeys256TwoLevel = TwoLevelHashMapWithZeroKeyInBuffer<UInt256, AggregateDataPtr, UInt256HashCRC32>;
 
 using AggregatedDataWithKeys32AndPackedStringTwoLevel = TwoLevelKeysAndPackedStringHashMap<UInt32, AggregateDataPtr, HashCRC32<UInt32>>;
 using AggregatedDataWithKeys64AndPackedStringTwoLevel = TwoLevelKeysAndPackedStringHashMap<UInt64, AggregateDataPtr, HashCRC32<UInt64>>;
@@ -110,10 +110,10 @@ using AggregatedDataWithKeys256VoidTwoLevel = TwoLevelHashSet<UInt256, UInt256Ha
   *  but also for huge aggregation results on machines with terabytes of RAM.
   */
 
-using AggregatedDataWithUInt64KeyHash64 = ImplicitZeroHashMap<UInt64, AggregateDataPtr, DefaultHash<UInt64>>;
-using AggregatedDataWithStringKeyHash64 = ImplicitZeroHashMapWithSavedHash<std::string_view, AggregateDataPtr, StringViewHash64>;
-using AggregatedDataWithKeys128Hash64 = ImplicitZeroHashMap<UInt128, AggregateDataPtr, UInt128Hash>;
-using AggregatedDataWithKeys256Hash64 = ImplicitZeroHashMap<UInt256, AggregateDataPtr, UInt256Hash>;
+using AggregatedDataWithUInt64KeyHash64 = HashMapWithZeroKeyInBuffer<UInt64, AggregateDataPtr, DefaultHash<UInt64>>;
+using AggregatedDataWithStringKeyHash64 = HashMapWithSavedHashAndZeroKeyInBuffer<std::string_view, AggregateDataPtr, StringViewHash64>;
+using AggregatedDataWithKeys128Hash64 = HashMapWithZeroKeyInBuffer<UInt128, AggregateDataPtr, UInt128Hash>;
+using AggregatedDataWithKeys256Hash64 = HashMapWithZeroKeyInBuffer<UInt256, AggregateDataPtr, UInt256Hash>;
 
 /// Void (set) counterparts of the better-hash data above, used as the external-aggregation merge target
 /// for the void `GROUP BY` methods: the merged key count can exceed 4 billion, so - exactly like the regular
@@ -197,17 +197,17 @@ using AggregatedDataWithNullableShortStringKey = AggregationDataWithNullKey<Aggr
 
 
 using AggregatedDataWithNullableUInt32KeyTwoLevel = AggregationDataWithNullKeyTwoLevel<
-    TwoLevelImplicitZeroHashMap<UInt32, AggregateDataPtr, HashCRC32<UInt32>,
+    TwoLevelHashMapWithZeroKeyInBuffer<UInt32, AggregateDataPtr, HashCRC32<UInt32>,
                     TwoLevelHashTableGrower<>, HashTableAllocator, HashTableWithNullKey>>;
 using AggregatedDataWithNullableUInt64KeyTwoLevel = AggregationDataWithNullKeyTwoLevel<
-        TwoLevelImplicitZeroHashMap<UInt64, AggregateDataPtr, HashCRC32<UInt64>,
+        TwoLevelHashMapWithZeroKeyInBuffer<UInt64, AggregateDataPtr, HashCRC32<UInt64>,
         TwoLevelHashTableGrower<>, HashTableAllocator, HashTableWithNullKey>>;
 
 using AggregatedDataWithNullableShortStringKeyTwoLevel = AggregationDataWithNullKeyTwoLevel<
         TwoLevelStringHashMap<AggregateDataPtr, HashTableAllocator, StringHashTableWithNullKey>>;
 
 using AggregatedDataWithNullableStringKeyTwoLevel = AggregationDataWithNullKeyTwoLevel<
-        TwoLevelImplicitZeroHashMapWithSavedHash<std::string_view, AggregateDataPtr, DefaultHash<std::string_view>,
+        TwoLevelHashMapWithSavedHashAndZeroKeyInBuffer<std::string_view, AggregateDataPtr, DefaultHash<std::string_view>,
         TwoLevelHashTableGrower<>, HashTableAllocator, HashTableWithNullKey>>;
 
 /// Void (set) nullable single-number data for `GROUP BY` without aggregate functions. The null group's

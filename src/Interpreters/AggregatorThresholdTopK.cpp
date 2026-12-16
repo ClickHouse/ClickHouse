@@ -9,7 +9,6 @@
 #include <Interpreters/AggregationUtils.h>
 #include <Interpreters/Aggregator.h>
 #include <base/PackedStringRef.h>
-#include <base/scope_guard.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
 
@@ -35,7 +34,7 @@
   * 2. Cells are popped in the order of their partial values across all tables. The first time a
   *    group appears, it is looked up in every other table ("random access"), its states are
   *    merged, and its exact merged value ranks it in a bounded heap of the n best candidates.
-  *    Consumed cells are marked, so later pops of the same group are skipped.
+  *    Consumed cells are nulled, so later pops of the same group are skipped.
   * 3. The threshold: the not-yet-popped partial values of any unseen group are bounded by the
   *    current heap tops, so the merged value of any unseen group is bounded by their combination
   *    - the sum for a `Subadditive` bound with descending order, the best top otherwise. As soon
@@ -219,7 +218,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
         struct Entry
         {
             TableKey key{};
-            AggregateDataPtr * slot = nullptr;  /// the cell's mapped slot; consumed cells hold `consumed`
+            AggregateDataPtr * slot = nullptr;  /// the cell's mapped slot; consumed cells are zeroed
             UInt32 value_index = 0;             /// into the list's values (entries are permuted by the heap)
         };
 
@@ -491,24 +490,9 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                 return table.find(key);
         };
 
-        /// A consumed cell keeps a mapped value that is not null: a null one would make the cell of an
-        /// implicit-zero table empty, which breaks the collision resolution chains for the random accesses.
-        char consumed_marker = 0;
-        char * const consumed = &consumed_marker;
-        /// The destruction of the variants skips null mapped values, so every exit nulls the marked ones.
-        SCOPE_EXIT({
-            for (Table * table : tables)
-                table->forEachValue(
-                    [&](const auto &, auto & mapped)
-                    {
-                        if (mapped == consumed)
-                            mapped = nullptr;
-                    });
-        });
-
         size_t merged_groups = 0;
         /// Every cell is consumed exactly once: either popped while still live, or found by a
-        /// random access (which marks it, so a later pop of the same cell is skipped).
+        /// random access (which nulls it, so a later pop of the same cell is skipped).
         size_t consumed_cells = 0;
         size_t popped_cells = 0;
 
@@ -618,18 +602,15 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
         /// Resolves the group of a popped cell, unless an earlier random access for its group consumed it.
         const auto process_cell = [&](const Entry & entry, Table * entry_table)
         {
-            if (*entry.slot == consumed)
+            if (*entry.slot == nullptr)
                 return;
             ++consumed_cells;
             const auto take_key = [&](Table & table) -> AggregateDataPtr
             {
                 auto it = find_in(table, entry.key);
-                if (!it)
-                    return nullptr;
-                AggregateDataPtr place = std::exchange(it->getMapped(), consumed);
-                return place == consumed ? nullptr : place;
+                return it ? std::exchange(it->getMapped(), nullptr) : nullptr;
             };
-            resolve_group(std::exchange(*entry.slot, consumed), entry_table, take_key, entry.key, /*null_key=*/false);
+            resolve_group(std::exchange(*entry.slot, nullptr), entry_table, take_key, entry.key, /*null_key=*/false);
         };
 
         /// The NULL key of a method that keeps it in a slot of its own is a group outside the cells, so no
@@ -802,7 +783,7 @@ std::optional<Aggregator::AggregatedChunk> Aggregator::mergeAndConvertOneBucketT
                     table->forEachValue(
                         [&](const auto &, auto & mapped)
                         {
-                            if (!mapped || mapped == consumed)
+                            if (!mapped)
                                 return;
                             destroy_place(mapped);
                             mapped = nullptr;

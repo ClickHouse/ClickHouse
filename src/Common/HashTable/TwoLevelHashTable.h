@@ -113,13 +113,16 @@ public:
     std::vector<size_t> bucket_cells_prefix;
 
     /// Align each bucket's lookup data so it fits in one cache line.
-    struct alignas(32) BucketCells
+    struct alignas(CellWithZeroKeyInBuffer<Cell> ? 64 : 32) BucketCells
     {
         const Cell * cells;
         const Cell * cells_end;
         size_t mask; /// home cell is `cells[hash & mask]`
         size_t prefix; /// `bucket_cells_prefix` of the bucket
+        /// The cell of the zero key if the bucket keeps it in `cells`, else null. Only for `CellWithZeroKeyInBuffer` cells.
+        [[no_unique_address]] std::conditional_t<CellWithZeroKeyInBuffer<Cell>, const Cell *, ZeroKeyPosition<false>> zero_cell;
     };
+    static_assert(CellWithZeroKeyInBuffer<Cell> || sizeof(BucketCells) == 32);
 
     DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
 
@@ -140,7 +143,8 @@ public:
     {
         typename Source::const_iterator it = src.begin();
 
-        /// It is assumed that the zero key (stored separately) is first in iteration order.
+        /// It is assumed that the zero key, if it is stored separately, is first in iteration order.
+        /// A zero key in the buffer is copied by `insertUniqueNonZero` like any other key.
         if constexpr (Cell::need_zero_value_storage)
         {
             if (it != src.end() && it.getPtr()->isZero(src))
@@ -466,14 +470,16 @@ public:
         {
             const size_t cells = impls[i].getBufferSizeInCells();
             bucket_cells_prefix[i] = run;
-            bucket_cells[i] = {.cells = impls[i].buf, .cells_end = impls[i].buf + cells, .mask = cells - 1, .prefix = run};
+            bucket_cells[i] = {.cells = impls[i].buf, .cells_end = impls[i].buf + cells, .mask = cells - 1, .prefix = run, .zero_cell = {}};
+            if constexpr (CellWithZeroKeyInBuffer<Cell>)
+                bucket_cells[i].zero_cell = impls[i].zeroKeyCell();
             run += cells;
         }
     }
 
     [[nodiscard]] bool isRobinHood(size_t bucket) const { return impls[bucket].isRobinHood(); }
 
-    /// Number of the cell over all buckets. The zero cell gets 0. Any other cell gets its position in the
+    /// Number of the cell over all buckets. A zero key outside the buffers gets 0. Any other cell gets its position in the
     /// concatenated bucket buffers plus one. So the number fits an array of `getBufferSizeInCells() + 1`.
     size_t offsetInternal(ConstLookupResult ptr) const
     {

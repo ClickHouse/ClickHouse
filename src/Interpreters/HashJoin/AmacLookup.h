@@ -246,7 +246,7 @@ struct AmacFindPolicy
         return AmacStepResult::Done;
     }
 
-    /// `Map::offsetInternal` for a nonzero cell, using the slot's bucket instead of rehashing.
+    /// `Map::offsetInternal` for a cell of the buffer, using the slot's bucket instead of rehashing.
     [[nodiscard]] ALWAYS_INLINE size_t cellOffset(const Ring & ring, size_t s, const Cell * cell) const
     {
         const Bucket & bucket = bucketOf(ring, s);
@@ -278,7 +278,7 @@ struct AmacFindPolicy
         const auto & key = keyHolderGetKey(key_holder);
         if (Cell::isZero(key, no_state)) [[unlikely]]
         {
-            /// The zero key lives outside the cell buffer, so resolve it synchronously.
+            /// For cells that keep the zero key outside the cell buffer, resolve it synchronously.
             const Cell * cell = map.find(key);
             if (cell)
                 on_row(i, ind, AmacFound<Cell>{cell, map.offsetInternal(cell)});
@@ -342,7 +342,16 @@ struct AmacFindPolicy
             }
         }
         if (cell->isZero(no_state))
-            return miss(ring, s);
+        {
+            /// A cell with a zero key is empty, unless the bucket keeps the zero key in it.
+            if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            {
+                if (cell != bucketOf(ring, s).zero_cell)
+                    return miss(ring, s);
+            }
+            else
+                return miss(ring, s);
+        }
         const StoredKey & key = ring.key[s];
         size_t hash = 0;
         if constexpr (store_hash)

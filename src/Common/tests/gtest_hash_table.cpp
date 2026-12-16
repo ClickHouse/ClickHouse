@@ -4,7 +4,6 @@
 #include <random>
 #include <ranges>
 #include <unordered_map>
-#include <unordered_set>
 
 #include <Interpreters/AggregationCommon.h>
 
@@ -666,26 +665,39 @@ struct HashTableWithInvariantsCheck : Base
     void checkInvariants() const
     {
         const auto & grower = this->grower;
+        if constexpr (CellWithZeroKeyInBuffer<typename Base::cell_type>)
+        {
+            /// The cell at the remembered position holds the zero key.
+            const size_t zero_key_position = this->zero_key_position;
+            if (zero_key_position != this->no_zero_key)
+            {
+                ASSERT_LT(zero_key_position, grower.bufSize());
+                ASSERT_TRUE(this->buf[zero_key_position].isZero(*this));
+            }
+        }
+
         size_t num_elements = this->hasZero() ? 1 : 0;
         for (size_t i = 0; i < grower.bufSize(); ++i)
         {
-            if (this->buf[i].isZero(*this))
+            if (this->isEmptyPlace(i))
                 continue;
             ++num_elements;
 
             /// The element is reachable from its optimal position.
             size_t distance = this->distanceFromOptimalPosition(this->buf[i], i);
             for (size_t j = 1; j <= distance; ++j)
-                ASSERT_FALSE(this->buf[grower.place(i + grower.bufSize() - j)].isZero(*this)) << "element at " << i << " is unreachable";
+                ASSERT_FALSE(this->isEmptyPlace(grower.place(i + grower.bufSize() - j))) << "element at " << i << " is unreachable";
 
             /// The elements are ordered by their optimal positions.
             /// The buffer size is added to avoid an unsigned wraparound when going back from position zero.
             size_t prev = grower.place(i + grower.bufSize() - 1);
-            if (this->isRobinHood() && !this->buf[prev].isZero(*this))
+            if (this->isRobinHood() && !this->isEmptyPlace(prev))
                 ASSERT_GE(this->distanceFromOptimalPosition(this->buf[prev], prev) + 1, distance) << "elements at " << prev << " and " << i << " are out of order";
         }
         ASSERT_EQ(num_elements, this->size());
     }
+
+    [[nodiscard]] size_t placeOf(const typename Base::cell_type * cell) const { return static_cast<size_t>(cell - this->buf); }
 };
 
 /// Many keys share the optimal position, and the chains wrap around the end of the buffer.
@@ -695,7 +707,7 @@ struct CollidingHash
 };
 
 template <typename Map>
-void checkRandomOperations(size_t num_operations, UInt64 max_key, bool with_erase)
+void checkRandomOperations(size_t num_operations, UInt64 max_key, bool with_erase, bool expect_robin_hood = true)
 {
     Map map;
     std::unordered_map<UInt64, UInt64> expected;
@@ -723,10 +735,10 @@ void checkRandomOperations(size_t num_operations, UInt64 max_key, bool with_eras
             typename Map::LookupResult it;
             bool inserted = false;
             map.emplace(key, it, inserted);
-            ASSERT_EQ(inserted, expected.emplace(key, i + 1).second);
+            ASSERT_EQ(inserted, expected.emplace(key, i).second);
             ASSERT_EQ(it->getKey(), key);
             if (inserted)
-                new (&it->getMapped()) UInt64(i + 1);
+                new (&it->getMapped()) UInt64(i);
             ASSERT_EQ(it->getMapped(), expected[key]);
         }
 
@@ -735,13 +747,15 @@ void checkRandomOperations(size_t num_operations, UInt64 max_key, bool with_eras
             map.checkInvariants();
     }
 
-    ASSERT_TRUE(switched_to_robin_hood);
+    ASSERT_EQ(switched_to_robin_hood, expect_robin_hood);
     map.checkInvariants();
     ASSERT_EQ(map.size(), expected.size());
 
     size_t num_iterated = 0;
     for (const auto & cell : map)
     {
+        /// Stops an iteration that comes back to the cells it visited.
+        ASSERT_LT(num_iterated, expected.size());
         ASSERT_EQ(cell.getMapped(), expected.at(cell.getKey()));
         ++num_iterated;
     }
@@ -776,12 +790,12 @@ TEST(HashTableRobinHood, RandomOperations)
     }
 }
 
-TEST(HashTableImplicitZero, RandomOperations)
+TEST(HashTableZeroKeyInBuffer, RandomOperations)
 {
-    using Map = HashTableWithInvariantsCheck<ImplicitZeroHashMap<UInt64, UInt64, DefaultHash<UInt64>, RobinHoodTestGrower>>;
+    using Map = HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, DefaultHash<UInt64>, RobinHoodTestGrower>>;
     using MapWithSavedHash
-        = HashTableWithInvariantsCheck<ImplicitZeroHashMapWithSavedHash<UInt64, UInt64, DefaultHash<UInt64>, RobinHoodTestGrower>>;
-    using MapWithCollisions = HashTableWithInvariantsCheck<ImplicitZeroHashMap<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>;
+        = HashTableWithInvariantsCheck<HashMapWithSavedHashAndZeroKeyInBuffer<UInt64, UInt64, DefaultHash<UInt64>, RobinHoodTestGrower>>;
+    using MapWithCollisions = HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>;
 
     for (bool with_erase : {false, true})
     {
@@ -793,92 +807,165 @@ TEST(HashTableImplicitZero, RandomOperations)
     }
 }
 
-TEST(HashTableImplicitZero, NullingMappedDuringIteration)
+TEST(HashTableZeroKeyInBuffer, LinearProbing)
+{
+    using Map = HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, CollidingHash>>;
+    using MapWithSavedHash = HashTableWithInvariantsCheck<HashMapWithSavedHashAndZeroKeyInBuffer<UInt64, UInt64, CollidingHash>>;
+
+    for (bool with_erase : {false, true})
+    {
+        checkRandomOperations<Map>(200000, 30000, with_erase, /*expect_robin_hood=*/false);
+        checkRandomOperations<MapWithSavedHash>(100000, 1000, with_erase, /*expect_robin_hood=*/false);
+        /// Few keys, so the zero key is inserted and erased many times.
+        checkRandomOperations<Map>(100000, 64, with_erase, /*expect_robin_hood=*/false);
+    }
+}
+
+TEST(HashTableZeroKeyInBuffer, EraseAroundZeroKey)
+{
+    const auto check = [&]<typename Map>(bool robin_hood)
+    {
+        Map map;
+        if (robin_hood)
+            map.reserve(1000);
+        ASSERT_EQ(map.isRobinHoodMode(), robin_hood);
+
+        const auto insert = [&](UInt64 key)
+        {
+            typename Map::LookupResult it = nullptr;
+            bool inserted = false;
+            map.emplace(key, it, inserted);
+            ASSERT_TRUE(inserted);
+            it->getMapped() = key + 100;
+        };
+
+        /// The keys share the optimal position, so the zero key sits inside a collision resolution chain.
+        for (UInt64 key : {1, 2, 0, 3})
+            insert(key);
+        map.checkInvariants();
+        ASSERT_TRUE(map.find(0));
+        ASSERT_EQ(map.zeroKeyCell(), map.find(0));
+
+        ASSERT_TRUE(map.erase(1));
+        map.checkInvariants();
+        ASSERT_TRUE(map.find(0));
+        ASSERT_EQ(map.find(0)->getMapped(), 100);
+        ASSERT_EQ(map.zeroKeyCell(), map.find(0));
+
+        ASSERT_TRUE(map.erase(0));
+        map.checkInvariants();
+        ASSERT_FALSE(map.find(0));
+        ASSERT_FALSE(map.zeroKeyCell());
+        ASSERT_FALSE(map.erase(0));
+        for (UInt64 key : {2, 3})
+            ASSERT_EQ(map.find(key)->getMapped(), key + 100);
+
+        insert(0);
+        ASSERT_TRUE(map.erase(2));
+        ASSERT_TRUE(map.erase(3));
+        map.checkInvariants();
+        ASSERT_EQ(map.size(), 1);
+        ASSERT_EQ(map.find(0)->getMapped(), 100);
+        ASSERT_EQ(map.zeroKeyCell(), map.find(0));
+    };
+
+    check.template operator()<HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, CollidingHash>>>(false);
+    check.template operator()<HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>>(
+        true);
+}
+
+TEST(HashTableZeroKeyInBuffer, IterationVisitsEachKeyOnce)
 {
     /// `std::string_view` keys make `forEachValue` take the prefetching iterator above twice this number of cells.
     constexpr size_t num_keys = 10000;
     static_assert(num_keys > 2 * PrefetchingHelper::iterationsToMeasure());
-    using Map = ImplicitZeroHashMapWithSavedHash<std::string_view, UInt64>;
+    using Map = HashMapWithSavedHashAndZeroKeyInBuffer<std::string_view, UInt64>;
 
     /// The empty string is the zero key.
     std::vector<std::string> keys(num_keys);
     for (size_t i = 1; i < num_keys; ++i)
         keys[i] = std::to_string(i);
 
-    const auto fill = [&](Map & map)
+    Map map;
+    for (size_t i = 0; i < num_keys; ++i)
     {
-        for (size_t i = 0; i < num_keys; ++i)
-        {
-            Map::LookupResult it = nullptr;
-            bool inserted = false;
-            map.emplace(std::string_view(keys[i]), it, inserted);
-            ASSERT_TRUE(inserted);
-            it->getMapped() = i + 1;
-        }
-    };
+        Map::LookupResult it = nullptr;
+        bool inserted = false;
+        map.emplace(std::string_view(keys[i]), it, inserted);
+        ASSERT_TRUE(inserted);
+        it->getMapped() = i;
+    }
+    ASSERT_EQ(map.find(std::string_view{})->getMapped(), 0);
 
-    const auto check_kept_half = [&](Map & map)
+    /// Stops an iteration that comes back to the cells it visited.
+    std::vector<size_t> visits(num_keys);
+    size_t num_visits = 0;
+    const auto visit = [&](const std::string_view & key, UInt64 mapped)
     {
-        size_t kept = 0;
+        if (++num_visits > 2 * num_keys)
+            throw std::runtime_error("The iteration visits a key twice");
+        if (key != keys[mapped])
+            throw std::runtime_error("The iteration visits an empty cell");
+        ++visits[mapped];
+    };
+    ASSERT_NO_THROW({
         for (const auto & cell : map)
-        {
-            ASSERT_EQ(cell.getKey(), keys[cell.getMapped() - 1]);
-            ++kept;
-        }
-        ASSERT_EQ(kept, num_keys / 2);
-    };
-
-    /// Every second visited cell becomes empty, and the walk still visits every key once.
-    {
-        Map map;
-        fill(map);
-        std::unordered_set<std::string_view> visited;
-        size_t step = 0;
-        for (auto it = map.begin(); it != map.end(); ++it, ++step)
-        {
-            ASSERT_TRUE(visited.insert(it->getKey()).second);
-            if (step % 2 == 0)
-                it->getMapped() = 0;
-        }
-        ASSERT_EQ(visited.size(), num_keys);
-        check_kept_half(map);
-    }
-
-    {
-        Map map;
-        fill(map);
-        std::unordered_set<std::string_view> visited;
-        size_t step = 0;
-        size_t revisits = 0;
-        map.forEachValue(
-            [&](const std::string_view & key, UInt64 & mapped)
-            {
-                if (!visited.insert(key).second)
-                    ++revisits;
-                if (step++ % 2 == 0)
-                    mapped = 0;
-            });
-        ASSERT_EQ(revisits, 0);
-        ASSERT_EQ(visited.size(), num_keys);
-        check_kept_half(map);
-    }
+            visit(cell.getKey(), cell.getMapped());
+    });
+    ASSERT_NO_THROW(map.forEachValue([&](const std::string_view & key, UInt64 & mapped) { visit(key, mapped); }));
+    for (size_t i = 0; i < num_keys; ++i)
+        ASSERT_EQ(visits[i], 2) << i;
 }
 
-TEST(HashTableImplicitZero, TwoLevelConversionAndOffsets)
+TEST(HashTableZeroKeyInBuffer, OrderingChainsMovesZeroKey)
 {
-    using Map = ImplicitZeroHashMap<UInt64, UInt64, HashCRC32<UInt64>>;
-    using TwoLevelMap = TwoLevelImplicitZeroHashMap<UInt64, UInt64, HashCRC32<UInt64>>;
+    /// The optimal position of a key is its bits above 16, so the zero key belongs to cell 0.
+    struct HighBitsHash
+    {
+        size_t operator()(UInt64 key) const { return key >> 16; }
+    };
+    using Map = HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, HighBitsHash, RobinHoodTestGrower>>;
+
+    /// Fills a table of 256 cells by linear probing, then switches it to the Robin Hood mode in place, which orders the chains.
+    const auto check = [](std::initializer_list<UInt64> keys, size_t zero_key_place_before, size_t zero_key_place_after)
+    {
+        Map map;
+        for (UInt64 home = 100; home < 140; ++home)
+            map[home << 16] = home;
+        for (UInt64 key : keys)
+            map[key] = key + 1;
+        ASSERT_EQ(map.getBufferSizeInCells(), 256);
+        ASSERT_FALSE(map.isRobinHoodMode());
+        ASSERT_EQ(map.zeroKeyCell(), map.find(0));
+        ASSERT_EQ(map.placeOf(map.find(0)), zero_key_place_before);
+
+        map.reserve(200);
+        ASSERT_EQ(map.getBufferSizeInCells(), 256);
+        ASSERT_TRUE(map.isRobinHoodMode());
+        map.checkInvariants();
+        ASSERT_TRUE(map.find(0));
+        ASSERT_EQ(map.find(0)->getMapped(), 1);
+        ASSERT_EQ(map.zeroKeyCell(), map.find(0));
+        ASSERT_EQ(map.placeOf(map.find(0)), zero_key_place_after);
+        for (UInt64 key : keys)
+            ASSERT_EQ(map.find(key)->getMapped(), key + 1);
+    };
+
+    /// The zero key moves before the key that belongs to cell 1.
+    check({5, 1 << 16, 0}, 2, 1);
+    /// The key that belongs to cell 255 and wrapped around moves before the zero key, which moves one cell to the right.
+    check({(255 << 16) | 1, 0, (255 << 16) | 2}, 0, 1);
+}
+
+TEST(HashTableZeroKeyInBuffer, TwoLevelConversionAndOffsets)
+{
+    using Map = HashMapWithZeroKeyInBuffer<UInt64, UInt64, HashCRC32<UInt64>>;
+    using TwoLevelMap = TwoLevelHashMapWithZeroKeyInBuffer<UInt64, UInt64, HashCRC32<UInt64>>;
     constexpr UInt64 num_keys = 100000;
 
     Map map;
     for (UInt64 key = 0; key < num_keys; ++key)
-    {
-        Map::LookupResult it = nullptr;
-        bool inserted = false;
-        map.emplace(key, it, inserted);
-        ASSERT_TRUE(inserted);
-        it->getMapped() = key + 1;
-    }
+        map[key] = key + 1;
 
     TwoLevelMap two_level(map);
     ASSERT_EQ(two_level.size(), num_keys);
@@ -902,58 +989,11 @@ TEST(HashTableImplicitZero, TwoLevelConversionAndOffsets)
         ++num_cells;
     }
     ASSERT_EQ(num_cells, num_keys);
-}
 
-TEST(HashTableImplicitZero, WalkByHashPartition)
-{
-    using Map = ImplicitZeroHashMap<UInt64, UInt64, HashCRC32<UInt64>>;
-    constexpr UInt64 num_keys = 10000;
-    constexpr size_t num_partitions = 4;
-
-    Map map;
-    for (UInt64 key = 0; key < num_keys; ++key)
-    {
-        Map::LookupResult it = nullptr;
-        bool inserted = false;
-        map.emplace(key, it, inserted);
-        ASSERT_TRUE(inserted);
-        it->getMapped() = key + 1;
-    }
-
-    const auto walk = [&](size_t partition)
-    {
-        std::vector<UInt64> keys;
-        map.forEachCellWithHashIf(
-            [&](size_t hash_value) { return hash_value % num_partitions == partition; },
-            [&](auto & cell, size_t hash_value)
-            {
-                EXPECT_EQ(hash_value, map.hash(cell.getKey()));
-                EXPECT_EQ(map.hash(cell.getKey()) % num_partitions, partition);
-                keys.push_back(cell.getKey());
-            });
-        std::ranges::sort(keys);
-        return keys;
-    };
-
-    std::vector<size_t> times_collected(num_keys);
-    for (size_t partition = 0; partition < num_partitions; ++partition)
-    {
-        for (UInt64 key : walk(partition))
-        {
-            ASSERT_LT(key, num_keys);
-            ++times_collected[key];
-        }
-    }
-    ASSERT_EQ(times_collected[0], 1);
-    for (UInt64 key = 0; key < num_keys; ++key)
-        ASSERT_EQ(times_collected[key], 1) << key;
-
-    const std::vector<UInt64> keys_of_partition_2 = walk(2);
-    ASSERT_FALSE(keys_of_partition_2.empty());
-    map.forEachCellWithHashIf(
-        [&](size_t hash_value) { return hash_value % num_partitions == 1; }, [](auto & cell, size_t) { cell.getMapped() = 0; });
-    ASSERT_TRUE(walk(1).empty());
-    ASSERT_EQ(walk(2), keys_of_partition_2);
+    const auto * zero_key_cell = two_level.find(0);
+    const size_t zero_key_bucket = TwoLevelMap::getBucketFromHash(two_level.hash(0));
+    for (size_t bucket = 0; bucket < TwoLevelMap::NUM_BUCKETS; ++bucket)
+        ASSERT_EQ(two_level.bucket_cells[bucket].zero_cell, bucket == zero_key_bucket ? zero_key_cell : nullptr) << bucket;
 }
 
 namespace
@@ -971,9 +1011,9 @@ void keyHolderDiscardKey(ThrowingKeyHolder &) {}
 
 }
 
-TEST(HashTableImplicitZero, FailedInsertKeepsKeysReachable)
+TEST(HashTableZeroKeyInBuffer, FailedInsertKeepsKeysReachable)
 {
-    using Map = HashTableWithInvariantsCheck<ImplicitZeroHashMap<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>;
+    using Map = HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>;
     constexpr UInt64 num_keys = 1000;
 
     Map map;
@@ -1309,4 +1349,31 @@ TEST(HashTableRobinHood, OnMemoryPressureMovesCellsThatOwnMemory)
     ASSERT_GT(halved.halveInRobinHoodMode(), 0);
     ASSERT_TRUE(halved.isRobinHoodMode());
     check(halved, 300);
+}
+
+TEST(HashTableZeroKeyInBuffer, HalveInRobinHoodMode)
+{
+    struct Map : HashTableWithInvariantsCheck<HashMapWithZeroKeyInBuffer<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>
+    {
+        void setMode(RobinHoodMode mode, HashTableGrowthBudget * budget) { this->grower.setRobinHoodMode(mode, budget); }
+    };
+    LatchingBudget never_latches(size_t(1) << 40);
+
+    Map map;
+    map.setMode(RobinHoodMode::OnMemoryPressure, &never_latches);
+    for (UInt64 key = 0; key < 300; ++key)
+        map[key] = key * 10 + 1;
+    ASSERT_FALSE(map.isRobinHoodMode());
+
+    ASSERT_GT(map.halveInRobinHoodMode(), 0);
+    map.checkInvariants();
+    ASSERT_TRUE(map.isRobinHoodMode());
+    ASSERT_EQ(map.size(), 300);
+    ASSERT_EQ(map.zeroKeyCell(), map.find(0));
+    for (UInt64 key = 0; key < 300; ++key)
+    {
+        auto * it = map.find(key);
+        ASSERT_TRUE(it);
+        ASSERT_EQ(it->getMapped(), key * 10 + 1);
+    }
 }

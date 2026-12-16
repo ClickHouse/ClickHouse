@@ -103,9 +103,9 @@ void set(T & x) { x = T{}; }
 
 }
 
-/// Whether a zero mapped value marks the empty cells of `Cell` instead of a zero key (see `ImplicitZeroHashMapCell`).
+/// Whether `Cell` keeps the zero key in the buffer of the hash table, see `ZeroKeyInBufferCell`.
 template <typename Cell>
-concept CellWithImplicitZeroMapped = requires { requires Cell::implicit_zero_mapped; };
+concept CellWithZeroKeyInBuffer = requires { requires Cell::zero_key_in_buffer; };
 
 
 /**
@@ -588,13 +588,27 @@ struct ZeroValueStorage<false, Cell>
     [[nodiscard]] const Cell * zeroValue() const { return nullptr; }
 };
 
+/// The index of the zero key in the buffer, for a hash table that keeps it there.
+template <bool zero_key_in_buffer>
+struct ZeroKeyPosition
+{
+};
+
+template <>
+struct ZeroKeyPosition<true>
+{
+    static constexpr size_t no_zero_key = std::numeric_limits<size_t>::max();
+    size_t zero_key_position = no_zero_key;
+};
+
 // The HashTable
 template <typename Key, typename Cell, typename Hash, typename Grower, typename Allocator>
 class HashTable : private boost::noncopyable,
                   protected Hash,
                   protected Allocator,
                   protected Cell::State,
-                  public ZeroValueStorage<Cell::need_zero_value_storage, Cell> /// empty base optimization
+                  public ZeroValueStorage<Cell::need_zero_value_storage, Cell>, /// empty base optimization
+                  protected ZeroKeyPosition<CellWithZeroKeyInBuffer<Cell>>
 {
 public:
     // If we use an allocator with inline memory, check that the initial
@@ -629,10 +643,40 @@ protected:
     mutable size_t collisions = 0;
 #endif
 
+    /// Whether the cell `cells[place_value]` of the buffer `cells` of this table is empty.
+    /// If the table keeps the zero key in the buffer, a cell with a zero key is empty everywhere except at `zero_key_position`.
+    [[nodiscard]] bool ALWAYS_INLINE isEmptyPlace(const Cell * cells, size_t place_value) const
+    {
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            return cells[place_value].isZero(*this) && place_value != this->zero_key_position;
+        else
+            return cells[place_value].isZero(*this);
+    }
+
+    [[nodiscard]] bool ALWAYS_INLINE isEmptyPlace(size_t place_value) const { return isEmptyPlace(buf, place_value); }
+
+    [[nodiscard]] bool ALWAYS_INLINE isEmptyCellPtr(const Cell * cell) const
+    {
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            return cell->isZero(*this) && cell != zeroKeyCell();
+        else
+            return cell->isZero(*this);
+    }
+
+    /// Call after a key was written to the empty cell at `place_value`.
+    void ALWAYS_INLINE noteZeroKeyAt(size_t place_value)
+    {
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+        {
+            if (buf[place_value].isZero(*this))
+                this->zero_key_position = place_value;
+        }
+    }
+
     /// Find a cell with the same key or an empty cell, starting from the specified position and further along the collision resolution chain.
     [[nodiscard]] size_t ALWAYS_INLINE findCell(const Key & x, size_t hash_value, size_t place_value) const
     {
-        while (!buf[place_value].isZero(*this) && !buf[place_value].keyEquals(x, hash_value, *this))
+        while (!isEmptyPlace(place_value) && !buf[place_value].keyEquals(x, hash_value, *this))
         {
             place_value = grower.next(place_value);
 #ifdef DBMS_HASH_MAP_COUNT_COLLISIONS
@@ -647,7 +691,7 @@ protected:
     /// Find an empty cell, starting with the specified position and further along the collision resolution chain.
     [[nodiscard]] size_t ALWAYS_INLINE findEmptyCell(size_t place_value) const
     {
-        while (!buf[place_value].isZero(*this))
+        while (!isEmptyPlace(place_value))
         {
             place_value = grower.next(place_value);
 #ifdef DBMS_HASH_MAP_COUNT_COLLISIONS
@@ -684,7 +728,7 @@ protected:
         for (size_t distance = 0;; ++distance)
         {
             const Cell & cell = buf[place_value];
-            if (cell.isZero(*this))
+            if (isEmptyPlace(place_value))
             {
                 found = false;
                 return place_value;
@@ -713,13 +757,13 @@ protected:
         for (size_t distance = 0;; ++distance)
         {
             const Cell & cell = buf[place_value];
-            if (cell.isZero(*this) || (distance && distanceFromOptimalPosition(cell, place_value) < distance))
+            if (isEmptyPlace(place_value) || (distance && distanceFromOptimalPosition(cell, place_value) < distance))
                 return place_value;
             place_value = grower.next(place_value);
         }
     }
 
-    /// Find the cell with the key (it must not be zero). Return nullptr if the key is not found.
+    /// Find the cell with the key (a zero key only if the table keeps it in the buffer). Return nullptr if the key is not found.
     [[nodiscard]] Cell * ALWAYS_INLINE findNonZeroCell(const Key & x, size_t hash_value) const
     {
         size_t place_value = grower.place(hash_value);
@@ -731,7 +775,7 @@ protected:
         }
 
         place_value = findCell(x, hash_value, place_value);
-        return !buf[place_value].isZero(*this) ? &buf[place_value] : nullptr;
+        return !isEmptyPlace(place_value) ? &buf[place_value] : nullptr;
     }
 
     /// Make the cell at place_value empty by moving it and the following elements of the collision resolution chain one cell to the right.
@@ -739,6 +783,15 @@ protected:
     void NO_INLINE shiftCellsRight(size_t place_value)
     {
         size_t empty_place = findEmptyCell(place_value);
+
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+        {
+            /// The cells in `[place_value, empty_place)` move one to the right, wrapping around the end of the buffer.
+            if (this->zero_key_position != this->no_zero_key
+                && grower.place(common::subIgnoreOverflow(this->zero_key_position, place_value))
+                    < grower.place(common::subIgnoreOverflow(empty_place, place_value)))
+                this->zero_key_position = grower.next(this->zero_key_position);
+        }
 
         if (empty_place < place_value)
         {
@@ -767,7 +820,7 @@ protected:
 
         /// Start from an empty cell, so that no chain crosses the starting point.
         size_t start = 0;
-        while (!buf[start].isZero(*this))
+        while (!isEmptyPlace(start))
             ++start;
 
         alignas(Cell) std::byte tmp[sizeof(Cell)];
@@ -780,7 +833,7 @@ protected:
         for (size_t i = 1; i < buf_size; ++i)
         {
             size_t place_value = local_grower.place(start + i);
-            if (cells[place_value].isZero(*this))
+            if (isEmptyPlace(cells, place_value))
                 continue;
 
             /// Find the new place of the element: before all elements whose optimal positions are after its own.
@@ -789,7 +842,7 @@ protected:
             while (distance > 0)
             {
                 size_t prev_place = local_grower.place(new_place - 1);
-                if (cells[prev_place].isZero(*this) || distance_from_optimal(prev_place) + 1 >= distance)
+                if (isEmptyPlace(cells, prev_place) || distance_from_optimal(prev_place) + 1 >= distance)
                     break;
                 new_place = prev_place;
                 --distance;
@@ -806,6 +859,18 @@ protected:
                 pos = prev_pos;
             }
             memcpy(static_cast<void *>(&cells[new_place]), static_cast<const void *>(tmp), sizeof(Cell));
+
+            if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            {
+                /// The element moved from `place_value` to `new_place`, and the cells in `[new_place, place_value)` one to the right.
+                size_t & zero_key_position = this->zero_key_position;
+                if (zero_key_position == place_value)
+                    zero_key_position = new_place;
+                else if (
+                    zero_key_position != this->no_zero_key
+                    && local_grower.place(zero_key_position - new_place) < local_grower.place(place_value - new_place))
+                    zero_key_position = local_grower.place(zero_key_position + 1);
+            }
         }
     }
 
@@ -814,6 +879,12 @@ protected:
     {
         /// We need to guarantee loop termination because there will be empty position
         chassert(m_size < grower.bufSize());
+
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+        {
+            if (this->zero_key_position == erased_key_position)
+                this->zero_key_position = this->no_zero_key;
+        }
 
         size_t next_position = erased_key_position;
 
@@ -840,7 +911,7 @@ protected:
             next_position = grower.next(next_position);
 
             /// If there's no more elements in the chain
-            if (buf[next_position].isZero(*this))
+            if (isEmptyPlace(next_position))
                 break;
 
             /// The optimal position of the element in the cell at next_position
@@ -878,6 +949,11 @@ protected:
 
             /// Move the element to the freed place
             memcpy(static_cast<void *>(&buf[erased_key_position]), static_cast<void *>(&buf[next_position]), sizeof(Cell));
+            if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            {
+                if (this->zero_key_position == next_position)
+                    this->zero_key_position = erased_key_position;
+            }
 
             /// Now we have another freed place
             erased_key_position = next_position;
@@ -966,7 +1042,7 @@ protected:
               */
             size_t i = 0;
             for (; i < old_size; ++i)
-                if (!cells[i].isZero(*this))
+                if (!isEmptyPlace(cells, i))
                     reinsert(cells, new_grower, cells[i], cells[i].getHash(*this));
 
             /** There is also a special case:
@@ -978,7 +1054,7 @@ protected:
               *    process tail from the collision resolution chain immediately after it   [        o    x    ]
               */
             size_t new_size = grower.bufSize();
-            for (; i < new_size && !cells[i].isZero(*this); ++i)
+            for (; i < new_size && !isEmptyPlace(cells, i); ++i)
                 reinsert(cells, new_grower, cells[i], cells[i].getHash(*this));
         }
 
@@ -1003,7 +1079,7 @@ protected:
         size_t place_value = new_grower.place(hash_value);
 
         /// The keys are unique, so comparing addresses is same as comparing keys.
-        while (&cells[place_value] != &x && !cells[place_value].isZero(*this))
+        while (&cells[place_value] != &x && !isEmptyPlace(cells, place_value))
             place_value = new_grower.next(place_value);
 
         if (&cells[place_value] == &x)
@@ -1011,6 +1087,11 @@ protected:
 
         /// Copy to a new location and zero the old one.
         memcpy(static_cast<void*>(&cells[place_value]), &x, sizeof(x)); /// NOLINT(bugprone-undefined-memory-manipulation)
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+        {
+            if (x.isZero(*this))
+                this->zero_key_position = place_value;
+        }
         x.setZero();
     }
 
@@ -1037,6 +1118,9 @@ protected:
             /// hasZero() check.
             this->clearHasZero();
         }
+
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            this->zero_key_position = this->no_zero_key;
     }
 
     // Prefetching keys will reduce cache misses and improve performance.
@@ -1083,7 +1167,7 @@ protected:
 
             /// Skip empty cells in the main buffer.
             auto * buf_end = container->buf + container->grower.bufSize();
-            while (ptr < buf_end && ptr->isZero(*container))
+            while (ptr < buf_end && container->isEmptyCellPtr(ptr))
                 ++ptr;
 
             if (prefetched_count > 0)
@@ -1110,7 +1194,7 @@ protected:
                 cell_type * last_ptr = nullptr;
                 for (size_t i = 0; i < n; ++i)
                 {
-                    while (prefetch_ptr < buf_end && prefetch_ptr->isZero(*container))
+                    while (prefetch_ptr < buf_end && container->isEmptyCellPtr(prefetch_ptr))
                         ++prefetch_ptr;
 
                     if (prefetch_ptr < buf_end) [[likely]]
@@ -1171,7 +1255,7 @@ protected:
 
             /// Skip empty cells in the main buffer.
             auto * buf_end = container->buf + container->grower.bufSize();
-            while (ptr < buf_end && ptr->isZero(*container))
+            while (ptr < buf_end && container->isEmptyCellPtr(ptr))
                 ++ptr;
             return static_cast<Derived &>(*this);
         }
@@ -1263,6 +1347,8 @@ public:
         std::swap(buf, rhs.buf);
         std::swap(m_size, rhs.m_size);
         std::swap(grower, rhs.grower);
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            std::swap(this->zero_key_position, rhs.zero_key_position);
 
         Hash::operator=(std::move(rhs)); ///NOLINT
         Allocator::operator=(std::move(rhs)); ///NOLINT
@@ -1290,6 +1376,8 @@ public:
         m_size = rhs.m_size;
         static_assert(std::is_trivially_copyable_v<Cell>);
         std::memcpy(buf, rhs.buf, new_buffer_size);
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            this->zero_key_position = rhs.zero_key_position;
 
         Hash::operator=(rhs);
         Cell::State::operator=(rhs);
@@ -1372,7 +1460,7 @@ public:
 
         const Cell * ptr = buf;
         auto buf_end = buf + grower.bufSize();
-        while (ptr < buf_end && ptr->isZero(*this))
+        while (ptr < buf_end && isEmptyCellPtr(ptr))
             ++ptr;
 
         return ConstIterator(this, ptr);
@@ -1393,7 +1481,7 @@ public:
 
         Cell * ptr = buf;
         auto * buf_end = buf + grower.bufSize();
-        while (ptr < buf_end && ptr->isZero(*this))
+        while (ptr < buf_end && isEmptyCellPtr(ptr))
             ++ptr;
 
         return Iterator(this, ptr);
@@ -1457,87 +1545,16 @@ protected:
         return false;
     }
 
-    /// Makes the place of a key that is known to be absent empty, and returns it.
-    [[nodiscard]] size_t ALWAYS_INLINE placeForAbsentKey(size_t hash_value)
-    {
-        size_t place_value = grower.place(hash_value);
-        if (isRobinHood())
-        {
-            place_value = findInsertionPlaceRobinHood(place_value);
-            if (!buf[place_value].isZero(*this))
-                shiftCellsRight(place_value);
-        }
-        else
-            place_value = findEmptyCell(place_value);
-        return place_value;
-    }
-
-    /// Inserts a key that is known to be absent at `place_value`, where the search of the key stopped.
-    /// The cell stays empty until the caller sets its mapped value, so the buffer grows before the key is placed.
-    template <bool robin_hood, typename KeyHolder>
-    void ALWAYS_INLINE emplaceAbsentKeyWithImplicitZero(size_t place_value, KeyHolder && key_holder,
-                                                        LookupResult & it, bool & inserted, size_t hash_value)
-    {
-        /// Persisting can throw, so it goes before the cells are moved.
-        keyHolderPersistKey(key_holder);
-
-        if (unlikely(grower.overflow(m_size + 1)))
-        {
-            try
-            {
-                it = growAndInsertAbsentKey(keyHolderGetKey(key_holder), hash_value);
-            }
-            catch (...)
-            {
-                inserted = false;
-                keyHolderDiscardKey(key_holder);
-                throw;
-            }
-            inserted = true;
-            return;
-        }
-
-        if constexpr (robin_hood)
-        {
-            /// The elements that are farther from their optimal positions go first.
-            if (!buf[place_value].isZero(*this))
-                shiftCellsRight(place_value);
-        }
-
-        new (&buf[place_value]) Cell(keyHolderGetKey(key_holder), *this);
-        buf[place_value].setHash(hash_value);
-        inserted = true;
-        ++m_size;
-        it = &buf[place_value];
-    }
-
-    /// Out of line, so that the probing loops that inline `emplaceAbsentKeyWithImplicitZero` keep the table in a register.
-    Cell * NO_INLINE growAndInsertAbsentKey(Key key, size_t hash_value)
-    {
-        resize();
-        const size_t place_value = placeForAbsentKey(hash_value);
-        new (&buf[place_value]) Cell(key, *this);
-        buf[place_value].setHash(hash_value);
-        ++m_size;
-        return &buf[place_value];
-    }
-
     template <typename KeyHolder>
     void ALWAYS_INLINE emplaceNonZeroImpl(size_t place_value, KeyHolder && key_holder,
                                           LookupResult & it, bool & inserted, size_t hash_value)
     {
         it = &buf[place_value];
 
-        if (!buf[place_value].isZero(*this))
+        if (!isEmptyPlace(place_value))
         {
             keyHolderDiscardKey(key_holder);
             inserted = false;
-            return;
-        }
-
-        if constexpr (CellWithImplicitZeroMapped<Cell>)
-        {
-            emplaceAbsentKeyWithImplicitZero</*robin_hood=*/false>(place_value, key_holder, it, inserted, hash_value);
             return;
         }
 
@@ -1546,6 +1563,7 @@ protected:
 
         new (&buf[place_value]) Cell(key, *this);
         buf[place_value].setHash(hash_value);
+        noteZeroKeyAt(place_value);
         inserted = true;
         ++m_size;
 
@@ -1562,6 +1580,11 @@ protected:
                   *  which, perhaps, can not even be called a destructor.
                   */
                 --m_size;
+                if constexpr (CellWithZeroKeyInBuffer<Cell>)
+                {
+                    if (this->zero_key_position == place_value)
+                        this->zero_key_position = this->no_zero_key;
+                }
                 buf[place_value].setZero();
                 inserted = false;
                 keyHolderDiscardKey(key_holder);
@@ -1593,21 +1616,16 @@ protected:
             return;
         }
 
-        if constexpr (CellWithImplicitZeroMapped<Cell>)
-        {
-            emplaceAbsentKeyWithImplicitZero</*robin_hood=*/true>(place_value, key_holder, it, inserted, hash_value);
-            return;
-        }
-
         keyHolderPersistKey(key_holder);
         const auto & key = keyHolderGetKey(key_holder);
 
         /// The elements that are farther from their optimal positions go first.
-        if (!buf[place_value].isZero(*this))
+        if (!isEmptyPlace(place_value))
             shiftCellsRight(place_value);
 
         new (&buf[place_value]) Cell(key, *this);
         buf[place_value].setHash(hash_value);
+        noteZeroKeyAt(place_value);
         inserted = true;
         ++m_size;
 
@@ -1656,8 +1674,16 @@ public:
 
     [[nodiscard]] bool ALWAYS_INLINE isEmptyCell(size_t hash_key) const
     {
-        const auto place = grower.place(hash_key);
-        return buf[place].isZero(*this);
+        return isEmptyPlace(grower.place(hash_key));
+    }
+
+    /// The cell of the zero key if the table keeps it in the buffer, else null.
+    [[nodiscard]] const Cell * ALWAYS_INLINE zeroKeyCell() const
+    {
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            return this->zero_key_position == this->no_zero_key ? nullptr : buf + this->zero_key_position;
+        else
+            return nullptr;
     }
 
     /// A reservation of zero must be a no-op: the parameterless `resize` below is the
@@ -1754,11 +1780,21 @@ public:
         emplace(key, it, inserted, hash_value);
     }
 
-    /// Copy the cell from another hash table. It is assumed that the cell is not zero, and also that there was no such key in the table yet.
+    /// Copy the cell from another hash table. It is assumed that the cell is not empty, and also that there was no such key in the table yet.
     void ALWAYS_INLINE insertUniqueNonZero(const Cell * cell, size_t hash_value)
     {
-        size_t place_value = placeForAbsentKey(hash_value);
+        size_t place_value = grower.place(hash_value);
+        if (isRobinHood())
+        {
+            place_value = findInsertionPlaceRobinHood(place_value);
+            if (!isEmptyPlace(place_value))
+                shiftCellsRight(place_value);
+        }
+        else
+            place_value = findEmptyCell(place_value);
+
         memcpy(static_cast<void*>(&buf[place_value]), cell, sizeof(*cell));
+        noteZeroKeyAt(place_value);
         ++m_size;
 
         if (unlikely(grower.overflow(m_size)))
@@ -1866,7 +1902,7 @@ public:
             return;
 
         for (auto ptr = buf, buf_end = buf + grower.bufSize(); ptr < buf_end; ++ptr)
-            if (!ptr->isZero(*this))
+            if (!isEmptyCellPtr(ptr))
                 ptr->write(wb);
     }
 
@@ -1886,7 +1922,7 @@ public:
 
         for (auto ptr = buf, buf_end = buf + grower.bufSize(); ptr < buf_end; ++ptr)
         {
-            if (!ptr->isZero(*this))
+            if (!isEmptyCellPtr(ptr))
             {
                 DB::writeChar(',', wb);
                 ptr->writeText(wb);
@@ -2007,6 +2043,20 @@ public:
             memcpy(static_cast<void *>(&new_buf[place_value]), static_cast<const void *>(&old_buf[i]), sizeof(Cell));
         }
 
+        if constexpr (CellWithZeroKeyInBuffer<Cell>)
+        {
+            /// The loop above skips the zero key, so the new buffer had no zero key that a probe could take for an empty cell.
+            if (this->zero_key_position != this->no_zero_key)
+            {
+                const Cell & zero_key_cell = old_buf[this->zero_key_position];
+                size_t place_value = half.place(zero_key_cell.getHash(*this));
+                while (!new_buf[place_value].isZero(*this))
+                    place_value = half.next(place_value);
+                memcpy(static_cast<void *>(&new_buf[place_value]), static_cast<const void *>(&zero_key_cell), sizeof(Cell));
+                this->zero_key_position = place_value;
+            }
+        }
+
         Allocator::free(old_buf, old_bytes);
         buf = new_buf;
         grower = half;
@@ -2056,12 +2106,15 @@ public:
 
     /// Return offset for result in internal buffer.
     /// Result can have value up to `getBufferSizeInCells() + 1`
-    /// because offset for zero value considered to be 0
+    /// because offset for a zero key outside the buffer considered to be 0
     /// and for other values it will be `offset in buffer + 1`
     size_t offsetInternal(ConstLookupResult ptr) const
     {
-        if (Cell::need_zero_value_storage && ptr->isZero(*this))
-            return 0;
+        if constexpr (Cell::need_zero_value_storage)
+        {
+            if (ptr->isZero(*this))
+                return 0;
+        }
         return ptr - buf + 1;
     }
 
@@ -2079,26 +2132,8 @@ public:
         }
         end = std::min(end, grower.bufSize() + 1);
         for (size_t offset = begin; offset < end; ++offset)
-            if (!buf[offset - 1].isZero(*this))
+            if (!isEmptyPlace(offset - 1))
                 func(buf[offset - 1]);
-    }
-
-    /// Calls `func(cell, hash_value)` for each occupied cell whose hash satisfies `keep(hash_value)`. A cell's emptiness
-    /// is tested only after `keep` accepts its hash, so the walk reads no mapped value of a cell whose hash `keep` rejects.
-    template <typename Keep, typename Func>
-    requires CellWithImplicitZeroMapped<Cell>
-    void forEachCellWithHashIf(Keep && keep, Func && func)
-    {
-        if (!buf)
-            return;
-        const size_t buf_size = grower.bufSize();
-        for (size_t i = 0; i < buf_size; ++i)
-        {
-            Cell & cell = buf[i];
-            const size_t hash_value = cell.getHash(*this);
-            if (keep(hash_value) && !cell.isZero(*this))
-                func(cell, hash_value);
-        }
     }
 
 #ifdef DBMS_HASH_MAP_COUNT_COLLISIONS

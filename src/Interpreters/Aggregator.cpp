@@ -324,14 +324,6 @@ concept HasPrefetchMemberFunc = requires
     {std::declval<HashTable>().prefetch(std::declval<KeyHolder>())};
 };
 
-/// Whether a zero mapped value marks the empty cells of the table `Data` (see `ImplicitZeroHashMapCell`).
-template <typename Data>
-concept TableWithImplicitZeroCells = requires
-{
-    typename Data::cell_type;
-    requires CellWithImplicitZeroMapped<typename Data::cell_type>;
-};
-
 size_t getMinBytesForPrefetch()
 {
     /// Enable prefetch once the hash table no longer fits in L2; below that it
@@ -948,7 +940,9 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
         }
     }
 
-    const bool uses_fixed_hash_map = [&]
+    /// See the comment on the member: the kept-keys cutoff must stay inert for the fixed hash
+    /// map methods, whose tables are bounded by the key space anyway.
+    if (params.shared_kept_keys_for_overflow_any)
     {
         switch (method_chosen)
         {
@@ -959,40 +953,11 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             case AggregatedDataVariants::Type::nullable_key16:
             case AggregatedDataVariants::Type::low_cardinality_key8:
             case AggregatedDataVariants::Type::low_cardinality_key16:
-                return true;
+                shared_kept_keys_cutoff_inert = true;
+                break;
             default:
-                return false;
+                break;
         }
-    }();
-
-    /// See the comment on the member: the kept-keys cutoff must stay inert for the fixed hash
-    /// map methods, whose tables are bounded by the key space anyway.
-    if (params.shared_kept_keys_for_overflow_any && uses_fixed_hash_map)
-        shared_kept_keys_cutoff_inert = true;
-
-    const auto uses_implicit_zero_cells = [](AggregatedDataVariants::Type type)
-    {
-        switch (type)
-        {
-#define M(NAME, IS_TWO_LEVEL) \
-            case AggregatedDataVariants::Type::NAME: \
-                return TableWithImplicitZeroCells<decltype(AggregatedDataVariants::NAME)::element_type::Data>;
-            APPLY_FOR_AGGREGATED_VARIANTS(M)
-#undef M
-            default:
-                return false;
-        }
-    };
-
-    /// The `ANY` overflow mode inserts its kept keys with empty states, and `mergeBlocks` merges them into the tables
-    /// of `chooseMergeBlocksMethod`. In a table whose empty cells are the zero mapped values, a zero count empties a cell.
-    if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::ANY
-        && (uses_implicit_zero_cells(method_chosen) || uses_implicit_zero_cells(chooseMergeBlocksMethod(method_chosen))))
-    {
-        is_count_with_state = is_simple_count;
-        is_simple_count = false;
-        if (bucket_top_k_rank == BucketTopKRank::InlineCount)
-            bucket_top_k_rank = BucketTopKRank::CountState;
     }
 
     HashMethodContext::Settings cache_settings;
@@ -2395,35 +2360,6 @@ void NO_INLINE Aggregator::executeImplBatch(
             executeImplBatchSimpleCount<prefetch, top_k>(
                 method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
                 distinct_key_counter);
-            return;
-        }
-    }
-
-    if constexpr (!top_k)
-    {
-        /// The rows of a block that adds no key go straight to the count state, without the states of the rows.
-        if (is_count_with_state && no_more_keys)
-        {
-            state.resetCache();
-            const size_t count_offset = offsets_of_aggregate_states[0];
-            const auto add_rows = [&](size_t row, UInt64 rows) ALWAYS_INLINE
-            {
-                auto find_result = state.findKey(method.data, row, *aggregates_pool);
-                AggregateDataPtr place = find_result.isFound() ? find_result.getMapped() : overflow_row;
-                if (place)
-                    getCountState(place + count_offset) += rows;
-            };
-
-            if (all_keys_are_const)
-                add_rows(0, row_end - row_begin);
-            else
-            {
-                /// See the comment in `Set::executeImplCase`: without this the hash table fields are reloaded on every row.
-                __builtin_assume_dereferenceable(&method.data, sizeof(method.data));
-                __builtin_assume_dereferenceable(&state, sizeof(state));
-                for (size_t i = row_begin; i < row_end; ++i)
-                    add_rows(i, 1);
-            }
             return;
         }
     }
@@ -5077,24 +5013,12 @@ void NO_INLINE Aggregator::mergeSingleLevelPartitionsImpl(
 
                 if constexpr (IterableCells<Table>)
                 {
-                    const auto in_partition = [&](size_t hash_value)
-                    { return (TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) == partition_index; };
-
-                    if constexpr (CellWithImplicitZeroMapped<typename Table::cell_type>)
+                    for (auto it = src.begin(); it != src.end(); ++it)
                     {
-                        /// Other workers null the mapped values of their partitions' cells meanwhile, which mark the empty cells here.
-                        src.forEachCellWithHashIf(in_partition, [&](auto & cell, size_t hash_value)
-                            { merge_cell(std::decay_t<decltype(cell)>::getKey(cell.getValue()), cell.getMapped(), hash_value); });
-                    }
-                    else
-                    {
-                        for (auto it = src.begin(); it != src.end(); ++it)
-                        {
-                            const size_t hash_value = it.getHash();
-                            if (!in_partition(hash_value))
-                                continue;
-                            merge_cell(std::decay_t<decltype(*it)>::getKey(it->getValue()), it->getMapped(), hash_value);
-                        }
+                        const size_t hash_value = it.getHash();
+                        if ((TwoLevelMethod::Data::getBucketFromHash(hash_value) & partition_mask) != partition_index)
+                            continue;
+                        merge_cell(std::decay_t<decltype(*it)>::getKey(it->getValue()), it->getMapped(), hash_value);
                     }
                 }
                 else if constexpr (requires { std::decay_t<decltype(src)>::forEachSubMapPair(src, src, [](auto &, auto &) {}); })
