@@ -400,45 +400,49 @@ public:
     void insertResultIntoBatch(
         size_t row_begin, size_t row_end, AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena *) const override
     {
-        try
-        {
-            insertResultsInto(row_begin, row_end, places, place_offset, to);
-        }
-        catch (...)
-        {
-            this->destroyBatch(row_begin, row_end, places, place_offset);
-            throw;
-        }
-        this->destroyBatch(row_begin, row_end, places, place_offset);
+        insertResultsInto<true>(row_begin, row_end, places, place_offset, to);
     }
 
     void insertResultIntoBatchWithoutDestroying(
         size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena *) const override
     {
-        insertResultsInto(row_begin, row_end, places, place_offset, to);
+        insertResultsInto<false>(row_begin, row_end, places, place_offset, to);
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
 private:
+    template <bool destroy>
     void insertResultsInto(size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to) const
     {
         ColumnArray & arr_to = assert_cast<ColumnArray &>(to);
         ColumnArray::Offsets & offsets_to = arr_to.getOffsets();
+        IColumn & values_to = arr_to.getData();
+        size_t num_values = values_to.size();
 
-        size_t num_values = 0;
-        for (size_t i = row_begin; i < row_end; ++i)
-            num_values += this->data(places[i] + place_offset).value.size();
-
-        offsets_to.reserve(offsets_to.size() + (row_end - row_begin));
-        char * dst = appendStoredValues<T>(arr_to.getData(), num_values);
-        for (size_t i = row_begin; i < row_end; ++i)
+        size_t i = row_begin;
+        try
         {
-            const auto & value = this->data(places[i] + place_offset).value;
-            offsets_to.push_back(offsets_to.back() + value.size());
-            if (!value.empty())
-                memcpy(dst, value.data(), value.size() * sizeof(T));
-            dst += value.size() * sizeof(T);
+            offsets_to.reserve(offsets_to.size() + (row_end - row_begin));
+            for (; i < row_end; ++i)
+            {
+                const auto & value = this->data(places[i] + place_offset).value;
+                if (!value.empty())
+                    memcpy(appendStoredValues<T>(values_to, num_values, value.size()), value.data(), value.size() * sizeof(T));
+                num_values += value.size();
+                offsets_to.push_back(num_values);
+                if constexpr (destroy)
+                    this->destroy(places[i] + place_offset);
+            }
+        }
+        catch (...)
+        {
+            if constexpr (destroy)
+            {
+                for (; i < row_end; ++i)
+                    this->destroy(places[i] + place_offset);
+            }
+            throw;
         }
     }
 };

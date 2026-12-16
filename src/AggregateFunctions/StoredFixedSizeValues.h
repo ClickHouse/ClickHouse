@@ -42,12 +42,17 @@ template <typename Stored>
     return unalignedLoad<Stored>(storedValuesBegin<Stored>(column) + row_num * sizeof(Stored));
 }
 
-/// Appends `count` values to `column`, without initialization, and returns where the first of them starts.
+/// Appends `count` values to `column` of `size` values, without initialization, and returns where the first of them starts.
+template <typename Stored>
+[[nodiscard]] char * appendStoredValues(IColumn & column, size_t size, size_t count)
+{
+    return static_cast<ColumnFixedSizeHelper &>(column).resizeRawData<sizeof(Stored)>(size + count) + size * sizeof(Stored);
+}
+
 template <typename Stored>
 [[nodiscard]] char * appendStoredValues(IColumn & column, size_t count)
 {
-    const size_t old_size = column.size();
-    return static_cast<ColumnFixedSizeHelper &>(column).resizeRawData<sizeof(Stored)>(old_size + count) + old_size * sizeof(Stored);
+    return appendStoredValues<Stored>(column, column.size(), count);
 }
 
 }
