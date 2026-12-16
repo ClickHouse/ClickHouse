@@ -25,6 +25,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool cast_fixed_string_to_string_strip_trailing_zeros;
+}
+
 namespace ErrorCodes
 {
     extern const int SIZES_OF_ARRAYS_DONT_MATCH;
@@ -206,14 +211,22 @@ public:
     explicit FunctionArrayReduceOverloadResolver(ContextPtr context_)
         : WithContext(context_)
         , cast_fixed_string_to_string_strip_trailing_zeros(AggregateFunctionFactory::getCastFixedStringToStringStripTrailingZeros())
+        , parameters_cast_fixed_string_to_string_strip_trailing_zeros(
+              context_ && context_->getSettingsRef()[Setting::cast_fixed_string_to_string_strip_trailing_zeros])
     {
     }
 
     /// The adaptors for `Dynamic` and `Variant` arguments hash the resolver rather than the built function, see
     /// `IFunctionOverloadResolver::updateHash`. The aggregate built from it captures the conversion mode of
     /// `FixedString` to `String`, see `IAggregateFunction::updateHash`. Hash the mode the aggregate is created with,
-    /// which is not the one of the scope of this function if a subquery overrides the setting.
-    void updateHash(SipHash & hash) const override { hash.update(cast_fixed_string_to_string_strip_trailing_zeros); }
+    /// which is not the one of the scope of this function if a subquery overrides the setting. Also hash the mode
+    /// of the scope of this function: the parameters of the aggregate are evaluated from its constant name in this
+    /// scope, e.g. the delimiter `toString(toFixedString('x', 2))` of `groupConcat`.
+    void updateHash(SipHash & hash) const override
+    {
+        hash.update(cast_fixed_string_to_string_strip_trailing_zeros);
+        hash.update(parameters_cast_fixed_string_to_string_strip_trailing_zeros);
+    }
 
     String getName() const override { return name; }
     bool isVariadic() const override { return true; }
@@ -255,6 +268,7 @@ public:
 
 private:
     const bool cast_fixed_string_to_string_strip_trailing_zeros;
+    const bool parameters_cast_fixed_string_to_string_strip_trailing_zeros;
     CachedAggregateFunctionNameAndParameters parsed_aggregate_function_name;
 
     AggregateFunctionPtr resolveAggregateFunction(const ColumnsWithTypeAndName & arguments) const
@@ -295,9 +309,8 @@ private:
         auto action = NullsAction::EMPTY;
         AggregateFunctionProperties properties;
         auto aggregate_function = AggregateFunctionFactory::instance().get(aggregate_function_name, action, argument_types, params_row, properties);
-        /// Not for stored definitions, see `Context::shouldCheckAggregateFunctionsAgainstSettings`.
-        if (getContext()->shouldCheckAggregateFunctionsAgainstSettings())
-            aggregate_function->checkAllowedBySettings(getContext()->getSettingsRef());
+        parsed_aggregate_function_name.checkAllowedBySettings(
+            aggregate_function_name_with_params, *aggregate_function, [this] { return getContext(); });
         return aggregate_function;
     }
 };

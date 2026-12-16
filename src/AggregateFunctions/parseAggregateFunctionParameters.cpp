@@ -7,6 +7,7 @@
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseQuery.h>
 
+#include <Interpreters/Context.h>
 #include <Interpreters/evaluateConstantExpression.h>
 
 
@@ -117,6 +118,27 @@ void CachedAggregateFunctionNameAndParameters::get(
 
     std::lock_guard lock(mutex);
     parsed = Parsed{aggregate_function_name_with_params, aggregate_function_name, aggregate_function_parameters};
+}
+
+
+void CachedAggregateFunctionNameAndParameters::checkAllowedBySettings(
+    const std::string & aggregate_function_name_with_params,
+    const IAggregateFunction & aggregate_function,
+    const std::function<ContextPtr()> & get_context) const
+{
+    {
+        std::lock_guard lock(mutex);
+        if (parsed && parsed->name_with_params == aggregate_function_name_with_params && parsed->checked_against_settings)
+            return;
+    }
+
+    ContextPtr context = get_context();
+    if (context->shouldCheckAggregateFunctionsAgainstSettings())
+        aggregate_function.checkAllowedBySettings(context->getSettingsRef());
+
+    std::lock_guard lock(mutex);
+    if (parsed && parsed->name_with_params == aggregate_function_name_with_params)
+        parsed->checked_against_settings = true;
 }
 
 
