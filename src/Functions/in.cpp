@@ -9,6 +9,7 @@
 #include <Columns/ColumnTuple.h>
 #include <Columns/ColumnSet.h>
 #include <Interpreters/Set.h>
+#include <IO/WriteHelpers.h>
 
 
 namespace DB
@@ -42,21 +43,21 @@ public:
         return std::make_shared<FunctionIn>(std::move(name), negative, null_is_skipped, ignore_set);
     }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         return function_name;
     }
 
     /// The `IgnoreSet` variants are called with the left operand alone during type analysis, but
     /// `inIgnoreSet(x, set)` written explicitly stays valid, hence the variadic arity.
-    bool isVariadic() const override { return ignore_set; }
+    [[nodiscard]] bool isVariadic() const override { return ignore_set; }
 
-    size_t getNumberOfArguments() const override
+    [[nodiscard]] size_t getNumberOfArguments() const override
     {
         return ignore_set ? 0 : 2;
     }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         /// The `IgnoreSet` variants are called with the left operand alone during type analysis,
         /// hence the optional second argument there.
@@ -67,7 +68,7 @@ public:
     /// rejection of an argument with a dynamic structure (`Dynamic`, `JSON`/`Object`, and nested
     /// forms), nor the exact arity diagnostic of the `IgnoreSet` variants. Restore both here, then
     /// delegate to the signature.
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         if (ignore_set && (arguments.empty() || arguments.size() > 2))
             throw Exception(
@@ -87,21 +88,23 @@ public:
     /// would then see a subquery-IN with an unbuilt set as "always false" (the
     /// dry-run path returns 0) and skip the filter entirely. Handle the size-0
     /// ColumnConst arguments produced by `ActionsDAG::addColumn` directly below.
-    bool useDefaultImplementationForConstants() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return false; }
 
-    bool useDefaultImplementationForDynamic() const override
+    [[nodiscard]] bool useDefaultImplementationForDynamic() const override
     {
         return false;
     }
 
-    bool useDefaultImplementationForNulls() const override { return null_is_skipped; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return null_is_skipped; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+
+    [[nodiscard]] bool isBooleanValued() const override { return true; }
 
     /// An empty set makes the result independent of the left operand, so the result is constant
     /// even when that operand is not. Reporting it here keeps DAG nodes in agreement with
     /// `executeImpl`, which returns a ColumnConst for the same case.
-    ColumnPtr getConstantResultForNonConstArguments(
+    [[nodiscard]] ColumnPtr getConstantResultForNonConstArguments(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
     {
         /// The -IgnoreSet variants carry no set to inspect: they exist to resolve types without one.
@@ -127,17 +130,17 @@ public:
         return result_type->createColumnConst(1, static_cast<UInt8>(negative));
     }
 
-    ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImplDryRun(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         return executeImpl(arguments, true, input_rows_count);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         return executeImpl(arguments, false, input_rows_count);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, bool dry_run, size_t input_rows_count) const
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, bool dry_run, size_t input_rows_count) const
     {
         if (ignore_set)
             return ColumnUInt8::create(input_rows_count, static_cast<UInt8>(0));
@@ -333,11 +336,14 @@ Same as `notIn`, but uses global set distribution in distributed queries. The se
     /// nullIn
     FunctionDocumentation::Description description_nullIn = R"(
 Checks if the left operand is a member of the right operand set. Unlike `in`, NULL values are not skipped: NULL is compared with set elements, and NULL = NULL evaluates to true.
+
+This is the function that the `IN` operator is rewritten to when the setting [`transform_null_in`](/reference/settings/session-settings/other#transform_null_in) is enabled.
+The same setting controls whether `NULL` values are kept in the set, so enable it when calling the function directly as well: without it, the set holds no `NULL` to compare with.
     )";
     FunctionDocumentation::Syntax syntax_nullIn = "nullIn(x, set)";
     FunctionDocumentation::Arguments arguments_nullIn = {{"x", "The value to check.", {}}, {"set", "The set of values.", {}}};
     FunctionDocumentation::ReturnedValue returned_value_nullIn = {"Returns 1 if x is in the set, 0 otherwise.", {"UInt8"}};
-    FunctionDocumentation::Examples examples_nullIn = {{"Basic usage", "SELECT nullIn(NULL, tuple(1, NULL))", "0"}};
+    FunctionDocumentation::Examples examples_nullIn = {{"Basic usage", "SELECT nullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1", "1"}};
     FunctionDocumentation::IntroducedIn introduced_in_nullIn = {1, 1};
     FunctionDocumentation::Category category_nullIn = FunctionDocumentation::Category::Comparison;
     FunctionDocumentation documentation_nullIn = {description_nullIn, syntax_nullIn, arguments_nullIn, {}, returned_value_nullIn, examples_nullIn, introduced_in_nullIn, category_nullIn};
@@ -357,7 +363,7 @@ Same as `nullIn`, but uses global set distribution in distributed queries. The s
     FunctionDocumentation::Syntax syntax_globalNullIn = "globalNullIn(x, set)";
     FunctionDocumentation::Arguments arguments_globalNullIn = {{"x", "The value to check.", {}}, {"set", "The set of values.", {}}};
     FunctionDocumentation::ReturnedValue returned_value_globalNullIn = {"Returns 1 if x is in the set, 0 otherwise.", {"UInt8"}};
-    FunctionDocumentation::Examples examples_globalNullIn = {{"Basic usage", "SELECT nullIn(NULL, tuple(1, NULL))", "0"}};
+    FunctionDocumentation::Examples examples_globalNullIn = {{"Basic usage", "SELECT nullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1", "1"}};
     FunctionDocumentation::IntroducedIn introduced_in_globalNulllIn = {1, 1};
     FunctionDocumentation::Category category_globalNullIn = FunctionDocumentation::Category::Comparison;
     FunctionDocumentation documentation_globalNullIn = {description_globalNullIn, syntax_globalNullIn, arguments_globalNullIn, {}, returned_value_globalNullIn, examples_globalNullIn, introduced_in_globalNulllIn, category_globalNullIn};
@@ -373,11 +379,14 @@ Same as `nullIn`, but uses global set distribution in distributed queries. The s
     /// notNullIn
     FunctionDocumentation::Description description_notNullIn = R"(
 Checks if the left operand is NOT a member of the right operand set. Unlike `notIn`, NULL values are not skipped: NULL is compared with set elements, and NULL = NULL evaluates to true.
+
+This is the function that the `NOT IN` operator is rewritten to when the setting [`transform_null_in`](/reference/settings/session-settings/other#transform_null_in) is enabled.
+The same setting controls whether `NULL` values are kept in the set, so enable it when calling the function directly as well: without it, the set holds no `NULL` to compare with.
     )";
     FunctionDocumentation::Syntax syntax_notNullIn = "notNullIn(x, set)";
     FunctionDocumentation::Arguments arguments_notNullIn = {{"x", "The value to check.", {}}, {"set", "The set of values.", {}}};
     FunctionDocumentation::ReturnedValue returned_value_notNullIn = {"Returns 1 if x is not in the set, 0 otherwise.", {"UInt8"}};
-    FunctionDocumentation::Examples examples_notNullIn = {{"Basic usage", "SELECT notNullIn(NULL, tuple(1, NULL))", "1"}};
+    FunctionDocumentation::Examples examples_notNullIn = {{"Basic usage", "SELECT notNullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1", "0"}};
     FunctionDocumentation::IntroducedIn introduced_in_notNulllIn = {1, 1};
     FunctionDocumentation::Category category_notNullIn = FunctionDocumentation::Category::Comparison;
     FunctionDocumentation documentation_notNullIn = {description_notNullIn, syntax_notNullIn, arguments_notNullIn, {}, returned_value_notNullIn, examples_notNullIn, introduced_in_notNulllIn, category_notNullIn};
@@ -397,7 +406,7 @@ Same as `notNullIn`, but uses global set distribution in distributed queries. Th
     FunctionDocumentation::Syntax syntax_globalNotNullIn = "globalNotNullIn(x, set)";
     FunctionDocumentation::Arguments arguments_globalNotNullIn = {{"x", "The value to check.", {}}, {"set", "The set of values.", {}}};
     FunctionDocumentation::ReturnedValue returned_value_globalNotNullIn = {"Returns 1 if x is not in the set, 0 otherwise.", {"UInt8"}};
-    FunctionDocumentation::Examples examples_globalNotNullIn = {{"Basic usage", "SELECT notNullIn(NULL, tuple(1, NULL))", "1"}};
+    FunctionDocumentation::Examples examples_globalNotNullIn = {{"Basic usage", "SELECT notNullIn(NULL, tuple(1, NULL)) SETTINGS transform_null_in = 1", "0"}};
     FunctionDocumentation::IntroducedIn introduced_in_globalNotNulllIn = {1, 1};
     FunctionDocumentation::Category category_globalNotNullIn = FunctionDocumentation::Category::Comparison;
     FunctionDocumentation documentation_globalNotNullIn = {description_globalNotNullIn, syntax_globalNotNullIn, arguments_globalNotNullIn, {}, returned_value_globalNotNullIn, examples_globalNotNullIn, introduced_in_globalNotNulllIn, category_globalNotNullIn};

@@ -4,10 +4,16 @@
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <Columns/ColumnString.h>
 #include <Columns/ColumnTuple.h>
+#include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
+#include <Common/findExtreme.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
+#include <Interpreters/castColumn.h>
+#include <base/wide_integer_to_string.h>
+
+#include <limits>
 
 
 namespace DB
@@ -20,6 +26,7 @@ extern const int LOGICAL_ERROR;
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int SIZES_OF_ARRAYS_DONT_MATCH;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+extern const int VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE;
 }
 
 const ColumnConst * checkAndGetColumnConstStringOrFixedString(const IColumn * column)
@@ -293,14 +300,14 @@ checkAndGetNestedArrayOffset(const IColumn ** columns, size_t num_arguments)
 {
     chassert(num_arguments > 0);
     VectorWithMemoryTracking<const IColumn *> nested_columns(num_arguments);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
     for (size_t i = 0; i < num_arguments; ++i)
     {
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<const ColumnArray>(columns[i]))
         {
             nested_columns[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function", columns[i]->getName());
@@ -325,7 +332,7 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*src))
     {
         src_not_nullable = nullable->getNestedColumnPtr();
-        result_null_map_column = nullable->getNullMapColumnPtr();
+        result_null_map_column = nullable->tryGetNullMapColumnPtr();
     }
 
     for (const auto & elem : args)
@@ -345,7 +352,11 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*elem.column))
         {
-            const ColumnPtr & null_map_column = nullable->getNullMapColumnPtr();
+            /// The arguments without a null map have no NULLs.
+            ColumnPtr null_map_column = nullable->tryGetNullMapColumnPtr();
+            if (!null_map_column)
+                continue;
+
             if (!result_null_map_column)
             {
                 result_null_map_column = null_map_column;
@@ -355,7 +366,7 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
                 MutableColumnPtr mutable_result_null_map_column = IColumn::mutate(std::move(result_null_map_column));
 
                 NullMap & result_null_map = assert_cast<ColumnUInt8 &>(*mutable_result_null_map_column).getData();
-                const NullMap & src_null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+                NullMapView src_null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
 
                 for (size_t i = 0, size = result_null_map.size(); i < size; ++i)
                     result_null_map[i] |= src_null_map[i];
@@ -376,14 +387,18 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
     if (src->onlyNull())
         return src;
 
-    ColumnPtr src_not_nullable = src;
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(src.get()))
     {
-        src_not_nullable = nullable->getNestedColumnPtr();
-        const auto & src_null_map = nullable->getNullMapColumn().getData();
+        ColumnPtr src_not_nullable = nullable->getNestedColumnPtr();
+        auto src_null_map_ptr = nullable->tryGetNullMapData();
 
-        if (null_map)
+        if (!src_null_map_ptr)
         {
+            /// The source has no NULLs, only the given null map defines the NULLs.
+        }
+        else if (null_map)
+        {
+            const auto & src_null_map = *src_null_map_ptr;
             /// Reuse null_map as result_null_map if possible, thus avoiding unnecessary memory allocation.
             auto result_null_map_column = IColumn::mutate(std::move(null_map));
             auto & result_null_map = assert_cast<ColumnUInt8 &>(*result_null_map_column).getData();
@@ -394,7 +409,7 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
         else
         {
             /// Share the null map between src and result.
-            null_map = nullable->getNullMapColumnPtr();
+            null_map = nullable->tryGetNullMapColumnPtr();
         }
 
         return ColumnNullable::create(src_not_nullable->convertToFullColumnIfConst(), null_map);
@@ -408,7 +423,7 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
         UInt8 is_null = 0;
         if (null_map)
         {
-            const NullMap & null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+            NullMapView null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
             is_null = null_map_data.empty() ? 0 : null_map_data[0];
             for (size_t i = 1, size = null_map_data.size(); i < size; ++i)
             {
@@ -443,10 +458,12 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
             : src;
         return ColumnNullable::create(inner->convertToFullColumnIfConst(), null_map);
     }
-
-    if (null_map)
-        return ColumnNullable::create(src->convertToFullColumnIfConst(), null_map);
-    return ColumnNullable::create(src->convertToFullColumnIfConst(), ColumnUInt8::create(src->size(), UInt8(0)));
+    /// Past the `Nullable` and `Const` branches, `src` is guaranteed to be neither, so
+    /// `convertToFullColumnIfConst` would be a no-op that only adds a ref to the underlying
+    /// column. Pass `src` directly so that `ColumnNullable::create(const ColumnPtr &, ...)`
+    /// sees `use_count() == 1` when the caller is the unique owner.
+    /// If `null_map` is nullptr, the result has no null map.
+    return ColumnNullable::create(src, null_map);
 }
 
 NullPresence getNullPresense(const ColumnsWithTypeAndName & args)
@@ -559,5 +576,134 @@ void checkFunctionArgumentSizes(const ColumnsWithTypeAndName & arguments, size_t
                 input_rows_count,
                 current_size);
     }
+}
+
+ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName & argument, const DataTypePtr & result_type)
+{
+    const auto target_type = makeNullableSafe(removeLowCardinality(result_type));
+    if (!argument.type->isNullable() || !target_type->isNullable() || removeNullable(argument.type)->isDefaultInsertTrivial())
+        return argument;
+
+    return {castColumn(argument, target_type), target_type, argument.name};
+}
+
+static std::optional<UInt64> findValueAboveInt64(PaddedSpan<const UInt64> data)
+{
+    const auto max_value = findExtremeMax(data.data(), 0, data.size());
+    if (max_value && *max_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))
+        return max_value;
+    return {};
+}
+
+/// The values of an integer argument, looking through a constant, `LowCardinality` and `Nullable`,
+/// and the null map of the `Nullable` (none if the column has no NULLs)
+static const IColumn & getIntegerArgumentValues(const IColumn & column, std::optional<NullMapView> & null_map)
+{
+    const IColumn * values = &column;
+    if (const auto * column_const = typeid_cast<const ColumnConst *>(values))
+        values = &column_const->getDataColumn();
+    if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(values))
+        values = column_low_cardinality->getDictionary().getNestedNotNullableColumn().get();
+    if (const auto * column_nullable = typeid_cast<const ColumnNullable *>(values))
+    {
+        null_map = column_nullable->tryGetNullMapData();
+        values = &column_nullable->getNestedColumn();
+    }
+    return *values;
+}
+
+/// Includes the values under NULL
+static const ColumnVector<UInt64> * getUInt64Values(const IColumn & column)
+{
+    std::optional<NullMapView> null_map;
+    return typeid_cast<const ColumnVector<UInt64> *>(&getIntegerArgumentValues(column, null_map));
+}
+
+/// The value of a row that is not NULL and lies outside the `Int64` range, to which `IColumn::getInt` narrows it.
+template <typename T>
+static std::optional<T> findValueOutsideInt64(PaddedSpan<const T> data, const std::optional<NullMapView> & null_map)
+{
+    if constexpr (std::is_same_v<T, UInt64>)
+    {
+        if (!null_map)
+            return findValueAboveInt64(data);
+    }
+
+    for (size_t i = 0; i < data.size(); ++i)
+    {
+        if (null_map && (*null_map)[i])
+            continue;
+        if (data[i] > static_cast<T>(std::numeric_limits<Int64>::max()))
+            return data[i];
+        if constexpr (is_signed_v<T>)
+        {
+            if (data[i] < static_cast<T>(std::numeric_limits<Int64>::min()))
+                return data[i];
+        }
+    }
+    return {};
+}
+
+template <typename T>
+static void checkValuesFitInt64(
+    const IColumn & values, const std::optional<NullMapView> & null_map, std::string_view function_name, std::string_view argument_name)
+{
+    const auto * column = typeid_cast<const ColumnVector<T> *>(&values);
+    if (!column)
+        return;
+
+    if (const auto value = findValueOutsideInt64<T>(column->getData(), null_map))
+        throw Exception(
+            ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE,
+            "The {} argument of function {} is out of range for Int64: {}",
+            argument_name,
+            function_name,
+            *value);
+}
+
+void checkIntegerArgumentFitsInt64(const IColumn & column, std::string_view function_name, std::string_view argument_name)
+{
+    /// A function that handles NULLs itself (`arraySlice`) gets a `Nullable` argument: the values under NULL are not inputs.
+    std::optional<NullMapView> null_map;
+    const IColumn & values = getIntegerArgumentValues(column, null_map);
+
+    /// `IColumn::getInt` returns Int64: a UInt64 of 2^63 or more would be read as a negative number, and a wider
+    /// integer, which `arraySlice` and `arrayResize` accept, would lose its upper bits
+    checkValuesFitInt64<UInt64>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt128>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int128>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt256>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int256>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<UInt512>(values, null_map, function_name, argument_name);
+    checkValuesFitInt64<Int512>(values, null_map, function_name, argument_name);
+}
+
+bool uint64ArgumentMayHoldUnusedValues(const ColumnsWithTypeAndName & arguments)
+{
+    bool has_uint64 = false;
+    bool has_nullable = false;
+    bool has_low_cardinality_uint64 = false;
+    for (const auto & argument : arguments)
+    {
+        if (WhichDataType(removeNullable(removeLowCardinality(argument.type))).isUInt64())
+        {
+            /// The dictionary of a `LowCardinality` column may keep values that no row references, e.g. after a filter.
+            has_low_cardinality_uint64 |= argument.type->lowCardinality();
+            has_uint64 = true;
+        }
+        has_nullable |= isNullableOrLowCardinalityNullable(argument.type);
+    }
+    if (!has_low_cardinality_uint64 && !(has_uint64 && has_nullable))
+        return false;
+
+    for (const auto & argument : arguments)
+    {
+        if (!WhichDataType(removeNullable(removeLowCardinality(argument.type))).isUInt64())
+            continue;
+        const auto * column_uint64 = argument.column ? getUInt64Values(*argument.column) : nullptr;
+        if (!column_uint64 || findValueAboveInt64(column_uint64->getData()))
+            return true;
+    }
+    return false;
 }
 }

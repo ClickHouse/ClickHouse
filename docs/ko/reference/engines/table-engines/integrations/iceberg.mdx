@@ -15,7 +15,7 @@ doc_type: 'reference'
   Iceberg 테이블 엔진도 사용할 수 있지만 몇 가지 제한이 있을 수 있습니다. ClickHouse는 외부에서 스키마가 변경되는 테이블을 지원하도록 처음부터 설계되지 않았기 때문에, 이로 인해 Iceberg 테이블 엔진의 기능이 영향을 받을 수 있습니다. 따라서 일반 테이블에서는 동작하는 일부 기능을 사용할 수 없거나 제대로 동작하지 않을 수 있으며, 특히 이전 분석기를 사용할 때 이런 문제가 더 두드러질 수 있습니다.
 </Warning>
 
-이 엔진은 Amazon S3, Azure, HDFS 및 로컬에 저장된 Apache [Iceberg](https://iceberg.apache.org/) 테이블과 *데이터* 통합을 제공합니다.
+이 엔진은 Amazon S3, Azure, Google Cloud Storage, HDFS 및 로컬에 저장된 Apache [Iceberg](https://iceberg.apache.org/) 테이블과 *데이터* 통합을 제공합니다.
 
 ## 테이블 생성 {#create-table}
 
@@ -71,7 +71,7 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ## 별칭 {#aliases}
 
-`Iceberg` 테이블 엔진은 `disk` 설정을 기준으로 스토리지 백엔드를 자동으로 감지하고, 그에 따라 `IcebergS3`, `IcebergAzure` 또는 `IcebergLocal`을 사용합니다. `disk`를 지정하지 않으면 기본적으로 `IcebergS3` 구현을 사용합니다.
+`Iceberg` 테이블 엔진은 `disk` 설정을 기준으로 스토리지 백엔드를 자동으로 감지하고, 그에 따라 `IcebergS3`, `IcebergAzure` 또는 `IcebergLocal`을 사용합니다. 네이티브 [Google Cloud Storage](/ko/operations/storing-data#native-gcs-storage) 디스크도 지원되며, 이 디스크는 이 방법으로만 연결할 수 있습니다. 백엔드 이름을 딴 `IcebergGCS`는 없으며, `IcebergS3`는 S3 호환 XML API를 사용합니다. `disk`를 지정하지 않으면 기본적으로 `IcebergS3` 구현을 사용합니다.
 
 ## 데이터 타입 {#data-types}
 
@@ -79,23 +79,24 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 ### 기본 타입 {#primitive-types}
 
-| Iceberg 타입         | ClickHouse 타입          | 비고                              |
-| ------------------ | ---------------------- | ------------------------------- |
-| `boolean`          | `Bool`                 |                                 |
-| `int`              | `Int32`                |                                 |
-| `long`, `bigint`   | `Int64`                |                                 |
-| `float`            | `Float32`              |                                 |
-| `double`           | `Float64`              |                                 |
-| `date`             | `Date32`               |                                 |
-| `time`             | `Int64`                | 자정부터 경과한 마이크로초                  |
-| `timestamp`        | `DateTime64(6)`        | 마이크로초, 시간대 없음                   |
-| `timestamptz`      | `DateTime64(6, 'UTC')` | 마이크로초, UTC 시간대                  |
-| `timestamp_ns`     | `DateTime64(9)`        | 나노초, 시간대 없음 (Iceberg v3부터만 지원)  |
-| `timestamptz_ns`   | `DateTime64(9, 'UTC')` | 나노초, UTC 시간대 (Iceberg v3부터만 지원) |
-| `string`, `binary` | `String`               |                                 |
-| `uuid`             | `UUID`                 |                                 |
-| `fixed(N)`         | `FixedString(N)`       |                                 |
-| `decimal(P, S)`    | `Decimal(P, S)`        |                                 |
+| Iceberg 타입         | ClickHouse 타입          | 비고                                                                         |
+| ------------------ | ---------------------- | -------------------------------------------------------------------------- |
+| `boolean`          | `Bool`                 |                                                                            |
+| `int`              | `Int32`                |                                                                            |
+| `long`, `bigint`   | `Int64`                |                                                                            |
+| `float`            | `Float32`              |                                                                            |
+| `double`           | `Float64`              |                                                                            |
+| `date`             | `Date32`               |                                                                            |
+| `time`             | `Int64`                | 자정부터 경과한 마이크로초                                                             |
+| `timestamp`        | `DateTime64(6)`        | 마이크로초, 시간대 없음                                                              |
+| `timestamptz`      | `DateTime64(6, 'UTC')` | 마이크로초, 시간대는 테이블 설정(table setting) `iceberg_timezone_for_timestamptz`로 지정   |
+| `timestamp_ns`     | `DateTime64(9)`        | 나노초, 시간대 없음 (Iceberg v3부터만 지원)                                             |
+| `timestamptz_ns`   | `DateTime64(9, 'UTC')` | 나노초, 시간대는 테이블 설정 `iceberg_timezone_for_timestamptz`로 지정 (Iceberg v3부터만 지원) |
+| `string`, `binary` | `String`               |                                                                            |
+| `uuid`             | `UUID`                 |                                                                            |
+| `fixed(N)`         | `FixedString(N)`       |                                                                            |
+| `decimal(P, S)`    | `Decimal(P, S)`        |                                                                            |
+| `unknown`          | `Nullable(Nothing)`    | 항상 `NULL`, 데이터 파일에 저장되지 않음 (Iceberg v3부터만 지원)                              |
 
 ### 복합 타입 {#complex-types}
 
@@ -109,10 +110,11 @@ CREATE TABLE iceberg_table ENGINE=IcebergS3(iceberg_conf, filename = 'test_table
 
 위의 데이터 타입 매핑은 읽기에 적용됩니다. ClickHouse가 Iceberg 스키마를 생성하거나 변경하고 데이터를 쓸 때는 다음 제한 사항이 적용됩니다.
 
-* ClickHouse는 `Bool`, `Decimal`, `FixedString`, `Int8`, `UInt8`, `Int16`, `UInt16` 중 하나를 포함하는 Iceberg 스키마를 생성하거나, 컬럼을 이러한 타입 중 하나로 추가 또는 변경할 수 없습니다. 이 작업은 지원되지 않는 타입 예외와 함께 실패합니다. 단, 기존 Iceberg 컬럼에 `Bool` 또는 `Decimal` 값을 삽입하는 것은 가능합니다.
+* ClickHouse는 `FixedString`, `Time`, `Time64` 중 하나를 포함하는 Iceberg 스키마를 생성하거나, 컬럼을 이러한 타입 중 하나로 추가 또는 변경할 수 없습니다. 이 작업은 지원되지 않는 타입 예외와 함께 실패합니다. `Bool`은 Iceberg `boolean`으로 저장됩니다. Iceberg에는 8비트 또는 16비트 정수 타입이 없으므로 `Int8`, `UInt8`, `Int16`, `UInt16` 컬럼은 Iceberg `int`로 확장되며, 따라서 읽을 때 `Int32`로 반환됩니다.
+* ClickHouse는 `UInt64`를 포함하는 Iceberg 스키마도 생성할 수 없습니다. Iceberg에서 가장 넓은 정수 타입은 부호 있는 64비트 `long`이며, 이 타입으로는 모든 `UInt64` 값을 표현할 수 없기 때문입니다. 대신 `Int64` 또는 `Decimal(20, 0)`을 사용하십시오. `Array(UInt64)`와 같은 중첩된 컬럼을 포함해 `UInt64` 컬럼이 있는 테이블을 생성하면, 해당 경로에 Iceberg 테이블이 이미 존재하더라도 예외와 함께 실패합니다. 같은 이유로 `UInt32` 컬럼은 Iceberg `long`으로 확장되므로, 읽을 때 `Int64`로 반환됩니다.
 * ClickHouse가 Iceberg 스키마를 생성하거나 변경할 때 모든 `DateTime` 및 `DateTime64` 컬럼을 마이크로초 정밀도를 가지며 시간대 정보가 없는 Iceberg `timestamp`로 매핑합니다. ClickHouse는 `timestamptz`, `timestamp_ns`, `timestamptz_ns` 스키마 타입을 생성할 수 없으므로, 더 높은 정밀도와 시간대 의미 체계는 Iceberg 스키마에 표현되지 않습니다.
 * ClickHouse는 `decimal`, `fixed`, `timestamp_ns`, `timestamptz_ns` 컬럼을 직접 파티션 필드로 사용하는 Iceberg 테이블에 쓸 수 없습니다. 이 작업은 지원되지 않는 타입 예외와 함께 실패합니다.
-* `Bool` 및 `Decimal`을 비롯해 ClickHouse가 경계를 직렬화할 수 없는 타입이 포함된 데이터 파일의 경우, ClickHouse는 Iceberg 매니페스트 항목에서 모든 컬럼의 하한 및 상한을 생략합니다. 컬럼 크기와 null 수는 계속 포함되고 데이터의 정확성도 유지되지만, 리더는 해당 파일에 대해 매니페스트 수준의 min-max 프루닝을 사용할 수 없습니다.
+* `UUID`와 같이 ClickHouse가 경계를 직렬화할 수 없는 타입이 포함된 데이터 파일의 경우, ClickHouse는 Iceberg 매니페스트 항목에서 해당 컬럼의 하한 및 상한을 생략합니다. 컬럼 크기와 null 수는 계속 포함되고 데이터의 정확성도 유지되지만, 리더는 해당 파일에 대해 매니페스트 수준의 min-max 프루닝을 사용할 수 없습니다.
 
 ## 스키마 진화 {#schema-evolution}
 
@@ -121,6 +123,7 @@ ClickHouse는 시간이 지나며 스키마가 변경된 Iceberg 테이블도 �
 * int -&gt; long
 * float -&gt; double
 * decimal(P, S) -&gt; decimal(P&#39;, S) where P&#39; &gt; P.
+* unknown -&gt; 모든 기본형 타입 (Iceberg v3부터만 지원)
 
 현재는 중첩 구조나 배열 및 맵 내부 원소의 타입은 변경할 수 없습니다.
 
@@ -132,11 +135,11 @@ ClickHouse는 Iceberg 테이블에 대한 SELECT 쿼리에서 파티션 프루�
 
 ## `DROP PARTITION` {#drop-partition}
 
-`ALTER TABLE ... DROP PARTITION <value>`는 단일 파티션에 속한 모든 데이터 파일을 제거하고, 해당 파일을 더 이상 참조하지 않는 새 스냅샷(snapshot)을 생성합니다. 현재 로컬 및 객체 저장소 기반 Iceberg 테이블에서는 지원되지만, 카탈로그(catalog) 기반 테이블에서는 지원되지 않습니다.
+`ALTER TABLE ... DROP PARTITION <value>`는 단일 파티션에 속한 모든 데이터 파일을 제거하고, 해당 파일을 더 이상 참조하지 않는 새 스냅샷(snapshot)을 생성합니다. 로컬 및 객체 저장소 기반 Iceberg 테이블은 물론, 카탈로그(Catalog) 유형이 `rest`, `onelake`, `biglake`, `delta_sharing`, `horizon`, `s3tables` 또는 `unity`(`use_unity_catalog_v2 = 1` 설정 시)인 `DataLakeCatalog` 데이터베이스의 테이블에서도 지원됩니다.
 
 이 작업을 사용하려면 `allow_insert_into_iceberg`를 활성화하십시오.
 
-이 작업은 파티션 spec이 하나뿐이고 변경(evolution)된 적이 없는 Iceberg `format-version` 2 테이블에서만 지원됩니다. 선택한 파티션을 포함하는 각 매니페스트에는 다른 파티션의 파일이 없어야 합니다. 선택한 파티션과 다른 파티션이 하나의 매니페스트를 공유하면 작업은 테이블을 변경하지 않은 채 실패합니다. 또한 영향을 받는 매니페스트에 동등 삭제(equality-delete) 파일이 포함되어 있으면 작업이 거부됩니다.
+이 작업은 파티션 명세(partition spec)가 하나뿐이고 변경(evolution)된 적이 없는 Iceberg `format-version` 2 테이블에서만 지원됩니다. 다른 파티션의 파일도 함께 포함하는 데이터 매니페스트(예: `INSERT` 시 머지된 매니페스트 또는 `iceberg_insert_single_manifest_for_all_partitions`가 활성화된 상태에서 기록된 매니페스트)는 삭제 대상 파티션의 파일을 제외한 형태로 재작성됩니다. 이러한 매니페스트를 재작성할 수 없는 경우(데이터 파일이 파일별 `key_metadata`로 암호화되어 있거나, ClickHouse가 기록할 수 없는 파티션 값을 포함하거나, 스키마(schema)에 `schema-id`가 없고 테이블 메타데이터에 속한 스키마도 아닌 경우)에는 테이블을 변경하지 않은 채 `NOT_IMPLEMENTED` 예외와 함께 작업이 실패합니다. 또한 영향을 받는 매니페스트에 동등 삭제(equality-delete) 파일이 포함되어 있거나, 삭제 매니페스트에 다른 파티션의 파일도 포함되어 있으면 작업이 거부됩니다.
 
 파티션 값은 `MergeTree`와 동일한 규칙을 따릅니다. 단일 컬럼 파티션에는 스칼라 리터럴을, 다중 컬럼 파티션에는 값으로 구성된 튜플을 전달하십시오:
 
@@ -178,6 +181,13 @@ OPTIMIZE TABLE example_table MANIFEST SETTINGS allow_experimental_iceberg_compac
 * `OPTIMIZE TABLE ... MANIFEST`는 Iceberg 형식 버전 2 테이블에서만 지원됩니다. 형식 버전 1 테이블에 대해 실행하면 예외가 발생하며, 형식 버전 3 테이블에 대해서도 마찬가지입니다. v3 행 계보(row-lineage) `first_row_id` 메타데이터가 아직 manifest 재작성을 거치는 과정에서 round-trip되지 않기 때문입니다.
 * `OPTIMIZE TABLE ... MANIFEST`는 데이터 파일에 파일별 `key_metadata`가 포함된 암호화된 Iceberg 테이블에서는 지원되지 않습니다. manifest 재작성 과정에서 이 암호화 메타데이터를 보존하는 기능이 아직 구현되지 않았으므로, 해당 구문은 `NOT_IMPLEMENTED` 예외를 발생시킵니다.
 
+### 삽입 시 매니페스트 파일 머지 {#manifest-merge-on-insert}
+
+`INSERT`를 실행할 때마다 테이블에 새 매니페스트 파일이 추가되므로, 컴팩션을 하지 않으면 매니페스트 파일 수가 삽입 횟수에 비례하여 늘어납니다. 다른 Iceberg writer와 마찬가지로 `INSERT`는 현재 스냅샷의 작은 매니페스트 파일을 같은 커밋 안에서 머지합니다. 실험적 설정은 필요하지 않으며 별도의 스냅샷도 생성되지 않습니다. 새 `append` 스냅샷은 동일한 데이터 파일을 나열하므로 매니페스트 계층만 재구성됩니다. 머지는 Iceberg 형식 버전 2 테이블에서만 수행되며, `iceberg_insert_merge_manifests` 설정(기본적으로 활성화됨)으로 끌 수 있습니다. 머지는 두 단계로 이루어집니다.
+
+* 새 매니페스트 파일을 포함하여 해당 파티션의 매니페스트 파일이 `iceberg_insert_manifest_min_count_to_merge`(기본값 `20`)개 이상이 되면, 파티션의 새 매니페스트 파일은 같은 단일 파티션에 속한 가장 최신 매니페스트 파일들의 엔트리를 최대 `iceberg_insert_manifest_target_size_bytes` 바이트까지 넘겨받습니다. 이 방식으로는 삽입과 파티션 명세(partition spec), 스키마(schema), 파일 포맷이 같은 매니페스트 파일만 머지되며, `iceberg_insert_single_manifest_for_all_partitions`가 활성화되어 있으면 머지되지 않습니다.
+* 남은 작은 데이터 매니페스트 파일은 파티션, 파티션 명세, 스키마와 관계없이, 새 스냅샷에서 그 수가 테이블 속성 `commit.manifest.min-count-to-merge`(속성이 설정되지 않았다면 `iceberg_manifest_min_count_to_compact` 설정, 기본값 `100`)를 초과하게 되면 더 적은 수의 더 큰 파일로 머지됩니다. 이렇게 머지된 매니페스트 파일은 여러 파티션에 걸쳐 있으며, 테이블 속성 `commit.manifest.target-size-bytes`(기본값 8 MiB)에 들어갈 수 있는 만큼의 엔트리를 담습니다. 데이터 매니페스트 파일은 그 크기의 절반 미만을 담고 있으면 작은 파일로 간주됩니다. 이보다 큰 파일은 그대로 유지되며, 암호화된 데이터 파일을 포함하거나 ClickHouse가 쓸 수 없는 파티션 값을 가진 매니페스트 파일도 마찬가지로 유지됩니다. 테이블 속성 `commit.manifest-merge.enabled`를 `false`로 설정하면 이 단계가 비활성화됩니다.
+
 ## 삭제된 행이 포함된 테이블 처리 {#deleted-rows}
 
 ClickHouse는 다음 삭제 방식을 사용하는 Iceberg 테이블을 읽을 수 있습니다:
@@ -186,8 +196,7 @@ ClickHouse는 다음 삭제 방식을 사용하는 Iceberg 테이블을 읽을 �
 * [동등성 삭제](https://iceberg.apache.org/spec/#equality-delete-files) (버전 25.8+부터 지원)
 * [삭제 벡터](https://iceberg.apache.org/spec/#deletion-vectors) (v3에 도입됨)
 
-삭제 벡터는 읽기 전용으로만 지원됩니다. ClickHouse는 삭제 벡터를 쓰거나, 업데이트하거나, 압축하지 않습니다.
-Iceberg 형식 버전 3 테이블에서는 `ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE`가 지원되지 않습니다.
+`ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE`를 사용하려면 쓰기 포맷이 `Parquet`이어야 하며, 현재 스냅샷의 데이터 파일도 `Parquet`이어야 합니다. 형식 버전 2 테이블에서는 이 명령이 포지션 삭제 파일을 기록합니다. 형식 버전 3 테이블에서는 새 포지션 삭제 파일 생성이 금지되므로 삭제 벡터를 기록합니다. 하나의 스냅샷에는 데이터 파일당 삭제 벡터가 최대 1개만 존재할 수 있습니다. 따라서 이미 삭제된 행이 있는 데이터 파일에 뮤테이션을 수행하면, 형식 버전 2에서 업그레이드된 테이블의 포지션 삭제 파일로 삭제된 행까지 포함해 삭제된 행 전체를 담은 새 삭제 벡터를 기록하고 이전 삭제 벡터는 제거합니다. `ALTER TABLE ... UPDATE`로 변경된 행은 `_row_id`를 그대로 유지합니다. ClickHouse는 삭제 벡터를 컴팩션하지 않습니다.
 
 ### 기본 사용법 {#basic-usage}
 
@@ -358,6 +367,7 @@ ClickHouse에서 `Iceberg` 테이블 엔진을 사용할 때 시스템은 Iceber
 3. **기본 검색**:
 
 * 위 두 설정이 모두 제공되지 않으면 `metadata` 디렉터리의 모든 `.metadata.json` 파일이 후보가 됩니다
+* S3 및 Azure에서 쿼리 수준 설정(query-level setting)인 `iceberg_list_only_v_prefixed_metadata_files`가 활성화되어 있고 `iceberg_use_version_hint`가 비활성화되어 있는 경우, 이 파일 중 일부의 이름이 `v`로 시작하면(ClickHouse 및 Hadoop 카탈로그(Catalog)는 이 방식으로 파일 이름을 지정합니다) 해당 파일만 후보가 되고 목록에도 해당 파일만 포함됩니다(키 접두사 `metadata/v`를 기준으로 나열하므로 같은 디렉터리에 저장된 매니페스트는 나열되지 않습니다). 이 설정은 모든 메타데이터 파일 이름이 이 방식을 따르는 테이블에만 활성화하십시오. 두 가지 이름 지정 방식이 섞여 있는 디렉터리에서는 `<N>-<uuid>.metadata.json` 파일이 후보가 되지 않습니다
 
 ### 최신 파일 선택 {#most-recent-file}
 
@@ -369,6 +379,7 @@ ClickHouse에서 `Iceberg` 테이블 엔진을 사용할 때 시스템은 Iceber
 * 그렇지 않은 경우:
   * 버전 번호가 가장 높은 파일이 선택됩니다
   * (버전은 `V.metadata.json` 또는 `V-uuid.metadata.json` 형식의 파일 이름에서 `V`로 표시됩니다)
+  * 읽을 때 이름에 버전 번호가 없는 파일(`v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` 또는 `<N>-<uuid>.metadata.json` 이외의 이름)은 건너뜁니다
 
 **참고**: 언급된 모든 설정은(명시적으로 달리 지정되지 않는 한) 엔진 수준 설정이며, 아래와 같이 테이블 생성 시 지정해야 합니다:
 
@@ -378,7 +389,7 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ) SETTINGS iceberg_metadata_table_uuid = '6f6f6407-c6a5-465f-a808-ea8900e35a38';
 ```
 
-**참고**: 일반적으로 Iceberg 카탈로그가 메타데이터 해석을 담당하지만, ClickHouse의 `Iceberg` 테이블 엔진은 S3에 저장된 파일을 Iceberg 테이블로 직접 해석합니다. 따라서 이러한 해석 규칙을 이해하는 것이 중요합니다.
+**참고**: 일반적으로 Iceberg 카탈로그(Catalog)가 메타데이터 해상도를 담당하지만, ClickHouse의 `Iceberg` 테이블 엔진은 S3에 저장된 파일을 Iceberg 테이블로 직접 해석합니다. 따라서 이러한 해상도 규칙을 이해하는 것이 중요합니다.
 
 ## 데이터 캐시 {#data-cache}
 
@@ -387,6 +398,17 @@ CREATE TABLE example_table ENGINE = Iceberg(
 ## 메타데이터 캐시 {#metadata-cache}
 
 `Iceberg` 테이블 엔진과 테이블 함수는 manifest 파일, manifest 목록, 메타데이터 JSON 정보를 저장하는 메타데이터 캐시를 지원합니다. 이 캐시는 메모리에 저장됩니다. 이 기능은 `use_iceberg_metadata_files_cache` 설정으로 제어되며, 기본적으로 활성화되어 있습니다.
+
+## 테이블 비우기 {#truncate}
+
+ClickHouse는 Iceberg 테이블(Iceberg tables)에 대해 `TRUNCATE TABLE`을 지원합니다. 테이블 스키마(table schema)는 그대로 유지되고, 조회 가능한 모든 행(rows)이 비워집니다. 객체 스토리지에서 파일이 삭제되지는 않으며, 대신 테이블 스키마를 유지하는 빈 메타데이터 파일이 새로 생성됩니다. 카탈로그(Catalog) 기반 테이블에서는 새 메타데이터 파일이 카탈로그(Catalog)를 통해 원자적으로 커밋되고, 객체 스토리지에서 직접 읽는 테이블에서는 버전 힌트와 함께 기록됩니다.
+
+이 기능을 사용하려면 `allow_insert_into_iceberg = 1`로 설정해야 합니다. 이 설정은 26.2에서 베타로 전환되기 전에는 `allow_experimental_insert_into_iceberg`라는 이름이었으며, 이전 이름도 별칭으로 계속 사용할 수 있습니다.
+
+다음 두 가지 경우에는 `TRUNCATE`가 거부됩니다. 두 경우 모두 리더가 참조하는 파일이 새 메타데이터 파일이 아니므로, 테이블 비우기 결과가 반영되지 않습니다.
+
+* 테이블이 카탈로그(Catalog) 기반이 아니고 `iceberg_metadata_file_path`로 메타데이터 파일을 고정한 경우입니다. 이러한 테이블은 시점 조회와 재현 가능한 읽기를 위해 해당 메타데이터 파일에 고정되어 있습니다.
+* 테이블 루트가 조회한 경로의 하위 경로로 도출된 경우, 즉 실제 테이블 디렉터리가 테이블 생성 시 지정한 경로보다 하위에 있는 경우입니다. 이때는 테이블 디렉터리 자체를 대상으로 테이블을 생성하십시오.
 
 ## 비동기 메타데이터 프리페치 {#async-metadata-prefetch}
 
@@ -415,6 +437,22 @@ SETTINGS iceberg_metadata_staleness_ms=120000
 **참고**: 비동기 메타데이터 프리페치는 `ICEBERG_SCEDULE_POOL`에서 실행되며, 이 풀은 활성 `Iceberg` 테이블의 백그라운드 작업을 처리하는 서버 측 스레드 풀입니다. 이 스레드 풀의 크기는 `iceberg_background_schedule_pool_size` 서버 구성 매개변수로 제어됩니다(기본값은 10).
 
 **참고**: 비동기 프리페치가 활성화된 경우, 현재는 메타데이터 캐시 크기가 모든 활성 테이블의 최신 메타데이터 스냅샷 전체를 저장하기에 충분하다고 가정합니다.
+
+## 테이블 설정(table settings) 수정 {#modify-settings}
+
+Iceberg 메타데이터에는 저장되지 않고 테이블 정의(table definition)에만 저장되는 설정은 `ALTER TABLE ... MODIFY SETTING` 및 `ALTER TABLE ... RESET SETTING`을 사용하여 기존 테이블에서 변경할 수 있습니다.
+
+* 메타데이터 파일 조회(lookup): `iceberg_use_version_hint`, `iceberg_recent_metadata_file_by_last_updated_ms_field`, `iceberg_metadata_async_prefetch_period_ms`
+* 백그라운드 컴팩션 및 컴팩션 후 정리: `allow_experimental_iceberg_compaction`, `enable_cleanup_old_data_files_compaction`(또는 별칭 `allow_experimental_cleanup_old_data_files_compaction`), `iceberg_compaction_lock_lease_seconds`, `iceberg_compaction_delay_bias`, `iceberg_compaction_data_cleanup`, `iceberg_read_with_snapshot_lease`, `iceberg_snapshot_lease_seconds`, `iceberg_outdated_snapshot_lifetime_seconds`, `iceberg_compaction_commit_batch_size`, `iceberg_max_number_datafiles_to_compact`, `iceberg_data_file_size_lower_threshold_compaction`, `iceberg_compaction_max_bytes_to_merge`, `iceberg_compaction_max_rows_to_merge`
+
+새로운 값은 이후 실행되는 쿼리부터 적용되며 테이블 정의에 저장됩니다. 설정을 변경하는 동안 해당 테이블의 백그라운드 작업은 중지되었다가 새 설정으로 다시 시작됩니다. 따라서 `allow_experimental_iceberg_compaction`을 끄면 테이블의 백그라운드 컴팩션이 중지되고, 켜면 다시 시작됩니다. 그 외의 설정은 수정할 수 없으며, 설정 변경은 다른 `ALTER` 명령어와 하나의 쿼리에서 함께 사용할 수 없습니다. `DataLakeCatalog` 데이터베이스의 테이블에는 개별 테이블 정의가 없으므로 이러한 테이블 전용 설정은 수정할 수 없습니다. `ALTER DATABASE ... MODIFY SETTING`으로는 데이터베이스가 모든 테이블에 적용하는 설정만 변경할 수 있습니다. 자세한 내용은 [테이블 설정](/ko/engines/database-engines/datalakecatalog#table-settings)을 참조하십시오.
+
+```sql
+ALTER TABLE example_table MODIFY SETTING iceberg_use_version_hint = 1;
+ALTER TABLE example_table RESET SETTING iceberg_use_version_hint;
+ALTER TABLE example_table MODIFY SETTING allow_experimental_iceberg_compaction = 0;
+ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, iceberg_data_file_size_lower_threshold_compaction = 268435456;
+```
 
 ## 관련 항목 {#see-also}
 
