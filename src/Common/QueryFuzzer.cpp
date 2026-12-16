@@ -4109,7 +4109,7 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
                 /// ASTProjectionSelectQuery stores ORDER BY as either a bare ASTOrderByElement
                 /// (single key) or an ASTFunction("tuple", arguments=ASTExpressionList)
                 /// (multiple keys) — never as a bare ASTExpressionList like ASTSelectQuery.
-                auto * as_func = select->orderBy().get()->as<ASTFunction>();
+                auto * as_func = select->orderBy()->as<ASTFunction>();
                 if (as_func && as_func->name == "tuple" && as_func->arguments)
                 {
                     fuzzOrderByList(as_func->arguments.get(), 0);
@@ -5786,7 +5786,7 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
 /// Note that it removes them even if the child is not a literal
 ASTPtr QueryFuzzer::reverseLiteralFuzzing(ASTPtr child)
 {
-    if (auto * function = child.get()->as<ASTFunction>())
+    if (auto * function = child->as<ASTFunction>())
     {
         static const std::unordered_set<String> can_be_reverted{
             "blockSerializedSize",
@@ -8429,11 +8429,21 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 auto & stream = table_expr->stream_settings->as<ASTStreamSettings &>();
                 if (fuzz_rand() % 10 == 0)
                 {
-                    /// Toggle between bare STREAM and STREAM CURSOR, or regenerate the cursor
-                    if (stream.cursor && fuzz_rand() % 2 == 0)
+                    /// Toggle between bare STREAM, STREAM TAIL and STREAM CURSOR, or regenerate the cursor
+                    if (fuzz_rand() % 4 == 0)
+                    {
+                        stream.setTail(!stream.tail);
                         stream.cursor.reset();
+                    }
+                    else if (stream.cursor && fuzz_rand() % 2 == 0)
+                    {
+                        stream.cursor.reset();
+                    }
                     else
+                    {
+                        stream.setTail(false);
                         stream.setCursor(buildCursorTree(make_random_cursor()));
+                    }
                 }
                 /// BOUNDED stops after the first snapshot, so setting it is cheap. Clearing it
                 /// turns the read into a tail that only ends at `max_execution_time`, so it is rare.
@@ -8877,16 +8887,20 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fn->arguments && !fn->arguments->children.empty() && !fn->parameters && !fn->isWindowFunction()
             && fn->getNullsAction() == NullsAction::EMPTY && fuzz_rand() % 50 == 0 && AggregateUtils::isAggregateFunction(*fn))
         {
+            /// Rewritten in place: a parent can keep a raw pointer to this node, e.g. `ASTCreateQuery::as_table_function`.
             const bool in_ranges = fuzz_rand() % 3 == 0;
-            auto reduce = makeASTFunction(in_ranges ? "arrayReduceInRanges" : "arrayReduce", make_intrusive<ASTLiteral>(fn->name));
+            ASTs args;
+            args.swap(fn->arguments->children);
+            auto & new_args = fn->arguments->children;
+            new_args.push_back(make_intrusive<ASTLiteral>(fn->name));
+            fn->name = in_ranges ? "arrayReduceInRanges" : "arrayReduce";
             if (in_ranges)
             {
                 const UInt64 start = 1 + fuzz_rand() % 3;
-                reduce->arguments->children.push_back(make_intrusive<ASTLiteral>(Array{Tuple{start, UInt64(fuzz_rand() % 5)}}));
+                new_args.push_back(make_intrusive<ASTLiteral>(Array{Tuple{start, UInt64(fuzz_rand() % 5)}}));
             }
-            for (const auto & arg : fn->arguments->children)
-                reduce->arguments->children.push_back(makeASTFunction("groupArray", arg));
-            ast = reduce;
+            for (const auto & arg : args)
+                new_args.push_back(makeASTFunction("groupArray", arg));
         }
     }
     else if (auto * aj = typeid_cast<ASTArrayJoin *>(ast.get()))
