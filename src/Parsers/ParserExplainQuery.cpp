@@ -1593,8 +1593,6 @@ The setting is written inline between `WHATIF` and the `SELECT` — there is no 
 
 If neither hypothetical indexes nor hypothetical projections are defined for the table, `EXPLAIN WHATIF` reports `status: not_applicable` with a hint to create one.
 
-Since version 27.1, each `EXPLAIN WHATIF` checks every hypothetical index and projection of the table again, with the checks of `CREATE`. If the table no longer accepts one of them, the statement fails with the error of that check.
-
 **Combined row (multiple candidates)**
 
 When two or more candidates are evaluated empirically, `EXPLAIN WHATIF` appends one extra block named `(combined: idx_a, idx_b, ...)` after the per-candidate rows. It reports the joint benefit of having *all* of those indexes at once: a real read keeps a granule only if it survives *every* skip index, so the combined estimate is the intersection of the candidates' surviving granules. Its `skip_ratio` is therefore at least as high as the best single candidate — complementary indexes prune more together, while redundant ones leave it unchanged.
