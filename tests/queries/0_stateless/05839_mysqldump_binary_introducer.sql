@@ -73,6 +73,29 @@ INSERT INTO `t` VALUES (3,'$$, unhex('815C5A'), $$');
 INSERT INTO `t` VALUES (4,'$$, unhex('955C5A'), $$');
 $$)) ORDER BY id;
 
+-- The byte after a 0x5C second byte starts a character, also when it is a first byte or a backslash.
+SELECT hex(s) FROM format(MySQLDump, 's String', concat(
+    $$/*!50503 SET NAMES sjis */;
+INSERT INTO t VALUES ('$$, unhex('955C955C5A'), $$');$$));
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$/*!50503 SET NAMES big5 */;
+INSERT INTO `t` VALUES (1,'$$, unhex('A45CA45C5A'), $$'),(2,'$$, unhex('A45CA45CA45C5A'), $$');
+/*!50503 SET NAMES sjis */;
+INSERT INTO `t` VALUES (3,'$$, unhex('955C5C5C5A'), $$'),(4,'$$, unhex('955C41'), $$\Z');
+$$)) ORDER BY id;
+
+-- A quoted character set name.
+SELECT s FROM format(MySQLDump, 's String', $$SET NAMES 'utf8mb4';
+INSERT INTO t VALUES ('ok');$$);
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET NAMES "sjis";
+INSERT INTO `t` VALUES (1,'$$, unhex('955C5A'), $$');
+SET NAMES `utf8mb4` COLLATE 'utf8mb4_0900_ai_ci';
+INSERT INTO `t` VALUES (2,'$$, unhex('955C5A'), $$');
+SET NAMES 'big5';
+INSERT INTO `t` VALUES (3,'$$, unhex('A45C5A'), $$');
+$$)) ORDER BY id;
+
 SELECT hex(s) FROM format(MySQLDump, 's String', concat($$INSERT INTO `t` VALUES ('$$, unhex('955C5A'), $$');
 $$));
 

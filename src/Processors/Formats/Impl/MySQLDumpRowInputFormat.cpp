@@ -9,6 +9,7 @@
 #include <Core/Names.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <IO/ReadHelpers.h>
+#include <IO/ReadBufferFromString.h>
 #include <IO/PeekableReadBuffer.h>
 #include <DataTypes/Serializations/SerializationFixedString.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
@@ -238,8 +239,13 @@ static bool skipUntilRowStartedWithOneOfKeywords(
                 return true;
             }
             if (charset && keyword == "set")
-                tryReadSetNames(in, *charset);
-            skipQuery(in);
+            {
+                String query = readUntilEndOfQuery(in);
+                ReadBufferFromString query_in(query);
+                tryReadSetNames(query_in, *charset);
+            }
+            else
+                skipQuery(in);
         }
     }
 }
@@ -525,8 +531,25 @@ static bool isTrailByte(MySQLDumpCharset charset, UInt8 c)
     return false;
 }
 
-/// Read a quoted string as raw bytes, with `\Z` for the byte 0x1A, which mysqldump writes, unless its `\` is the second byte of a
-/// character in `charset`. The other escapes are those of ClickHouse's quoted strings, except in a BIT value, where an escape is
+/// How MySQL reads the next byte of a quoted string.
+enum class NextByte : uint8_t
+{
+    StartsCharacter,
+    AfterLeadByte,
+    Escaped,
+};
+
+static NextByte nextByteAfter(MySQLDumpCharset charset, NextByte next, UInt8 c)
+{
+    if (next == NextByte::Escaped || (next == NextByte::AfterLeadByte && isTrailByte(charset, c)))
+        return NextByte::StartsCharacter;
+    if (isLeadByte(charset, c))
+        return NextByte::AfterLeadByte;
+    return c == '\\' ? NextByte::Escaped : NextByte::StartsCharacter;
+}
+
+/// Read a quoted string as raw bytes, with `\Z` for the byte 0x1A, which mysqldump writes, if MySQL reads its `\` in `charset` as
+/// the start of an escape. The other escapes are those of ClickHouse's quoted strings, except in a BIT value, where an escape is
 /// one character and an unknown one is that character, as in MySQL.
 static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value, MySQLDumpCharset charset = MySQLDumpCharset::Other)
 {
@@ -537,8 +560,7 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
             throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
     };
 
-    /// Whether the last byte read is the first byte of a two-byte character in `charset`.
-    bool after_lead_byte = false;
+    NextByte next = NextByte::StartsCharacter;
     assertChar('\'', in);
     while (!in.eof())
     {
@@ -547,10 +569,7 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         if (charset != MySQLDumpCharset::Other)
         {
             for (const char * byte = in.position(); byte != pos; ++byte)
-            {
-                const auto c = static_cast<UInt8>(*byte);
-                after_lead_byte = !(after_lead_byte && isTrailByte(charset, c)) && isLeadByte(charset, c);
-            }
+                next = nextByteAfter(charset, next, static_cast<UInt8>(*byte));
         }
         bytes.insert(in.position(), pos);
         in.position() = pos;
@@ -564,7 +583,7 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
                 return;
             bytes.push_back('\'');
             ++in.position();
-            after_lead_byte = false;
+            next = NextByte::StartsCharacter;
         }
         else if (is_bit_value)
         {
@@ -576,16 +595,26 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         }
         else
         {
-            const bool is_trail_byte = after_lead_byte && isTrailByte(charset, '\\');
+            const bool is_escape = nextByteAfter(charset, next, '\\') == NextByte::Escaped;
             const size_t escape_start = bytes.size();
+            const size_t escape_offset = in.count();
             parseComplexEscapeSequenceInto(bytes, in);
-            /// ClickHouse keeps the backslash of `\Z`.
-            if (!is_trail_byte && bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
+            next = NextByte::StartsCharacter;
+            if (is_escape)
             {
-                bytes.pop_back();
-                bytes.back() = '\x1A';
+                /// ClickHouse keeps the backslash of `\Z`.
+                if (bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
+                {
+                    bytes.pop_back();
+                    bytes.back() = '\x1A';
+                }
             }
-            after_lead_byte = false;
+            else if (in.count() - escape_offset == 2 && bytes.size() > escape_start)
+            {
+                /// For MySQL the byte after this `\` starts a character. The last byte appended is that byte or a control
+                /// character decoded from it.
+                next = nextByteAfter(charset, next, bytes.back());
+            }
         }
         check_size(bytes.size());
     }
