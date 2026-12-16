@@ -449,9 +449,6 @@ class JobConfigs:
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
         enable_gh_auth=True,
-        post_hooks=[
-            "python3 ./ci/jobs/scripts/job_hooks/set_sync_status_awaiting_hook.py"
-        ],
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
@@ -1883,9 +1880,7 @@ class JobConfigs:
     # The same for the full integration run: all test modules, including the ones the coverage
     # run leaves to `excluded_from_llvm`, except the modules that skip themselves on ARM
     # (`is_arm()`: `test_storage_hdfs`, `test_storage_kafka`, `test_ytsaurus`, ...). Those are
-    # left to the targeted amd jobs, which select them by their per-module coverage;
-    # `test_ytsaurus` gets that coverage from the per-test coverage run only, see
-    # `PER_TEST_COVERAGE_KEEP_PREFIXES` in `integration_tests_configs.py`.
+    # left to the targeted amd jobs, which select them by their per-module coverage.
     integration_test_arm_release_coverage_replacement_pr_jobs = (
         common_integration_test_job_config.parametrize(
             *[
@@ -2385,11 +2380,13 @@ class JobConfigs:
         ]
     )
     # The Iceberg configuration of `performance_comparison_iceberg_jobs` in `NightlyExtendedPerformance`, every query of every test.
+    # The pool of the pull request jobs, not `arm-medium-storage`: these jobs skip the `long` tests, which are the ones that
+    # need its 500 GB disk, and the MergeTree runs they are compared with run on the same instance type.
     nightly_iceberg_performance_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
-        runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
         run_in_docker="clickhouse/performance-comparison+--security-opt seccomp=unconfined",
         timeout=16 * 3600,
