@@ -247,6 +247,12 @@ bool TabSeparatedFormatReader::canReadRowsInBatches() const
     const String & null_representation = tsv.null_representation;
     if (null_representation.contains('\t') || null_representation.contains('\n'))
         return false;
+
+    /// The readers of fields compare the text with the representation of NULL as with a C string, up to its first zero byte
+    /// (see `checkString`), and the batches compare it as a whole.
+    if (null_representation.contains('\0'))
+        return false;
+
     return is_raw || null_representation == "\\N" || !null_representation.contains('\\');
 }
 

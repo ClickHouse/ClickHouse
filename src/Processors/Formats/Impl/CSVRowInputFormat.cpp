@@ -508,7 +508,12 @@ bool CSVFormatReader::canReadRowsInBatches() const
 
     /// The boundaries of the fields are found before it is known which of them are NULL.
     const String & null_representation = csv.null_representation;
-    return !null_representation.contains(delimiter) && null_representation.find_first_of(special_characters) == String::npos;
+    if (null_representation.contains(delimiter) || null_representation.find_first_of(special_characters) != String::npos)
+        return false;
+
+    /// The readers of fields compare the text with the representation of NULL as with a C string, up to its first zero byte
+    /// (see `checkString`), and the batches compare it as a whole.
+    return !null_representation.contains('\0');
 }
 
 std::unique_ptr<DelimitedTextBatchReader> CSVFormatReader::createBatchReader(
