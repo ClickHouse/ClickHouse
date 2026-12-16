@@ -520,6 +520,15 @@ static Aggregator::Params::TopKParams topKByAllKeys(size_t num_key_columns, size
     };
 }
 
+/// Settings of a full sort synthesized by this optimization. Every producer of such a sort must use it,
+/// so that `max_streams_per_hierarchical_merge` is honoured (and its invalid value rejected) on all paths.
+static SortingStep::Settings makeSynthesizedSortSettings(const Optimization::ExtraSettings & settings)
+{
+    SortingStep::Settings sort_settings(settings.max_block_size);
+    sort_settings.max_streams_per_hierarchical_merge = settings.max_streams_per_hierarchical_merge;
+    return sort_settings;
+}
+
 /// `GROUP BY ... LIMIT n` without `ORDER BY` that merges the partial states of parallel replicas:
 ///
 ///   Limit - [Expression] - MergingAggregated - Union - Aggregating (the local replica, partial)
@@ -589,7 +598,7 @@ static void tryOptimizeGroupByTopKOverRemoteMerge(
         merging_node->step->getOutputHeader(),
         std::move(sort_description),
         limit,
-        SortingStep::Settings(settings.max_block_size));
+        makeSynthesizedSortSettings(settings));
     synthesized_sort->setStepDescription("Sorting for GROUP BY top-K", settings.max_step_description_length);
 
     auto & sort_node = nodes.emplace_back();
@@ -785,14 +794,11 @@ static size_t tryOptimizeGroupByTopKImpl(
         for (const auto & key : params.keys)
             sort_description.emplace_back(key, /*direction=*/ 1, /*nulls_direction=*/ 1);
 
-        SortingStep::Settings sort_settings(settings.max_block_size);
-        sort_settings.max_streams_per_hierarchical_merge = settings.max_streams_per_hierarchical_merge;
-
         auto synthesized_sort = std::make_unique<SortingStep>(
             aggregating_node->step->getOutputHeader(),
             std::move(sort_description),
             limit,
-            sort_settings);
+            makeSynthesizedSortSettings(settings));
         synthesized_sort->setStepDescription("Sorting for GROUP BY top-K", settings.max_step_description_length);
 
         auto & sort_node = nodes.emplace_back();

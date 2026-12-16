@@ -1,0 +1,5 @@
+-- 0 keeps a single merge node --
+1
+-- 1 is rejected --
+-- 16 still executes --
+3

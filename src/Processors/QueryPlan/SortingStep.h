@@ -57,7 +57,8 @@ public:
         size_t read_in_order_use_buffering = 0;
         bool read_in_order_use_virtual_row_per_block = false;
         size_t temporary_files_buffer_size = 0;
-        size_t max_streams_per_hierarchical_merge = 16;
+        /// `0` unless set from `DB::Settings` explicitly: a sort synthesized with only a block size keeps a single merge node.
+        size_t max_streams_per_hierarchical_merge = 0;
         size_t max_streams_per_hierarchical_merge_for_validation = 0;
         String temporary_files_codec = {};
 
