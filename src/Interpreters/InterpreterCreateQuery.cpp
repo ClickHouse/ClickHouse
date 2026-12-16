@@ -81,6 +81,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/formatWithPossiblyHidingSecrets.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/InterpreterFactory.h>
@@ -1159,6 +1160,27 @@ std::optional<String> InterpreterCreateQuery::getNamedCollectionOfDictionarySour
     return {};
 }
 
+AccessRightsElements InterpreterCreateQuery::getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null)
+{
+    AccessRightsElements access;
+    if (!create.dictionary)
+        return access;
+    const auto file = toStringSource(AccessTypeObjects::Source::FILE);
+    if (!source_replaced_to_null && create.dictionary->source)
+    {
+        const String source = Poco::toLower(create.dictionary->source->name);
+        if (source == "file" || source == "yamlregexptree")
+            access.emplace_back(AccessType::READ, file);
+    }
+    if (create.dictionary->layout)
+    {
+        const String layout = Poco::toLower(create.dictionary->layout->layout_type);
+        if (layout == "ssd_cache" || layout == "complex_key_ssd_cache")
+            access.emplace_back(AccessType::WRITE, file);
+    }
+    return access;
+}
+
 /// `CREATE TABLE t AS s3(...)` creates the same permanent table as `CREATE TABLE t ENGINE = S3(...)`, so it needs the
 /// same `TABLE ENGINE ON S3` grant. Only unfiltered `READ ON S3` and `WRITE ON S3` imply that grant, because writes
 /// to a table are not checked against the source grants: a key renamed by `s3_create_new_file_on_insert`, or an
@@ -1189,10 +1211,43 @@ std::optional<AccessRightsElement> InterpreterCreateQuery::getRequiredAccessOfTa
     return {};
 }
 
+namespace
+{
+
+/// An `Alias` reports the metadata of its target, so copying the masked parts of that metadata requires
+/// on the target the same privilege that `checkAccessToCopyMaskedDefinition` requires on the `Alias`.
+void checkAccessToCopyMaskedDefinitionOfAliasTarget(
+    const ContextPtr & query_context, const StorageAlias & alias, const StorageID & alias_id)
+{
+    AccessType required_access = AccessType::SELECT;
+    if (query_context->getAccessControl().doesInheritTableSecretsRequireGrant())
+    {
+        if (canDisplaySecrets(query_context))
+            return;
+        required_access = AccessType::INHERIT_TABLE_SECRETS;
+    }
+
+    if (!alias.isTargetTableGranted(query_context, required_access, /* column_name = */ {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges to copy credentials exposed by {}: it requires the grant {} on its target",
+            alias_id.getNameForLogs(), toString(required_access));
+}
+
+}
+
 void InterpreterCreateQuery::checkAccessToCopyMaskedDefinition(
     const ContextPtr & query_context, const String & database, const String & table,
     const std::vector<StoragePtr> & storages_read_through_source)
 {
+    if (query_context->getAccessControl().doesInheritTableSecretsRequireGrant())
+    {
+        /// A user who can see the secrets is allowed to use them too.
+        if (!canDisplaySecrets(query_context))
+            query_context->checkAccess(AccessType::INHERIT_TABLE_SECRETS, database, table);
+        return;
+    }
+
     query_context->checkAccess(AccessType::SELECT, database, table);
 
     auto check_no_row_policy = [&](const String & policy_database, const String & policy_table)
@@ -1429,12 +1484,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             if (!definition.hasSecretParts())
                 return;
             checkAccessToCopyMaskedDefinition(getContext(), as_database_name, create.as_table, {as_storage});
-            if (const auto * alias = as_storage->as<StorageAlias>();
-                alias && !alias->isTargetTableGranted(getContext(), AccessType::SELECT, {}))
-                throw Exception(
-                    ErrorCodes::ACCESS_DENIED,
-                    "Not enough privileges to copy credentials exposed by {}",
-                    StorageID{as_database_name, create.as_table}.getNameForLogs());
+            if (const auto * alias = as_storage->as<StorageAlias>())
+                checkAccessToCopyMaskedDefinitionOfAliasTarget(getContext(), *alias, StorageID{as_database_name, create.as_table});
         };
 
         if (!create.comment && !as_storage_metadata->comment.empty())
@@ -3573,6 +3624,8 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     }
 
     validateStorage(*res, create, mode, getContext(), create.isTemporary());
+    if (auto parent_table = getContext()->getParentTable())
+        res->parent_table_uuid = *parent_table;
 
     if (only_replicated_engine_allowed && res->hasUnreplicatedTableDataOnDisk())
         throwUnreplicatedTableDataNotAllowed();
@@ -3699,6 +3752,8 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         txn->setIsCreateOrReplaceQuery();
     ContextMutablePtr create_context = Context::createCopy(current_context);
     create_context->setQueryContext(std::const_pointer_cast<Context>(current_context));
+    if (auto parent_table = current_context->getParentTable())
+        create_context->setParentTable(*parent_table);
 
     /// Before actually creating/replacing the table, check if it will lead to cyclic dependencies.
     /// For a plain create this check runs later, after the existence fast path below: a
@@ -3726,8 +3781,7 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
     /// failure are internal operations that must not require the user to hold RENAME/DROP privileges on it.
     /// A plain `CREATE TABLE ... AS SELECT` only requires CREATE + INSERT (+ SELECT on the sources, still
     /// checked by the populating INSERT SELECT below, which runs as the user), so those internal steps run
-    /// with a full-access context derived from the global context -- mirroring how inner tables of a
-    /// materialized view are dropped (see `InterpreterDropQuery::executeDropQuery`). Settings and any
+    /// with a full-access context derived from the global context. Settings and any
     /// Replicated-database ZooKeeper transaction are propagated so the operations behave and replicate
     /// correctly. This is used only for the plain-create case; REPLACE keeps running as the user, whose
     /// query context its publishing rename has to reach (see the rename below).
@@ -3945,7 +3999,11 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// It prevents getting socket timeout as well.
         bool with_interactive_cancel = create.isCreateQueryWithImmediateInsertSelect();
         if (fill_io.pipeline.initialized())
+        {
+            /// The read progress, the read limits and the read quota are accounted through the process-list element.
+            fill_io.pipeline.setProcessListElement(getContext()->getProcessListElement());
             getContext()->onQueryExecutionStarted();
+        }
         executeTrivialBlockIO(fill_io, getContext(), with_interactive_cancel);
         /// No table is read past this point. Release before the rename: a synchronous drop of the old table waits for every snapshot.
         releaseQueryStorageSnapshots(current_context);
@@ -4446,7 +4504,6 @@ std::optional<BlockIO> InterpreterCreateQuery::fillMaterializedViewAtomically(co
         {
             InterpreterDropQuery::executeDropQuery(
                 ASTDropQuery::Kind::Drop,
-                getContext()->getGlobalContext(),
                 getContext(),
                 StorageID{create.getDatabase(), create.getTable(), create.uuid},
                 /* sync */ false,
@@ -4808,6 +4865,8 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// rest of the definition is built with this context, which checks its collections.
     if (auto collection_name = getNamedCollectionOfDictionarySource(create); collection_name && !collection_name->empty())
         required_access.emplace_back(AccessType::NAMED_COLLECTION, *collection_name);
+    /// So are the grants on the files that it reads and writes.
+    required_access.append_range(getFileAccessOfDictionary(create));
     if (!create.cluster.empty() && DiskFromAST::usesCustomDisk(query_ptr, getContext()))
         required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 

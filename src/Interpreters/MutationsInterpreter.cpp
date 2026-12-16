@@ -1975,7 +1975,9 @@ void MutationsInterpreter::prepare(bool dry_run)
                 /// Check if the type of this column is changed and there are projections or indices that depend on it.
                 /// We should rebuild such projections and indices
                 DataTypePtr old_type;
-                if (const auto column = merge_tree_data_part->tryGetColumn(command.column_name))
+                /// The column is looked up with the identity that the table gives it: a column `a.size0` that the part
+                /// does not hold is not the sizes of an `Array` column `a`, and its type is the one recorded below.
+                if (const auto column = merge_tree_data_part->tryGetColumnForTable(command.column_name, metadata_snapshot->getColumns()))
                     old_type = column->type;
                 else
                 {
@@ -2568,7 +2570,7 @@ void MutationsInterpreter::prepareMutationStages(std::vector<Stage> & prepared_s
             }
         }
 
-        ColumnNodePtrWithHashSet empty_correlated_columns;
+        ColumnNodePtrWithLocalHashSet empty_correlated_columns;
 
         /// Remember the boundary between filters and other expressions in all_asts.
         const size_t num_filters = stage.filters.size();

@@ -241,11 +241,11 @@ Chunk IRowInputFormat::read()
         {
             got_connection_exception  = true;
 
-            for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
+            /// The interrupted row may be partially appended (an array offset without its elements); `popBack` cannot undo that.
+            for (auto & column : columns)
             {
-                auto & column = columns[column_idx];
                 if (column->size() > num_rows)
-                    column->popBack(column->size() - num_rows);
+                    column = IColumn::mutate(column->cut(0, num_rows));
             }
         }
         else

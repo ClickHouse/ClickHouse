@@ -533,6 +533,30 @@ String ISerialization::getFileNameForStream(const String & name_in_storage, cons
     return getNameForSubstreamPath(std::move(stream_name), path.begin(), path.end(), true, false, settings.escape_variant_substreams);
 }
 
+ISerialization::StreamFileNamePrefix ISerialization::getStreamFileNamePrefix(const String & name_in_storage, const StreamFileNameSettings & settings)
+{
+    StreamFileNamePrefix prefix;
+    prefix.escaped_name = escapeForFileName(name_in_storage);
+    if (settings.share_nested_offsets)
+    {
+        auto nested_storage_name = Nested::extractTableName(name_in_storage);
+        if (name_in_storage != nested_storage_name)
+            prefix.escaped_nested_name = escapeForFileName(nested_storage_name);
+    }
+    return prefix;
+}
+
+void ISerialization::getFileNameForStream(const StreamFileNamePrefix & prefix, const SubstreamPath & path, const StreamFileNameSettings & settings, String & file_name)
+{
+    /// The same choice as in `getFileNameForStream(name_in_storage, path, settings)`.
+    if (prefix.escaped_nested_name && isPossibleOffsetsOfNested(path))
+        file_name = *prefix.escaped_nested_name;
+    else
+        file_name = prefix.escaped_name;
+
+    file_name = getNameForSubstreamPath(std::move(file_name), path.begin(), path.end(), true, false, settings.escape_variant_substreams);
+}
+
 String ISerialization::getFileNameForRenamedColumnStream(const String & name_from, const String & name_to, const String & file_name)
 {
     auto name_from_escaped = escapeForFileName(name_from);
