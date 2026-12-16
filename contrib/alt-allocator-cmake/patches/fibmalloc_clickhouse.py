@@ -38,6 +38,11 @@ FIB_CH_NO_EXTERNAL=1
   - `abc::query_size` (the usable size of a block, also used by `abc::realloc`) does not look into the list of external
     ranges, which is under one global spin lock. ClickHouse registers no external ranges, and it asks for the size of a block
     on every `delete` without a size.
+FIB_CH_INBOX_SLOTS=N (a power of two; stock: 64)
+  - the size of the lock-free inbox of an arena, where the other threads put the blocks of the arena that they free. When
+    it is full, a free goes to a list under a spin lock of the arena, and the owner empties the inbox only by one or two
+    entries per call of its own. ClickHouse frees the closures of the jobs of a pipeline in the threads that ran them, all
+    at once, and they were all allocated by the thread that scheduled them.
 FIB_CH_MADVISE_RELEASE=1
   - a slice of the reservation is given back with `madvise(MADV_DONTNEED)` and stays accessible, and a slice that is
     accessible already is used again without a system call (stock: `mmap(PROT_NONE)` over the slice, and `mprotect` at the
@@ -709,6 +714,15 @@ edit(FIB / 'tapi.hpp',
      "      a = __ch_follow_node(a);\n"
      "      if ( !a ) return nullptr;\n"
      "    }\n"
+     "#endif\n")
+
+# FIB_CH_INBOX_SLOTS: the size of the inbox for the frees from other threads.
+edit(FIB / 'arena.hpp',
+     "  __mpsc_free_queue<64> inbox{};\n",
+     "#if defined(FIB_CH_INBOX_SLOTS)\n"
+     "  __mpsc_free_queue<FIB_CH_INBOX_SLOTS> inbox{};      // ClickHouse: room for a burst of frees from other threads\n"
+     "#else\n"
+     "  __mpsc_free_queue<64> inbox{};\n"
      "#endif\n")
 
 # FIB_CH_NO_EXTERNAL: the size query does not look into the list of external ranges.

@@ -1,0 +1,74 @@
+{
+ "jemalloc_nr": {
+  "bin": "jemalloc",
+  "no_rollup": true
+ },
+ "mi_rt_numa_lifo_nr": {
+  "bin": "mimalloc_rt_numa_lifo",
+  "no_rollup": true
+ },
+ "tc_big11_nr": {
+  "bin": "tcmalloc_big11",
+  "env": {
+   "TCMALLOC_NUMA_AWARE": "no-binding",
+   "TCM_MAX_PER_CPU_CACHE_SIZE": "67108864",
+   "TCM_PROFILE_SAMPLING_INTERVAL": "0"
+  },
+  "no_rollup": true
+ },
+ "snmalloc_cpu8_lc16_dm26_nr": {
+  "bin": "snmalloc_cpu8_lc16_dm26",
+  "no_rollup": true
+ },
+ "rpmalloc_n_p8g_s4_hc_col_nr": {
+  "bin": "rpmalloc_n_p8g_s4_hc_col",
+  "no_rollup": true
+ },
+ "fibmalloc_p52_nr": {
+  "bin": "fibmalloc_p52",
+  "no_rollup": true
+ },
+ "fibmalloc_p53_nr": {
+  "bin": "fibmalloc_p53",
+  "no_rollup": true
+ },
+ "fibmalloc_p56_nr": {
+  "bin": "fibmalloc_p56",
+  "no_rollup": true
+ },
+ "fibmalloc_p57_nr": {
+  "bin": "fibmalloc_p57",
+  "no_rollup": true
+ },
+ "fibmalloc_p58_nr": {
+  "bin": "fibmalloc_p58",
+  "no_rollup": true
+ },
+ "mimalloc_nr": {
+  "bin": "mimalloc",
+  "no_rollup": true
+ },
+ "tcmalloc_nr": {
+  "bin": "tcmalloc",
+  "no_rollup": true
+ },
+ "snmalloc_nr": {
+  "bin": "snmalloc",
+  "no_rollup": true
+ },
+ "rpmalloc_nr": {
+  "bin": "rpmalloc",
+  "no_rollup": true
+ },
+ "fibmalloc_nr": {
+  "bin": "fibmalloc",
+  "no_rollup": true
+ },
+ "je_tuned_nr": {
+  "bin": "jemalloc",
+  "env": {
+   "MALLOC_CONF": "thp:always,dirty_decay_ms:1000"
+  },
+  "no_rollup": true
+ }
+}

@@ -126,11 +126,15 @@ class Server:
             s['majflt'] = int(f[9])
             s['utime'] = int(f[11]) / tck
             s['stime'] = int(f[12]) / tck
-            thp = 0
-            for line in open(f'/proc/{self.pid}/smaps_rollup'):
-                if line.startswith('AnonHugePages:'):
-                    thp = int(line.split()[1])
-            s['AnonHugePages'] = thp
+            # The walk of `smaps_rollup` takes the address-space lock of the server for reading and waits behind every
+            # mapping call. BENCH_NO_ROLLUP=1, or "no_rollup": true in a variant, skips it, to measure what the once-per-second
+            # sampling itself costs (the same binary with and without it in one run).
+            if not (os.environ.get('BENCH_NO_ROLLUP') or variants[self.variant].get('no_rollup')):
+                thp = 0
+                for line in open(f'/proc/{self.pid}/smaps_rollup'):
+                    if line.startswith('AnonHugePages:'):
+                        thp = int(line.split()[1])
+                s['AnonHugePages'] = thp
         except OSError:
             pass
         return s
