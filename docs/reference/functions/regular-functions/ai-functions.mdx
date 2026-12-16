@@ -34,10 +34,10 @@ All AI functions share a common infrastructure that provides:
 
 ## Background operations {#background-operations}
 
-AI functions are executed only in queries run by a user. In background operations (merges, mutations, `Buffer` flushes) they throw an exception, and the operation is retried. `DEFAULT` and `MATERIALIZED` columns are evaluated by the insert, so AI functions may be used in them. Do not:
+AI functions are executed only in queries run by a user. In background operations they throw an exception: merges and mutations are retried, and a `Buffer` flush discards the buffered rows. `DEFAULT` and `MATERIALIZED` columns are evaluated by the insert, so AI functions may be used in them. Do not:
 
 - Use AI functions in mutations (`ALTER TABLE ... UPDATE`, `ALTER TABLE ... DELETE`) or in the keys, TTL, skip indexes and projections of a table. These are rejected.
-- Insert through a `Buffer` table into a table with an AI function in a `MATERIALIZED` column, in a `DEFAULT` column that the `Buffer` table does not have, or in a materialized view.
+- Insert through a `Buffer` table into a table with an AI function in a `MATERIALIZED` column, in a `DEFAULT` column that the `Buffer` table does not have, or in a materialized view. The inserted rows are lost.
 - Add parts that lack a column with an AI function in its `DEFAULT` or `MATERIALIZED` expression: `ALTER TABLE ... ADD COLUMN`, also when the expression calls the AI function through an `ALIAS` or `EPHEMERAL` column, and `ATTACH PARTITION ... FROM`, `REPLACE PARTITION`, `MOVE PARTITION ... TO TABLE`, `ATTACH PART`.
 
 To fill a column of existing rows, use a lightweight [`UPDATE`](/reference/statements/update), which is executed by the query and writes only the updated column:
