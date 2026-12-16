@@ -1120,7 +1120,6 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     LoggerPtr log_,
     bool commit_once_processed_,
     bool is_direct_select_,
-    bool add_deduplication_info_,
     bool is_deduplication_v2_,
     IStreamingStorage & streaming_storage_)
     : ISource(std::make_shared<const Block>(read_from_format_info_.source_header))
@@ -1147,7 +1146,6 @@ ObjectStorageQueueSource::ObjectStorageQueueSource(
     , is_direct_select(is_direct_select_)
     , streaming_storage(streaming_storage_)
     , cancel_epoch(streaming_storage_.currentCancelEpoch())
-    , add_deduplication_info(add_deduplication_info_)
     , is_deduplication_v2(is_deduplication_v2_)
     , log(log_)
 {
@@ -1504,7 +1502,7 @@ Chunk ObjectStorageQueueSource::generateImpl()
             const auto row_offset = file_status->processed_rows.load();
 
             std::string dedup_token;
-            if (add_deduplication_info)
+            if (is_deduplication_v2)
             {
                 /// Etag is quoted for some reason.
                 std::string etag = object_metadata->etag;
