@@ -5,7 +5,6 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn.h>
-#include <Compression/ICompressionCodec.h>
 #include <Compression/getCompressionCodecForFile.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeString.h>
@@ -13,7 +12,6 @@
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/StorageID.h>
-#include <Parsers/IAST.h>
 #include <Processors/ISource.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -213,7 +211,7 @@ private:
             UInt32 size_compressed = 0;
             UInt32 size_decompressed = 0;
             auto codec = getCompressionCodecForFile(*read_buffer, size_compressed, size_decompressed, true);
-            ++counts[codec->getCodecDescription()->formatForLogging()];
+            ++counts[getCodecFamilyChain(codec)];
         }
         return codecCountsToField(counts);
     }
@@ -350,25 +348,21 @@ void StorageMergeTreeCodecBlockCounts::read(
     auto merge_tree = resolveSourceTable(source_table_id, context);
     const auto source_storage_id = merge_tree->getStorageID();
 
+    /// Every column describes whole parts, including the rows a row policy hides: the part name contains the partition ID,
+    /// and the sizes, substreams and codec counts depend on the values of those rows. The policy cannot be applied to them.
+    if (getEffectiveRowPolicyFilter(*merge_tree, context))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Cannot read from `mergeTreeCodecBlockCounts` because a row policy is applied on table {}. "
+            "Every column of the function describes whole parts, which also hold the rows the policy hides",
+            source_storage_id.getNameForLogs());
+
     /// `system.parts_columns` lists patch parts, so this function does too.
     auto data_parts = merge_tree->getDataPartsVectorForInternalUsage(
         {MergeTreeData::DataPartState::Active}, {MergeTreeData::DataPartKind::Regular, MergeTreeData::DataPartKind::Patch});
     std::erase_if(data_parts, [](const MergeTreeData::DataPartPtr & part) { return part->isEmpty(); });
 
     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
-
-    /// A row policy denies only `codec_block_counts`, whose counts aggregate all rows of a part, including rows the policy should hide.
-    /// The other columns are metadata that `system.parts_columns` reports regardless of row policies.
-    if (sample_block->has(CODEC_BLOCK_COUNTS_COLUMN))
-    {
-        if (getEffectiveRowPolicyFilter(*merge_tree, context))
-            throw Exception(
-                ErrorCodes::ACCESS_DENIED,
-                "Cannot read column `{}` from `mergeTreeCodecBlockCounts` because a row policy is applied on table {}. "
-                "The counts would cover rows the policy hides",
-                CODEC_BLOCK_COUNTS_COLUMN,
-                source_storage_id.getNameForLogs());
-    }
 
     /// The parts reference the source table's MergeTreeData without owning it.
     query_plan.addStorageHolder(merge_tree);

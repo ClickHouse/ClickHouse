@@ -582,9 +582,10 @@ then
             && continue
         # The run stops at the first table that fails. When that can be the table's own failure, check the tables one by
         # one: a table that fails the same way without the filter, because it cannot be analyzed or its files are gone
-        # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, tells nothing about
-        # the filter.
-        if grep -qE "^Code: ($analysis_errors|107|742)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
+        # (107 for Iceberg, 742 for Delta Lake) like those of a data lake table its test deleted, or its object storage
+        # cannot be listed (499) like the bucket of an `S3` table its test created without credentials, tells nothing
+        # about the filter.
+        if grep -qE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/row_policy_check_errors.txt
         then
             row_policy_verdict=keep
             row_policy_check_deadline=$((SECONDS + 300))
@@ -605,7 +606,7 @@ then
                     row_policy_verdict=judge
                     break
                 fi
-                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|742)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
+                table_check_error=$(grep -m1 -oE "^Code: ($analysis_errors|107|499|742)\. DB::Exception: Received from " /tmp/table_check_errors.txt ||:)
                 if [ -z "$table_check_error" ] || [ "$table_check_error" != "$(grep -m1 -oE '^Code: [0-9]+\. DB::Exception: Received from ' /tmp/row_policy_check_errors.txt ||:)" ]
                 then
                     cat /tmp/table_check_errors.txt >> /tmp/row_policy_check_errors.txt
@@ -1270,7 +1271,7 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "backup_database.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "03277_database_backup_database_file_engine.*_restore.*Detaching broken part.*backward incompatibility" \
     | grep -av -e "StorageFileLog (.*): The absolute data path should be inside" \
-    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\|06017_values_format_no_expressions_filelog\)_.* neither a regular file, nor a directory" \
+    | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The path .*/user_files/\(02889_file_log_save_errors\|05316_file_log_copytruncate\|05316_file_log_error_does_not_lock_table\|05316_file_log_relative_path\|05317_file_log_partial_last_line\|05318_file_log_one_bad_file\|05319_file_log_rename_in_reused_inode\|05394_file_log_modify_after_rename_recreate\|05394_filelog_engine_file_source_grant\|05395_filelog_drop_idle_while_other_busy\|06017_values_format_no_expressions_filelog\|06184_filelog_engine_arguments_evaluated_as_user\)_.* neither a regular file, nor a directory" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: Globs are supported only in the file name of the path .*/user_files/05316_file_log_globs_" \
     | grep -av -e "StorageFileLog::StorageFileLog(.*): Code: 36\. DB::Exception: The directory .*/user_files/05316_file_log_globs_.* of the path .* does not exist" \
     | grep -av -e "<Error> StorageKafka (test_[a-z0-9_]*\.users): Exception during poll: Invalid frame size 1213486160 (a response has at most [0-9]* bytes" \
