@@ -2,195 +2,190 @@
 sidebarTitle: 'Autenticación con JWT mediante Entra ID'
 slug: /cloud/security/jwt-authentication-entra-id
 title: 'Autenticación con JWT mediante Microsoft Entra ID'
-description: 'Cómo configurar Microsoft Entra ID para que emita JWT para un servicio de ClickHouse Cloud o un cluster de ClickHouse Private / Government, con los roles de aplicación de Entra ID asignados a roles de ClickHouse'
-keywords: ['ClickHouse Cloud', 'ClickHouse Private', 'ClickHouse Government', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'roles de aplicación', 'autenticación', 'proveedor de identidad']
+description: 'Cómo configurar Microsoft Entra ID para que emita JWT para un servicio de ClickHouse Cloud, con los roles de aplicación de Entra ID asignados a roles de ClickHouse'
+doc_type: 'guide'
+keywords: ['ClickHouse Cloud', 'JWT', 'JWKS', 'Entra ID', 'Azure AD', 'Microsoft', 'OAuth', 'OIDC', 'roles de aplicación', 'autenticación', 'proveedor de identidad']
 ---
+
+import { Image } from "/snippets/es/components/Image.jsx";
 
 import { EnterprisePlanFeatureBadge } from "/snippets/es/components/EnterprisePlanFeatureBadge/EnterprisePlanFeatureBadge.jsx";
 
 import { VersionBadge } from "/snippets/es/components/VersionBadge/VersionBadge.jsx";
 
-import RegisterEntraId from "/snippets/es/cloud/security/_jwt_entra_id_register.mdx";
-
 <VersionBadge minVersion="26.4" />
 
-Esta guía muestra cómo permitir que los usuarios y las aplicaciones se conecten a ClickHouse con tokens de acceso de **Microsoft Entra ID** en lugar de contraseñas de base de datos. Entra ID se llamaba anteriormente Azure Active Directory.
+<EnterprisePlanFeatureBadge feature="Autenticación con JWT mediante un proveedor de identidad personalizado" />
 
-Cada rol de aplicación de Entra ID se asigna a un rol de ClickHouse. Para controlar el acceso, asigne usuarios, grupos y aplicaciones a roles de aplicación en Entra ID.
-
-Esta guía abarca ClickHouse Cloud y ClickHouse Private. Seleccione **Cloud** o **Private** para ver los pasos correspondientes a su implementación.
+Esta guía muestra cómo configurar **Microsoft Entra ID** (anteriormente Azure Active Directory) para que los usuarios y las aplicaciones se conecten a un servicio de ClickHouse Cloud con tokens de acceso de Entra ID en lugar de contraseñas de base de datos. Los roles de aplicación de Entra ID se asignan a roles de ClickHouse, por lo que el acceso se controla asignando usuarios, grupos y aplicaciones a roles de aplicación en Entra ID.
 
 <Tip>
-  Para la autenticación con JWT mediante otros proveedores de identidad, consulte [Configuración de la autenticación con JWT](/es/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup). Para conocer las declaraciones del token y los usuarios efímeros, consulte la referencia de [Autenticación con JWT](/es/concepts/features/security/external-authenticators/jwt).
+  Esta guía abarca la configuración en Entra ID y los valores que deben introducirse en ClickHouse Cloud. Para obtener información general sobre los proveedores JWT, consulte [Configuración de la autenticación con JWT](/es/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup). Para conocer las declaraciones del token y el funcionamiento de los usuarios efímeros, consulte la referencia de [Autenticación con JWT](/es/concepts/features/security/external-authenticators/jwt).
 </Tip>
+
+## Antes de comenzar {#before-you-begin}
+
+Necesitará:
+
+* Una organización con el plan **Enterprise** y un servicio que ejecute **ClickHouse versión 26.4 o posterior**.
+* Un rol de ClickHouse Cloud con el permiso `control-plane:service:manage` sobre el servicio (por ejemplo, **Administrador** o **Service admin**) para agregar el proveedor de JWT.
+* Acceso al **Microsoft Entra admin center** con, como mínimo, el rol **Cloud Application Administrator**.
+* Microsoft Entra ID P1 o P2 si desea asignar grupos a los roles de aplicación, en lugar de usuarios individuales.
+* La [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) y [`clickhouse-client`](/es/concepts/features/interfaces/client) para probar la configuración.
+* Una lista de los roles de ClickHouse que desea conceder mediante Entra ID. Cada uno de ellos se convertirá en un rol de aplicación de Entra ID con el mismo nombre. En esta guía se utilizan dos:
+
+  | Valor del rol de aplicación | Privilegios de ClickHouse            |
+  | --------------------------- | ------------------------------------ |
+  | `ch_analyst`                | `SELECT` e `INSERT` en `analytics.*` |
+  | `ch_readonly`               | `SELECT` en `*.*`                    |
 
 ## Cómo funciona {#how-it-works}
 
-1. Registre una aplicación en Entra ID que represente su servicio o clúster de ClickHouse. Cree un rol de aplicación por cada rol de ClickHouse.
-2. Asigne usuarios, grupos y aplicaciones de Entra ID a los roles de aplicación.
-3. Un usuario inicia sesión con Azure CLI o `clickhouse-client --login`. Una aplicación utiliza el flujo de concesión de credenciales de cliente. A continuación, Entra ID emite un token de acceso v2.0. La solicitud `aud` del token es el ID de la aplicación (cliente), y la solicitud `roles` enumera los roles de aplicación del llamador.
-4. ClickHouse verifica la firma del token con las claves públicas de Entra ID y comprueba las solicitudes `iss` y `aud`. Después, crea un usuario efímero con los privilegios de los roles de ClickHouse incluidos en la solicitud `roles`. El usuario efímero nunca obtiene más privilegios que los que permite el límite de permisos. En ClickHouse Cloud, el límite de permisos es el usuario `default`. En ClickHouse Private, se establece con `permission_limit`.
+1. Registras en Entra ID una aplicación que representa tu servicio de ClickHouse Cloud y defines un rol de aplicación por cada rol de ClickHouse.
+2. Asignas usuarios, grupos y aplicaciones de Entra ID a esos roles de aplicación.
+3. Un usuario inicia sesión con Azure CLI o `clickhouse-client --login`, o bien una aplicación utiliza el flujo de concesión de credenciales de cliente. Entra ID emite un token de acceso v2.0 cuya declaración `aud` es el ID de la aplicación (cliente) y cuya declaración `roles` enumera los roles de aplicación asignados al llamador.
+4. ClickHouse Cloud verifica la firma del token con las claves públicas de Entra ID, comprueba las declaraciones `iss` y `aud` y crea un usuario efímero con los privilegios de los roles de ClickHouse indicados en la declaración `roles`, limitados por los privilegios del usuario `default`.
 
-<RegisterEntraId />
+## Registrar ClickHouse en Entra ID {#register-in-entra-id}
 
-<View title="Cloud">
-  <EnterprisePlanFeatureBadge feature="Autenticación con JWT mediante un proveedor de identidad personalizado" />
+<Steps>
+  <Step title="Cree el registro de la aplicación" id="create-app-registration">
+    En el centro de administración de Microsoft Entra, abra **App registrations** y seleccione **New registration**:
 
-  ## Antes de empezar {#before-you-begin}
+    * **Name**: un nombre para mostrar, por ejemplo, `clickhouse-cloud-production`.
+    * **Supported account types**: inquilino único. Según la versión del portal, esta opción aparece como **Single tenant only** o **Accounts in this organizational directory only**.
+    * **Redirect URI**: déjelo vacío. Los usuarios inician sesión mediante el flujo de código de dispositivo, que no utiliza ningún URI de redirección.
 
-  Necesitará:
+    <Image img="/images/cloud/security/jwt/entra-register-application.webp" size="lg" alt="Formulario para registrar una aplicación en el centro de administración de Microsoft Entra con un tipo de cuenta de inquilino único y sin URI de redirección" />
 
-  * Una organización con el plan **Enterprise** y un servicio que ejecute **ClickHouse versión 26.4 o posterior**.
-  * Un rol de ClickHouse Cloud con el permiso `control-plane:service:manage` sobre el servicio (por ejemplo, **Administrador** o **Service admin**) para añadir el provider de JWT.
-  * Acceso al **Centro de administración de Microsoft Entra** con, como mínimo, el rol **Administrador de aplicaciones en la nube**.
-  * Microsoft Entra ID P1 o P2 si desea asignar grupos, en lugar de usuarios individuales, a los roles de aplicación.
-  * La [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) y [`clickhouse-client`](/es/concepts/features/interfaces/client) para probar la configuración. Esta guía presupone `clickhouse-client` versión 26.10 o posterior.
-  * Una lista de los roles de ClickHouse que desea conceder a través de Entra ID. Cada uno se convierte en un rol de aplicación de Entra ID con el mismo nombre. Esta guía utiliza dos:
+    Seleccione **Register**. En la página **Overview**, copie estos valores:
 
-    | Valor del rol de aplicación | Privilegios de ClickHouse            |
-    | --------------------------- | ------------------------------------ |
-    | `ch_analyst`                | `SELECT` e `INSERT` en `analytics.*` |
-    | `ch_readonly`               | `SELECT` en `*.*`                    |
+    * **Application (client) ID**, al que se hará referencia más adelante como `<CLIENT_ID>`. Se convierte en la reclamación `aud` de los tokens.
+    * **Directory (tenant) ID**, al que se hará referencia más adelante como `<TENANT_ID>`. Forma parte del emisor y de la URL de JWKS.
+  </Step>
 
-  ## Crear los roles correspondientes en ClickHouse {#create-clickhouse-roles}
+  <Step title="Solicite tokens de acceso v2.0" id="request-v2-tokens">
+    De forma predeterminada, Entra ID emite tokens de acceso v1.0, cuyo emisor es `https://sts.windows.net/<TENANT_ID>/`. Configure la aplicación para que, en su lugar, reciba tokens v2.0, cuyo emisor es `https://login.microsoftonline.com/<TENANT_ID>/v2.0` y cuya reclamación `aud` es siempre el ID de cliente.
 
-  Conéctese a su servicio como usuario `default`, por ejemplo desde la consola SQL, y cree un rol para cada valor de rol de aplicación:
+    En el registro de su aplicación, abra **Manifest**, establezca la versión del token de acceso en `2` y seleccione **Save**. El nombre de la propiedad depende del formato de manifiesto que muestre el editor:
 
-  ```sql
-  CREATE ROLE ch_analyst;
-  GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
+    * Formato de Microsoft Graph: `requestedAccessTokenVersion` en la sección `api`.
+    * Formato de Azure AD Graph: la propiedad `accessTokenAcceptedVersion` de nivel superior, como se muestra en la siguiente captura de pantalla.
 
-  CREATE ROLE ch_readonly;
-  GRANT SELECT ON *.* TO ch_readonly;
-  ```
+    <Image img="/images/cloud/security/jwt/entra-manifest-token-version.webp" size="lg" alt="Editor del manifiesto de la aplicación con accessTokenAcceptedVersion establecido en 2" />
+  </Step>
 
-  Tenga en cuenta lo siguiente:
+  <Step title="Exponer una API" id="expose-an-api">
+    Abra **Expose an API**:
 
-  * Los nombres de los roles son sensibles a mayúsculas y minúsculas y deben coincidir con los valores de los roles de aplicación.
-  * ClickHouse ignora los nombres de la solicitud `roles` que no coincidan con un rol existente en el servicio.
-  * El límite de permisos para los providers de JWT en ClickHouse Cloud es el usuario `default`. ClickHouse descarta cualquier privilegio de un rol que el usuario `default` no tenga.
+    1. Junto a **Application ID URI**, seleccione **Add**, acepte el valor predeterminado `api://<CLIENT_ID>` y guarde los cambios. Los clientes usan este URI para solicitar tokens para ClickHouse. Esto no modifica la reclamación `aud` de los tokens v2.0, que sigue siendo el ID de cliente.
 
-  ## Añadir Entra ID como provider de JWT {#add-jwt-provider}
+       <Image img="/images/cloud/security/jwt/entra-application-id-uri.webp" size="lg" alt="Página Expose an API con el panel Application ID URI que muestra el valor predeterminado api://" />
 
-  Siga los pasos de [Añadir un provider de JWT](/es/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup#add-a-jwt-provider) e introduzca estos valores:
+    2. Seleccione **Add a scope** y complete el formulario. Los usuarios solicitan este alcance al iniciar sesión. Las aplicaciones que se autentican con su propia identidad no lo usan.
 
-  | Campo           | Valor                                                                            |
-  | --------------- | -------------------------------------------------------------------------------- |
-  | **Name**        | Cualquier nombre, por ejemplo `entra-id`                                         |
-  | **Issuer**      | `https://login.microsoftonline.com/<tenant-id>/v2.0`                             |
-  | **Audience**    | `<client-id>`, el ID de la aplicación (cliente). No utilice `api://<client-id>`. |
-  | **JWKS URL**    | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`              |
-  | **Roles solicitud** | `roles`                                                                          |
+       | Campo                          | Valor                                                  |
+       | ------------------------------ | ------------------------------------------------------ |
+       | **Scope name**                 | `access_as_application`                                |
+       | **Who can consent?**           | **Admins only**                                        |
+       | **Admin consent display name** | Por ejemplo, `Access ClickHouse as the signed-in user` |
+       | **Admin consent description**  | Cualquier descripción                                  |
+       | **State**                      | **Enabled**                                            |
 
-  <Warning>
-    Establezca **Roles solicitud** en `roles`. Si lo deja vacío, ClickHouse lee los roles de la solicitud `clickhouse:roles`, que los tokens de Entra ID no contienen, y los usuarios se autentican sin ningún privilegio.
-  </Warning>
-</View>
+       <Image img="/images/cloud/security/jwt/entra-add-scope.webp" size="lg" alt="Panel Add a scope con el alcance access_as_application, el consentimiento limitado a administradores y el estado establecido en Enabled" />
+  </Step>
 
-<View title="Privado">
-  ## Antes de comenzar {#before-you-begin}
+  <Step title="Autorice una aplicación cliente para que los usuarios puedan iniciar sesión" id="authorize-client-application">
+    Los usuarios obtienen tokens a través de una aplicación cliente pública. Si se autoriza previamente esa aplicación para el alcance `access_as_application`, no se pedirá a los usuarios que den su consentimiento. Esta guía utiliza Azure CLI, cuyo ID de cliente es `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, tanto para `az` como para `clickhouse-client --login`.
 
-  Necesita:
+    En **Expose an API**, dentro de **Authorized client applications**, seleccione **Add a client application**. Introduzca `04b07795-8ddb-461a-bbee-02f9e1bf7b46`, seleccione el alcance `api://<CLIENT_ID>/access_as_application` y haga clic en **Add application**.
 
-  * Un cluster de ClickHouse Private que ejecute **ClickHouse 26.4 o posterior**.
-  * Permiso para modificar la configuración del servidor del cluster, ya sea en el recurso `ClickHouseCluster` o en los valores de la versión de Helm.
-  * Acceso al **Centro de administración de Microsoft Entra** con el rol **Administrador de aplicaciones en la nube** o superior.
-  * Microsoft Entra ID P1 o P2, si asigna grupos en lugar de usuarios individuales a los roles de aplicación.
-  * La [Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli) (`az`) y [`clickhouse-client`](/es/concepts/features/interfaces/client) para probar la configuración.
-  * Una lista de los roles de ClickHouse que se concederán mediante Entra ID. Cada rol de ClickHouse se convierte en un rol de aplicación de Entra ID con el mismo nombre. Esta guía utiliza dos roles:
+    <Image img="/images/cloud/security/jwt/entra-authorize-client-application.webp" size="lg" alt="Panel Add a client application con el ID de cliente de Azure CLI y el alcance access_as_application seleccionado" />
 
-    | Valor del rol de aplicación | Privilegios de ClickHouse            |
-    | --------------------------- | ------------------------------------ |
-    | `ch_analyst`                | `SELECT` e `INSERT` en `analytics.*` |
-    | `ch_readonly`               | `SELECT` en `*.*`                    |
+    <Note>
+      Para usar su propia aplicación cliente en lugar de Azure CLI, registre una aplicación independiente, establezca **Allow public client flows** en **Yes** en **Authentication** y autorice previamente su ID de cliente aquí. Después, pase ese ID de cliente como `--oauth-client-id` cuando [inicie sesión con clickhouse-client](#sign-in-with-clickhouse-client). Si su inquilino no permite que los usuarios den su consentimiento, un administrador también deberá otorgarlo para los permisos `openid`, `profile` y `offline_access` de esa aplicación.
+    </Note>
+  </Step>
 
-  ## Crear los roles correspondientes en ClickHouse {#create-clickhouse-roles}
+  <Step title="Crear roles de aplicación" id="create-app-roles">
+    Cada rol de aplicación corresponde a un rol de ClickHouse. El **Value** del rol de aplicación es lo que aparece en la reclamación `roles` del token, y debe coincidir exactamente con el nombre del rol de ClickHouse, incluidas las mayúsculas y minúsculas.
 
-  Conéctese al cluster con `clickhouse-client` como un usuario que pueda crear roles y conceder privilegios. Cree un rol de ClickHouse por cada valor de rol de aplicación:
+    Abra **App roles** y seleccione **Create app role** para cada rol de ClickHouse:
 
-  ```sql
-  CREATE ROLE ch_analyst;
-  GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
+    | Campo                                    | Valor                                                                                                                                             |
+    | ---------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | **Display name**                         | Un nombre descriptivo, por ejemplo `ClickHouse analyst`                                                                                           |
+    | **Allowed member types**                 | **Both (Users/Groups + Applications)**. Elija **Users/Groups** si solo se conectan personas, o **Applications** si solo se conectan aplicaciones. |
+    | **Value**                                | El nombre del rol de ClickHouse, por ejemplo `ch_analyst`                                                                                         |
+    | **Description**                          | Cualquier descripción                                                                                                                             |
+    | **Do you want to enable this app role?** | Marcado                                                                                                                                           |
 
-  CREATE ROLE ch_readonly;
-  GRANT SELECT ON *.* TO ch_readonly;
-  ```
+    En el siguiente ejemplo se definen tres roles de aplicación cuyos valores son nombres de roles de ClickHouse:
 
-  Se aplican las siguientes reglas:
+    <Image img="/images/cloud/security/jwt/entra-app-roles.webp" size="lg" alt="Página App roles que muestra ClickHouse Admin, ClickHouse Analyst DB y ClickHouse Read Only con los valores ch_admin, ch_analyst y ch_readonly" />
+  </Step>
 
-  * Los nombres de los roles son sensibles a mayúsculas y minúsculas. Cada nombre de rol debe coincidir exactamente con un valor de rol de aplicación.
-  * ClickHouse ignora los nombres de la solicitud `roles` que no coinciden con ningún rol existente en el cluster.
-  * ClickHouse elimina de un rol todos los privilegios que no tenga el usuario `permission_limit`. Esta guía utiliza el usuario `default` como usuario `permission_limit`.
+  <Step title="Exigir asignación" id="require-assignment">
+    De forma predeterminada, cualquier usuario de su inquilino puede obtener un token para la aplicación. Para restringir los tokens a los usuarios, grupos y aplicaciones que asigne a un rol de aplicación, abra **Enterprise applications**, seleccione la aplicación que tiene el mismo nombre que su registro de aplicación, abra **Properties**, establezca **Assignment required?** en **Yes** y seleccione **Save**.
 
-  ## Configurar el autenticador JWT {#configure-jwt-authenticator}
+    <Image img="/images/cloud/security/jwt/entra-assignment-required.webp" size="lg" alt="Propiedades de la aplicación empresarial con Assignment required establecido en Yes" />
+  </Step>
 
-  Agregue una entrada `jwt` a `user_directories` en la configuración del servidor del cluster. Utilice estos valores:
+  <Step title="Asignar usuarios y grupos a roles de la aplicación" id="assign-users-and-groups">
+    En la misma aplicación empresarial, abra **Users and groups** y seleccione **Add user/group**. Elija un usuario o grupo, seleccione un rol de aplicación y haga clic en **Assign**. Repita el proceso para cada usuario o grupo.
 
-  | Ajuste                    | Valor                                                                                                                                                                     |
-  | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-  | `aud`                     | `<client-id>`, el ID de la aplicación (cliente). No utilice `api://<client-id>`.                                                                                          |
-  | `iss`                     | `https://login.microsoftonline.com/<tenant-id>/v2.0`                                                                                                                      |
-  | `jwks.url`                | `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys`. En un cluster aislado de la red (air-gapped), utilice la URL de una copia interna de este documento. |
-  | `jwks.update_interval_ms` | El intervalo, en milisegundos, con el que ClickHouse vuelve a obtener las claves. Los ejemplos utilizan `300000` (5 minutos).                                             |
-  | `permission_limit.user`   | El usuario cuyos privilegios constituyen el límite superior para los usuarios JWT, por ejemplo `default`. Esta guía lo denomina usuario `permission_limit`.               |
-  | `remap_claims.roles`      | `roles`, la solicitud que contiene los roles de aplicación de Entra ID.                                                                                                 |
+    <Image img="/images/cloud/security/jwt/entra-assign-users-and-groups.webp" size="lg" alt="Página Users and groups de la aplicación empresarial que muestra un usuario asignado al rol de aplicación ClickHouse Read Only" />
 
-  <Tabs>
-    <Tab title="Recurso ClickHouseCluster" id="clickhousecluster-resource">
-      Coloque la configuración en `spec.extraConfig.server` del recurso `ClickHouseCluster`:
+    Si a un usuario se le asignan varios roles de aplicación, ya sea directamente o a través de grupos, recibirá todos ellos en la reclamación `roles`.
 
-      ```yaml
-      spec:
-        extraConfig:
-          server:
-            user_directories:
-              jwt:
-                aud: "<client-id>"
-                iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
-                jwks:
-                  url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
-                  update_interval_ms: 300000
-                permission_limit:
-                  user: default
-                remap_claims:
-                  roles: roles
-      ```
-    </Tab>
+    <Note>
+      Para asignar grupos a roles de aplicación se necesita Microsoft Entra ID P1 o P2. No se admiten grupos anidados: solo los miembros directos de un grupo asignado reciben su rol de aplicación.
+    </Note>
+  </Step>
+</Steps>
 
-    <Tab title="Valores de Helm" id="helm-values">
-      Coloque la configuración en `server.config` de los valores de la versión de Helm:
+## Crear los roles correspondientes en ClickHouse {#create-clickhouse-roles}
 
-      ```yaml
-      server:
-        config:
-          user_directories:
-            jwt:
-              aud: "<client-id>"
-              iss: "https://login.microsoftonline.com/<tenant-id>/v2.0"
-              jwks:
-                url: "https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys"
-                update_interval_ms: 300000
-              permission_limit:
-                user: default
-              remap_claims:
-                roles: roles
-      ```
-    </Tab>
-  </Tabs>
+Conéctese a su servicio con el usuario `default`, por ejemplo desde la consola SQL, y cree un rol para cada valor de rol de la aplicación:
 
-  <Warning>
-    Establezca `remap_claims.roles` en `roles`. De lo contrario, ClickHouse lee los roles de la solicitud `clickhouse:roles`. Los tokens de Entra ID no contienen esta solicitud, por lo que los usuarios se conectan sin privilegios.
-  </Warning>
-</View>
+```sql
+CREATE ROLE ch_analyst;
+GRANT SELECT, INSERT ON analytics.* TO ch_analyst;
+
+CREATE ROLE ch_readonly;
+GRANT SELECT ON *.* TO ch_readonly;
+```
+
+Tenga en cuenta lo siguiente:
+
+* Los nombres de los roles son sensibles a mayúsculas y minúsculas y deben coincidir con los valores de los roles de la aplicación.
+* ClickHouse ignora los nombres de la reclamación `roles` que no coincidan con ningún rol existente en el servicio.
+* En ClickHouse Cloud, el límite de permisos para los proveedores JWT es el usuario `default`. ClickHouse descarta cualquier privilegio de un rol que el usuario `default` no tenga.
+
+## Agregar Entra ID como proveedor de JWT {#add-jwt-provider}
+
+Siga los pasos de [Agregar un proveedor de JWT](/es/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup#add-a-jwt-provider) e introduzca estos valores:
+
+| Campo                    | Valor                                                                                      |
+| ------------------------ | ------------------------------------------------------------------------------------------ |
+| **Nombre**               | Cualquier nombre, por ejemplo, `entra-id`                                                  |
+| **Emisor**               | `https://login.microsoftonline.com/<TENANT_ID>/v2.0`                                       |
+| **Audiencia**            | `<CLIENT_ID>`, es decir, el ID de la aplicación (cliente). No utilice `api://<CLIENT_ID>`. |
+| **URL de JWKS**          | `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys`                        |
+| **Reclamación de roles** | `roles`                                                                                    |
+
+<Warning>
+  Establezca **Reclamación de roles** en `roles`. Si deja este campo vacío, ClickHouse leerá los roles de la reclamación `clickhouse:roles`, que no está presente en los tokens de Entra ID, y los usuarios se autenticarán sin ningún privilegio.
+</Warning>
 
 ## Conectarse como usuario {#connect-as-a-user}
 
-Guarde en variables de shell los ID del registro de su aplicación y el nombre del host de su servicio o cluster de ClickHouse:
+Defina como variables de shell los valores del registro de su aplicación y el nombre de host de su servicio:
 
 ```bash
-TENANT_ID="<tenant-id>"
-CLIENT_ID="<client-id>"
-CH_HOST="<your-clickhouse-hostname>"
+TENANT_ID="<TENANT_ID>"
+CLIENT_ID="<CLIENT_ID>"
+CH_HOST="<your-service-hostname>"
 ```
 
 ### Pasar un token de Azure CLI {#pass-an-azure-cli-token}
@@ -201,7 +196,7 @@ Inicie sesión con Azure CLI, solicite un token de acceso para la aplicación de
 az login --tenant "$TENANT_ID" --allow-no-subscriptions
 TOKEN=$(az account get-access-token --resource "api://$CLIENT_ID" --query accessToken --output tsv)
 
-clickhouse-client --host "$CH_HOST" --jwt "$TOKEN"
+clickhouse-client --host "$CH_HOST" --secure --jwt "$TOKEN"
 ```
 
 El mismo token también funciona con la interfaz HTTP:
@@ -227,9 +222,9 @@ El client muestra una URL y un código. Abra la URL, introduzca el código e ini
 
 ## Conectarse como aplicación {#connect-as-an-application}
 
-Las aplicaciones, como los trabajos de ETL y los servicios de backend, se autentican con su propia identidad mediante el flujo de concesión de credenciales de cliente de OAuth 2.0 (flujo de concesión de credenciales de cliente). Los roles de aplicación que asigne a una aplicación deben admitir el tipo de miembro **Applications**.
+Las aplicaciones, como los trabajos de ETL y los servicios de backend, se autentican con su propia identidad mediante el flujo de credenciales de cliente de OAuth 2.0 (client credentials grant). Los roles de aplicación que asigne a una aplicación deben admitir el tipo de miembro **Applications**.
 
-1. En **App registrations**, registre una aplicación independiente para el workload. En **Certificates &amp; secrets**, cree un secreto de cliente o cargue un certificado. En los comandos siguientes, el ID de cliente y el secreto del workload aparecen como `<workload-client-id>` y `<workload-client-secret>`.
+1. En **App registrations**, registre una aplicación independiente para el workload. En **Certificates &amp; secrets**, cree un secreto de cliente o cargue un certificado. En los comandos siguientes, el ID de cliente y el secreto del workload aparecen como `<WORKLOAD_CLIENT_ID>` y `<WORKLOAD_CLIENT_SECRET>`.
 2. En el registro de aplicación del workload, abra **API permissions** y seleccione **Add a permission**. En **APIs my organization uses**, busque la aplicación de ClickHouse, seleccione **Application permissions**, marque los roles de aplicación que necesita el workload y seleccione **Add permissions**.
 3. Seleccione **Grant admin consent** para asignar los roles de aplicación al workload.
 
@@ -238,8 +233,8 @@ Solicite un token al endpoint de tokens de Entra ID y envíelo a ClickHouse:
 ```bash
 TOKEN=$(curl -s "https://login.microsoftonline.com/$TENANT_ID/oauth2/v2.0/token" \
   -d grant_type=client_credentials \
-  -d client_id="<workload-client-id>" \
-  --data-urlencode client_secret="<workload-client-secret>" \
+  -d client_id="<WORKLOAD_CLIENT_ID>" \
+  --data-urlencode client_secret="<WORKLOAD_CLIENT_SECRET>" \
   --data-urlencode scope="api://$CLIENT_ID/.default" | jq -r .access_token)
 
 curl -H "Authorization: Bearer $TOKEN" "https://$CH_HOST:8443/?query=SELECT%20currentUser()"
@@ -259,11 +254,11 @@ SHOW CURRENT ROLES;
 
 | Consulta               | Resultado esperado                                                                                                                       |
 | ---------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `SELECT currentUser()` | Un nombre con la forma `JWT::<sub>::<hash>`, donde `<sub>` es la solicitud `sub` del token                                             |
-| `SHOW GRANTS`          | Los privilegios de los roles incluidos en la solicitud `roles` del token; por ejemplo, `GRANT SELECT ON *.* TO ...` para `ch_readonly` |
+| `SELECT currentUser()` | Un nombre con la forma `JWT::<sub>::<hash>`, donde `<sub>` es la reclamación `sub` del token                                             |
+| `SHOW GRANTS`          | Los privilegios de los roles incluidos en la reclamación `roles` del token; por ejemplo, `GRANT SELECT ON *.* TO ...` para `ch_readonly` |
 | `SHOW CURRENT ROLES`   | Ninguna fila                                                                                                                             |
 
-ClickHouse no concede los roles propiamente dichos al usuario efímero, sino que recopila los privilegios de los roles indicados en el token, calcula su intersección con los privilegios del [límite de permisos](/es/concepts/features/security/external-authenticators/jwt#access-rights) y concede el resultado directamente al usuario. Por eso `SHOW CURRENT ROLES` no devuelve ninguna fila.
+ClickHouse no concede los roles propiamente dichos al usuario efímero, sino que recopila los privilegios de los roles indicados en el token, calcula su intersección con los privilegios del usuario `default` y concede el resultado directamente al usuario. Por eso `SHOW CURRENT ROLES` no devuelve ninguna fila.
 
 En los tokens de usuario, Entra ID asigna a `sub` un identificador opaco, único para cada combinación de usuario y aplicación. No se trata de la dirección de correo electrónico ni del ID de objeto del usuario.
 
@@ -289,7 +284,7 @@ Entra ID escribe la reclamación `roles` al emitir un token. Después de cambiar
   </Accordion>
 
   <Accordion title="El token se rechaza por su audiencia" id="audience-mismatch">
-    * Establezca la audiencia en el ID de cliente, no en `api://<client-id>`. En ClickHouse Cloud, la audiencia es el campo **Audience** del provider. En ClickHouse Private, es el parámetro de configuración `aud`.
+    * La **Audience** del provider en ClickHouse Cloud debe ser el ID de cliente, no `api://<CLIENT_ID>`.
     * Compruebe que solicitó un token para la aplicación de ClickHouse. Sin `--resource`, `az account get-access-token` devuelve un token para Azure Resource Manager.
   </Accordion>
 
@@ -304,12 +299,12 @@ Entra ID escribe la reclamación `roles` al emitir un token. Después de cambiar
   <Accordion title="La autenticación se realiza correctamente, pero las consultas fallan con ACCESS_DENIED" id="no-privileges">
     El usuario efímero no tiene los privilegios que requiere la consulta. Compruebe lo siguiente:
 
-    * La solicitud de roles es `roles`. En ClickHouse Cloud, es el campo **Roles solicitud** del provider. En ClickHouse Private, es el parámetro de configuración `remap_claims.roles`.
-    * El token contiene una solicitud `roles`. Esta no aparece si el llamador está asignado a la aplicación sin un rol de aplicación.
-    * Cada valor de la solicitud `roles` coincide con un rol de ClickHouse existente en el servicio o cluster, respetando mayúsculas y minúsculas.
-    * El límite de permisos tiene los privilegios que concedió al rol. En ClickHouse Cloud, el límite de permisos es el usuario `default`. En ClickHouse Private, es el usuario `permission_limit`.
+    * El **Roles claim** del provider está establecido en `roles`.
+    * El token contiene una declaración `roles`. Esta no aparece si el llamador está asignado a la aplicación sin un rol de aplicación.
+    * Cada valor de la declaración `roles` coincide con un rol de ClickHouse existente en el servicio, respetando mayúsculas y minúsculas.
+    * El usuario `default` tiene los privilegios que concedió al rol.
 
-    Para ver las solicitudes de un token, decodifique su carga útil localmente:
+    Para ver las declaraciones de un token, decodifique su carga útil localmente:
 
     ```bash
     python3 -c 'import sys, base64, json; p = sys.argv[1].split(".")[1]; print(json.dumps(json.loads(base64.urlsafe_b64decode(p + "=" * (-len(p) % 4))), indent=2))' "$TOKEN"
@@ -317,11 +312,11 @@ Entra ID escribe la reclamación `roles` al emitir un token. Después de cambiar
   </Accordion>
 
   <Accordion title="El token se rechaza después de configurar una política de asignación de declaraciones" id="app-signing-key">
-    Si configuró una política de asignación de solicitudes o una clave de firma personalizada para la aplicación, Entra ID firma sus tokens con una clave que no figura en el JWKS del inquilino. Establezca la URL de JWKS en `https://login.microsoftonline.com/<tenant-id>/discovery/v2.0/keys?appid=<client-id>`. En ClickHouse Cloud, es el campo **JWKS URL** del provider. En ClickHouse Private, es el parámetro de configuración `jwks.url`.
+    Si configuró una política de asignación de declaraciones o una clave de firma personalizada para la aplicación, Entra ID firma sus tokens con una clave que no figura en el JWKS del inquilino. Establezca la **JWKS URL** del provider en `https://login.microsoftonline.com/<TENANT_ID>/discovery/v2.0/keys?appid=<CLIENT_ID>`.
   </Accordion>
 </AccordionGroup>
 
 ## Contenido relacionado {#related}
 
-* [Configuración de la autenticación con JWT](/es/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup): configure la autenticación con JWT mediante otros proveedores de identidad en ClickHouse Cloud o ClickHouse Private.
-* [Autenticación con JWT](/es/concepts/features/security/external-authenticators/jwt): declaraciones del token, usuarios efímeros y uso desde el Client.
+* [Configuración de la autenticación con JWT](/es/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup): agregue, actualice y elimine proveedores JWT en la consola de ClickHouse Cloud.
+* [Autenticación con JWT](/es/concepts/features/security/external-authenticators/jwt): declaraciones del token, usuarios efímeros y uso desde el cliente.

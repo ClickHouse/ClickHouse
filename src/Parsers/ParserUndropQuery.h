@@ -2,7 +2,6 @@
 
 #include <Parsers/IParserBase.h>
 #include <Parsers/ExpressionElementParsers.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -14,7 +13,7 @@ namespace DB
 class ParserUndropQuery : public IParserBase
 {
 public:
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const  override{ return "UNDROP query"; }

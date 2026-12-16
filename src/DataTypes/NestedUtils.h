@@ -125,8 +125,7 @@ class NestedColumnExtractHelper
 {
 public:
     explicit NestedColumnExtractHelper(const Block & block_, bool case_insentive_);
-    /// `name_in_block`, if not null, receives the name of the extracted column as the block spells it.
-    std::optional<ColumnWithTypeAndName> extractColumn(const String & column_name, String * name_in_block = nullptr);
+    std::optional<ColumnWithTypeAndName> extractColumn(const String & column_name);
 private:
     /// The subcolumns of one block column, listed on that column's first request. Paths rather than
     /// columns: a subcolumn whose column is derived from its parent (`String.size`) is built by
@@ -135,15 +134,15 @@ private:
     {
         /// Keyed by the declared spelling, the way `IDataType::getSubcolumnData` matches a name.
         std::unordered_map<String, ISerialization::SubstreamPath> path_by_name;
-        /// Lower-cased spelling to the declared ones, filled only when matching is case-insensitive.
-        std::unordered_map<String, Strings> names_by_lowercase;
+        /// Lower-cased spelling to the declared one, filled only when matching is case-insensitive.
+        std::unordered_map<String, String> name_by_lowercase;
         /// When false the set could not be listed up front and `path_by_name` says nothing about a miss.
         bool complete = false;
     };
 
     const Subcolumns & subcolumnsOf(const ColumnWithTypeAndName & root);
     [[nodiscard]] std::optional<ColumnWithTypeAndName>
-    resolveSubcolumn(const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & result_name, String * name_in_block) const;
+    resolveSubcolumn(const ColumnWithTypeAndName & root, const String & subcolumn_name, const String & result_name) const;
 
     const Block & block;
     bool case_insentive;

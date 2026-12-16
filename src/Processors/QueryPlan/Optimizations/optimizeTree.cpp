@@ -2,12 +2,10 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
-#include <GPU/QueryPlan/GPUOptimizations.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/AggregatingStep.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/DistinctStep.h>
-#include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/Optimizer.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
@@ -106,6 +104,7 @@ static Optimization::ExtraSettings makeExtraSettings(const QueryPlanOptimization
         optimization_settings.enable_parallel_replicas,
         optimization_settings.short_circuit_function_evaluation_disabled,
         optimization_settings.lower_array_join_function,
+        optimization_settings.legacy_array_join_function_nondeterministic_evaluation,
         optimization_settings.enable_lazy_columns_replication,
         optimization_settings.filter_push_down_below_limit_by,
     };
@@ -264,14 +263,6 @@ void optimizeTreeFirstPass(
     if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
         return;
 
-    /// a pass over the whole plan, so the local optimizations run again after it
-    if (optimization_settings.remove_unused_subcolumns && !limit_reached() && removeUnusedSubcolumns(root))
-    {
-        ++total_applied_optimizations;
-        if (!apply_local_optimizations(/*remove_unused_columns_locally=*/false))
-            return;
-    }
-
     if (!optimization_settings.remove_unused_columns)
         return;
 
@@ -342,16 +333,9 @@ void optimizeTreeSecondPass(
 
         updateQueryConditionCache(stack, optimization_settings);
 
-        /// After index analysis. Only the steps above the filters of a read: `applyParallelReplicas` may leave them on the
-        /// initiator, where the pass after it does not reach them. The read and its filters are rewritten after
-        /// `applyParallelReplicas`, by whoever reads the parts.
+        /// Must be executed after index analysis and before PREWHERE optimization.
         processAndOptimizeTextIndexFunctions(
-            stack,
-            nodes,
-            optimization_settings.direct_read_from_text_index,
-            /*rewrite_read_filters=*/ false,
-            optimization_settings.find_single_node_read,
-            extra_settings);
+            stack, nodes, optimization_settings.direct_read_from_text_index, optimization_settings.find_single_node_read, extra_settings);
 
         auto & frame = stack.back();
 
@@ -418,7 +402,6 @@ void optimizeTreeSecondPass(
             optimizeJoinLogical(frame_node, nodes, optimization_settings);
             optimizeJoinLegacy(frame_node, nodes, optimization_settings);
             useMemoryBufferForCommonSubplanResult(frame_node, optimization_settings);
-            markJoinInputsSortedByKey(frame_node);
         },
         [&](auto & frame_node)
         {
@@ -428,11 +411,6 @@ void optimizeTreeSecondPass(
             if (add_join_runtime_filters)
                 join_runtime_filters_were_added |= tryAddJoinRuntimeFilter(frame_node, nodes, optimization_settings);
         });
-
-    /// Only a reference turns a `CommonSubplanStep` into a step that can be executed, so one whose references
-    /// were all removed by an optimization, such as an unused join with a decorrelated subquery, is still here.
-    if (optimization_settings.correlated_subqueries_use_in_memory_buffer)
-        traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUnusedCommonSubplans(frame_node); });
 
     /// `JoinStepLogical::preCalculateKeys` computes an expression key below the join, after which the join no longer
     /// reads the columns the key was computed from. Prune them, or the join carries them as payload.
@@ -507,36 +485,7 @@ void optimizeTreeSecondPass(
         }
     }
 
-    /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The
-    /// tryMakeDistributed* transforms are not idempotent - a second pass would wrap the same steps
-    /// into exchanges again - so run them only on a plan that has no exchanges yet.
-    const bool make_distributed_plan = optimization_settings.make_distributed_plan
-        && !planContainsLogicalExchange(root);
-
-
-    /// Cascades runs only when both settings are on (see below); `enable_cascades_optimizer`
-    /// alone (with `make_distributed_plan = 0`) keeps the normal single-node optimizer.
-    const bool cascades_active = make_distributed_plan && optimization_settings.enable_cascades_optimizer;
-
-    applyParallelReplicas(query_plan, nodes, optimization_settings, extra_settings);
-
-    /// The text index rewrite of the filters of the reads, which the results depend on, and the direct read, whose index read
-    /// tasks cannot be serialized. A read shipped by `applyParallelReplicas` is not in the plan anymore: each replica rewrites
-    /// its filters when it optimizes the plan fragment.
-    traverseQueryPlan(stack, root,
-        [&](auto &)
-        {
-            processAndOptimizeTextIndexFunctions(
-                stack,
-                nodes,
-                optimization_settings.direct_read_from_text_index,
-                /*rewrite_read_filters=*/ true,
-                optimization_settings.find_single_node_read,
-                extra_settings);
-        });
-
-    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down, and after the
-    /// text index rewrite, which changes the filters. A shipped read gets its PREWHERE on the replicas.
+    /// Do PREWHERE optimization after all possible filters including JOIN runtime filters were pushed down
     if (optimization_settings.optimize_prewhere)
     {
         traverseQueryPlan(stack, root,
@@ -549,6 +498,19 @@ void optimizeTreeSecondPass(
                     &optimization_settings.find_single_node_read);
             });
     }
+
+    /// Some plans are optimized more than once (e.g. StorageMerge child plans, set subplans). The
+    /// tryMakeDistributed* transforms are not idempotent - a second pass would wrap the same steps
+    /// into exchanges again - so run them only on a plan that has no exchanges yet.
+    const bool make_distributed_plan = optimization_settings.make_distributed_plan
+        && !planContainsLogicalExchange(root);
+
+
+    /// Cascades runs only when both settings are on (see below); `enable_cascades_optimizer`
+    /// alone (with `make_distributed_plan = 0`) keeps the normal single-node optimizer.
+    const bool cascades_active = make_distributed_plan && optimization_settings.enable_cascades_optimizer;
+
+    applyParallelReplicas(query_plan, nodes, optimization_settings, extra_settings);
 
     /// Lazy materialization for plans with joins works on the join expressions, so it runs while the joins
     /// are still logical. That is after PREWHERE optimization, which needs a filter right above the read,
@@ -612,11 +574,7 @@ void optimizeTreeSecondPass(
     /// when nothing was distributed).
     traverseQueryPlan(stack, root,
         [&](auto &) {},
-        [&](auto & frame_node)
-        {
-            convertLogicalJoinToPhysical(frame_node, nodes, optimization_settings);
-            skipDeduplicationAfterSetOperationJoin(frame_node);
-        });
+        [&](auto & frame_node) { convertLogicalJoinToPhysical(frame_node, nodes, optimization_settings); });
 
     /// the conversion makes the pre-join expressions, also without plan optimizations
     lowerArrayJoinFunctions(root, nodes, extra_settings);
@@ -680,10 +638,6 @@ void optimizeTreeSecondPass(
 
                 if (optimization_settings.query_plan_optimize_count_from_text_index)
                     optimizeTrivialCountFromTextIndex(*frame.node, nodes, optimization_settings);
-
-#if USE_GPU
-                optimizeAggregationOnGPU(*frame.node, nodes, optimization_settings);
-#endif
 
                 /// Exchanges do not preserve the order an in-order aggregation needs, so keep
                 /// hash aggregation whenever a distributed plan is intended.
@@ -768,7 +722,7 @@ void optimizeTreeSecondPass(
                 optimizeLimitByInOrder(frame_node, nodes, optimization_settings);
 
             if (optimization_settings.push_limit_by_into_sort)
-                pushLimitByIntoSort(stack, optimization_settings.push_down_limit_below_limit_by);
+                pushLimitByIntoSort(frame_node);
         });
 
     /// After PREWHERE promotion, projection replacement and the read-in-order decision: each changes the
@@ -810,13 +764,8 @@ void optimizeTreeSecondPass(
             /// subquery's values, exactly the settings that gate an optimization which can call
             /// `requestReadingInOrder`: `optimizeReadInOrder` (`read_in_order`, `read_in_order_through_join`
             /// and, for a sort with window partitions, `reuse_storage_ordering_for_window_functions`),
-            /// `optimizeAggregationInOrder` (`aggregation_in_order`), `optimizeDistinctInOrder`
-            /// (`distinct_in_order`) and `optimizeLimitByInOrder` (`limit_by_in_order`; it skips parallel
-            /// replicas reads for now, but takes the subquery's value so that this stays correct once it does
-            /// not). Also take `push_limit_by_into_sort`: `pushLimitByIntoSort` does not request reading in
-            /// order, but it decides whether the read opts out of `PrefetchingConcatProcessor`, which should
-            /// follow the same settings as the rest of the read-in-order decision. If a new such optimization
-            /// is added, its gate must be added here too.
+            /// `optimizeAggregationInOrder` (`aggregation_in_order`) and `optimizeDistinctInOrder`
+            /// (`distinct_in_order`). If a new such optimization is added, its gate must be added here too.
             auto local_optimization_settings = optimization_settings;
             if (auto local_context = read_from_local->getContext())
             {
@@ -826,8 +775,6 @@ void optimizeTreeSecondPass(
                 local_optimization_settings.distributed_plan_read_in_order = subquery_optimization_settings.distributed_plan_read_in_order;
                 local_optimization_settings.aggregation_in_order = subquery_optimization_settings.aggregation_in_order;
                 local_optimization_settings.distinct_in_order = subquery_optimization_settings.distinct_in_order;
-                local_optimization_settings.limit_by_in_order = subquery_optimization_settings.limit_by_in_order;
-                local_optimization_settings.push_limit_by_into_sort = subquery_optimization_settings.push_limit_by_into_sort;
                 local_optimization_settings.reuse_storage_ordering_for_window_functions
                     = subquery_optimization_settings.reuse_storage_ordering_for_window_functions;
                 local_optimization_settings.enable_parallel_replicas = false;
@@ -1026,23 +973,6 @@ void optimizeTreeSecondPass(
         }
     }
 
-    /// The passes after the merge of the expressions leave adjacent expressions: PREWHERE puts one in the place of a filter
-    /// it takes entirely, lazy materialization for joins adds one above `JoinLazyColumnsStep`. Merge them, as optimizing the
-    /// plan again would: a plan fragment of plan-based parallel replicas is optimized again, and automatic parallel replicas
-    /// can't match it with this plan otherwise. Not with the optimizations off, as for a mutation, whose expressions are a chain
-    /// of one step per mutation: merged, the chain would be one DAG as deep as the number of mutations.
-    if (optimization_settings.optimize_plan && optimization_settings.merge_expressions)
-    {
-        traverseQueryPlan(stack, root, NoOp{},
-            [&](auto & frame_node)
-            {
-                if (typeid_cast<const ExpressionStep *>(frame_node.step.get()))
-                    while (tryMergeExpressions(&frame_node, nodes, extra_settings))
-                    {
-                    }
-            });
-    }
-
     /// The merges above rebuild `FilterStep`s and drop the QCC key, so re-walk to set it again
     if (optimization_settings.use_query_condition_cache
         && (join_runtime_filters_were_added || predicates_were_propagated || lazy_materialization_applied))
@@ -1071,9 +1001,7 @@ void optimizeTreeSecondPass(
         throw Exception(
             ErrorCodes::PROJECTION_NOT_USED,
             "No projection is used when optimize_use_projections = 1 and force_optimize_projection = 1: {}",
-            optimization_settings.hide_projection_reject_reasons
-                ? "the projections of the read are hidden"
-                : describeProjectionRejections(projection_reject_reasons));
+            describeProjectionRejections(projection_reject_reasons));
 
     if (!optimization_settings.force_projection_name.empty() && has_reading_from_mt
         && !applied_projection_names.contains(optimization_settings.force_projection_name))
@@ -1083,9 +1011,7 @@ void optimizeTreeSecondPass(
             ErrorCodes::INCORRECT_DATA,
             "Projection {} is specified in setting force_optimize_projection_name but not used: {}",
             optimization_settings.force_projection_name,
-            optimization_settings.hide_projection_reject_reasons
-                ? "the projections of the read are hidden"
-                : (it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read"));
+            it != projection_reject_reasons.end() ? it->second : "the projection was not considered by any read");
     }
 
     /// Before `applyOrder`: a window sorting read by layers keeps one stream per layer, which it may advertise.
@@ -1103,16 +1029,9 @@ void optimizeTreeSecondPass(
     /// Propagate stream disjointness so that DISTINCT / LIMIT BY / GROUP BY can skip merging streams.
     applyStreamDisjointness(optimization_settings, root);
 
-    /// Before the sharding, which splits all inputs of the multiway join by the same ranges.
-    if (optimization_settings.query_plan_join_multiway_merge && !optimization_settings.make_distributed_plan)
-        optimizeMultiwayMergeJoin(root);
-
     if (optimization_settings.query_plan_join_shard_by_pk_ranges)
         optimizeJoinByShards(root);
 
-    /// After `optimizeJoinByShards`, which claims its reads first.
-    if (optimization_settings.query_plan_join_shard_by_partitions)
-        optimizeJoinByPartitions(root);
     /// Runs after the filters were pushed down into the reading steps: the mark is detected
     /// from the `__applyFilter` conjunct of the reading step's own filter.
     if (optimization_settings.join_seal_gated_reading)
@@ -1159,15 +1078,12 @@ void optimizeTreeSecondPass(
 
     /// After every optimization that can replace the reading step: the aggregation relies on the layers of the read.
     if (optimization_settings.aggregation_in_order && !optimization_settings.make_distributed_plan)
-        traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeAggregationInOrderLayers(frame_node); });
+        traverseQueryPlan(stack, root, [&](auto & frame_node) { optimizeUniqExactInOrderLayers(frame_node); });
 
     /// Run after every optimization that works with `SortingStep`, so that it only changes how the sorting is executed.
     /// Keep `SortingStep` while building distributed fragments; replace it only when optimizing a local executable plan.
     if (optimization_settings.use_shuffle_for_order_by_rand && !optimization_settings.make_distributed_plan)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { useShuffleForOrderByRand(frame_node); });
-
-    /// After every pass that merges, splits or moves expression steps.
-    disableCompilationOverAtMostOneRow(root);
 
     /// Last: it reads the final consumers of every remote read.
     allowReadingShardsFromSeveralReplicas(root);

@@ -81,8 +81,6 @@ TLS/SSL 매개변수는 `libpq`로 전달되며, 명명된 컬렉션 키 또는 
 * `sslrootcert`(CA 인증서 또는 특수 값 `system`), `sslcert`(클라이언트 인증서), `sslkey`(클라이언트 private key)는 서버 로컬 파일의 경로입니다. 서버 구성 파일에 정의된 명명된 컬렉션에서만 지정할 수 있으며, 쿼리에서 재정의할 수 없습니다. 서버가 자체 권한으로 파일을 열기 때문입니다.
 * `sslrootcert_pem`, `sslcert_pem`, `sslkey_pem`은 경로 대신 해당 파일의 리터럴 내용을 받습니다. 쿼리, SQL로 생성한 명명된 컬렉션 또는 명명된 컬렉션 재정의 등 어디에서나 지정할 수 있으며, 비밀번호와 마찬가지로 logs 및 `SHOW` 쿼리에서 마스킹됩니다.
 
-클라이언트 인증서(`sslcert` 또는 `sslcert_pem`)와 클라이언트 키(`sslkey` 또는 `sslkey_pem`)가 모두 구성되어 있지 않으면 ClickHouse는 `sslcertmode=disable`을 전송하므로, `libpq`는 서비스 계정의 실행 환경에서 자동으로 제공되는 기본 인증서나 키(`~/.postgresql/postgresql.{crt,key}`)로 인증하지 않습니다. 엔드포인트와 사용자를 SQL에서 지정하는 연결은 서비스 계정의 기본 인증 정보를 재사용해서는 안 되기 때문입니다.
-
 예를 들어, 암호화된 연결을 요구하고 server certificate를 확인하려면 다음과 같이 합니다.
 
 ```xml
@@ -110,7 +108,7 @@ ENGINE = PostgreSQL('localhost:5432', 'database', 'table', 'user', 'password',
 
 ## 설정 {#settings}
 
-`PostgreSQL` 테이블 엔진(및 [`postgresql`](/ko/reference/functions/table-functions/postgresql) 테이블 함수)에서 사용하는 연결 풀은 `SETTINGS` 절을 사용해 테이블별로 구성할 수 있습니다. 설정을 지정하지 않으면 해당 쿼리 수준 `postgresql_*` 설정 값이 기본값으로 적용됩니다. 백업에서 복원된 테이블을 제외한 새 테이블은 이렇게 가져온 값 중 서버의 값(예: `SET` 또는 사용자의 설정 프로파일(Settings Profile)로 지정된 값)과 다른 값을 자체 `SETTINGS`에 추가하므로, 서버를 재시작한 후에도 해당 값이 유지됩니다. 서버의 값과 같은 값은 저장되지 않으므로, 이러한 테이블은 이후 서버의 값이 변경되면 변경된 값을 따릅니다. 명명된 컬렉션에서 지정하는 설정은 쿼리 수준 설정에서 가져오지 않으므로 해당 설정에 대해서는 아무것도 저장되지 않습니다. 저장된 값은 테이블 `SETTINGS`의 일부이므로 이후 명명된 컬렉션에 추가된 동일한 키보다 우선 적용되며, 해당 키가 `NOT OVERRIDABLE`이면 `Override not allowed` 오류와 함께 테이블 로드에 실패합니다. 테이블의 `SETTINGS` 절에서 `name = DEFAULT`로 초기화한 설정은 쿼리 수준 설정에서 가져오지 않습니다.
+`PostgreSQL` 테이블 엔진(및 [`postgresql`](/ko/reference/functions/table-functions/postgresql) 테이블 함수)에서 사용하는 연결 풀은 `SETTINGS` 절을 사용해 테이블별로 구성할 수 있습니다. 설정을 지정하지 않으면 해당 쿼리 수준 `postgresql_*` 설정 값이 기본값으로 적용됩니다.
 
 ### `postgresql_connection_pool_size` {#postgresql-connection-pool-size}
 
