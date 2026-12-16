@@ -115,6 +115,7 @@ namespace FailPoints
     extern const char database_catalog_drop_finally_before_id_erase[];
     extern const char drop_database_fail_before_drop[];
     extern const char drop_database_fail_before_metadata_removal[];
+    extern const char detach_database_fail_on_shutdown[];
     extern const char database_catalog_drop_finally_after_notify[];
 }
 
@@ -975,22 +976,50 @@ DatabasePtr DatabaseCatalog::detachDatabase(ContextPtr local_context, const Stri
             throw;
         }
     }
-    db->shutdown();
+
+    /// The entries that keep the named collections of the database protected if it is gone from the catalog
+    /// while its `CREATE DATABASE` metadata survives: when `shutdown` throws, or when the metadata of a dropped
+    /// database cannot be removed, see below. They are allocated while the database can still be put back.
+    NamedCollectionFactory::PreparedDetachedDependencies prepared_detached_dependencies;
+    try
+    {
+        prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(
+            StorageID::createDatabaseOnly(database_name));
+    }
+    catch (...)
+    {
+        std::lock_guard lock{databases_mutex};
+        attachDatabaseUnlocked(database_name, db);
+        throw;
+    }
+
+    try
+    {
+        fiu_do_on(FailPoints::detach_database_fail_on_shutdown,
+        {
+            throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: failed to shut down the database");
+        });
+
+        db->shutdown();
+    }
+    catch (...)
+    {
+        /// The database is erased from the catalog and may be partially shut down, so it is not attached back.
+        /// Its metadata stays (a `DROP` has not removed anything yet) and is replayed by a later
+        /// `ATTACH DATABASE` or server start, like the one of a detached database. Without these entries
+        /// only the active dependency of the database would remain, which `DROP NAMED COLLECTION` prunes as
+        /// the leftover of a database that does not exist. Recording the prepared entries cannot fail.
+        NamedCollectionFactory::instance().commitDetachedDependencies(prepared_detached_dependencies);
+        throw;
+    }
 
     if (drop)
     {
         UUID db_uuid = db->getUUID();
         auto default_db_disk = getContext()->getDatabaseDisk();
 
-        /// The entries that keep the named collections of the database protected if its metadata survives
-        /// the drop, see below. They are allocated while the drop can still be undone.
-        NamedCollectionFactory::PreparedDetachedDependencies prepared_detached_dependencies;
-
         try
         {
-            prepared_detached_dependencies = NamedCollectionFactory::instance().prepareDetachedDependenciesOf(
-                StorageID::createDatabaseOnly(database_name));
-
             fiu_do_on(FailPoints::drop_database_fail_before_drop,
             {
                 throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault: failed to drop the database");

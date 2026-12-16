@@ -481,6 +481,7 @@ namespace DB
     ONCE(named_collection_detached_dependency_insert_fail) \
     ONCE(named_collection_detached_dependency_index_insert_fail) \
     ONCE(drop_database_fail_before_metadata_removal) \
+    ONCE(detach_database_fail_on_shutdown) \
     ONCE(attach_database_fail_after_load) \
     ONCE(create_database_fail_rollback_metadata_removal) \
     PAUSEABLE_ONCE(create_table_pause_before_commit) \
