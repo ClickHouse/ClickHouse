@@ -11,6 +11,8 @@ ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy
 0
 0
+No macro 'test'
+No macro 'shard'
 --- grant, selective row policy
 ACCESS_DENIED: row policy
 ACCESS_DENIED: row policy

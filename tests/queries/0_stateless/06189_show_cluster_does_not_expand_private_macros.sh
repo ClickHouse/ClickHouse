@@ -7,7 +7,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 # `SHOW CLUSTER` expands for a user without the grant on `system.macros` only the public macros, so the value of
 # another macro is neither in the result nor in the logs sent to the client. The test config has the private macro
-# `test` with the value `Hello, world!`, and the public macro `shard` with the value `s1`.
+# `test` with the value `Hello, world!`, and the public macro `shard` with the value `s1`. The case of a row policy
+# on `system.macros` is in `05961_system_table_functions_row_policy`, which does not run in parallel.
 user="user_${CLICKHOUSE_DATABASE}"
 $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${user}; CREATE USER ${user}; GRANT SELECT ON system.clusters TO ${user}"
 
@@ -26,10 +27,4 @@ echo "private macro with the grant on system.macros"
 $CLICKHOUSE_CLIENT -q "GRANT SELECT ON system.macros TO ${user}"
 show_cluster "SHOW CLUSTER '{test}'"
 
-echo "private and public macro with a row policy on system.macros"
-policy="policy_${CLICKHOUSE_DATABASE}"
-$CLICKHOUSE_CLIENT -q "CREATE ROW POLICY ${policy} ON system.macros USING 0 TO ${user}"
-show_cluster "SHOW CLUSTER '{test}'"
-show_cluster "SHOW CLUSTER '{shard}'"
-
-$CLICKHOUSE_CLIENT -q "DROP ROW POLICY ${policy} ON system.macros; DROP USER ${user}"
+$CLICKHOUSE_CLIENT -q "DROP USER ${user}"

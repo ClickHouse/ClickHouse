@@ -36,6 +36,7 @@ CREATE USER $unmatched_user_name IDENTIFIED WITH plaintext_password BY 'password
 GRANT SELECT(macro, substitution) ON system.macros TO $user_name, $unmatched_user_name;
 GRANT SELECT(name, value) ON system.server_settings TO $user_name, $unmatched_user_name;
 GRANT SELECT(name, value) ON system.merge_tree_settings TO $user_name, $unmatched_user_name;
+GRANT SELECT ON system.clusters TO $user_name;
 "
 
 # Prints which check rejected the query: the grant, the row policy, or no policy for the user on a table with policies.
@@ -75,6 +76,13 @@ function check_denied()
     run_as "$2" "SELECT getMergeTreeSetting('nonexistent_setting_05961')"
 }
 
+# `SHOW CLUSTER` expands the macros as far as the user can read them, so the value is neither in the result nor in the logs.
+function show_cluster()
+{
+    $CLICKHOUSE_CLIENT --user "$1" --password "password" --send_logs_level debug -q "$2" 2>&1 \
+        | grep -o -E "Hello, world!|cluster = '[^']*'|No macro '[^']*'" | sort -u
+}
+
 function set_policies()
 {
     $CLICKHOUSE_CLIENT -q "
@@ -92,6 +100,9 @@ check_denied "grant, row policy USING 0" "$user_name"
 run_as "$user_name" "SELECT count() FROM system.macros"
 # `system.completions` cannot apply the row policy either, so it suggests no macros while one applies.
 run_as "$user_name" "SELECT count() FROM system.completions WHERE context = 'macro'"
+# `SHOW CLUSTER` expands no macro while a row policy applies, neither a private nor a public one.
+show_cluster "$user_name" "SHOW CLUSTER '{test}'"
+show_cluster "$user_name" "SHOW CLUSTER '{shard}'"
 
 set_policies "macro = 'test'" "name = 'max_connections'" "name = 'index_granularity'"
 check_denied "grant, selective row policy" "$user_name"
