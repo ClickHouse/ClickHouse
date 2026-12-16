@@ -221,7 +221,7 @@ def test_predefined_query_handler():
         )
 
         assert (
-            500
+            400
             == cluster.instance.http_request(
                 "test_predefined_handler_get?max_threads=1",
                 method="GET",
