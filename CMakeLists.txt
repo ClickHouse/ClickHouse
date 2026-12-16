@@ -576,9 +576,9 @@ elseif (OS_WINDOWS)
     # separate file. A crash therefore symbolizes to module and offset rather than to file and line.
     set (DEBUG_INFO_FLAGS "-g0")
 elseif (ENABLE_FUZZING)
-    # Every fuzzer links its own copy of the debug info, and the reports need only line tables and
-    # function names. -fdebug-info-for-profiling keeps the linkage names that -g1 drops.
-    set (DEBUG_INFO_FLAGS "-g1 -fdebug-info-for-profiling")
+    # Every fuzzer links its own copy of the debug info, and sanitizer and libFuzzer reports need
+    # only the line tables.
+    set (DEBUG_INFO_FLAGS "-g1")
 endif()
 
 # OMIT_HEAVY_DEBUG_SYMBOLS gives the heavy targets -g1, which comes after the build type's flags. In a build
