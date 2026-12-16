@@ -21,6 +21,10 @@ ALTER TABLE t_codec MODIFY SETTING default_compression_codec = 'FPC'; -- { serve
 ALTER TABLE t_codec MODIFY SETTING default_compression_codec = 'GCD, LZ4'; -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_codec MODIFY TTL d + INTERVAL 1 SECOND RECOMPRESS CODEC(ALP); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_codec MODIFY TTL d + INTERVAL 1 SECOND RECOMPRESS CODEC(T64, LZ4); -- { serverError BAD_ARGUMENTS }
+-- Of several assignments the last one is in effect, so it is the one checked.
+ALTER TABLE t_codec MODIFY SETTING default_compression_codec = 'LZ4', default_compression_codec = 'FPC'; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_codec MODIFY SETTING default_compression_codec = 'FPC', default_compression_codec = 'LZ4';
+SELECT create_table_query LIKE '%default_compression_codec = \'LZ4\'%' FROM system.tables WHERE database = currentDatabase() AND name = 't_codec';
 
 -- The values of Dynamic and JSON get their data types at insert.
 CREATE TABLE t_codec_dynamic (c Dynamic CODEC(T64, LZ4)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }

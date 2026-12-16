@@ -7102,33 +7102,36 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
     /// defaults (`changeSettings` rebuilds from `getDefaultSettings`), so a config default carrying a
     /// gated codec must not re-enter the table without the session opting in. The CREATE-time
     /// counterpart of this check lives in `registerStorageMergeTree`.
+    /// A changed setting is checked with the value it has after all commands: of several assignments, the last one is in effect.
     std::unique_ptr<MergeTreeSettings> default_settings;
-    for (const auto & command : commands)
+    const ASTPtr new_settings_ast = new_metadata.getSettingsChanges();
+    const SettingsChanges * new_settings_changes = new_settings_ast ? &new_settings_ast->as<const ASTSetQuery &>().changes : nullptr;
+    for (const auto * setting_name : {"marks_compression_codec", "primary_key_compression_codec", "default_compression_codec"})
     {
-        if (command.type != AlterCommand::MODIFY_SETTING && command.type != AlterCommand::RESET_SETTING)
+        const bool is_changed = std::any_of(commands.begin(), commands.end(), [&](const AlterCommand & command)
+        {
+            return (command.type == AlterCommand::MODIFY_SETTING && command.settings_changes.tryGet(setting_name))
+                || (command.type == AlterCommand::RESET_SETTING && command.settings_resets.contains(setting_name));
+        });
+        if (!is_changed)
             continue;
 
-        for (const auto * setting_name : {"marks_compression_codec", "primary_key_compression_codec", "default_compression_codec"})
+        String codec;
+        if (const Field * value = new_settings_changes ? new_settings_changes->tryGet(setting_name) : nullptr)
         {
-            String codec;
-            if (command.type == AlterCommand::MODIFY_SETTING)
-            {
-                Field value;
-                if (command.settings_changes.tryGet(setting_name, value))
-                    codec = value.safeGet<String>();
-            }
-            else if (command.settings_resets.contains(setting_name))
-            {
-                if (!default_settings)
-                    default_settings = getDefaultSettings();
-                codec = default_settings->get(setting_name).safeGet<String>();
-            }
-
-            if (!codec.empty())
-                CompressionCodecFactory::instance().validateCodecString(
-                    codec, is_initial_alter ? CodecValidationSettings(settings) : CodecValidationSettings::trusted(),
-                    /*reject_type_specific_codecs=*/ std::string_view(setting_name) == "default_compression_codec");
+            codec = value->safeGet<String>();
         }
+        else
+        {
+            if (!default_settings)
+                default_settings = getDefaultSettings();
+            codec = default_settings->get(setting_name).safeGet<String>();
+        }
+
+        if (!codec.empty())
+            CompressionCodecFactory::instance().validateCodecString(
+                codec, is_initial_alter ? CodecValidationSettings(settings) : CodecValidationSettings::trusted(),
+                /*reject_type_specific_codecs=*/ std::string_view(setting_name) == "default_compression_codec");
     }
 
     auto [auto_statistics_types, statistics_changed] = getNewImplicitStatisticsTypes(new_metadata, *settings_from_storage);
