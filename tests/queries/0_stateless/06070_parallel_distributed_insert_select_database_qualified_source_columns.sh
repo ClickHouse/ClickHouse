@@ -64,6 +64,39 @@ $CLICKHOUSE_CLIENT -q "
 $CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT multi_src_dist.x FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
 $CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(x)) FROM dst_local"
 
+# A lambda argument named like the source table keeps the parallel mode when the destination has no sharding key
+$CLICKHOUSE_CLIENT -q "INSERT INTO multi_dst_dist SELECT arraySum(arrayMap(multi_src_dist -> multi_src_dist.x, [tuple(42) :: Tuple(x UInt64)])) FROM multi_src_dist SETTINGS parallel_distributed_insert_select = 2, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
+$CLICKHOUSE_CLIENT -q "SELECT arraySort(groupArray(x)) FROM dst_local"
+$CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+
+# A column named like the source table does not change what the qualifier means
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE shadow_local (x UInt64, shadow_dist UInt64) ENGINE = Memory;
+    CREATE TABLE shadow_dist AS shadow_local ENGINE = Remote('127.0.0.1', currentDatabase(), shadow_local);
+    INSERT INTO shadow_local VALUES (1, 42);
+"
+
+for mode in 0 1 2
+do
+    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT shadow_dist.x FROM shadow_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1"
+    $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
+    $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+done
+
+# Mutually recursive functions end in an exception
+$CLICKHOUSE_CLIENT -q "
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_cycle_f AS () -> ${CLICKHOUSE_DATABASE}_cycle_g();
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_cycle_g AS () -> ${CLICKHOUSE_DATABASE}_cycle_f();
+"
+$CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT ${CLICKHOUSE_DATABASE}_cycle_f() FROM src_dist SETTINGS parallel_distributed_insert_select = 2, distributed_foreground_insert = 1" 2>&1 | grep -q "Code: " && echo 'recursion rejected'
+
+$CLICKHOUSE_CLIENT -q "
+    DROP FUNCTION ${CLICKHOUSE_DATABASE}_cycle_f;
+    DROP FUNCTION ${CLICKHOUSE_DATABASE}_cycle_g;
+    DROP TABLE shadow_dist;
+    DROP TABLE shadow_local;
+"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE multi_dst_dist;
     DROP TABLE multi_src_dist;

@@ -147,6 +147,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <unordered_set>
 
 namespace fs = std::filesystem;
 
@@ -1389,7 +1390,7 @@ namespace
 /// Whether the query names the source table as a qualifier (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`),
 /// also inside the body of a SQL user defined function. The shard reads the source by its remote name,
 /// so such a qualifier would not resolve there, with or without an alias on the source.
-bool hasSourceQualifier(const ASTPtr & ast, const String & database, const String & table)
+bool hasSourceQualifier(const ASTPtr & ast, const String & database, const String & table, std::unordered_set<String> & visited_functions)
 {
     if (!ast)
         return false;
@@ -1434,13 +1435,15 @@ bool hasSourceQualifier(const ASTPtr & ast, const String & database, const Strin
     }
     else if (const auto * function = ast->as<ASTFunction>())
     {
-        if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-            if (const auto * create_function = user_defined_function->as<ASTCreateSQLFunctionQuery>();
-                create_function && hasSourceQualifier(create_function->function_core, database, table))
-                return true;
+        if (visited_functions.insert(function->name).second)
+            if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
+                if (const auto * create_function = user_defined_function->as<ASTCreateSQLFunctionQuery>();
+                    create_function && hasSourceQualifier(create_function->function_core, database, table, visited_functions))
+                    return true;
     }
 
-    return std::any_of(ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return hasSourceQualifier(child, database, table); });
+    return std::any_of(
+        ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return hasSourceQualifier(child, database, table, visited_functions); });
 }
 
 }
@@ -1463,12 +1466,18 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
     {
         const DatabaseAndTableWithAlias source_name(*source);
         /// A qualifier naming the Distributed table does not exist on the shard, so run the query without the parallel mode.
-        /// A column named like the table keeps the parallel mode, where such a qualifier already resolved to that column.
-        if (!src_distributed.getInMemoryMetadataPtr()->getColumns().has(source_name.table)
+        /// Skip that when the regular insert cannot write to this table: the parallel mode then stays as it was.
+        const auto cluster = getCluster();
+        const bool regular_insert_possible = !remote_table_function_ptr
+            && (settings[Setting::insert_shard_id] || settings[Setting::insert_distributed_one_random_shard] || has_sharding_key
+                || cluster->getLocalShardCount() + cluster->getRemoteShardCount() < 2);
+        std::unordered_set<String> visited_functions;
+        if (regular_insert_possible
             && hasSourceQualifier(
                 select->clone(),
                 source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
-                source_name.table))
+                source_name.table,
+                visited_functions))
             return {};
     }
 
