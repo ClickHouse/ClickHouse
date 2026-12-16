@@ -1731,7 +1731,7 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
-/// a merge can change the layout of a dynamic column, and a sorting key over that layout changes with it
+/// a merge changes the layout of a dynamic column, so a key over the layout changes too
 static bool sortingKeyReadsDynamicColumn(const ProjectionDescription & projection)
 {
     return std::ranges::any_of(
