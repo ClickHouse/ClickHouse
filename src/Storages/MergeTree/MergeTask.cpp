@@ -23,6 +23,7 @@
 #include <Interpreters/createSubcolumnsExtractionActions.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTSelectQuery.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -1731,6 +1732,32 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
+static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+        return columns.hasPhysical(identifier->name());
+
+    return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns); });
+}
+
+/// a merge keeps the values of stored columns, so the rows that stay still pass such a filter
+static bool keepsRowsOfFilteredProjection(const ProjectionDescription & projection, const ColumnsDescription & columns)
+{
+    const auto & select = projection.query_ast->as<ASTSelectQuery &>();
+    return std::ranges::all_of(select.children, [&](const ASTPtr & clause)
+    {
+        if (clause != select.select())
+            return readsOnlyStoredColumns(*clause, columns);
+
+        /// the plain parent offset is the one value that the merge maps
+        return std::ranges::all_of(clause->children, [&](const ASTPtr & item)
+        {
+            const auto * identifier = item->as<ASTIdentifier>();
+            return (identifier && identifier->name() == "_part_offset") || readsOnlyStoredColumns(*item, columns);
+        });
+    });
+}
+
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && columns.hasAlias(identifier->name()))
@@ -1910,7 +1937,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_number
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
-            && !projection.where_clause_ast
+            && (!projection.where_clause_ast || keepsRowsOfFilteredProjection(projection, global_ctx->metadata_snapshot->getColumns()))
             && !some_source_column_expired
             && global_ctx->metadata_snapshot->hasSortingKey();
 
