@@ -422,16 +422,11 @@ namespace
     }
 #endif
 
-    String getPageCachePathForObjectStorage(
-        const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
+    /// The identity of a `Web` object for the caches. Its path is relative to the base URLs, and the response can depend on
+    /// the headers (e.g. credentials), so both are part of it: the same path with the same `ETag` from another origin or
+    /// for another user can have different contents.
+    String getWebObjectIdentity(const RelativePathWithMetadata & object_info, const WebObjectStorage & web_object_storage)
     {
-        if (object_storage->getType() != ObjectStorageType::Web)
-            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
-
-        /// The path of a `Web` object is relative to the base URLs, and the response can depend on the headers
-        /// (e.g. credentials), so both are part of the key: the same path with the same `ETag` from another origin
-        /// or for another user can have different contents.
-        const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
         const auto & url_shards = web_object_storage.getURLShards();
 
         SipHash hash;
@@ -475,6 +470,14 @@ namespace
         }
 
         return fmt::format("web:{}:{}", toString(hash.get128()), object_info.getPath());
+    }
+
+    String getPageCachePathForObjectStorage(
+        const RelativePathWithMetadata & object_info, const ObjectStoragePtr & object_storage, const String & credentials_identity)
+    {
+        if (object_storage->getType() != ObjectStorageType::Web)
+            return fmt::format("s3:{}:{}:{}", getObjectStorageHash(*object_storage), credentials_identity, object_info.getPath());
+        return getWebObjectIdentity(object_info, assert_cast<const WebObjectStorage &>(*object_storage));
     }
 }
 
@@ -2687,9 +2690,11 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             /// The relative path alone does not identify the object: another bucket, container or
             /// endpoint can have an object with the same key and version token. An object that
             /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
-            if (object_storage->getType() != ObjectStorageType::Web
-                || !webObjectHasSeveralURLs(*object_with_metadata, assert_cast<const WebObjectStorage &>(*object_storage)))
+            if (object_storage->getType() != ObjectStorageType::Web)
                 object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
+            else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
+                     !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
+                object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
             /// The metadata from a listing proves only the permission to list the objects, not to read them.
             auto credentials_identity = getCredentialsIdentity(*object_storage);
             if (!credentials_identity && object_read_authorized)

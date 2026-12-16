@@ -207,9 +207,8 @@ struct RelativePathWithMetadata
     std::optional<String> path_for_glob_matching;
     std::optional<String> path_for_deduplication;
     bool derive_file_name_from_url_path = false;
-    /// The path that identifies the object among all storages, see
-    /// `StorageObjectStorageSource::getUniqueStoragePathIdentifier`. The columns cache and the Vortex
-    /// metadata cache are not used for an object without it.
+    /// The path that identifies the object among all storages, see `StorageObjectStorageSource::getUniqueStoragePathIdentifier`
+    /// and `getWebObjectIdentity`. The columns cache and the Vortex metadata cache are not used for an object without it.
     std::optional<String> path_for_content_cache;
     /// The identity of the credentials of the read, empty if the server reads with its own permissions or if a request
     /// with the credentials has authorized the read. A hit of the Vortex metadata cache sends no request, and a reader
