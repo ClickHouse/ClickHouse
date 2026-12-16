@@ -5,13 +5,14 @@
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 
 #include <Common/ObjectStorageKeyGenerator.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/SharedMutex.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
-#include <map>
 #include <mutex>
 #include <optional>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace DB
 {
@@ -105,8 +106,10 @@ private:
         explicit FileEntry(std::shared_ptr<BlobGroup> blob_group_) : blob_group(std::move(blob_group_)) {}
     };
 
-    using Files = std::unordered_map<std::string, FileEntry>;
-    using Directories = std::map<std::string, Poco::Timestamp>;
+    /// The containers of the long-lived state (and of the transaction journal) enforce the memory limit, so that
+    /// a workload with many small files fails with `MEMORY_LIMIT_EXCEEDED` instead of growing past the limit.
+    using Files = UnorderedMapWithMemoryTracking<std::string, FileEntry>;
+    using Directories = MapWithMemoryTracking<std::string, Poco::Timestamp>;
 
     FileEntry * findFile(const std::string & path) const;
 
@@ -170,7 +173,7 @@ public:
 private:
     /// Each deferred operation captures what to do on commit.
     using Operation = std::function<void()>;
-    std::vector<Operation> operations;
+    VectorWithMemoryTracking<Operation> operations;
     StoredObjects objects_to_remove;
 
     /// Operation-level rollback journal. Each operation records, before mutating,
@@ -206,13 +209,13 @@ private:
         std::shared_ptr<MetadataStorageInMemory::BlobGroup> alive;
         MetadataStorageInMemory::BlobGroup snapshot;
     };
-    std::unordered_map<MetadataStorageInMemory::BlobGroup *, BlobGroupSnapshot> blob_group_undo;
+    UnorderedMapWithMemoryTracking<MetadataStorageInMemory::BlobGroup *, BlobGroupSnapshot> blob_group_undo;
     /// Pre-mutation timestamp of every directory that existed before the transaction started and
     /// was touched by it (rollback restores the directory entry with its original mtime). Same
     /// type as `MetadataStorageInMemory::directories`, so `rollback` can transfer its nodes there.
     MetadataStorageInMemory::Directories dirs_undo;
     /// Every touched directory that did not exist before the transaction started (rollback: erase).
-    std::unordered_set<std::string> dirs_undo_absent;
+    UnorderedSetWithMemoryTracking<std::string> dirs_undo_absent;
 
     MetadataStorageInMemory & metadata_storage;
 };

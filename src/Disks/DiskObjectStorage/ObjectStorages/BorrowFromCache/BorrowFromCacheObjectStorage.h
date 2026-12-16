@@ -4,8 +4,9 @@
 #include <Interpreters/FileCache/FileCache_fwd.h>
 #include <Interpreters/FileCache/FileSegment.h>
 
+#include <Common/UnorderedMapWithMemoryTracking.h>
+
 #include <mutex>
-#include <unordered_map>
 
 namespace DB
 {
@@ -114,7 +115,7 @@ private:
     mutable FileCachePtr file_cache;
 
     mutable std::mutex mutex;
-    mutable std::unordered_map<std::string, SegmentEntry> entries;
+    mutable UnorderedMapWithMemoryTracking<std::string, SegmentEntry> entries;
     /// The number of `startup` calls not matched by `shutdown` yet. Guarded by `mutex`.
     size_t started_users = 0;
 
