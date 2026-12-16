@@ -27,7 +27,7 @@ from ci.jobs.scripts.create_release import GIT_PREFIX, GITHUB_REPOSITORY
 REPO_PATH = Utils.cwd()
 
 RELEASE_INFO_FILE = "/tmp/release_info.json"
-TEST_BRANCH = "master_test"
+TEST_BRANCH = "master"
 TYPO_FILE = "docs/changelogs/archive/v21.6.1.6891-prestable.md"
 
 
