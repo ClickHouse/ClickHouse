@@ -4308,9 +4308,6 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
             if (ParserKeyword(Keyword::AND).checkWithoutMoving(pos, stub)
                 || ParserKeyword(Keyword::OR).checkWithoutMoving(pos, stub)
-                || ParserKeyword(Keyword::DIV).checkWithoutMoving(pos, stub)
-                || ParserKeyword(Keyword::MOD).checkWithoutMoving(pos, stub)
-                || ParserKeyword(Keyword::AT).checkWithoutMoving(pos, stub)
                 || ParserKeyword(Keyword::LIKE).checkWithoutMoving(pos, stub)
                 || ParserKeyword(Keyword::ILIKE).checkWithoutMoving(pos, stub)
                 || ParserKeyword(Keyword::NOT_LIKE).checkWithoutMoving(pos, stub)
@@ -4336,13 +4333,10 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
 
             switch (pos->type)
             {
-                case TokenType::Plus:
-                case TokenType::Minus:
                 case TokenType::Asterisk:
                 case TokenType::Slash:
                 case TokenType::Percent:
                 case TokenType::Dot:
-                case TokenType::OpeningSquareBracket:
                 case TokenType::DoubleColon:
                 case TokenType::Concatenation:
                 case TokenType::PipeMark:
@@ -4355,6 +4349,7 @@ Action ParserExpressionImpl::tryParseOperator(Layers & layers, IParser::Pos & po
                 case TokenType::ClosingRoundBracket:
                 case TokenType::Comma:
                 case TokenType::Semicolon:
+                case TokenType::Spaceship:
                     return true;
                 default:
                     return false;

@@ -127,9 +127,17 @@ A *custom* escape character must be followed by a special character of the predi
 The `ESCAPE` clause can also be combined with the `SOME` / `ALL` array quantifier described [below](#some-all-on-arrays), for example `'a%b' SIMILAR TO SOME(['a#%b', 'z%']) ESCAPE '#'`.
 
 ### BETWEEN function {#between-function}
-`a BETWEEN b AND c` – The same as `a >= b AND a <= c`.
+`a BETWEEN [ASYMMETRIC] b AND c` – The same as `a >= b AND a <= c`.
 
-`a NOT BETWEEN b AND c` – The same as `a < b OR a > c`.
+`a NOT BETWEEN [ASYMMETRIC] b AND c` – The same as `a < b OR a > c`.
+
+`a BETWEEN SYMMETRIC b AND c` – True when `a` is between `b` and `c` inclusive regardless of bound order (since version 27.1).
+
+`a NOT BETWEEN SYMMETRIC b AND c` – Logical negation of `a BETWEEN SYMMETRIC b AND c` (since version 27.1).
+
+<Note>
+If you have a column or function named `symmetric` or `asymmetric` in an ambiguous position after `BETWEEN` (e.g., `x BETWEEN `symmetric` - 1 AND 10`), quote it with backticks.
+</Note>
 
 ### is not distinct from operator (`<=>`) {#is-not-distinct-from}
 

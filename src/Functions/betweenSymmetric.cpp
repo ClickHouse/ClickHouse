@@ -125,7 +125,7 @@ Returns `NULL` when comparisons evaluate to `NULL`.
     FunctionDocumentation::Examples examples = {
         {"Reversed bounds", "SELECT betweenSymmetric(5, 10, 1);", "1"}
     };
-    FunctionDocumentation::IntroducedIn introduced_in = {26, 12};
+    FunctionDocumentation::IntroducedIn introduced_in = {27, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Comparison;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 

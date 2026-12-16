@@ -85,8 +85,12 @@ SELECT nan BETWEEN SYMMETRIC 1.0 AND NULL;                                   -- 
 
 -- 15. Identifier lookahead with word operators & subtraction
 SELECT true BETWEEN symmetric LIKE 'x%' AND true FROM (SELECT 'xyz' AS symmetric); -- 1
-SELECT 5 BETWEEN symmetric - 1 AND 10 FROM (SELECT 6 AS symmetric);                -- 1
-SELECT now() BETWEEN symmetric AT LOCAL AND now() + INTERVAL 1 HOUR FROM (SELECT now() - INTERVAL 1 HOUR AS symmetric); -- 1
+SELECT 5 BETWEEN `symmetric` - 1 AND 10 FROM (SELECT 6 AS symmetric);                   -- 1
+SELECT 1 BETWEEN symmetric <=> 1 AND 2 FROM (SELECT 1 AS symmetric);                      -- 1
+SELECT 0 BETWEEN SYMMETRIC -5 AND 5;                                                      -- 1
+SELECT 0 NOT BETWEEN SYMMETRIC -5 AND 5;                                                  -- 0
+SELECT 5 BETWEEN SYMMETRIC at AND 1 FROM (SELECT 10 AS at);                               -- 1
+SELECT [2] BETWEEN SYMMETRIC [3] AND [1];                                                 -- 1
 
 -- 16. MergeTree primary-key pruning with force_primary_key = 1
 CREATE TABLE t_between_pk (id UInt32) ENGINE = MergeTree ORDER BY id;
@@ -100,3 +104,9 @@ CREATE TABLE t_between_date (d Date) ENGINE = MergeTree ORDER BY d;
 INSERT INTO t_between_date VALUES ('2026-01-01'), ('2026-01-02'), ('2026-01-03'), ('2026-01-04');
 SELECT d FROM t_between_date WHERE d BETWEEN SYMMETRIC toDate('2026-01-03') AND toDateTime('2026-01-01 00:00:00', 'UTC') ORDER BY d;
 DROP TABLE t_between_date;
+
+-- 18. Date PK & partition pruning with force_primary_key / force_index_by_date
+CREATE TABLE t_between_part (d Date) ENGINE = MergeTree PARTITION BY toYYYYMM(d) ORDER BY d;
+INSERT INTO t_between_part VALUES ('2026-01-15'), ('2026-02-15'), ('2026-03-15'), ('2026-04-15');
+SELECT d FROM t_between_part WHERE d BETWEEN SYMMETRIC '2026-03-31' AND '2026-01-01' ORDER BY d SETTINGS force_primary_key = 1, force_index_by_date = 1;
+DROP TABLE t_between_part;
