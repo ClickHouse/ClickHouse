@@ -175,7 +175,7 @@ TEST(ReplicatedMergeTreeTableMetadataCompare, NormalizeImplicitIndicesUsesAutoma
     tryRegisterAggregateFunctions();
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("x", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("x", make_intrusive<DataTypeUInt64>()));
 
     MetadataFields fields;
     /// The canonical implicit definition as an older replica would have written it: the index type
@@ -285,8 +285,8 @@ TEST(ReplicatedMergeTreeTableMetadataCompare, ReverseSortingKeyDiffIsApplicable)
     VirtualColumnsDescription virtuals;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("b", std::make_shared<DataTypeUInt64>()));
-    columns.add(ColumnDescription("c", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("b", make_intrusive<DataTypeUInt64>()));
+    columns.add(ColumnDescription("c", make_intrusive<DataTypeUInt64>()));
 
     StorageInMemoryMetadata old_metadata;
     old_metadata.columns = columns;
@@ -319,8 +319,8 @@ TEST(ReplicatedMergeTreeTableMetadataCompare, ParenthesizedKeyFromOldLeaderIsApp
     VirtualColumnsDescription virtuals;
 
     ColumnsDescription columns;
-    columns.add(ColumnDescription("b", std::make_shared<DataTypeUInt64>()));
-    columns.add(ColumnDescription("c", std::make_shared<DataTypeUInt64>()));
+    columns.add(ColumnDescription("b", make_intrusive<DataTypeUInt64>()));
+    columns.add(ColumnDescription("c", make_intrusive<DataTypeUInt64>()));
 
     StorageInMemoryMetadata old_metadata;
     old_metadata.columns = columns;
