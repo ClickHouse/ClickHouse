@@ -88,13 +88,15 @@ SELECT 'condition in the shard query';
 -- database and not the initiator's, so the copies of this test that run beside each other are told apart
 -- by the database inside the shipped text; `clickhouse-test` makes those names all of one length, so no
 -- one of them is a part of another.
+-- Only the shapes' own comments: in a `Replicated` database the replayed DDL of this file is a secondary
+-- query too, and carries the runner's comment, which also starts with `06196_`.
 SELECT
     replaceRegexpOne(log_comment, '^06196_\\d+_', '') AS shape,
     max(countSubstrings(query, 'HAVING') > 0) AS condition_in_shard_query
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM start_ts_push_refusal)
   AND NOT is_initial_query AND type = 'QueryFinish'
-  AND log_comment LIKE '06196_%' AND position(query, currentDatabase()) > 0
+  AND match(log_comment, '^06196_\\d+_') AND position(query, currentDatabase()) > 0
 GROUP BY log_comment, shape
 ORDER BY log_comment;
 
