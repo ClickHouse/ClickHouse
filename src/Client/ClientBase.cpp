@@ -48,6 +48,7 @@
 #include <Common/NetException.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Common/quoteString.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/SignalHandlers.h>
 #include <Common/tryGetFileNameByFileDescriptor.h>
 #include <Columns/ColumnString.h>
@@ -6466,6 +6467,7 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
     for (const auto & source : implicit_sources)
         check_stored_expressions(source.database, source.table, " (which the query reads without naming it)");
 
+    SetWithMemoryTracking<String> column_grant_scopes;
     for (const auto & reference : tables)
     {
         String database = reference.database;
@@ -6484,6 +6486,7 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
                         reference.table,
                         it->second);
                 check_stored_expressions("", reference.table);
+                column_grant_scopes.insert(backQuote(reference.table));
 
                 /// Most statements resolve an unqualified name to the temporary table first, but not
                 /// all: `SHOW CREATE VIEW`, `EXISTS TABLE` and `EXISTS VIEW` resolve it to a table of
@@ -6580,11 +6583,31 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
                 table_it->second);
 
         check_stored_expressions(database, reference.table);
+        column_grant_scopes.insert(fmt::format("{}.{}", backQuote(database), backQuote(reference.table)));
     }
 
     checkFunctionsForAIReadOnlyTool(Strings(stored_expression_functions.begin(), stored_expression_functions.end()));
     checkTableFunctionsForAIReadOnlyTool(
         Strings(stored_expression_table_functions.begin(), stored_expression_table_functions.end()));
+
+    /// `system.columns` hides the columns the user may not show, so the expressions above are complete only with `SHOW
+    /// COLUMNS` on each whole table; for a temporary table both check a table of that name in the current database.
+    if (!column_grant_scopes.empty())
+    {
+        const Block granted = materializeBlock(fetchInternalQueryResult(
+            fmt::format("CHECK GRANT SHOW COLUMNS ON {}", fmt::join(column_grant_scopes, ", SHOW COLUMNS ON ")),
+            {}, /*from_ai_agent=*/ true));
+        if (granted.rows() != 1 || granted.columns() != 1)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected result of the column grant check of the AI agent");
+        if (granted.getByPosition(0).column->getUInt(0) == 0)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The read-only tool cannot see every column expression the server evaluates for this query: "
+                "`system.columns` lists only the columns the user may show, and showing all of them takes the "
+                "`SHOW COLUMNS` grant on the whole of each table the query reads ({}), which the user lacks on at "
+                "least one of them. Use the run_query tool for this query",
+                fmt::join(column_grant_scopes, ", "));
+    }
 }
 
 String ClientBase::queryTextForAIContext(std::string_view query, const ASTPtr & parsed_query)

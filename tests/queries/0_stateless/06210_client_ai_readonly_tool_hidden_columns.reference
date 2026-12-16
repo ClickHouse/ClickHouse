@@ -1,0 +1,20 @@
+col policy_on_hidden_alias: BLOCKED (show-columns)
+col alias_chain: BLOCKED (show-columns)
+col hidden_plain_alias: BLOCKED (show-columns)
+col temporary_hidden_alias: BLOCKED (show-columns)
+col temporary_plain_alias: BLOCKED (show-columns)
+tbl policy_on_hidden_alias: BLOCKED (file)
+tbl alias_chain: BLOCKED (file)
+tbl hidden_plain_alias: OK
+tbl temporary_hidden_alias: BLOCKED (show-columns)
+tbl temporary_plain_alias: BLOCKED (show-columns)
+showcol policy_on_hidden_alias: BLOCKED (file)
+showcol alias_chain: BLOCKED (file)
+showcol hidden_plain_alias: OK
+showcol temporary_hidden_alias: BLOCKED (show-columns)
+showcol temporary_plain_alias: BLOCKED (show-columns)
+dbsel policy_on_hidden_alias: BLOCKED (file)
+dbsel alias_chain: BLOCKED (file)
+dbsel hidden_plain_alias: OK
+dbsel temporary_hidden_alias: BLOCKED (file)
+dbsel temporary_plain_alias: OK

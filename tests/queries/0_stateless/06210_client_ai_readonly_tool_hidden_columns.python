@@ -1,0 +1,308 @@
+# The read-only tool checks the `ALIAS`, `DEFAULT` and `MATERIALIZED` expressions the server evaluates
+# when a table is read, and reads them from `system.columns`. That table lists only the columns the
+# user may `SHOW`: with a grant on some columns of a table, the others are hidden, and so are the
+# columns of a temporary table when the user may not show a table of that name in the current
+# database. The server still evaluates a hidden column when a row policy filter names it, or when a
+# column the query reads is an `ALIAS` of it, so the tool ran such a query without a confirmation
+# while the server called `file`.
+#
+# One session per user. Each creates two temporary tables, then makes the same five tool calls: a
+# table with a policy over a hidden `ALIAS` column, a visible `ALIAS` of a hidden one, a table whose
+# only hidden column is harmless, and the two temporary tables.
+import json
+import os
+import pty
+import select
+import shlex
+import signal
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+
+TIMEOUT_SECONDS = 120
+
+# How long a client may take to end after its terminal was closed, before it is killed.
+TEARDOWN_SECONDS = 30
+
+# `clickhouse-test` prints this file when the test fails, and it names it after the test case -
+# the `.sh` wrapper - not after this script.
+DEBUG_LOG = os.path.join(
+    os.environ["CLICKHOUSE_TMP"],
+    os.path.basename(os.path.abspath(__file__)).removesuffix(".python") + ".sh.debuglog",
+)
+
+# Set when the pseudo-terminal reaches end of file: the client is gone.
+client_gone = False
+
+FINAL_ANSWER = "MOCK-DONE"
+
+DATABASE = os.environ["CLICKHOUSE_DATABASE"]
+VARIANTS = os.environ["CLICKHOUSE_AI_TEST_VARIANTS"].split()
+
+SETUP = [
+    "CREATE TEMPORARY TABLE tt_file (x UInt32, z UInt8 ALIAS length(file(toString(x), '')) >= 0) ENGINE = Memory AS SELECT 1",
+    "CREATE TEMPORARY TABLE tt_plain (x UInt32, y UInt32 ALIAS x + 1) ENGINE = Memory AS SELECT 1",
+]
+
+CASES = [
+    ("policy_on_hidden_alias", f"SELECT count() FROM {DATABASE}.t_alias"),
+    ("alias_chain", f"SELECT y FROM {DATABASE}.t_chain"),
+    ("hidden_plain_alias", f"SELECT x FROM {DATABASE}.t_safe"),
+    ("temporary_hidden_alias", "SELECT count() FROM tt_file WHERE z"),
+    ("temporary_plain_alias", "SELECT y FROM tt_plain"),
+]
+
+# Why the tool refused, by a part of its message that only that refusal has, checked in this order:
+# an expression calls `file`, the user cannot read `system.row_policies` at all, the user cannot see
+# every row policy, the user cannot see every column.
+REASONS = [
+    ("file", "function `file`"),
+    ("no-access", "ON system.row_policies"),
+    ("show-row-policies", "`SHOW ROW POLICIES` grant"),
+    ("show-columns", "`SHOW COLUMNS` grant"),
+]
+
+last_request = {}
+
+
+class Handler(BaseHTTPRequestHandler):
+    """A mock OpenAI-compatible provider. It answers with one `run_readonly_query` tool call per
+    case, in order, and finishes the turn with a plain text message."""
+
+    def do_POST(self):
+        length = int(self.headers.get("Content-Length", 0))
+        request = json.loads(self.rfile.read(length))
+        last_request["value"] = request
+
+        # The number of tool results already in the history is the number of calls made so far.
+        index = sum(1 for m in request["messages"] if m.get("role") == "tool")
+
+        if index < len(CASES):
+            name, query = CASES[index]
+            message = {
+                "role": "assistant",
+                "content": None,
+                "tool_calls": [
+                    {
+                        "id": f"call_{name}",
+                        "type": "function",
+                        "function": {"name": "run_readonly_query", "arguments": json.dumps({"query": query})},
+                    }
+                ],
+            }
+            finish_reason = "tool_calls"
+        else:
+            message = {"role": "assistant", "content": FINAL_ANSWER}
+            finish_reason = "stop"
+
+        body = json.dumps(
+            {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "created": 1,
+                "model": "gpt-4o",
+                "choices": [{"index": 0, "message": message, "finish_reason": finish_reason}],
+                "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+            }
+        ).encode()
+
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+def make_config(port):
+    """A client configuration that points the AI agent at the mock provider. The credentials come
+    from the configuration and not from the environment, so the agent does not ask for the
+    confirmation of using an API key found there."""
+    path = os.path.join(
+        os.environ["CLICKHOUSE_TMP"],
+        os.path.basename(os.path.abspath(__file__)).removesuffix(".python") + ".config.xml",
+    )
+    with open(path, "w") as f:
+        f.write(
+            "<clickhouse><ai>"
+            "<provider>openai</provider>"
+            "<api_key>mock-key</api_key>"
+            f"<base_url>http://127.0.0.1:{port}/v1</base_url>"
+            "<model>gpt-4o</model>"
+            f"<max_steps>{len(CASES) + 5}</max_steps>"
+            "</ai></clickhouse>"
+        )
+    return path
+
+
+def client_argv(config, user):
+    """The interactive client of the test environment, as `user`. The configuration file of the
+    environment is replaced by the one of the mock provider rather than added to it: the client
+    accepts one."""
+    argv = shlex.split(os.environ["CLICKHOUSE_CLIENT_BINARY"])
+    for option in shlex.split(os.environ["CLICKHOUSE_CLIENT_EXPECT_OPT"]):
+        if option.startswith("--config-file"):
+            continue
+        argv.append(option)
+    return argv + [f"--config-file={config}", f"--user={user}", "--history_file=/dev/null"]
+
+
+def drain(master, debug_log_fd, idle):
+    global client_gone
+    while True:
+        r, _, _ = select.select([master], [], [], idle)
+        if not r:
+            break
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            client_gone = True
+            break
+        if not chunk:
+            client_gone = True
+            break
+        debug_log_fd.write(repr(chunk) + "\n")
+        debug_log_fd.flush()
+
+
+def read_until(master, debug_log_fd, predicate, timeout):
+    global client_gone
+    output = ""
+    deadline = time.time() + timeout
+    while time.time() < deadline:
+        r, _, _ = select.select([master], [], [], 0.3)
+        if not r:
+            continue
+        try:
+            chunk = os.read(master, 65536)
+        except OSError:
+            client_gone = True
+            break
+        if not chunk:
+            client_gone = True
+            break
+        debug_log_fd.write(repr(chunk) + "\n")
+        debug_log_fd.flush()
+        output += chunk.decode(errors="replace")
+        if predicate(output):
+            return output
+    return output
+
+
+def report_client_if_gone(child_pid, variant):
+    """Print how the client ended if it is gone, so a client that died shows up in the diff of the
+    failure instead of leaving only unmet expectations behind."""
+    if not client_gone:
+        return
+    try:
+        _, status = os.waitpid(child_pid, os.WNOHANG)
+    except ChildProcessError:
+        print(f"{variant} client_gone: already reaped")
+        return
+    if os.WIFSIGNALED(status):
+        print(f"{variant} client_gone: killed by signal {os.WTERMSIG(status)}")
+    elif os.WIFEXITED(status):
+        print(f"{variant} client_gone: exited with code {os.WEXITSTATUS(status)}")
+    else:
+        print(f"{variant} client_gone: yes")
+
+
+def wait_for_client(child_pid):
+    """Wait for the client to end after its terminal was closed, and make sure it is gone."""
+    deadline = time.time() + TEARDOWN_SECONDS
+    while time.time() < deadline:
+        try:
+            reaped, _ = os.waitpid(child_pid, os.WNOHANG)
+        except ChildProcessError:
+            return
+        if reaped == child_pid:
+            return
+        time.sleep(0.05)
+    try:
+        os.kill(child_pid, signal.SIGKILL)
+        os.waitpid(child_pid, 0)
+    except (ChildProcessError, ProcessLookupError):
+        pass
+
+
+def collect(request_holder):
+    """The results of the tool calls of the request, keyed by the id of the call."""
+    results = {}
+    for message in request_holder.get("value", {}).get("messages", []):
+        if message.get("role") == "tool":
+            results[message.get("tool_call_id")] = str(message.get("content"))
+    return results
+
+
+def run_session(config, variant):
+    """Drive one interactive session as the user of `variant` and return the results of the tool calls
+    the agent made, keyed by the id of the call."""
+    global client_gone
+    client_gone = False
+    last_request.clear()
+
+    argv = client_argv(config, f"u_{variant}_{DATABASE}")
+    child_pid, master = pty.fork()
+    if child_pid == 0:
+        os.environ["TERM"] = "xterm"
+        # An API key in the environment would take precedence over the configured mock provider.
+        os.environ.pop("OPENAI_API_KEY", None)
+        os.environ.pop("ANTHROPIC_API_KEY", None)
+        os.execv(argv[0], argv)
+        return {}
+
+    debug_log_fd = open(DEBUG_LOG, "a")
+    try:
+        read_until(master, debug_log_fd, lambda o: ":)" in o, TIMEOUT_SECONDS)
+
+        # The temporary tables must be created in the session the agent runs in. Every statement
+        # waits for the timing line the client prints when a query is done: `replxx` submits what
+        # is already buffered as one statement, so typing ahead would merge them with the question.
+        for statement in SETUP:
+            os.write(master, statement.encode() + b"\n")
+            read_until(master, debug_log_fd, lambda o: "Elapsed:" in o, TIMEOUT_SECONDS)
+
+        os.write(master, b"? read the tables\n")
+        read_until(master, debug_log_fd, lambda o: FINAL_ANSWER in o, TIMEOUT_SECONDS)
+        report_client_if_gone(child_pid, variant)
+        return collect(last_request)
+    finally:
+        # After answering, the client is still in AI-chat mode, where a line is a question for the
+        # agent and not a command. Closing the terminal is what ends the client.
+        drain(master, debug_log_fd, 1.0)
+        os.close(master)
+        debug_log_fd.close()
+        wait_for_client(child_pid)
+
+
+def verdict(answer):
+    # The content of a tool message is the JSON the tool returned.
+    result = json.loads(answer)
+    if result.get("success"):
+        return "OK"
+    error = str(result.get("error", answer))
+    for reason, marker in REASONS:
+        if marker in error:
+            return f"BLOCKED ({reason})"
+    return f"BLOCKED (other) {error[:200]}"
+
+
+def main():
+    server = HTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    config = make_config(server.server_port)
+
+    try:
+        for variant in VARIANTS:
+            results = run_session(config, variant)
+            for name, _ in CASES:
+                answer = results.get(f"call_{name}")
+                print(f"{variant} {name}: {'NO RESULT' if answer is None else verdict(answer)}")
+    finally:
+        server.shutdown()
+
+
+if __name__ == "__main__":
+    main()
