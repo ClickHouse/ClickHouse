@@ -1949,7 +1949,9 @@ bool suppliesUsableCredentials(const Poco::JSON::Object::Ptr & entry_config, std
         if (const auto keys = azureSasTokenKeysForLocation(location))
             return std::any_of(keys->begin(), keys->end(), [&](const auto & key) { return hasNonEmptyString(entry_config, key); });
         return std::any_of(
-            entry_config->begin(), entry_config->end(), [](const auto & key_value) { return key_value.first.starts_with("adls.sas-token."); });
+            entry_config->begin(),
+            entry_config->end(),
+            [&](const auto & key_value) { return key_value.first.starts_with("adls.sas-token.") && hasNonEmptyString(entry_config, key_value.first); });
     }
     return false;
 }
@@ -2930,9 +2932,10 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
             String sas_token;
             if (const auto keys = azureSasTokenKeysForLocation(location))
             {
+                /// Skip empty values, as `suppliesUsableCredentials` does when it ranks the `storage-credentials` entries.
                 for (const auto & key : *keys)
                 {
-                    if (object->has(key))
+                    if (hasNonEmptyString(object, key))
                     {
                         sas_token = object->get(key).extract<String>();
                         LOG_DEBUG(log, "Found Azure SAS token with key: {}", key);
@@ -2947,7 +2950,7 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
                 object->getNames(names);
                 for (const auto & name : names)
                 {
-                    if (name.starts_with("adls.sas-token."))
+                    if (name.starts_with("adls.sas-token.") && hasNonEmptyString(object, name))
                     {
                         sas_token = object->get(name).extract<String>();
                         LOG_DEBUG(log, "Found Azure SAS token with key: {}", name);
