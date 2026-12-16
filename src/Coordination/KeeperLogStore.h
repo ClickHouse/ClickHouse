@@ -74,6 +74,9 @@ public:
 
     uint64_t last_durable_index() override;
 
+    /// Wait until all appended logs are durable, without requesting a flush (see `end_of_append_batch`)
+    void waitAllLogsDurable();
+
     /// Flush batch of appended entries
     void end_of_append_batch(uint64_t start_index, uint64_t count) override;
 

@@ -546,6 +546,8 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
         element.spilled_to_disk = std::move(counters.spilled_to_disk);
     }
 
+    element.stateless_worker_cluster = context_ptr->getStatelessWorkerClusterForQueryLog();
+
     addPrivilegesInfoToQueryLogElement(element, context_ptr);
 }
 
@@ -858,6 +860,20 @@ static void usedQuotaProfileEvents(
         normalized_query_hash,
         {counters.get(), remote_counters ? &*remote_counters : nullptr},
         /* check_exceeded = */ false);
+}
+
+/// Charges a query against the quota when it starts: counts it in `queries` and in `query_kind` (`query_selects` or
+/// `query_inserts`, if set), checks that neither these counters, nor `errors`, nor the quotas over profile events are
+/// exceeded, and tracks the per-normalized-query-hash limits. `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH`
+/// keyed quotas it charges the per-hash intervals, otherwise the shared session intervals, so this covers all key types.
+static void chargeQueryStartAgainstQuota(const EnabledQuota & quota, UInt64 normalized_query_hash, std::optional<QuotaType> query_kind)
+{
+    if (query_kind)
+        quota.usedForQuery(normalized_query_hash, *query_kind, 1);
+    quota.usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
+    quota.usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
+    quota.checkExceededProfileEvents(normalized_query_hash);
+    quota.usedPerNormalizedHash(normalized_query_hash);
 }
 
 /// Whether a query exempt from quotas (see `IInterpreter::ignoreQuota`) is charged against the quotas over profile events all the
@@ -2682,6 +2698,43 @@ static void checkQueryIsAllowedOnIntrospectionPort(const IAST & ast, const Conte
             ASTSystemQuery::typeToString(system_query->type));
 }
 
+bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDetails & result_details, bool throw_if_invalid)
+{
+    auto error = [&](FormatStringHelper<> message)
+    {
+        if (throw_if_invalid)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, std::move(message));
+        result_details.additional_headers.clear();
+        return false;
+    };
+
+    for (const auto & key_value : additional_http_headers)
+    {
+        if (key_value.getType() != Field::Types::Tuple
+            || key_value.safeGet<Tuple>().size() != 2)
+            return error("The value of the `http_response_headers` setting must be a Map");
+
+        if (key_value.safeGet<Tuple>().at(0).getType() != Field::Types::String)
+            return error("The keys of the `http_response_headers` setting must be Strings");
+
+        if (key_value.safeGet<Tuple>().at(1).getType() != Field::Types::String)
+            return error("The values of the `http_response_headers` setting must be Strings");
+
+        String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
+        String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
+
+        if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
+            return error("The keys of the `http_response_headers` setting must be valid HTTP header names");
+
+        if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
+            return error("The values of the `http_response_headers` setting cannot contain ASCII control characters");
+
+        if (!result_details.additional_headers.emplace(key, value).second)
+            return error("There are duplicate entries in the `http_response_headers` setting");
+    }
+    return true;
+}
+
 
 static BlockIO executeQueryImpl(
     const char * begin,
@@ -3167,11 +3220,6 @@ static BlockIO executeQueryImpl(
     /// Such a query is not charged against the quotas over profile events on failure either.
     bool quota_ignored = false;
 
-    /// A result read from the query result cache is not charged against the predefined quota counters, but
-    /// it is against the quotas over profile events: they are checked before the query and charged with
-    /// what reading the result has produced (network traffic, for example) at its end.
-    std::shared_ptr<const EnabledQuota> query_result_cache_hit_quota;
-
     try
     {
         if (auto txn = context->getCurrentTransaction())
@@ -3247,6 +3295,17 @@ static BlockIO executeQueryImpl(
                 const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
                 if (query_with_output && query_with_output->out_file)
                     context->setSetting("framing_output_format", String("None"));
+            }
+
+            if (client_interface == ClientInfo::Interface::HTTP && !internal)
+            {
+                const Map & headers = settings[Setting::http_response_headers].value;
+                /// A `SET` may repair an invalid value of the session: `InterpreterSetQuery` checks the new value.
+                const auto * set_query = out_ast->as<ASTSetQuery>();
+                const bool may_repair_session_value = set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)
+                    && context->hasSessionContext()
+                    && headers == context->getSessionContext()->getSettingsRef()[Setting::http_response_headers].value;
+                fillHTTPResponseHeaders(headers, result_details, /* throw_if_invalid= */ !may_repair_session_value);
             }
 
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
@@ -3526,15 +3585,7 @@ static BlockIO executeQueryImpl(
             if (quota)
             {
                 quota_checked = true;
-                /// Each governing quota is accounted appropriately: NORMALIZED_QUERY_HASH quotas
-                /// track against per-hash intervals, the rest against shared session intervals.
-                quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
-                quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
-                quota->checkExceededProfileEvents(normalized_query_hash);
-
-                /// Track per-normalized-query-hash quota limits (works for all key types).
-                quota->usedPerNormalizedHash(normalized_query_hash);
+                chargeQueryStartAgainstQuota(*quota, normalized_query_hash, QuotaType::QUERY_INSERTS);
             }
 
             /// Invoke HTTP 100-Continue callback after async insert quota checks are completed
@@ -3676,10 +3727,26 @@ static BlockIO executeQueryImpl(
                         /// A query exempt from quotas stays exempt when it is served from the cache (see
                         /// `QueryResultCache::Key::ignore_quota`).
                         quota_ignored = reader->entryIgnoresQuota();
+
+                        /// A result read from the query result cache is charged against the quota like the same `SELECT`
+                        /// executed without the cache. Only `SELECT` queries can use the cache, so a hit is a select query
+                        /// (and never an asynchronous insert, which charges the quota above). Since `quota` is set, the
+                        /// pipeline also charges the result rows and bytes and the execution time (see `setLimitsAndQuota`),
+                        /// and the quotas over profile events are charged at the end of the query.
+                        ///
+                        /// A hit reads no tables, so it is not charged `read_rows` and `read_bytes`. But a user who has
+                        /// exhausted them is rejected, as the same query executed without the cache would be on its first
+                        /// read, instead of being served cached results.
                         if (!quota_ignored)
-                            query_result_cache_hit_quota = context->getQuota();
-                        if (query_result_cache_hit_quota)
-                            query_result_cache_hit_quota->checkExceededProfileEvents(normalized_query_hash);
+                        {
+                            quota = context->getQuota();
+                            if (quota)
+                            {
+                                chargeQueryStartAgainstQuota(*quota, normalized_query_hash, QuotaType::QUERY_SELECTS);
+                                quota->checkExceededForQuery(normalized_query_hash, QuotaType::READ_ROWS);
+                                quota->checkExceededForQuery(normalized_query_hash, QuotaType::READ_BYTES);
+                            }
+                        }
 
                         /// Records `QueryCacheOnDiskHits` (for a hit on disk), `QueryCacheAgeSeconds`, and what reading the entry amounts
                         /// to (`QueryCacheReadRows`, `QueryCacheReadBytes`, `QueryCacheOnDiskReadBytes`).
@@ -3798,19 +3865,12 @@ static BlockIO executeQueryImpl(
                             || out_ast->as<ASTSelectWithUnionQuery>()
                             || is_executable_analyze;
 
-                        /// `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH` keyed
-                        /// quotas it charges the per-hash intervals, otherwise the shared session
-                        /// intervals. So a single set of calls covers all key types.
+                        std::optional<QuotaType> query_kind;
                         if (charge_as_select)
-                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_SELECTS, 1);
+                            query_kind = QuotaType::QUERY_SELECTS;
                         else if (out_ast->as<ASTInsertQuery>())
-                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
-                        quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                        quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
-                        quota->checkExceededProfileEvents(normalized_query_hash);
-
-                        /// Track per-normalized-query-hash quota limits (works for all key types).
-                        quota->usedPerNormalizedHash(normalized_query_hash);
+                            query_kind = QuotaType::QUERY_INSERTS;
+                        chargeQueryStartAgainstQuota(*quota, normalized_query_hash, query_kind);
                     }
                 }
 
@@ -4000,7 +4060,7 @@ static BlockIO executeQueryImpl(
             /// The quotas over profile events are charged once per query, on whichever of its terminal paths
             /// (finish, exception, cancellation) it reaches first.
             auto quota_profile_events_charged = std::make_shared<std::atomic_bool>(false);
-            auto profile_events_quota = quota ? quota : query_result_cache_hit_quota;
+            auto profile_events_quota = quota;
             if (!profile_events_quota && quota_ignored && chargesExemptQueryProfileEvents(context->getProcessListElement()))
                 profile_events_quota = context->getQuota();
 
@@ -5191,6 +5251,9 @@ void executeQuery(
     }
     catch (...)
     {
+        /// No custom headers on an error before execution: clear them before they are sent below.
+        result_details.additional_headers.clear();
+
         if (handle_exception_in_output_format)
         {
             update_format_on_exception_if_needed();
@@ -5215,35 +5278,6 @@ void executeQuery(
     /// settings, now that they are final, before the framing format is created and the pipeline is
     /// executed - so the queues match the framing decision and no queue captures packets nobody drains.
     syncFramingQueuesWithSettings(context, framing_queues);
-
-    const Map & additional_http_headers = context->getSettingsRef()[Setting::http_response_headers].value;
-    if (!additional_http_headers.empty())
-    {
-        for (const auto & key_value : additional_http_headers)
-        {
-            if (key_value.getType() != Field::Types::Tuple
-                || key_value.safeGet<Tuple>().size() != 2)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the `http_response_headers` setting must be a Map");
-
-            if (key_value.safeGet<Tuple>().at(0).getType() != Field::Types::String)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be Strings");
-
-            if (key_value.safeGet<Tuple>().at(1).getType() != Field::Types::String)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting must be Strings");
-
-            String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
-            String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
-
-            if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be valid HTTP header names");
-
-            if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting cannot contain ASCII control characters");
-
-            if (!result_details.additional_headers.emplace(key, value).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are duplicate entries in the `http_response_headers` setting");
-        }
-    }
 
     if (streams.dispatched)
     {
