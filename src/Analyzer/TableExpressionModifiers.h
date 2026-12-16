@@ -12,6 +12,9 @@ namespace DB
 class ReadBuffer;
 class WriteBuffer;
 
+struct StorageInMemoryMetadata;
+using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
+
 /** Modifiers that can be used for table, table function and subquery in JOIN TREE.
   *
   * Example: SELECT * FROM test_table SAMPLE 0.1 OFFSET 0.1 FINAL
@@ -33,7 +36,7 @@ public:
     {}
 
     /// Returns true if final is specified, false otherwise
-    [[nodiscard]] bool hasFinal() const
+    bool hasFinal() const
     {
         return has_final;
     }
@@ -45,37 +48,37 @@ public:
     }
 
     /// Returns true if sample size ratio is specified, false otherwise
-    [[nodiscard]] bool hasSampleSizeRatio() const
+    bool hasSampleSizeRatio() const
     {
         return sample_size_ratio.has_value();
     }
 
     /// Get sample size ratio
-    [[nodiscard]] std::optional<Rational> getSampleSizeRatio() const
+    std::optional<Rational> getSampleSizeRatio() const
     {
         return sample_size_ratio;
     }
 
     /// Returns true if sample offset ratio is specified, false otherwise
-    [[nodiscard]] bool hasSampleOffsetRatio() const
+    bool hasSampleOffsetRatio() const
     {
         return sample_offset_ratio.has_value();
     }
 
     /// Get sample offset ratio
-    [[nodiscard]] std::optional<Rational> getSampleOffsetRatio() const
+    std::optional<Rational> getSampleOffsetRatio() const
     {
         return sample_offset_ratio;
     }
 
     /// Returns true if STREAM modifier is specified
-    [[nodiscard]] bool hasStream() const
+    bool hasStream() const
     {
         return stream_settings.has_value();
     }
 
     /// Get stream settings
-    [[nodiscard]] const std::optional<StreamSettings> & getStreamSettings() const
+    const std::optional<StreamSettings> & getStreamSettings() const
     {
         return stream_settings;
     }
@@ -87,7 +90,7 @@ public:
     void updateTreeHash(SipHash & hash_state) const;
 
     /// Format for error message
-    [[nodiscard]] String formatForErrorMessage() const;
+    String formatForErrorMessage() const;
 
 private:
     bool has_final = false;
@@ -98,6 +101,9 @@ private:
 
 void serializeRational(TableExpressionModifiers::Rational val, WriteBuffer & out);
 TableExpressionModifiers::Rational deserializeRational(ReadBuffer & in);
+
+/// Returns metadata extended according to table expression modifiers.
+StorageMetadataPtr extendMetadataWithModifiers(const StorageMetadataPtr & metadata, const TableExpressionModifiers & modifiers);
 
 inline bool operator==(const TableExpressionModifiers & lhs, const TableExpressionModifiers & rhs)
 {
