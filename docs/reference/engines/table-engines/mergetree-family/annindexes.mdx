@@ -750,6 +750,15 @@ Setting `vector_search_index_fetch_multiplier` specifies how many candidates are
 Larger multipliers improve recall at the cost of more rescoring.
 The default is `1` (no oversampling), raising it (for example to `10`) is usually needed for good recall.
 
+Setting `vector_search_quantized_codes_with_rescoring = 0` skips the rescoring.
+The rows are then ranked by the approximate distance from the codes.
+The original vectors are not read, unless the query uses them otherwise.
+A selected `L2Distance` or `cosineDistance` returns the approximate distance.
+For method `prefix`, it is the distance over the stored leading dimensions.
+Setting `vector_search_index_fetch_multiplier` has no effect.
+Methods `rabitq` and `turboquant` cannot estimate `L2Distance`, nor `cosineDistance` over an `Array(UInt8)` column.
+Such queries throw an exception without rescoring.
+
 ### Quantized Bit (QBit) {#approximate-nearest-neighbor-search-qbit}
 
 One common approach to speed up exact vector search is to use a lower-precision [float data type](/reference/data-types/float).

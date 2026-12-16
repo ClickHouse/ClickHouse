@@ -199,10 +199,17 @@ void StorageObjectStorageConfiguration::initialize(
     if (!disk_name.empty())
         configuration_to_initialize.fromDisk(disk_name, engine_args, local_context, with_table_structure);
     else if (auto named_collection = tryGetNamedCollectionWithOverrides(
-                 engine_args, local_context, true, nullptr, table_id, /* settings= */ nullptr, configuration_to_initialize.is_replayed_definition))
+                 engine_args,
+                 local_context,
+                 configuration_to_initialize.getSecretArgumentsSpec(),
+                 true,
+                 nullptr,
+                 table_id,
+                 /* settings= */ nullptr,
+                 configuration_to_initialize.is_replayed_definition))
     {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
-        configuration_to_initialize.initialized_from_named_collection = true;
+        configuration_to_initialize.named_collection_name = *getNamedCollectionName(engine_args);
 
         /// A base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from the named
         /// collection. Materialize the resolved URL back into the engine args as a `url='...'`
@@ -313,9 +320,9 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
 {
     /// An explicit `partition_strategy = 'none'` contradicts a `{_partition_id}` placeholder in
     /// the path: only the `wildcard` strategy substitutes the placeholder, so under `none` it
-    /// would be read and written literally. Reject the definition, but only on `CREATE`: loading
+    /// would be read and written literally. Reject the definition, but only a fresh one: loading
     /// from existing metadata must not throw, since that would abort server startup.
-    if (is_create_query
+    if ((is_create_query || !is_replayed_definition)
         && partition_by
         && partition_strategy_was_set
         && partition_strategy_type == PartitionStrategyFactory::StrategyType::NONE
@@ -385,9 +392,9 @@ void StorageObjectStorageConfiguration::initPartitionStrategy(ASTPtr partition_b
 
     /// The `hive` strategy builds its read glob from the compression method (see
     /// `HiveStylePartitionStrategy::getPathForRead`), and table reads set `throw_on_zero_files_match = false`,
-    /// so reject a misspelled codec on `CREATE` rather than let the table look empty. Only on `CREATE`:
+    /// so reject a misspelled codec in a fresh definition rather than let the table look empty. Only there:
     /// loading existing metadata must not throw, since that would abort server startup.
-    if (is_create_query && partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE)
+    if ((is_create_query || !is_replayed_definition) && partition_strategy_type == PartitionStrategyFactory::StrategyType::HIVE)
         chooseCompressionMethod(/* path */ "", compression_method);
 
     partition_strategy = PartitionStrategyFactory::get(
@@ -418,11 +425,11 @@ String StorageObjectStorageConfiguration::getURIForAccessCheck(const String & wr
     /// The URI as the user typed it, which passed the source access check, e.g. `http://host/bucket/data/{_partition_id}.tsv`,
     /// and the path inside the storage that it names, e.g. `data/{_partition_id}.tsv`.
     const String granted_uri(getRawURI());
-    const String granted_path = getRawPath().path;
+    String granted_path = getRawPath().path;
 
     /// When the URI is the path itself, e.g. for `azureBlobStorage`, the path is used as is: parsing it as a URI
-    /// would decode escapes like `%41`, which are literal characters of the path.
-    if (granted_uri == granted_path)
+    /// would decode escapes like `%41`, which are literal characters of the path. A data lake adds a '/' to the path.
+    if (granted_uri == granted_path || granted_uri + '/' == granted_path)
         return write_path;
 
     /// The path is replaced in the parsed URI, not in the typed string, because the typed URI can spell the path
@@ -436,6 +443,9 @@ String StorageObjectStorageConfiguration::getURIForAccessCheck(const String & wr
         /// So we need to replace the SCHEMA_HASH_WILDCARD in the granted_uri_path with the schema_hash.
         if (!schema_hash.empty())
             boost::replace_all(granted_uri_path, SCHEMA_HASH_WILDCARD, schema_hash);
+        /// A data lake adds a '/' to the path, which the URI can lack.
+        if (granted_path.ends_with('/') && !granted_uri_path.ends_with('/'))
+            granted_path.pop_back();
 
         /// The URI path and the storage path end the same way, but each can have its own prefix. The URI path has
         /// the bucket of a path-style S3 URI, e.g. `/bucket/` in `http://host/bucket/data/x.tsv`. The storage path
