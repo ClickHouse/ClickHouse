@@ -314,8 +314,6 @@ void addQueryTreePasses(
     manager.addPass(std::make_unique<ConvertLogicalExpressionToCNFPass>());
     manager.addPass(std::make_unique<RegexpFunctionRewritePass>());
 
-    /// Before the passes that match the plain aggregate functions by name.
-    manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
     manager.addPass(std::make_unique<RewriteSumFunctionWithSumAndCountPass>());
     manager.addPass(std::make_unique<UniqToCountPass>());
     manager.addPass(std::make_unique<RewriteArrayExistsToHasPass>());
@@ -374,6 +372,10 @@ void addQueryTreePasses(
 
     manager.addPass(std::make_unique<LikePerfectAffixRewritePass>());
     manager.addPass(std::make_unique<LogicalExpressionOptimizerPass>());
+
+    /// After the passes that match the plain aggregate functions by name: they keep seeing the `-OrNull` forms,
+    /// and the plain functions that this pass makes are for the projections and statistics in the query plan.
+    manager.addPass(std::make_unique<RewriteAggregateFunctionOrNullPass>());
 
     manager.addPass(std::make_unique<CrossToInnerJoinPass>());
     manager.addPass(std::make_unique<ShardNumColumnToFunctionPass>());

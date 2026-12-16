@@ -4,8 +4,10 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/QueryNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <Analyzer/TableNode.h>
+#include <Analyzer/UnionNode.h>
 #include <Analyzer/Utils.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
@@ -29,23 +31,29 @@ namespace
 
 using FunctionNames = UnorderedSetWithMemoryTracking<String>;
 
-/// Collects what the rewrite depends on from the tables of the query.
-class CollectTablesInfoVisitor : public ConstInDepthQueryTreeVisitor<CollectTablesInfoVisitor>
+/// Collects what the rewrite depends on from the whole query.
+class CollectQueryInfoVisitor : public InDepthQueryTreeVisitorWithContext<CollectQueryInfoVisitor>
 {
 public:
-    /// The query reads from something other than `MergeTree` tables of this server.
-    bool has_not_local_merge_tree = false;
+    using Base = InDepthQueryTreeVisitorWithContext<CollectQueryInfoVisitor>;
+    using Base::Base;
+
+    /// The text of the query, or of a part of it, can be analyzed once more: it is sent to another server
+    /// for a table that is not on this server and for parallel replicas, and other kinds of tables can analyze
+    /// the text of the query again themselves, like a view does. So this is a query that reads from something
+    /// other than `MergeTree` tables of this server, or that has parallel replicas enabled in any of its subqueries.
+    bool can_be_analyzed_again = false;
 
     /// The aggregate functions whose states the projections of the tables store.
     FunctionNames functions_in_projections;
 
-    void visitImpl(const QueryTreeNodePtr & node)
+    void enterImpl(QueryTreeNodePtr & node)
     {
         if (const auto * table_node = node->as<TableNode>())
         {
             const auto & storage = table_node->getStorage();
             if (!storage->isMergeTree() || storage->isRemote())
-                has_not_local_merge_tree = true;
+                can_be_analyzed_again = true;
 
             for (const auto & projection : table_node->getStorageSnapshot()->metadata->projections)
                 for (const auto & column : projection.sample_block)
@@ -54,7 +62,13 @@ public:
         }
         else if (node->as<TableFunctionNode>())
         {
-            has_not_local_merge_tree = true;
+            can_be_analyzed_again = true;
+        }
+        else if (node->as<QueryNode>() || node->as<UnionNode>())
+        {
+            /// The settings of a subquery are the ones of its `SETTINGS` clause.
+            if (getSettings()[Setting::allow_experimental_parallel_reading_from_replicas] > 0)
+                can_be_analyzed_again = true;
         }
     }
 };
@@ -81,6 +95,7 @@ public:
         /// It would do so again with the plain function made here, if another server analyzes the text of this query:
         /// a shard or a parallel replica, which must calculate the same aggregate functions as the initiator expects,
         /// and name the set of an `IN` subquery by the same hash of it. The pass does not run there.
+        /// The setting is the one of the subquery that the function is in.
         if (settings[Setting::aggregate_functions_null_for_empty] && query_can_be_analyzed_again)
             return;
 
@@ -168,15 +183,13 @@ private:
 
 void RewriteAggregateFunctionOrNullPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context)
 {
-    /// The text of a query is sent to other servers for a table that is not on this server, and for parallel replicas.
-    /// Other kinds of tables can analyze the text of the query once more themselves, like a view does.
-    CollectTablesInfoVisitor tables_info;
-    tables_info.visit(query_tree_node);
+    CollectQueryInfoVisitor query_info(context);
+    query_info.visit(query_tree_node);
 
-    const bool query_can_be_analyzed_again = tables_info.has_not_local_merge_tree
+    const bool query_can_be_analyzed_again = query_info.can_be_analyzed_again
         || context->getSettingsRef()[Setting::allow_experimental_parallel_reading_from_replicas] > 0;
 
-    RewriteAggregateFunctionOrNullVisitor visitor(std::move(context), query_can_be_analyzed_again, std::move(tables_info.functions_in_projections));
+    RewriteAggregateFunctionOrNullVisitor visitor(std::move(context), query_can_be_analyzed_again, std::move(query_info.functions_in_projections));
     visitor.visit(query_tree_node);
 }
 

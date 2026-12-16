@@ -7938,8 +7938,9 @@ For example, `avg(if(cond, col, null))` can be rewritten to `avgOrNullIf(cond, c
 Rewrite the aggregate functions `sumOrNull`, `avgOrNull`, `minOrNull` and `maxOrNull` into the plain function and a check that there was a row to aggregate.
 For example, `sumOrNull(x)` is calculated as `if(count() = 0, NULL, sum(x))`.
 
-The optimizations of the plain functions then apply to them: reading the result from projections and from the statistics of data parts instead of the table, and calculating `sum(x + 1)` as `sum(x) + count(x)`.
+The plain functions are then answered from projections and from the statistics of data parts instead of reading the table.
 An aggregate projection has to calculate `count` to be used for these functions.
+The argument of the function stays as it is: the optimizations of arithmetic inside aggregate functions, such as calculating `sum(x + 1)` as `sum(x) + count(x)`, do not apply.
 A function is not rewritten if a projection of a table of the query contains it in the `-OrNull` form, because such a projection answers only that form.
 
 It also applies to the functions that get the `-OrNull` suffix from the setting [`aggregate_functions_null_for_empty`](#aggregate_functions_null_for_empty), if the query reads only from `MergeTree` tables of this server without parallel replicas.

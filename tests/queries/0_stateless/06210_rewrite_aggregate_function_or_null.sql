@@ -36,9 +36,9 @@ SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX ru
 -- For a `Nullable` argument the plain function already returns NULL if there was no value.
 SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1, oneline = 1
     SELECT sumOrNull(n), avgOrNull(n), minOrNull(n), maxOrNull(n) FROM t_or_null);
--- The optimizations of the plain functions apply.
+-- The rewrite is done after the passes that move arithmetic out of the plain functions: the argument stays as it is.
 SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1, oneline = 1
-    SELECT sumOrNull(x + 1) FROM t_or_null);
+    SELECT sumOrNull(x + 1), minOrNull(x + 1), sum(x + 1) FROM t_or_null);
 -- Not rewritten: a type that cannot be `Nullable`, another combinator, another function, a window function.
 SELECT replaceAll(explain, currentDatabase() || '.', '') FROM (EXPLAIN SYNTAX run_query_tree_passes = 1, oneline = 1
     SELECT minOrNull(a), sumOrNullIf(x, k > 5), uniqOrNull(x) FROM t_or_null);
@@ -70,6 +70,11 @@ SELECT countIf(explain LIKE '%_minmax_count_projection%') FROM (EXPLAIN SELECT m
 -- An aggregate projection has to calculate `count` to be used for the rewritten functions.
 SELECT countIf(explain LIKE '%ReadFromMergeTree (p)%') FROM (EXPLAIN SELECT g, sumOrNull(x), maxOrNull(s) FROM t_or_null GROUP BY g);
 SELECT countIf(explain LIKE '%ReadFromMergeTree (p)%') FROM (EXPLAIN SELECT g, sumOrNull(x), maxOrNull(s) FROM t_or_null GROUP BY g SETTINGS optimize_rewrite_aggregate_function_or_null = 0);
+
+-- Arithmetic that overflows, or that has another type outside of the function, gives the same result.
+SELECT minOrNull(x + 1), maxOrNull(x + 1) FROM (SELECT arrayJoin([9223372036854775807, 0])::Int64 AS x);
+SELECT avgOrNull(x + 1) FROM (SELECT 18446744073709551615::UInt64 AS x);
+SELECT avgOrNull(number * toInt128(2)) FROM numbers(3);
 
 -- A projection with the `-OrNull` function answers that function only, so the function stays as it is.
 CREATE TABLE t_or_null_stored (k UInt32, g UInt8, x Int64, PROJECTION p (SELECT g, sumOrNull(x) GROUP BY g))
@@ -113,6 +118,16 @@ SELECT sum(x), avg(x), min(d), max(s), sum(n) FROM remote('127.0.0.{1,2}', curre
 SELECT sum(x), avg(x), min(d), max(s), sum(n) FROM remote('127.0.0.{1,2}', currentDatabase(), t_or_null_empty);
 SELECT g, sum(x), min(n) FROM remote('127.0.0.{1,2}', currentDatabase(), t_or_null) GROUP BY g ORDER BY g;
 SELECT count() FROM remote('127.0.0.{1,2}', currentDatabase(), t_or_null) WHERE k IN (SELECT max(k) FROM t_or_null);
+
+-- The same for a parallel replica, also if only a subquery has parallel replicas enabled.
+SELECT * FROM
+(
+    SELECT sum(x * x) AS s FROM t_or_null
+    SETTINGS enable_parallel_replicas = 2, max_parallel_replicas = 2, parallel_replicas_for_non_replicated_merge_tree = 1,
+        cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
+        parallel_replicas_local_plan = 0, automatic_parallel_replicas_mode = 0, parallel_replicas_plan_based = 0
+)
+SETTINGS enable_parallel_replicas = 0;
 
 DROP TABLE t_or_null;
 DROP TABLE t_or_null_empty;

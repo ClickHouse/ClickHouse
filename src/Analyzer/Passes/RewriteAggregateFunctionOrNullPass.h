@@ -11,11 +11,14 @@ namespace DB
   * sumOrNull(x) -> if(count() = 0, NULL, sum(x))
   * sumOrNull(nullable_x) -> sum(nullable_x)
   *
-  * The plain functions are the ones that the other optimizations know: they are answered from the
-  * statistics of the parts and from projections, `sum(x + 1)` is calculated as `sum(x) + count(x)`,
-  * `min(key)` reads the first granule, and so on. None of that applies to `sumOrNull`, which is what
-  * a query has under `aggregate_functions_null_for_empty`, and what a client that needs the SQL
-  * standard `NULL` over an empty set has to write.
+  * The plain functions are the ones that the query plan can answer from the statistics of the parts
+  * and from projections. None of that applies to `sumOrNull`, which is what a query has under
+  * `aggregate_functions_null_for_empty`, and what a client that needs the SQL standard `NULL` over
+  * an empty set has to write.
+  *
+  * The pass runs after the passes that match aggregate functions by name, so the function it makes
+  * has the argument of the `-OrNull` form as it is: `sumOrNull(x + 1)` is `sum(x + 1)` and not
+  * `sum(x) + count(x)`, and `minOrNull(x + 1)` is not `min(x) + 1`.
   *
   * A function that a projection of a table of the query stores in the `-OrNull` form is not rewritten:
   * that projection answers the `-OrNull` form only.
