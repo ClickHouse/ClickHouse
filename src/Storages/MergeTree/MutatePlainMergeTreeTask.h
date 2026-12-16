@@ -31,8 +31,6 @@ public:
         TableLockHolder table_lock_holder_,
         IExecutableTask::TaskResultCallback & task_result_callback_);
 
-    void setUniqueKeyTransaction(MergeTreeTransactionHolder && uk_txn_) { uk_txn = std::move(uk_txn_); }
-
     bool executeStep() override;
     void setWaitingForPoolSlot(bool waiting) noexcept override;
     void cancel() noexcept override;
@@ -76,7 +74,7 @@ private:
     IExecutableTask::TaskResultCallback task_result_callback;
     MutateTaskPtr mutate_task;
 
-    /// UNIQUE KEY only: the transaction the part was selected under, committed by `UniqueKeyTxnCommit::merge`.
+    /// UNIQUE KEY only, committed by `UniqueKeyTxnCommit::merge`.
     MergeTreeTransactionHolder uk_txn;
 
     /// Collects the counters and the memory of all threads of the task.

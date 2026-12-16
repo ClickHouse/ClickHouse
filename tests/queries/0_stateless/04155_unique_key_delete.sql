@@ -1,6 +1,6 @@
 -- Tags: no-ordinary-database, no-replicated-database, no-shared-merge-tree, no-fasttest
 -- UNIQUE KEY DELETE:
---   1. explicit transaction: a DELETE or OPTIMIZE inside a transaction is refused and changes nothing
+--   1. explicit transaction: a DELETE inside a transaction is refused and changes nothing
 --   2. Alias: a DELETE through an Alias table deletes from the table it points to
 --   3. shadowed virtual column: a table column or predicate alias named `_part_offset`, `_part` or `_partition_id`
 --      refuses the DELETE
@@ -8,8 +8,8 @@
 
 SET enable_unique_key = 1;
 
--- 1. explicit transaction: red if a UNIQUE KEY write or an OPTIMIZE stops refusing an explicit transaction
--- (the DELETE then nests in the implicit transaction and aborts the debug server).
+-- 1. explicit transaction: red if a UNIQUE KEY write stops refusing an explicit transaction (the
+-- DELETE then nests in the implicit transaction and aborts the debug server).
 DROP TABLE IF EXISTS uk_guard;
 
 CREATE TABLE uk_guard (id UInt64, v String)
@@ -25,7 +25,6 @@ DELETE FROM uk_guard WHERE id % 2 = 0;  -- removes 2, 4
 
 -- NOT_IMPLEMENTED where transactions are off (the default), SUPPORT_IS_DISABLED where they are on.
 DELETE FROM uk_guard WHERE id = 1 SETTINGS implicit_transaction = 1; -- { serverError SUPPORT_IS_DISABLED, NOT_IMPLEMENTED }
-OPTIMIZE TABLE uk_guard FINAL SETTINGS implicit_transaction = 1; -- { serverError SUPPORT_IS_DISABLED, NOT_IMPLEMENTED }
 
 SELECT 'survivors_unchanged' AS step, id FROM uk_guard ORDER BY id;  -- 1,3,5
 

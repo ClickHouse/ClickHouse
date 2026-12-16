@@ -117,8 +117,8 @@ void MutatePlainMergeTreeTask::prepare()
         task_context->setPreparedSetsCache(std::make_shared<PreparedSetsCache>(prepared_sets_cache_for_mutation));
     }
 
-    chassert(metadata_snapshot->hasUniqueKey() == static_cast<bool>(uk_txn.getTransaction()),
-        fmt::format("part {}, unique key {}", future_part->name, metadata_snapshot->hasUniqueKey()));
+    if (metadata_snapshot->hasUniqueKey())
+        uk_txn = beginUniqueKeyTransaction(merge_mutate_entry->txn, "MUTATE", future_part->parts);
 
     /// The part's creation tid must be the committing transaction's.
     mutate_task = storage.merger_mutator.mutatePartToTemporaryPart(

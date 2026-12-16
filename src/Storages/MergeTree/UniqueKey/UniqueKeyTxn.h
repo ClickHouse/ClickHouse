@@ -18,6 +18,7 @@ namespace DB
 
 class IMergeTreeDataPart;
 class MergeTreeData;
+using MergeTreeDataPartPtr = std::shared_ptr<const IMergeTreeDataPart>;
 using MergeTreeMutableDataPartPtr = std::shared_ptr<IMergeTreeDataPart>;
 class IDataPartStorage;
 using MutableDataPartStoragePtr = std::shared_ptr<IDataPartStorage>;
@@ -76,7 +77,15 @@ public:
 void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::string_view operation);
 
 /// Begin the transaction a unique-key write commits under, refusing the query's explicit one.
-MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation);
+/// Its snapshot covers the creation csn of every part in `source_parts`; throws SERIALIZATION_ERROR if it cannot.
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const ContextPtr & context, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
+
+/// For a caller with no query context that knows the answer -- today only the background merge task,
+/// which is handed the OPTIMIZE query's transaction as a member. Prefer the overload above: it
+/// cannot be passed the wrong transaction.
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const MergeTreeTransactionPtr & current, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts = {});
 
 class UniqueKeyTxnManager
 {
@@ -96,6 +105,10 @@ public:
     /// - csn loaded: `latest_snapshot` has reached a csn.
     CSN commitTransaction(
         MergeTreeTransactionHolder & transaction, IUniqueKeyCommit & commit);
+
+    /// The creation csn of @part, a part of this table.
+    /// Throws SERIALIZATION_ERROR if the creation is not committed.
+    CSN creationCSN(const IMergeTreeDataPart & part);
 
 private:
     /// Throws ABORTED if an Active part in @partition_id is unresolved

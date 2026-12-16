@@ -44,7 +44,8 @@ SELECT 'remerge_count', count() FROM uk_merge_delete;          -- 170
 SELECT 'remerge_max', max(id) FROM uk_merge_delete;            -- 209
 SELECT 'remerge_gone', count() FROM uk_merge_delete WHERE id >= 190 AND id < 200; -- 0
 
--- 2. background: red if a scheduled merge is refused (`SYSTEM SYNC MERGES` times out).
+-- 2. background: red if a scheduled merge treats the scheduler's transaction as
+-- the user's (the merge is refused and `SYSTEM SYNC MERGES` times out).
 DROP TABLE IF EXISTS uk_merge_background;
 
 CREATE TABLE uk_merge_background (id UInt32, v String)

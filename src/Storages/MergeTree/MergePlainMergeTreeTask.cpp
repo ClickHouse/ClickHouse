@@ -3,6 +3,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
 #include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Storages/StorageMergeTree.h>
 #include <Storages/MergeTree/MergeTreeDataMergerMutator.h>
@@ -131,6 +132,14 @@ bool MergePlainMergeTreeTask::executeStep()
 void MergePlainMergeTreeTask::prepare()
 {
     stopwatch_ptr = std::make_unique<Stopwatch>();
+
+    /// Reads and commits under its own transaction, which replaces the one a background merge was selected under.
+    if (metadata_snapshot->hasUniqueKey())
+    {
+        const MergeTreeTransactionPtr query_txn = txn_holder.getTransaction() ? nullptr : txn;
+        txn_holder = beginUniqueKeyTransaction(query_txn, "OPTIMIZE", future_part->parts);
+        txn = txn_holder.getTransaction();
+    }
 
     /// The merge has been listed in `system.merges` since it was assigned; its execution starts now.
     (*merge_list_entry)->onExecutionStart();

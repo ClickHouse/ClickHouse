@@ -21,8 +21,6 @@ struct SelectMergeFailure
     {
         CANNOT_SELECT = 0,
         NOTHING_TO_MERGE = 1,
-        /// Waited for running merges; select again.
-        WAITED_FOR_RUNNING_MERGES = 2,
     };
 
     Reason reason = Reason::CANNOT_SELECT;

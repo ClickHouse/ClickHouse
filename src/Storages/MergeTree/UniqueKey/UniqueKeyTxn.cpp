@@ -31,6 +31,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ABORTED;
+    extern const int SERIALIZATION_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int UNKNOWN_STATUS_OF_TRANSACTION;
 }
@@ -91,6 +92,18 @@ std::mutex & UniqueKeyTxnManager::partitionLock(const String & partition_id)
     return partition_locks[partition_id];
 }
 
+/// A part is active from `publish` on, before its creation commits. Merge selection skips such a part;
+/// OPTIMIZE DRY RUN, which names its parts, is refused here.
+CSN UniqueKeyTxnManager::creationCSN(const IMergeTreeDataPart & part)
+{
+    const VersionInfo info = part.version->getInfo();
+    CSN csn = info.creation_csn != Tx::UnknownCSN ? info.creation_csn : TransactionManager::getCSN(info.creation_tid);
+    if (csn == Tx::UnknownCSN || csn == Tx::RolledBackCSN)
+        throw Exception(ErrorCodes::SERIALIZATION_ERROR,
+            "Source part {} was created by transaction {}, which is not committed", part.name, info.creation_tid);
+    return csn;
+}
+
 void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::string_view operation)
 {
     if (current)
@@ -98,10 +111,30 @@ void throwIfInsideTransaction(const MergeTreeTransactionPtr & current, std::stri
             "{} on a UNIQUE KEY table is not supported inside an explicit transaction", operation);
 }
 
-MergeTreeTransactionHolder beginUniqueKeyTransaction(const ContextPtr & context, std::string_view operation)
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const MergeTreeTransactionPtr & current, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts)
 {
-    throwIfInsideTransaction(context->getCurrentTransaction(), operation);
-    return MergeTreeTransactionHolder(TransactionManager::instance().beginTransaction(), /*autocommit=*/false);
+    throwIfInsideTransaction(current, operation);
+
+    /// A snapshot below a source's csn misses the source and still sees the part the source replaced. Selection
+    /// takes only parts visible at the latest snapshot, which only advances; OPTIMIZE DRY RUN names its parts
+    /// and can name one whose commit the latest snapshot has not reached.
+    CSN sources_csn = Tx::NonTransactionalCSN;
+    for (const auto & part : source_parts)
+        sources_csn = std::max(sources_csn, part->storage.uniqueKeyTxnManager().creationCSN(*part));
+
+    MergeTreeTransactionHolder holder(TransactionManager::instance().beginTransaction(), /*autocommit=*/false);
+    const CSN snapshot = holder.getTransaction()->getSnapshot();
+    if (snapshot < sources_csn)
+        throw Exception(ErrorCodes::SERIALIZATION_ERROR,
+            "{} on a UNIQUE KEY table: snapshot {} is below the source parts' csn {}", operation, snapshot, sources_csn);
+    return holder;
+}
+
+MergeTreeTransactionHolder beginUniqueKeyTransaction(
+    const ContextPtr & context, std::string_view operation, const std::vector<MergeTreeDataPartPtr> & source_parts)
+{
+    return beginUniqueKeyTransaction(context->getCurrentTransaction(), operation, source_parts);
 }
 
 CSN UniqueKeyTxnManager::commitTransaction(

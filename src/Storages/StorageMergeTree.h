@@ -316,11 +316,9 @@ private:
         bool optimize_skip_merged_partitions = false,
         const std::function<void()> & on_wait_for_running_merges = {});
 
-    /// `unique_key_txn`: on a UNIQUE KEY table, the transaction the mutation commits under; null otherwise.
     MergeMutateSelectedEntryPtr selectPartsToMutate(
         const StorageMetadataPtr & metadata_snapshot, PreformattedMessage & disable_reason,
-        TableLockHolder & table_lock_holder, std::unique_lock<std::mutex> & currently_processing_in_background_mutex_lock,
-        const MergeTreeTransactionPtr & unique_key_txn);
+        TableLockHolder & table_lock_holder, std::unique_lock<std::mutex> & currently_processing_in_background_mutex_lock);
 
     /// Returns a lock for lightweight update according to the update_parallel_mode setting
     std::unique_ptr<PlainLightweightUpdateLock> getLockForLightweightUpdate(const MutationCommands & commands, const ContextPtr & local_context);

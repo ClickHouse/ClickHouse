@@ -2397,12 +2397,6 @@ std::expected<MergeMutateSelectedEntryPtr, SelectMergeFailure> StorageMergeTree:
                             .explanation = PreformattedMessage::create("Timeout ({} ms) while waiting for already running merges before running OPTIMIZE with FINAL.", timeout_ms),
                         });
 
-                    /// The snapshot of `txn` predates the merges that just finished. For a unique-key table `merge` owns `txn`
-                    /// and selects again under a new one; any other `txn` is the query's transaction, whose snapshot is
-                    /// fixed. Without a transaction nothing filters by visibility, so retrying here sees the new parts.
-                    if (metadata_snapshot->hasUniqueKey())
-                        return std::unexpected(SelectMergeFailure{.reason = SelectMergeFailure::Reason::WAITED_FOR_RUNNING_MERGES});
-
                     continue;
                 }
                 else
@@ -2460,19 +2454,9 @@ bool StorageMergeTree::merge(
 
     while (true)
     {
-        MergeTreeTransactionHolder transaction_for_merge;
-        MergeTreeTransactionPtr selection_txn = txn;
         auto merge_select_result = [&]()
         {
             std::unique_lock lock(currently_processing_in_background_mutex);
-
-            /// Under the mutex, so the snapshot sees the commit of every merge that has released its parts.
-            if (hasUniqueKey())
-            {
-                selection_txn = TransactionManager::instance().beginTransaction();
-                transaction_for_merge = MergeTreeTransactionHolder{selection_txn, /* autocommit = */ false};
-            }
-
             if (merger_mutator.merges_blocker.isCancelledForPartition(partition_id))
                 throw Exception(ErrorCodes::ABORTED, "Cancelled merging parts");
 
@@ -2491,7 +2475,7 @@ bool StorageMergeTree::merge(
                 final,
                 table_lock_holder,
                 lock,
-                selection_txn,
+                txn,
                 optimize_skip_merged_partitions,
                 release_slot_before_wait);
         }();
@@ -2499,9 +2483,6 @@ bool StorageMergeTree::merge(
         if (!merge_select_result.has_value())
         {
             auto error = std::move(merge_select_result.error());
-            if (error.reason == SelectMergeFailure::Reason::WAITED_FOR_RUNNING_MERGES)
-                continue;
-
             out_disable_reason = std::move(error.explanation);
 
             /// If there is nothing to merge then we treat this merge as successful (needed for optimize final optimization).
@@ -2552,7 +2533,6 @@ bool StorageMergeTree::merge(
                 /// dropping `merge_entry` gives its TTL merge slot back.
                 merge_entry->finalize();
                 merge_entry.reset();
-                transaction_for_merge = {};
 
                 reserved_merge_slot = merge_mutate_executor->reserveTaskSlots(1);
                 if (reserved_merge_slot == 0)
@@ -2567,7 +2547,7 @@ bool StorageMergeTree::merge(
         auto task = std::make_shared<MergePlainMergeTreeTask>(
             *this, metadata_snapshot, deduplicate, deduplicate_by_columns, cleanup, merge_entry, table_lock_holder, f, query_thread_group);
 
-        task->setCurrentTransaction(std::move(transaction_for_merge), std::move(selection_txn));
+        task->setCurrentTransaction(MergeTreeTransactionHolder{}, MergeTreeTransactionPtr{txn});
 
         executeHere(task);
         return true;
@@ -2583,7 +2563,7 @@ bool StorageMergeTree::partIsAssignedToBackgroundOperation(const DataPartPtr & p
 
 MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
     const StorageMetadataPtr & metadata_snapshot, PreformattedMessage & /* disable_reason */, TableLockHolder & /* table_lock_holder */,
-    std::unique_lock<std::mutex> & /*currently_processing_in_background_mutex_lock*/, const MergeTreeTransactionPtr & unique_key_txn)
+    std::unique_lock<std::mutex> & /*currently_processing_in_background_mutex_lock*/)
 {
     current_parts_postpone_reasons.clear();
 
@@ -2758,9 +2738,7 @@ MergeMutateSelectedEntryPtr StorageMergeTree::selectPartsToMutate(
             /// Mutate visible parts only (similar to mutation with transaction)
             /// NOTE Do not mutate parts in an active transaction.
             /// Mutation without transaction should wait for the transaction to commit or rollback.
-            /// A UNIQUE KEY mutation commits under `unique_key_txn`, so the part must be visible at its snapshot.
-            const CSN snapshot = unique_key_txn ? unique_key_txn->getSnapshot() : Tx::MaxCommittedCSN;
-            if (!part->version->isVisible(snapshot, Tx::EmptyTID))
+            if (!part->version->isVisibleByLatestSnapshot())
             {
                 LOG_DEBUG(log, "Cannot mutate part {} because it's not visible (outdated, being created or removed "
                           "in an active transaction) to mutation {}.",
@@ -2970,8 +2948,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
 
     MergeTreeTransactionHolder transaction_for_merge;
     MergeTreeTransactionPtr txn;
-    /// A unique-key merge or mutation selects and commits under a transaction, so it takes only parts visible at its snapshot.
-    if (transactions_enabled.load(std::memory_order_relaxed) || hasUniqueKey())
+    if (transactions_enabled.load(std::memory_order_relaxed))
     {
         /// A transactional commit also removes the outdated parts covered by its new part, so it must not miss unloaded ones.
         if (!outdated_data_parts_loading_finished)
@@ -3010,7 +2987,7 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         if (!merge_entry && !current_mutations_by_version.empty())
         {
             PreformattedMessage out_reason;
-            mutate_entry = selectPartsToMutate(metadata_snapshot, out_reason, shared_lock, lock, hasUniqueKey() ? txn : nullptr);
+            mutate_entry = selectPartsToMutate(metadata_snapshot, out_reason, shared_lock, lock);
 
             if (!mutate_entry)
                 LOG_TRACE(LogFrequencyLimiter(log.load(), 300), "Didn't start mutation: {}", out_reason.text);
@@ -3105,8 +3082,6 @@ bool StorageMergeTree::scheduleDataProcessingJob(BackgroundJobsAssignee & assign
         /// in between we took snapshot above and selected commands. That is why we take new snapshot here.
         const auto new_metadata_snapshot = getInMemoryMetadataPtr(getContext(), false);
         auto task = std::make_shared<MutatePlainMergeTreeTask>(*this, new_metadata_snapshot, mutate_entry, shared_lock, common_assignee_trigger);
-        if (hasUniqueKey())
-            task->setUniqueKeyTransaction(std::move(transaction_for_merge));
         return assignee.scheduleMergeMutateTask(task);
     }
     if (has_mutations)
@@ -3433,7 +3408,7 @@ bool StorageMergeTree::optimize(
 
     auto metadata_snapshot = getInMemoryMetadataPtr(local_context, false);
 
-    checkUniqueKeyOptimizeIsPossible(*metadata_snapshot, deduplicate, local_context);
+    checkUniqueKeyOptimizeIsPossible(*metadata_snapshot, deduplicate);
 
     const auto mode = (*getSettings())[MergeTreeSetting::deduplicate_merge_projection_mode];
     if (deduplicate && metadata_snapshot->hasProjections()
@@ -3457,7 +3432,7 @@ bool StorageMergeTree::optimize(
     const ThreadGroupPtr query_thread_group = CurrentThread::getGroup();
 
     /// See `scheduleDataProcessingJob`.
-    if (txn || metadata_snapshot->hasUniqueKey())
+    if (txn)
         waitForOutdatedPartsToBeLoaded();
 
     PreformattedMessage disable_reason;

@@ -2,7 +2,7 @@
 returned_while_insert_paused 1
 insert_committed 1
 merge_ok 0
-Part all_2_2_0 is not visible in transaction
+Part all_2_2_0 is not visible without a transaction
 parts	2	4
 0	a
 1	b
@@ -11,16 +11,8 @@ parts	2	4
 returned_while_insert_paused 1
 insert_committed 1
 merge_ok 0
-NO_SUCH_DATA_PART
+SERIALIZATION_ERROR
 parts	2	4
 0	a
 1	b
 2	a
-3. OPTIMIZE FINAL behind a running merge
-optimize_waited 1
-optimize_ok 1
-parts	1	4
-0	a
-1	b
-2	a
-3	c

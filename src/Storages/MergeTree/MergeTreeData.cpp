@@ -6027,12 +6027,10 @@ UniqueKeyTxnManager & MergeTreeData::uniqueKeyTxnManager() const
     return *unique_key_txn_manager;
 }
 
-void MergeTreeData::checkUniqueKeyOptimizeIsPossible(const StorageInMemoryMetadata & metadata, bool deduplicate, const ContextPtr & local_context)
+void MergeTreeData::checkUniqueKeyOptimizeIsPossible(const StorageInMemoryMetadata & metadata, bool deduplicate)
 {
     if (!metadata.hasUniqueKey())
         return;
-
-    throwIfInsideTransaction(local_context->getCurrentTransaction(), "OPTIMIZE");
 
     if (metadata.hasAnyTTL())
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
@@ -13257,7 +13255,7 @@ void MergeTreeData::optimizeDryRun(
     ContextPtr local_context)
 {
     /// DRY RUN PARTS executes a real merge task, bypassing StorageMergeTree::optimize's guard.
-    checkUniqueKeyOptimizeIsPossible(*metadata_snapshot, deduplicate, local_context);
+    checkUniqueKeyOptimizeIsPossible(*metadata_snapshot, deduplicate);
 
     if (part_names.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "OPTIMIZE DRY RUN requires at least one part name");
@@ -13322,16 +13320,10 @@ void MergeTreeData::optimizeDryRun(
 
     auto future_part = std::move(*constructed_part);
 
-    /// Reads at a snapshot every source is visible at, as a real merge does; rolled back on destruction.
+    /// Reads at a snapshot covering the sources' commits, as a real merge does; rolled back on destruction.
     MergeTreeTransactionHolder unique_key_txn_holder;
     if (metadata_snapshot->hasUniqueKey())
-    {
-        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN");
-        const auto & txn = unique_key_txn_holder.getTransaction();
-        for (const auto & part : future_part->parts)
-            if (!part->version->isVisible(txn->getSnapshot()))
-                throw Exception(ErrorCodes::NO_SUCH_DATA_PART, "Part {} is not visible in transaction {}", part->name, txn->dumpDescription());
-    }
+        unique_key_txn_holder = beginUniqueKeyTransaction(local_context, "OPTIMIZE DRY RUN", future_part->parts);
 
     UInt64 disk_space = CompactionStatistics::estimateNeededDiskSpace(future_part->parts);
     ReservationSharedPtr reservation = getStoragePolicy()->reserveAndCheck(disk_space);
