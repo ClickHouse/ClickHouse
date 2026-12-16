@@ -2111,7 +2111,10 @@ static void outputFromProbe(
                 "The output {} of the join that executes `INTERSECT` has no key with a probe side column of the same type",
                 output->result_name);
 
-        const auto * from_probe = &dag->addAlias(*it->second, output->result_name);
+        /// `equals` ignores the time zone of `DateTime` and custom names such as `Bool`, which the result keeps from the build side.
+        const auto * from_probe = it->second->result_type->getName() == output->result_type->getName()
+            ? &dag->addAlias(*it->second, output->result_name)
+            : &dag->addCast(*it->second, output->result_type, output->result_name, nullptr);
         std::ranges::replace(dag->getOutputs(), output, from_probe);
         output = from_probe;
     }
