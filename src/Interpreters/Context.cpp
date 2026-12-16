@@ -5364,16 +5364,15 @@ std::shared_ptr<const BackupsInMemoryHolder> Context::getBackupsInMemory() const
     return const_cast<Context *>(this)->getBackupsInMemory();
 }
 
-void Context::setStreamingCursor(std::shared_ptr<StreamingCursor> cursor)
+void Context::setQuerySnapshotParticipant(QuerySnapshotParticipantPtr participant)
 {
-    streaming_cursor = std::move(cursor);
+    query_snapshot_participant = std::move(participant);
 }
 
-std::shared_ptr<StreamingCursor> Context::getStreamingCursor() const
+QuerySnapshotParticipantPtr Context::getQuerySnapshotParticipant() const
 {
-    return streaming_cursor;
+    return query_snapshot_participant;
 }
-
 
 void Context::setProgressCallback(ProgressCallback callback)
 {
