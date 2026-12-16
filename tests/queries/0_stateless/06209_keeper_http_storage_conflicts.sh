@@ -112,3 +112,9 @@ node_data
 echo '--- a set at the version the node is at'
 request 'PUT ?version=0' "/${NODE}?version=0" -X PUT --data-binary 'third'
 node_data
+
+# A delete of a node that has a child is refused as a conflict as well, and the node stays.
+echo '--- a delete of a node that has a child'
+request 'POST a child' "/${NODE}/child" --data-binary 'child'
+request 'DELETE ?version=-1' "/${NODE}?version=-1" -X DELETE
+node_data
