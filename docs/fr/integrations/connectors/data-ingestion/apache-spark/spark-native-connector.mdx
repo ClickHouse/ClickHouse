@@ -714,6 +714,19 @@ spark.sql.catalog.clickhouse.option.ssl_mode   NONE
   </Tab>
 </Tabs>
 
+### Cohérence des lectures {#read-consistency}
+
+Une lecture ne correspond pas à un instantané ponctuel unique. Chaque task Spark exécute sa propre requête, et chaque requête voit les données présentes au démarrage de cette task. Les lignes insérées pendant une lecture peuvent donc être renvoyées ou non.
+
+Pour lire les données jusqu’à un instant de référence fixe, filtrez sur une colonne d’insert-time, par exemple `inserted_at DateTime DEFAULT now()` :
+
+```scala
+spark.table("clickhouse.default.example_table")
+  .where("inserted_at <= timestamp'2026-12-16 12:00:00'")
+```
+
+Le filter est appliqué en amont à chaque task, de sorte que toutes les tasks utilisent la même limite. Cette limite porte sur le timestamp de la ligne, et non sur le moment où son insertion a été validée : une insertion validée après le début de la lecture peut tout de même contenir des lignes horodatées avant la limite.
+
 ## Écrire des données {#write-data}
 
 <Warning>

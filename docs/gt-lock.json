@@ -7,42 +7,42 @@
       "versionId": "2451d786d09d5a3e9c72dfd0ad749662dacf8618c750eeed3c4c6bdea1347e23",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-16T09:05:42.703Z",
+          "updatedAt": "2026-12-16T09:09:30.891Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "fr": {
-          "updatedAt": "2026-12-16T09:05:42.907Z",
+          "updatedAt": "2026-12-16T09:09:31.090Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "es": {
-          "updatedAt": "2026-12-16T09:05:42.173Z",
+          "updatedAt": "2026-12-16T09:09:30.365Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ja": {
-          "updatedAt": "2026-12-16T09:05:42.285Z",
+          "updatedAt": "2026-12-16T09:09:30.477Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-16T09:05:42.491Z",
+          "updatedAt": "2026-12-16T09:09:30.678Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ru": {
-          "updatedAt": "2026-12-16T09:05:42.603Z",
+          "updatedAt": "2026-12-16T09:09:30.787Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ko": {
-          "updatedAt": "2026-12-16T09:05:42.388Z",
+          "updatedAt": "2026-12-16T09:09:30.576Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ar": {
-          "updatedAt": "2026-12-16T09:05:42.808Z",
+          "updatedAt": "2026-12-16T09:09:30.991Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         }
@@ -78876,47 +78876,47 @@
     },
     {
       "fileId": "cc402adbf192413cc8585ed4b4daa98802aaefd4d818552f07e9a7a3bbacf2b1",
-      "versionId": "23aa4eb80b674f8f719958f4333c3926c41442a46291517015e620dc17b7ef15",
+      "versionId": "fbb06e890e0fd73a4b37cce1e4400ec50d9966e1a36d3487d1454fd39c0f8d5e",
       "translations": {
         "zh": {
-          "updatedAt": "2026-11-17T21:11:32.332Z",
+          "updatedAt": "2026-12-16T09:09:33.508Z",
           "fileName": "zh/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "cf73b39e625d29403077c8a6aaa7a0098754e8a63d6321ff81ed0a06089b0189"
+          "postProcessHash": "0ab3980d371d37c83385366d6d32a5b15bc97c78083b252b304f19f049fb3e34"
         },
         "pt-BR": {
-          "updatedAt": "2026-11-17T21:11:32.333Z",
+          "updatedAt": "2026-12-16T09:09:33.510Z",
           "fileName": "pt-BR/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "09a4d15b4c1b1c38e8c5f3a166430a9e88ce7ee23bcb41a2e412d23e9ca3ade4"
-        },
-        "fr": {
-          "updatedAt": "2026-11-17T21:11:32.336Z",
-          "fileName": "fr/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "9cbe60f85f5ddff82ee4b936ca6f43624bafc7ac4952292950495aba77119e46"
-        },
-        "ar": {
-          "updatedAt": "2026-11-17T21:11:32.336Z",
-          "fileName": "ar/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "c726b8817844b5169bc2767b846de8ed7625466d7603bcbd4f48e6be2709a95e"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T21:11:32.338Z",
-          "fileName": "ko/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "c5fe3df4d25167d120edd27ceb0ee783570a839834bbdf8b66c13e082fd69244"
-        },
-        "es": {
-          "updatedAt": "2026-11-17T21:11:32.339Z",
-          "fileName": "es/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "8afc2a6a1a6266f9d5b9172015f439064b5a13169d6364e3f63c63b91adbf815"
+          "postProcessHash": "4c172dea5889b9d9d109422c1a388f97a4f2da7a9b06d6768c5a9d5c395a1bb5"
         },
         "ru": {
-          "updatedAt": "2026-11-17T21:11:32.340Z",
+          "updatedAt": "2026-12-16T09:09:33.510Z",
           "fileName": "ru/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "147f65aaee135934b3f906a5984a9d2d971bf1e04e8519af23e24118de10ccbc"
+          "postProcessHash": "a40b4b494866b90abd20657e353c63860d37f2dd58d3fd11b0cb8c3ae4686111"
+        },
+        "es": {
+          "updatedAt": "2026-12-16T09:09:33.511Z",
+          "fileName": "es/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
+          "postProcessHash": "88392137672b18a34c7dc01466418661a38899085df0d3f5f83c978368517383"
         },
         "ja": {
-          "updatedAt": "2026-11-17T21:11:32.340Z",
+          "updatedAt": "2026-12-16T09:09:33.512Z",
           "fileName": "ja/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
-          "postProcessHash": "47e04b7cb06288e2ee888f50e1f54e3e063e29cda2567b176875d30995bbd66d"
+          "postProcessHash": "af88a3d4a33b6a3d098f51bc3f3f8588676c38bb10e14411b3ca23445161e25c"
+        },
+        "ko": {
+          "updatedAt": "2026-12-16T09:09:33.512Z",
+          "fileName": "ko/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
+          "postProcessHash": "64a37f25bc38d867d5f32b29f122cde743ca4e310e2dc3a8a6f40dcf624c6a8c"
+        },
+        "ar": {
+          "updatedAt": "2026-12-16T09:09:33.513Z",
+          "fileName": "ar/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
+          "postProcessHash": "8042f42da091fd96235060951aa73322bc261f2fed06f207471d3eadb6a252f1"
+        },
+        "fr": {
+          "updatedAt": "2026-12-16T09:09:33.514Z",
+          "fileName": "fr/integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx",
+          "postProcessHash": "6c563e59b42c9da50cdfcf4d4e73292515729cb900b822fa3e34343d83709e13"
         }
       },
       "fileName": "integrations/connectors/data-ingestion/apache-spark/spark-native-connector.mdx"
