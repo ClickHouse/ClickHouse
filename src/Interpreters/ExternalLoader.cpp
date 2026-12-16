@@ -125,7 +125,6 @@ public:
         has_uncollected_changes = true;
     }
 
-    /// `objects_removed`: the caller has removed the objects of the repository from the loader itself.
     void removeConfigRepository(Repository * repository, bool objects_removed = false)
     {
         std::lock_guard lock{mutex};
@@ -148,15 +147,12 @@ public:
     {
         std::unordered_map<String /* object's name */, std::shared_ptr<const ObjectConfig>> configs_by_name;
         size_t counter = 0;
-        /// An object name is defined more than once; the first definition found is used.
         bool has_duplicate_names = false;
     };
 
     using ObjectConfigsPtr = std::shared_ptr<const ObjectConfigs>;
 
-    /// Returns the names of the objects defined by the repository if removing it only removes them: the collected configuration
-    /// is the applied one, contains every change of the repositories (`has_uncollected_changes`) and has no name defined twice.
-    /// Otherwise returns nothing: the configuration must be applied again.
+    /// Names of the repository's objects, or nothing if removing it needs the whole configuration applied again.
     std::optional<Strings> getObjectNamesToRemove(Repository * repository, const ObjectConfigsPtr & applied_configs)
     {
         std::lock_guard lock{mutex};
@@ -430,8 +426,7 @@ private:
     std::unordered_map<Repository *, RepositoryInfo> repositories;
     ObjectConfigsPtr object_configs;
     bool need_collect_object_configs = false;
-    /// A change of the repositories is not in `object_configs` yet. Unlike `need_collect_object_configs`, not set when
-    /// the caller removes the objects of a removed repository itself.
+    /// Like `need_collect_object_configs`, but not set when the caller removed the objects of a removed repository itself.
     bool has_uncollected_changes = false;
     size_t counter = 0;
 };
@@ -574,9 +569,6 @@ public:
         event.notify_all();
     }
 
-    /// Removes the objects of a repository: `get_names` is given the applied configuration and returns the names of the objects,
-    /// then `remove_repository` removes the repository from the reader. If `get_names` returns nothing, changes nothing and
-    /// returns false: then the whole configuration must be applied again instead.
     bool removeObjects(
         const std::function<std::optional<Strings>(const ObjectConfigsPtr &)> & get_names,
         const std::function<void()> & remove_repository)
@@ -1185,7 +1177,7 @@ private:
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
-    /// Stops the loading of the object and forgets it. Allocates nothing except logging.
+    /// Allocates nothing except logging.
     void removeInfo(std::unordered_map<String, Info>::iterator it)
     {
         auto & info = it->second;
