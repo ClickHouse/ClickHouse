@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <memory>
 #include <optional>
+#include <ranges>
 #include <Columns/ColumnObject.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumn_fwd.h>
@@ -49,6 +50,7 @@
 
 #include <Common/Exception.h>
 #include <Common/Macros.h>
+#include <Common/StringUtils.h>
 #include <Common/assert_cast.h>
 #include <Common/Documentation.h>
 #include <Common/JSONBuilder.h>
@@ -75,6 +77,17 @@ namespace ErrorCodes
 
 namespace
 {
+
+bool isPlainKey(std::string_view key)
+{
+    return !key.empty() && !isWhitespaceASCII(key.front()) && !isWhitespaceASCII(key.back())
+        && !key.contains('\\') && !key.contains('*');
+}
+
+bool hasOnlyPlainKeys(std::string_view path)
+{
+    return std::ranges::all_of(std::views::split(path, '.'), [](auto && key) { return isPlainKey(std::string_view(key.begin(), key.end())); });
+}
 
 std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool escape_dots_in_keys)
 {
@@ -103,6 +116,10 @@ std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool esca
         return std::nullopt;
 
     if (escape_dots_in_keys && path.contains("%2E"))
+        return std::nullopt;
+
+    /// Elasticsearch reads `_source.includes` as patterns, which do not match unusual keys literally.
+    if (!hasOnlyPlainKeys(path))
         return std::nullopt;
 
     const auto & typed_paths = assert_cast<const DataTypeObject &>(*column.getTypeInStorage()).getTypedPaths();
