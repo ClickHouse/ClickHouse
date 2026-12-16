@@ -4,6 +4,7 @@
 #include <Access/RolesOrUsersSet.h>
 #include <Access/Common/RowPolicyDefs.h>
 #include <Core/Types.h>
+#include <Parsers/IAST_fwd.h>
 #include <array>
 
 
@@ -69,5 +70,9 @@ private:
 };
 
 using RowPolicyPtr = std::shared_ptr<const RowPolicy>;
+
+/// Parses a stored filter under the default limits, as RowPolicyCache and entity loading do.
+/// The error does not quote the filter, which may hold secrets.
+ASTPtr parseRowPolicyFilter(const String & policy_name, RowPolicyFilterType filter_type, const String & filter);
 
 }
