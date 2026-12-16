@@ -621,8 +621,14 @@ public:
         const std::function<void(size_t)> & consume_part);
 
     /// Adds the getColumnAndSubcolumnSizes of every part to `result`; the parts that read files are sized on up to `max_threads` threads.
+    /// The names are resolved in every part as names of `table_columns`, see `IMergeTreeDataPart::tryGetColumnForTable`.
     static void addColumnSizesOfParts(
-        const DataPartsVector & parts, const Names & column_names, bool with_columns, size_t max_threads, ColumnSizeByName & result);
+        const DataPartsVector & parts,
+        const Names & column_names,
+        const ColumnsDescription & table_columns,
+        bool with_columns,
+        size_t max_threads,
+        ColumnSizeByName & result);
 
     bool supportsFinal() const override;
 
@@ -1842,6 +1848,7 @@ public:
     /// (e.g. from a Keeper-allocated block number) pass `may_have_leftover = false` to skip the probe.
     scope_guard claimTemporaryPartDirectory(const DiskPtr & disk, const String & part_dir_name, bool may_have_leftover = true) const;
 
+    /// Throws if the current query is cancelled or exceeds `max_execution_time`, whatever its `timeout_overflow_mode`.
     void waitForOutdatedPartsToBeLoaded() const;
     void waitForUnexpectedPartsToBeLoaded() const;
     bool canUsePolymorphicParts() const;
@@ -2132,6 +2139,9 @@ protected:
 
     std::optional<UInt64> totalRowsByPartitionPredicateImpl(
         const ActionsDAG & filter_actions_dag, ContextPtr context, const RangesInDataParts & parts, const DeleteBitmapSnapshot * uk_read_snapshot = nullptr) const;
+
+    /// Throws for an OPTIMIZE a UNIQUE KEY table does not run: on a table with TTL, or DEDUPLICATE.
+    static void checkUniqueKeyOptimizeIsPossible(const StorageInMemoryMetadata & metadata, bool deduplicate);
 
     static decltype(auto) getStateModifier(DataPartState state)
     {
@@ -2516,6 +2526,7 @@ protected:
 
 private:
     DeleteBitmapSnapshotPtr makeDeleteBitmapSnapshot(CSN snapshot_csn) const;
+    DeleteBitmapSnapshotPtr makeDeleteBitmapSnapshot(const MergeTreeTransactionPtr & txn) const;
 
     /// A writable `table_disk` disk holds the data of one table, which owns its root until the instance is destroyed.
     void acquireTableDiskRoots();

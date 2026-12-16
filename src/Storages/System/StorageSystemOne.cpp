@@ -11,6 +11,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/Sources/SourceFromSingleChunk.h>
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -78,6 +79,7 @@ void ReadFromSystemOneStep::serialize(Serialization &) const
 
 QueryPlanStepPtr ReadFromSystemOneStep::deserialize(Deserialization & ctx)
 {
+    checkSystemOneHeader(*ctx.output_header, "ReadFromSystemOne");
     return std::make_unique<ReadFromSystemOneStep>(ctx.output_header);
 }
 

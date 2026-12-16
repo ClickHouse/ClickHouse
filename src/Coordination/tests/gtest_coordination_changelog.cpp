@@ -75,7 +75,7 @@ public:
 
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel("trace");
 

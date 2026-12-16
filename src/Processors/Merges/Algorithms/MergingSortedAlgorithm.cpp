@@ -308,6 +308,9 @@ void MergingSortedAlgorithm::onSourceExhausted(size_t source_num)
 
 void MergingSortedAlgorithm::consume(Input & input, size_t source_num)
 {
+    /// The deferred rows of the merged data can refer to the chunk that is replaced.
+    merged_data.flushRows();
+
     bool is_virtual_row = isVirtualRow(input.chunk);
     if (is_virtual_row)
     {
@@ -414,7 +417,7 @@ IMergingAlgorithm::Status MergingSortedAlgorithm::merge()
 
 void MergingSortedAlgorithm::insertRow(const SortCursorImpl & current)
 {
-    merged_data.insertRow(current.all_columns, current.getRow(), current.rows);
+    merged_data.insertRowsDeferred(current.all_columns, current.getRow(), 1, current.rows);
 
     if (out_row_sources_buf)
     {
@@ -425,7 +428,7 @@ void MergingSortedAlgorithm::insertRow(const SortCursorImpl & current)
 
 void MergingSortedAlgorithm::insertRows(const SortCursorImpl & current, size_t num_rows)
 {
-    merged_data.insertRows(current.all_columns, current.getRow(), num_rows, current.rows);
+    merged_data.insertRowsDeferred(current.all_columns, current.getRow(), num_rows, current.rows);
 
     if (out_row_sources_buf)
     {

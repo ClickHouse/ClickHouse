@@ -765,7 +765,7 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
         /// DDLGuard for table "<name><suffix>" while holding DDLGuard for table "<name>".)
         auto table_exists = DatabaseCatalog::instance().tryGetTable(inner_table_id, getContext()) != nullptr;
         if (table_exists)
-            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, getContext(), local_context, inner_table_id,
+            InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Drop, local_context, inner_table_id,
                                                    sync, /* ignore_sync_setting */ true, /*need_ddl_guard*/ false);
     }
 }
@@ -773,7 +773,7 @@ void StorageMaterializedView::dropInnerTableIfAny(bool sync, ContextPtr local_co
 void StorageMaterializedView::truncate(const ASTPtr &, const StorageMetadataPtr &, ContextPtr local_context, TableExclusiveLockHolder &)
 {
     if (has_inner_table)
-        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, getContext(), local_context, getTargetTableId(), true);
+        InterpreterDropQuery::executeDropQuery(ASTDropQuery::Kind::Truncate, local_context, getTargetTableId(), true);
 }
 
 void StorageMaterializedView::checkTableSizeBelowDropLimit(ContextPtr query_context) const

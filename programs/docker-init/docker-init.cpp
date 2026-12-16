@@ -1,5 +1,5 @@
-/// clickhouse docker-init — Docker entrypoint for ClickHouse images without a shell:
-/// the default image built `FROM scratch` and the distroless image.
+/// clickhouse docker-init — Docker entrypoint for ClickHouse images without a shell, built `FROM scratch`:
+/// the default server image and the `-scratch` Keeper image.
 /// Replaces entrypoint.sh in shell-free environments (no bash, no coreutils).
 ///
 /// Usage:
@@ -44,6 +44,7 @@
 #include <Access/Authentication.h>
 #include <Access/AuthenticationData.h>
 #include <Access/UsersConfigParser.h>
+#include <base/clickhouseGetEnv.h>
 #include <IO/CompressionMethod.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFileDescriptor.h>
@@ -100,7 +101,7 @@ void shutdownHandler(int sig)
 /// is the user `default`, and `CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=` is `0`.
 std::string getEnv(const char * name, const std::string & default_value = "")
 {
-    const char * val = std::getenv(name); // NOLINT(concurrency-mt-unsafe)
+    const char * val = clickhouseGetEnv(name);
     return (val && *val) ? std::string(val) : default_value;
 }
 
@@ -581,7 +582,7 @@ bool createDirectoryAndChown(const std::string & dir, uid_t uid, gid_t gid, bool
         /// Running as root with CLICKHOUSE_DO_NOT_CHOWN or CLICKHOUSE_RUN_AS_ROOT.
         /// On NFS mounts root may be remapped to nobody, so create the directory as
         /// the target user. Fork a child that drops privileges before calling
-        /// fs::create_directories — distroless has no mkdir binary.
+        /// fs::create_directories — the image has no mkdir binary.
         pid_t pid = fork();
         if (pid < 0)
         {
@@ -1493,7 +1494,7 @@ int mainImpl(int argc, char ** argv)
             /// Build the full path to the symlink (e.g. /usr/bin/clickhouse-client).
             /// The symlink points to the clickhouse binary; dispatching is done by argv[0].
             /// Short names like "client" must be resolved to "clickhouse-client" since the
-            /// distroless image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
+            /// image only has "clickhouse-*" symlinks (not bare "client", "local", etc.).
             fs::path bin_dir = fs::path(g_clickhouse_binary).parent_path();
             std::string link_name = extra_args[0];
             if (!link_name.starts_with("clickhouse-"))
@@ -1776,7 +1777,7 @@ int mainImpl(int argc, char ** argv)
     signal(SIGINT, SIG_DFL); // NOLINT(cert-err33-c)
 
     /// Set watchdog env — default to disabled so Ctrl+C works in Docker.
-    if (std::getenv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr) // NOLINT(concurrency-mt-unsafe)
+    if (clickhouseGetEnv("CLICKHOUSE_WATCHDOG_ENABLE") == nullptr)
         setenv("CLICKHOUSE_WATCHDOG_ENABLE", "0", 0); // NOLINT(concurrency-mt-unsafe)
 
     /// The wildcard addresses of `docker_related_config.xml`: the access is protected, see `manageClickHouseUser`.
