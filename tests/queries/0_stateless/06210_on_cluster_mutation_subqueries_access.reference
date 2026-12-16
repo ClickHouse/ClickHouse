@@ -1,0 +1,33 @@
+--- the protected table and the same mutation without ON CLUSTER
+ACCESS_DENIED
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+--- ON CLUSTER
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+ACCESS_DENIED
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+--- a temporary table of the session does not stand for the table that the host reads
+OK
+ACCESS_DENIED
+canary in v:	0	canary row:	1
+--- a table of a Replicated database
+ACCESS_DENIED
+canary in v:	0
+--- the tables that the user may read
+OK
+public
+OK
+plain
+OK
+a
+top-secret

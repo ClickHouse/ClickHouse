@@ -8,6 +8,8 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/ApplyWithSubqueryVisitor.h>
+#include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
@@ -45,6 +47,7 @@
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTSelectQuery.h>
+#include <Parsers/ASTSubquery.h>
 #include <IO/WriteHelpers.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <DataTypes/NestedUtils.h>
@@ -93,6 +96,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_nondeterministic_mutations;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool prefer_column_name_to_alias;
     extern const SettingsUInt64 interactive_delay;
@@ -171,6 +175,114 @@ void checkNoRowPolicyForSetOperands(
     };
 
     check(ast, check);
+}
+
+void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String & default_database, const ContextPtr & context)
+{
+    /// A context without a user has full access.
+    const auto user_id = context->getUserID();
+    if (!user_id)
+        return;
+
+    /// The access of the user, with the names resolved as a host resolves them: without the session and its temporary
+    /// tables, in the default database of the server.
+    auto analysis_context = Context::createCopy(context->getGlobalContext());
+    analysis_context->makeQueryContext();
+    analysis_context->setUser(
+        *user_id, context->getExternalRoles(), context->getAuthenticationGrants(), context->getAuthenticationValidUntil());
+    analysis_context->setCurrentRoles(context->getCurrentRoles(), /*check_grants=*/ false);
+    analysis_context->setCurrentDatabase(context->getGlobalContext()->getCurrentDatabase());
+    analysis_context->setSettings(context->getSettingsRef());
+    analysis_context->setAnalyzingBackgroundExpressions(true);
+
+    /// As a host prepares the entry: `currentDatabase()` is the database of the session, the common table expressions
+    /// are expanded, then the names without a database get the database of the table.
+    ASTPtr ast = mutation_ast->clone();
+    AddDefaultDatabaseVisitor(context, context->getCurrentDatabase(), /*only_replace_current_database_function_=*/ true).visitDDL(ast);
+    ExpandedASTBudget expansion_budget(context->getSettingsRef()[Setting::max_expanded_ast_elements], *ast);
+    for (auto & child : ast->children)
+        ApplyWithSubqueryVisitor::visit(child, analysis_context, expansion_budget);
+    AddDefaultDatabaseVisitor visitor(analysis_context, default_database);
+    visitor.visit(ast);
+
+    ASTs subqueries;
+    QueryTreeNodes table_reads;
+    const auto collect = [&](const ASTPtr & node, const auto & self) -> void
+    {
+        /// A nested subquery can refer to the outer one, so only the outermost one is built.
+        if (node->as<ASTSubquery>())
+        {
+            subqueries.push_back(node->children.at(0));
+            return;
+        }
+
+        if (const auto * function = node->as<ASTFunction>();
+            function && functionIsInOrGlobalInOperator(function->name) && function->arguments
+            && function->arguments->children.size() == 2)
+        {
+            if (const auto * table_identifier = function->arguments->children[1]->as<ASTTableIdentifier>())
+            {
+                auto resolved = IdentifierResolver::tryResolveTableIdentifierFromDatabaseCatalog(
+                    Identifier(table_identifier->name_parts),
+                    analysis_context,
+                    /*allow_compound_table_identifier_qualification=*/ false);
+                auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
+                if (!table_node)
+                    throw Exception(
+                        ErrorCodes::UNKNOWN_TABLE,
+                        "Table {} on the right side of IN does not exist on the initiator, so the initiator cannot check the access "
+                        "of the user to it. Run the query on a host that has this table",
+                        table_identifier->formatForErrorMessage());
+
+                /// The planner uses a `Set` table as a ready set, and reads the ordinary columns of any other table.
+                if (auto * storage_set = castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load).get())
+                {
+                    storage_set->checkNoRowPolicy(analysis_context);
+                }
+                else
+                {
+                    auto columns = table_node->getStorageSnapshot()->getColumns(GetColumnsOptions(GetColumnsOptions::Ordinary));
+                    table_reads.push_back(buildQueryToReadColumnsFromTableExpression(
+                        NamesAndTypes(columns.begin(), columns.end()),
+                        std::static_pointer_cast<TableNode>(resolved.resolved_identifier),
+                        ContextPtr(analysis_context)));
+                }
+            }
+        }
+
+        for (const auto & child : node->children)
+            self(child, self);
+    };
+
+    collect(ast, collect);
+
+    if (subqueries.empty() && table_reads.empty())
+        return;
+
+    /// Building a query checks the access to everything that it reads.
+    try
+    {
+        for (auto & subquery : subqueries)
+        {
+            normalizeSetOperations(subquery, analysis_context);
+            InterpreterSelectQueryAnalyzer interpreter(
+                subquery, analysis_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+            interpreter.buildQueryPipeline();
+        }
+
+        for (const auto & table_read : table_reads)
+        {
+            InterpreterSelectQueryAnalyzer interpreter(table_read, analysis_context, SelectQueryOptions());
+            interpreter.buildQueryPipeline();
+        }
+    }
+    catch (Exception & e)
+    {
+        e.addMessage(
+            "While checking the access of the user to the tables that the subqueries of the mutation read: the hosts of ON CLUSTER "
+            "can run the mutation without the user");
+        throw;
+    }
 }
 
 /// Stored SQL text always carries explicit modes, so the `*_default_mode` fallbacks are not reached in

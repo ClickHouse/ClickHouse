@@ -93,6 +93,11 @@ void checkNoRowPolicyForSetOperands(
     const ContextPtr & context,
     bool throw_if_unresolved = false);
 
+/// Builds the subqueries of `mutation_ast` and the tables on the right side of `IN` (except `Set` tables) with the access
+/// of the user of `context`, resolving names as a host does, so that the user must be allowed to read what they read.
+/// For the initiator of `ON CLUSTER`: the hosts can run the mutation without the user.
+void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String & default_database, const ContextPtr & context);
+
 /// Create an input stream that will read data from storage and apply mutation commands (UPDATEs, DELETEs, MATERIALIZEs)
 /// to this data.
 class MutationsInterpreter

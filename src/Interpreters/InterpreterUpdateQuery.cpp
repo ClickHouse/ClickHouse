@@ -164,6 +164,7 @@ BlockIO InterpreterUpdateQuery::execute()
             const auto & captured_update = captured_query_ptr->as<const ASTUpdateQuery &>();
             const auto default_database = captured_update.getDatabase().empty() ? cluster_default_database : captured_update.getDatabase();
             checkNoRowPolicyForSetOperands(captured_query_ptr, default_database, context, throw_if_unresolved);
+            checkAccessToMutationSubqueries(captured_query_ptr, default_database, context);
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
     }
