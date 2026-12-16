@@ -356,6 +356,11 @@ private:
     }
 };
 
-std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index);
+ALWAYS_INLINE inline std::pair<const IColumn *, size_t> getBlockColumnAndRow(const StoredBlock * block, size_t row_num, size_t column_index)
+{
+    if (const auto * replicated_column_from_block = block->replicated_columns[column_index])
+        return {replicated_column_from_block->getNestedColumn().get(), replicated_column_from_block->getIndexes().getIndexAt(row_num)};
+    return {block->columns[column_index].get(), row_num};
+}
 
 }
