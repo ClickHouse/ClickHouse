@@ -12370,7 +12370,7 @@ With `make_distributed_plan`, read `ORDER BY ... LIMIT` in two passes. The first
 
 Applies to a read without `FINAL` with a `LIMIT` and `OFFSET` of at most `query_plan_max_limit_for_lazy_materialization` rows in total, and with columns that only the second pass reads. Not with `WITH TIES`. Needs `enable_join_runtime_filters` and `enable_join_runtime_filters_index_analysis`: without them the second pass reads all the rows.
 )", EXPERIMENTAL, \
-        {"26.12", false, false, "New experimental setting."}) \
+        {"27.1", false, false, "New experimental setting."}) \
     DECLARE(UInt64, distributed_plan_max_buffered_log_rows, 100000, R"(
 When `send_logs_level` forwards stateless-worker task logs to the coordinator, each worker task buffers at most this many log lines between status polls. Lines beyond the bound are dropped and their count is reported to the client. `0` means unbounded (never drops, but a stalled status poll can grow the buffer without limit).
 )", EXPERIMENTAL, \
