@@ -8,3 +8,5 @@
 1	\N	1	\N	1
 2	2	0	b	0
 3	\N	1	\N	1
+1	('a')	Tuple(String)
+2	('b')	Tuple(String)
