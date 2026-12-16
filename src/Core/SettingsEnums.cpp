@@ -101,6 +101,12 @@ IMPLEMENT_SETTING_ENUM(HashJoinLayout, ErrorCodes::BAD_ARGUMENTS,
      {"parallel", HashJoinLayout::PARALLEL}})
 
 
+IMPLEMENT_SETTING_ENUM(HashJoinAmacMode, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto", HashJoinAmacMode::AUTO},
+     {"on",   HashJoinAmacMode::ON},
+     {"off",  HashJoinAmacMode::OFF}})
+
+
 IMPLEMENT_SETTING_ENUM(TotalsMode, ErrorCodes::UNKNOWN_TOTALS_MODE,
     {{"before_having",          TotalsMode::BEFORE_HAVING},
      {"after_having_exclusive", TotalsMode::AFTER_HAVING_EXCLUSIVE},
@@ -327,12 +333,28 @@ IMPLEMENT_SETTING_ENUM(ArrowUnsupportedTypes, ErrorCodes::BAD_ARGUMENTS,
      {"text", FormatSettings::ArrowUnsupportedTypes::TEXT},
      {"binary", FormatSettings::ArrowUnsupportedTypes::BINARY}})
 
+IMPLEMENT_SETTING_ENUM(ChartType, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto", FormatSettings::ChartType::Auto},
+     {"line", FormatSettings::ChartType::Line},
+     {"bar", FormatSettings::ChartType::Bar},
+     {"scatter", FormatSettings::ChartType::Scatter},
+     {"heatmap", FormatSettings::ChartType::Heatmap}})
+
+IMPLEMENT_SETTING_ENUM(ChartOutput, ErrorCodes::BAD_ARGUMENTS,
+    {{"auto", FormatSettings::ChartOutput::Auto},
+     {"unicode", FormatSettings::ChartOutput::Unicode},
+     {"svg", FormatSettings::ChartOutput::SVG}})
+
 IMPLEMENT_SETTING_ENUM(ORCCompression, ErrorCodes::BAD_ARGUMENTS,
     {{"none", FormatSettings::ORCCompression::NONE},
      {"snappy", FormatSettings::ORCCompression::SNAPPY},
      {"zstd", FormatSettings::ORCCompression::ZSTD},
      {"zlib", FormatSettings::ORCCompression::ZLIB},
      {"lz4", FormatSettings::ORCCompression::LZ4}})
+
+IMPLEMENT_SETTING_ENUM(VortexCompression, ErrorCodes::BAD_ARGUMENTS,
+    {{"default", FormatSettings::VortexCompression::DEFAULT},
+     {"compact", FormatSettings::VortexCompression::COMPACT}})
 
 IMPLEMENT_SETTING_ENUM(ObjectStorageQueueMode, ErrorCodes::BAD_ARGUMENTS,
                        {{"ordered", ObjectStorageQueueMode::ORDERED},
@@ -388,6 +410,11 @@ IMPLEMENT_SETTING_ENUM(SQLSecurityType, ErrorCodes::BAD_ARGUMENTS,
     {{"DEFINER", SQLSecurityType::DEFINER},
      {"INVOKER", SQLSecurityType::INVOKER},
      {"NONE", SQLSecurityType::NONE}})
+
+IMPLEMENT_SETTING_ENUM(SQLSecurityViewIsolation, ErrorCodes::BAD_ARGUMENTS,
+    {{"opaque", SQLSecurityViewIsolation::OPAQUE},
+     {"key_lookup", SQLSecurityViewIsolation::KEY_LOOKUP},
+     {"transparent", SQLSecurityViewIsolation::UNSEALED}})
 
 IMPLEMENT_SETTING_ENUM(
     GroupArrayActionWhenLimitReached,

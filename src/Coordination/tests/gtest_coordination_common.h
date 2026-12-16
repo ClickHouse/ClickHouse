@@ -1,6 +1,7 @@
 #pragma once
 
 #include "config.h"
+#include <base/clickhouseGetEnv.h>
 
 #if USE_NURAFT
 
@@ -74,9 +75,9 @@ public:
 
     void commonSetup()
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
-        const char * log_level = std::getenv("TEST_LOG_LEVEL"); // NOLINT(concurrency-mt-unsafe)
+        const char * log_level = clickhouseGetEnv("TEST_LOG_LEVEL");
         Poco::Logger::root().setLevel(log_level ? log_level : "none");
         keeper_context = makeKeeperContext();
     }

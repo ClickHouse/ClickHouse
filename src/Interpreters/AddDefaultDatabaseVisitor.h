@@ -17,6 +17,8 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/DumpASTNode.h>
 #include <Parsers/ASTAlterQuery.h>
+#include <Parsers/Access/ASTCreateMaskingPolicyQuery.h>
+#include <Parsers/Access/ASTCreateRowPolicyQuery.h>
 #include <Interpreters/DatabaseAndTableWithAlias.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/Context.h>
@@ -65,6 +67,11 @@ public:
     /// TODO: Add `parent` to the IAST
     void visitDDLWithParent(ASTPtr parent, ASTPtr & ast) const
     {
+        /// The expressions of a row policy or of a masking policy are stored, and are evaluated later
+        /// in the context of the query reading the table: `currentDatabase` is the database of that query.
+        if (ast->as<ASTCreateRowPolicyQuery>() || ast->as<ASTCreateMaskingPolicyQuery>())
+            return;
+
         visitDDLChildren(ast);
 
         if (!tryVisitDynamicCast<ASTAlterQuery>(parent, ast) &&
