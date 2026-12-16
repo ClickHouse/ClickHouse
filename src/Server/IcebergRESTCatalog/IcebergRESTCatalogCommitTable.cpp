@@ -166,6 +166,27 @@ namespace
 {
 
 /// Applies updates of one commit to table metadata, in place.
+/// Ids of schemas, partition specs or sort orders that this commit added.
+struct AddedIds
+{
+    SetWithMemoryTracking<Int64> all;
+
+    /// A `set-*` update with id `-1` refers to this id. For example, `set-current-schema` with `schema-id: -1`.
+    std::optional<Int64> last;
+
+    void add(Int64 id)
+    {
+        all.insert(id);
+        last = id;
+    }
+
+    /// An `add-*` update repeats element `id` of table. It becomes last added only if this commit added it.
+    void setLastIfAdded(Int64 id)
+    {
+        last = all.contains(id) ? std::optional(id) : std::nullopt;
+    }
+};
+
 class TableUpdater
 {
 public:
@@ -189,10 +210,9 @@ private:
 
     Poco::JSON::Object::Ptr metadata;
 
-    /// A `set-*` update with id `-1` refers to these. For example, `set-current-schema` with `schema-id: -1`.
-    std::optional<Int64> last_added_schema_id;
-    std::optional<Int64> last_added_spec_id;
-    std::optional<Int64> last_added_sort_order_id;
+    AddedIds added_schemas;
+    AddedIds added_specs;
+    AddedIds added_sort_orders;
 };
 
 /// A list of table metadata whose elements have ids. Table uses one of them now.
@@ -574,8 +594,7 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
     if (const auto existing_schema_id = findEqualElementId(*metadata, SCHEMAS, is_equal))
     {
         /// A later `set-current-schema` with `-1` refers to this schema only if this commit added it. Iceberg Java does this too.
-        if (existing_schema_id != last_added_schema_id)
-            last_added_schema_id.reset();
+        added_schemas.setLastIfAdded(*existing_schema_id);
         return;
     }
 
@@ -584,7 +603,7 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
     const auto new_schema_id = getNextElementId(*metadata, SCHEMAS);
     new_schema->set(f_schema_id, new_schema_id);
     getArray(*metadata, f_schemas)->add(new_schema);
-    last_added_schema_id = new_schema_id;
+    added_schemas.add(new_schema_id);
 
     /// Field ids of dropped columns are never reused, so `last-column-id` never decreases.
     const Int64 highest_field_id = field_ids.empty() ? 0 : *field_ids.rbegin();
@@ -593,12 +612,12 @@ void TableUpdater::addSchema(const Poco::JSON::Object & update)
 
 void TableUpdater::setCurrentSchema(const Poco::JSON::Object & update)
 {
-    const auto selected_schema = selectElement(*metadata, SCHEMAS, getInteger(update, f_schema_id), last_added_schema_id);
+    const auto selected_schema = selectElement(*metadata, SCHEMAS, getInteger(update, f_schema_id), added_schemas.last);
     const auto schema_id = getInteger(*selected_schema, f_schema_id);
 
     /// `addSchema` validated schema added in this commit. An older schema can be incompatible with current one.
     /// For example, it has a required column that is optional now, and data files have nulls in it.
-    if (schema_id != last_added_schema_id)
+    if (schema_id != added_schemas.last)
         validateSchemaEvolution(*metadata, *selected_schema, /*is_stored=*/ true);
 
     metadata->set(f_current_schema_id, schema_id);
@@ -679,6 +698,8 @@ Int64 assignPartitionFieldIds(Poco::JSON::Object & spec, Int64 last_partition_id
         if (!getOptionalInteger(*field_object, f_field_id))
             field_object->set(f_field_id, ++last_partition_id);
     }
+
+    checkPartitionFieldId(last_partition_id);
     return last_partition_id;
 }
 
@@ -692,8 +713,7 @@ void TableUpdater::addSpec(const Poco::JSON::Object & update)
     {
         /// Table already has this spec. Nothing to add.
         /// A later `set-default-spec` with `-1` selects it only if this commit added it. Iceberg Java does this too.
-        if (existing_spec_id != last_added_spec_id)
-            last_added_spec_id.reset();
+        added_specs.setLastIfAdded(*existing_spec_id);
         return;
     }
 
@@ -709,12 +729,12 @@ void TableUpdater::addSpec(const Poco::JSON::Object & update)
     const auto new_spec_id = getNextElementId(*metadata, PARTITION_SPECS);
     new_spec->set(f_spec_id, new_spec_id);
     specs->add(new_spec);
-    last_added_spec_id = new_spec_id;
+    added_specs.add(new_spec_id);
 }
 
 void TableUpdater::setDefaultSpec(const Poco::JSON::Object & update)
 {
-    const auto spec = selectElement(*metadata, PARTITION_SPECS, getInteger(update, f_spec_id), last_added_spec_id);
+    const auto spec = selectElement(*metadata, PARTITION_SPECS, getInteger(update, f_spec_id), added_specs.last);
     metadata->set(f_default_spec_id, getInteger(*spec, f_spec_id));
 }
 
@@ -728,8 +748,7 @@ void TableUpdater::addSortOrder(const Poco::JSON::Object & update)
     {
         /// Table already has this sort order. Nothing to add.
         /// A later `set-default-sort-order` with `-1` selects it only if this commit added it. Iceberg Java does this too.
-        if (existing_order_id != last_added_sort_order_id)
-            last_added_sort_order_id.reset();
+        added_sort_orders.setLastIfAdded(*existing_order_id);
         return;
     }
 
@@ -738,12 +757,12 @@ void TableUpdater::addSortOrder(const Poco::JSON::Object & update)
     const Int64 new_order_id = is_unsorted ? 0 : std::max<Int64>(getNextElementId(*metadata, SORT_ORDERS), 1);
     new_order->set(f_order_id, new_order_id);
     getArray(*metadata, f_sort_orders)->add(new_order);
-    last_added_sort_order_id = new_order_id;
+    added_sort_orders.add(new_order_id);
 }
 
 void TableUpdater::setDefaultSortOrder(const Poco::JSON::Object & update)
 {
-    const auto order = selectElement(*metadata, SORT_ORDERS, getInteger(update, f_update_sort_order_id), last_added_sort_order_id);
+    const auto order = selectElement(*metadata, SORT_ORDERS, getInteger(update, f_update_sort_order_id), added_sort_orders.last);
     metadata->set(f_default_sort_order_id, getInteger(*order, f_order_id));
 }
 

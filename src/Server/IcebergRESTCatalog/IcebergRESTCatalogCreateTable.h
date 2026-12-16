@@ -48,6 +48,9 @@ SchemaColumns getSchemaColumns(const Poco::JSON::Object & schema);
 /// Validates fields of a partition spec against columns of a valid schema. A field can have no `field-id`.
 void validatePartitionSpec(const Poco::JSON::Object & spec, const Poco::JSON::Object & schema);
 
+/// Iceberg stores a partition field id as a 32-bit integer.
+void checkPartitionFieldId(Int64 field_id);
+
 /// Validates fields of a sort order against columns of a valid schema.
 void validateSortOrder(const Poco::JSON::Object & order, const Poco::JSON::Object & schema);
 

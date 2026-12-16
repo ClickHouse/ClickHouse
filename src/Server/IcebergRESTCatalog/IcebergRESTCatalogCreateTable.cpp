@@ -164,7 +164,10 @@ void collectColumns(const Poco::JSON::Object & type, std::optional<Int64> parent
         bool required)
     {
         const auto id = getInteger(holder, id_key);
-        auto & column = columns[id];
+        const auto [it, inserted] = columns.try_emplace(id);
+        if (!inserted)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate field id {} in schema", id);
+        auto & column = it->second;
         column.kind = column_kind;
         column.name = name_prefix + short_name;
         column.required = required;
@@ -390,9 +393,19 @@ void validatePartitionSpec(const Poco::JSON::Object & spec, const Poco::JSON::Ob
     for (const auto & field : getAndValidateSpecFields(spec, SpecKind::Partition, schema))
     {
         const auto field_id = getOptionalInteger(*field, f_field_id);
-        if (field_id && !field_ids.insert(*field_id).second)
+        if (!field_id)
+            continue;
+
+        checkPartitionFieldId(*field_id);
+        if (!field_ids.insert(*field_id).second)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate field-id {} in partition spec", *field_id);
     }
+}
+
+void checkPartitionFieldId(Int64 field_id)
+{
+    if (!std::in_range<Int32>(field_id))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Partition field-id {} is not a 32-bit integer", field_id);
 }
 
 void validateSortOrder(const Poco::JSON::Object & order, const Poco::JSON::Object & schema)
