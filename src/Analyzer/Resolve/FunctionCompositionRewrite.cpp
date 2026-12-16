@@ -6,6 +6,7 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/JoinNode.h>
 #include <Analyzer/LambdaNode.h>
+#include <Analyzer/MatcherNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 
@@ -454,6 +455,45 @@ void substituteIdentifier(QueryTreeNodePtr & node, const String & name, const Qu
 
             node = std::move(result);
             return;
+        }
+        case QueryTreeNodeType::MATCHER:
+        {
+            /// A qualified matcher, e.g. `t.*` for `name` = `t`, gets the name of the replacement as its qualifier.
+            auto & matcher_node = node->as<MatcherNode &>();
+            const auto & qualifier_parts = matcher_node.getQualifiedIdentifier().getParts();
+            if (qualifier_parts.empty() || qualifier_parts[0] != name)
+                break;
+
+            const auto * replacement_identifier = replacement->as<IdentifierNode>();
+            if (!replacement_identifier)
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "A qualified matcher inside an operand of the function composition operator `|` is applied to {}, "
+                    "which the composition would have to replace with an expression. This is not supported",
+                    backQuote(name));
+
+            auto parts = replacement_identifier->getIdentifier().getParts();
+            parts.insert(parts.end(), qualifier_parts.begin() + 1, qualifier_parts.end());
+            Identifier qualified_identifier(std::move(parts));
+
+            ColumnTransformersNodes column_transformers;
+            for (const auto & column_transformer : matcher_node.getColumnTransformers().getNodes())
+                column_transformers.push_back(std::static_pointer_cast<IColumnTransformerNode>(column_transformer));
+
+            switch (matcher_node.getMatcherType())
+            {
+                case MatcherNodeType::ASTERISK:
+                    node = std::make_shared<MatcherNode>(std::move(qualified_identifier), std::move(column_transformers));
+                    break;
+                case MatcherNodeType::COLUMNS_REGEXP:
+                    node = std::make_shared<MatcherNode>(
+                        std::move(qualified_identifier), matcher_node.getColumnsMatcher()->pattern(), std::move(column_transformers));
+                    break;
+                case MatcherNodeType::COLUMNS_LIST:
+                    node = std::make_shared<MatcherNode>(
+                        std::move(qualified_identifier), matcher_node.getColumnsIdentifiers(), std::move(column_transformers));
+                    break;
+            }
+            break;
         }
         case QueryTreeNodeType::LAMBDA:
         {
