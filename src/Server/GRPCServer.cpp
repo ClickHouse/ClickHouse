@@ -14,6 +14,9 @@
 #include <Common/setThreadName.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
+#include <Common/ThreadStatus.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/saturatedDuration.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -44,11 +47,13 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Server/IServer.h>
+#include <Server/TCPServer.h>
 #include <Storages/IStorage.h>
 #include <Poco/FileStream.h>
 #include <Poco/StreamCopier.h>
 #include <Poco/Util/LayeredConfiguration.h>
 #include <base/range.h>
+#include <base/scope_guard.h>
 #include <Common/logger_useful.h>
 
 #include <absl/base/log_severity.h>
@@ -95,6 +100,8 @@ namespace Setting
 namespace ServerSetting
 {
     extern const ServerSettingsString default_session_user;
+    extern const ServerSettingsUInt64 handshake_timeout_milliseconds;
+    extern const ServerSettingsUInt32 listen_backlog;
 }
 
 namespace ErrorCodes
@@ -109,6 +116,7 @@ namespace ErrorCodes
     extern const int SUPPORT_IS_DISABLED;
     extern const int BAD_REQUEST_PARAMETER;
     extern const int CANNOT_SCHEDULE_TASK;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 namespace FailPoints
@@ -363,7 +371,12 @@ namespace
             bool ipv6 = uri_encoded_peer.starts_with(ipv6_prefix);
 
             if (!ipv4 && !ipv6)
+            {
+                /// gRPC clears the peer of a call it has cancelled, for example when the call's deadline expired.
+                if (uri_encoded_peer.empty())
+                    throw Exception(ErrorCodes::NETWORK_ERROR, "Cannot get the address of the client: the call was cancelled");
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Expected ipv4 or ipv6 protocol in peer address, got {}", uri_encoded_peer);
+            }
 
             auto prefix = ipv4 ? ipv4_prefix : ipv6_prefix;
             auto family = ipv4 ? Poco::Net::AddressFamily::Family::IPv4 : Poco::Net::AddressFamily::Family::IPv6;
@@ -672,6 +685,16 @@ namespace
             return changed.wait_for(lock, timeout, [this, wanted_value]() { return value == wanted_value; });
         }
 
+        /// Like `waitFor`, but a timeout of any length is waited in slices that `wait_for` can take.
+        bool waitForMilliseconds(bool wanted_value, UInt64 timeout_ms) const
+        {
+            Stopwatch watch;
+            for (UInt64 elapsed_ms = 0; elapsed_ms < timeout_ms; elapsed_ms = watch.elapsedMilliseconds())
+                if (waitFor(wanted_value, saturatedMilliseconds(timeout_ms - elapsed_ms)))
+                    return true;
+            return false;
+        }
+
     private:
         bool value;
         mutable std::mutex mutex;
@@ -749,6 +772,20 @@ namespace
         }
 
         void waitWritten() const { sending.wait(false); }
+
+        /// Waits for the pending write at most `timeout_ms` milliseconds, then cancels the call: the write completes with `ok = false`.
+        void waitWrittenOrCancel(UInt64 timeout_ms)
+        {
+            if (sending.waitForMilliseconds(false, timeout_ms))
+                return;
+            {
+                std::lock_guard lock{mutex};
+                if (responder)
+                    responder->cancel();
+            }
+            sending.wait(false);
+        }
+
         bool failedToSend() const { return failed_to_send; }
 
         bool isFinished() const
@@ -873,14 +910,13 @@ namespace
     class Call // NOLINT(clang-analyzer-optin.performance.Padding)
     {
     public:
-        Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_);
-        ~Call();
+        Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_);
 
-        void start(const std::function<void()> & on_finish_call_callback);
-
-    private:
         void run();
 
+        void cancel() { call_responder->cancel(); }
+
+    private:
         void receiveQuery();
         void executeQuery();
 
@@ -896,6 +932,7 @@ namespace
         void close();
 
         void readQueryInfo();
+        void waitForInitialQueryInfo();
         void throwIfFailedToReadQueryInfo();
         bool isQueryCancelled();
 
@@ -943,6 +980,7 @@ namespace
         GRPCResult result;
 
         bool initial_query_info_read = false;
+        bool authenticated = false;
         bool finalize = false;
         bool cancelled = false;
 
@@ -967,49 +1005,11 @@ namespace
         GRPCQueryInfo next_query_info_while_reading;
         std::atomic<bool> want_to_cancel = false;
         std::atomic<bool> check_query_info_contains_cancel_only = false;
-
-        ThreadFromGlobalPool call_thread;
     };
 
-    Call::Call(CallType call_type_, std::unique_ptr<BaseResponder> responder_, IServer & iserver_, LoggerRawPtr log_)
-        : call_type(call_type_), call_responder(std::make_shared<CallResponder>(std::move(responder_))), iserver(iserver_), log(log_)
+    Call::Call(CallType call_type_, std::shared_ptr<CallResponder> call_responder_, IServer & iserver_, LoggerRawPtr log_)
+        : call_type(call_type_), call_responder(std::move(call_responder_)), iserver(iserver_), log(log_)
     {
-    }
-
-    Call::~Call()
-    {
-        if (call_thread.joinable())
-            call_thread.join();
-    }
-
-    void Call::start(const std::function<void()> & on_finish_call_callback)
-    {
-        auto runner_function = [this, on_finish_call_callback]
-        {
-            try
-            {
-                run();
-            }
-            catch (...)
-            {
-                tryLogCurrentException("GRPCServer");
-            }
-            on_finish_call_callback();
-        };
-        try
-        {
-            fiu_do_on(FailPoints::grpc_call_start_thread_fail,
-            {
-                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
-            });
-            call_thread = ThreadFromGlobalPool(runner_function);
-        }
-        catch (...)
-        {
-            /// Nothing else would finish the call for the client.
-            call_responder->cancel();
-            throw;
-        }
     }
 
     void Call::run()
@@ -1078,6 +1078,7 @@ namespace
         }
 
         session->authenticate(user, password, user_address);
+        authenticated = true;
         session->setQuotaClientKey(quota_key);
 
         ClientInfo client_info = session->getClientInfo();
@@ -1758,7 +1759,10 @@ namespace
             if (reading_query_info.get())
             {
                 Stopwatch client_writing_watch;
-                reading_query_info.wait(false);
+                if (!initial_query_info_read)
+                    waitForInitialQueryInfo();
+                else
+                    reading_query_info.wait(false);
                 waited_for_client_writing += client_writing_watch.elapsedNanoseconds();
             }
             throwIfFailedToReadQueryInfo();
@@ -1781,6 +1785,27 @@ namespace
             /// so another call of readQueryInfo() in the future will probably be able to take it.
             start_reading();
         }
+    }
+
+    void Call::waitForInitialQueryInfo()
+    {
+        /// A client that has not authenticated must not hold the call's thread longer than a handshake.
+        const UInt64 timeout_ms = iserver.context()->getServerSettings()[ServerSetting::handshake_timeout_milliseconds];
+        if (timeout_ms == 0)
+        {
+            reading_query_info.wait(false);
+            return;
+        }
+
+        if (reading_query_info.waitForMilliseconds(false, timeout_ms))
+            return;
+
+        call_responder->cancel();
+        reading_query_info.wait(false);
+        call_responder->close();
+        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+            "Handshake timeout exceeded ({} milliseconds): the initial QueryInfo was not received, see the `handshake_timeout_milliseconds` server setting",
+            timeout_ms);
     }
 
     void Call::throwIfFailedToReadQueryInfo()
@@ -2023,7 +2048,12 @@ namespace
         if (send_final_message)
         {
             /// Wait until the result is actually sent.
-            call_responder->waitWritten();
+            /// A client that has not authenticated must not hold the call's thread by not taking its error.
+            const UInt64 timeout_ms = authenticated ? 0 : iserver.context()->getServerSettings()[ServerSetting::handshake_timeout_milliseconds];
+            if (timeout_ms)
+                call_responder->waitWrittenOrCancel(timeout_ms);
+            else
+                call_responder->waitWritten();
             waited_for_client_reading += client_reading_final_watch.elapsedNanoseconds();
             throwIfFailedToSendResult();
             LOG_TRACE(log, "Final result has been sent to the client");
@@ -2052,7 +2082,12 @@ namespace
 class GRPCServer::Runner
 {
 public:
-    explicit Runner(GRPCServer & owner_) : owner(owner_), log(owner.log) {}
+    explicit Runner(GRPCServer & owner_)
+        : owner(owner_)
+        , log(owner.log)
+        , max_waiting_calls(owner.iserver.context()->getServerSettings()[ServerSetting::listen_backlog])
+    {
+    }
 
     ~Runner()
     {
@@ -2093,6 +2128,18 @@ public:
         std::lock_guard lock{mutex};
         should_stop = true;
 
+        /// Drop the calls that wait for a thread: other servers can hold every thread until a later phase of the shutdown.
+        for (auto & [call, pending] : waiting_calls)
+        {
+            std::lock_guard pending_lock{pending->mutex};
+            if (!pending->call)
+                continue; /// Its job has taken it.
+            pending->call = nullptr;
+            call->cancel();
+            current_calls.erase(call);
+        }
+        waiting_calls.clear();
+
         if (current_calls.empty())
         {
             /// If there are no current calls then we call shutdownQueue() to signal the queue to stop waiting for next events.
@@ -2110,7 +2157,22 @@ public:
         return current_calls.size();
     }
 
+    size_t getNumCurrentThreads() const
+    {
+        std::lock_guard lock{mutex};
+        return current_calls.size() - std::min(current_calls.size(), waiting_calls.size());
+    }
+
+    size_t getNumRefusedCalls() const { return num_refused_calls; }
+
 private:
+    /// Shared by a waiting call's job and the runner, so that the job of a dropped call ends without using the runner.
+    struct PendingCall
+    {
+        std::mutex mutex;
+        Call * call = nullptr;
+    };
+
     void startReceivingNewCalls()
     {
         std::lock_guard lock{mutex};
@@ -2137,34 +2199,99 @@ private:
             return;
         makeResponderForNewCall(call_type);
         if (responder_started_ok)
+            startCall(call_type, std::move(responder));
+    }
+
+    void startCall(CallType call_type, std::unique_ptr<BaseResponder> responder)
+    {
+        /// `mutex` is already locked. An exception here would stop the queue thread, and with it every other call.
+        std::shared_ptr<CallResponder> call_responder;
+        Call * new_call_ptr = nullptr;
+        try
         {
-            /// Connection established and the responder has been started.
-            /// So we pass this responder to a Call and make another responder for next connection.
-            auto new_call = std::make_unique<Call>(call_type, std::move(responder), owner.iserver, owner.log);
-            auto * new_call_ptr = new_call.get();
-            current_calls[new_call_ptr] = std::move(new_call);
-            try
+            if (waiting_calls.size() >= max_waiting_calls)
             {
-                new_call_ptr->start([this, new_call_ptr]() { onFinishCall(new_call_ptr); });
+                ++num_refused_calls;
+                responder->cancel();
+                LOG_WARNING(log, "Refusing call {}: {} calls wait for a thread, which is the `listen_backlog` limit",
+                    getCallName(call_type), waiting_calls.size());
+                return;
             }
-            catch (...)
+
+            auto pending = std::make_shared<PendingCall>();
+            call_responder = std::make_shared<CallResponder>(std::move(responder));
+            auto new_call = std::make_unique<Call>(call_type, call_responder, owner.iserver, owner.log);
+            new_call_ptr = current_calls.emplace(new_call.get(), std::move(new_call)).first->first;
+            pending->call = new_call_ptr;
+            waiting_calls.emplace(new_call_ptr, pending);
+
+            fiu_do_on(FailPoints::grpc_call_start_thread_fail,
             {
-                /// An exception here would stop the queue thread, and with it every other call.
-                tryLogCurrentException(log, "Cannot start a call");
+                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a task: failpoint `grpc_call_start_thread_fail`");
+            });
+
+            auto job = [self = this, pending]
+            {
+                Call * call = nullptr;
+                {
+                    std::lock_guard pending_lock{pending->mutex};
+                    call = std::exchange(pending->call, nullptr);
+                }
+                /// Dropped by `stop`: the runner can be destroyed already.
+                if (call)
+                    self->serveCall(call);
+            };
+            if (!owner.thread_pool.trySchedule(std::move(job)))
+                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Cannot schedule a thread for the call");
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot start a call");
+            ++num_refused_calls;
+            /// Nothing else would finish the call for the client.
+            if (call_responder)
+                call_responder->cancel();
+            else if (responder)
+                responder->cancel(); /// NOLINT(bugprone-use-after-move): null once moved into `call_responder`
+            if (new_call_ptr)
+            {
+                /// No job holds it: scheduling failed or was not reached.
+                waiting_calls.erase(new_call_ptr);
                 current_calls.erase(new_call_ptr);
             }
         }
     }
 
+    void serveCall(Call * call)
+    {
+        SCOPE_EXIT({ onFinishCall(call); });
+        {
+            std::lock_guard lock{mutex};
+            waiting_calls.erase(call);
+        }
+        try
+        {
+            ThreadStatus thread_status;
+            const auto & global_pool = GlobalThreadPool::instance();
+            if (unlikely(global_pool.global_profiler_real_time_period_ns != 0 || global_pool.global_profiler_cpu_time_period_ns != 0))
+                thread_status.initGlobalProfiler(
+                    global_pool.global_profiler_real_time_period_ns, global_pool.global_profiler_cpu_time_period_ns);
+            call->run();
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, "Cannot serve a call");
+            call->cancel();
+        }
+    }
+
     void onFinishCall(Call * call)
     {
-        /// Called on call_thread. That's why we can't destroy the `call` right now
-        /// (thread can't join to itself). Thus here we only move the `call` from
-        /// `current_calls` to `finished_calls` and run() will actually destroy the `call`.
+        /// Called on the call's thread, as its last access to the `call` and to the runner. Here we only move the `call`
+        /// from `current_calls` to `finished_calls` (no allocation), and run() will actually destroy the `call`.
         std::lock_guard lock{mutex};
-        auto it = current_calls.find(call);
-        finished_calls.push_back(std::move(it->second));
-        current_calls.erase(it);
+        waiting_calls.erase(call);
+        finished_calls.insert(current_calls.extract(call));
     }
 
     void run()
@@ -2212,16 +2339,20 @@ private:
     ThreadFromGlobalPool queue_thread;
     bool queue_is_shut_down = false;
     std::vector<std::unique_ptr<BaseResponder>> responders_for_new_calls;
+    const size_t max_waiting_calls;
     std::map<Call *, std::unique_ptr<Call>> current_calls;
-    std::vector<std::unique_ptr<Call>> finished_calls;
+    std::map<Call *, std::unique_ptr<Call>> finished_calls;
+    UnorderedMapWithMemoryTracking<Call *, std::shared_ptr<PendingCall>> waiting_calls;
+    std::atomic<size_t> num_refused_calls = 0;
     bool should_stop = false;
     mutable std::mutex mutex;
 };
 
 
-GRPCServer::GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_)
+GRPCServer::GRPCServer(IServer & iserver_, const Poco::Net::SocketAddress & address_to_listen_, TCPServerThreadPool & thread_pool_)
     : iserver(iserver_)
     , address_to_listen(address_to_listen_)
+    , thread_pool(thread_pool_)
     , log(getRawLogger("GRPCServer"))
     , runner(std::make_unique<Runner>(*this))
 {}
@@ -2263,6 +2394,16 @@ void GRPCServer::stop()
 size_t GRPCServer::currentConnections() const
 {
     return runner->getNumCurrentCalls();
+}
+
+size_t GRPCServer::currentThreads() const
+{
+    return runner->getNumCurrentThreads();
+}
+
+size_t GRPCServer::refusedConnections() const
+{
+    return runner->getNumRefusedCalls();
 }
 
 }

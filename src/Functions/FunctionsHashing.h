@@ -1334,6 +1334,11 @@ private:
         const bool contiguous = type->isValueUnambiguouslyRepresentedInContiguousMemoryRegion();
         if (hashManyGeneric<first>(*column, vec_to, *type, contiguous))
             return;
+        if (!contiguous && !typeid_cast<const ColumnConst *>(column))
+        {
+            executeSerializedRows<first>(key_cols, key, *column, *type->getDefaultSerialization(), vec_to);
+            return;
+        }
         std::optional<WriteBufferFromOwnString> buf;
         if (!contiguous)
             buf.emplace();
@@ -1369,6 +1374,62 @@ private:
             else
                 vec_to[i] = combineHashes(key, vec_to[i], hash);
         }
+    }
+
+    /// Serializes the rows as `executeGeneric` does, a chunk of rows into one buffer, and hashes the rows of the chunk one by one.
+    template <bool first>
+    static void executeSerializedRows(
+        const KeyColumnsType & key_cols,
+        KeyType key,
+        const IColumn & column,
+        const ISerialization & serialization,
+        typename ColumnVector<ToType>::Container & vec_to)
+    {
+        /// A chunk ends after `max_chunk_rows` rows, or after the row that takes it past `max_chunk_bytes`.
+        constexpr size_t max_chunk_rows = 256;
+        constexpr size_t max_chunk_bytes = 64 * 1024;
+        /// A chunk of rows below `max_chunk_bytes` and one row of `DBMS_DEFAULT_BUFFER_SIZE` fit in the buffer that is kept.
+        constexpr size_t max_retained_bytes = 2 * DBMS_DEFAULT_BUFFER_SIZE;
+        /// Each row starts at an address aligned to `row_alignment`, for the hash functions that load words.
+        constexpr size_t row_alignment = 8;
+        static constexpr char padding[row_alignment] = {};
+        PODArray<char> chars;
+        PaddedPODArray<UInt64> ends;
+        ends.reserve(max_chunk_rows);
+        WriteBufferFromVector<PODArray<char>> out(chars);
+        for (size_t begin = 0, size = vec_to.size(); begin < size;)
+        {
+            ends.clear();
+            /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
+            out.restart(max_retained_bytes);
+            size_t end = begin;
+            for (; end < size && end - begin < max_chunk_rows && out.count() < max_chunk_bytes; ++end)
+            {
+                out.write(padding, (row_alignment - out.count() % row_alignment) % row_alignment);
+                serialization.serializeForHashCalculation(column, end, out);
+                ends.push_back(out.count());
+            }
+            const char * data = chars.data();
+            chassert(chars.empty() || reinterpret_cast<uintptr_t>(data) % row_alignment == 0);
+            UInt64 row_begin = 0;
+            for (size_t i = begin; i < end; ++i)
+            {
+                if constexpr (Keyed)
+                {
+                    if (!key_cols.is_const && i != 0)
+                        key = Impl::getKey(key_cols, i);
+                }
+                const UInt64 row_end = ends[i - begin];
+                const ToType hash = apply(key, data + row_begin, row_end - row_begin);
+                if constexpr (first)
+                    vec_to[i] = hash;
+                else
+                    vec_to[i] = combineHashes(key, vec_to[i], hash);
+                row_begin = (row_end + row_alignment - 1) / row_alignment * row_alignment;
+            }
+            begin = end;
+        }
+        out.finalize();
     }
 
     /// The unkeyed `sipHash64` and `sipHash128` hash the strings of a `ColumnString` or a `ColumnFixedString` several at a
@@ -1514,12 +1575,8 @@ private:
             offsets.clear();
             /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
             out.restart(DBMS_DEFAULT_BUFFER_SIZE);
-            size_t end = begin;
-            for (; end < size && end - begin < max_chunk_rows && out.count() < max_chunk_bytes; ++end)
-            {
-                serialization.serializeForHashCalculation(column, end, out);
-                offsets.push_back(out.count());
-            }
+            const size_t end = serialization.serializeRangeForHashCalculation(
+                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, offsets);
             out.finalize();
             const char * data = reinterpret_cast<const char *>(chars.data());
             if constexpr (first)
@@ -1864,7 +1921,12 @@ private:
             bool is_first = first;
             executeForArgument(key_cols, nested_type, &nested_col, vec_to, is_first);
 
-            if (combineManyNulls<first>(col_from->getNullMapData(), original_vec_to, null_hash, vec_to))
+            /// A column without a null map has no NULLs.
+            auto null_map = col_from->tryGetNullMapData();
+            if (!null_map)
+                return;
+
+            if (combineManyNulls<first>(*null_map, original_vec_to, null_hash, vec_to))
                 return;
             for (size_t i = 0; i < vec_to.size(); ++i)
             {
