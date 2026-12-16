@@ -7161,8 +7161,10 @@ Possible values:
 - 1 - The functions behave as the SQL standard says: the result type is converted to [Nullable](/reference/data-types/nullable) and [NULL](/reference/syntax#null) is returned. A type that cannot be inside `Nullable`, such as `Array` or `Map`, keeps the default value of the type.
 
 An explicit `default` argument and the functions `lagInFrame` and `leadInFrame` are not affected.
+
+Available since version 27.1.
 )", IMPORTANT, \
-        {"26.12", false, false, "New setting to make `lag` and `lead` without the `default` argument return `NULL` for a row outside the partition, as the SQL standard requires."}) \
+        {"27.1", false, false, "New setting to make `lag` and `lead` without the `default` argument return `NULL` for a row outside the partition, as the SQL standard requires."}) \
     DECLARE(AggregateFunctionInputFormat, aggregate_function_input_format, "state", R"(
 How the input formats read columns of the `AggregateFunction` type.
 
