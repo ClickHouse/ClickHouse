@@ -39,3 +39,10 @@ int_cast:     127
 neg	\N	\N	\N
 zero	0	0	0
 high	127	127	127
+-- IN (SELECT ...) converts the Enum value with accurateCastOrNull, so it agrees with = and the literal IN
+0	0	0	0
+0	0
+0
+0
+-- the same with a stored column, as a key and as a non-key column
+member	pos

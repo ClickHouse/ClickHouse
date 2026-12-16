@@ -2,7 +2,7 @@
 -- represent the source value. An Enum8/Enum16 value is stored as the underlying Int8/Int16, so in
 -- every pair of columns below the Enum column must equal the integer column. Before the fix the
 -- Enum column returned a wrapped or truncated value, for example 255 rather than NULL for
--- Enum8('v' = -1) converted to UInt8.
+-- Enum8('v' = -1) converted to UInt8. IN (SELECT ...) converts its left side with accurateCastOrNull too.
 
 SET session_timezone = 'UTC';
 
@@ -55,3 +55,22 @@ SELECT e,
 FROM enum_source
 ORDER BY e;
 DROP TABLE enum_source;
+
+SELECT '-- IN (SELECT ...) converts the Enum value with accurateCastOrNull, so it agrees with = and the literal IN';
+WITH CAST('m', $$Enum8('m' = -1)$$) AS e
+SELECT e IN (18446744073709551615) AS literal_in, e = 18446744073709551615 AS eq,
+       e IN (SELECT 18446744073709551615) AS subquery_in, e IN (SELECT toUInt8(255)) AS subquery_in_uint8;
+WITH CAST('w', $$Enum16('w' = 1000)$$) AS e
+SELECT e = toUInt8(232) AS eq, e IN (SELECT toUInt8(232)) AS subquery_in;
+SELECT CAST('m', $$Enum8('m' = -1)$$) IN (SELECT 18446744073709551615) SETTINGS transform_null_in = 1;
+SELECT CAST('m', $$Nullable(Enum8('m' = -1))$$) IN (SELECT 18446744073709551615);
+
+SELECT '-- the same with a stored column, as a key and as a non-key column';
+DROP TABLE IF EXISTS enum_in_subquery;
+CREATE TABLE enum_in_subquery (k Enum8('neg' = -1, 'pos' = 1), v Enum8('neg' = -1, 'pos' = 1))
+ENGINE = MergeTree ORDER BY k SETTINGS index_granularity = 1;
+INSERT INTO enum_in_subquery VALUES ('neg', 'neg'), ('pos', 'pos');
+SELECT 'key', k FROM enum_in_subquery WHERE k IN (SELECT 18446744073709551615) ORDER BY k;
+SELECT 'non-key', v FROM enum_in_subquery WHERE v IN (SELECT 18446744073709551615) ORDER BY v;
+SELECT 'member', k FROM enum_in_subquery WHERE k IN (SELECT toUInt64(1)) ORDER BY k;
+DROP TABLE enum_in_subquery;
