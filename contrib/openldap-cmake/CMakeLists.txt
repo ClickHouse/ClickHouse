@@ -125,6 +125,7 @@ set(_ldap_srcs
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/options.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/os-ip.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/os-local.c"
+    "${OPENLDAP_SOURCE_DIR}/libraries/libldap/print.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/rdwr.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/references.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/request.c"

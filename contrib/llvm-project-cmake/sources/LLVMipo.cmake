@@ -5,6 +5,7 @@ set(LLVMIPO_SOURCES
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ArgumentPromotion.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/AttributorAttributes.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/Attributor.cpp
+    ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/BarrierNoopPass.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/BlockExtractor.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/CalledValuePropagation.cpp
     ${LLVM_SOURCE_DIR}/lib/Transforms/IPO/ConstantMerge.cpp

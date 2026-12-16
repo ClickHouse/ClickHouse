@@ -12,6 +12,7 @@ set(SRCS
     "${LIBRARY_DIR}/libarchive/archive_check_magic.c"
     "${LIBRARY_DIR}/libarchive/archive_cmdline.c"
     "${LIBRARY_DIR}/libarchive/archive_cryptor.c"
+    "${LIBRARY_DIR}/libarchive/archive_digest.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_darwin.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_freebsd.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_linux.c"
