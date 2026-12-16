@@ -139,7 +139,9 @@ private:
     /// Budget several slots per probe thread so hashing can overlap insertion.
     static constexpr size_t SLOTS_PER_THREAD = 4;
 
-    void decide();
+    /// `rows_so_far` and `found_so_far` are read in the `counters_mutex` section that added the batch, so the decision prices
+    /// the probe as it was when the batch reached `next_decision_rows`, however late the decision runs.
+    void decide(size_t rows_so_far, size_t found_so_far);
     void startBuild();
     std::optional<Task> claimTask() TSA_REQUIRES(schedule_mutex);
     void runTask(Task & task);

@@ -270,14 +270,16 @@ void LazyRuntimeBloomFilter::onProbedRows(size_t rows, size_t found_keys)
     if (!isDeciding())
         return;
     size_t rows_so_far = 0;
+    size_t found_so_far = 0;
     {
         std::lock_guard lock(counters_mutex);
         probed_rows += rows;
         probed_found_keys += found_keys;
         rows_so_far = probed_rows;
+        found_so_far = probed_found_keys;
     }
     if (rows_so_far >= next_decision_rows.load(std::memory_order_relaxed))
-        decide();
+        decide(rows_so_far, found_so_far);
 }
 
 struct LazyRuntimeBloomFilter::Build
@@ -381,22 +383,15 @@ void LazyRuntimeBloomFilter::onProbedBlock()
     ProfileEvents::increment(ProfileEvents::RuntimeFilterHashTableBloomFilterBuildMicroseconds, watch.elapsedMicroseconds());
 }
 
-void LazyRuntimeBloomFilter::decide()
+void LazyRuntimeBloomFilter::decide(size_t rows_so_far, size_t found_so_far)
 {
-    /// The rows of this batch are already counted: the thread that holds the lock or a later decision sees them.
+    /// The rows of this batch are already counted, so a later decision sees them.
     if (!decision_mutex.try_lock())
         return;
     std::lock_guard lock(decision_mutex, std::adopt_lock);
     if (state.load(std::memory_order_relaxed) != State::Deciding)
         return;
-
-    size_t rows_so_far = 0;
-    size_t found_so_far = 0;
-    {
-        std::lock_guard counters_lock(counters_mutex);
-        rows_so_far = probed_rows;
-        found_so_far = probed_found_keys;
-    }
+    /// Another decision may have raised `next_decision_rows` since `onProbedRows` checked it.
     if (rows_so_far < next_decision_rows.load(std::memory_order_relaxed))
         return;
 
