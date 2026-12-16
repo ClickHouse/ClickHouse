@@ -2,12 +2,15 @@
 
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/LambdaNode.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/QueryExpressionsAliasVisitor.h>
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Interpreters/Context.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
@@ -36,8 +39,8 @@ bool rewritesExistsToIn(const ContextPtr & context)
     return !context->getSettingsRef()[Setting::execute_exists_as_scalar_subquery];
 }
 
-/// The lambda `(parameters) -> body` of the SQL user-defined function `function_name`, if there is one.
-ASTPtr tryGetSQLUserDefinedFunctionLambda(const String & function_name)
+/// The arguments `(tuple(parameters), body)` of the lambda of the SQL user-defined function `function_name`, if there is one.
+ASTPtr tryGetSQLUserDefinedFunctionLambdaArguments(const String & function_name)
 {
     auto function_ast = UserDefinedSQLFunctionFactory::instance().tryGet(function_name);
     if (!function_ast)
@@ -48,11 +51,18 @@ ASTPtr tryGetSQLUserDefinedFunctionLambda(const String & function_name)
     return create_function_query->function_core->children.at(0);
 }
 
-std::unordered_set<String> getParameterNames(const ASTPtr & lambda)
+/// The names of the parameters of a lambda, from its arguments `(tuple(parameters), body)`.
+NameSet getParameterNames(const ASTPtr & lambda_arguments)
 {
-    std::unordered_set<String> parameter_names;
-    for (const auto & parameter : lambda->children.at(0)->children.at(0)->children)
-        parameter_names.insert(parameter->as<ASTIdentifier &>().name());
+    NameSet parameter_names;
+    if (lambda_arguments->children.empty())
+        return parameter_names;
+    const auto * parameters = lambda_arguments->children[0]->as<ASTFunction>();
+    if (!parameters || !parameters->arguments)
+        return parameter_names;
+    for (const auto & parameter : parameters->arguments->children)
+        if (const auto * identifier = parameter->as<ASTIdentifier>())
+            parameter_names.insert(identifier->name());
     return parameter_names;
 }
 
@@ -60,9 +70,10 @@ std::unordered_set<String> getParameterNames(const ASTPtr & lambda)
 
 TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternativesVisitor(const IdentifierResolveScope & scope)
     : global_with_aliases(&scope.global_with_aliases)
+    , context(scope.context)
     , visited_aliased_expressions(std::make_shared<NodeSet>())
 {
-    alias_scopes.push_back({&scope.aliases, rewritesExistsToIn(scope.context)});
+    alias_scopes.push_back({.aliases = &scope.aliases, .exists_is_rewritten_to_in = rewritesExistsToIn(scope.context)});
 
     /// The same as `tryResolveIdentifierInParentScopes`: from a query, the aliases of a parent scope are visible only with
     /// `enable_global_with_statement`.
@@ -72,7 +83,9 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
             || current_scope->scope_node->getNodeType() == QueryTreeNodeType::UNION;
         if (scope_is_query && !current_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
             break;
-        alias_scopes.push_back({&current_scope->parent_scope->aliases, rewritesExistsToIn(current_scope->parent_scope->context)});
+        alias_scopes.push_back({
+            .aliases = &current_scope->parent_scope->aliases,
+            .exists_is_rewritten_to_in = rewritesExistsToIn(current_scope->parent_scope->context)});
     }
 }
 
@@ -80,10 +93,10 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
     const TableFunctionsWithClusterAlternativesVisitor & parent, const QueryNode & subquery)
     : global_with_aliases(parent.global_with_aliases)
     , own_aliases(std::make_shared<ScopeAliases>())
+    , context(subquery.getContext())
     , visited_aliased_expressions(parent.visited_aliased_expressions)
 {
     /// The same aliases as `QueryAnalyzer::resolveQuery` collects for the scope of the subquery, with its own settings.
-    const auto & context = subquery.getContext();
     const auto & settings = context->getSettingsRef();
 
     QueryTreeNodePtr with_node = subquery.getWithNode();
@@ -106,7 +119,7 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
         if (node)
             alias_visitor.visit(node);
 
-    alias_scopes.push_back({own_aliases.get(), rewritesExistsToIn(context)});
+    alias_scopes.push_back({.aliases = own_aliases.get(), .exists_is_rewritten_to_in = rewritesExistsToIn(context)});
     if (settings[Setting::enable_global_with_statement])
         alias_scopes.insert(alias_scopes.end(), parent.alias_scopes.begin(), parent.alias_scopes.end());
 }
@@ -115,8 +128,30 @@ TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternati
     const TableFunctionsWithClusterAlternativesVisitor & parent, size_t first_scope)
     : alias_scopes(parent.alias_scopes.begin() + first_scope, parent.alias_scopes.end())
     , global_with_aliases(parent.global_with_aliases)
+    , context(parent.context)
     , visited_aliased_expressions(parent.visited_aliased_expressions)
 {
+}
+
+TableFunctionsWithClusterAlternativesVisitor::TableFunctionsWithClusterAlternativesVisitor(
+    const TableFunctionsWithClusterAlternativesVisitor & parent, const LambdaNode & lambda)
+    : global_with_aliases(parent.global_with_aliases)
+    , own_aliases(std::make_shared<ScopeAliases>())
+    , own_lambda_arguments(std::make_shared<NameSet>(lambda.getArguments().getNames().begin(), lambda.getArguments().getNames().end()))
+    , context(parent.context)
+    , visited_aliased_expressions(parent.visited_aliased_expressions)
+{
+    /// The same as `QueryAnalyzer::resolveLambda`. The arguments are bound to the arguments of the call, which are resolved
+    /// first, as expressions and never as tables, so an argument on the right side of `IN` is never a set built from a subquery.
+    QueryTreeNodePtr expression = lambda.getExpression();
+    QueryExpressionsAliasVisitor alias_visitor(*own_aliases, context);
+    alias_visitor.visit(expression);
+
+    alias_scopes.push_back({
+        .aliases = own_aliases.get(),
+        .lambda_arguments = own_lambda_arguments.get(),
+        .exists_is_rewritten_to_in = parent.existsIsRewrittenToIn()});
+    alias_scopes.insert(alias_scopes.end(), parent.alias_scopes.begin(), parent.alias_scopes.end());
 }
 
 void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNodePtr & node)
@@ -137,7 +172,7 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
             has_join = true;
             break;
         case QueryTreeNodeType::IDENTIFIER:
-            visitAliasedExpression(node->as<IdentifierNode &>().getIdentifier().front());
+            visitAliasedExpression(node->as<IdentifierNode &>().getIdentifier().front(), AliasLookup::Expression);
             break;
         case QueryTreeNodeType::FUNCTION:
         {
@@ -157,11 +192,31 @@ void TableFunctionsWithClusterAlternativesVisitor::visitImpl(const QueryTreeNode
             }
             else
             {
-                /// A lambda bound to an alias.
-                visitAliasedExpression(function_name);
-                /// The body of a SQL user-defined function is expanded only while resolving, so it may hide an `IN`.
-                std::unordered_set<String> functions_in_expansion;
-                visitSQLUserDefinedFunction(function_name, functions_in_expansion);
+                /// A lambda bound to an alias has priority over a SQL user-defined function with the same name.
+                if (!visitAliasedExpression(function_name, AliasLookup::Function))
+                {
+                    /// The body of a SQL user-defined function is expanded only while resolving, so it may hide an `IN`.
+                    std::unordered_set<String> functions_in_expansion;
+                    visitSQLUserDefinedFunction(function_name, functions_in_expansion);
+                }
+
+                if (isFunctionComposition(function_node))
+                {
+                    for (const auto & argument : arguments)
+                    {
+                        std::unordered_set<String> functions_in_expansion;
+                        visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument), functions_in_expansion);
+                    }
+                }
+                else if (arguments.size() >= 2)
+                {
+                    auto reference = getSQLUserDefinedFunctionReference(arguments[0]);
+                    if (!reference.empty() && isHigherOrderFunction(function_name))
+                    {
+                        std::unordered_set<String> functions_in_expansion;
+                        visitSQLUserDefinedFunction(reference, functions_in_expansion);
+                    }
+                }
             }
             break;
         }
@@ -181,6 +236,15 @@ bool TableFunctionsWithClusterAlternativesVisitor::needChildVisit(const QueryTre
         return false;
     }
 
+    /// So is a lambda.
+    if (const auto * lambda = child->as<LambdaNode>())
+    {
+        TableFunctionsWithClusterAlternativesVisitor lambda_visitor(*this, *lambda);
+        lambda_visitor.visit(child);
+        merge(lambda_visitor, /*with_in=*/ true);
+        return false;
+    }
+
     /// An expression of the `WITH` section is used only through its alias, so an `IN` in it counts only where the alias
     /// is used (see `visitAliasedExpression`), but its tables and subqueries count anyway.
     if (const auto * query = parent->as<QueryNode>(); query && child == query->getWithNode())
@@ -196,38 +260,88 @@ bool TableFunctionsWithClusterAlternativesVisitor::needChildVisit(const QueryTre
     return true;
 }
 
-void TableFunctionsWithClusterAlternativesVisitor::visitAliasedExpression(const String & name)
+bool TableFunctionsWithClusterAlternativesVisitor::visitAliasedExpression(const String & name, AliasLookup lookup)
 {
     for (size_t i = 0; i < alias_scopes.size(); ++i)
     {
-        const auto & aliases = *alias_scopes[i].aliases;
-        auto it = aliases.alias_name_to_expression_node.find(name);
-        if (it == aliases.alias_name_to_expression_node.end())
+        const auto & alias_scope = alias_scopes[i];
+        if (lookup == AliasLookup::Expression && alias_scope.lambda_arguments && alias_scope.lambda_arguments->contains(name))
+            return true;
+
+        const QueryTreeNodePtr * aliased_node = nullptr;
+        if (lookup == AliasLookup::Expression)
         {
-            it = aliases.alias_name_to_lambda_node.find(name);
-            if (it == aliases.alias_name_to_lambda_node.end())
+            auto it = alias_scope.aliases->alias_name_to_expression_node.find(name);
+            if (it != alias_scope.aliases->alias_name_to_expression_node.end())
+                aliased_node = &it->second;
+        }
+        if (!aliased_node)
+        {
+            auto it = alias_scope.aliases->alias_name_to_lambda_node.find(name);
+            if (it == alias_scope.aliases->alias_name_to_lambda_node.end())
                 continue;
+            aliased_node = &it->second;
         }
 
-        const auto & aliased_node = it->second;
-        if (!visited_aliased_expressions->insert(aliased_node.get()).second)
-            return;
+        if (!visited_aliased_expressions->insert(aliased_node->get()).second)
+            return true;
 
         /// The aliased expression is resolved in the scope of the alias.
         TableFunctionsWithClusterAlternativesVisitor alias_visitor(*this, i);
-        if (const auto * aliased_query = aliased_node->as<QueryNode>())
+        if (const auto * aliased_query = (*aliased_node)->as<QueryNode>())
         {
             TableFunctionsWithClusterAlternativesVisitor subquery_visitor(alias_visitor, *aliased_query);
-            subquery_visitor.visit(aliased_node);
+            subquery_visitor.visit(*aliased_node);
             merge(subquery_visitor, /*with_in=*/ true, /*with_counts=*/ false);
+        }
+        else if (const auto * aliased_lambda = (*aliased_node)->as<LambdaNode>())
+        {
+            TableFunctionsWithClusterAlternativesVisitor lambda_visitor(alias_visitor, *aliased_lambda);
+            lambda_visitor.visit(*aliased_node);
+            merge(lambda_visitor, /*with_in=*/ true, /*with_counts=*/ false);
         }
         else
         {
-            alias_visitor.visit(aliased_node);
+            alias_visitor.visit(*aliased_node);
             merge(alias_visitor, /*with_in=*/ true, /*with_counts=*/ false);
         }
-        return;
+        return true;
     }
+    return false;
+}
+
+/// The analyzer turns the name of a function passed to a higher-order function (`arrayExists(f, arr)`) or composed with
+/// `|` into a call to it, unless the name is bound to an expression or a lambda (an alias that `visitAliasedExpression`
+/// follows), so the body of a SQL user-defined function of this name is expanded. Returns the name of this function, or
+/// an empty string.
+String TableFunctionsWithClusterAlternativesVisitor::getSQLUserDefinedFunctionReference(const QueryTreeNodePtr & argument) const
+{
+    const auto * identifier_node = argument->as<IdentifierNode>();
+    if (!identifier_node || !identifier_node->getIdentifier().isShort())
+        return {};
+
+    const auto & name = identifier_node->getIdentifier().getFullName();
+    if (isBound(name) || !UserDefinedSQLFunctionFactory::instance().has(name))
+        return {};
+    return name;
+}
+
+bool TableFunctionsWithClusterAlternativesVisitor::isBound(const String & name) const
+{
+    for (const auto & alias_scope : alias_scopes)
+    {
+        if ((alias_scope.lambda_arguments && alias_scope.lambda_arguments->contains(name))
+            || alias_scope.aliases->alias_name_to_expression_node.contains(name)
+            || alias_scope.aliases->alias_name_to_lambda_node.contains(name))
+            return true;
+    }
+    return false;
+}
+
+bool TableFunctionsWithClusterAlternativesVisitor::isHigherOrderFunction(const String & function_name) const
+{
+    auto resolver = FunctionFactory::instance().tryGet(function_name, context);
+    return resolver && resolver->isHigherOrderFunction();
 }
 
 /// Whether the right side of `IN` may be a set built from a subquery. The tree is not resolved yet, so `x IN t` and
@@ -264,6 +378,10 @@ bool TableFunctionsWithClusterAlternativesVisitor::aliasMayBeSubquery(String nam
         const QueryTreeNodePtr * aliased_node = nullptr;
         for (size_t i = first_scope; i < alias_scopes.size() && !aliased_node; ++i)
         {
+            /// A lambda argument is bound to a value.
+            if (alias_scopes[i].lambda_arguments && alias_scopes[i].lambda_arguments->contains(name))
+                return false;
+
             const auto & alias_map = alias_scopes[i].aliases->alias_name_to_expression_node;
             auto it = alias_map.find(name);
             if (it != alias_map.end())
@@ -291,8 +409,8 @@ bool TableFunctionsWithClusterAlternativesVisitor::aliasMayBeSubquery(String nam
 void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunction(
     const String & function_name, std::unordered_set<String> & functions_in_expansion)
 {
-    auto lambda = tryGetSQLUserDefinedFunctionLambda(function_name);
-    if (!lambda)
+    auto lambda_arguments = tryGetSQLUserDefinedFunctionLambdaArguments(function_name);
+    if (!lambda_arguments)
         return;
     /// A recursive call is rejected when the body is expanded.
     if (!functions_in_expansion.insert(function_name).second)
@@ -300,32 +418,84 @@ void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunction(
 
     /// The arguments of the call are resolved before they are bound to the parameters, so a subquery argument is a
     /// scalar subquery, and a parameter on the right side of `IN` is never a set built from a subquery.
-    visitSQLUserDefinedFunctionBody(lambda->children.at(1), getParameterNames(lambda), functions_in_expansion);
+    visitSQLUserDefinedFunctionBody(lambda_arguments->children.at(1), getParameterNames(lambda_arguments), functions_in_expansion);
     functions_in_expansion.erase(function_name);
 }
 
 /// A scalar subquery in the body is executed before the query is sent to the replicas, so only a subquery on the right
-/// side of `IN` or in `EXISTS` counts. So does `IN` a table, a CTE or a table function.
+/// side of `IN` or in `EXISTS` counts. So does `IN` a table, a CTE or a table function. The body is resolved in a scope
+/// inside the scope of the call, so an identifier other than a parameter may be an alias of the query, and so may be a
+/// function name.
 void TableFunctionsWithClusterAlternativesVisitor::visitSQLUserDefinedFunctionBody(
-    const ASTPtr & ast, const std::unordered_set<String> & parameter_names, std::unordered_set<String> & functions_in_expansion)
+    const ASTPtr & ast, const NameSet & parameter_names, std::unordered_set<String> & functions_in_expansion)
 {
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (!identifier->name_parts.empty() && !parameter_names.contains(identifier->name_parts.front()))
+            visitAliasedExpression(identifier->name_parts.front(), AliasLookup::Expression);
+        return;
+    }
+
     if (const auto * function = ast->as<ASTFunction>())
     {
         const auto * arguments = function->arguments.get();
+        if (function->name == "lambda" && arguments && arguments->children.size() == 2)
+        {
+            /// A nested lambda, whose parameters are bound to values as well.
+            NameSet lambda_parameter_names = parameter_names;
+            lambda_parameter_names.merge(getParameterNames(function->arguments));
+            visitSQLUserDefinedFunctionBody(arguments->children[1], lambda_parameter_names, functions_in_expansion);
+            return;
+        }
+
         if (isNameOfInFunction(function->name) && arguments && arguments->children.size() == 2
             && astMayBeSubquery(arguments->children[1], parameter_names))
+        {
             has_in_with_subquery = true;
+        }
         else if (function->name == "exists" && arguments && arguments->children.size() == 1 && arguments->children[0]->as<ASTSubquery>())
+        {
             has_in_with_subquery |= existsIsRewrittenToIn();
+        }
         else
-            visitSQLUserDefinedFunction(function->name, functions_in_expansion);
+        {
+            if (!visitAliasedExpression(function->name, AliasLookup::Function))
+                visitSQLUserDefinedFunction(function->name, functions_in_expansion);
+
+            if (arguments && function->name == function_composition_name && function->isOperator())
+            {
+                for (const auto & argument : arguments->children)
+                    visitSQLUserDefinedFunction(getSQLUserDefinedFunctionReference(argument, parameter_names), functions_in_expansion);
+            }
+            else if (arguments && arguments->children.size() >= 2)
+            {
+                auto reference = getSQLUserDefinedFunctionReference(arguments->children[0], parameter_names);
+                if (!reference.empty() && isHigherOrderFunction(function->name))
+                    visitSQLUserDefinedFunction(reference, functions_in_expansion);
+            }
+        }
     }
+
     for (const auto & child : ast->children)
         visitSQLUserDefinedFunctionBody(child, parameter_names, functions_in_expansion);
 }
 
+/// The same as above, in the body of a SQL user-defined function.
+String TableFunctionsWithClusterAlternativesVisitor::getSQLUserDefinedFunctionReference(
+    const ASTPtr & argument, const NameSet & parameter_names) const
+{
+    const auto * identifier = argument->as<ASTIdentifier>();
+    if (!identifier || !identifier->isShort())
+        return {};
+
+    const auto & name = identifier->name();
+    if (parameter_names.contains(name) || isBound(name) || !UserDefinedSQLFunctionFactory::instance().has(name))
+        return {};
+    return name;
+}
+
 /// The same as `mayBeSubquery`, for the right side of `IN` in the body of a SQL user-defined function.
-bool TableFunctionsWithClusterAlternativesVisitor::astMayBeSubquery(const ASTPtr & ast, const std::unordered_set<String> & parameter_names) const
+bool TableFunctionsWithClusterAlternativesVisitor::astMayBeSubquery(const ASTPtr & ast, const NameSet & parameter_names) const
 {
     if (ast->as<ASTSubquery>() || ast->as<ASTTableIdentifier>())
         return true;

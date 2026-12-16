@@ -85,3 +85,27 @@ echo "IN a table hidden by an outer alias in a nested subquery, not allowed: $(r
 echo "IN an outer alias of constants in a nested subquery, not allowed: $(run "WITH [1] AS in_set SELECT sum(n) FROM $URL WHERE (SELECT 1 IN in_set)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
 # So do they for `EXISTS`.
 echo "EXISTS rewritten to IN by a subquery, not allowed: $(run "SELECT * FROM (SELECT sum(n) FROM $URL WHERE EXISTS (SELECT arrayJoin([1, 3]) AS v WHERE v = 1) SETTINGS execute_exists_as_scalar_subquery = 0)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# The name of a SQL user-defined function passed to a higher-order function or composed with `|` is turned into a call
+# while resolving.
+UDF="in_udf_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -q "CREATE FUNCTION $UDF AS (v) -> v IN (SELECT arrayJoin([1, 3]))"
+echo "SQL UDF passed to a higher-order function, not allowed: $(run "SELECT sum(n) FROM $URL WHERE arrayExists($UDF, [n])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "SQL UDF composed with |, not allowed: $(run "SELECT sum(n) FROM $URL WHERE arrayExists($UDF | identity, [n])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# A lambda bound to an alias has priority over a SQL user-defined function with the same name.
+echo "Lambda shadowing a SQL UDF, not allowed: $(run "WITH (v -> v IN (1, 3)) AS $UDF SELECT sum(n) FROM $URL WHERE $UDF(n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# The body of a SQL user-defined function is resolved inside the scope of the call, so it sees the aliases of the query.
+BODY_UDF="body_udf_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -q "CREATE FUNCTION $BODY_UDF AS (v) -> arrayExists($UDF, [v])"
+echo "SQL UDF passed by name in a SQL UDF, not allowed: $(run "SELECT sum(n) FROM $URL WHERE $BODY_UDF(n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE FUNCTION $BODY_UDF AS () -> cond"
+echo "SQL UDF using an alias with IN, not allowed: $(run "WITH n IN (SELECT arrayJoin([1, 3])) AS cond SELECT sum(n) FROM $URL WHERE $BODY_UDF()" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE FUNCTION $BODY_UDF AS (v) -> f(v)"
+echo "SQL UDF calling a lambda with IN, not allowed: $(run "WITH (v -> v IN (SELECT arrayJoin([1, 3]))) AS f SELECT sum(n) FROM $URL WHERE $BODY_UDF(n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# An argument of a lambda is bound to a value, so `IN` an argument is not a subquery.
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE FUNCTION $BODY_UDF AS (v) -> arrayExists(s -> v IN s, [[1, 3]])"
+echo "IN an argument of a lambda in a SQL UDF, not allowed: $(run "SELECT sum(n) FROM $URL WHERE $BODY_UDF(n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+$CLICKHOUSE_CLIENT -q "DROP FUNCTION $BODY_UDF"
+$CLICKHOUSE_CLIENT -q "DROP FUNCTION $UDF"
+echo "IN an argument of a lambda, not allowed: $(run "WITH (s, v) -> v IN s AS f SELECT sum(n) FROM $URL WHERE f([1, 3], n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN an argument of a lambda named as a table, not allowed: $(run "SELECT sum(n) FROM $URL WHERE arrayExists(in_set -> n IN in_set, [[1, 3]])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN a table in a lambda, not allowed: $(run "SELECT sum(n) FROM $URL WHERE arrayExists(v -> v IN in_set, [n])" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"

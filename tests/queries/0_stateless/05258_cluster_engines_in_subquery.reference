@@ -23,3 +23,13 @@ IN a table hidden by an outer alias, not allowed: ReadFromURL 4
 IN a table hidden by an outer alias in a nested subquery, not allowed: ReadFromURL 6
 IN an outer alias of constants in a nested subquery, not allowed: ReadFromCluster 6
 EXISTS rewritten to IN by a subquery, not allowed: ReadFromURL 6
+SQL UDF passed to a higher-order function, not allowed: ReadFromURL 4
+SQL UDF composed with |, not allowed: ReadFromURL 4
+Lambda shadowing a SQL UDF, not allowed: ReadFromCluster 4
+SQL UDF passed by name in a SQL UDF, not allowed: ReadFromURL 4
+SQL UDF using an alias with IN, not allowed: ReadFromURL 4
+SQL UDF calling a lambda with IN, not allowed: ReadFromURL 4
+IN an argument of a lambda in a SQL UDF, not allowed: ReadFromCluster 4
+IN an argument of a lambda, not allowed: ReadFromCluster 4
+IN an argument of a lambda named as a table, not allowed: ReadFromCluster 4
+IN a table in a lambda, not allowed: ReadFromURL 4

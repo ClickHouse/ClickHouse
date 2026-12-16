@@ -2,6 +2,8 @@
 
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Resolve/ScopeAliases.h>
+#include <Core/Names.h>
+#include <Interpreters/Context_fwd.h>
 
 #include <memory>
 #include <unordered_set>
@@ -11,6 +13,7 @@ namespace DB
 {
 
 struct IdentifierResolveScope;
+class LambdaNode;
 class QueryNode;
 
 class TableFunctionsWithClusterAlternativesVisitor : public InDepthQueryTreeVisitor<TableFunctionsWithClusterAlternativesVisitor, /*const_visitor=*/true>
@@ -33,11 +36,19 @@ public:
     }
 
 private:
-    /// The aliases of a scope, as the analyzer resolves identifiers through them.
+    /// The aliases of a scope, as the analyzer resolves identifiers through them, and the arguments of a lambda scope.
     struct AliasScope
     {
         const ScopeAliases * aliases = nullptr;
+        const NameSet * lambda_arguments = nullptr;
         bool exists_is_rewritten_to_in = false;
+    };
+
+    /// The same as `IdentifierLookupContext`: an identifier is an expression or a lambda, a function name is a lambda.
+    enum class AliasLookup : uint8_t
+    {
+        Expression,
+        Function,
     };
 
     using NodeSet = std::unordered_set<const IQueryTreeNode *>;
@@ -48,16 +59,27 @@ private:
     /// A visitor of an expression bound to an alias of `parent.alias_scopes[first_scope]`, which is resolved in that scope.
     TableFunctionsWithClusterAlternativesVisitor(const TableFunctionsWithClusterAlternativesVisitor & parent, size_t first_scope);
 
-    /// Visit the expression bound to the alias `name`, if any, for the `IN` that it may bring in.
-    void visitAliasedExpression(const String & name);
+    /// A visitor of the body of `lambda`, a scope of its own, inside the scopes of `parent`.
+    TableFunctionsWithClusterAlternativesVisitor(const TableFunctionsWithClusterAlternativesVisitor & parent, const LambdaNode & lambda);
+
+    /// Visit the expression bound to the alias `name`, if any, for the `IN` that it may bring in. Returns whether `name` is
+    /// bound to an alias or to a lambda argument.
+    bool visitAliasedExpression(const String & name, AliasLookup lookup);
+
+    /// The SQL user-defined function that `argument` names where the analyzer turns the name of a function into a call to it.
+    [[nodiscard]] String getSQLUserDefinedFunctionReference(const QueryTreeNodePtr & argument) const;
+    [[nodiscard]] String getSQLUserDefinedFunctionReference(const ASTPtr & argument, const NameSet & parameter_names) const;
+    /// Whether `name` is bound to an alias or to a lambda argument.
+    [[nodiscard]] bool isBound(const String & name) const;
+    [[nodiscard]] bool isHigherOrderFunction(const String & function_name) const;
 
     [[nodiscard]] bool mayBeSubquery(const QueryTreeNodePtr & set_node) const;
     [[nodiscard]] bool aliasMayBeSubquery(String name) const;
 
     void visitSQLUserDefinedFunction(const String & function_name, std::unordered_set<String> & functions_in_expansion);
     void visitSQLUserDefinedFunctionBody(
-        const ASTPtr & ast, const std::unordered_set<String> & parameter_names, std::unordered_set<String> & functions_in_expansion);
-    [[nodiscard]] bool astMayBeSubquery(const ASTPtr & ast, const std::unordered_set<String> & parameter_names) const;
+        const ASTPtr & ast, const NameSet & parameter_names, std::unordered_set<String> & functions_in_expansion);
+    [[nodiscard]] bool astMayBeSubquery(const ASTPtr & ast, const NameSet & parameter_names) const;
 
     /// `with_in`: take the `IN` found by `other`, `with_counts`: its tables, subqueries and joins.
     void merge(const TableFunctionsWithClusterAlternativesVisitor & other, bool with_in, bool with_counts = true);
@@ -70,6 +92,9 @@ private:
     const ScopeAliases * global_with_aliases = nullptr;
     std::shared_ptr<ScopeAliases> own_aliases;
     std::shared_ptr<ScopeAliases> own_global_with_aliases;
+    std::shared_ptr<NameSet> own_lambda_arguments;
+    /// The context of the innermost query scope.
+    ContextPtr context;
     /// The aliased expressions already visited, shared by all the visitors of the query.
     std::shared_ptr<NodeSet> visited_aliased_expressions;
 
