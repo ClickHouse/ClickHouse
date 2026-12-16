@@ -3,7 +3,6 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <TableFunctions/ITableFunction.h>
-#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableFunction.h>
 #include <Access/Common/AccessFlags.h>
@@ -27,7 +26,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
-    extern const int ACCESS_DENIED;
 }
 
 const char * ITableFunction::getNonClusteredStorageEngineName() const
@@ -64,15 +62,6 @@ void ITableFunction::checkCreateTemporaryTableAccess(ContextPtr context, bool is
     auto table_function_properties = TableFunctionFactory::instance().tryGetProperties(getName());
     if (is_insert_query || !(table_function_properties && table_function_properties->allow_readonly))
         context->checkAccess(AccessType::CREATE_TEMPORARY_TABLE);
-}
-
-void ITableFunction::checkSourceStorageAccess(
-    const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const
-{
-    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
-        alias && !alias->isTargetTableGranted(context, access_type, {}))
-        throw Exception(
-            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
 }
 
 void ITableFunction::checkEngineAccess(ContextPtr context) const
@@ -271,6 +260,15 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         if (hasDotSegment(uri) || uri.contains("//"))
             return {};
         return {uri, escapeGlobCharacters(uri)};
+    }
+
+    /// An Arrow Flight endpoint is the gRPC target `host:port`, used as written. gRPC decodes `%` escapes and ends the host at
+    /// `?`, so only the characters of a host name, an IP address and a port give a subject.
+    if (source == AccessTypeObjects::Source::ARROW_FLIGHT)
+    {
+        if (!std::ranges::all_of(uri, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
+            return {};
+        return {uri, uri};
     }
 
     /// A fragment is never part of the accessed location.
