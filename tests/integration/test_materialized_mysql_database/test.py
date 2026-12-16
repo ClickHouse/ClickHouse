@@ -250,6 +250,26 @@ def test_schema_changes(started_cluster, mysql):
     sync(db)
     assert node.query(f"SELECT * FROM {db}.child ORDER BY id") == "20\t2\n"
 
+    # A column with the default `CURRENT_TIMESTAMP` gets the time of the statement in the rows which are already in the table,
+    # without events of the rows in the binary log: the time is taken from the event of the statement,
+    # with its time zone and its microseconds.
+    mysql.query(
+        f"CREATE TABLE {db}.backfill (id INT PRIMARY KEY)",
+        f"INSERT INTO {db}.backfill VALUES (1), (2)",
+        "SET SESSION time_zone = '+03:00'",
+        "SET SESSION timestamp = 1735689600.123456",
+        f"ALTER TABLE {db}.backfill ADD COLUMN ts6 DATETIME(6) NOT NULL DEFAULT CURRENT_TIMESTAMP(6), "
+        "ADD COLUMN ts0 DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP",
+        "SET SESSION timestamp = DEFAULT",
+        "SET SESSION time_zone = DEFAULT",
+    )
+    expected = "1\t2025-01-01 03:00:00.123456\t2025-01-01 03:00:00\n2\t2025-01-01 03:00:00.123456\t2025-01-01 03:00:00\n"
+    assert mysql.query(
+        f"SELECT id, DATE_FORMAT(ts6, '%Y-%m-%d %H:%i:%s.%f'), DATE_FORMAT(ts0, '%Y-%m-%d %H:%i:%s') FROM {db}.backfill ORDER BY id"
+    ) == ((1, "2025-01-01 03:00:00.123456", "2025-01-01 03:00:00"), (2, "2025-01-01 03:00:00.123456", "2025-01-01 03:00:00"))
+    sync(db)
+    assert node.query(f"SELECT * FROM {db}.backfill ORDER BY id") == expected
+
     assert (
         node.query(f"SELECT DISTINCT status FROM system.materialized_mysql_tables WHERE database = '{db}'")
         == "replicating\n"
