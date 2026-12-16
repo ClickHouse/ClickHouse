@@ -2845,7 +2845,7 @@ new value does not belong to, so the primary key and partition pruning skip rows
 condition. By default, such a schema is rejected when the table is created, and so is an `ALTER` that
 makes a key use such a column (by changing the sorting key or the type of a column).
 )", 0, \
-        {"26.12", true, false, "AggregatingMergeTree now rejects, at table creation and in ALTER, a partition or sorting key computed from a SimpleAggregateFunction or AggregateFunction column; previously such schemas were accepted (the old behavior corresponds to the value 'true')."}) \
+        {"27.1", true, false, "AggregatingMergeTree now rejects, at table creation and in ALTER, a partition or sorting key computed from a SimpleAggregateFunction or AggregateFunction column; previously such schemas were accepted (the old behavior corresponds to the value 'true')."}) \
     DECLARE(Bool, shared_merge_tree_enable_keeper_parts_extra_data, true, R"(
 Enables writing attributes into virtual parts and committing blocks in keeper
 )", 0, \
