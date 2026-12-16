@@ -423,6 +423,15 @@ def test_predefined_query_handler():
         )
         assert response.status_code == 200, response.content
         assert cluster.instance.query("SELECT s FROM test_table_body ORDER BY s") == "hello\nworld\n"
+        # A leading newline in the body is data, not skipped.
+        cluster.instance.query("TRUNCATE TABLE test_table_body")
+        response = cluster.instance.http_request(
+            "test_predefined_handler_body_insert",
+            method="POST",
+            data=b"\nhello\n",
+        )
+        assert response.status_code == 200, response.content
+        assert cluster.instance.query("SELECT s FROM test_table_body ORDER BY s") == "\nhello\n"
         cluster.instance.query("DROP TABLE test_table_body")
 
         # The body of an `INSERT ... SELECT ... FROM input(...)` is only the data of `input`, never SQL.
