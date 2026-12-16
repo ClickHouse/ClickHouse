@@ -1206,6 +1206,10 @@ For a configuration-defined handler, for example one with a fixed `user`, the pr
 
 `limit`, `offset` and `page` take only numbers, so they can only cut the result of the configured query.
 
+This profile restricts only the settings of a request.
+Since versions 26.11.23 and 27.1, the request body cannot extend the query of a configuration-defined handler.
+Before these versions, it can, for example with `UNION ALL SELECT ...`, and this profile does not prevent that.
+
 #### Virtual parameter `_request_body` {#virtual-param-request-body}
 
 In addition to URL parameters, headers, and query parameters, `predefined_query_handler` supports a special virtual parameter `_request_body`.
