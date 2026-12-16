@@ -8,7 +8,7 @@
 #
 # The wire format is defined by the symmetric `serializeTaskBatch` in
 # src/Server/StatelessWorker/StatelessWorkerEndpoint.cpp, and the accepted payload version by
-# DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION (5) and
+# DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION (6) and
 # DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES (5) in src/Core/ProtocolDefines.h.
 #
 # Every count and every string length below stays under 128, so each one is a single varuint byte,
@@ -47,9 +47,9 @@ function start_tasks()
     ${CLICKHOUSE_CLIENT} --query "SELECT errorCodeToName(${code:-0})"
 }
 
-# A payload from a coordinator that is newer than this worker: version 6 is past the last version
+# A payload from a coordinator that is newer than this worker: version 7 is past the last version
 # the worker knows how to read, so nothing after the version byte is even parsed.
-start_tasks "unsupported_version" "\0006"
+start_tasks "unsupported_version" "\0007"
 
 # A payload of a version before batches: version 4 carried one task per request.
 start_tasks "version_without_batches" "\0004"
