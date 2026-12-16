@@ -75,7 +75,7 @@ namespace TimeSeriesSetting
     extern const TimeSeriesSettingsUInt64 recent_samples_ttl_seconds;
     extern const TimeSeriesSettingsUInt64 samples_bucket_step_seconds;
     extern const TimeSeriesSettingsUInt64 tags_bucket_step_seconds;
-    extern const TimeSeriesSettingsMap tags_to_columns;
+    extern const TimeSeriesSettingsMapOrKeysAsValues tags_to_columns;
 }
 
 namespace Setting

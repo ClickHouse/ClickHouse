@@ -5,6 +5,7 @@
 #include <Core/Field.h>
 #include <Core/SettingsFields.h>
 #include <Core/SettingsFieldsConversionHelpers.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
 #include <IO/ReadBufferFromString.h>
@@ -13,6 +14,7 @@
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/DateLUTImpl.h>
+#include <Common/StringUtils.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/logger_useful.h>
 
@@ -35,40 +37,6 @@ namespace ErrorCodes
     extern const int CANNOT_PARSE_NUMBER;
     extern const int CANNOT_CONVERT_TYPE;
     extern const int BAD_ARGUMENTS;
-}
-
-namespace
-{
-    Map stringToMap(const String & str)
-    {
-        /// Allow empty string as an empty map
-        if (str.empty() || str == "{}")
-            return {};
-
-        /// The type and its serialization do not depend on the value, and every query parses the settings
-        /// it was sent, so building them per call showed up in profiles.
-        static const DataTypeMap type_map(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
-        static const auto serialization = type_map.getDefaultSerialization();
-
-        auto column = type_map.createColumn();
-
-        ReadBufferFromString buf(str);
-        serialization->deserializeTextEscaped(*column, buf, getDefaultFormatSettings());
-        return (*column)[0].safeGet<Map>();
-    }
-
-    [[maybe_unused]] Map fieldToMap(const Field & f)
-    {
-        if (f.getType() == Field::Types::String)
-        {
-            /// Allow to parse Map from string field. For the convenience.
-            const auto & str = f.safeGet<String>();
-            return stringToMap(str);
-        }
-
-        return f.safeGet<Map>();
-    }
-
 }
 
 template <typename T>
@@ -372,9 +340,100 @@ void SettingFieldSecretString::readBinary(ReadBuffer & in)
     *this = str;
 }
 
-SettingFieldMap::SettingFieldMap(const Field & f) : value(fieldToMap(f)) {}
+/// A syntax reads a text with `parseText` and a field with `parseField`, the result of both is checked with `validate`.
+struct SettingFieldMapSyntax::MapLiteral
+{
+    static Map parseText(std::string_view text)
+    {
+        /// Allow empty string as an empty map
+        if (text.empty() || text == "{}")
+            return {};
 
-String SettingFieldMap::toString() const
+        /// The type and its serialization do not depend on the value, and every query parses the settings
+        /// it was sent, so building them per call showed up in profiles.
+        static const DataTypeMap type_map(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
+        static const auto serialization = type_map.getDefaultSerialization();
+
+        auto column = type_map.createColumn();
+
+        ReadBufferFromString buf(text);
+        serialization->deserializeTextEscaped(*column, buf, getDefaultFormatSettings());
+        return (*column)[0].safeGet<Map>();
+    }
+
+    static Map parseField(const Field & field)
+    {
+        /// Allow to parse Map from string field. For the convenience.
+        if (field.getType() == Field::Types::String)
+            return parseText(field.safeGet<String>());
+
+        /// `safeGet` throws if the field is not a map.
+        return field.safeGet<Map>();
+    }
+
+    static Map validate(Map map)
+    {
+        for (const auto & element : map)
+        {
+            for (const auto & key_or_value : element.safeGet<Tuple>())
+            {
+                if (key_or_value.getType() != Field::Types::String)
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                        "The keys and the values of a map setting must be strings, got {}", key_or_value.getTypeName());
+            }
+        }
+        return map;
+    }
+};
+
+struct SettingFieldMapSyntax::MapLiteralOrKeysAsValues
+{
+    static Map parseText(std::string_view text)
+    {
+        std::string_view trimmed_text = trimWhitespace(text);
+        if (!trimmed_text.starts_with('['))
+            return MapLiteral::parseText(text);
+
+        static const DataTypeArray type_array(make_intrusive<DataTypeString>());
+        static const auto serialization = type_array.getDefaultSerialization();
+
+        auto column = type_array.createColumn();
+
+        ReadBufferFromString buf(trimmed_text);
+        serialization->deserializeWholeText(*column, buf, getDefaultFormatSettings());
+        return arrayToMap((*column)[0].safeGet<Array>());
+    }
+
+    static Map parseField(const Field & field)
+    {
+        /// A text is read by `parseText` of this syntax, so it is not passed to `MapLiteral::parseField`.
+        if (field.getType() == Field::Types::String)
+            return parseText(field.safeGet<String>());
+
+        if (field.getType() == Field::Types::Array)
+            return arrayToMap(field.safeGet<Array>());
+
+        return MapLiteral::parseField(field);
+    }
+
+    static Map validate(Map map) { return MapLiteral::validate(std::move(map)); }
+
+private:
+    static Map arrayToMap(const Array & keys)
+    {
+        Map map;
+        map.reserve(keys.size());
+        for (const auto & key : keys)
+            map.push_back(Tuple{key, key});
+        return map;
+    }
+};
+
+template <typename Syntax>
+SettingFieldMapWithSyntax<Syntax>::SettingFieldMapWithSyntax(const Field & f) : value(Syntax::validate(Syntax::parseField(f))) {}
+
+template <typename Syntax>
+String SettingFieldMapWithSyntax<Syntax>::toString() const
 {
     /// `http_response_headers` is changed and empty on a default server, so this is the common case when
     /// the changed settings of every query are dumped.
@@ -400,28 +459,35 @@ String SettingFieldMap::toString() const
 }
 
 
-SettingFieldMap & SettingFieldMap::operator =(const Field & f)
+template <typename Syntax>
+SettingFieldMapWithSyntax<Syntax> & SettingFieldMapWithSyntax<Syntax>::operator =(const Field & f)
 {
-    *this = fieldToMap(f);
+    *this = Syntax::validate(Syntax::parseField(f));
     return *this;
 }
 
-void SettingFieldMap::parseFromString(const String & str)
+template <typename Syntax>
+void SettingFieldMapWithSyntax<Syntax>::parseFromString(const String & str)
 {
-    *this = stringToMap(str);
+    *this = Syntax::validate(Syntax::parseText(str));
 }
 
-void SettingFieldMap::writeBinary(WriteBuffer & out) const
+template <typename Syntax>
+void SettingFieldMapWithSyntax<Syntax>::writeBinary(WriteBuffer & out) const
 {
     writeStringBinary(toString(), out);
 }
 
-void SettingFieldMap::readBinary(ReadBuffer & in)
+template <typename Syntax>
+void SettingFieldMapWithSyntax<Syntax>::readBinary(ReadBuffer & in)
 {
     String str;
     readStringBinaryGrowing(str, in);
     parseFromString(str);
 }
+
+template struct SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteral>;
+template struct SettingFieldMapWithSyntax<SettingFieldMapSyntax::MapLiteralOrKeysAsValues>;
 
 namespace
 {
