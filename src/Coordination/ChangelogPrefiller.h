@@ -40,7 +40,9 @@ namespace DB
   * - The zeros are 9/8 of the size of the last finished file, rounded up to 1 MiB, from 1 MiB up to the reserved size.
   *   For the first spare, the size is that of the largest of the last 4 files on the disk, without the newest one when
   *   there is an older one (after a crash it still has the zeros of its spare).
-  * - The spare holds disk space. If the writer gets `ENOSPC`, it calls `dropSpare` and tries again.
+  * - The spare holds disk space. Only the preallocation of a file that the writer opens without the spare (a new file, or
+  *   an existing file that it continues) drops the spare on `ENOSPC` (`dropSpare`) and tries again. A record that goes past
+  *   the reservation gets its blocks at the write, and an `ENOSPC` there stops Keeper, as without the setting.
   * - The next start removes a spare that a crash left behind, by the rule for `tmp_` files in `Changelog`.
   * - The methods are called under `Changelog::writer_mutex`, so never two at the same time.
   */

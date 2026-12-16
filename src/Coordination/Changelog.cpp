@@ -355,16 +355,6 @@ public:
 #endif
     }
 
-    /// The next files are prefilled, see `ChangelogPrefiller`.
-    bool isPrefillEnabled() const
-    {
-#ifdef OS_LINUX
-        return prefiller != nullptr;
-#else
-        return false;
-#endif
-    }
-
     /// The start of the changelog: waits for the first spare, for a bounded time, and returns whether it is ready. The wait is bounded
     /// because a startup waits (writing the zeros of a spare takes a time that depends on the disk), and the usual way is always
     /// possible. Only the start waits: a rotation at run time never does, the writer is on the commit path of requests.
@@ -473,11 +463,6 @@ public:
                 file_buf = latest_log_disk->writeFile(file_description->path, DBMS_DEFAULT_BUFFER_SIZE, mode);
             chassert(file_buf);
 
-            /// A file that is opened for rewrite has no records now: it is truncated, or it is a prefilled spare with zeros only.
-            /// The description can be an old one that `rotate` found for the same start index, and that was `broken_at_end`:
-            /// its garbage is gone.
-            if (mode == WriteMode::Rewrite)
-                file_description->broken_at_end = false;
             last_index_written.reset();
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
@@ -640,6 +625,12 @@ public:
 
         LOG_TRACE(log, "Starting new changelog {}", new_description->path);
         auto [it, inserted] = existing_changelogs.insert(std::make_pair(new_start_log_index, std::move(new_description)));
+        if (!inserted)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR,
+                "Cannot start a new changelog at index {}, the changelog {} already starts there",
+                new_start_log_index,
+                it->second->path);
 
         setFile(it->second, WriteMode::Rewrite);
     }
@@ -681,23 +672,7 @@ private:
 #endif
 
             /// Cuts the preallocated size, and the zeros of a prefilled file, after the last record
-            bool inject_error = false;
-            fiu_do_on(FailPoints::keeper_changelog_finalize_truncate_error, { inject_error = true; });
-
-            int res = -1;
-            if (inject_error)
-            {
-                errno = EIO;
-            }
-            else
-            {
-                do
-                {
-                    res = ftruncate(file_buffer->getFD(), file_size);
-                } while (res < 0 && errno == EINTR);
-            }
-
-            if (res != 0)
+            if (truncateFile(file_buffer->getFD(), file_size) != 0)
             {
                 LOG_WARNING(log, "Could not ftruncate file. Error: {}, errno: {}", errnoToString(), errno);
 
@@ -717,28 +692,12 @@ private:
         /// (by compaction) is removed anyway. If this fails, the zeros stay, and nothing may append after them: broken at end.
         if (current_file_prefilled && current_file_description && !current_file_description->marked_as_deleted)
         {
-            if (const auto * file_buffer = tryGetFileBuffer())
+            const auto * file_buffer = tryGetFileBuffer();
+            if (file_buffer && truncateFile(file_buffer->getFD(), 0) != 0)
             {
-                int res = -1;
-                bool inject_error = false;
-                fiu_do_on(FailPoints::keeper_changelog_finalize_truncate_error, { inject_error = true; });
-                if (inject_error)
-                {
-                    errno = EIO;
-                }
-                else
-                {
-                    do
-                    {
-                        res = ftruncate(file_buffer->getFD(), 0);
-                    } while (res < 0 && errno == EINTR);
-                }
-
-                if (res != 0)
-                {
-                    LOG_WARNING(log, "Could not ftruncate the prefilled file that has no records. Error: {}, errno: {}", errnoToString(), errno);
-                    current_file_description->broken_at_end = true;
-                }
+                LOG_WARNING(
+                    log, "Could not ftruncate the prefilled file that has no records. Error: {}, errno: {}", errnoToString(), errno);
+                current_file_description->broken_at_end = true;
             }
         }
         current_file_prefilled = false;
@@ -753,6 +712,24 @@ private:
         file_buf.reset();
         /// The records of an abandoned file must not be published to entry_storage.
         unflushed_indices_with_log_location.clear();
+    }
+
+    static int truncateFile(int fd, off_t size)
+    {
+        bool inject_error = false;
+        fiu_do_on(FailPoints::keeper_changelog_finalize_truncate_error, { inject_error = true; });
+        if (inject_error)
+        {
+            errno = EIO;
+            return -1;
+        }
+
+        int res = -1;
+        do
+        {
+            res = ftruncate(fd, size);
+        } while (res < 0 && errno == EINTR);
+        return res;
     }
 
     WriteBuffer & getBuffer()
@@ -1445,7 +1422,7 @@ StitchState replayStartupMetadata(
             }
             else
             {
-                if (!stitch_state.last_log_read_result->error && !stitch_state.last_log_read_result->zero_tail)
+                if (!stitch_state.last_log_read_result->error)
                     throw Exception(
                         ErrorCodes::CORRUPTED_DATA,
                         "Some records were lost, last found log index {}, while the next log index on disk is {}. Manual intervention "
@@ -1455,16 +1432,10 @@ StitchState replayStartupMetadata(
 
                 LOG_WARNING(
                     log,
-                    "The log ends at index {}: the next changelog starts at index {}, and the changelog before the gap ended with {}. "
-                    "The changelogs after the gap are removed",
+                    "The log ends at index {} with a read error, and the next changelog starts at index {}. The changelogs after the gap "
+                    "are removed",
                     stitch_state.last_read_index,
-                    file_description->from_log_index,
-                    stitch_state.last_log_read_result->error ? "a read error" : "zeros");
-
-                /// A read error or a zero tail before the gap ends the log here: the files after the gap are removed
-                /// (see `finalizeChangelogsAfterRead`), as for a read error.
-                stitch_state.last_log_read_result->error = true;
-                stitch_state.last_log_is_not_complete = true;
+                    file_description->from_log_index);
                 break;
             }
         }
@@ -1591,7 +1562,6 @@ LogEntryStorage::LogEntryStorage(const LogFileSettings & log_settings, ReadAhead
     , keeper_context(std::move(keeper_context_))
     , log(getLogger("Changelog"))
     , readahead_settings(std::move(readahead_settings_))
-    , prefill_next_file(log_settings.prefill_next_file)
 {
 }
 
@@ -3155,12 +3125,9 @@ try
             case CursorOutcome::Terminal: return;
             case CursorOutcome::Restart: continue;
             case CursorOutcome::Eof: {
-                /// A prefilled file has zeros after its last record, and later records overwrite them in place. The held buffer
-                /// (also an async prefetch chunk) can keep these stale zeros, and a next cursor at the same position would decode them,
-                /// as `ensureOpenAt` does not seek then. Only the active file on a local latest log disk is prefilled. Files on other
-                /// disks do not change, so keep the buffer there: a reopen can be an expensive GET.
-                if (prefill_next_file && reader->opened_disk && reader->opened_disk == keeper_context->getLatestLogDisk()
-                    && dynamic_cast<const DiskLocal *>(reader->opened_disk.get()))
+                /// The held buffer does not see records appended after it was opened (a prefilled file shows stale zeros instead), and
+                /// `ensureOpenAt` does not seek at the same position. A remote disk keeps the buffer: a reopen can be an expensive GET.
+                if (reader->opened_disk && reader->opened_disk == keeper_context->getLatestLogDisk() && !reader->opened_disk->isRemote())
                     reader->closeHeld();
 
                 std::lock_guard fill_serve_lock(reader->fill_serve_mutex);
@@ -4205,7 +4172,7 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
                 }
                 else
                 {
-                    if (!last_log_read_result->error && !last_log_read_result->zero_tail)
+                    if (!last_log_read_result->error)
                     {
                         throw Exception(
                             ErrorCodes::CORRUPTED_DATA,
@@ -4217,16 +4184,10 @@ void Changelog::readChangelogAndInitWriterSerialLocked(uint64_t last_commited_lo
 
                     LOG_WARNING(
                         log,
-                        "The log ends at index {}: the next changelog starts at index {}, and the changelog before the gap ended with {}. "
-                        "The changelogs after the gap are removed",
+                        "The log ends at index {} with a read error, and the next changelog starts at index {}. The changelogs after the "
+                        "gap are removed",
                         last_read_index,
-                        changelog_description.from_log_index,
-                        last_log_read_result->error ? "a read error" : "zeros");
-
-                    /// A read error or a zero tail before the gap ends the log here: the files after the gap are removed
-                    /// (see `finalizeChangelogsAfterRead`), as for a read error.
-                    last_log_read_result->error = true;
-                    last_log_is_not_complete = true;
+                        changelog_description.from_log_index);
                     break;
                 }
             }
@@ -4392,10 +4353,10 @@ void Changelog::finalizeChangelogsAfterRead(
         chassert(last_log_read_outcome != std::nullopt);
         chassert(!existing_changelogs.empty());
 
-        /// A file after the last file with records can only be an empty one (a run that did not append). It is not a gap of the log,
-        /// and a rotation that finds it would reuse its description with another encoding than the setting. Removed in all the cases
-        /// where the writer starts: continues this file, or goes on in a new file.
-        removeEmptyLogsAfter(last_log_read_outcome->log_start_index);
+        /// The read found no record in the files after the last file with records. An empty one is deleted, one with bytes (a torn
+        /// record, zeros whose cut failed) is moved to `detached` for inspection. A file that stayed would be picked by `writeAt`
+        /// (inside the range of the continued file) or reused by `rotate`.
+        removeLogsWithoutRecordsAfter(last_log_read_outcome->log_start_index);
 
         /// Continue to write into incomplete existing log if it didn't finish with error
         auto & description = existing_changelogs[last_log_read_outcome->log_start_index];
@@ -4448,15 +4409,16 @@ void Changelog::finalizeChangelogsAfterRead(
             }
             else
             {
-                if (current_writer->isPrefillEnabled())
-                    current_writer->noteNoPrefilledFile();
+                current_writer->noteNoPrefilledFile();
                 initWriter(description);
             }
         }
     }
     else if (last_log_read_outcome.has_value())
     {
-        removeEmptyLogsAfter(last_log_read_outcome->log_start_index);
+        /// As above: the read found no record in the files after the last one with records (an empty one is deleted, the others are
+        /// moved to `detached`), and a file that stayed would be reused by `rotate` at the next index
+        removeLogsWithoutRecordsAfter(last_log_read_outcome->log_start_index);
         move_from_latest_logs_disks(existing_changelogs.at(last_log_read_outcome->log_start_index));
     }
 
@@ -4663,20 +4625,28 @@ void Changelog::removeAllLogsAfter(uint64_t remove_after_log_start_index)
     entry_storage.cleanAfter(start_to_remove_from_log_id - 1);
 }
 
-void Changelog::removeEmptyLogsAfter(uint64_t start_index)
+void Changelog::removeLogsWithoutRecordsAfter(uint64_t start_index)
 {
-    for (auto it = existing_changelogs.upper_bound(start_index); it != existing_changelogs.end();)
+    for (auto itr = existing_changelogs.upper_bound(start_index); itr != existing_changelogs.end();)
     {
-        const auto & description = it->second;
-        if (description->disk->existsFile(description->path) && description->disk->getFileSize(description->path) == 0)
+        const auto & description = itr->second;
+        const auto & file_disk = description->disk;
+
+        if (!file_disk->existsFile(description->path))
+        {
+            itr = existing_changelogs.erase(itr);
+        }
+        else if (file_disk->getFileSize(description->path) == 0)
         {
             LOG_INFO(log, "Removing the empty changelog {}", description->path);
-            description->disk->removeFile(description->path);
-            it = existing_changelogs.erase(it);
+            file_disk->removeFile(description->path);
+            itr = existing_changelogs.erase(itr);
         }
         else
         {
-            ++it;
+            auto next = std::next(itr);
+            removeExistingLogs(itr, next);
+            itr = next;
         }
     }
 }

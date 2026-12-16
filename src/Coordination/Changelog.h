@@ -548,8 +548,6 @@ private:
     std::atomic<uint64_t> truncation_epoch{0};
 
     ReadAheadSettings readahead_settings;
-    /// `LogFileSettings::prefill_next_file`: the active file on a local latest log disk can be prefilled with zeros.
-    const bool prefill_next_file;
     mutable std::mutex readers_mutex;
     std::unordered_map<int32_t, std::shared_ptr<ReadAheadReader>> peer_readers TSA_GUARDED_BY(readers_mutex);
     std::unique_ptr<ThreadPool> readahead_pool TSA_GUARDED_BY(readers_mutex);
@@ -717,9 +715,10 @@ private:
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
     /// Remove all logs from disk
     void removeAllLogs();
-    /// Remove the empty changelog files after `start_index`: a run without appends leaves one. A later `rotate` at its start
-    /// index would reuse its description, with the encoding of its name and not of `compress_logs`.
-    void removeEmptyLogsAfter(uint64_t start_index);
+    /// Handles the files after `start_index`, the start index of the last file with records: the read found no record in them.
+    /// An empty file is deleted, a file with bytes (a torn record, zeros whose cut failed) is moved to `detached` for inspection.
+    /// A file that stayed would be picked by `writeAt` (inside the range of the continued file) or reused by `rotate`.
+    void removeLogsWithoutRecordsAfter(uint64_t start_index);
     /// Init writer for existing log with some entries already written
     void initWriter(ChangelogFileDescriptionPtr description);
 
