@@ -489,7 +489,6 @@ public:
         return bm->rb_xor_cardinality(*getDataArrayAt(top - 1)) == 0;
     }
 
-    /// The number of integer bits that the values need.
     [[nodiscard]] UInt32 usedIntegerBitNum() const
     {
         UInt32 bits = integer_bit_num;
@@ -1321,8 +1320,7 @@ public:
         res.trimIntegerBits(operands_integer_bit_num);
     }
 
-    /// The result of the general multiplication or division of two vectors is computed with all the integer bits it can get.
-    /// Returns the integer bits of the operands, which the result keeps at least.
+    /// Initializes `res` at the capacity and returns the integer bits of the operands, which the result keeps at least.
     static UInt32 initializeResultAtCapacity(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
     {
         UInt32 max_integer_bit_num = std::max(lhs.integer_bit_num, rhs.integer_bit_num);
@@ -2165,7 +2163,6 @@ public:
         res.trimIntegerBits(lhs.integer_bit_num);
     }
 
-    /// The result of the general multiplication or division by a scalar is computed with all the integer bits it can get.
     static void initializeScalarResultAtCapacity(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
     {
         const UInt32 fraction_bit_num = scalarFractionBitNum(lhs, rhs);
