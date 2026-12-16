@@ -1,6 +1,7 @@
+#include <string>
+
 #include <Common/Arena.h>
 #include <Common/CurrentThread.h>
-#include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
 #include <Common/MemoryTracker.h>
 #include <Compression/CompressedReadBuffer.h>
@@ -12,10 +13,6 @@
 
 using namespace DB;
 ContextMutablePtr context;
-
-extern "C" int LLVMFuzzerInitialize(int *, char ***);
-extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size);
-
 extern "C" int LLVMFuzzerInitialize(int *, char ***)
 {
     if (context)
@@ -60,6 +57,9 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
         size -= sizeof(AuxiliaryRandomData);
         size -= LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER;
         data += sizeof(AuxiliaryRandomData) / sizeof(uint8_t);
+
+        // std::string input = std::string(reinterpret_cast<const char*>(data), size);
+        // fmt::print(stderr, "Using input {} of size {}, output size is {}. \n", input, size, output_buffer_size);
 
         DB::Memory<> memory;
         memory.resize(output_buffer_size + LZ4::ADDITIONAL_BYTES_AT_END_OF_BUFFER);

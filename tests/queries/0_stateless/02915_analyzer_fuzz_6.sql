@@ -1,8 +1,5 @@
--- Disable force_primary_key_reverse_order: Tests FINAL with *MergeTree engine sensitive to sort order
-SET force_primary_key_reverse_order = 0;
-
 set allow_suspicious_low_cardinality_types=1;
-set optimize_trivial_insert_select=0;
+set enable_analyzer=1;
 
 create table tab (x LowCardinality(Nullable(Float64))) engine = MergeTree order by x settings allow_nullable_key=1;
 insert into tab select number from numbers(2);

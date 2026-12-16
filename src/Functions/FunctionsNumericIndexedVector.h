@@ -22,8 +22,6 @@
 /// Include this last — see the reason inside
 #include <AggregateFunctions/AggregateFunctionGroupNumericIndexedVectorData.h>
 
-#include <optional>
-
 namespace DB
 {
 
@@ -34,7 +32,7 @@ extern const int ILLEGAL_COLUMN;
 }
 
 template <typename Name>
-class FunctionNumericIndexedVectorBuildImpl final : public IFunction,
+class FunctionNumericIndexedVectorBuildImpl : public IFunction,
                                               public FunctionNumericIndexedVectorHelper<FunctionNumericIndexedVectorBuildImpl<Name>>
 {
 public:
@@ -42,22 +40,32 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionNumericIndexedVectorBuildImpl>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
-        return "(Map(K, V)) -> AggregateFunction('groupNumericIndexedVector', K, V)";
+        const auto * arg = checkAndGetDataType<DataTypeMap>(arguments[0].get());
+        if (!arg)
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "The argument for function {} must be Map type", getName());
+        DataTypes argument_types = {arg->getKeyType(), arg->getValueType()};
+        Array params_row;
+        AggregateFunctionProperties properties;
+        AggregateFunctionPtr numeric_indexed_vector_function;
+        auto action = NullsAction::EMPTY;
+        numeric_indexed_vector_function = AggregateFunctionFactory::instance().get(
+            NameAggregateFunctionGroupNumericIndexedVector::name, action, argument_types, params_row, properties);
+        return std::make_shared<DataTypeAggregateFunction>(numeric_indexed_vector_function, argument_types, params_row);
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
         const auto * map_type = typeid_cast<const DataTypeMap *>(from_type);
@@ -69,7 +77,7 @@ public:
     }
 
     template <typename VectorImpl>
-    [[nodiscard]] ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         bool is_column_const = isColumnConst(*arguments[0].column);
         const auto * map_column = is_column_const ? checkAndGetColumnConstData<ColumnMap>(arguments[0].column.get())
@@ -91,7 +99,7 @@ public:
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            size_t from = is_column_const ? 0 : (i == 0 ? 0 : offsets[static_cast<ssize_t>(i) - 1]);
+            size_t from = is_column_const ? 0 : (i == 0 ? 0 : offsets[i - 1]);
             size_t to = is_column_const ? offsets[0] : offsets[i];
             col_to->insertDefault();
             auto res = reinterpret_cast<AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> *>(col_to->getData()[i]);
@@ -114,53 +122,24 @@ struct NameNumericIndexedVectorBuild
 
 using FunctionNumericIndexedVectorBuild = FunctionNumericIndexedVectorBuildImpl<NameNumericIndexedVectorBuild>;
 
-/// The pointwise functions differ only in the operation applied to each row, so they share one implementation.
-class FunctionNumericIndexedVectorPointwise : public IFunction, public FunctionNumericIndexedVectorHelper<FunctionNumericIndexedVectorPointwise>
+template <template <class> class FuncImpl>
+class FunctionNumericIndexedVector : public IFunction, public FunctionNumericIndexedVectorHelper<FunctionNumericIndexedVector<FuncImpl>>
 {
 public:
-    enum class Operation : UInt8
-    {
-        Add,
-        Subtract,
-        Multiply,
-        Divide,
-        Equal,
-        NotEqual,
-        Less,
-        LessEqual,
-        Greater,
-        GreaterEqual,
-    };
+    /// The template parameters in BSINumericIndexedVector are randomly filled.
+    static constexpr auto name = FuncImpl<BSINumericIndexedVector<UInt8, Float64>>::name;
 
-    explicit FunctionNumericIndexedVectorPointwise(Operation operation_) : operation(operation_) {}
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionNumericIndexedVector>(); }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    /// Binary ops between two NumericIndexedVector sketches or a sketch and a
-    /// scalar. Both sketches must share inner index/value types, which the DSL
-    /// doesn't model, so the signature is documentation-only.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(A : AggregateFunction('groupNumericIndexedVector', Any, Any), AggregateFunction('groupNumericIndexedVector', Any, Any)) -> A"
-               " OR (A : AggregateFunction('groupNumericIndexedVector', Any, Any), Number) -> A";
-    }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    /// Keep the `getReturnTypeImpl(DataTypes)` validator below authoritative: `executeImpl` selects
-    /// the implementation from the first argument and reinterprets the second state as the same
-    /// specialization, so mismatched inner types must be rejected here.
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
-    {
-        DataTypes data_types(arguments.size());
-        for (size_t i = 0; i < arguments.size(); ++i)
-            data_types[i] = arguments[i].type;
-        return getReturnTypeImpl(data_types);
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto * type0 = typeid_cast<const DataTypeAggregateFunction *>(arguments[0].get());
         if (!(type0 && type0->getFunctionName() == NameAggregateFunctionGroupNumericIndexedVector::name))
@@ -193,9 +172,9 @@ public:
         return arguments[0];
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
         const auto * aggr_type = typeid_cast<const DataTypeAggregateFunction *>(from_type);
@@ -206,7 +185,7 @@ public:
     }
 
     template <typename VectorImpl>
-    [[nodiscard]] ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
+    ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         bool is_column_const[2];
         for (int i = 0; i < 2; ++i)
@@ -235,14 +214,14 @@ public:
         }
         else
         {
-            auto value_column = castColumn(arguments[1], make_intrusive<DataTypeNumber<typename VectorImpl::ValueType>>());
-            std::optional<PaddedSpan<const typename VectorImpl::ValueType>> second_column_ptr;
+            auto value_column = castColumn(arguments[1], std::make_shared<DataTypeNumber<typename VectorImpl::ValueType>>());
+            const PaddedPODArray<typename VectorImpl::ValueType> * second_column_ptr;
             if (is_column_const[1])
-                second_column_ptr = typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(
+                second_column_ptr = &typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(
                                          typeid_cast<const ColumnConst &>(*value_column.get()).getDataColumn())
                                          .getData();
             else
-                second_column_ptr = typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(*value_column.get()).getData();
+                second_column_ptr = &typeid_cast<const ColumnVector<typename VectorImpl::ValueType> &>(*value_column.get()).getData();
 
             return executeBSIDataWithScalar<VectorImpl>(
                 first_column_ptr, is_column_const[0], second_column_ptr, is_column_const[1], input_rows_count);
@@ -250,27 +229,6 @@ public:
     }
 
 private:
-    const Operation operation;
-
-    template <typename VectorImpl, typename Rhs>
-    void apply(const NumericIndexedVector<VectorImpl> & lhs, const Rhs & rhs, NumericIndexedVector<VectorImpl> & res) const
-    {
-        using Vector = NumericIndexedVector<VectorImpl>;
-        switch (operation)
-        {
-            case Operation::Add: Vector::pointwiseAdd(lhs, rhs, res); break;
-            case Operation::Subtract: Vector::pointwiseSubtract(lhs, rhs, res); break;
-            case Operation::Multiply: Vector::pointwiseMultiply(lhs, rhs, res); break;
-            case Operation::Divide: Vector::pointwiseDivide(lhs, rhs, res); break;
-            case Operation::Equal: Vector::pointwiseEqual(lhs, rhs, res); break;
-            case Operation::NotEqual: Vector::pointwiseNotEqual(lhs, rhs, res); break;
-            case Operation::Less: Vector::pointwiseLess(lhs, rhs, res); break;
-            case Operation::LessEqual: Vector::pointwiseLessEqual(lhs, rhs, res); break;
-            case Operation::Greater: Vector::pointwiseGreater(lhs, rhs, res); break;
-            case Operation::GreaterEqual: Vector::pointwiseGreaterEqual(lhs, rhs, res); break;
-        }
-    }
-
     template <typename VectorImpl>
     ColumnPtr executeBSIData(
         const ColumnAggregateFunction * first_column_ptr,
@@ -282,7 +240,7 @@ private:
         auto col_to = ColumnAggregateFunction::create(first_column_ptr->getAggregateFunction());
         col_to->reserve(input_rows_count);
 
-        PaddedSpan<const AggregateDataPtr> first_container = first_column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & first_container = first_column_ptr->getData();
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -295,7 +253,7 @@ private:
             col_to->insertDefault();
             auto res = reinterpret_cast<AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> *>(col_to->getData()[i]);
             res->init = true;
-            apply(lhs->vector, rhs->vector, res->vector);
+            FuncImpl<VectorImpl>::apply(*lhs, *rhs, *res);
         }
         return col_to;
     }
@@ -304,14 +262,14 @@ private:
     ColumnPtr executeBSIDataWithScalar(
         const ColumnAggregateFunction * first_column_ptr,
         bool is_first_column_const,
-        std::optional<PaddedSpan<const typename VectorImpl::ValueType>> second_column_ptr,
+        const PaddedPODArray<typename VectorImpl::ValueType> * second_column_ptr,
         bool is_second_column_const,
         size_t input_rows_count) const
     {
         auto col_to = ColumnAggregateFunction::create(first_column_ptr->getAggregateFunction());
         col_to->reserve(input_rows_count);
 
-        PaddedSpan<const AggregateDataPtr> first_container = first_column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & first_container = first_column_ptr->getData();
 
         for (size_t i = 0; i < input_rows_count; ++i)
         {
@@ -323,56 +281,242 @@ private:
             col_to->insertDefault();
             auto res = reinterpret_cast<AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> *>(col_to->getData()[i]);
             res->init = true;
-            apply(lhs->vector, value, res->vector);
+            FuncImpl<VectorImpl>::apply(*lhs, value, *res);
         }
         return col_to;
     }
 };
 
-template <typename Name, FunctionNumericIndexedVectorPointwise::Operation op>
-class FunctionNumericIndexedVector final : public FunctionNumericIndexedVectorPointwise
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseAddImpl
 {
-public:
-    static constexpr auto name = Name::name;
+    static constexpr auto name = "numericIndexedVectorPointwiseAdd";
 
-    FunctionNumericIndexedVector() : FunctionNumericIndexedVectorPointwise(op) {}
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseAdd(lhs.vector, rhs, res.vector);
+    }
 
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionNumericIndexedVector>(); }
-
-    [[nodiscard]] String getName() const override { return name; }
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseAdd(lhs.vector, rhs.vector, res.vector);
+    }
 };
 
-struct NameNumericIndexedVectorPointwiseAdd { static constexpr auto name = "numericIndexedVectorPointwiseAdd"; };
-struct NameNumericIndexedVectorPointwiseSubtract { static constexpr auto name = "numericIndexedVectorPointwiseSubtract"; };
-struct NameNumericIndexedVectorPointwiseMultiply { static constexpr auto name = "numericIndexedVectorPointwiseMultiply"; };
-struct NameNumericIndexedVectorPointwiseDivide { static constexpr auto name = "numericIndexedVectorPointwiseDivide"; };
-struct NameNumericIndexedVectorPointwiseEqual { static constexpr auto name = "numericIndexedVectorPointwiseEqual"; };
-struct NameNumericIndexedVectorPointwiseNotEqual { static constexpr auto name = "numericIndexedVectorPointwiseNotEqual"; };
-struct NameNumericIndexedVectorPointwiseLess { static constexpr auto name = "numericIndexedVectorPointwiseLess"; };
-struct NameNumericIndexedVectorPointwiseLessEqual { static constexpr auto name = "numericIndexedVectorPointwiseLessEqual"; };
-struct NameNumericIndexedVectorPointwiseGreater { static constexpr auto name = "numericIndexedVectorPointwiseGreater"; };
-struct NameNumericIndexedVectorPointwiseGreaterEqual { static constexpr auto name = "numericIndexedVectorPointwiseGreaterEqual"; };
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseSubtractImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseSubtract";
 
-using FunctionNumericIndexedVectorPointwiseAdd
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseAdd, FunctionNumericIndexedVectorPointwise::Operation::Add>;
-using FunctionNumericIndexedVectorPointwiseSubtract
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseSubtract, FunctionNumericIndexedVectorPointwise::Operation::Subtract>;
-using FunctionNumericIndexedVectorPointwiseMultiply
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseMultiply, FunctionNumericIndexedVectorPointwise::Operation::Multiply>;
-using FunctionNumericIndexedVectorPointwiseDivide
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseDivide, FunctionNumericIndexedVectorPointwise::Operation::Divide>;
-using FunctionNumericIndexedVectorPointwiseEqual
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseEqual, FunctionNumericIndexedVectorPointwise::Operation::Equal>;
-using FunctionNumericIndexedVectorPointwiseNotEqual
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseNotEqual, FunctionNumericIndexedVectorPointwise::Operation::NotEqual>;
-using FunctionNumericIndexedVectorPointwiseLess
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseLess, FunctionNumericIndexedVectorPointwise::Operation::Less>;
-using FunctionNumericIndexedVectorPointwiseLessEqual
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseLessEqual, FunctionNumericIndexedVectorPointwise::Operation::LessEqual>;
-using FunctionNumericIndexedVectorPointwiseGreater
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseGreater, FunctionNumericIndexedVectorPointwise::Operation::Greater>;
-using FunctionNumericIndexedVectorPointwiseGreaterEqual
-    = FunctionNumericIndexedVector<NameNumericIndexedVectorPointwiseGreaterEqual, FunctionNumericIndexedVectorPointwise::Operation::GreaterEqual>;
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseSubtract(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseSubtract(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseMultiplyImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseMultiply";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseMultiply(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseMultiply(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseDivideImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseDivide";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseDivide(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseDivide(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseEqualImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseEqual";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseEqual(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseEqual(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseNotEqualImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseNotEqual";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseNotEqual(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseNotEqual(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseLessImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseLess";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseLess(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseLess(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseLessEqualImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseLessEqual";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseLessEqual(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseLessEqual(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseGreaterImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseGreater";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseGreater(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseGreater(lhs.vector, rhs.vector, res.vector);
+    }
+};
+template <typename VectorImpl>
+struct NumericIndexedVectorPointwiseGreaterEqualImpl
+{
+    static constexpr auto name = "numericIndexedVectorPointwiseGreaterEqual";
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const typename VectorImpl::ValueType & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseGreaterEqual(lhs.vector, rhs, res.vector);
+    }
+
+    static void apply(
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & lhs,
+        const AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & rhs,
+        AggregateFunctionGroupNumericIndexedVectorData<VectorImpl> & res)
+    {
+        NumericIndexedVector<VectorImpl>::pointwiseGreaterEqual(lhs.vector, rhs.vector, res.vector);
+    }
+};
+
+using FunctionNumericIndexedVectorPointwiseAdd = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseAddImpl>;
+using FunctionNumericIndexedVectorPointwiseSubtract = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseSubtractImpl>;
+using FunctionNumericIndexedVectorPointwiseMultiply = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseMultiplyImpl>;
+using FunctionNumericIndexedVectorPointwiseDivide = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseDivideImpl>;
+using FunctionNumericIndexedVectorPointwiseEqual = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseEqualImpl>;
+using FunctionNumericIndexedVectorPointwiseNotEqual = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseNotEqualImpl>;
+using FunctionNumericIndexedVectorPointwiseLess = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseLessImpl>;
+using FunctionNumericIndexedVectorPointwiseLessEqual = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseLessEqualImpl>;
+using FunctionNumericIndexedVectorPointwiseGreater = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseGreaterImpl>;
+using FunctionNumericIndexedVectorPointwiseGreaterEqual = FunctionNumericIndexedVector<NumericIndexedVectorPointwiseGreaterEqualImpl>;
 
 template <typename ToType, typename FuncImpl>
 class FunctionNumericIndexedVectorToNumberImpl
@@ -384,20 +528,15 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionNumericIndexedVectorToNumberImpl<ToType, FuncImpl>>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(AggregateFunction('groupNumericIndexedVector', Any, Any)) -> " + DataTypeNumber<ToType>{}.getName();
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto * agg_type = typeid_cast<const DataTypeAggregateFunction *>(arguments[0].get());
         if (!(agg_type && agg_type->getFunctionName() == NameAggregateFunctionGroupNumericIndexedVector::name))
@@ -406,12 +545,12 @@ public:
                 "First argument for function {} must be a NumericIndexedVector but it has type {}",
                 getName(),
                 arguments[0]->getName());
-        return make_intrusive<DataTypeNumber<ToType>>();
+        return std::make_shared<DataTypeNumber<ToType>>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
         const auto * aggr_type = typeid_cast<const DataTypeAggregateFunction *>(from_type);
@@ -422,7 +561,7 @@ public:
     }
 
     template <typename VectorImpl>
-    [[nodiscard]] ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
+    ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         bool is_column_const = isColumnConst(*arguments[0].column);
 
@@ -433,7 +572,7 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         auto col_to = ColumnVector<ToType>::create(input_rows_count);
         typename ColumnVector<ToType>::Container & vec_to = col_to->getData();
@@ -477,7 +616,7 @@ using FunctionNumericIndexedVectorCardinality
 using FunctionNumericIndexedVectorAllValueSum
     = FunctionNumericIndexedVectorToNumberImpl<Float64, NumericIndexedVectorAllValueSumImpl<Float64>>;
 
-class FunctionNumericIndexedVectorGetValueImpl final : public IFunction,
+class FunctionNumericIndexedVectorGetValueImpl : public IFunction,
                                                  public FunctionNumericIndexedVectorHelper<FunctionNumericIndexedVectorGetValueImpl>
 {
 public:
@@ -485,23 +624,15 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionNumericIndexedVectorGetValueImpl>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    size_t getNumberOfArguments() const override { return 2; }
 
-    /// The result type is the sketch's value type V (the second inner argument
-    /// of `groupNumericIndexedVector`). The DSL captures it directly inside
-    /// the matcher, so the signature is authoritative for this function.
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(AggregateFunction('groupNumericIndexedVector', Any, V), Any) -> V";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto * type0 = typeid_cast<const DataTypeAggregateFunction *>(arguments[0].get());
         if (!(type0 && type0->getFunctionName() == NameAggregateFunctionGroupNumericIndexedVector::name))
@@ -513,7 +644,7 @@ public:
         WhichDataType which(type0->getArgumentsDataTypes()[1]->getTypeId());
 #define DISPATCH(TYPE) \
     if (which.idx == TypeIndex::TYPE) \
-        return make_intrusive<DataTypeNumber<TYPE>>(); /// NOLINT
+        return std::make_shared<DataTypeNumber<TYPE>>(); /// NOLINT
         FOR_BASIC_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
         throw Exception(
@@ -523,9 +654,9 @@ public:
             getName());
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
         const auto * aggr_type = typeid_cast<const DataTypeAggregateFunction *>(from_type);
@@ -536,7 +667,7 @@ public:
     }
 
     template <typename VectorImpl>
-    [[nodiscard]] ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
+    ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         bool is_column_const[2];
         for (int i = 0; i < 2; ++i)
@@ -549,17 +680,17 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         /// Second argument
-        auto uint64_column = castColumn(arguments[1], make_intrusive<DataTypeUInt64>());
+        auto uint64_column = castColumn(arguments[1], std::make_shared<DataTypeUInt64>());
         const IColumn * second_column_ptr = uint64_column.get();
 
-        std::optional<PaddedSpan<const UInt64>> container1;
+        const PaddedPODArray<UInt64> * container1;
         if (is_column_const[1])
-            container1 = typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*second_column_ptr).getDataColumn()).getData();
+            container1 = &typeid_cast<const ColumnUInt64 &>(typeid_cast<const ColumnConst &>(*second_column_ptr).getDataColumn()).getData();
         else
-            container1 = typeid_cast<const ColumnUInt64 &>(*second_column_ptr).getData();
+            container1 = &typeid_cast<const ColumnUInt64 &>(*second_column_ptr).getData();
 
         auto col_to = ColumnVector<typename VectorImpl::ValueType>::create(input_rows_count);
         typename ColumnVector<typename VectorImpl::ValueType>::Container & vec_to = col_to->getData();
@@ -588,20 +719,15 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionNumericIndexedVectorToStringImpl<FuncImpl>>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(AggregateFunction('groupNumericIndexedVector', Any, Any)) -> String";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto * agg_type = typeid_cast<const DataTypeAggregateFunction *>(arguments[0].get());
         if (!(agg_type && agg_type->getFunctionName() == NameAggregateFunctionGroupNumericIndexedVector::name))
@@ -610,12 +736,12 @@ public:
                 "First argument for function {} must be a NumericIndexedVector but it has type {}",
                 getName(),
                 arguments[0]->getName());
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
         const auto * aggr_type = typeid_cast<const DataTypeAggregateFunction *>(from_type);
@@ -626,7 +752,7 @@ public:
     }
 
     template <typename VectorImpl>
-    [[nodiscard]] ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
+    ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const
     {
         bool is_column_const = isColumnConst(*arguments[0].column);
 
@@ -637,7 +763,7 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         auto col_to = ColumnString::create();
 
@@ -666,7 +792,7 @@ public:
 using FunctionNumericIndexedVectorShortDebugString = FunctionNumericIndexedVectorToStringImpl<NumericIndexedVectorShortDebugStringImpl>;
 
 template <typename Name>
-class FunctionNumericIndexedVectorToMapImpl final : public IFunction,
+class FunctionNumericIndexedVectorToMapImpl : public IFunction,
                                               public FunctionNumericIndexedVectorHelper<FunctionNumericIndexedVectorToMapImpl<Name>>
 {
 public:
@@ -674,20 +800,15 @@ public:
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionNumericIndexedVectorToMapImpl>(); }
 
-    [[nodiscard]] String getName() const override { return name; }
+    String getName() const override { return name; }
 
-    [[nodiscard]] bool isVariadic() const override { return false; }
+    bool isVariadic() const override { return false; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+    size_t getNumberOfArguments() const override { return 1; }
 
-    [[nodiscard]] String getSignatureString() const override
-    {
-        return "(AggregateFunction('groupNumericIndexedVector', K, V)) -> Map(K, V)";
-    }
-
-    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const DataTypeAggregateFunction * type = typeid_cast<const DataTypeAggregateFunction *>(arguments[0].get());
         if (!(type && type->getFunctionName() == NameAggregateFunctionGroupNumericIndexedVector::name))
@@ -701,12 +822,12 @@ public:
         tmp.push_back(type->getArgumentsDataTypes()[0]);
         tmp.push_back(type->getArgumentsDataTypes()[1]);
 
-        return make_intrusive<DataTypeMap>(tmp);
+        return std::make_shared<DataTypeMap>(tmp);
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const IDataType * from_type = arguments[0].type.get();
         const auto * aggr_type = typeid_cast<const DataTypeAggregateFunction *>(from_type);
@@ -717,7 +838,7 @@ public:
     }
 
     template <typename VectorImpl>
-    [[nodiscard]] ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
+    ColumnPtr executeBSI(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const
     {
         bool is_column_const = isColumnConst(*arguments[0].column);
 
@@ -728,7 +849,7 @@ public:
                 typeid_cast<const ColumnConst *>(arguments[0].column.get())->getDataColumnPtr().get());
         else
             column_ptr = typeid_cast<const ColumnAggregateFunction *>(arguments[0].column.get());
-        PaddedSpan<const AggregateDataPtr> container = column_ptr->getData();
+        const PaddedPODArray<AggregateDataPtr> & container = column_ptr->getData();
 
         const auto & result_type_map = static_cast<const DataTypeMap &>(*result_type);
         const DataTypePtr & key_type = result_type_map.getKeyType();
