@@ -8,6 +8,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/SelectUnionMode.h>
 #include <Common/IntervalKind.h>
+#include <Common/MapWithMemoryTracking.h>
 
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wc99-extensions"
@@ -195,7 +196,7 @@ public:
     explicit ParserExpression(bool allow_trailing_commas_ = false, bool stop_at_and_insert_ = false)
         : allow_trailing_commas(allow_trailing_commas_), stop_at_and_insert(stop_at_and_insert_) {}
 
-    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "lambda expression"; }
