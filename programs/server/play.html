@@ -12511,6 +12511,15 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
         'add_http_cors_header=1';
     if (user) url += '&user=' + encodeURIComponent(user);
     if (password) url += '&password=' + encodeURIComponent(password);
+
+    /// A query with `INTO OUTFILE` returns the file it names: the server infers the format and the
+    /// compression from the file name and sends `Content-Disposition: attachment` with it. It is
+    /// handed to the browser as a download, like the Download button does, so the file is streamed
+    /// to disk instead of being collected in the page's memory. It is sent without the result shape,
+    /// the extremes, the page's framing and `default_format`, which would all change the file.
+    if (await detectIntoOutfile(query))
+        return postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, paramValuesSnapshot, query_database);
+
     url += '&enable_http_compression=1';
     /// We will put the result in the query cache, so it can be used when download is initiated later.
     /// But we don't use cached results, so the results that we get here, are always fresh.
@@ -13843,10 +13852,13 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Execute groups sequentially; within a parallelizable group, execute all queries concurrently.
     /// Keep each statement's result so a small run can be snapshotted for restore (see below).
     let had_error = false;
+    /// The page cannot see when a download ends, so the run stops after one: a later statement could
+    /// reach the server before the export.
+    let download_started = false;
     const collected = new Array(parsed.length).fill(null);
     for (const group of groups) {
         if (posted_request_num != tab.reqNum) { cell.runElapsedBaseNs = null; return; }
-        if (had_error) break;
+        if (had_error || download_started) break;
 
         let group_base_ns = cell.progress?.elapsed_ns || 0;
         if (cell.resources) {
@@ -13879,6 +13891,15 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
             if (result.is_error || !result.response_ok) {
                 had_error = true;
             }
+            if (result.is_download) download_started = true;
+        }
+    }
+    if (download_started && !had_error) {
+        const reply = 'Not run: Run all stops after a query with INTO OUTFILE, because this page cannot see when its download ends. Run this query after the download is complete.';
+        for (let i = 0; i < parsed.length; ++i) {
+            if (collected[i] !== null) continue;
+            resultElements[i].updateRaw(reply);
+            collected[i] = { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false };
         }
     }
     cell.runElapsedBaseNs = null;
@@ -16092,11 +16113,13 @@ function renderMarkdownInline(escaped) {
         (m, ticks, body) => stashFragment(saved, '<code>' + body + '</code>'));
 
     text = text.replace(/!\[([^\]]*)\]\(([^)\s]+)\)/g, (m, alt, url) => {
-        const safe = safeMarkdownUrl(url);
-        return safe ? stashFragment(saved, '<img src="' + escapeAttr(safe) + '" alt="' + escapeAttr(alt) + '">') : m;
+        /// An attribute value is built from the expanded text, so `escapeAttr` sees a fragment's quotes.
+        const safe = safeMarkdownUrl(unstashFragments(saved, url));
+        return safe ? stashFragment(saved, '<img src="' + escapeAttr(safe)
+            + '" alt="' + escapeAttr(unstashFragments(saved, alt)) + '">') : m;
     });
     text = text.replace(/\[([^\]]+)\]\(([^)\s]+)\)/g, (m, label, url) => {
-        const safe = safeMarkdownUrl(url);
+        const safe = safeMarkdownUrl(unstashFragments(saved, url));
         return safe ? stashFragment(saved, '<a href="' + escapeAttr(safe)
             + '" target="_blank" rel="noopener noreferrer">' + label + '</a>') : m;
     });
@@ -16929,6 +16952,86 @@ function downloadTextFile(name, text) {
     /// Revoking in the same task can cancel the download that was just started, so let the click
     /// be processed first.
     setTimeout(() => URL.revokeObjectURL(url), 0);
+}
+
+let download_frame_counter = 0;
+
+/// Hand the result of `query`, posted to `url`, to the browser as a download. The browser streams the
+/// response to disk with its own progress and cancellation, and the page never holds the file in
+/// memory. The response names the file with `Content-Disposition: attachment`. Used by the Download
+/// button and for queries with `INTO OUTFILE` (`postIntoOutfile`).
+///
+/// The form is submitted into a hidden frame of its own, so a response that is not an attachment
+/// never navigates the page away. That is a response to `EXPLAIN AST ... INTO OUTFILE`, or an error
+/// that the server reports before it knows the query writes a file, such as a syntax error.
+/// `onPageResponse` then receives the text of the response, or `null` when the page cannot read it:
+/// the server is on another origin, or the browser shows its own error page instead of the response
+/// (Chrome does so for an error status with `Content-Disposition: attachment`). A download never loads the frame, so it is left in place:
+/// removing it could cancel the download.
+function submitDownload(url, query, onPageResponse)
+{
+    const frame = document.createElement('iframe');
+    frame.name = 'download-frame-' + (++download_frame_counter);
+    frame.style.display = 'none';
+    document.body.appendChild(frame);
+    /// The listener is added after the frame is in the document, so the load of its initial empty
+    /// document is not mistaken for the response.
+    frame.addEventListener('load', () =>
+    {
+        /// `contentDocument` is `null` for a document of another origin, including the browser's
+        /// own error page.
+        const text = frame.contentDocument?.body?.innerText ?? null;
+        frame.remove();
+        onPageResponse(text);
+    });
+
+    const form = document.createElement('form');
+    form.method = 'POST';
+    form.action = url;
+    form.enctype = 'multipart/form-data';
+    form.target = frame.name;
+    form.style.display = 'none';
+
+    const query_input = document.createElement('input');
+    query_input.type = 'hidden';
+    query_input.name = 'query';
+    query_input.value = query;
+    form.appendChild(query_input);
+
+    document.body.appendChild(form);
+    form.submit();
+    form.remove();
+}
+
+/// Run a query with `INTO OUTFILE` as a browser download of the file it names (see `postImpl`).
+/// `url` is the server address with the credentials. The server infers the format and the
+/// compression from the file name, so neither `default_format` nor the result shape is sent. The
+/// framing is pinned off, so a framing carried by the connection URL or by the HTTP session cannot
+/// turn the file into a packet stream.
+function postIntoOutfile(cell, posted_request_num, query, targetResultEl, url, paramValuesSnapshot, query_database)
+{
+    const tab = cell.tab;
+    url += '&framing_output_format=None';
+    if (query_database) url += '&database=' + encodeURIComponent(query_database);
+    for (const [name, value] of Object.entries(paramValuesSnapshot))
+    {
+        url += '&param_' + encodeURIComponent(name) + '=' + encodeURIComponent(value);
+    }
+
+    targetResultEl.queryText = query;
+    submitDownload(url, query, text =>
+    {
+        /// The response is not the file: show it instead of the message below, unless the tab
+        /// was re-run or closed meanwhile.
+        if (posted_request_num != tab.reqNum) return;
+        targetResultEl.clear();
+        targetResultEl.updateRaw(text ?? 'The server did not return the file, and the browser does not let this page read its response. Run the query without INTO OUTFILE to see the error.');
+    });
+
+    /// Only this message is kept as the result, so a history or tab restore never downloads again.
+    const reply = 'The result of this query is sent to the browser as a download of the file named in INTO OUTFILE.';
+    targetResultEl.updateRaw(reply);
+    return { format: null, reply, response_ok: true, is_table: false, is_raw: true, is_chart: false, is_image: false, is_error: false, is_download: true };
 }
 
 /// Replace the workspace with the tabs described by a saved Markdown document. The current tabs are
@@ -19494,8 +19597,8 @@ function fallbackTokenize(text)
     return tokens;
 }
 
-/// `tokenizeOrNull` for the two detectors whose answer changes the request shape
-/// (`detectFramingSetting`, `detectExplicitFormatClause`): when the lexer cannot produce a token
+/// `tokenizeOrNull` for the detectors whose answer changes the request shape
+/// (`detectFramingSetting`, `detectExplicitFormatClause`, `detectIntoOutfile`): when the lexer cannot produce a token
 /// list, the same walk runs over `fallbackTokenize`'s tokens instead of a divergent text-match
 /// heuristic.
 async function tokenizeWithFallback(text)
@@ -19944,6 +20047,32 @@ async function detectExplicitFormatClause(query)
 async function detectExplicitFormat(query)
 {
     return (await detectExplicitFormatClause(query))?.name ?? null;
+}
+
+/// Whether the query has a real `INTO OUTFILE 'file'` clause: a `BareWord` `into` at bracket depth 0,
+/// immediately followed by a `BareWord` `outfile` and a string literal or a heredoc (the parser's shape;
+/// `INSERT INTO outfile VALUES ...` has no string literal there). Over HTTP the result of such a query
+/// is the file, so `postImpl` hands it to the browser as a download (`postIntoOutfile`). Regression coverage lives in
+/// `src/Parsers/tests/gtest_play_detect_explicit_format.cpp`; keep the two in sync.
+async function detectIntoOutfile(query)
+{
+    const raw_tokens = await tokenizeWithFallback(query);
+    const tokens = tokensBeforeInlineInsertPayload(raw_tokens.filter(t => t.significant));
+    let depth = 0;
+    for (let i = 0; i + 2 < tokens.length; ++i) {
+        const t = tokens[i];
+        if (OPENING_BRACKETS.has(t.type)) {
+            ++depth;
+        } else if (CLOSING_BRACKETS.has(t.type)) {
+            if (depth > 0) --depth;
+        } else if (depth === 0
+            && t.type === TT.BareWord && t.token.toLowerCase() === 'into'
+            && tokens[i + 1].type === TT.BareWord && tokens[i + 1].token.toLowerCase() === 'outfile'
+            && (tokens[i + 2].type === TT.StringLiteral || tokens[i + 2].type === TT.HereDoc)) {
+            return true;
+        }
+    }
+    return false;
 }
 
 /// Regression coverage for this function lives in
@@ -20522,12 +20651,12 @@ const OPENING_BRACKETS = new Set([TT.OpeningRoundBracket, TT.OpeningSquareBracke
 const CLOSING_BRACKETS = new Set([TT.ClosingRoundBracket, TT.ClosingSquareBracket, TT.ClosingCurlyBrace]);
 /// The words that make up the `EXPLAIN` kinds of `ParserExplainQuery`: `AST`, `SYNTAX`,
 /// `QUERY TREE`, `PIPELINE`, `PLAN`, `ESTIMATE`, `TABLE OVERRIDE`, `CURRENT TRANSACTION`,
-/// `ANALYZE`, `WHATIF`. Used by `tokensBeforeInlineInsertPayload` to walk an `EXPLAIN` prefix up to
+/// `ANALYZE`, `WHATIF`, `SUBSTRAIT`. Used by `tokensBeforeInlineInsertPayload` to walk an `EXPLAIN` prefix up to
 /// the statement it wraps; an unlisted word only means the walk stops earlier, treating the query
 /// as one that has no inline `INSERT` payload.
 const EXPLAIN_KIND_WORDS = new Set([
     'ast', 'syntax', 'query', 'tree', 'pipeline', 'plan', 'estimate', 'table', 'override',
-    'current', 'transaction', 'analyze', 'whatif']);
+    'current', 'transaction', 'analyze', 'whatif', 'substrait']);
 /// The keywords a query-level settings list may run into: the output clauses of
 /// `ParserQueryWithOutput` (`FORMAT`, `INTO OUTFILE`) and the data of an `INSERT ... SETTINGS ...
 /// VALUES ...`, or the `SELECT` source of `INSERT ... SETTINGS ...`. Used by `detectFramingSetting` to tell a real settings list that begins with a
@@ -23174,6 +23303,13 @@ document.getElementById('download-button').addEventListener('click', async funct
         return;
     }
 
+    /// The result of an `INTO OUTFILE` query is the file it names, in the format of its file name,
+    /// which wins over the download's `default_format`, so the file would be mislabeled.
+    if (await detectIntoOutfile(query)) {
+        alert(`This query writes its result INTO OUTFILE, in the format of that file name rather than ${format}. Run the query to save that file, or remove the INTO OUTFILE clause to download the result as ${format}.`);
+        return;
+    }
+
     // Build download URL
     let url = server_address +
         (server_address.indexOf('?') >= 0 ? '&' : '?') +
@@ -23209,22 +23345,10 @@ document.getElementById('download-button').addEventListener('click', async funct
         ? query.slice(0, format_clause.start) + query.slice(format_clause.end)
         : query;
 
-    // Create a form and submit it to trigger download
-    const form = document.createElement('form');
-    form.method = 'POST';
-    form.action = url;
-    form.enctype = 'multipart/form-data';
-    form.style.display = 'none';
-
-    const queryInput = document.createElement('input');
-    queryInput.type = 'hidden';
-    queryInput.name = 'query';
-    queryInput.value = downloadQuery;
-    form.appendChild(queryInput);
-
-    document.body.appendChild(form);
-    form.submit();
-    document.body.removeChild(form);
+    /// The `Content-Disposition` header above makes the browser save even a query error as the
+    /// file. An error that comes before the settings are applied, such as a failed authentication,
+    /// is not a download, and is shown in an alert.
+    submitDownload(url, downloadQuery, text => alert(text ?? 'The server did not return a file.'));
 
     // Close dropdown
     download_dropdown_elem.hidePopover();

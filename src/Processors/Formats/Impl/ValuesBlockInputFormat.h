@@ -94,6 +94,7 @@ private:
     VectorWithMemoryTracking<size_t> attempts_to_deduce_template;
     VectorWithMemoryTracking<size_t> attempts_to_deduce_template_cached;
     VectorWithMemoryTracking<size_t> rows_parsed_using_template;
+    VectorWithMemoryTracking<UInt8> keep_template_for_next_input;
 
     ParserExpression parser;
     ConstantExpressionTemplates templates;
