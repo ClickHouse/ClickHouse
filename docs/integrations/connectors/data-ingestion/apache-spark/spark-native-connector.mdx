@@ -5,173 +5,293 @@ description: 'Introduction to Apache Spark with ClickHouse'
 keywords: ['clickhouse', 'Apache Spark', 'migrating', 'data']
 title: 'Spark connector'
 doc_type: 'guide'
+toc_max_heading_level: 2
 ---
 
 import { ClickHouseSupportedBadge } from "/snippets/components/ClickHouseSupported/ClickHouseSupported.jsx";
 
 <ClickHouseSupportedBadge/>
 
-This connector leverages ClickHouse-specific optimizations, such as advanced partitioning and predicate pushdown, to
-improve query performance and data handling.
-The connector is based on [ClickHouse's official JDBC connector](https://github.com/ClickHouse/clickhouse-java), and
-manages its own catalog.
+The ClickHouse Spark connector reads ClickHouse tables into Spark and writes Spark DataFrames to ClickHouse. Use it
+for batch ETL in either direction and for querying ClickHouse from Spark SQL.
 
-Before Spark 3.0, Spark lacked a built-in catalog concept, so users typically relied on external catalog systems such as
-Hive Metastore or AWS Glue.
-With these external solutions, users had to register their data source tables manually before accessing them in Spark.
-However, since Spark 3.0 introduced the catalog concept, Spark can now automatically discover tables by registering
-catalog plugins.
-
-Spark's default catalog is `spark_catalog`, and tables are identified by `{catalog name}.{database}.{table}`. With the new
-catalog feature, it is now possible to add and work with multiple catalogs in a single Spark application.
-
-## Choosing Between Catalog API and TableProvider API {#choosing-between-apis}
-
-The ClickHouse Spark connector supports two access patterns: the **Catalog API** and the **TableProvider API** (format-based access). Understanding the differences helps you choose the right approach for your use case.
-
-### Catalog API vs TableProvider API {#catalog-vs-tableprovider-comparison}
-
-| Feature | Catalog API | TableProvider API |
-|---------|-------------|-------------------|
-| **Configuration** | Centralized via Spark configuration | Per-operation via options |
-| **Table Discovery** | Automatic via catalog | Manual table specification |
-| **DDL Operations** | Full support (CREATE, DROP, ALTER) | Limited (automatic table creation only) |
-| **Spark SQL Integration** | Native (`clickhouse.database.table`) | Requires format specification |
-| **Use Case** | Long-term, stable connections with centralized config | Ad-hoc, dynamic, or temporary access |
-
-## Requirements {#requirements}
-
-- Java 8 or 17 (Java 17+ required for Spark 4.0)
-- Scala 2.12 or 2.13 (Spark 4.0 only supports Scala 2.13)
-- Apache Spark 3.3, 3.4, 3.5, or 4.0
+The connector talks to ClickHouse over HTTP through the official
+[ClickHouse Java client](https://github.com/ClickHouse/clickhouse-java) (`client-v2`), and manages its own catalog.
+It uses ClickHouse-specific optimizations, such as partition-aware reads and writes and predicate push-down, to reduce
+the data moved between the two systems.
 
 ## Compatibility matrix {#compatibility-matrix}
 
-| Version | Compatible Spark Versions | ClickHouse JDBC version |
-|---------|---------------------------|-------------------------|
-| main    | Spark 3.3, 3.4, 3.5, 4.0  | 0.9.4                   |
-| 0.10.0  | Spark 3.3, 3.4, 3.5, 4.0  | 0.9.5                   |
-| 0.9.0   | Spark 3.3, 3.4, 3.5, 4.0  | 0.9.4                   |
-| 0.8.1   | Spark 3.3, 3.4, 3.5       | 0.6.3                   |
-| 0.7.3   | Spark 3.3, 3.4            | 0.4.6                   |
-| 0.6.0   | Spark 3.3                 | 0.3.2-patch11           |
-| 0.5.0   | Spark 3.2, 3.3            | 0.3.2-patch11           |
-| 0.4.0   | Spark 3.2, 3.3            | Not depend on           |
-| 0.3.0   | Spark 3.2, 3.3            | Not depend on           |
-| 0.2.1   | Spark 3.2                 | Not depend on           |
-| 0.1.2   | Spark 3.2                 | Not depend on           |
+| Connector version | Compatible Spark versions          | ClickHouse Java client version |
+|-------------------|------------------------------------|--------------------------------|
+| 0.11.0            | Spark 3.3, 3.4, 3.5, 4.0, 4.1, 4.2 | 0.11.1                         |
+| 0.10.2            | Spark 3.3, 3.4, 3.5, 4.0           | 0.9.5                          |
+| 0.10.1            | Spark 3.3, 3.4, 3.5, 4.0           | 0.9.5                          |
+| 0.10.0            | Spark 3.3, 3.4, 3.5, 4.0           | 0.9.5                          |
+| 0.9.0             | Spark 3.3, 3.4, 3.5, 4.0           | 0.9.4                          |
+| 0.8.1             | Spark 3.3, 3.4, 3.5                | 0.6.3                          |
+| 0.7.3             | Spark 3.3, 3.4                     | 0.4.6                          |
+| 0.6.0             | Spark 3.3                          | 0.3.2-patch11                  |
+| 0.5.0             | Spark 3.2, 3.3                     | 0.3.2-patch11                  |
+| 0.4.0             | Spark 3.2, 3.3                     | No dependency                  |
+| 0.3.0             | Spark 3.2, 3.3                     | No dependency                  |
+| 0.2.1             | Spark 3.2                          | No dependency                  |
+| 0.1.2             | Spark 3.2                          | No dependency                  |
 
-## Installation & setup {#installation--setup}
+### Supported ClickHouse server versions {#supported-clickhouse-server-versions}
 
-For integrating ClickHouse with Spark, there are multiple installation options to suit different project setups.
-You can add the ClickHouse Spark connector as a dependency directly in your project's build file (such as in `pom.xml`
-for Maven or `build.sbt` for SBT).
-Alternatively, you can put the required JAR files in your `$SPARK_HOME/jars/` folder, or pass them directly as a Spark
-option using the `--jars` flag in the `spark-submit` command.
-Both approaches ensure the ClickHouse connector is available in your Spark environment.
+The connector communicates with ClickHouse exclusively over HTTP. It doesn't enforce a minimum server version at
+runtime, but some features have their own requirements:
 
-### Import as a Dependency {#import-as-a-dependency}
+| Feature | Requirement |
+|---------|-------------|
+| `spark.clickhouse.read.splitByPartitionId` (filters on the `_partition_id` virtual column) | ClickHouse 21.4+ |
+| `VariantType` / `JSON` type support | ClickHouse 25.3+ |
+| ClickHouse 26.9+ (ZSTD-compressed responses by default) | Connector 0.11.0+ |
+
+For production, we recommend the latest stable ClickHouse release. The
+[`build-and-test` workflow](https://github.com/ClickHouse/spark-clickhouse-connector/blob/main/.github/workflows/build-and-test.yml)
+lists the tested versions.
+
+## Requirements {#requirements}
+
+- Apache Spark 3.3, 3.4, 3.5, 4.0, 4.1, or 4.2
+- Scala 2.12 or 2.13. Spark 4.x supports only Scala 2.13
+- Java 8 or 17. Spark 4.x requires Java 17
+- Network access from Spark to the ClickHouse HTTP interface (port `8123` by default, `8443` for HTTPS on ClickHouse
+  Cloud). For `Distributed` tables, every shard must be reachable by default, see
+  [Working with Distributed tables](#working-with-distributed-tables)
+
+## Installation {#installation--setup}
+
+Add the connector in one of two ways:
+
+- Declare it as a dependency in your project's build file (such as `pom.xml` for Maven or `build.sbt` for SBT).
+- Put the JAR in `$SPARK_HOME/jars/`, or pass it to `spark-submit` with the `--jars` flag.
+
+For managed platforms, see [Databricks](/integrations/connectors/data-ingestion/apache-spark/databricks) and
+[AWS Glue](/integrations/connectors/data-ingestion/AWS/glue).
+
+### Choose the artifact {#choose-the-artifact}
+
+The connector is published to Maven Central as one runtime JAR per Spark and Scala version, named
+`clickhouse-spark-runtime-<spark_version>_<scala_version>`. Pick the one that matches your Spark runtime:
+
+| Spark | Scala 2.12                          | Scala 2.13                          |
+|-------|-------------------------------------|-------------------------------------|
+| 3.3   | `clickhouse-spark-runtime-3.3_2.12` | `clickhouse-spark-runtime-3.3_2.13` |
+| 3.4   | `clickhouse-spark-runtime-3.4_2.12` | `clickhouse-spark-runtime-3.4_2.13` |
+| 3.5   | `clickhouse-spark-runtime-3.5_2.12` | `clickhouse-spark-runtime-3.5_2.13` |
+| 4.0   | —                                   | `clickhouse-spark-runtime-4.0_2.13` |
+| 4.1   | —                                   | `clickhouse-spark-runtime-4.1_2.13` |
+| 4.2   | —                                   | `clickhouse-spark-runtime-4.2_2.13` |
+
+The examples on this page use Spark 3.5 with Scala 2.12 and connector version `0.11.0`. Replace them with your own
+versions.
+
+Since 0.9.0, the runtime JAR bundles the ClickHouse Java client it needs, so it's the only JAR you have to add. You don't
+need `clickhouse-jdbc`, `clickhouse-client` or `clickhouse-http-client`.
+
+### Import as a dependency {#import-as-a-dependency}
 
 <Tabs>
 <Tab title="Maven">
 
-```maven
+```xml
 <dependency>
   <groupId>com.clickhouse.spark</groupId>
-  <artifactId>clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}</artifactId>
-  <version>{{ stable_version }}</version>
-</dependency>
-<dependency>
-  <groupId>com.clickhouse</groupId>
-  <artifactId>clickhouse-jdbc</artifactId>
-  <classifier>all</classifier>
-  <version>{{ clickhouse_jdbc_version }}</version>
-  <exclusions>
-    <exclusion>
-      <groupId>*</groupId>
-      <artifactId>*</artifactId>
-    </exclusion>
-  </exclusions>
+  <artifactId>clickhouse-spark-runtime-3.5_2.12</artifactId>
+  <version>0.11.0</version>
 </dependency>
 ```
-
-To use a SNAPSHOT version, follow Sonatype's [instructions for consuming SNAPSHOT releases](https://central.sonatype.org/publish/publish-portal-snapshots/#consuming-snapshot-releases-for-your-project) with Maven.
 
 </Tab>
 <Tab title="Gradle">
 
 ```gradle
 dependencies {
-  implementation("com.clickhouse.spark:clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}:{{ stable_version }}")
-  implementation("com.clickhouse:clickhouse-jdbc:{{ clickhouse_jdbc_version }}:all") { transitive = false }
+  implementation("com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0")
 }
 ```
-
-To use a SNAPSHOT version, follow Sonatype's [instructions for consuming SNAPSHOT releases](https://central.sonatype.org/publish/publish-portal-snapshots/#consuming-snapshot-releases-for-your-project) with Gradle.
 
 </Tab>
 <Tab title="SBT">
 
 ```sbt
-libraryDependencies += "com.clickhouse" % "clickhouse-jdbc" % {{ clickhouse_jdbc_version }} classifier "all"
-libraryDependencies += "com.clickhouse.spark" %% clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }} % {{ stable_version }}
+libraryDependencies += "com.clickhouse.spark" % "clickhouse-spark-runtime-3.5_2.12" % "0.11.0"
 ```
 
 </Tab>
 <Tab title="Spark SQL/Shell CLI">
 
-When working with Spark's shell options (Spark SQL CLI, Spark Shell CLI, and Spark Submit command), the dependencies can be
-registered by passing the required jars:
+With Spark's command-line tools (Spark SQL CLI, Spark Shell CLI, and the Spark Submit command), pass the JAR:
 
 ```text
 $SPARK_HOME/bin/spark-sql \
-  --jars /path/clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}:{{ stable_version }}.jar,/path/clickhouse-jdbc-{{ clickhouse_jdbc_version }}-all.jar
+  --jars /path/clickhouse-spark-runtime-3.5_2.12-0.11.0.jar
 ```
 
-If you want to avoid copying the JAR files to your Spark client node, you can use the following instead:
+To avoid copying the JAR to your Spark client node, let Spark download it instead:
 
 ```text
+$SPARK_HOME/bin/spark-sql \
   --repositories https://{maven-central-mirror or private-nexus-repo} \
-  --packages com.clickhouse.spark:clickhouse-spark-runtime-{{ spark_binary_version }}_{{ scala_binary_version }}:{{ stable_version }},com.clickhouse:clickhouse-jdbc:{{ clickhouse_jdbc_version }}
+  --packages com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0
 ```
 
-Note: For SQL-only use cases, [Apache Kyuubi](https://github.com/apache/kyuubi) is recommended
-for production.
+For SQL-only use cases, [Apache Kyuubi](https://github.com/apache/kyuubi) is recommended for production.
 
 </Tab>
 </Tabs>
 
 ### Download the library {#download-the-library}
 
-The name pattern of the binary JAR is:
+All released JAR files are in the [Maven Central Repository](https://repo1.maven.org/maven2/com/clickhouse/spark/).
+The binary JAR is named:
 
 ```bash
 clickhouse-spark-runtime-${spark_binary_version}_${scala_binary_version}-${version}.jar
 ```
 
-You can find all available released JAR files
-in the [Maven Central Repository](https://repo1.maven.org/maven2/com/clickhouse/spark/).
-Daily build SNAPSHOT JAR files are available through the Sonatype snapshots repository configured above.
+## Quickstart {#quickstart}
 
-<Warning>
-It's essential to include the [clickhouse-jdbc JAR](https://mvnrepository.com/artifact/com.clickhouse/clickhouse-jdbc)
-with the "all" classifier,
-as the connector relies on [clickhouse-http](https://mvnrepository.com/artifact/com.clickhouse/clickhouse-http-client)
-and [clickhouse-client](https://mvnrepository.com/artifact/com.clickhouse/clickhouse-client) — both of which are bundled
-in clickhouse-jdbc:all.
-Alternatively, you can add [clickhouse-client JAR](https://mvnrepository.com/artifact/com.clickhouse/clickhouse-client)
-and [clickhouse-http](https://mvnrepository.com/artifact/com.clickhouse/clickhouse-http-client) individually if you
-prefer not to use the full JDBC package.
+This example starts a Spark session with the connector, registers a ClickHouse catalog, then creates a table, writes
+two rows and reads them back. It assumes a ClickHouse server on `localhost:8123` with the `default` user and an empty
+password; change the connection properties to match your server.
 
-In any case, ensure that the package versions are compatible according to
-the [Compatibility Matrix](#compatibility-matrix).
-</Warning>
+<Tabs>
+<Tab title="Python">
 
-## Register the catalog (required) {#register-the-catalog-required}
+```python
+from pyspark.sql import SparkSession
 
-In order to access your ClickHouse tables, you must configure a new Spark catalog with the following configs:
+spark = (SparkSession.builder
+         .appName("clickhouse-quickstart")
+         .config("spark.jars.packages", "com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0")
+         .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+         .config("spark.sql.catalog.clickhouse.host", "localhost")
+         .config("spark.sql.catalog.clickhouse.http_port", "8123")
+         .config("spark.sql.catalog.clickhouse.user", "default")
+         .config("spark.sql.catalog.clickhouse.password", "")
+         .getOrCreate())
 
-| Property                                     | Value                                    | Default Value  | Required |
+spark.sql("""
+  CREATE TABLE clickhouse.default.quickstart (
+    id   BIGINT NOT NULL,
+    name STRING
+  ) USING ClickHouse
+  TBLPROPERTIES (
+    engine = 'MergeTree()',
+    order_by = 'id'
+  )
+""")
+
+spark.sql("""
+  INSERT INTO clickhouse.default.quickstart
+  SELECT 1L AS id, 'Alice' AS name UNION ALL SELECT 2L, 'Bob'
+""")
+
+spark.sql("SELECT * FROM clickhouse.default.quickstart").show()
+```
+
+</Tab>
+<Tab title="Scala">
+
+Add the connector to your project (see [Import as a dependency](#import-as-a-dependency)), or pass it to
+`spark-submit` / `spark-shell` with `--packages com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0`.
+
+```java
+import org.apache.spark.sql.SparkSession
+
+val spark = SparkSession.builder()
+  .appName("clickhouse-quickstart")
+  .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+  .config("spark.sql.catalog.clickhouse.host", "localhost")
+  .config("spark.sql.catalog.clickhouse.http_port", "8123")
+  .config("spark.sql.catalog.clickhouse.user", "default")
+  .config("spark.sql.catalog.clickhouse.password", "")
+  .getOrCreate()
+
+spark.sql("""
+  CREATE TABLE clickhouse.default.quickstart (
+    id   BIGINT NOT NULL,
+    name STRING
+  ) USING ClickHouse
+  TBLPROPERTIES (
+    engine = 'MergeTree()',
+    order_by = 'id'
+  )
+""")
+
+spark.sql("""
+  INSERT INTO clickhouse.default.quickstart
+  SELECT 1L AS id, 'Alice' AS name UNION ALL SELECT 2L, 'Bob'
+""")
+
+spark.sql("SELECT * FROM clickhouse.default.quickstart").show()
+```
+
+</Tab>
+<Tab title="Java">
+
+Add the connector to your project (see [Import as a dependency](#import-as-a-dependency)), or pass it to
+`spark-submit` with `--packages com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0`.
+
+```java
+import org.apache.spark.sql.SparkSession;
+
+SparkSession spark = SparkSession.builder()
+    .appName("clickhouse-quickstart")
+    .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+    .config("spark.sql.catalog.clickhouse.host", "localhost")
+    .config("spark.sql.catalog.clickhouse.http_port", "8123")
+    .config("spark.sql.catalog.clickhouse.user", "default")
+    .config("spark.sql.catalog.clickhouse.password", "")
+    .getOrCreate();
+
+spark.sql(
+    "CREATE TABLE clickhouse.default.quickstart (" +
+    "  id   BIGINT NOT NULL," +
+    "  name STRING" +
+    ") USING ClickHouse " +
+    "TBLPROPERTIES (engine = 'MergeTree()', order_by = 'id')");
+
+spark.sql(
+    "INSERT INTO clickhouse.default.quickstart " +
+    "SELECT 1L AS id, 'Alice' AS name UNION ALL SELECT 2L, 'Bob'");
+
+spark.sql("SELECT * FROM clickhouse.default.quickstart").show();
+```
+
+</Tab>
+</Tabs>
+
+If the last statement prints the two rows, the connection works. For ClickHouse Cloud, see
+[ClickHouse Cloud settings](#clickhouse-cloud-settings).
+
+## Choosing between the Catalog API and TableProvider API {#choosing-between-apis}
+
+The connector supports two access patterns: the **Catalog API** and the **TableProvider API** (format-based access).
+
+| Feature | Catalog API | TableProvider API |
+|---------|-------------|-------------------|
+| **Configuration** | Centralized via Spark configuration | Per-operation via options |
+| **Table discovery** | Automatic via catalog | Manual table specification |
+| **DDL operations** | Full support (CREATE, DROP, ALTER) | Limited (automatic table creation only) |
+| **Spark SQL integration** | Native (`clickhouse.database.table`) | Requires format specification |
+| **Use case** | Long-term, stable connections with centralized config | Ad-hoc, dynamic, or temporary access |
+
+## Using the Catalog API {#using-the-catalog-api}
+
+Since Spark 3.0, catalog plugins let Spark discover tables by itself, without registering each one in an external
+catalog such as Hive Metastore or AWS Glue. Spark's default catalog is `spark_catalog`, and tables are identified by
+`{catalog name}.{database}.{table}`. You can register several catalogs in a single Spark application.
+
+### Register the catalog (required) {#register-the-catalog-required}
+
+To access your ClickHouse tables, configure a Spark catalog with the following properties:
+
+| Property                                     | Value                                    | Default value  | Required |
 |----------------------------------------------|------------------------------------------|----------------|----------|
 | `spark.sql.catalog.<catalog_name>`           | `com.clickhouse.spark.ClickHouseCatalog` | N/A            | Yes      |
 | `spark.sql.catalog.<catalog_name>.host`      | `<clickhouse_host>`                      | `localhost`    | No       |
@@ -180,22 +300,33 @@ In order to access your ClickHouse tables, you must configure a new Spark catalo
 | `spark.sql.catalog.<catalog_name>.user`      | `<clickhouse_username>`                  | `default`      | No       |
 | `spark.sql.catalog.<catalog_name>.password`  | `<clickhouse_password>`                  | (empty string) | No       |
 | `spark.sql.catalog.<catalog_name>.database`  | `<database>`                             | `default`      | No       |
-| `spark.<catalog_name>.write.format`          | `json`                                   | `arrow`        | No       |
+| `spark.sql.catalog.<catalog_name>.timezone`  | `server`, `client`, or a zone ID such as `UTC` | `server` | No       |
+| `spark.sql.catalog.<catalog_name>.option.ssl` | `true` to connect over HTTPS            | `false`        | No       |
+| `spark.sql.catalog.<catalog_name>.option.<key>` | A ClickHouse Java client option, see [Passing query settings and Java client options](#passing-query-settings) | N/A | No |
 
-These settings could be set via one of the following:
+Set these properties in any of the following ways:
 
-* Edit/Create `spark-defaults.conf`.
-* Pass the configuration to your `spark-submit` command (or to your `spark-shell`/`spark-sql` CLI commands).
-* Add the configuration when initiating your context.
+- Edit or create `spark-defaults.conf`.
+- Pass them to your `spark-submit` command (or to your `spark-shell` or `spark-sql` CLI commands).
+- Add them when you create the Spark session.
+
+<Note>
+TLS is controlled by `option.ssl`, not by `protocol`: the connector connects over HTTPS only when `option.ssl` is `true`.
+Set `http_port` to the HTTPS port (`8443` for ClickHouse Cloud) along with it.
+</Note>
+
+<Note>
+`timezone` selects the time zone used to convert `DateTime` values: `server` (the default) uses the server's time zone,
+`client` the Spark JVM's. When `timezone` isn't set, the connector falls back to the Java client's `use_time_zone`
+option (`option.use_time_zone`).
+</Note>
 
 <Warning>
-When working with a ClickHouse cluster, you need to set a unique catalog name for each instance.
-For example:
+When working with a ClickHouse cluster, set a unique catalog name for each instance. For example:
 
 ```text
 spark.sql.catalog.clickhouse1                com.clickhouse.spark.ClickHouseCatalog
 spark.sql.catalog.clickhouse1.host           10.0.0.1
-spark.sql.catalog.clickhouse1.protocol       https
 spark.sql.catalog.clickhouse1.http_port      8443
 spark.sql.catalog.clickhouse1.user           default
 spark.sql.catalog.clickhouse1.password
@@ -204,7 +335,6 @@ spark.sql.catalog.clickhouse1.option.ssl     true
 
 spark.sql.catalog.clickhouse2                com.clickhouse.spark.ClickHouseCatalog
 spark.sql.catalog.clickhouse2.host           10.0.0.2
-spark.sql.catalog.clickhouse2.protocol       https
 spark.sql.catalog.clickhouse2.http_port      8443
 spark.sql.catalog.clickhouse2.user           default
 spark.sql.catalog.clickhouse2.password
@@ -212,15 +342,285 @@ spark.sql.catalog.clickhouse2.database       default
 spark.sql.catalog.clickhouse2.option.ssl     true
 ```
 
-That way, you would be able to access clickhouse1 table `<ck_db>.<ck_table>` from Spark SQL by
-`clickhouse1.<ck_db>.<ck_table>`, and access clickhouse2 table `<ck_db>.<ck_table>` by `clickhouse2.<ck_db>.<ck_table>`.
+Spark SQL then reaches the clickhouse1 table `<ck_db>.<ck_table>` as `clickhouse1.<ck_db>.<ck_table>`, and the
+clickhouse2 table `<ck_db>.<ck_table>` as `clickhouse2.<ck_db>.<ck_table>`.
 </Warning>
 
-## Using the TableProvider API (Format-based Access) {#using-the-tableprovider-api}
+### ClickHouse Cloud settings {#clickhouse-cloud-settings}
 
-In addition to the catalog-based approach, the ClickHouse Spark connector supports a **format-based access pattern** via the TableProvider API.
+Connect to [ClickHouse Cloud](https://clickhouse.com) over HTTPS on port `8443`:
 
-### Format-based Read Example {#format-based-read}
+```text
+spark.sql.catalog.clickhouse.host           <your-service>.clickhouse.cloud
+spark.sql.catalog.clickhouse.http_port      8443
+spark.sql.catalog.clickhouse.option.ssl     true
+```
+
+ClickHouse Cloud serves a publicly trusted certificate, so keep the default certificate verification
+(`option.ssl_mode` `STRICT`). Set `option.ssl_mode` to `TRUST` only when testing against a server with a self-signed
+certificate.
+
+### Read data {#read-data}
+
+<Tabs>
+<Tab title="Java">
+
+```java
+public static void main(String[] args) {
+    // Create a Spark session
+    SparkSession spark = SparkSession.builder()
+            .appName("example")
+            .master("local[*]")
+            .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+            .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
+            .config("spark.sql.catalog.clickhouse.protocol", "http")
+            .config("spark.sql.catalog.clickhouse.http_port", "8123")
+            .config("spark.sql.catalog.clickhouse.user", "default")
+            .config("spark.sql.catalog.clickhouse.password", "123456")
+            .config("spark.sql.catalog.clickhouse.database", "default")
+            .getOrCreate();
+
+    Dataset<Row> df = spark.sql("select * from clickhouse.default.example_table");
+
+    df.show();
+
+    spark.stop();
+}
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+object NativeSparkRead extends App {
+  // Create a Spark session
+  val spark = SparkSession.builder
+    .appName("example")
+    .master("local[*]")
+    .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+    .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
+    .config("spark.sql.catalog.clickhouse.protocol", "http")
+    .config("spark.sql.catalog.clickhouse.http_port", "8123")
+    .config("spark.sql.catalog.clickhouse.user", "default")
+    .config("spark.sql.catalog.clickhouse.password", "123456")
+    .config("spark.sql.catalog.clickhouse.database", "default")
+    .getOrCreate
+
+  val df = spark.sql("select * from clickhouse.default.example_table")
+
+  df.show()
+
+  spark.stop()
+}
+```
+
+</Tab>
+<Tab title="Python">
+
+```python
+from pyspark.sql import SparkSession
+
+# Pick the runtime artifact that matches your Spark and Scala versions.
+packages = [
+    "com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0",
+]
+
+spark = (SparkSession.builder
+         .config("spark.jars.packages", ",".join(packages))
+         .getOrCreate())
+
+spark.conf.set("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+spark.conf.set("spark.sql.catalog.clickhouse.host", "127.0.0.1")
+spark.conf.set("spark.sql.catalog.clickhouse.protocol", "http")
+spark.conf.set("spark.sql.catalog.clickhouse.http_port", "8123")
+spark.conf.set("spark.sql.catalog.clickhouse.user", "default")
+spark.conf.set("spark.sql.catalog.clickhouse.password", "123456")
+spark.conf.set("spark.sql.catalog.clickhouse.database", "default")
+
+df = spark.sql("select * from clickhouse.default.example_table")
+df.show()
+```
+
+</Tab>
+<Tab title="Spark SQL">
+
+With the catalog registered (see [Register the catalog](#register-the-catalog-required)), query ClickHouse tables
+directly:
+
+```sql
+SELECT * FROM clickhouse.default.example_table;
+```
+
+</Tab>
+</Tabs>
+
+### Write data {#write-data}
+
+The examples below append to an existing table. The supported write modes and their limits are described in
+[Write modes](#writing-modes).
+
+<Tabs>
+<Tab title="Java">
+
+```java
+public static void main(String[] args) throws AnalysisException {
+    // Create a Spark session
+    SparkSession spark = SparkSession.builder()
+            .appName("example")
+            .master("local[*]")
+            .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+            .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
+            .config("spark.sql.catalog.clickhouse.protocol", "http")
+            .config("spark.sql.catalog.clickhouse.http_port", "8123")
+            .config("spark.sql.catalog.clickhouse.user", "default")
+            .config("spark.sql.catalog.clickhouse.password", "123456")
+            .config("spark.sql.catalog.clickhouse.database", "default")
+            .config("spark.clickhouse.write.format", "json")
+            .getOrCreate();
+
+    // Define the schema for the DataFrame
+    StructType schema = new StructType(new StructField[]{
+            DataTypes.createStructField("id", DataTypes.IntegerType, false),
+            DataTypes.createStructField("name", DataTypes.StringType, false),
+    });
+
+    List<Row> data = Arrays.asList(
+            RowFactory.create(1, "Alice"),
+            RowFactory.create(2, "Bob")
+    );
+
+    // Create a DataFrame
+    Dataset<Row> df = spark.createDataFrame(data, schema);
+
+    df.writeTo("clickhouse.default.example_table").append();
+
+    spark.stop();
+}
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+object NativeSparkWrite extends App {
+  // Create a Spark session
+  val spark: SparkSession = SparkSession.builder
+    .appName("example")
+    .master("local[*]")
+    .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+    .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
+    .config("spark.sql.catalog.clickhouse.protocol", "http")
+    .config("spark.sql.catalog.clickhouse.http_port", "8123")
+    .config("spark.sql.catalog.clickhouse.user", "default")
+    .config("spark.sql.catalog.clickhouse.password", "123456")
+    .config("spark.sql.catalog.clickhouse.database", "default")
+    .config("spark.clickhouse.write.format", "json")
+    .getOrCreate
+
+  // Define the rows and the schema for the DataFrame
+  val rows = Seq(Row(1, "Alice"), Row(2, "Bob"))
+
+  val schema = List(
+    StructField("id", DataTypes.IntegerType, nullable = false),
+    StructField("name", StringType, nullable = true)
+  )
+
+  // Create a DataFrame
+  val df: DataFrame = spark.createDataFrame(
+    spark.sparkContext.parallelize(rows),
+    StructType(schema)
+  )
+
+  df.writeTo("clickhouse.default.example_table").append()
+
+  spark.stop()
+}
+```
+
+</Tab>
+<Tab title="Python">
+
+```python
+from pyspark.sql import SparkSession
+from pyspark.sql import Row
+
+# Pick the runtime artifact that matches your Spark and Scala versions.
+packages = [
+    "com.clickhouse.spark:clickhouse-spark-runtime-3.5_2.12:0.11.0",
+]
+
+spark = (SparkSession.builder
+         .config("spark.jars.packages", ",".join(packages))
+         .getOrCreate())
+
+spark.conf.set("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
+spark.conf.set("spark.sql.catalog.clickhouse.host", "127.0.0.1")
+spark.conf.set("spark.sql.catalog.clickhouse.protocol", "http")
+spark.conf.set("spark.sql.catalog.clickhouse.http_port", "8123")
+spark.conf.set("spark.sql.catalog.clickhouse.user", "default")
+spark.conf.set("spark.sql.catalog.clickhouse.password", "123456")
+spark.conf.set("spark.sql.catalog.clickhouse.database", "default")
+spark.conf.set("spark.clickhouse.write.format", "json")
+
+# Create a DataFrame
+data = [Row(id=1, name="Alice"), Row(id=2, name="Bob")]
+df = spark.createDataFrame(data)
+
+# Write the DataFrame to ClickHouse
+df.writeTo("clickhouse.default.example_table").append()
+```
+
+</Tab>
+<Tab title="Spark SQL">
+
+```sql
+-- resultTable is the intermediate Spark DataFrame to insert into clickhouse.default.example_table
+INSERT INTO TABLE clickhouse.default.example_table
+SELECT * FROM resultTable;
+```
+
+</Tab>
+</Tabs>
+
+### DDL operations {#ddl-operations}
+
+You can run DDL against your ClickHouse instance with Spark SQL. Changes are persisted in ClickHouse immediately.
+Use Spark SQL syntax with ClickHouse-specific options in `TBLPROPERTIES`, for example:
+
+```sql
+USE clickhouse;
+```
+
+```sql
+CREATE TABLE test_db.tbl_sql (
+  create_time TIMESTAMP NOT NULL,
+  m           INT       NOT NULL COMMENT 'part key',
+  id          BIGINT    NOT NULL COMMENT 'sort key',
+  value       STRING
+) USING ClickHouse
+PARTITIONED BY (m)
+TBLPROPERTIES (
+  engine = 'MergeTree()',
+  order_by = 'id',
+  settings.index_granularity = 8192
+);
+```
+
+<Note>
+Spark SQL executes only one statement at a time.
+</Note>
+
+You can run these Spark SQL statements from any API: Java, Scala, PySpark, or the shell.
+
+## Using the TableProvider API {#using-the-tableprovider-api}
+
+The TableProvider API is a format-based access pattern: you name the `clickhouse` format and pass the connection
+details as options on each read or write, without registering a catalog.
+
+After the read and write examples, the TableProvider examples on this page are in Python. The Scala and Java calls
+take the same options and differ only in syntax, as shown here.
+
+### Read data {#format-based-read}
 
 <Tabs>
 <Tab title="Python">
@@ -230,11 +630,9 @@ from pyspark.sql import SparkSession
 
 spark = SparkSession.builder.getOrCreate()
 
-# Read from ClickHouse using format API
 df = spark.read \
     .format("clickhouse") \
     .option("host", "your-clickhouse-host") \
-    .option("protocol", "https") \
     .option("http_port", "8443") \
     .option("database", "default") \
     .option("table", "your_table") \
@@ -249,11 +647,10 @@ df.show()
 </Tab>
 <Tab title="Scala">
 
-```scala
+```java
 val df = spark.read
   .format("clickhouse")
   .option("host", "your-clickhouse-host")
-  .option("protocol", "https")
   .option("http_port", "8443")
   .option("database", "default")
   .option("table", "your_table")
@@ -272,7 +669,6 @@ df.show()
 Dataset<Row> df = spark.read()
     .format("clickhouse")
     .option("host", "your-clickhouse-host")
-    .option("protocol", "https")
     .option("http_port", "8443")
     .option("database", "default")
     .option("table", "your_table")
@@ -287,17 +683,15 @@ df.show();
 </Tab>
 </Tabs>
 
-### Format-based Write Example {#format-based-write}
+### Write data {#format-based-write}
 
 <Tabs>
 <Tab title="Python">
 
 ```python
-# Write to ClickHouse using format API
 df.write \
     .format("clickhouse") \
     .option("host", "your-clickhouse-host") \
-    .option("protocol", "https") \
     .option("http_port", "8443") \
     .option("database", "default") \
     .option("table", "your_table") \
@@ -311,11 +705,10 @@ df.write \
 </Tab>
 <Tab title="Scala">
 
-```scala
+```java
 df.write
   .format("clickhouse")
   .option("host", "your-clickhouse-host")
-  .option("protocol", "https")
   .option("http_port", "8443")
   .option("database", "default")
   .option("table", "your_table")
@@ -333,7 +726,6 @@ df.write
 df.write()
     .format("clickhouse")
     .option("host", "your-clickhouse-host")
-    .option("protocol", "https")
     .option("http_port", "8443")
     .option("database", "default")
     .option("table", "your_table")
@@ -347,23 +739,76 @@ df.write()
 </Tab>
 </Tabs>
 
-### TableProvider Features {#tableprovider-features}
+### Write modes {#writing-modes}
 
-The TableProvider API provides several powerful features:
+Both the TableProvider API and the Catalog API support the following Spark write modes:
 
-#### Automatic Table Creation {#automatic-table-creation}
-
-When writing to a non-existent table, the connector automatically creates the table with an appropriate schema. The connector provides intelligent defaults:
-
-- **Engine**: Defaults to `MergeTree()` if not specified. You can specify a different engine using the `engine` option (e.g., `ReplacingMergeTree()`, `SummingMergeTree()`, etc.)
-- **ORDER BY**: **Required** - You must explicitly specify the `order_by` option when creating a new table. The connector validates that all specified columns exist in the schema.
-- **Nullable Key Support**: Automatically adds `settings.allow_nullable_key=1` if ORDER BY contains nullable columns
+- **`append`**: adds data to the existing table.
+- **`overwrite`**: replaces all data in the table. The table is truncated first.
 
 <Tabs>
 <Tab title="Python">
 
 ```python
-# Table will be created automatically with explicit ORDER BY (required)
+df.write \
+    .format("clickhouse") \
+    .option("host", "your-host") \
+    .option("database", "default") \
+    .option("table", "my_table") \
+    .mode("overwrite") \
+    .save()
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+df.write
+  .format("clickhouse")
+  .option("host", "your-host")
+  .option("database", "default")
+  .option("table", "my_table")
+  .mode("overwrite")
+  .save()
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+df.write()
+    .format("clickhouse")
+    .option("host", "your-host")
+    .option("database", "default")
+    .option("table", "my_table")
+    .mode("overwrite")
+    .save();
+```
+
+</Tab>
+</Tabs>
+
+<Warning>
+**Partition overwrite isn't supported.** Neither API currently supports partition-level overwrite (for example,
+`overwrite` mode with `partitionBy`). The feature is in progress and tracked in
+[GitHub issue #34](https://github.com/ClickHouse/spark-clickhouse-connector/issues/34).
+</Warning>
+
+### Automatic table creation {#automatic-table-creation}
+
+When you write to a table that doesn't exist, the connector creates it from the DataFrame schema:
+
+- **Engine**: `MergeTree()` unless you set the `engine` option. Any ClickHouse table engine is accepted, for example
+  `ReplacingMergeTree()`, `SummingMergeTree()` or `AggregatingMergeTree()`.
+- **ORDER BY**: the `order_by` option is **required**. The connector checks that every column you list exists in the
+  schema, and throws an error if one is missing.
+- **Nullable keys**: if an `ORDER BY` column is nullable, the connector adds `settings.allow_nullable_key=1` itself.
+
+<Tabs>
+<Tab title="Python">
+
+```python
+# Create the table with the default engine. order_by is required.
 df.write \
     .format("clickhouse") \
     .option("host", "your-host") \
@@ -373,7 +818,7 @@ df.write \
     .mode("append") \
     .save()
 
-# Specify table creation options with custom engine
+# Create the table with a custom engine and explicit table settings.
 df.write \
     .format("clickhouse") \
     .option("host", "your-host") \
@@ -389,8 +834,8 @@ df.write \
 </Tab>
 <Tab title="Scala">
 
-```scala
-// Table will be created automatically with explicit ORDER BY (required)
+```java
+// Create the table with the default engine. order_by is required.
 df.write
   .format("clickhouse")
   .option("host", "your-host")
@@ -400,7 +845,7 @@ df.write
   .mode("append")
   .save()
 
-// With explicit table creation options and custom engine
+// Create the table with a custom engine and explicit table settings.
 df.write
   .format("clickhouse")
   .option("host", "your-host")
@@ -417,7 +862,7 @@ df.write
 <Tab title="Java">
 
 ```java
-// Table will be created automatically with explicit ORDER BY (required)
+// Create the table with the default engine. order_by is required.
 df.write()
     .format("clickhouse")
     .option("host", "your-host")
@@ -427,7 +872,7 @@ df.write()
     .mode("append")
     .save();
 
-// With explicit table creation options and custom engine
+// Create the table with a custom engine and explicit table settings.
 df.write()
     .format("clickhouse")
     .option("host", "your-host")
@@ -443,87 +888,122 @@ df.write()
 </Tab>
 </Tabs>
 
-<Warning>
-**ORDER BY Required**: The `order_by` option is **required** when creating a new table via the TableProvider API. You must explicitly specify which columns to use for the ORDER BY clause. The connector validates that all specified columns exist in the schema and will throw an error if any columns are missing.
+### TableProvider options {#tableprovider-connection-options}
 
-**Engine Selection**: The default engine is `MergeTree()`, but you can specify any ClickHouse table engine using the `engine` option (e.g., `ReplacingMergeTree()`, `SummingMergeTree()`, `AggregatingMergeTree()`, etc.).
-</Warning>
+#### Connection options {#connection-options}
 
-### TableProvider Connection Options {#tableprovider-connection-options}
-
-When using the format-based API, the following connection options are available:
-
-#### Connection Options {#connection-options}
-
-| Option       | Description                                      | Default Value  | Required |
+| Option       | Description                                      | Default value  | Required |
 |--------------|--------------------------------------------------|----------------|----------|
-| `host`       | ClickHouse server hostname                       | `localhost`    | Yes      |
-| `protocol`   | Connection protocol (`http` or `https`)          | `http`         | No       |
+| `host`       | ClickHouse server hostname                       | N/A            | Yes      |
+| `protocol`   | Connection protocol. Leave it at `http`; use `ssl` to connect over HTTPS | `http`         | No       |
 | `http_port`  | HTTP/HTTPS port                                  | `8123`         | No       |
-| `database`   | Database name                                    | `default`      | Yes      |
+| `database`   | Database name                                    | `default`      | No       |
 | `table`      | Table name                                       | N/A            | Yes      |
 | `user`       | Username for authentication                      | `default`      | No       |
 | `password`   | Password for authentication                      | (empty string) | No       |
-| `ssl`        | Enable SSL connection                            | `false`        | No       |
-| `ssl_mode`   | SSL mode (`NONE`, `STRICT`, etc.)                | `STRICT`       | No       |
-| `timezone`   | Timezone for date/time operations                | `server`       | No       |
+| `ssl`        | Connect over HTTPS. Set `http_port` to the HTTPS port (`8443` for ClickHouse Cloud) | `false`        | No       |
+| `ssl_mode`   | Server certificate verification (Java client 0.11.1, connector 0.11.0+): `STRICT`, `VERIFY_CA` or `TRUST`. See below | `STRICT`       | No       |
+| `timezone`   | Time zone for date/time values: `server`, `client` (the Spark JVM's zone), or a zone ID. See below | `server`       | No       |
+| `option.<key>` | A ClickHouse Java client option, for example `option.clickhouse_setting_<name>` for a server setting. See [Passing query settings and Java client options](#passing-query-settings) | N/A | No |
 
-#### Table Creation Options {#table-creation-options}
+- **`ssl_mode`**: `STRICT` verifies the certificate and the hostname, `VERIFY_CA` verifies only the certificate, and
+  `TRUST` accepts any certificate. Use `TRUST` only for testing against self-signed certificates.
+- **`timezone`**: if it isn't set, the ClickHouse `use_time_zone` client option is used as a fallback (pass it as
+  `.option("option.use_time_zone", "Asia/Shanghai")`). An explicit `timezone` always takes precedence.
 
-These options are used when the table doesn't exist and needs to be created:
+#### Table creation options {#table-creation-options}
 
-| Option                      | Description                                                                 | Default Value     | Required |
+These options apply only when the table doesn't exist and the connector creates it:
+
+| Option                      | Description                                                                 | Default value     | Required |
 |-----------------------------|-----------------------------------------------------------------------------|-------------------|----------|
-| `order_by`                  | Columns to use for ORDER BY clause. Comma-separated for multiple columns | N/A               | **Yes**  |
-| `engine`                    | ClickHouse table engine (e.g., `MergeTree()`, `ReplacingMergeTree()`, `SummingMergeTree()`, etc.) | `MergeTree()`     | No       |
-| `settings.allow_nullable_key` | Enable nullable keys in ORDER BY (for ClickHouse Cloud)                   | Auto-detected**   | No       |
-| `settings.<key>`            | Any ClickHouse table setting                                               | N/A               | No       |
+| `order_by`                  | Columns for the `ORDER BY` clause, comma-separated. All of them must exist in the schema | N/A               | **Yes**  |
+| `engine`                    | ClickHouse table engine (for example `MergeTree()`, `ReplacingMergeTree()`, `SummingMergeTree()`) | `MergeTree()`     | No       |
+| `settings.allow_nullable_key` | Enable nullable keys in `ORDER BY`                                        | Auto-detected: set to `1` if `ORDER BY` contains nullable columns and you didn't set it | No       |
+| `settings.<key>`            | Any ClickHouse table setting, see [Table settings](#configuring-clickhouse-options) | N/A               | No       |
 | `cluster`                   | Cluster name for Distributed tables                                         | N/A               | No       |
-| `clickhouse.column.<name>.variant_types` | Comma-separated list of ClickHouse types for Variant columns (e.g., `String, Int64, Bool, JSON`). Type names are case-sensitive. Spaces after commas are optional. | N/A | No |
-
-\* The `order_by` option is required when creating a new table. All specified columns must exist in the schema.  
-\** Automatically set to `1` if ORDER BY contains nullable columns and not explicitly provided.
+| `clickhouse.column.<name>.variant_types` | Comma-separated list of ClickHouse types for a Variant column (for example `String, Int64, Bool, JSON`). Type names are case-sensitive; spaces after commas are optional | N/A | No |
+| `clickhouse.column.<name>.json_hints` | Type hints for a `VariantType` column created as ClickHouse `JSON`, placed verbatim inside `JSON(...)` (for example `a.b UInt32, SKIP a.c`). Can't be combined with `variant_types` (since 0.10.1) | N/A | No |
 
 <Tip>
-**Best Practice**: For ClickHouse Cloud, explicitly set `settings.allow_nullable_key=1` if your ORDER BY columns might be nullable, as ClickHouse Cloud requires this setting.
+With the TableProvider API you don't need to set `settings.allow_nullable_key` yourself: the connector adds it when an
+`ORDER BY` column is nullable. With the Catalog API it isn't added, so declare `ORDER BY` columns `NOT NULL` or set
+`'settings.allow_nullable_key' = '1'` in `TBLPROPERTIES`.
 </Tip>
 
-#### Writing Modes {#writing-modes}
+## Configurations {#configurations}
 
-The Spark connector (both TableProvider API and Catalog API) supports the following Spark write modes:
+The connector is configured at four levels:
 
-- **`append`**: Add data to existing table
-- **`overwrite`**: Replace all data in the table (truncates table)
+| What | Where it's set | Reference |
+|---|---|---|
+| Connection (host, port, credentials, TLS, time zone) | Catalog properties or TableProvider options | [Register the catalog](#register-the-catalog-required), [Connection options](#connection-options) |
+| Connector behavior (`spark.clickhouse.*`) | Spark configuration | The table below |
+| ClickHouse table settings for tables the connector creates | `settings.<key>` | [Table settings](#configuring-clickhouse-options) |
+| ClickHouse server settings and Java client options, including timeouts | `option.<key>` and related keys | [Passing query settings and Java client options](#passing-query-settings), [Timeout configuration](#timeout-configuration) |
 
-<Warning>
-**Partition Overwrite Not Supported**: The connector doesn't currently support partition-level overwrite operations (e.g., `overwrite` mode with `partitionBy`). This feature is in progress. See [GitHub issue #34](https://github.com/ClickHouse/spark-clickhouse-connector/issues/34) for tracking this feature.
-</Warning>
+The `spark.clickhouse.*` configurations apply to both the Catalog API and the TableProvider API. Set them in one of
+two ways.
+
+**Spark configuration** applies to all operations. Use `spark.conf.set`, `spark-defaults.conf`, or the session
+builder:
 
 <Tabs>
 <Tab title="Python">
 
 ```python
-# Overwrite mode (truncates table first)
+spark.conf.set("spark.clickhouse.write.batchSize", "20000")
+spark.conf.set("spark.clickhouse.write.format", "arrow")
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+spark.conf.set("spark.clickhouse.write.batchSize", "20000")
+spark.conf.set("spark.clickhouse.write.format", "arrow")
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+spark.conf().set("spark.clickhouse.write.batchSize", "20000");
+spark.conf().set("spark.clickhouse.write.format", "arrow");
+```
+
+</Tab>
+</Tabs>
+
+A **per-operation option** (TableProvider API only) overrides the global value:
+
+<Tabs>
+<Tab title="Python">
+
+```python
 df.write \
     .format("clickhouse") \
     .option("host", "your-host") \
     .option("database", "default") \
     .option("table", "my_table") \
-    .mode("overwrite") \
+    .option("spark.clickhouse.write.batchSize", "20000") \
+    .option("spark.clickhouse.write.format", "arrow") \
+    .mode("append") \
     .save()
 ```
 
 </Tab>
 <Tab title="Scala">
 
-```scala
-// Overwrite mode (truncates table first)
+```java
 df.write
   .format("clickhouse")
   .option("host", "your-host")
   .option("database", "default")
   .option("table", "my_table")
-  .mode("overwrite")
+  .option("spark.clickhouse.write.batchSize", "20000")
+  .option("spark.clickhouse.write.format", "arrow")
+  .mode("append")
   .save()
 ```
 
@@ -531,28 +1011,62 @@ df.write
 <Tab title="Java">
 
 ```java
-// Overwrite mode (truncates table first)
 df.write()
     .format("clickhouse")
     .option("host", "your-host")
     .option("database", "default")
     .option("table", "my_table")
-    .mode("overwrite")
+    .option("spark.clickhouse.write.batchSize", "20000")
+    .option("spark.clickhouse.write.format", "arrow")
+    .mode("append")
     .save();
 ```
 
 </Tab>
 </Tabs>
 
-## Configuring ClickHouse Options {#configuring-clickhouse-options}
+| Key | Default | Description | Since |
+|-----|---------|-------------|-------|
+| `spark.clickhouse.client.queryTimeout` | `60s` | Timeout the connector applies to each query and ping it waits on. Because the Java client runs requests synchronously by default, it doesn't stop a slow query: bound queries with `max_execution_time` and `socket_timeout` instead. Inserts have no connector-level timeout. See [Connector-internal timeouts](#timeout-connector). | 0.10.1 |
+| `spark.clickhouse.ignoreUnsupportedTransform` | `true` | ClickHouse supports complex expressions as sharding keys or partition values, for example `cityHash64(col_1, col_2)`, that Spark can't currently evaluate. If `true`, ignore them and log a warning; otherwise fail fast with an exception. See [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding) for the risk with `convertLocal`. | 0.4.0 |
+| `spark.clickhouse.read.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect: the ClickHouse Java client always asks the server for compressed responses and decompresses them itself. | 0.5.0 |
+| `spark.clickhouse.read.distributed.convertLocal` | `true` | When reading a Distributed table, read the local tables instead. If `true`, `spark.clickhouse.read.distributed.useClusterNodes` is ignored. | 0.1.0 |
+| `spark.clickhouse.read.fixedStringAs` | `binary` | Read the ClickHouse `FixedString` type as the specified Spark data type. Supported types: `binary`, `string`. | 0.8.0 |
+| `spark.clickhouse.read.format` | `json` | Serialization format for reading. Supported formats: `json`, `binary`. See [Supported data formats](#supported-formats). | 0.6.0 |
+| `spark.clickhouse.read.jsonAs` | `variant` | Spark 4.x only. Read ClickHouse `JSON` columns as the specified Spark data type. Supported types: `variant` (`VariantType`), `string`. | 0.10.0 |
+| `spark.clickhouse.read.pushdown.topN` | `true` | If `true`, push top-N (`ORDER BY ... LIMIT n`) down to ClickHouse. Set to `false` to disable. See [Push-down operations](#push-down-operations). | 0.10.1 |
+| `spark.clickhouse.read.runtimeFilter.enabled` | `false` | Enable runtime filters for reading. | 0.8.0 |
+| `spark.clickhouse.read.settings` | (none) | ClickHouse settings appended as a `SETTINGS` clause to every generated read query, for example `final=1, max_execution_time=300`. Set it on the Spark session; as a DataFrame `.option()` it has no effect. See [Settings for reads or writes only](#query-settings-tableprovider-api). | 0.9.0 |
+| `spark.clickhouse.read.splitByPartitionId` | `true` | If `true`, build the input partition filter from the virtual column `_partition_id` instead of the partition value. Assembling SQL predicates by partition value has known issues. Requires ClickHouse 21.4+. | 0.4.0 |
+| `spark.clickhouse.sendAnonymousUsageStats` | `true` | Whether to send anonymous usage statistics to ClickHouse when Spark plans a read from ClickHouse or executes a write to it. Also disabled when the `DO_NOT_TRACK` environment variable is set to `true` or `1`. See [Anonymous usage statistics](#anonymous-usage-statistics). | 0.11.0 |
+| `spark.clickhouse.useNullableQuerySchema` | `false` | If `true`, mark all fields of the query schema as nullable when `CREATE/REPLACE TABLE ... AS SELECT ...` creates the table. Requires SPARK-43390 (Spark 3.5 and later); on Spark 3.3 and 3.4 it always acts as `true`. | 0.8.0 |
+| `spark.clickhouse.write.batchSize` | `10000` | Number of records per batch when writing to ClickHouse. | 0.1.0 |
+| `spark.clickhouse.write.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect on the wire: the ClickHouse Java client always compresses insert requests itself, also when this is set to `none`. | 0.3.0 |
+| `spark.clickhouse.write.distributed.convertLocal` | `false` | When writing a Distributed table, write the local tables instead. If `true`, `spark.clickhouse.write.distributed.useClusterNodes` is ignored. This bypasses ClickHouse's native routing, so Spark has to evaluate the sharding key. See [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding). | 0.1.0 |
+| `spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding` | `false` | Allow writes to Distributed tables with `convertLocal=true` and `ignoreUnsupportedTransform=true` when the sharding key is unsupported. Dangerous: incorrect sharding may corrupt data. By default this combination throws an error. See [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding). | 0.10.0 |
+| `spark.clickhouse.write.distributed.useClusterNodes` | `true` | Write to all nodes of the cluster when writing a Distributed table. | 0.1.0 |
+| `spark.clickhouse.write.format` | `arrow` | Serialization format for writing. Supported formats: `json`, `arrow`. See [Supported data formats](#supported-formats). | 0.4.0 |
+| `spark.clickhouse.write.localSortByKey` | `true` | If `true`, sort locally by the sort keys before writing. | 0.3.0 |
+| `spark.clickhouse.write.localSortByPartition` | value of `spark.clickhouse.write.repartitionByPartition` | If `true`, sort locally by partition before writing. If not set, it equals `spark.clickhouse.write.repartitionByPartition`. | 0.3.0 |
+| `spark.clickhouse.write.maxRetry` | `3` | Maximum number of times a single batch write is retried after failing with a retryable error code. | 0.1.0 |
+| `spark.clickhouse.write.option.<name>` | (none) | ClickHouse Java client insert option, applied to the connector's inserts only. Replace `<name>` with a client option key, for example `spark.clickhouse.write.option.clickhouse_setting_log_comment` for a server setting, `spark.clickhouse.write.option.http_header_<header>`, or a recognized client option. See [Passing query settings and Java client options](#passing-query-settings). | 0.10.1 |
+| `spark.clickhouse.write.repartitionByPartition` | `true` | Whether to repartition data by the ClickHouse partition keys before writing, to match the distribution of the ClickHouse table. | 0.3.0 |
+| `spark.clickhouse.write.repartitionNum` | `0` | Number of partitions to repartition the data into before writing. `0` enforces no specific count. Applies only to tables with partition or sharding keys. See [Write parallelism](#write-parallelism). | 0.1.0 |
+| `spark.clickhouse.write.repartitionStrictly` | `false` | If `true`, Spark strictly distributes incoming records across partitions to satisfy the required distribution before passing them to the table. Otherwise Spark may apply optimizations that speed up the query but break the distribution requirement. Requires SPARK-37523 (available in Spark 3.4); without that patch it always acts as `true`. | 0.3.0 |
+| `spark.clickhouse.write.retryInterval` | `10s` | Interval in seconds between write retries. | 0.1.0 |
+| `spark.clickhouse.write.retryableErrorCodes` | `241` | Error codes returned by the ClickHouse server that make a failed write retryable. | 0.1.0 |
 
-Both the Catalog API and TableProvider API support configuring ClickHouse-specific options (not connector options). These are passed through to ClickHouse when creating tables or executing queries.
+## Table settings {#configuring-clickhouse-options}
 
-ClickHouse options allow you to configure ClickHouse-specific settings like `allow_nullable_key`, `index_granularity`, and other table-level or query-level settings. These are different from connector options (like `host`, `database`, `table`) which control how the connector connects to ClickHouse.
+Both the Catalog API and the TableProvider API let you set ClickHouse **table settings** (the `SETTINGS` clause of
+`CREATE TABLE`), such as `allow_nullable_key` or `index_granularity`, for the tables the connector creates. Use the
+`settings.<key>` prefix for them. These are different from connector options (like `host`, `database`, `table`), which
+control how the connector connects to ClickHouse, and from server settings for queries and inserts, which are covered
+in [Passing query settings and Java client options](#passing-query-settings).
 
-### Using TableProvider API {#using-tableprovider-api-options}
+### Using the TableProvider API {#using-tableprovider-api-options}
 
-With the TableProvider API, use the `settings.<key>` option format:
+Pass each setting as a `settings.<key>` option:
 
 <Tabs>
 <Tab title="Python">
@@ -573,7 +1087,7 @@ df.write \
 </Tab>
 <Tab title="Scala">
 
-```scala
+```java
 df.write
   .format("clickhouse")
   .option("host", "your-host")
@@ -605,16 +1119,9 @@ df.write()
 </Tab>
 </Tabs>
 
-### Using Catalog API {#using-catalog-api-options}
+### Using the Catalog API {#using-catalog-api-options}
 
-With the Catalog API, use the `spark.sql.catalog.<catalog_name>.option.<key>` format in your Spark configuration:
-
-```text
-spark.sql.catalog.clickhouse.option.allow_nullable_key 1
-spark.sql.catalog.clickhouse.option.index_granularity 8192
-```
-
-Or set them when creating tables via Spark SQL:
+Set them as table properties when you create a table with Spark SQL:
 
 ```sql
 CREATE TABLE clickhouse.default.my_table (
@@ -629,344 +1136,445 @@ TBLPROPERTIES (
 )
 ```
 
-## ClickHouse Cloud settings {#clickhouse-cloud-settings}
-
-When connecting to [ClickHouse Cloud](https://clickhouse.com), make sure to enable SSL and set the appropriate SSL mode. For example:
-
-```text
-spark.sql.catalog.clickhouse.option.ssl        true
-spark.sql.catalog.clickhouse.option.ssl_mode   NONE
-```
-
-## Read data {#read-data}
-
-<Tabs>
-<Tab title="Java">
-
-```java
-public static void main(String[] args) {
-        // Create a Spark session
-        SparkSession spark = SparkSession.builder()
-                .appName("example")
-                .master("local[*]")
-                .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
-                .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
-                .config("spark.sql.catalog.clickhouse.protocol", "http")
-                .config("spark.sql.catalog.clickhouse.http_port", "8123")
-                .config("spark.sql.catalog.clickhouse.user", "default")
-                .config("spark.sql.catalog.clickhouse.password", "123456")
-                .config("spark.sql.catalog.clickhouse.database", "default")
-                .config("spark.clickhouse.write.format", "json")
-                .getOrCreate();
-
-        Dataset<Row> df = spark.sql("select * from clickhouse.default.example_table");
-
-        df.show();
-
-        spark.stop();
-    }
-```
-
-</Tab>
-<Tab title="Scala">
-
-```java
-object NativeSparkRead extends App {
-  val spark = SparkSession.builder
-    .appName("example")
-    .master("local[*]")
-    .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
-    .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
-    .config("spark.sql.catalog.clickhouse.protocol", "http")
-    .config("spark.sql.catalog.clickhouse.http_port", "8123")
-    .config("spark.sql.catalog.clickhouse.user", "default")
-    .config("spark.sql.catalog.clickhouse.password", "123456")
-    .config("spark.sql.catalog.clickhouse.database", "default")
-    .config("spark.clickhouse.write.format", "json")
-    .getOrCreate
-
-  val df = spark.sql("select * from clickhouse.default.example_table")
-
-  df.show()
-
-  spark.stop()
-}
-```
-
-</Tab>
-<Tab title="Python">
-
-```python
-from pyspark.sql import SparkSession
-
-packages = [
-    "com.clickhouse.spark:clickhouse-spark-runtime-3.4_2.12:0.8.0",
-    "com.clickhouse:clickhouse-client:0.7.0",
-    "com.clickhouse:clickhouse-http-client:0.7.0",
-    "org.apache.httpcomponents.client5:httpclient5:5.2.1"
-
-]
-
-spark = (SparkSession.builder
-         .config("spark.jars.packages", ",".join(packages))
-         .getOrCreate())
-
-spark.conf.set("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
-spark.conf.set("spark.sql.catalog.clickhouse.host", "127.0.0.1")
-spark.conf.set("spark.sql.catalog.clickhouse.protocol", "http")
-spark.conf.set("spark.sql.catalog.clickhouse.http_port", "8123")
-spark.conf.set("spark.sql.catalog.clickhouse.user", "default")
-spark.conf.set("spark.sql.catalog.clickhouse.password", "123456")
-spark.conf.set("spark.sql.catalog.clickhouse.database", "default")
-spark.conf.set("spark.clickhouse.write.format", "json")
-
-df = spark.sql("select * from clickhouse.default.example_table")
-df.show()
-
-```
-
-</Tab>
-<Tab title="Spark SQL">
-
-```sql
-   CREATE TEMPORARY VIEW jdbcTable
-           USING org.apache.spark.sql.jdbc
-           OPTIONS (
-                   url "jdbc:ch://localhost:8123/default", 
-                   dbtable "schema.tablename",
-                   user "username",
-                   password "password",
-                   driver "com.clickhouse.jdbc.ClickHouseDriver" 
-           );
-           
-   SELECT * FROM jdbcTable;
-```
-
-</Tab>
-</Tabs>
-
-## Write data {#write-data}
-
-<Warning>
-**Partition Overwrite Not Supported**: The Catalog API doesn't currently support partition-level overwrite operations (e.g., `overwrite` mode with `partitionBy`). This feature is in progress. See [GitHub issue #34](https://github.com/ClickHouse/spark-clickhouse-connector/issues/34) for tracking this feature.
-</Warning>
-
-<Tabs>
-<Tab title="Java">
-
-```java
- public static void main(String[] args) throws AnalysisException {
-
-        // Create a Spark session
-        SparkSession spark = SparkSession.builder()
-                .appName("example")
-                .master("local[*]")
-                .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
-                .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
-                .config("spark.sql.catalog.clickhouse.protocol", "http")
-                .config("spark.sql.catalog.clickhouse.http_port", "8123")
-                .config("spark.sql.catalog.clickhouse.user", "default")
-                .config("spark.sql.catalog.clickhouse.password", "123456")
-                .config("spark.sql.catalog.clickhouse.database", "default")
-                .config("spark.clickhouse.write.format", "json")
-                .getOrCreate();
-
-        // Define the schema for the DataFrame
-        StructType schema = new StructType(new StructField[]{
-                DataTypes.createStructField("id", DataTypes.IntegerType, false),
-                DataTypes.createStructField("name", DataTypes.StringType, false),
-        });
-
-        List<Row> data = Arrays.asList(
-                RowFactory.create(1, "Alice"),
-                RowFactory.create(2, "Bob")
-        );
-
-        // Create a DataFrame
-        Dataset<Row> df = spark.createDataFrame(data, schema);
-
-        df.writeTo("clickhouse.default.example_table").append();
-
-        spark.stop();
-    }
-```
-
-</Tab>
-<Tab title="Scala">
-
-```java
-object NativeSparkWrite extends App {
-  // Create a Spark session
-  val spark: SparkSession = SparkSession.builder
-    .appName("example")
-    .master("local[*]")
-    .config("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
-    .config("spark.sql.catalog.clickhouse.host", "127.0.0.1")
-    .config("spark.sql.catalog.clickhouse.protocol", "http")
-    .config("spark.sql.catalog.clickhouse.http_port", "8123")
-    .config("spark.sql.catalog.clickhouse.user", "default")
-    .config("spark.sql.catalog.clickhouse.password", "123456")
-    .config("spark.sql.catalog.clickhouse.database", "default")
-    .config("spark.clickhouse.write.format", "json")
-    .getOrCreate
-
-  // Define the schema for the DataFrame
-  val rows = Seq(Row(1, "John"), Row(2, "Doe"))
-
-  val schema = List(
-    StructField("id", DataTypes.IntegerType, nullable = false),
-    StructField("name", StringType, nullable = true)
-  )
-  // Create the df
-  val df: DataFrame = spark.createDataFrame(
-    spark.sparkContext.parallelize(rows),
-    StructType(schema)
-  )
-
-  df.writeTo("clickhouse.default.example_table").append()
-
-  spark.stop()
-}
-```
-
-</Tab>
-<Tab title="Python">
-
-```python
-from pyspark.sql import SparkSession
-from pyspark.sql import Row
-
-# Feel free to use any other packages combination satisfying the compatibility matrix provided above.
-packages = [
-    "com.clickhouse.spark:clickhouse-spark-runtime-3.4_2.12:0.8.0",
-    "com.clickhouse:clickhouse-client:0.7.0",
-    "com.clickhouse:clickhouse-http-client:0.7.0",
-    "org.apache.httpcomponents.client5:httpclient5:5.2.1"
-
-]
-
-spark = (SparkSession.builder
-         .config("spark.jars.packages", ",".join(packages))
-         .getOrCreate())
-
-spark.conf.set("spark.sql.catalog.clickhouse", "com.clickhouse.spark.ClickHouseCatalog")
-spark.conf.set("spark.sql.catalog.clickhouse.host", "127.0.0.1")
-spark.conf.set("spark.sql.catalog.clickhouse.protocol", "http")
-spark.conf.set("spark.sql.catalog.clickhouse.http_port", "8123")
-spark.conf.set("spark.sql.catalog.clickhouse.user", "default")
-spark.conf.set("spark.sql.catalog.clickhouse.password", "123456")
-spark.conf.set("spark.sql.catalog.clickhouse.database", "default")
-spark.conf.set("spark.clickhouse.write.format", "json")
-
-# Create DataFrame
-data = [Row(id=11, name="John"), Row(id=12, name="Doe")]
-df = spark.createDataFrame(data)
-
-# Write DataFrame to ClickHouse
-df.writeTo("clickhouse.default.example_table").append()
-
-```
-
-</Tab>
-<Tab title="Spark SQL">
-
-```sql
-    -- resultTable is the Spark intermediate df we want to insert into clickhouse.default.example_table
-   INSERT INTO TABLE clickhouse.default.example_table
-                SELECT * FROM resultTable;
-                
-```
-
-</Tab>
-</Tabs>
-
-## DDL operations {#ddl-operations}
-
-You can perform DDL operations on your ClickHouse instance using Spark SQL, with all changes immediately persisted in
-ClickHouse.
-Spark SQL allows you to write queries exactly as you would in ClickHouse,
-so you can directly execute commands such as CREATE TABLE, TRUNCATE, and more - without modification, for instance:
-
 <Note>
-When using Spark SQL, only one statement can be executed at a time.
+Catalog `option.<key>` entries are ClickHouse Java client options, not table settings. A table setting such as
+`option.allow_nullable_key` isn't a client option, so the client drops it with a warning and it has no effect.
 </Note>
 
-```sql
-USE clickhouse; 
+## Passing query settings and Java client options {#passing-query-settings}
+
+The connector uses ClickHouse's HTTP interface through the
+[ClickHouse Java client](https://github.com/ClickHouse/clickhouse-java). There are four ways to pass settings:
+
+| Key | Applies to | What it does |
+|---|---|---|
+| `option.clickhouse_setting_<name>` | Every client operation (reads and writes), for the lifetime of the catalog | Passes a ClickHouse server setting through the Java client. This is the first-class mechanism for server settings |
+| `option.http_header_<name>` | Every request, for the lifetime of the catalog | Adds a custom HTTP header to the requests the Java client sends to ClickHouse |
+| `spark.clickhouse.write.option.<name>` (since 0.10.1) | The connector's inserts only | Applies a Java client option, such as `clickhouse_setting_<name>` or `http_header_<name>`. Set it in the Spark session, or per write on the DataFrame writer |
+| `spark.clickhouse.read.settings` | The connector's read queries only | Appends a `SETTINGS` clause |
+
+### Settings for all operations {#query-settings-catalog-api}
+
+With the Catalog API, add `option.<key>` entries to `spark-defaults.conf` or your Spark session configuration. With
+the TableProvider API, pass the same keys as options, for example `.option("option.clickhouse_setting_<name>", ...)`.
+
+Server settings use `option.clickhouse_setting_<name>`:
+
+```text
+spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert            1
+spark.sql.catalog.clickhouse.option.clickhouse_setting_wait_for_async_insert   1
+spark.sql.catalog.clickhouse.option.clickhouse_setting_max_execution_time      300
 ```
 
-```sql
+Custom HTTP headers use `option.http_header_<name>`. The server honours headers that ClickHouse itself recognises (for
+example `X-ClickHouse-Quota`). Any other header is useful only if a proxy or gateway in front of ClickHouse is
+configured to read it.
 
-CREATE TABLE test_db.tbl_sql (
-  create_time TIMESTAMP NOT NULL,
-  m           INT       NOT NULL COMMENT 'part key',
-  id          BIGINT    NOT NULL COMMENT 'sort key',
-  value       STRING
-) USING ClickHouse
-PARTITIONED BY (m)
-TBLPROPERTIES (
-  engine = 'MergeTree()',
-  order_by = 'id',
-  settings.index_granularity = 8192
-);
+```text
+spark.sql.catalog.clickhouse.option.http_header_X-ClickHouse-Quota   spark_etl_quota
 ```
 
-The above examples demonstrate Spark SQL queries, which you can run within your application using any API—Java, Scala,
-PySpark, or shell.
+To enable TLS, set `option.ssl=true` and point `http_port` at the HTTPS endpoint:
+
+```text
+spark.sql.catalog.clickhouse.option.ssl   true
+spark.sql.catalog.clickhouse.http_port    8443
+```
+
+For all Java client option keys, see the
+[Java client configuration documentation](/integrations/language-clients/java/client#configuration).
+For ClickHouse server session settings, see the
+[settings documentation](/reference/settings/session-settings).
+
+### Settings for reads or writes only {#query-settings-tableprovider-api}
+
+**Reads.** `spark.clickhouse.read.settings` is appended as a `SETTINGS` clause to every generated read query. The
+value is lowercased, including string values such as a `log_comment`, and inserted verbatim after `SETTINGS`, so it
+must be valid SQL (for example `final=1, max_execution_time=300`). It's read from the Spark session configuration: set it with `spark.conf.set(...)`,
+because passing it as a DataFrame `.option()` has no effect. It applies to all reads in the session until you unset it.
+
+To scope the settings to a single read, set the configuration, force the action, then unset it:
+
+<Tabs>
+<Tab title="Python">
+
+```python
+spark.conf.set("spark.clickhouse.read.settings", "max_execution_time=300,max_memory_usage=10000000000")
+
+# Force the action before unsetting: Spark reads are lazy
+result = spark.read \
+    .format("clickhouse") \
+    .option("host", "your-host") \
+    .option("database", "default") \
+    .option("table", "my_table") \
+    .load() \
+    .collect()
+
+spark.conf.unset("spark.clickhouse.read.settings")
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+spark.conf.set("spark.clickhouse.read.settings", "max_execution_time=300,max_memory_usage=10000000000")
+
+// Force the action before unsetting: Spark reads are lazy
+val result = spark.read
+  .format("clickhouse")
+  .option("host", "your-host")
+  .option("database", "default")
+  .option("table", "my_table")
+  .load()
+  .collect()
+
+spark.conf.unset("spark.clickhouse.read.settings")
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+spark.conf().set("spark.clickhouse.read.settings", "max_execution_time=300,max_memory_usage=10000000000");
+
+// Force the action before unsetting: Spark reads are lazy
+List<Row> result = spark.read()
+    .format("clickhouse")
+    .option("host", "your-host")
+    .option("database", "default")
+    .option("table", "my_table")
+    .load()
+    .collectAsList();
+
+spark.conf().unset("spark.clickhouse.read.settings");
+```
+
+</Tab>
+</Tabs>
+
+**Writes.** Use `spark.clickhouse.write.option.clickhouse_setting_<name>` (since 0.10.1) for server settings on
+inserts. It applies only to inserts, and can be set per write on the DataFrame writer, where it overrides a
+session-level value with the same key. Connector write configurations, such as the batch size, can be passed per write
+the same way:
+
+<Tabs>
+<Tab title="Python">
+
+```python
+df.write \
+    .format("clickhouse") \
+    .option("host", "your-host") \
+    .option("database", "default") \
+    .option("table", "my_table") \
+    .option("spark.clickhouse.write.batchSize", "50000") \
+    .option("spark.clickhouse.write.option.clickhouse_setting_log_comment", "nightly_load") \
+    .mode("append") \
+    .save()
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+df.write
+  .format("clickhouse")
+  .option("host", "your-host")
+  .option("database", "default")
+  .option("table", "my_table")
+  .option("spark.clickhouse.write.batchSize", "50000")
+  .option("spark.clickhouse.write.option.clickhouse_setting_log_comment", "nightly_load")
+  .mode("append")
+  .save()
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+df.write()
+    .format("clickhouse")
+    .option("host", "your-host")
+    .option("database", "default")
+    .option("table", "my_table")
+    .option("spark.clickhouse.write.batchSize", "50000")
+    .option("spark.clickhouse.write.option.clickhouse_setting_log_comment", "nightly_load")
+    .mode("append")
+    .save();
+```
+
+</Tab>
+</Tabs>
+
+### Common settings {#query-settings-common}
+
+| Option key | Example value | Purpose |
+|---|---|---|
+| `option.clickhouse_setting_async_insert` | `1` | Enable ClickHouse async inserts; reduces memory pressure during high-frequency writes |
+| `option.clickhouse_setting_wait_for_async_insert` | `1` | Wait for async insert acknowledgement before returning |
+| `option.clickhouse_setting_insert_deduplicate` | `0` | Turn off deduplication of identical inserted blocks. Retried inserts can then create duplicate rows |
+| `option.clickhouse_setting_max_insert_block_size` | `1048576` | Control the maximum block size for inserts |
+| `option.clickhouse_setting_max_execution_time` | `300` | Server-side limit on query execution time (seconds). The most reliable way to bound long or runaway reads |
+
+## Timeout configuration {#timeout-configuration}
+
+Timeouts apply at three independent layers: the connector, the Java client, and the ClickHouse server. When a timeout
+fires, first work out which layer it came from.
+
+### Connector-internal timeouts {#timeout-connector}
+
+| Behavior | Default | Configurable via |
+|---|---|---|
+| Query / ping timeout | **60 seconds** | `spark.clickhouse.client.queryTimeout` (since 0.10.1) |
+| Insert timeout | **None** | Not configurable at the connector level. Bound stalled inserts with the Java client's `option.socket_timeout` (see below) |
+
+The connector waits on each Java client `query(...)` call it makes (reads, DDL and metadata queries) with
+`spark.clickhouse.client.queryTimeout`. However, the Java client runs requests synchronously by default: the call
+returns only after the server has answered, so the timeout is checked too late to stop a slow or stuck query, and a
+query that runs longer than the timeout still succeeds. Reading the response is also outside the timeout. To bound
+queries, use the server-side `max_execution_time` setting and the Java client's `socket_timeout` (both below). This
+is tracked in [ClickHouse/ClickHouse#141264](https://github.com/ClickHouse/ClickHouse/issues/141264).
+
+Before 0.10.1 the value was hard-coded at 60 seconds. From 0.10.1, override it in the Spark session configuration, for
+example `spark.conf.set("spark.clickhouse.client.queryTimeout", "300s")`. The value uses Spark's `TimeUnit` syntax
+(`ms`, `s`, `m`, …) and must be positive.
+
+Inserts have no connector-level timeout. With the Java client's default `socket_timeout` of `0`, a stalled or very slow
+insert hangs until a network device terminates the connection, which can produce a **"Broken pipe"** error. Set
+`option.socket_timeout` to make such an insert fail with an error instead of hanging.
+
+### Java client connection timeouts {#timeout-java-client}
+
+These options control the TCP/HTTP connection lifecycle. Pass them to the ClickHouse Java client with the
+`option.<key>` prefix on catalog properties.
+
+| Catalog property | Default | Unit | What it controls |
+|---|---|---|---|
+| `option.socket_timeout` | `0` (unlimited) | ms | Deadline for each TCP read/write operation. `0` means no deadline: the call blocks indefinitely if the server stops responding. |
+| `option.connection_timeout` | not set (Java client default) | ms | Time allowed to establish a new TCP connection to ClickHouse. |
+| `option.connection_ttl` | `-1` (unlimited) | ms | Maximum lifetime of a pooled connection, after which it's retired and not reused. **Set this below the idle timeout of any network appliance between Spark and ClickHouse** (for example `300000` for AWS NLB). |
+| `option.http_keep_alive_timeout` | server default | ms | How long an idle connection is kept for reuse. A value greater than `0` replaces the server's keep-alive timeout; `0` or unset keeps the server's value, and doesn't disable keep-alive. On network paths with aggressive idle-connection cutoffs, set it below the cutoff, or use `connection_ttl`. |
+
+### ClickHouse server-side timeouts {#timeout-server}
+
+These are ClickHouse query settings sent with each request. The server enforces them, independent of what the
+connector or the TCP layer does.
+
+| Catalog property | Default | Unit | What it controls |
+|---|---|---|---|
+| `option.clickhouse_setting_max_execution_time` | `0` (unlimited) | seconds | Server-side hard cap on query execution time. Useful to stop runaway reads from consuming server resources. Unlike `spark.clickhouse.client.queryTimeout`, the server enforces it while the query runs. |
+
+## Supported data types {#supported-data-types}
+
+The tables below show how data types are converted when reading from ClickHouse into Spark and when inserting from
+Spark into ClickHouse.
+
+### Reading data from ClickHouse into Spark {#reading-data-from-clickhouse-into-spark}
+
+| ClickHouse data type                                              | Spark data type                | Supported | Is primitive | Notes                                              |
+|-------------------------------------------------------------------|--------------------------------|-----------|--------------|----------------------------------------------------|
+| `Nothing`                                                         | `NullType`                     | ✅         | Yes          |                                                    |
+| `Bool`                                                            | `BooleanType`                  | ✅         | Yes          |                                                    |
+| `UInt8`, `Int16`                                                  | `ShortType`                    | ✅         | Yes          |                                                    |
+| `Int8`                                                            | `ByteType`                     | ✅         | Yes          |                                                    |
+| `UInt16`, `Int32`                                                 | `IntegerType`                  | ✅         | Yes          |                                                    |
+| `UInt32`, `Int64`                                                 | `LongType`                     | ✅         | Yes          |                                                    |
+| `UInt64`                                                          | `DecimalType(20, 0)`           | ✅         | Yes          | Since 0.10.0. `LongType` can't hold values above 2^63-1 |
+| `Int128`, `UInt128`, `Int256`, `UInt256`                          | `DecimalType(38, 0)`           | ✅         | Yes          |                                                    |
+| `Float32`                                                         | `FloatType`                    | ✅         | Yes          |                                                    |
+| `Float64`                                                         | `DoubleType`                   | ✅         | Yes          |                                                    |
+| `String`, `UUID`, `Enum8`, `Enum16`, `IPv4`, `IPv6`               | `StringType`                   | ✅         | Yes          |                                                    |
+| `FixedString`                                                     | `BinaryType`, `StringType`     | ✅         | Yes          | Controlled by `spark.clickhouse.read.fixedStringAs` |
+| `Decimal`                                                         | `DecimalType`                  | ✅         | Yes          | Precision and scale up to `Decimal128`             |
+| `Decimal32`                                                       | `DecimalType(9, scale)`        | ✅         | Yes          |                                                    |
+| `Decimal64`                                                       | `DecimalType(18, scale)`       | ✅         | Yes          |                                                    |
+| `Decimal128`                                                      | `DecimalType(38, scale)`       | ✅         | Yes          |                                                    |
+| `Date`, `Date32`                                                  | `DateType`                     | ✅         | Yes          |                                                    |
+| `DateTime`, `DateTime32`, `DateTime64`                            | `TimestampType`                | ✅         | Yes          |                                                    |
+| `Array`                                                           | `ArrayType`                    | ✅         | No           | Array element type is also converted               |
+| `Map`                                                             | `MapType`                      | ✅         | No           | Key and value types are also converted; keys can't be nullable. With the default `json` read format only `String` keys can be read; reading a map with other key types fails |
+| `IntervalYear`                                                    | `YearMonthIntervalType(Year)`  | ✅         | Yes          |                                                    |
+| `IntervalMonth`                                                   | `YearMonthIntervalType(Month)` | ✅         | Yes          |                                                    |
+| `IntervalDay`, `IntervalHour`, `IntervalMinute`, `IntervalSecond` | `DayTimeIntervalType`          | ✅         | No           | Specific interval type is used                     |
+| `JSON`, `Variant`                                                 | `VariantType`                  | ✅         | No           | Spark 4.x and ClickHouse 25.3+. `JSON` can be read as `StringType` with `spark.clickhouse.read.jsonAs=string`. On Spark 3.x, `JSON` maps to `StringType` but its values are read as empty strings in 0.11.0, and `Variant` isn't supported |
+| `Tuple`                                                           | `StructType`                   | ✅         | No           | Supports both named and unnamed tuples. Named tuples map to struct fields by name, unnamed tuples use `_1`, `_2`, etc. Supports nested structs and nullable fields. A tuple with an unsupported element type is itself unsupported |
+| `Object`                                                          |                                | ❌         |              |                                                    |
+| `Nested`                                                          |                                | ❌         |              |                                                    |
+| `Point`                                                           |                                | ❌         |              |                                                    |
+| `Polygon`                                                         |                                | ❌         |              |                                                    |
+| `MultiPolygon`                                                    |                                | ❌         |              |                                                    |
+| `Ring`                                                            |                                | ❌         |              |                                                    |
+| `IntervalQuarter`                                                 |                                | ❌         |              |                                                    |
+| `IntervalWeek`                                                    |                                | ❌         |              |                                                    |
+| `Decimal256`                                                      |                                | ❌         |              |                                                    |
+| `AggregateFunction`                                               |                                | ❌         |              |                                                    |
+| `SimpleAggregateFunction`                                         |                                | ❌         |              |                                                    |
+
+### Columns with unsupported types {#unsupported-column-types}
+
+Since 0.10.1, you can still use a table that has columns of an unsupported ClickHouse type (for example
+`AggregateFunction` or `Point`):
+
+- Such columns appear in the Spark schema with a placeholder `unsupported` type. The original ClickHouse type is kept
+  in the field metadata under `clickhouse.type`.
+- Queries and writes that don't touch those columns work as usual.
+- Reading one of them (explicitly or through `SELECT *`) or writing to it fails with an error that lists the offending
+  columns and their ClickHouse types.
+- The columns are also listed in the `unsupported.columns` table property, shown by `SHOW TBLPROPERTIES` and
+  `DESCRIBE TABLE EXTENDED`.
+
+To read such a table, select only the supported columns:
+
+```sql
+SELECT id, name FROM clickhouse.default.table_with_aggregates;
+```
+
+### Inserting data from Spark into ClickHouse {#inserting-data-from-spark-into-clickhouse}
+
+| Spark data type                     | ClickHouse data type | Supported | Is primitive | Notes                                  |
+|-------------------------------------|----------------------|-----------|--------------|----------------------------------------|
+| `BooleanType`                       | `Bool`               | ✅         | Yes          | Mapped to `Bool` type (not `UInt8`) since version 0.9.0 |
+| `ByteType`                          | `Int8`               | ✅         | Yes          |                                        |
+| `ShortType`                         | `Int16`              | ✅         | Yes          |                                        |
+| `IntegerType`                       | `Int32`              | ✅         | Yes          |                                        |
+| `LongType`                          | `Int64`              | ✅         | Yes          |                                        |
+| `FloatType`                         | `Float32`            | ✅         | Yes          |                                        |
+| `DoubleType`                        | `Float64`            | ✅         | Yes          |                                        |
+| `StringType`                        | `String`             | ✅         | Yes          |                                        |
+| `VarcharType`                       | `String`             | ✅         | Yes          |                                        |
+| `CharType`                          | `String`             | ✅         | Yes          |                                        |
+| `DecimalType`                       | `Decimal(p, s)`      | ✅         | Yes          | Precision and scale up to `Decimal128` |
+| `DateType`                          | `Date`               | ✅         | Yes          |                                        |
+| `TimestampType`                     | `DateTime`           | ✅         | Yes          | Tables created by the connector use `DateTime`, which has second precision |
+| `ArrayType` (list, tuple, or array) | `Array`              | ✅         | No           | Array element type is also converted   |
+| `MapType`                           | `Map`                | ✅         | No           | When creating a table, keys are limited to `StringType` |
+| `StructType`                        | `Tuple`              | ✅         | No           | Converted to a named `Tuple` with field names |
+| `VariantType`                       | `JSON` or `Variant`  | ✅         | No           | Spark 4.x and ClickHouse 25.3+. Defaults to `JSON` type. Use the `clickhouse.column.<name>.variant_types` property to specify `Variant` with multiple types, or `clickhouse.column.<name>.json_hints` to add type hints to `JSON` |
+| `Object`                            |                      | ❌         |              |                                        |
+| `Nested`                            |                      | ❌         |              |                                        |
 
 ## Working with VariantType {#working-with-varianttype}
 
-<Note>
-VariantType support is available in Spark 4.0+ and requires ClickHouse 25.3+, where the `JSON` and `Variant` types are production-ready and enabled by default.
-</Note>
-
-The connector supports Spark's `VariantType` for working with semi-structured data. VariantType maps to ClickHouse's `JSON` and `Variant` types, allowing you to store and query flexible schema data efficiently.
+The connector supports Spark's `VariantType` for semi-structured data. `VariantType` maps to the ClickHouse `JSON` and
+`Variant` types. For all other types, see [Supported data types](#supported-data-types).
 
 <Note>
-This section focuses specifically on VariantType mapping and usage. For a complete overview of all supported data types, see the [Supported data types](#supported-data-types) section.
+`VariantType` support is available on Spark 4.x (4.0, 4.1 and 4.2) and requires ClickHouse 25.3+, where the `JSON` and
+`Variant` types are production-ready and enabled by default. On Spark 3.x, which has no `VariantType`, ClickHouse `JSON`
+columns map to `StringType`, but in 0.11.0 their values are read as empty strings, and `Variant` columns aren't
+supported. Read `JSON` columns on Spark 4.x.
 </Note>
 
-### ClickHouse Type Mapping {#clickhouse-type-mapping}
+### ClickHouse type mapping {#clickhouse-type-mapping}
 
-| ClickHouse Type | Spark Type | Description |
+| ClickHouse type | Spark type | Description |
 |----------------|------------|-------------|
 | `JSON` | `VariantType` | Stores JSON objects only (must start with `{`) |
 | `Variant(T1, T2, ...)` | `VariantType` | Stores multiple types including primitives, arrays, and JSON |
 
-### Reading VariantType Data {#reading-varianttype-data}
+### Creating VariantType tables with Spark SQL {#creating-varianttype-tables-spark-sql}
 
-When reading from ClickHouse, `JSON` and `Variant` columns are automatically mapped to Spark's `VariantType`:
+Declare the column as `VARIANT` in Spark SQL DDL. Table properties select the ClickHouse type it's created as.
 
-<Tabs>
-<Tab title="Scala">
+#### JSON type (default) {#json-type-default}
 
-```scala
-// Read JSON column as VariantType
-val df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
+If you don't set the `variant_types` property, the column is created with the ClickHouse `JSON` type, which accepts
+only JSON objects:
 
-// Access variant data
-df.show()
-
-// Convert variant to JSON string for inspection
-import org.apache.spark.sql.functions._
-df.select(
-  col("id"),
-  to_json(col("data")).as("data_json")
-).show()
+```sql
+CREATE TABLE clickhouse.default.json_table (
+  id INT NOT NULL,
+  data VARIANT
+) USING clickhouse
+TBLPROPERTIES (
+  'engine' = 'MergeTree()',
+  'order_by' = 'id'
+)
 ```
 
-</Tab>
+The connector runs this ClickHouse statement:
+
+```sql
+CREATE TABLE json_table (id Int32, data Nullable(JSON)) ENGINE = MergeTree() ORDER BY id
+```
+
+Columns are nullable unless declared `NOT NULL`; declare `data VARIANT NOT NULL` to get a plain `JSON` column.
+
+#### Variant type with multiple types {#variant-type-multiple-types}
+
+To store primitives, arrays, and JSON objects, list the types in the `clickhouse.column.<name>.variant_types`
+property:
+
+```sql
+CREATE TABLE clickhouse.default.flexible_data (
+  id INT NOT NULL,
+  data VARIANT
+) USING clickhouse
+TBLPROPERTIES (
+  'clickhouse.column.data.variant_types' = 'String, Int64, Float64, Bool, Array(String), JSON',
+  'engine' = 'MergeTree()',
+  'order_by' = 'id'
+)
+```
+
+The connector runs this ClickHouse statement:
+
+```sql
+CREATE TABLE flexible_data (
+  id Int32,
+  data Variant(String, Int64, Float64, Bool, Array(String), JSON)
+) ENGINE = MergeTree() ORDER BY id
+```
+
+#### JSON type hints {#json-type-hints}
+
+Since 0.10.1, the `clickhouse.column.<name>.json_hints` property adds type hints to the `JSON` type of a column: typed
+paths, `SKIP` paths, and parameters such as `max_dynamic_paths`. The value is placed verbatim inside `JSON(...)`, and
+ClickHouse validates it when the table is created:
+
+```sql
+CREATE TABLE clickhouse.default.events_json (
+  id INT NOT NULL,
+  data VARIANT NOT NULL
+) USING clickhouse
+TBLPROPERTIES (
+  'clickhouse.column.data.json_hints' = 'user_id UInt64, SKIP debug, max_dynamic_paths=16',
+  'engine' = 'MergeTree()',
+  'order_by' = 'id'
+)
+```
+
+The connector runs this ClickHouse statement:
+
+```sql
+CREATE TABLE events_json (id Int32, data JSON(user_id UInt64, SKIP debug, max_dynamic_paths=16)) ENGINE = MergeTree() ORDER BY id
+```
+
+`json_hints` and `variant_types` are mutually exclusive for the same column, because they map to the `JSON(...)` and
+`Variant(...)` types respectively. Setting both fails the `CREATE TABLE`.
+
+### Supported Variant types {#supported-variant-types}
+
+The following ClickHouse types can be used in `Variant()`:
+
+- **Primitives**: `String`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `Bool`
+- **Arrays**: `Array(T)` where `T` is any supported type, including nested arrays
+- **JSON**: `JSON` for storing JSON objects
+
+### Reading VariantType data {#reading-varianttype-data}
+
+ClickHouse `JSON` and `Variant` columns are read as Spark `VariantType`:
+
+<Tabs>
 <Tab title="Python">
 
 ```python
-# Read JSON column as VariantType
-df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
+from pyspark.sql.functions import to_json
 
-# Access variant data
+# The data column is read as VariantType
+df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
 df.show()
 
-# Convert variant to JSON string for inspection
-from pyspark.sql.functions import to_json
+# Convert the variant to a JSON string for inspection
 df.select(
     "id",
     to_json("data").alias("data_json")
@@ -974,17 +1582,33 @@ df.select(
 ```
 
 </Tab>
+<Tab title="Scala">
+
+```java
+import org.apache.spark.sql.functions._
+
+// The data column is read as VariantType
+val df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
+df.show()
+
+// Convert the variant to a JSON string for inspection
+df.select(
+  col("id"),
+  to_json(col("data")).as("data_json")
+).show()
+```
+
+</Tab>
 <Tab title="Java">
 
 ```java
-// Read JSON column as VariantType
-Dataset<Row> df = spark.sql("SELECT id, data FROM clickhouse.default.json_table");
+import static org.apache.spark.sql.functions.*;
 
-// Access variant data
+// The data column is read as VariantType
+Dataset<Row> df = spark.sql("SELECT id, data FROM clickhouse.default.json_table");
 df.show();
 
-// Convert variant to JSON string for inspection
-import static org.apache.spark.sql.functions.*;
+// Convert the variant to a JSON string for inspection
 df.select(
     col("id"),
     to_json(col("data")).as("data_json")
@@ -994,53 +1618,59 @@ df.select(
 </Tab>
 </Tabs>
 
-### Writing VariantType Data {#writing-varianttype-data}
+### Reading JSON as strings {#read-format-configuration}
 
-You can write VariantType data to ClickHouse using either JSON or Variant column types:
+By default, `JSON` and `Variant` columns are read as `VariantType`. To read `JSON` columns as strings instead, set
+`spark.clickhouse.read.jsonAs` to `string`. `Variant` columns are always read as `VariantType`:
 
 <Tabs>
-<Tab title="Scala">
+<Tab title="Python">
 
-```scala
-import org.apache.spark.sql.functions._
+```python
+spark.conf.set("spark.clickhouse.read.jsonAs", "string")
 
-// Create DataFrame with JSON data
-val jsonData = Seq(
-  (1, """{"name": "Alice", "age": 30}"""),
-  (2, """{"name": "Bob", "age": 25}"""),
-  (3, """{"name": "Charlie", "city": "NYC"}""")
-).toDF("id", "json_string")
-
-// Parse JSON strings to VariantType
-val variantDF = jsonData.select(
-  col("id"),
-  parse_json(col("json_string")).as("data")
-)
-
-// Write to ClickHouse with JSON type (JSON objects only)
-variantDF.writeTo("clickhouse.default.user_data").create()
-
-// Or specify Variant with multiple types
-spark.sql("""
-  CREATE TABLE clickhouse.default.mixed_data (
-    id INT,
-    data VARIANT
-  ) USING clickhouse
-  TBLPROPERTIES (
-    'clickhouse.column.data.variant_types' = 'String, Int64, Bool, JSON',
-    'engine' = 'MergeTree()',
-    'order_by' = 'id'
-  )
-""")
+df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
+# The data column is now StringType and holds JSON strings
 ```
 
 </Tab>
+<Tab title="Scala">
+
+```java
+spark.conf.set("spark.clickhouse.read.jsonAs", "string")
+
+val df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
+// The data column is now StringType and holds JSON strings
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+spark.conf().set("spark.clickhouse.read.jsonAs", "string");
+
+Dataset<Row> df = spark.sql("SELECT id, data FROM clickhouse.default.json_table");
+// The data column is now StringType and holds JSON strings
+```
+
+</Tab>
+</Tabs>
+
+### Writing VariantType data {#writing-varianttype-data}
+
+Parse JSON strings into `VariantType` with `parse_json`, then write the DataFrame. If the connector creates the table,
+the `VariantType` column gets the `JSON` type, which accepts JSON objects only. To write to a `Variant` column, create
+the table first with the `variant_types` property, as shown in
+[Variant type with multiple types](#variant-type-multiple-types) and in the
+[complete workflow](#varianttype-example-workflow).
+
+<Tabs>
 <Tab title="Python">
 
 ```python
 from pyspark.sql.functions import parse_json
 
-# Create DataFrame with JSON data
+# Create a DataFrame with JSON strings
 json_data = [
     (1, '{"name": "Alice", "age": 30}'),
     (2, '{"name": "Bob", "age": 25}'),
@@ -1048,27 +1678,37 @@ json_data = [
 ]
 df = spark.createDataFrame(json_data, ["id", "json_string"])
 
-# Parse JSON strings to VariantType
+# Parse the JSON strings to VariantType
 variant_df = df.select(
     "id",
     parse_json("json_string").alias("data")
 )
 
-# Write to ClickHouse with JSON type
+# Create the table with a JSON column and write to it
 variant_df.writeTo("clickhouse.default.user_data").create()
+```
 
-# Or specify Variant with multiple types
-spark.sql("""
-  CREATE TABLE clickhouse.default.mixed_data (
-    id INT,
-    data VARIANT
-  ) USING clickhouse
-  TBLPROPERTIES (
-    'clickhouse.column.data.variant_types' = 'String, Int64, Bool, JSON',
-    'engine' = 'MergeTree()',
-    'order_by' = 'id'
-  )
-""")
+</Tab>
+<Tab title="Scala">
+
+```java
+import org.apache.spark.sql.functions._
+
+// Create a DataFrame with JSON strings
+val jsonData = Seq(
+  (1, """{"name": "Alice", "age": 30}"""),
+  (2, """{"name": "Bob", "age": 25}"""),
+  (3, """{"name": "Charlie", "city": "NYC"}""")
+).toDF("id", "json_string")
+
+// Parse the JSON strings to VariantType
+val variantDF = jsonData.select(
+  col("id"),
+  parse_json(col("json_string")).as("data")
+)
+
+// Create the table with a JSON column and write to it
+variantDF.writeTo("clickhouse.default.user_data").create()
 ```
 
 </Tab>
@@ -1077,7 +1717,7 @@ spark.sql("""
 ```java
 import static org.apache.spark.sql.functions.*;
 
-// Create DataFrame with JSON data
+// Create a DataFrame with JSON strings
 List<Row> jsonData = Arrays.asList(
     RowFactory.create(1, "{\"name\": \"Alice\", \"age\": 30}"),
     RowFactory.create(2, "{\"name\": \"Bob\", \"age\": 25}"),
@@ -1089,244 +1729,79 @@ StructType schema = new StructType(new StructField[]{
 });
 Dataset<Row> jsonDF = spark.createDataFrame(jsonData, schema);
 
-// Parse JSON strings to VariantType
+// Parse the JSON strings to VariantType
 Dataset<Row> variantDF = jsonDF.select(
     col("id"),
     parse_json(col("json_string")).as("data")
 );
 
-// Write to ClickHouse with JSON type (JSON objects only)
+// Create the table with a JSON column and write to it
 variantDF.writeTo("clickhouse.default.user_data").create();
-
-// Or specify Variant with multiple types
-spark.sql("CREATE TABLE clickhouse.default.mixed_data (" +
-    "id INT, " +
-    "data VARIANT" +
-    ") USING clickhouse " +
-    "TBLPROPERTIES (" +
-    "'clickhouse.column.data.variant_types' = 'String, Int64, Bool, JSON', " +
-    "'engine' = 'MergeTree()', " +
-    "'order_by' = 'id'" +
-    ")");
 ```
 
 </Tab>
 </Tabs>
 
-### Creating VariantType Tables with Spark SQL {#creating-varianttype-tables-spark-sql}
+### Write format support {#write-format-support}
 
-You can create VariantType tables using Spark SQL DDL:
+`VariantType` write support depends on the write format:
 
-```sql
--- Create table with JSON type (default)
-CREATE TABLE clickhouse.default.json_table (
-  id INT,
-  data VARIANT
-) USING clickhouse
-TBLPROPERTIES (
-  'engine' = 'MergeTree()',
-  'order_by' = 'id'
-)
-```
+| Format | Support | Notes |
+|--------|---------|-------|
+| JSON | ✅ Full | Supports both `JSON` and `Variant` types. Recommended for `VariantType` data |
+| Arrow | ⚠️ Partial | Supports writing to the ClickHouse `JSON` type. Writes to a ClickHouse `Variant` column succeed, but every value is stored as the `String` variant. Full support is pending resolution of https://github.com/ClickHouse/ClickHouse/issues/92752 |
 
-```sql
--- Create table with Variant type supporting multiple types
-CREATE TABLE clickhouse.default.flexible_data (
-  id INT,
-  data VARIANT
-) USING clickhouse
-TBLPROPERTIES (
-  'clickhouse.column.data.variant_types' = 'String, Int64, Float64, Bool, Array(String), JSON',
-  'engine' = 'MergeTree()',
-  'order_by' = 'id'
-)
-```
-
-### Configuring Variant Types {#configuring-variant-types}
-
-When creating tables with VariantType columns, you can specify which ClickHouse types to use:
-
-#### JSON Type (Default) {#json-type-default}
-
-If no `variant_types` property is specified, the column defaults to ClickHouse's `JSON` type, which only accepts JSON objects:
-
-```sql
-CREATE TABLE clickhouse.default.json_table (
-  id INT,
-  data VARIANT
-) USING clickhouse
-TBLPROPERTIES (
-  'engine' = 'MergeTree()',
-  'order_by' = 'id'
-)
-```
-
-This creates the following ClickHouse query:
-
-```sql
-CREATE TABLE json_table (id Int32, data JSON) ENGINE = MergeTree() ORDER BY id
-```
-
-#### Variant Type with Multiple Types {#variant-type-multiple-types}
-
-To support primitives, arrays, and JSON objects, specify the types in the `variant_types` property:
-
-```sql
-CREATE TABLE clickhouse.default.flexible_data (
-  id INT,
-  data VARIANT
-) USING clickhouse
-TBLPROPERTIES (
-  'clickhouse.column.data.variant_types' = 'String, Int64, Float64, Bool, Array(String), JSON',
-  'engine' = 'MergeTree()',
-  'order_by' = 'id'
-)
-```
-
-This creates the following ClickHouse query:
-
-```sql
-CREATE TABLE flexible_data (
-  id Int32, 
-  data Variant(String, Int64, Float64, Bool, Array(String), JSON)
-) ENGINE = MergeTree() ORDER BY id
-```
-
-### Supported Variant Types {#supported-variant-types}
-
-The following ClickHouse types can be used in `Variant()`:
-
-- **Primitives**: `String`, `Int8`, `Int16`, `Int32`, `Int64`, `UInt8`, `UInt16`, `UInt32`, `UInt64`, `Float32`, `Float64`, `Bool`
-- **Arrays**: `Array(T)` where T is any supported type, including nested arrays
-- **JSON**: `JSON` for storing JSON objects
-
-### Read Format Configuration {#read-format-configuration}
-
-By default, JSON and Variant columns are read as `VariantType`. You can override this behavior to read them as strings:
+To write to a ClickHouse `Variant` column, switch to the JSON format:
 
 <Tabs>
-<Tab title="Scala">
-
-```scala
-// Read JSON/Variant as strings instead of VariantType
-spark.conf.set("spark.clickhouse.read.jsonAs", "string")
-
-val df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
-// data column will be StringType containing JSON strings
-```
-
-</Tab>
 <Tab title="Python">
 
 ```python
-# Read JSON/Variant as strings instead of VariantType
-spark.conf.set("spark.clickhouse.read.jsonAs", "string")
+spark.conf.set("spark.clickhouse.write.format", "json")
+```
 
-df = spark.sql("SELECT id, data FROM clickhouse.default.json_table")
-# data column will be StringType containing JSON strings
+</Tab>
+<Tab title="Scala">
+
+```java
+spark.conf.set("spark.clickhouse.write.format", "json")
 ```
 
 </Tab>
 <Tab title="Java">
 
 ```java
-// Read JSON/Variant as strings instead of VariantType
-spark.conf().set("spark.clickhouse.read.jsonAs", "string");
-
-Dataset<Row> df = spark.sql("SELECT id, data FROM clickhouse.default.json_table");
-// data column will be StringType containing JSON strings
+spark.conf().set("spark.clickhouse.write.format", "json");
 ```
 
 </Tab>
 </Tabs>
 
-### Write Format Support {#write-format-support}
+### Best practices {#varianttype-best-practices}
 
-VariantType write support varies by format:
+1. **Use the JSON type for JSON-only data.** If you store only JSON objects, use the default `JSON` type (no
+   `variant_types` property).
+2. **List types explicitly.** With `Variant()`, list every type you plan to store.
+3. **Use the JSON format for writes.** It's the recommended write format for `VariantType` data, for better
+   compatibility.
+4. **Consider query patterns.** The `JSON` and `Variant` types support ClickHouse's JSON path queries for efficient
+   filtering.
+5. **Add type hints for performance.** When you know the type of some JSON paths, declare them with the `json_hints`
+   property (see [JSON type hints](#json-type-hints)) so ClickHouse stores them as typed subcolumns.
 
-| Format | Support | Notes |
-|--------|---------|-------|
-| JSON | ✅ Full | Supports both `JSON` and `Variant` types. Recommended for VariantType data |
-| Arrow | ⚠️ Partial | Supports writing to ClickHouse `JSON` type. Doesn't support ClickHouse `Variant` type. Full support is pending resolution of https://github.com/ClickHouse/ClickHouse/issues/92752 |
-
-Configure the write format:
-
-```scala
-spark.conf.set("spark.clickhouse.write.format", "json")  // Recommended for Variant types
-```
-
-<Tip>
-If you need to write to a ClickHouse `Variant` type, use JSON format. Arrow format only supports writing to `JSON` type.
-</Tip>
-
-### Best Practices {#varianttype-best-practices}
-
-1. **Use JSON type for JSON-only data**: If you only store JSON objects, use the default JSON type (no `variant_types` property)
-2. **Specify types explicitly**: When using `Variant()`, explicitly list all types you plan to store
-3. **Use JSON format for writes**: JSON format is recommended for VariantType data for better compatibility
-4. **Consider query patterns**: JSON/Variant types support ClickHouse's JSON path queries for efficient filtering
-5. **Column hints for performance**: When using JSON fields in ClickHouse, adding column hints improves query performance. Currently, adding column hints via Spark isn't supported. See [GitHub issue #497](https://github.com/ClickHouse/spark-clickhouse-connector/issues/497) for tracking this feature.
-
-### Example: Complete Workflow {#varianttype-example-workflow}
+### Example: complete workflow {#varianttype-example-workflow}
 
 <Tabs>
-<Tab title="Scala">
-
-```scala
-import org.apache.spark.sql.functions._
-
-// Create table with Variant column
-spark.sql("""
-  CREATE TABLE clickhouse.default.events (
-    event_id BIGINT,
-    event_time TIMESTAMP,
-    event_data VARIANT
-  ) USING clickhouse
-  TBLPROPERTIES (
-    'clickhouse.column.event_data.variant_types' = 'String, Int64, Bool, JSON',
-    'engine' = 'MergeTree()',
-    'order_by' = 'event_time'
-  )
-""")
-
-// Prepare data with mixed types
-val events = Seq(
-  (1L, "2024-01-01 10:00:00", """{"action": "login", "user_id": 123}"""),
-  (2L, "2024-01-01 10:05:00", """{"action": "purchase", "amount": 99.99}"""),
-  (3L, "2024-01-01 10:10:00", """{"action": "logout", "duration": 600}""")
-).toDF("event_id", "event_time", "json_data")
-
-// Convert to VariantType and write
-val variantEvents = events.select(
-  col("event_id"),
-  to_timestamp(col("event_time")).as("event_time"),
-  parse_json(col("json_data")).as("event_data")
-)
-
-variantEvents.writeTo("clickhouse.default.events").append()
-
-// Read and query
-val result = spark.sql("""
-  SELECT event_id, event_time, event_data
-  FROM clickhouse.default.events
-  WHERE event_time >= '2024-01-01'
-  ORDER BY event_time
-""")
-
-result.show(false)
-```
-
-</Tab>
 <Tab title="Python">
 
 ```python
 from pyspark.sql.functions import parse_json, to_timestamp
 
-# Create table with Variant column
+# Create a table with a Variant column
 spark.sql("""
   CREATE TABLE clickhouse.default.events (
     event_id BIGINT,
-    event_time TIMESTAMP,
+    event_time TIMESTAMP NOT NULL,
     event_data VARIANT
   ) USING clickhouse
   TBLPROPERTIES (
@@ -1365,15 +1840,62 @@ result.show(truncate=False)
 ```
 
 </Tab>
+<Tab title="Scala">
+
+```java
+import org.apache.spark.sql.functions._
+
+// Create a table with a Variant column
+spark.sql("""
+  CREATE TABLE clickhouse.default.events (
+    event_id BIGINT,
+    event_time TIMESTAMP NOT NULL,
+    event_data VARIANT
+  ) USING clickhouse
+  TBLPROPERTIES (
+    'clickhouse.column.event_data.variant_types' = 'String, Int64, Bool, JSON',
+    'engine' = 'MergeTree()',
+    'order_by' = 'event_time'
+  )
+""")
+
+// Prepare data with mixed types
+val events = Seq(
+  (1L, "2024-01-01 10:00:00", """{"action": "login", "user_id": 123}"""),
+  (2L, "2024-01-01 10:05:00", """{"action": "purchase", "amount": 99.99}"""),
+  (3L, "2024-01-01 10:10:00", """{"action": "logout", "duration": 600}""")
+).toDF("event_id", "event_time", "json_data")
+
+// Convert to VariantType and write
+val variantEvents = events.select(
+  col("event_id"),
+  to_timestamp(col("event_time")).as("event_time"),
+  parse_json(col("json_data")).as("event_data")
+)
+
+variantEvents.writeTo("clickhouse.default.events").append()
+
+// Read and query
+val result = spark.sql("""
+  SELECT event_id, event_time, event_data
+  FROM clickhouse.default.events
+  WHERE event_time >= '2024-01-01'
+  ORDER BY event_time
+""")
+
+result.show(false)
+```
+
+</Tab>
 <Tab title="Java">
 
 ```java
 import static org.apache.spark.sql.functions.*;
 
-// Create table with Variant column
+// Create a table with a Variant column
 spark.sql("CREATE TABLE clickhouse.default.events (" +
     "event_id BIGINT, " +
-    "event_time TIMESTAMP, " +
+    "event_time TIMESTAMP NOT NULL, " +
     "event_data VARIANT" +
     ") USING clickhouse " +
     "TBLPROPERTIES (" +
@@ -1416,135 +1938,543 @@ result.show(false);
 </Tab>
 </Tabs>
 
-## Configurations {#configurations}
+## Supported data formats {#supported-formats}
 
-The following are the adjustable configurations available in the connector.
+The connector exchanges data with ClickHouse in the following wire formats. The read and write formats are configured
+separately, and their names aren't symmetric: `binary` is read-only and `arrow` is write-only.
+
+| Direction | Configuration | Value | ClickHouse format | Notes |
+|---|---|---|---|---|
+| Read | `spark.clickhouse.read.format` | `json` (default) | `JSONCompactEachRowWithNamesAndTypes` | Widest compatibility. Maps can be read only with `String` keys |
+| Read | `spark.clickhouse.read.format` | `binary` | `RowBinaryWithNamesAndTypes` | Faster for large reads, but can fail in 0.11.0. See [Limitations](#limitations) |
+| Write | `spark.clickhouse.write.format` | `arrow` (default) | `ArrowStream` | Faster than JSON for most data types. Stores every value written to a ClickHouse `Variant` column as a `String` |
+| Write | `spark.clickhouse.write.format` | `json` | `JSONEachRow` | Recommended for `VariantType` data |
+
+`spark.clickhouse.read.compression.codec` and `spark.clickhouse.write.compression.codec` currently have no effect: the
+ClickHouse Java client handles compression itself.
+
+## Limitations {#limitations}
+
+**Writes**
+
+- **No partition overwrite.** Neither API supports partition-level overwrite (for example, `overwrite` mode with
+  `partitionBy`). `overwrite` truncates the whole table. See [Write modes](#writing-modes).
+- **TableProvider API DDL is limited** to automatic table creation. Use the Catalog API for `CREATE`, `DROP` and
+  `ALTER`.
+- **The Catalog API doesn't add `allow_nullable_key`** for nullable `ORDER BY` columns; the TableProvider API does. See
+  [Table creation options](#table-creation-options).
+- **`spark.clickhouse.write.repartitionNum` works only on tables with partition or sharding keys.** On other tables a
+  value greater than 0 fails the write. See [Write parallelism](#write-parallelism).
+- **Inserts have no connector-level timeout.** A stalled insert can hang unless you set `option.socket_timeout`. See
+  [Timeout configuration](#timeout-configuration).
+- **Complex partition and sharding expressions** such as `cityHash64(col_1, col_2)` can't be evaluated by Spark. By
+  default they're ignored with a warning. With `spark.clickhouse.write.distributed.convertLocal=true`, an unsupported
+  sharding key fails the write by default. See
+  [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding).
+- **Spark SQL executes one statement at a time.**
+- **`INSERT INTO ... VALUES` fails** with `Unable to resolve <column> given [col1, col2, ...]`, because the inline
+  values have no column names. Use `INSERT INTO ... SELECT` with column aliases, or the DataFrame API.
+
+**Reads and push-down**
+
+- **A table without `PARTITION BY`, or a view, is read in a single Spark task.** See
+  [Read parallelism](#read-parallelism).
+- **Joins aren't pushed down.** Each side of a join is read from ClickHouse separately and Spark joins the results.
+- **Projections aren't pushed down beyond column pruning.** Expressions in the select list are evaluated in Spark.
+- **Aggregation push-down covers `SUM`, `COUNT`, `MIN` and `MAX`** only.
+- **Top-N push-down is all-or-nothing**, and on Spark 3.3 only bare column sort keys are pushed down. See
+  [Push-down operations](#push-down-operations).
+- **`spark.clickhouse.read.settings` can't be set per read** with a DataFrame `.option()`. See
+  [Settings for reads or writes only](#query-settings-tableprovider-api).
+- **The `binary` read format can fail in 0.11.0.** On Spark 3.x, binary reads can fail with `NoSuchMethodError` for
+  `ImmutableMap$Builder.buildKeepingLast` (a Guava version conflict with Spark's own Guava). On Spark 4.x, binary reads
+  of `JSON` and `Variant` columns fail with `NoSuchMethodError` for `VariantBuilder.parseJson`. Test it with your Spark
+  version and columns before switching from `json`.
+- **The compression codec configurations have no effect.** See [Supported data formats](#supported-formats).
+
+**Data types**
+
+- **Unsupported types**: `Object`, `Nested`, `Point`, `Polygon`, `MultiPolygon`, `Ring`, `IntervalQuarter`,
+  `IntervalWeek`, `Decimal256`, `AggregateFunction` and `SimpleAggregateFunction`. Tables that contain them can still
+  be used, see [Columns with unsupported types](#unsupported-column-types).
+- **Map keys**: with the default `json` read format, only maps with `String` keys can be read; reading a map with other
+  key types fails. Keys can't be nullable. When the connector creates a table, map keys are limited to `StringType`.
+- **Decimals**: precision and scale are supported up to `Decimal128`.
+- **Timestamps**: tables created by the connector use `DateTime`, which has second precision.
+- **`VariantType` needs Spark 4.x and ClickHouse 25.3+.** On Spark 3.x, `JSON` columns map to `StringType` but their
+  values are read as empty strings in 0.11.0, and `Variant` columns aren't supported.
+- **The ClickHouse `JSON` type stores JSON objects only.** Use a `Variant` column for primitives and arrays.
+- **Arrow writes to a ClickHouse `Variant` column store every value as a `String`.** Use the `json` write format. See
+  [Write format support](#write-format-support).
+- **64-bit integers inside `Variant` and `JSON` columns can come back as strings.** See
+  [Variant integers come back as quoted strings](#troubleshooting-variant-integer-roundtrip).
+
+**Environment**
+
+- **Distributed tables**: by default every shard hostname must be reachable from Spark. See
+  [Working with Distributed tables](#working-with-distributed-tables).
+- **Databricks with Unity Catalog** blocks Spark catalog registration, so only the TableProvider API works there. See
+  [Databricks](/integrations/connectors/data-ingestion/apache-spark/databricks).
+
+## Performance tuning {#performance-tuning}
+
+### Read performance {#read-performance}
+
+| Tuning | Configuration | Notes |
+|---|---|---|
+| **Use the binary read format** | `spark.clickhouse.read.format=binary` | Binary (`RowBinaryWithNamesAndTypes`) is faster than JSON for large reads. The default is `json` for wider compatibility. Binary reads can fail in 0.11.0, see [Limitations](#limitations); test with your Spark version and columns before switching. |
+| **Column pruning** | Use explicit `SELECT col1, col2` | Avoid `SELECT *`; the connector pushes column selection to ClickHouse. |
+| **Filter push-down** | Keep `WHERE` clauses on native ClickHouse types | String, numeric, and DateTime filters are pushed down. Complex expressions are evaluated in Spark. |
+| **Avoid many small partitions** | A coarse `PARTITION BY`, for example by month | Each ClickHouse partition becomes one Spark task and one query, even when the `WHERE` clause excludes every row in it, and each task has a fixed cost. In our read benchmark, a filter that matched 1 of 512 partitions still ran 512 tasks. |
+| **Parallel reads across shards** | `spark.clickhouse.read.distributed.convertLocal=true` (default) | Enables one Spark task per shard partition. Make sure all shard hosts are accessible. |
+
+### Write performance {#write-performance}
+
+| Tuning | Configuration | Notes |
+|---|---|---|
+| **Match write concurrency to the server** | Executors × cores, or the number of DataFrame partitions | Every running write task inserts at the same time, and each insert creates a part that ClickHouse has to merge. Too many concurrent tasks is the most common cause of `MEMORY_LIMIT_EXCEEDED` errors. See [Lessons from load testing](#load-testing-lessons). |
+| **Tune the batch size** | `spark.clickhouse.write.batchSize` | The default is 10,000. Larger batches mean fewer inserts and fewer parts, up to a point: ClickHouse holds each batch in memory while it inserts it. 50,000 to 100,000 is a good range to start from. |
+| **Arrow write format** | `spark.clickhouse.write.format=arrow` (default) | Arrow is faster than JSON for most data types. On Spark 4.x the Arrow writer handles `VariantType` columns via an internal JSON-string conversion, but stores every value written to a ClickHouse `Variant` column as a `String`; use `json` to write to `Variant` columns. |
+| **Repartition by partition** | `spark.clickhouse.write.repartitionByPartition=true` (default) | Groups rows by partition before writing, which reduces the number of parts created. |
+| **Bound stalled inserts** | `option.socket_timeout` | Inserts have no connector-level timeout. Set a socket timeout so an insert the server never answers fails and is retried instead of hanging the job. See [Timeout configuration](#timeout-configuration). |
+
+### Lessons from load testing {#load-testing-lessons}
+
+We run a recurring write benchmark that loads about 100 million rows of the ClickBench dataset from Amazon EMR into a
+ClickHouse Cloud service with about 13 GB of memory. These are the lessons that apply to most bulk loads:
+
+1. **Concurrency matters more than batch size.** With 32 write tasks running at once, the service sat at its memory
+   limit and inserts failed with `MEMORY_LIMIT_EXCEEDED` (code 241) at every batch size we tried, from 20,000 to
+   100,000 rows. Smaller batches only moved the memory from inserts to background merges. With 16 tasks, peak memory
+   dropped to about 9 GB and the errors stopped. If you see code 241, run fewer write tasks at once, or give ClickHouse
+   more memory, before you lower the batch size.
+2. **Bigger batches help, up to a point.** With 16 tasks, raising the batch size from 50,000 to 100,000 rows raised
+   throughput by about 13% with no increase in peak server memory. At 200,000 rows, memory spikes caused failed tasks
+   and duplicate rows. Raise the batch size only while code 241 errors stay at zero.
+3. **A failed write task can leave duplicate rows.** The connector retries a batch that fails with one of
+   `spark.clickhouse.write.retryableErrorCodes` (default `241`) up to `spark.clickhouse.write.maxRetry` times (default
+   `3`), `spark.clickhouse.write.retryInterval` apart (default `10s`). When the retries run out, the task fails and
+   Spark runs it again. The batches the failed attempt already inserted aren't rolled back, so the new attempt inserts
+   them a second time. Insert deduplication (on by default for replicated tables and in ClickHouse Cloud) drops a
+   re-sent block only if it's identical to the first one, and the new attempt can split rows into blocks differently,
+   so some duplicates can remain. Prevent the failures (lessons 1 and 2), and if you need exactly-once results, write to
+   a `ReplacingMergeTree` table or compare row counts after the load.
+4. **Set a socket timeout.** On one test service, about 1% of inserts stalled on the server for around 10 minutes. A
+   load balancer then dropped the idle connection, and with the default `socket_timeout` of `0` the write tasks waited
+   forever. Setting `option.socket_timeout` to `300000` (5 minutes) made those tasks fail and Spark retried them. Pick
+   a value above your slowest normal insert.
+5. **Repeat a test before you trust it.** A configuration close to the memory limit can pass once and fail on the next
+   run: our 200,000-row batch passed its first run and produced duplicate rows on the second. Server restarts and
+   upgrades also shifted our throughput by up to 20% with no change on the Spark side.
+
+### Recommended starting configuration for bulk loads {#bulk-load-config}
+
+Set the catalog's socket timeout when you create the Spark session, in `spark-defaults.conf` or with `--conf`:
+
+```text
+spark.sql.catalog.clickhouse.option.socket_timeout   300000
+```
+
+Then set the write configuration in the session:
+
+<Tabs>
+<Tab title="Python">
+
+```python
+spark.conf.set("spark.clickhouse.write.batchSize", "100000")
+spark.conf.set("spark.clickhouse.write.format", "arrow")
+spark.conf.set("spark.clickhouse.write.repartitionByPartition", "true")
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+spark.conf.set("spark.clickhouse.write.batchSize", "100000")
+spark.conf.set("spark.clickhouse.write.format", "arrow")
+spark.conf.set("spark.clickhouse.write.repartitionByPartition", "true")
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+spark.conf().set("spark.clickhouse.write.batchSize", "100000");
+spark.conf().set("spark.clickhouse.write.format", "arrow");
+spark.conf().set("spark.clickhouse.write.repartitionByPartition", "true");
+```
+
+</Tab>
+</Tabs>
+
+Start with fewer concurrent write tasks than you think you need, then add more while the server's memory stays below
+its limit.
+
+## Troubleshooting {#troubleshooting}
+
+### Reads and writes fail with "Invalid LZ4 magic byte" {#troubleshooting-lz4-magic-byte}
+
+**Symptom**: Reads against ClickHouse 26.9 or later fail with `Invalid LZ4 magic byte`. Writes fail too, because the
+metadata queries the write path runs first fail the same way.
+
+**Cause**: From 26.9, ClickHouse compresses responses with ZSTD by default. Connector versions up to 0.10.2 bundle
+ClickHouse Java client 0.9.5, which only decodes LZ4.
+
+**Fix**: Upgrade to connector 0.11.0 or later, which bundles a Java client that decodes ZSTD.
+
+### Writes fail with "OutOfMemoryError: Java heap space" {#troubleshooting-write-oom}
+
+**Symptom**: A write fails with `java.lang.OutOfMemoryError: Java heap space`, often in local mode or on executors with
+many cores.
+
+**Cause**: Each write task allocates a 64 MB buffer up front, so the heap needs room for 64 MB per concurrently running
+write task, plus the batch being serialized.
+
+**Fix**: Give the driver (local mode) or executors more memory (`spark.driver.memory`, `spark.executor.memory`), or run
+fewer write tasks at once, for example with fewer cores per executor or fewer partitions.
+
+---
+
+### Cannot connect to shard hostname {#troubleshooting-shard-hostname}
+
+**Symptom**: Reads or writes fail with connection errors that reference shard hostnames other than the coordinator
+node.
+
+**Cause**: The connector reads the cluster topology from `system.clusters` and connects directly to each shard. If the
+shard hostnames are internal cluster DNS names that Spark executors can't resolve, the connections fail.
+
+**Fix**:
+- Configure DNS so that Spark executors can resolve all shard hostnames.
+- Alternatively, use coordinator-only routing (less parallelism):
+  ```text
+  spark.clickhouse.read.distributed.convertLocal   false
+  spark.clickhouse.write.distributed.useClusterNodes  false
+  ```
+
+### Write fails with unsupported partition expression {#troubleshooting-partition-expression}
+
+**Symptom**: `AnalysisException` referencing an unsupported transform (for example `months(key)`) when writing to a
+table with `PARTITION BY toYYYYMM(key)`.
+
+**Cause**: Spark can't evaluate complex ClickHouse partition expressions as partitioning transforms.
+
+**Fix**: Keep `spark.clickhouse.ignoreUnsupportedTransform=true` (the default); this error appears when it's set to `false`. The connector logs a warning and skips
+the partition-level clustering requirement. ClickHouse still handles routing correctly when writing to the
+`Distributed` table.
+
+<Warning>
+If you also have `spark.clickhouse.write.distributed.convertLocal=true`, ignoring unsupported sharding keys can cause
+incorrect data distribution. In that case, either use a supported sharding key, or set
+`spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding=true` only if you have verified your data
+distribution: rows may be written to the wrong shard, causing data skew or incorrect query results when querying shards
+directly.
+</Warning>
+
+### Variant integers come back as quoted strings {#troubleshooting-variant-integer-roundtrip}
+
+**Symptom**: 64-bit integer values inside a `VariantType` or `JSON` column come back as **string-typed** entries: Spark
+reads the value as a string, not a number. Reading a Variant whose `v` path holds `1` returns the string `"1"` (JSON
+form: `{"v":"1"}`) instead of the number `1`. This happens regardless of the write format: both `arrow` and `json`
+writes are affected. Floats, strings, and booleans are unaffected.
+
+**Cause**: This is read-side behavior, not a write-path bug. The connector reads `Variant` and `JSON` columns using a
+JSON format, and integers stored inside are held as 64-bit integers. ClickHouse's
+`output_format_json_quote_64bit_integers` setting controls whether 64-bit integers are wrapped in quotes in JSON
+output. When it is `1`, they're emitted as quoted strings and the connector rebuilds them as string-typed entries.
+
+**Fix**: Pick one:
+- Disable integer quoting on reads:
+  ```text
+  spark.clickhouse.read.settings=output_format_json_quote_64bit_integers=0
+  ```
+- Declare typed JSON paths in ClickHouse, for example `data JSON(v Int8)`. A non-64-bit typed path isn't subject to the
+  quoting setting.
+
+### Arrow writes fail with "Arrow buffer too small" {#troubleshooting-arrow-empty-offsets}
+
+**Symptom**: Writes with the default `arrow` format fail with
+`Code: 117 ... Arrow buffer too small for column '...': 0 bytes available, 4 required`. It happens when a batch holds
+only empty arrays or maps in a column, for example `Array(String)`, `Map(String, ...)` or `Array(Array(...))`.
+
+**Cause**: The Arrow library bundled with Spark sends an empty buffer for an all-empty array or map column. Some
+ClickHouse releases reject that buffer.
+
+**Fix**: Upgrade ClickHouse to a patch release that includes
+[#107764](https://github.com/ClickHouse/ClickHouse/pull/107764) and
+[#111101](https://github.com/ClickHouse/ClickHouse/pull/111101), both backported to 25.8 and 26.3 and later. Until then,
+set `spark.clickhouse.write.format=json`, or write `NULL` instead of an empty array to a nullable column.
+
+### Other problems {#troubleshooting-other}
+
+| Problem | See |
+|---|---|
+| A read is aborted after 60 seconds, or an insert hangs or ends with "Broken pipe" | [Timeout configuration](#timeout-configuration) |
+| `Too many parts` errors | [Write performance](#write-performance) and the batch metrics in [Write metrics](#write-metrics) |
+| `NoSuchMethodError` with the `binary` read format | [Limitations](#limitations) |
+| A write fails with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION` | [Write parallelism](#write-parallelism) |
+| A table setting passed as `option.<key>` has no effect | [Table settings](#configuring-clickhouse-options) |
+
+## Monitoring {#monitoring}
+
+### Write metrics {#write-metrics}
+
+The connector reports custom metrics for every write. They're shown in the Spark UI, on the SQL tab for the write's
+query:
+
+| Metric | Description |
+|---|---|
+| number of output rows | Rows written to ClickHouse |
+| written output | Bytes written |
+| total time of serialization | Time spent serializing rows into the write format |
+| total time of writing | Time spent sending inserts to ClickHouse |
+| total batch writes to ClickHouse | Number of inserts (flushed batches). Since 0.10.1 |
+| failed write attempts to ClickHouse | Insert attempts that failed, including ones that were retried. Since 0.10.1 |
+| min / max batch size written (rows) | Smallest and largest flushed batch. Since 0.10.1 |
+| batches 0-25% … 75-100% of configured batch size | How full the flushed batches were relative to `spark.clickhouse.write.batchSize`. Many small batches mean many small inserts, and can cause `Too many parts` errors. Since 0.10.1 |
+| clients connected to ClickHouse | ClickHouse clients the write tasks opened. Since 0.10.1 |
+
+Reads report the number of blocks and the data size read.
+
+### Anonymous usage statistics {#anonymous-usage-statistics}
+
+Since 0.11.0, the connector sends a lightweight, anonymous usage event to ClickHouse when Spark plans a read from
+ClickHouse or executes a write to it, at most one read and one write event per table per Spark application.
+
+The event carries only:
+
+- the connector, ClickHouse Java client, ClickHouse server, Spark and Java versions, and the OS name
+- coarse runtime facts (platform, table engine, wire format, `convertLocal` setting, test-run and streaming flags)
+- a one-way hash of the Spark application name
+- a truncated random table UUID
+
+It never carries data, names, hostnames or credentials. Events are sent asynchronously and best-effort, so they can't
+fail or slow down a job.
+
+To opt out, set either of the following:
+
+```text
+spark.clickhouse.sendAnonymousUsageStats   false
+```
+
+```bash
+export DO_NOT_TRACK=1
+```
+
+## Push-down operations {#push-down-operations}
+
+The connector implements the Spark DataSource V2 push-down interfaces. The operations below are translated into SQL and
+run on the ClickHouse server instead of in Spark memory, which reduces the data transferred.
+
+| Push-down type | Spark interface | What gets pushed |
+|---|---|---|
+| **Column pruning** | `SupportsPushDownRequiredColumns` | Only the columns the query selects are fetched from ClickHouse. `SELECT col1, col2` avoids transferring all columns. |
+| **Filter predicates** | `SupportsPushDownFilters` | `WHERE` conditions using standard comparison operators, `IN`, `IS NULL`, `LIKE`, etc. Unsupported expressions fall back to Spark-side evaluation. |
+| **Limit** | `SupportsPushDownLimit` | `LIMIT N` is sent to ClickHouse, which prevents full table scans for small result sets. |
+| **Top-N** | `SupportsPushDownTopN` | `ORDER BY ... LIMIT N` is sent to ClickHouse. Controlled by `spark.clickhouse.read.pushdown.topN` (default `true`). See below. |
+| **Aggregations** | `SupportsPushDownAggregates` | `GROUP BY` + aggregate functions (`SUM`, `COUNT`, `MIN`, `MAX`, and `AVG`, which Spark splits into `SUM` and `COUNT`) are executed in ClickHouse, one partial result per Spark task. |
+| **Runtime filters** | `SupportsRuntimeFiltering` | Lets Spark plan dynamic filters from joins on the scan. Off by default; see below. |
+
+**Top-N.** Each input partition runs its own local top-N, and Spark performs a final global merge across partitions.
+Push-down is all-or-nothing: if any sort key can't be translated to ClickHouse (for example multi-part column
+references, arbitrary scalar expressions, or unregistered functions), the entire top-N is left for Spark to evaluate.
+On Spark 3.3 only bare column sort keys are pushed down.
+
+**Runtime filters.** Enable them with:
+
+```text
+spark.clickhouse.read.runtimeFilter.enabled   true
+```
+
+Spark adds a runtime filter only when it estimates a benefit, and it often replaces the filter with `true` at
+execution. In our tests with 0.11.0, the runtime filters Spark planned didn't appear in the SQL sent to ClickHouse, so
+don't count on this setting to reduce the data fetched. Check `system.query_log` to see what your queries actually
+send.
+
+**Not pushed down.** Joins, and select-list expressions other than plain column references, always run in Spark.
 
 <Note>
-**Using Configurations**: These are Spark-level configuration options that apply to both Catalog API and TableProvider API. They can be set in two ways:
-
-1. **Global Spark configuration** (applies to all operations):
-   ```python
-   spark.conf.set("spark.clickhouse.write.batchSize", "20000")
-   spark.conf.set("spark.clickhouse.write.compression.codec", "lz4")
-   ```
-
-2. **Per-operation override** (TableProvider API only - can override global settings):
-   ```python
-   df.write \
-       .format("clickhouse") \
-       .option("host", "your-host") \
-       .option("database", "default") \
-       .option("table", "my_table") \
-       .option("spark.clickhouse.write.batchSize", "20000") \
-       .option("spark.clickhouse.write.compression.codec", "lz4") \
-       .mode("append") \
-       .save()
-   ```
-
-Alternatively, set them in `spark-defaults.conf` or when creating the Spark session.
+Complex filter expressions that Spark can't compile to SQL (for example user-defined functions or unsupported
+predicates) are **not** pushed down. They're returned to Spark and evaluated in memory after the data is fetched. Use
+`EXPLAIN` in Spark to see which filters were pushed down.
 </Note>
 
-<br/>
+## Connector parallelism {#connector-parallelism}
 
-| Key                                                | Default                                                | Description                                                                                                                                                                                                                                                                                                                                                                                                     | Since |
-|----------------------------------------------------|--------------------------------------------------------|-----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------|-------|
-| spark.clickhouse.ignoreUnsupportedTransform        | true                                                   | ClickHouse supports using complex expressions as sharding keys or partition values, e.g. `cityHash64(col_1, col_2)`, and those can not be supported by Spark now. If `true`, ignore the unsupported expressions and log a warning, otherwise fail fast w/ an exception. **Warning**: When `spark.clickhouse.write.distributed.convertLocal=true`, ignoring unsupported sharding keys may corrupt the data. The connector validates this and throws an error by default. To allow it, explicitly set `spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding=true`. | 0.4.0 |
-| spark.clickhouse.read.compression.codec            | lz4                                                    | The codec used to decompress data for reading. Supported codecs: none, lz4.                                                                                                                                                                                                                                                                                                                                     | 0.5.0 |
-| spark.clickhouse.read.distributed.convertLocal     | true                                                   | When reading Distributed table, read local table instead of itself. If `true`, ignore `spark.clickhouse.read.distributed.useClusterNodes`.                                                                                                                                                                                                                                                                      | 0.1.0 |
-| spark.clickhouse.read.fixedStringAs                | binary                                                 | Read ClickHouse FixedString type as the specified Spark data type. Supported types: binary, string                                                                                                                                                                                                                                                                                                              | 0.8.0 |
-| spark.clickhouse.read.format                       | json                                                   | Serialize format for reading. Supported formats: json, binary                                                                                                                                                                                                                                                                                                                                                   | 0.6.0 |
-| spark.clickhouse.read.runtimeFilter.enabled        | false                                                  | Enable runtime filter for reading.                                                                                                                                                                                                                                                                                                                                                                              | 0.8.0 |
-| spark.clickhouse.read.splitByPartitionId           | true                                                   | If `true`, construct input partition filter by virtual column `_partition_id`, instead of partition value. There are known issues with assembling SQL predicates by partition value. This feature requires ClickHouse Server v21.6+                                                                                                                                                                             | 0.4.0 |
-| spark.clickhouse.useNullableQuerySchema            | false                                                  | If `true`, mark all the fields of the query schema as nullable when executing `CREATE/REPLACE TABLE ... AS SELECT ...` on creating the table. Note, this configuration requires SPARK-43390(available in Spark 3.5), w/o this patch, it always acts as `true`.                                                                                                                                                  | 0.8.0 |
-| spark.clickhouse.write.batchSize                   | 10000                                                  | The number of records per batch on writing to ClickHouse.                                                                                                                                                                                                                                                                                                                                                       | 0.1.0 |
-| spark.clickhouse.write.compression.codec           | lz4                                                    | The codec used to compress data for writing. Supported codecs: none, lz4.                                                                                                                                                                                                                                                                                                                                       | 0.3.0 |
-| spark.clickhouse.write.distributed.convertLocal    | false                                                  | When writing Distributed table, write local table instead of itself. If `true`, ignore `spark.clickhouse.write.distributed.useClusterNodes`. This bypasses ClickHouse's native routing, requiring Spark to evaluate the sharding key. When using unsupported sharding expressions, set `spark.clickhouse.ignoreUnsupportedTransform` to `false` to prevent silent data distribution errors. | 0.1.0 |
-| spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding | false                                                  | Allow writing to Distributed tables with `convertLocal=true` and `ignoreUnsupportedTransform=true` when the sharding key is unsupported. This is dangerous and may cause data corruption due to incorrect sharding. When set to `true`, you must ensure that your data is properly sorted/sharded before writing, as Spark can't evaluate the unsupported sharding expression. Only set to `true` if you understand the risks and have verified your data distribution. By default, this combination will throw an error to prevent silent data corruption. | 0.10.0 |
-| spark.clickhouse.write.distributed.useClusterNodes | true                                                   | Write to all nodes of cluster when writing Distributed table.                                                                                                                                                                                                                                                                                                                                                   | 0.1.0 |
-| spark.clickhouse.write.format                      | arrow                                                  | Serialize format for writing. Supported formats: json, arrow                                                                                                                                                                                                                                                                                                                                                    | 0.4.0 |
-| spark.clickhouse.write.localSortByKey              | true                                                   | If `true`, do local sort by sort keys before writing.                                                                                                                                                                                                                                                                                                                                                           | 0.3.0 |
-| spark.clickhouse.write.localSortByPartition        | value of spark.clickhouse.write.repartitionByPartition | If `true`, do local sort by partition before writing. If not set, it equals to `spark.clickhouse.write.repartitionByPartition`.                                                                                                                                                                                                                                                                                 | 0.3.0 |
-| spark.clickhouse.write.maxRetry                    | 3                                                      | The maximum number of write we will retry for a single batch write failed with retryable codes.                                                                                                                                                                                                                                                                                                                 | 0.1.0 |
-| spark.clickhouse.write.repartitionByPartition      | true                                                   | Whether to repartition data by ClickHouse partition keys to meet the distributions of ClickHouse table before writing.                                                                                                                                                                                                                                                                                          | 0.3.0 |
-| spark.clickhouse.write.repartitionNum              | 0                                                      | Repartition data to meet the distributions of ClickHouse table is required before writing, use this conf to specific the repartition number, value less than 1 mean no requirement.                                                                                                                                                                                                                             | 0.1.0 |
-| spark.clickhouse.write.repartitionStrictly         | false                                                  | If `true`, Spark will strictly distribute incoming records across partitions to satisfy the required distribution before passing the records to the data source table on write. Otherwise, Spark may apply certain optimizations to speed up the query but break the distribution requirement. Note, this configuration requires SPARK-37523(available in Spark 3.4), w/o this patch, it always acts as `true`. | 0.3.0 |
-| spark.clickhouse.write.retryInterval               | 10s                                                    | The interval in seconds between write retry.                                                                                                                                                                                                                                                                                                                                                                    | 0.1.0 |
-| spark.clickhouse.write.retryableErrorCodes         | 241                                                    | The retryable error codes returned by ClickHouse server when write failing.                                                                                                                                                                                                                                                                                                                                     | 0.1.0 |
+How the connector maps Spark tasks to ClickHouse shards and partitions determines read and write throughput.
 
-## Supported data types {#supported-data-types}
+### Read parallelism {#read-parallelism}
 
-This section outlines the mapping of data types between Spark and ClickHouse. The tables below provide quick references
-for converting data types when reading from ClickHouse into Spark and when inserting data from Spark into ClickHouse.
+The connector creates one Spark input partition per ClickHouse partition, so the number of Spark read tasks equals the
+number of distinct partition values in the ClickHouse table. See
+[Table partitions](/concepts/core-concepts/partitions) for more on partitioning.
 
-### Reading data from ClickHouse into Spark {#reading-data-from-clickhouse-into-spark}
+| Scenario | Spark tasks created |
+|---|---|
+| `MergeTree` table with N distinct partitions | N tasks, one per partition, all targeting the same ClickHouse node |
+| `Distributed` table with `spark.clickhouse.read.distributed.convertLocal=true` (default) | (number of shards) × (partitions per shard) tasks, each targeting a specific shard node directly |
+| `Distributed` table with `spark.clickhouse.read.distributed.convertLocal=false` | 1 task, reading through the `Distributed` coordinator node |
 
-| ClickHouse Data Type                                              | Spark Data Type                | Supported | Is Primitive | Notes                                              |
-|-------------------------------------------------------------------|--------------------------------|-----------|--------------|----------------------------------------------------|
-| `Nothing`                                                         | `NullType`                     | ✅         | Yes          |                                                    |
-| `Bool`                                                            | `BooleanType`                  | ✅         | Yes          |                           |
-| `UInt8`, `Int16`                                                  | `ShortType`                    | ✅         | Yes          |                                                    |
-| `Int8`                                                            | `ByteType`                     | ✅         | Yes          |                                                    |
-| `UInt16`,`Int32`                                                  | `IntegerType`                  | ✅         | Yes          |                                                    |
-| `UInt32`,`Int64`, `UInt64`                                        | `LongType`                     | ✅         | Yes          |                                                    |
-| `Int128`,`UInt128`, `Int256`, `UInt256`                           | `DecimalType(38, 0)`           | ✅         | Yes          |                                                    |
-| `Float32`                                                         | `FloatType`                    | ✅         | Yes          |                                                    |
-| `Float64`                                                         | `DoubleType`                   | ✅         | Yes          |                                                    |
-| `String`, `UUID`, `Enum8`, `Enum16`, `IPv4`, `IPv6`              | `StringType`                   | ✅         | Yes          |                                                    |
-| `FixedString`                                                     | `BinaryType`, `StringType`     | ✅         | Yes          | Controlled by configuration `READ_FIXED_STRING_AS` |
-| `Decimal`                                                         | `DecimalType`                  | ✅         | Yes          | Precision and scale up to `Decimal128`             |
-| `Decimal32`                                                       | `DecimalType(9, scale)`        | ✅         | Yes          |                                                    |
-| `Decimal64`                                                       | `DecimalType(18, scale)`       | ✅         | Yes          |                                                    |
-| `Decimal128`                                                      | `DecimalType(38, scale)`       | ✅         | Yes          |                                                    |
-| `Date`, `Date32`                                                  | `DateType`                     | ✅         | Yes          |                                                    |
-| `DateTime`, `DateTime32`, `DateTime64`                            | `TimestampType`                | ✅         | Yes          |                                                    |
-| `Array`                                                           | `ArrayType`                    | ✅         | No           | Array element type is also converted               |
-| `Map`                                                             | `MapType`                      | ✅         | No           | Keys are limited to `StringType`                   |
-| `IntervalYear`                                                    | `YearMonthIntervalType(Year)`  | ✅         | Yes          |                                                    |
-| `IntervalMonth`                                                   | `YearMonthIntervalType(Month)` | ✅         | Yes          |                                                    |
-| `IntervalDay`, `IntervalHour`, `IntervalMinute`, `IntervalSecond` | `DayTimeIntervalType`          | ✅         | No           | Specific interval type is used                     |
-| `JSON`, `Variant`                                                 | `VariantType`                  | ✅         | No           | Requires Spark 4.0+ and ClickHouse 25.3+. Can be read as `StringType` with `spark.clickhouse.read.jsonAs=string` |
-| `Object`                                                          |                                | ❌         |              |                                                    |
-| `Nested`                                                          |                                | ❌         |              |                                                    |
-| `Tuple`                                                           | `StructType`                   | ✅         | No           | Supports both named and unnamed tuples. Named tuples map to struct fields by name, unnamed tuples use `_1`, `_2`, etc. Supports nested structs and nullable fields |
-| `Point`                                                           |                                | ❌         |              |                                                    |
-| `Polygon`                                                         |                                | ❌         |              |                                                    |
-| `MultiPolygon`                                                    |                                | ❌         |              |                                                    |
-| `Ring`                                                            |                                | ❌         |              |                                                    |
-| `IntervalQuarter`                                                 |                                | ❌         |              |                                                    |
-| `IntervalWeek`                                                    |                                | ❌         |              |                                                    |
-| `Decimal256`                                                      |                                | ❌         |              |                                                    |
-| `AggregateFunction`                                               |                                | ❌         |              |                                                    |
-| `SimpleAggregateFunction`                                         |                                | ❌         |              |                                                    |
+A table with no `PARTITION BY` clause, or a view, is read in a single Spark task (one partition in the Spark stage).
+The connector logs a warning that the read may be slow. Use `PARTITION BY` in your ClickHouse table to increase read
+parallelism.
 
-### Inserting data from Spark into ClickHouse {#inserting-data-from-spark-into-clickhouse}
+### Write parallelism {#write-parallelism}
 
-| Spark Data Type                     | ClickHouse Data Type | Supported | Is Primitive | Notes                                  |
-|-------------------------------------|----------------------|-----------|--------------|----------------------------------------|
-| `BooleanType`                       | `Bool`               | ✅         | Yes          | Mapped to `Bool` type (not `UInt8`) since version 0.9.0 |
-| `ByteType`                          | `Int8`               | ✅         | Yes          |                                        |
-| `ShortType`                         | `Int16`              | ✅         | Yes          |                                        |
-| `IntegerType`                       | `Int32`              | ✅         | Yes          |                                        |
-| `LongType`                          | `Int64`              | ✅         | Yes          |                                        |
-| `FloatType`                         | `Float32`            | ✅         | Yes          |                                        |
-| `DoubleType`                        | `Float64`            | ✅         | Yes          |                                        |
-| `StringType`                        | `String`             | ✅         | Yes          |                                        |
-| `VarcharType`                       | `String`             | ✅         | Yes          |                                        |
-| `CharType`                          | `String`             | ✅         | Yes          |                                        |
-| `DecimalType`                       | `Decimal(p, s)`      | ✅         | Yes          | Precision and scale up to `Decimal128` |
-| `DateType`                          | `Date`               | ✅         | Yes          |                                        |
-| `TimestampType`                     | `DateTime`           | ✅         | Yes          |                                        |
-| `ArrayType` (list, tuple, or array) | `Array`              | ✅         | No           | Array element type is also converted   |
-| `MapType`                           | `Map`                | ✅         | No           | Keys are limited to `StringType`       |
-| `StructType`                        | `Tuple`              | ✅         | No           | Converted to named Tuple with field names. |
-| `VariantType`                       | `JSON` or `Variant`  | ✅         | No           | Requires Spark 4.0+ and ClickHouse 25.3+. Defaults to `JSON` type. Use `clickhouse.column.<name>.variant_types` property to specify `Variant` with multiple types. |
-| `Object`                            |                      | ❌         |              |                                        |
-| `Nested`                            |                      | ❌         |              |                                        |
+Before writing, Spark reshuffles the DataFrame to match ClickHouse's distribution requirements:
+
+1. **Repartition by partition key** (`spark.clickhouse.write.repartitionByPartition=true`, default): Spark groups rows
+   by ClickHouse partition key values, so that all rows for the same partition land in the same Spark task.
+2. **Sort within partition**: Rows are sorted locally by `[sharding_key, partition_key, order_by_key]`. When writing to
+   a `Distributed` table with `spark.clickhouse.write.distributed.convertLocal=true` through the Catalog API, rows are
+   sorted by the shard they're routed to instead of by the sharding key value (since 0.10.1, on Spark 3.4+), so each
+   task sends about one insert per shard instead of one per distinct sharding key value.
+3. **Write tasks**: Each Spark task writes its rows to ClickHouse in batches of `spark.clickhouse.write.batchSize`
+   (default 10,000).
+
+For **Distributed tables**, the two routing configurations work as follows:
+
+- `spark.clickhouse.write.distributed.useClusterNodes=true` (default): the connector distributes write tasks across all
+  cluster nodes, so the write load is spread across shards instead of going through a single coordinator.
+- `spark.clickhouse.write.distributed.convertLocal=true`: Spark computes the sharding key and routes each row directly
+  to the correct shard's local table, bypassing the Distributed engine entirely. `convertLocal` takes precedence: when
+  it's `true`, `useClusterNodes` is ignored, because the connector targets local tables directly.
+
+#### Controlling the number of write tasks {#write-task-count}
+
+For a table with partition or sharding keys, set `spark.clickhouse.write.repartitionNum`. When it's greater than 0,
+Spark repartitions the data to exactly that many partitions before the write pipeline begins. This is a fixed count,
+not one derived from the size of the data.
+
+```text
+spark.clickhouse.write.repartitionNum   16
+```
+
+With the default of `0`, no specific partition count is enforced. When the data is clustered, Spark uses
+`spark.sql.shuffle.partitions` (default `200`, which adaptive query execution may coalesce); otherwise no shuffle is
+added.
+
+On a table without partition or sharding keys there is nothing to cluster the data by, and a value greater than 0 fails
+the write with `INVALID_WRITE_DISTRIBUTION.PARTITION_NUM_WITH_UNSPECIFIED_DISTRIBUTION`. Repartition the DataFrame
+explicitly before writing instead.
+
+A bare `df.repartition(16)` performs a round-robin shuffle and isn't equivalent to
+`spark.clickhouse.write.repartitionNum`: it doesn't group rows by shard or partition key. To co-locate rows for the
+same shard and partition in the same task, repartition by the sharding column and sort within each partition:
+
+<Tabs>
+<Tab title="Python">
+
+```python
+from pyspark.sql.functions import col
+
+df.repartition(16, col("SHARD_COLUMN")) \
+    .sortWithinPartitions("SHARD_COLUMN", "PARTITION_COLUMN") \
+    .write \
+    .format("clickhouse") \
+    .option("host", "your-host") \
+    .option("database", "default") \
+    .option("table", "my_table") \
+    .mode("append") \
+    .save()
+```
+
+</Tab>
+<Tab title="Scala">
+
+```java
+import org.apache.spark.sql.functions.col
+
+df.repartition(16, col("SHARD_COLUMN"))
+  .sortWithinPartitions("SHARD_COLUMN", "PARTITION_COLUMN")
+  .write
+  .format("clickhouse")
+  .option("host", "your-host")
+  .option("database", "default")
+  .option("table", "my_table")
+  .mode("append")
+  .save()
+```
+
+</Tab>
+<Tab title="Java">
+
+```java
+import static org.apache.spark.sql.functions.col;
+
+df.repartition(16, col("SHARD_COLUMN"))
+    .sortWithinPartitions("SHARD_COLUMN", "PARTITION_COLUMN")
+    .write()
+    .format("clickhouse")
+    .option("host", "your-host")
+    .option("database", "default")
+    .option("table", "my_table")
+    .mode("append")
+    .save();
+```
+
+</Tab>
+</Tabs>
+
+## Working with Distributed tables {#working-with-distributed-tables}
+
+**By default, the connector connects directly to each shard node instead of routing all traffic through the
+Distributed coordinator.** This has three consequences:
+
+1. **All shard hostnames must be reachable** from Spark executors. The connector reads the cluster topology from
+   `system.clusters` on the coordinator node, then opens direct connections to each shard. If `system.clusters` returns
+   internal hostnames that can't be resolved from outside the cluster, reads and writes fail.
+2. **Writes target the Distributed table on each shard node.** With the default settings
+   (`write.distributed.useClusterNodes=true`, `write.distributed.convertLocal=false`), the connector writes to the
+   Distributed table engine on each cluster node directly (bypassing the single coordinator), and ClickHouse routes
+   the rows to the local tables. To write directly to the underlying local `MergeTree` tables and bypass the
+   Distributed engine entirely, set `spark.clickhouse.write.distributed.convertLocal=true`. This follows the
+   [recommended pattern for distributed writes](/reference/engines/table-engines/special/distributed#distributed-writing-data)
+   and requires that the local table exists on every shard and that Spark can resolve each shard's hostname.
+3. **The schema must be consistent across all shards.** Spark reads the schema from one node, so the table structure
+   must be identical on all shards.
+
+### Coordinator-only routing {#coordinator-only-routing}
+
+For simpler networking at the cost of parallelism, send everything through the coordinator:
+
+```text
+spark.clickhouse.read.distributed.convertLocal   false
+spark.clickhouse.write.distributed.useClusterNodes  false
+```
+
+All reads and writes then go through the single coordinator node using the `Distributed` engine, and only the
+coordinator needs to be accessible from Spark.
+
+The two settings are independent (one governs reads, the other writes), so all four combinations are valid:
+
+| `read.distributed.convertLocal` | `write.distributed.useClusterNodes` | Behavior |
+|---|---|---|
+| `true` (default) | `true` (default) | Reads connect directly to each shard's local table; writes are spread across all cluster nodes. Maximum parallelism, but every shard hostname must be reachable from Spark. |
+| `true` | `false` | Reads connect directly to each shard; writes go through the single coordinator using the `Distributed` engine. |
+| `false` | `true` | Reads go through the coordinator using the `Distributed` engine; writes are spread across all cluster nodes. |
+| `false` | `false` | Both reads and writes go through the single coordinator. Simplest networking (only the coordinator must be reachable), lowest parallelism. |
+
+### Writing to local tables with an unsupported sharding key {#convert-local-unsupported-sharding}
+
+With `spark.clickhouse.write.distributed.convertLocal=true`, the connector bypasses ClickHouse's native routing, so
+Spark has to evaluate the sharding key. ClickHouse accepts complex expressions as sharding keys, for example
+`cityHash64(col_1, col_2)`, and Spark can't evaluate all of them.
+
+- With `spark.clickhouse.ignoreUnsupportedTransform=false`, the write fails fast with an exception. Use this to prevent
+  silent data distribution errors.
+- With `spark.clickhouse.ignoreUnsupportedTransform=true` (the default), unsupported expressions are normally ignored
+  with a warning. Combined with `convertLocal=true`, ignoring an unsupported sharding key may corrupt the data, so the
+  connector validates this combination and throws an error by default.
+
+<Warning>
+Setting `spark.clickhouse.write.distributed.convertLocal.allowUnsupportedSharding=true` allows the write anyway. This
+is dangerous and may cause data corruption due to incorrect sharding. Spark can't evaluate the unsupported sharding
+expression, so you must make sure that your data is properly sorted and sharded before writing. Set it only if you
+understand the risks and have verified your data distribution.
+</Warning>
 
 ## Contributing and support {#contributing-and-support}
 
-If you'd like to contribute to the project or report any issues, we welcome your input!
-Visit our [GitHub repository](https://github.com/ClickHouse/spark-clickhouse-connector) to open an issue, suggest
-improvements, or submit a pull request.
-Contributions are welcome! Please check the contribution guidelines in the repository before starting.
-Thank you for helping improve our ClickHouse Spark connector!
+To report a bug or request a feature, open an issue in the
+[GitHub repository](https://github.com/ClickHouse/spark-clickhouse-connector). Pull requests are welcome; check the
+contribution guidelines in the repository before you start.

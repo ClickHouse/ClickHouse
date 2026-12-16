@@ -14,9 +14,8 @@ import { ClickHouseSupportedBadge } from "/snippets/components/ClickHouseSupport
 
 <ClickHouseSupportedBadge/>
 
-JDBC is one of the most commonly used data sources in Spark.
-In this section, we will provide details on how to
-use the [ClickHouse official JDBC connector](/integrations/language-clients/java/jdbc) with Spark.
+JDBC is one of the most commonly used data sources in Spark. This page shows how to use the
+[official ClickHouse JDBC connector](/integrations/language-clients/java/jdbc) with Spark.
 
 ## Read data {#read-data}
 
@@ -82,6 +81,7 @@ object ReadData extends App {
     jdbc(jdbcURL, s"($query)", connectionProperties)
 
   df1.show()
+
   //---------------------------------------------------------------------------------------------------
   // Load the table from ClickHouse using load method
   //---------------------------------------------------------------------------------------------------
@@ -95,7 +95,7 @@ object ReadData extends App {
 
   df2.show()
 
-  // Stop the Spark session// Stop the Spark session
+  // Stop the Spark session
   spark.stop()
 
 }
@@ -119,8 +119,8 @@ spark = SparkSession.builder \
     .getOrCreate()
 
 url = "jdbc:ch://localhost:8123/default"
-user = "your_user" 
-password = "your_password"  
+user = "your_user"
+password = "your_password"
 query = "select * from example_table where id > 2"
 driver = "com.clickhouse.jdbc.ClickHouseDriver"
 
@@ -129,28 +129,28 @@ df = (spark.read
       .option('driver', driver)
       .option('url', url)
       .option('user', user)
-      .option('password', password).option(
-    'query', query).load())
+      .option('password', password)
+      .option('query', query)
+      .load())
 
 df.show()
-
 ```
 
 </Tab>
 <Tab title="Spark SQL">
 
 ```sql
-   CREATE TEMPORARY VIEW jdbcTable
-           USING org.apache.spark.sql.jdbc
-           OPTIONS (
-                   url "jdbc:ch://localhost:8123/default", 
-                   dbtable "schema.tablename",
-                   user "username",
-                   password "password",
-                   driver "com.clickhouse.jdbc.ClickHouseDriver" 
-           );
-           
-   SELECT * FROM jdbcTable;
+CREATE TEMPORARY VIEW jdbcTable
+USING org.apache.spark.sql.jdbc
+OPTIONS (
+  url "jdbc:ch://localhost:8123/default",
+  dbtable "schema.tablename",
+  user "username",
+  password "password",
+  driver "com.clickhouse.jdbc.ClickHouseDriver"
+);
+
+SELECT * FROM jdbcTable;
 ```
 
 </Tab>
@@ -237,18 +237,18 @@ object WriteData extends App {
     spark.sparkContext.parallelize(rows),
     StructType(schema)
   )
-  
-  //---------------------------------------------------------------------------------------------------//---------------------------------------------------------------------------------------------------
+
+  //---------------------------------------------------------------------------------------------------
   // Write the df to ClickHouse using the jdbc method
-  //---------------------------------------------------------------------------------------------------//---------------------------------------------------------------------------------------------------
+  //---------------------------------------------------------------------------------------------------
 
   df.write
     .mode(SaveMode.Append)
     .jdbc(jdbcUrl, "example_table", jdbcProperties)
 
-  //---------------------------------------------------------------------------------------------------//---------------------------------------------------------------------------------------------------
+  //---------------------------------------------------------------------------------------------------
   // Write the df to ClickHouse using the save method
-  //---------------------------------------------------------------------------------------------------//---------------------------------------------------------------------------------------------------
+  //---------------------------------------------------------------------------------------------------
 
   df.write
     .format("jdbc")
@@ -259,7 +259,7 @@ object WriteData extends App {
     .option("password", "123456")
     .save()
 
-  // Stop the Spark session// Stop the Spark session
+  // Stop the Spark session
   spark.stop()
 
 }
@@ -288,8 +288,8 @@ data = [Row(id=11, name="John"), Row(id=12, name="Doe")]
 df = spark.createDataFrame(data)
 
 url = "jdbc:ch://localhost:8123/default"
-user = "your_user" 
-password = "your_password"  
+user = "your_user"
+password = "your_password"
 driver = "com.clickhouse.jdbc.ClickHouseDriver"
 
 # Write DataFrame to ClickHouse
@@ -302,26 +302,25 @@ df.write \
     .option("dbtable", "example_table") \
     .mode("append") \
     .save()
-
 ```
 
 </Tab>
 <Tab title="Spark SQL">
 
 ```sql
-   CREATE TEMPORARY VIEW jdbcTable
-           USING org.apache.spark.sql.jdbc
-           OPTIONS (
-                   url "jdbc:ch://localhost:8123/default", 
-                   dbtable "schema.tablename",
-                   user "username",
-                   password "password",
-                   driver "com.clickhouse.jdbc.ClickHouseDriver" 
-           );
-   -- resultTable could be created with df.createTempView or with Spark SQL
-   INSERT INTO TABLE jdbcTable
-                SELECT * FROM resultTable;
-                
+CREATE TEMPORARY VIEW jdbcTable
+USING org.apache.spark.sql.jdbc
+OPTIONS (
+  url "jdbc:ch://localhost:8123/default",
+  dbtable "schema.tablename",
+  user "username",
+  password "password",
+  driver "com.clickhouse.jdbc.ClickHouseDriver"
+);
+
+-- resultTable could be created with df.createTempView or with Spark SQL
+INSERT INTO TABLE jdbcTable
+SELECT * FROM resultTable;
 ```
 
 </Tab>
@@ -329,14 +328,15 @@ df.write \
 
 ## Parallelism {#parallelism}
 
-When using Spark JDBC, Spark reads the data using a single partition. To achieve higher concurrency, you must specify
-`partitionColumn`, `lowerBound`, `upperBound`, and `numPartitions`, which describe how to partition the table when
-reading in parallel from multiple workers.
-Please visit Apache Spark's official documentation for more information
-on [JDBC configurations](https://spark.apache.org/docs/latest/sql-data-sources-jdbc.html#data-source-option).
+With Spark JDBC, Spark reads the data using a single partition. For higher concurrency, specify `partitionColumn`,
+`lowerBound`, `upperBound`, and `numPartitions`, which describe how to partition the table when reading in parallel
+from multiple workers. See Apache Spark's documentation on
+[JDBC configurations](https://spark.apache.org/docs/latest/sql-data-sources-jdbc.html#data-source-option) for details.
 
 ## JDBC limitations {#jdbc-limitations}
 
-*  Spark JDBC lacks support for complex types (MAP, ARRAY, STRUCT) due to missing ClickHouse dialect - use the native Spark-ClickHouse connector for full complex type support.
-*  As of today, you can insert data using JDBC only into existing tables (currently, there is no way to auto-create the
-  table on DF insertion, as Spark does with other connectors).
+- Spark JDBC doesn't support complex types (`MAP`, `ARRAY`, `STRUCT`), because Spark has no ClickHouse dialect. Use
+  the [Spark connector](/integrations/connectors/data-ingestion/apache-spark/spark-native-connector) for full complex
+  type support.
+- You can insert data through JDBC only into existing tables. Spark can't currently create the table when a DataFrame
+  is inserted, as it does with other connectors.
