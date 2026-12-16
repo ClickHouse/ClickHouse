@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-ordinary-database
+# Tags: no-ordinary-database, no-random-detach
+# Tag no-random-detach: the queries that poll the result of a background `CREATE TABLE ... AS SELECT` reattach its
+#   target table while the background query still inserts into it, and the table does not get all its rows
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
