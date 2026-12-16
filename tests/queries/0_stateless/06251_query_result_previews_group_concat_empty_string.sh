@@ -15,6 +15,7 @@ URL="${URL}&framing_output_format=JSONEachPacketString&query_result_previews=1&q
 URL="${URL}&max_threads=1&max_block_size=65536&max_bytes_before_external_group_by=0&max_bytes_ratio_before_external_group_by=0"
 
 # Every preview contains the same single empty string as the final result.
+# Rows are compared after parsing, because the spacing of the JSON output may vary.
 ${CLICKHOUSE_CURL} -sS "${URL}" -d "
     SELECT hex(s), arrayReduce('groupConcatMerge(\\',\\')', [s, s])
     FROM
@@ -32,9 +33,9 @@ for line in sys.stdin:
     kind = packet.get('packet')
     if kind == 'preview':
         previews += 1
-        wrong += [row for row in packet['data'].splitlines() if row != '[\"8000\",\",\"]']
+        wrong += [row for row in packet['data'].splitlines() if json.loads(row) != ['8000', ',']]
     elif kind == 'data':
-        data += packet['data']
+        data += ''.join(json.dumps(json.loads(row), separators=(',', ':')) + '\\n' for row in packet['data'].splitlines())
     elif kind == 'exception':
         print(line, end='')
 print('has previews' if previews else 'no previews')
