@@ -341,6 +341,32 @@ Through `FORMAT Native` (revision `0`), the same result block has no `BlockInfo`
 
 (A zero-row result, such as a header-only block, produces no bytes at all over `FORMAT Native`: the output format does not emit empty blocks.)
 
+### `NativeWithDefaults` column layout {#native-with-defaults}
+
+The `NativeWithDefaults` input format reads the same blocks as `FORMAT Native` input (revision `0`), with two fields added to every column between the type and the data. They let a writer mark individual rows as taking the default of the target column — its `DEFAULT` expression, or the default value of its type — instead of sending a value. The format is input only: ClickHouse never writes it, and it does not appear on the native TCP protocol.
+
+| # | Field             | Type    | Condition              | Description |
+|---|-------------------|---------|------------------------|-------------|
+| 1 | name              | String  | always                 | As in the [column wire layout](#column-wire-layout) |
+| 2 | type              | String *or* binary type encoding | always | As in the [column wire layout](#column-wire-layout) |
+| 3 | has_defaults_mask | UInt8   | always                 | `0` = every row has a value, `1` = a defaults mask follows. Other values are rejected with `INCORRECT_DATA`. |
+| 4 | defaults_mask     | UInt8 × `num_rows` | when field 3 = `1` | One byte per row. A non-zero byte means that the row takes the default. |
+| 5 | data              | bytes   | always                 | The values of the rows whose mask byte is zero, in row order, laid out like the `data` of a column with that many rows. |
+
+Unlike the null map of [`Nullable`](#nullable), the defaults mask has no placeholder value behind it: a column whose mask has `K` non-zero bytes carries `num_rows − K` values. When no row has a value, `data` is empty, without the state prefix of a [versioned type](#versioned-types). A column with `has_defaults_mask = 0` is a revision-`0` `Native` column with one extra `0x00` byte after the type.
+
+A `Nullable(UInt32)` column named `x` with the three rows `DEFAULT`, `NULL` and `7`:
+
+```text
+01 "x"                  Column.name = "x"
+10 "Nullable(UInt32)"   Column.type = "Nullable(UInt32)"
+01                      Column.has_defaults_mask = 1
+01 00 00                Column.defaults_mask: row 0 takes the default
+01 00                   Column.data: null map of the 2 values
+00 00 00 00             Column.data: first value, NULL
+07 00 00 00             Column.data: second value = 7
+```
+
 ## Protocol revision and the Native format {#protocol-revision}
 
 A Native byte stream is shaped above all by the **protocol revision** its writer and reader run at. The revision is nowhere in the bytes themselves — there is no revision field on the wire — but it still decides whether several features show up at all. Because of that, a decoder has to know which revision a payload was written at before it can parse it. Since the revision is not in the stream, the reader and writer must settle on it some other way.
@@ -355,7 +381,7 @@ Each feature sits behind a `DBMS_MIN_REVISION_WITH_*` threshold. The writer emit
 |---|---|---|---|
 | `BlockInfo` prefix | (any value `> 0`) | `1` | The [`BlockInfo`](#blockinfo) prefix is omitted entirely; a block is just `num_columns`, `num_rows`, columns. |
 | `has_custom_serialization` byte | `DBMS_MIN_REVISION_WITH_CUSTOM_SERIALIZATION` | `54454` | The per-column [`has_custom_serialization`](#column-wire-layout) byte is omitted; every column uses default serialization (no sparse, replicated, or detached forms). |
-| Automatic `LowCardinality` serialization | `DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION` | `54502` | Non-native `LOW_CARDINALITY` kind stacks are materialized to the default `String` or `FixedString` serialization. This prevents older peers, which do not recognize kind `4`, from reading an unknown custom serialization kind. |
+| Automatic `LowCardinality` serialization | `DBMS_MIN_REVISION_WITH_AUTOMATIC_LOW_CARDINALITY_SERIALIZATION` | `54503` | Non-native `LOW_CARDINALITY` kind stacks are materialized to the default `String` or `FixedString` serialization. This prevents older peers, which do not recognize kind `4`, from reading an unknown custom serialization kind. |
 | `LowCardinality` on the wire | `DBMS_MIN_REVISION_WITH_LOW_CARDINALITY_TYPE` | `54405` | Special case — does **not** follow the simple below-threshold rule. `LowCardinality(T)` is stripped to base type `T` only when the revision is *non-zero* and below `54405`, or when stripping is forced separately. Revision `0` keeps it. See the note below. |
 | V2 `Dynamic` / `JSON` serialization | `DBMS_MIN_REVISION_WITH_V2_DYNAMIC_AND_JSON_SERIALIZATION` | `54473` | `Dynamic` and `JSON`/`Object` use V1 serialization (with the `max_dynamic_*` parameter) instead of V2. |
 | Offsets `String` serialization | `DBMS_MIN_REVISION_WITH_STRING_WITH_SIZE_STREAM_SERIALIZATION` | `54492` | Below the threshold `String` column data uses the per-value layout (`VarUInt` length prefix + raw bytes per row) instead of the [offsets layout](#string-type) (cumulative byte offsets as `UInt64`, then all data concatenated). Gated purely on the revision, with no per-column wire marker. At or above the threshold the offsets layout also applies to `String` nested inside composite types (`Array`, `Nullable`, `Map`, `Tuple`, `Variant`, `Dynamic`, `JSON`), but **not** to the dictionary of a `LowCardinality` column: a `LowCardinality` dictionary is always written with the default nested serialization, so its `String` values keep the per-value layout (this includes `LowCardinality(String)` and `LowCardinality(Nullable(String))`). The `Buffers` format is not part of the protocol and always uses the per-value layout. |
