@@ -1,14 +1,14 @@
 ---
-title: Inserts assíncronos
+title: Inserção assíncrona
 ---
 
-Os inserts assíncronos no ClickHouse oferecem uma alternativa poderosa quando o batching no lado do cliente não é viável. Isso é especialmente valioso em cargas de trabalho de observabilidade, nas quais centenas ou milhares de agentes enviam dados continuamente — logs, métricas, traces — muitas vezes em payloads pequenos e em tempo real. Manter dados em buffer no lado do cliente nesses ambientes aumenta a complexidade, exigindo uma fila centralizada para garantir o envio de lotes grandes o suficiente.
+As inserções assíncronas no ClickHouse oferecem uma alternativa poderosa quando o batching no lado do cliente não é viável. Isso é especialmente valioso em cargas de trabalho de observabilidade, nas quais centenas ou milhares de agentes enviam dados continuamente — logs, métricas, traces — muitas vezes em payloads pequenos e em tempo real. Manter dados em buffer no lado do cliente nesses ambientes aumenta a complexidade, exigindo uma fila centralizada para garantir o envio de lotes grandes o suficiente.
 
 <Note>
   Não é recomendável enviar muitos lotes pequenos no modo síncrono, pois isso leva à criação de muitas partes. Isso resultará em baixo desempenho de consulta e em erros de [&quot;too many parts&quot;](/pt-BR/resources/support-center/knowledge-base/troubleshooting/exception-too-many-parts).
 </Note>
 
-Os inserts assíncronos transferem a responsabilidade pelo batching do cliente para o servidor, gravando os dados recebidos em um buffer na memória e depois descarregando-os para o armazenamento com base em limiares configuráveis. Essa abordagem reduz significativamente a sobrecarga de criação de partes, diminui o uso de CPU e garante que a ingestão permaneça eficiente — mesmo sob alta concorrência.
+As inserções assíncronas transferem a responsabilidade pelo batching do cliente para o servidor, gravando os dados recebidos em um buffer na memória e depois descarregando-os para o armazenamento com base em limiares configuráveis. Essa abordagem reduz significativamente a sobrecarga de criação de partes, diminui o uso de CPU e garante que a ingestão permaneça eficiente — mesmo sob alta concorrência.
 
 O comportamento principal é controlado pela configuração [`async_insert`](/pt-BR/reference/settings/session-settings/async-insert#async_insert).
 
@@ -16,17 +16,17 @@ O comportamento principal é controlado pela configuração [`async_insert`](/pt
   <img src="/images/bestpractices/async_inserts.webp" alt="Inserções assíncronas" />
 </Frame>
 
-Os inserts assíncronos têm suporte nas interfaces HTTP e TCP nativo.
+As inserções assíncronas têm suporte nas interfaces HTTP e TCP nativo.
 
-Quando habilitados (`async_insert = 1`), os inserts são mantidos em buffer e gravados em disco somente quando uma das condições de flush é atendida:
+Quando habilitados (`async_insert = 1`), os inserts são armazenados em buffer e gravados em disco somente quando uma das condições de flush é atendida:
 
-* O buffer atinge um tamanho de dados especificado ([`async_insert_max_data_size`](/pt-BR/reference/settings/session-settings/async-insert#async_insert_max_data_size), padrão de 100 MiB).
+* O buffer atinge um tamanho de dados especificado ([`async_insert_max_data_size`](/pt-BR/reference/settings/session-settings/async-insert#async_insert_max_data_size), padrão de 10 MiB ou 100 MiB no Cloud).
 * Um limiar de tempo é atingido ([`async_insert_busy_timeout_ms`](/pt-BR/reference/settings/session-settings/async-insert#async_insert_busy_timeout_max_ms), padrão de 200 ms ou 1000 ms no Cloud).
 * Um número máximo de consultas de insert é acumulado ([`async_insert_max_query_number`](/pt-BR/reference/settings/session-settings/async-insert#async_insert_max_query_number), padrão de 450).
 
 O primeiro limiar atingido aciona o flush.
 
-Esse processo de batching é invisível para os clientes e ajuda o ClickHouse a mesclar com eficiência o tráfego de inserts de várias fontes. No entanto, até que ocorra um flush, os dados não podem ser consultados. É importante destacar que há vários buffers para cada combinação de formato de insert e configurações e, em clusters, os buffers são mantidos por nó, o que possibilita um controle granular em ambientes multilocatários. Fora isso, a mecânica de insert é idêntica à descrita para [inserts síncronos](/pt-BR/concepts/best-practices/selecting-an-insert-strategy#synchronous-inserts-by-default).
+Esse processo de batching é invisível para os clientes e ajuda o ClickHouse a mesclar com eficiência o tráfego de inserts de várias fontes. No entanto, até que ocorra um flush, os dados não podem ser consultados. É importante destacar que há vários buffers para cada combinação de estrutura de insert e configurações e, em clusters, os buffers são mantidos por nó, o que possibilita um controle granular em ambientes multilocatários. Fora isso, a mecânica de insert é idêntica à descrita para [inserts síncronos](/pt-BR/concepts/best-practices/selecting-an-insert-strategy#synchronous-inserts-by-default).
 
 ### Escolhendo um modo de retorno {#choosing-a-return-mode}
 
