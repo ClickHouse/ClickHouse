@@ -8,17 +8,20 @@
 #include <mutex>
 #include <optional>
 #include <thread>
+#include <utility>
 #include <Common/scope_guard_safe.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <Common/getMultipleKeysFromConfig.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MapWithMemoryTracking.h>
-#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
+#include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
+#include <QueryPipeline/RemoteTaskDispatcher.h>
 #include <Processors/QueryPlan/Optimizations/Cascades/CascadesParams.h>
 #include <Server/StatelessWorker/IStatelessWorkersProvider.h>
 #include <Server/StatelessWorker/StatelessWorkerAllocation.h>
@@ -45,25 +48,23 @@
 #include <Planner/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
 #include <Core/ProtocolDefines.h>
+#include <Common/ClickHouseVersion.h>
+#include <Common/config_version.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
-#include <Poco/URI.h>
-#include <Server/StatelessWorker/StatelessWorkerClient.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
-#include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
 #include <Interpreters/Cluster.h>
 #include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/InternalTextLogsQueue.h>
 #include <Interpreters/ProcessList.h>
+#include <Interpreters/QuerySchedulingGroup.h>
 #include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/executeQuery.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 #include <Common/Stopwatch.h>
-#include <Common/CurrentMetrics.h>
 #include <Common/CurrentThread.h>
 #include <Common/ThreadPool.h>
 #include <Common/OpenTelemetryTraceContext.h>
@@ -73,19 +74,10 @@
 #include <Core/Settings.h>
 #include <base/defines.h>
 #include <base/getFQDNOrHostName.h>
-#include <Poco/Message.h>
 
-
-namespace CurrentMetrics
-{
-    extern const Metric TaskTrackerThreads;
-    extern const Metric TaskTrackerThreadsActive;
-    extern const Metric TaskTrackerThreadsScheduled;
-}
 
 namespace ProfileEvents
 {
-    extern const Event DistributedPlanRemoteTasks;
     extern const Event DistributedPlanLocalExecution;
     extern const Event DistributedPlanHostsUsed;
     extern const Event RuntimeFilterReceiveBranchFailures;
@@ -95,14 +87,13 @@ namespace ProfileEvents
 namespace DB
 {
 
-/// The comment at `MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES` explains why the two limits are equal.
-static_assert(MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES == StreamingExchangeProtocol::MAX_DATA_PACKET_BODY_BYTES);
-
 namespace Setting
 {
+    extern const SettingsNonZeroUInt64 distributed_plan_exchange_max_packet_bytes;
     extern const SettingsBool distributed_plan_execute_locally;
     extern const SettingsBool enable_join_runtime_filters_index_analysis;
     extern const SettingsUInt64 distributed_plan_workers_num;
+    extern const SettingsUInt64 distributed_plan_exchange_max_held_state_packet_bytes;
     extern const SettingsString distributed_plan_worker_cluster;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
@@ -118,14 +109,15 @@ namespace ErrorCodes
     extern const int QUERY_WAS_CANCELLED;
     extern const int INVALID_CONFIG_PARAMETER;
     extern const int CANNOT_SCHEDULE_TASK;
+    extern const int FAULT_INJECTED;
     extern const int SW_SERVER_NO_WORKERS_AVAILABLE;
     extern const int EXCHANGE_PEER_DISCONNECTED;
 }
 
 namespace FailPoints
 {
-    extern const char distributed_plan_status_check_reenqueue_fault[];
     extern const char distributed_plan_record_failure_while_starting_tasks[];
+    extern const char distributed_plan_local_start_stage_fails_after_first_task[];
     extern const char distributed_plan_runtime_filter_receive_branch_fails_before_connect[];
 }
 
@@ -605,9 +597,9 @@ public:
             .createSource(std::move(output_header), exchange_stream_id, output_is_serialized, advisory);
     }
 
-    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id) override
+    std::shared_ptr<IProcessor> createSerializer(SharedHeader input_header, const String & exchange_id, bool advisory) override
     {
-        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id);
+        return lookupFor(exchange_id).createSerializer(std::move(input_header), exchange_id, advisory);
     }
 
     std::shared_ptr<IProcessor> createDeserializer(SharedHeader output_header, const String & exchange_id) override
@@ -634,7 +626,7 @@ private:
     ExchangeLookupPtr streaming_exchange_lookup;
 };
 
-/// Cleans up temporary files produced by distributed query execution.
+/// Removes the temporary files of a distributed query when the query pipeline is destroyed.
 class TemporaryFilesInObjectStorageCleaner : public ICustomResourceHolder
 {
 public:
@@ -648,28 +640,17 @@ public:
 
     ~TemporaryFilesInObjectStorageCleaner() override
     {
-        /// TODO: add them to some background cleanup queue to avoid garbage in case of exceptions?
         try
         {
-            cleanup();
+            StoredObjects objects;
+            for (const auto & file_name : temporary_files)
+                objects.emplace_back(object_storage_path + "/" + file_name, file_name);
+            DistributedQueryTemporaryFilesRemover::instance().remove(object_storage, object_storage_path, std::move(objects));
         }
         catch (...)
         {
             tryLogCurrentException(__PRETTY_FUNCTION__);
         }
-    }
-
-    void cleanup()
-    {
-        StoredObjects all_objects;
-        for (const auto & file_name : temporary_files)
-        {
-            StoredObject object(object_storage_path + "/" + file_name, file_name);
-            all_objects.emplace_back(std::move(object));
-        }
-        LOG_TRACE(getLogger("TemporaryFilesInObjectStorageCleaner"), "Removing temporary files at path {} : [{}]",
-            object_storage_path, fmt::join(temporary_files, ", "));
-        object_storage->removeObjectsIfExist(all_objects);
     }
 
 private:
@@ -788,7 +769,9 @@ ExchangeLookupPtr createExchangeLookup(
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
-        streamingExchangeCompressionCodec(context->getSettingsRef()));
+        streamingExchangeCompressionCodec(context->getSettingsRef()),
+        streamingExchangeMaxPacketBytes(context->getSettingsRef()),
+        context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
     UNUSED(exchange_stream_sources, context, cancellation);
@@ -949,8 +932,9 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     for (const auto & stream_id : task.output_exchange_streams)
         output_exchange_streams.push_back(stream_id.toString());
 
+    chassert(task_description.serialized_query_plan);
     /// Identifies the plan fragment in the span and in the query log alike.
-    const UInt64 query_plan_hash = sipHash64(task_description.serialized_query_plan);
+    const UInt64 query_plan_hash = sipHash64(*task_description.serialized_query_plan);
 
     addTaskSpanAttributes(*query_span, task_description, context, query_plan_hash, execute_locally, input_exchange_streams, output_exchange_streams);
 
@@ -1000,7 +984,7 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     QueryPipeline pipeline;
 
     {
-        QueryPlan query_plan = deserializeQueryPlan(task_description.serialized_query_plan, context);
+        QueryPlan query_plan = deserializeQueryPlan(*task_description.serialized_query_plan, context);
 
         if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis] && !task.runtime_filter_descriptors.empty())
         {
@@ -1128,17 +1112,26 @@ static String getTemporaryFilesPath(const String & unique_temp_file_path, Contex
     return unique_temp_file_path;
 }
 
+/// All queries share one object storage, so one removal request can hold the files of several queries. It is made
+/// with the global context: the settings of one query must not change the storage of the other queries.
+/// The global context also owns it. A global variable must not: it would be destroyed at exit, after the AWS SDK
+/// is shut down, and the storage can be S3.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context)
 {
     const auto & config = context->getConfigRef();
     String config_prefix = "distributed_query.temporary_files_storage";
     String object_storage_path = getTemporaryFilesPath(unique_temp_file_path, context);
-    if (config.has(config_prefix))
+    if (!config.has(config_prefix))
+        return {nullptr, object_storage_path};
+
+    auto global_context = context->getGlobalContext();
+    auto object_storage = global_context->getOrCreateDistributedQueryTemporaryFilesStorage([&]
     {
-        ObjectStoragePtr object_storage = ObjectStorageFactory::instance().create("distributed_query_temp_files", config, config_prefix, context, /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
-        return {object_storage, object_storage_path};
-    }
-    return {nullptr, object_storage_path};
+        return ObjectStorageFactory::instance().create(
+            "distributed_query_temp_files", config, config_prefix, global_context,
+            /*run_access_check=*/true, /*run_local_paths_check=*/false, RemoteHostFilterCheck::None);
+    });
+    return {object_storage, object_storage_path};
 }
 
 /// `initial_query_id` is shared by every fragment of a plan, and is empty when the client itself sent a secondary query.
@@ -1160,6 +1153,27 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
 
     if (!user_capped_max_threads)
         std::erase_if(changes, [](const SettingChange & change) { return change.name == "max_threads"; });
+
+    /// The sender and the receiver of a packet must use the same limit, also when a worker's profile
+    /// has another default.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_exchange_max_packet_bytes"; });
+    changes.emplace_back("distributed_plan_exchange_max_packet_bytes",
+        context->getSettingsRef()[Setting::distributed_plan_exchange_max_packet_bytes].value);
+
+    /// A newer worker resets the defaults changed after this release, so it runs the task with this server's defaults. A
+    /// `compatibility` of the user that is empty or newer than this release resets nothing there, so this release replaces it.
+    const String release = fmt::format("{}.{}", VERSION_MAJOR, VERSION_MINOR);
+    auto compatibility = std::ranges::find_if(changes, [](const SettingChange & change) { return change.name == "compatibility"; });
+    if (compatibility == changes.end())
+    {
+        changes.emplace_back("compatibility", release);
+    }
+    else
+    {
+        const String user_value = compatibility->value.safeGet<String>();
+        if (user_value.empty() || ClickHouseVersion(user_value) > ClickHouseVersion(release))
+            compatibility->value = release;
+    }
     return changes;
 }
 
@@ -1168,20 +1182,28 @@ static String logicalQueryId(const ClientInfo & client_info)
     return client_info.initial_query_id.empty() ? client_info.current_query_id : client_info.initial_query_id;
 }
 
-static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context)
 {
-    auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
-
     /// Run each task as an independent query fragment with its own query context and thread group,
     /// matching the worker path. Attaching the task context to this thread (instead of sharing the
     /// initiator's) gives the task its own per-query state, such as the runtime filter lookup.
     auto task_context = Context::createCopy(context);
     task_context->makeQueryContext();
+    /// The task is a part of the initiator's query, so it is scheduled together with it.
+    task_context->setParentSchedulingGroup(context->getSchedulingGroup());
+    return task_context;
+}
+
+static void executeTask(const UUID & unique_query_id, const DistributedQueryTaskDescription & task, ContextPtr context, DistributedQueryCancellationPtr cancellation)
+{
+    auto [object_storage, object_storage_path] = getObjectStorageForTemporaryFiles(toString(unique_query_id), context);
+
+    auto task_context = makeLocalTaskContext(context);
 
     {
         ClientInfo client_info = task_context->getClientInfo();
         client_info.initial_query_id = logicalQueryId(client_info);
-        client_info.current_query_id = toString(unique_query_id) + "::" + task.task.task_id;
+        client_info.current_query_id = makeUniqueTaskId(unique_query_id, task.task.task_id);
         client_info.query_kind = ClientInfo::QueryKind::SECONDARY_QUERY;
         client_info.distributed_depth += 1;
         task_context->setClientInfo(client_info);
@@ -1192,7 +1214,7 @@ static void executeTask(const UUID & unique_query_id, const DistributedQueryTask
 
     /// A query's log row reports the profile counters of its process-list entry's thread group.
     auto process_list_entry = task_context->getProcessList().insert(
-        task.task.task_id, sipHash64(task.serialized_query_plan), /*ast=*/ nullptr, task_context,
+        task.task.task_id, sipHash64(*task.serialized_query_plan), /*ast=*/ nullptr, task_context,
         clock_gettime_ns(CLOCK_MONOTONIC), /*is_internal=*/ true);
     task_context->setProcessListElement(process_list_entry->getQueryStatus());
 
@@ -1242,17 +1264,29 @@ protected:
         return new_context;
     }
 
-    /// The latest end of a task of one stage, in microseconds since the epoch; 0 while none ended.
-    using StageFinishTime = std::shared_ptr<std::atomic<Int64>>;
+    /// When the tasks of one stage ended, for its span. Kept only when the query is traced.
+    struct StageTiming
+    {
+        explicit StageTiming(size_t tasks_) : tasks(tasks_) {}
 
-    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads, const StageFinishTime & stage_finish_time)
+        /// The number of tasks of the stage.
+        const size_t tasks;
+        /// The number of its tasks that ended, successfully or not.
+        std::atomic<size_t> finished_tasks = 0;
+        /// The latest end of one of its tasks, in microseconds since the epoch.
+        std::atomic<Int64> latest_finish_us = 0;
+    };
+    using StageTimingPtr = std::shared_ptr<StageTiming>;
+
+    /// `stage_timing` is null when the query is not traced.
+    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads, const StageTimingPtr & stage_timing)
     {
         std::promise<void> task_promise;
         std::future<void> future = task_promise.get_future();
 
         /// A raw thread inherits no tracing context (unlike a `ThreadPool` job), so hand the initiator's context over explicitly.
         threads.emplace_back([promise = std::move(task_promise), query_id = unique_query_id, task_description, ctx = context, cancellation = this->cancellation, stage_wakeup = this->stage_wakeup,
-            parent_trace_context = OpenTelemetry::CurrentContext(), stage_finish_time]() mutable
+            parent_trace_context = OpenTelemetry::CurrentContext(), stage_timing]() mutable
         {
             ThreadStatus thread_status;
             /// A guard, not a `TracingContextHolder`: the holder would log a span of its own for this
@@ -1262,14 +1296,18 @@ protected:
             /// The task attaches its own query context and thread group inside executeTask (matching
             /// the worker path), so this thread is intentionally not attached to the initiator group.
 
-            /// Recorded before the promise is fulfilled, so it is set once `waitForStage` sees the stage done.
-            auto record_finish_time = [&stage_finish_time]
+            /// Recorded before the promise is fulfilled, so it is set once `waitForStage` sees the stage done. The end time is
+            /// stored before the task is counted, so it is complete once every task is counted.
+            auto record_finish_time = [&stage_timing]
             {
+                if (!stage_timing)
+                    return;
                 const Int64 now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                Int64 latest_us = stage_finish_time->load();
-                while (latest_us < now_us && !stage_finish_time->compare_exchange_weak(latest_us, now_us))
+                Int64 latest_us = stage_timing->latest_finish_us.load();
+                while (latest_us < now_us && !stage_timing->latest_finish_us.compare_exchange_weak(latest_us, now_us))
                 {
                 }
+                ++stage_timing->finished_tasks;
             };
 
             try
@@ -1295,7 +1333,7 @@ protected:
     void startStage(const String & stage_name, const DistributedQueryStage & stage) override
     {
         DistributedQueryTaskDescription task_description;
-        task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
+        task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
 
         /// Owned by the members before the first thread starts, so `cleanup` joins it if anything below throws.
@@ -1303,25 +1341,32 @@ protected:
         auto & started_threads = stage_threads[stage_name];
         started_tasks.reserve(stage.tasks.size());
         started_threads.reserve(stage.tasks.size());
-        auto stage_finish_time = std::make_shared<std::atomic<Int64>>(0);
-        stage_finish_times[stage_name] = stage_finish_time;
+        StageTimingPtr stage_timing;
+        if (execution_span.isTraceEnabled())
+        {
+            stage_timing = std::make_shared<StageTiming>(stage.tasks.size());
+            stage_timings[stage_name] = stage_timing;
+        }
 
         for (const auto & task : stage.tasks)
         {
             task_description.task = task;
-            started_tasks.emplace_back(startTask(task_description, started_threads, stage_finish_time).share());
+            started_tasks.emplace_back(startTask(task_description, started_threads, stage_timing).share());
+            /// Fails the stage once its first task has started (05407).
+            fiu_do_on(FailPoints::distributed_plan_local_start_stage_fails_after_first_task,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while starting the local tasks of stage {}", stage_name);
+            });
         }
     }
 
     std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name) override
     {
-        const auto it = stage_finish_times.find(stage_name);
-        if (it == stage_finish_times.end())
+        /// Only once every task of the stage ended: a stage nobody waits for can still be running.
+        const auto it = stage_timings.find(stage_name);
+        if (it == stage_timings.end() || it->second->tasks == 0 || it->second->finished_tasks.load() != it->second->tasks)
             return {};
-        const Int64 finish_time_us = it->second->load();
-        if (finish_time_us == 0)
-            return {};
-        return std::chrono::system_clock::time_point(std::chrono::microseconds(finish_time_us));
+        return std::chrono::system_clock::time_point(std::chrono::microseconds(it->second->latest_finish_us.load()));
     }
 
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) override
@@ -1399,7 +1444,7 @@ private:
 
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::shared_future<void>>> stage_tasks;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::thread>> stage_threads;
-    UnorderedMapWithMemoryTracking<String, StageFinishTime> stage_finish_times;
+    UnorderedMapWithMemoryTracking<String, StageTimingPtr> stage_timings;
 };
 
 
@@ -1476,6 +1521,16 @@ size_t getCascadesPlanningNodeCount(ContextPtr context)
 
 TaskToHostMap::~TaskToHostMap() = default;
 
+String makeUniqueTaskId(const UUID & unique_query_id, const String & task_id)
+{
+    return makeUniqueTaskId(toString(unique_query_id), task_id);
+}
+
+String makeUniqueTaskId(const String & unique_query_id, const String & task_id)
+{
+    return unique_query_id + "::" + task_id;
+}
+
 void TaskToHostMap::fillWorkerAddresses(ContextPtr context)
 {
     /// No `enabled` check here: a query that already resolved its provider drains on it even if the
@@ -1491,14 +1546,15 @@ void TaskToHostMap::fillWorkerAddresses(ContextPtr context)
 
 void TaskToHostMap::assignHostsForTasks(const DistributedQueryPlan & distributed_query_plan)
 {
-    size_t current_host = 0;
+    WorkerIndex current_host = 0;
     for (const auto & [stage_id, stage] : distributed_query_plan.stages)
     {
         for (const auto & task : stage.tasks)
         {
             const auto & assigned_worker = worker_addresses[current_host];
+            task_worker_indices[task.task_id] = current_host;
+            // TODO it would be better to split this logic of assigned worker to host assignment so we have dedicated function with logic
             current_host = (current_host + 1) % worker_addresses.size();
-            task_hosts[task.task_id] = assigned_worker;
             for (const auto & output_stream : task.output_exchange_streams)
                 exchange_stream_source_hosts[output_stream.toString()] = {assigned_worker.host, assigned_worker.streaming_exchange_port};
         }
@@ -1519,19 +1575,21 @@ public:
         StageWakeupPtr stage_wakeup_)
         : DistributedQueryPlanExecutor(unique_query_id_, distributed_query_plan_, std::move(context_), std::move(cancellation_), std::move(stage_wakeup_))
         , task_to_host_map(std::move(task_to_host_map_))
-        , running_tasks(8, context, cancellation, stage_wakeup, logger)
     {
         /// A null map belongs to an in-process plan, which createDistributedQueryExecutor routes to
         /// the local executor instead.
         chassert(task_to_host_map);
+        dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
+            distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
+            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger, execution_span.isTraceEnabled());
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())
             worker_hosts.push_back(worker.host);
         LOG_DEBUG(logger, "Hosts for running distributed query: [{}]", fmt::join(worker_hosts, ", "));
         UnorderedSetWithMemoryTracking<String> distinct_hosts;
-        for (const auto & [task_id, host] : task_to_host_map->getTaskHosts())
-            distinct_hosts.insert(host.host);
+        for (const auto & [task_id, worker_index] : task_to_host_map->getTaskWorkerIndices())
+            distinct_hosts.insert(task_to_host_map->getWorkerAddresses()[worker_index].host);
         ProfileEvents::increment(ProfileEvents::DistributedPlanHostsUsed, distinct_hosts.size());
 
         if (execution_span.isTraceEnabled())
@@ -1543,7 +1601,7 @@ public:
 
     void cleanup() override
     {
-        running_tasks.cancel();
+        dispatcher->cleanup();
 #if defined(OS_LINUX) || defined(OS_DARWIN)
         /// Drop any still-pending exchange connection slots that belong to this query
         /// (the peer was cancelled or never arrived). Without this they would leak
@@ -1554,644 +1612,76 @@ public:
     }
 
 protected:
-    struct RunningTaskInfo
-    {
-        String endpoint_uri;
-        String task_id;
-    };
-
-    /// Tracks the statuses of running tasks in parallel, collects progress counters.
-    class TaskTracker
-    {
-    public:
-        TaskTracker(Int64 max_in_flight_requests_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_)
-            : context(std::move(context_))
-            , query_status(context->getProcessListElement())
-            , max_in_flight_requests(max_in_flight_requests_)
-            , cancellation(std::move(cancellation_))
-            , stage_wakeup(std::move(stage_wakeup_))
-            , thread_pool(CurrentMetrics::TaskTrackerThreads, CurrentMetrics::TaskTrackerThreadsActive, CurrentMetrics::TaskTrackerThreadsScheduled,
-                max_in_flight_requests, max_in_flight_requests, 2 * max_in_flight_requests)
-            , logger(std::move(logger_))
-        {}
-
-        ~TaskTracker()
-        {
-            /// wait() joins the status-check threads (needed: it runs while logger/lock/context are
-            /// still alive), but it can rethrow a stored worker exception, which must not escape a
-            /// destructor.
-            try
-            {
-                thread_pool.wait();
-            }
-            catch (...)
-            {
-                tryLogCurrentException(__PRETTY_FUNCTION__);
-            }
-        }
-
-        /// Whether forwarded worker logs have somewhere to go: the initiator's `send_logs_level` queue.
-        bool receivesWorkerLogs() const { return initiator_logs_queue != nullptr; }
-
-        /// Add started task to be tracked
-        void addTask(const String & stage_name, RunningTaskInfo task_info)
-        {
-            auto task_name = task_info.task_id;
-
-            {
-                std::lock_guard g(lock);
-                stage_tasks[stage_name][task_name] = std::move(task_info);
-
-                /// Create stage info if this stage was not known before
-                if (!all_stages.contains(stage_name))
-                    all_stages[stage_name] = std::make_shared<StageInfo>(stage_name);
-                all_stages[stage_name]->started_tasks++;
-            }
-
-            addTaskToCheckQueue(stage_name, task_name);
-            enqueueGetStatus();
-        }
-
-        /// Wait for all tasks of the stage to finish
-        bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms)
-        {
-            LOG_TRACE(logger, "Waiting for stage {} to finish", stage_name);
-
-            std::shared_future<void> finished;
-            {
-                std::lock_guard g(lock);
-
-                auto & stage = all_stages.at(stage_name);
-
-                /// Is already finished?
-                if (stage->started_tasks == stage->finished_tasks)
-                    return true;
-
-                /// Create a future that will be signaled by the last finishing task of this stage
-                if (!stage_results.contains(stage_name))
-                    stage_results[stage_name] = stage->promise.get_future();
-
-                finished = stage_results.at(stage_name);
-            }
-
-            bool stage_finished = false;
-            if (timeout_ms.has_value())
-            {
-                stage_finished = (finished.wait_for(std::chrono::milliseconds(timeout_ms.value())) == std::future_status::ready);
-            }
-            else
-            {
-                /// Poll with timeout instead of blocking indefinitely, so that
-                /// checkCancelled can detect worker failures stored in first_exception.
-                while (finished.wait_for(std::chrono::milliseconds(100)) != std::future_status::ready)
-                    checkCancelled();
-                stage_finished = true;
-            }
-            checkCancelled();
-            return stage_finished;
-        }
-
-        std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name)
-        {
-            std::lock_guard g(lock);
-            const auto it = all_stages.find(stage_name);
-            /// Also asked about a stage nobody waited for (see `execute`), which may still be running.
-            if (it == all_stages.end() || it->second->finished_tasks != it->second->started_tasks)
-                return {};
-            return it->second->finish_time;
-        }
-
-        /// Cancel all unfinished tasks. Collects task info under lock, then
-        /// sends HTTP cancel requests without holding lock so that
-        /// `checkStatusFunc` threads can observe the cancellation and exit.
-        void cancel()
-        {
-            VectorWithMemoryTracking<RunningTaskInfo> tasks_to_cancel;
-            {
-                std::lock_guard g(lock);
-                cancel_started = true;
-                for (auto & [stage_name, started_tasks] : stage_tasks)
-                {
-                    for (auto & [task_name, task_info] : started_tasks)
-                        tasks_to_cancel.push_back(task_info);
-                    started_tasks.clear();
-                }
-                /// Clear queues so that `enqueueGetStatus` doesn't pick up
-                /// stale task names after `stage_tasks` has been emptied.
-                stages_to_check.clear();
-                for (auto & [_, stage] : all_stages)
-                    stage->tasks_to_check.clear();
-            }
-
-            for (auto & task : tasks_to_cancel)
-            {
-                LOG_TRACE(logger, "Cancelling task {} on host {}", task.task_id, task.endpoint_uri);
-                try
-                {
-                    cancelTask(task.endpoint_uri, task.task_id, context);
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(__PRETTY_FUNCTION__);
-                }
-            }
-
-            /// `forget` drops the worker's only handle to a task, so forgetting one that is still
-            /// running would orphan a fragment that keeps writing exchange and temporary outputs.
-            /// `cancel` only requests termination, so wait for the terminal state before forgetting,
-            /// and leave a task that does not settle for the worker to reclaim on shutdown.
-            for (auto & task : tasks_to_cancel)
-            {
-                if (auto terminal_status = waitForTaskTerminal(task))
-                {
-                    /// Its failure can be the root cause of the teardown: the initiator often sees an
-                    /// effect first, e.g. the result reader's socket closing.
-                    if (terminal_status->status != "Finished" && terminal_status->status != "Unknown task")
-                        recordTaskFailureOnce(task, *terminal_status);
-                    tryForgetTask(task);
-                }
-                else
-                    LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; "
-                        "leaving it for the worker to reclaim", task.task_id, task.endpoint_uri);
-            }
-        }
-
-        /// Cancel a task that is not tracked yet (its start request failed) and forget it only once
-        /// the worker reports it terminal, so a start that partially reached the worker is not orphaned.
-        void cancelAndForgetUntracked(const RunningTaskInfo & task)
-        {
-            try
-            {
-                cancelTask(task.endpoint_uri, task.task_id, context);
-            }
-            catch (...)
-            {
-                tryLogCurrentException(__PRETTY_FUNCTION__);
-            }
-
-            if (waitForTaskTerminal(task))
-                tryForgetTask(task);
-            else
-                LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after a failed start; "
-                    "leaving it for the worker to reclaim", task.task_id, task.endpoint_uri);
-        }
-
-    private:
-        /// Record a task's failed status under the worker's error code, so the client sees it and the
-        /// record can rank it. A status other than `Failed` or `Failing` carries no code and gets the
-        /// generic remote error code, which ranks below a known root cause. A failing task reports its
-        /// failure on every poll until it ends, but it is recorded once.
-        void recordTaskFailureOnce(const RunningTaskInfo & task, const DistributedQueryTaskStatus & task_status)
-        {
-            {
-                std::lock_guard g(lock);
-                if (tasks_with_recorded_failure.contains(task.task_id))
-                    return;
-            }
-            const int code = task_status.error_code != 0 ? task_status.error_code : ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
-            recordFailure(std::make_exception_ptr(Exception(code, "Task {} did not finish successfully (status: {}): {}",
-                task.task_id, task_status.status, task_status.error_message)));
-            /// Mark only after the record, otherwise a concurrent poll could skip the task before its failure is recorded.
-            std::lock_guard g(lock);
-            tasks_with_recorded_failure.insert(task.task_id);
-        }
-
-        /// Log the exception, record it as the query's failure, and request cancellation. The status
-        /// check threads call it from their catch blocks, so a failure there surfaces through
-        /// `checkCancelled` instead of escaping the thread and terminating the server.
-        void recordFailure(std::exception_ptr exception)
-        {
-            /// A consequence is expected while the query stops; only a root cause is worth an error entry.
-            const bool is_consequence = DistributedQueryCancellation::isConsequence(getExceptionErrorCode(exception));
-            if (is_consequence)
-                LOG_TRACE(logger, "Task ended with a failure that another one caused: {}", getExceptionMessage(exception, /*with_stacktrace=*/ false));
-            else
-                tryLogException(exception, __PRETTY_FUNCTION__);
-            /// The teardown waits a bounded time for each task's outcome; a root cause reported later
-            /// is recorded, but the query has been reported already.
-            if (!cancellation->recordException(exception) && !is_consequence)
-                LOG_WARNING(logger, "The failure arrived after the query reported another one, the client did not see it");
-        }
-
-        void checkCancelled()
-        {
-            if (query_status)
-                query_status->checkTimeLimit();
-
-            cancellation->throwIfCancelled();
-        }
-
-        /// Status-check threads are not attached to the query, so a plain `LOG_WARNING` would not reach the client.
-        void pushInitiatorLogLine(const String & query_id, const String & text)
-        {
-            static const String source = "DistributedQueryPlanExecutor";
-            if (initiator_logs_queue && initiator_logs_queue->isNeeded(Poco::Message::PRIO_WARNING, source))
-                initiator_logs_queue->pushMessage(Poco::Message::PRIO_WARNING, source, query_id, text);
-        }
-
-        /// Forwards the batch and warns about lines lost to a retried poll (a gap before `begin_offset`) and
-        /// about lines dropped on the worker. After `cancel`, polls of one task can overlap, so only rows are forwarded.
-        void handleWorkerLogs(const RunningTaskInfo & task, DistributedQueryTaskStatus & task_status)
-        {
-            if (!initiator_logs_queue || !task_status.logs)
-                return;
-
-            auto & logs = *task_status.logs;
-            const UInt64 num_rows = logs.rows.rows();
-
-            if (num_rows != 0)
-                initiator_logs_queue->pushBlock(std::move(logs.rows));
-
-            UInt64 lost_in_transit = 0;
-            UInt64 newly_dropped = 0;
-            {
-                std::lock_guard g(lock);
-
-                if (cancel_started)
-                    return;
-
-                auto & cursor = worker_log_cursors[task.task_id];
-
-                if (logs.begin_offset >= cursor.expected_offset)
-                {
-                    lost_in_transit = logs.begin_offset - cursor.expected_offset;
-                    cursor.expected_offset = logs.begin_offset + num_rows;
-                }
-
-                if (logs.dropped_total > cursor.dropped_reported)
-                {
-                    newly_dropped = logs.dropped_total - cursor.dropped_reported;
-                    cursor.dropped_reported = logs.dropped_total;
-                }
-            }
-
-            if (lost_in_transit != 0)
-                pushInitiatorLogLine(task.task_id, fmt::format(
-                    "{} worker log line(s) from {} were lost in transit (status poll retry)",
-                    lost_in_transit, task.endpoint_uri));
-
-            if (newly_dropped != 0)
-                pushInitiatorLogLine(task.task_id, fmt::format(
-                    "{} worker log line(s) were dropped on {} because the forwarding buffer was full",
-                    newly_dropped, task.endpoint_uri));
-        }
-
-        /// Thead function to check one task. If the task is not finished, adds the task back to the queue for checking.
-        void checkStatusFunc(const String & stage_name, const RunningTaskInfo & task)
-        {
-            checkCancelled();
-
-            UInt32 wait_milliseconds = 300;
-
-            auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, wait_milliseconds, context);
-
-            handleWorkerLogs(task, task_status);
-
-            auto progress_callback = context->getProgressCallback();
-            if (progress_callback)
-                progress_callback(task_status.progress);
-
-            const bool finished = task_status.status == "Finished";
-            if (!finished && task_status.status != "Running")
-                recordTaskFailureOnce(task, task_status);
-
-            if (!isTerminalTaskStatus(task_status.status))
-            {
-                /// Add the task back to the end of the queue
-                addTaskToCheckQueue(stage_name, task.task_id);
-                return;
-            }
-
-            /// Release worker-side bookkeeping for it (TaskState/progress/future). Best-effort. Only
-            /// after recording the failure: a forgotten task answers the teardown's poll with
-            /// "Unknown task", which carries none.
-            tryForgetTask(task);
-
-            if (finished)
-                setTaskFinished(stage_name, task.task_id);
-        }
-
-        void tryForgetTask(const RunningTaskInfo & task) noexcept
-        {
-            try
-            {
-                forgetTask(task.endpoint_uri, task.task_id, context);
-            }
-            catch (...)
-            {
-                tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("forgetTask {} on {}", task.task_id, task.endpoint_uri));
-            }
-        }
-
-        /// The task has ended on the worker. A `Failing` task has not: it still frees its resources.
-        static bool isTerminalTaskStatus(const String & status)
-        {
-            return status != "Running" && status != "Failing";
-        }
-
-        /// Polls the worker until the task reaches a terminal state or a bounded time budget elapses.
-        /// Returns the terminal status when the task is known to be terminal (or already gone from the
-        /// worker), nothing on timeout or a status-request error.
-        std::optional<DistributedQueryTaskStatus> waitForTaskTerminal(const RunningTaskInfo & task) noexcept
-        {
-            constexpr UInt32 poll_wait_ms = 300;
-            constexpr size_t max_polls = 10;
-            for (size_t poll = 0; poll < max_polls; ++poll)
-            {
-                try
-                {
-                    auto task_status = getTaskStatus(task.endpoint_uri, task.task_id, poll_wait_ms, context, /*for_cleanup*/ true);
-
-                    /// A task cancelled early (e.g. LIMIT satisfied) still delivers its logs
-                    /// through the cleanup polls.
-                    handleWorkerLogs(task, task_status);
-
-                    if (isTerminalTaskStatus(task_status.status))
-                        return task_status;
-                    /// Freeing the resources of a failing task can take longer than this wait.
-                    if (task_status.status == "Failing")
-                        recordTaskFailureOnce(task, task_status);
-                }
-                catch (const Poco::TimeoutException &)
-                {
-                    /// A cleanup poll has a short receive timeout, so a slow worker is expected to exceed it.
-                    tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("waitForTaskTerminal {} on {}", task.task_id, task.endpoint_uri), LogsLevel::warning);
-                    return std::nullopt;
-                }
-                catch (...)
-                {
-                    tryLogCurrentException(__PRETTY_FUNCTION__, fmt::format("waitForTaskTerminal {} on {}", task.task_id, task.endpoint_uri));
-                    return std::nullopt;
-                }
-            }
-            return std::nullopt;
-        }
-
-        void addTaskToCheckQueue(const String & stage_name, const String & task_name)
-        {
-            std::lock_guard g(lock);
-            StageInfoPtr stage;
-            stage = all_stages[stage_name];
-            stage->tasks_to_check.push_back(task_name);
-
-            /// If this stage didn't have any tasks to check before we added this task then the stage is not it the queue for checking,
-            /// so we add it to the queue.
-            if (stage->tasks_to_check.size() == 1)
-                stages_to_check.push_back(stage);
-        }
-
-        void setTaskFinished(const String & stage_name, const String & task_name)
-        {
-            std::lock_guard g(lock);
-            auto & stage = all_stages[stage_name];
-            stage->finished_tasks++;
-            /// Overwritten while tasks are still being started (the counts can match in between), but
-            /// not by a status-poll race once the stage was signaled done.
-            if (stage->finished_tasks == stage->started_tasks && !stage->promise_signaled)
-                stage->finish_time = std::chrono::system_clock::now();
-
-            /// Signal completion at most once: a status-poll race can make the counts match again
-            /// after the stage finished, and setting the promise twice throws.
-            if (stage->finished_tasks == stage->started_tasks && stage_results.contains(stage_name) && !stage->promise_signaled)
-            {
-                stage->promise_signaled = true;
-                stage->promise.set_value();
-                /// `waitForStage` waits on this promise, so tell the waiter its answer changed.
-                notifyStageWakeup(stage_wakeup);
-            }
-
-            stage_tasks[stage_name].erase(task_name); // TODO: really need to erase?
-        }
-
-        /// Picks the next task from the queue.
-        /// The queue contains stages and within each stage there is a queue of unfinished tasks.
-        /// This allows to pick tasks from all stages and thus track progress of all stages in parallel.
-        std::optional<std::pair<String, String>> getNextTaskToCheck() TSA_REQUIRES(lock)
-        {
-            if (stages_to_check.empty())
-                return {};
-
-            auto stage = stages_to_check.front();
-            stages_to_check.pop_front();
-
-            if (stage->tasks_to_check.empty())    /// TODO: should not happen, but let's be safe
-                return {};
-
-            auto task = stage->tasks_to_check.front();
-            stage->tasks_to_check.pop_front();
-
-            /// If there are more tasks to check in the stage then put the stage back to the end of the queue
-            if (!stage->tasks_to_check.empty())
-                stages_to_check.push_back(stage);
-
-            return std::make_pair(stage->name, task);
-        }
-
-        void enqueueGetStatus()
-        {
-            std::lock_guard g(lock);
-
-            if (in_flight_request_count >= max_in_flight_requests)
-                return;
-
-            /// Choose next task to check
-            auto task = getNextTaskToCheck();
-            if (!task)
-                return;
-
-            /// Look up task metadata; skip if absent (task was cancelled/removed).
-            auto stage_it = stage_tasks.find(task->first);
-            if (stage_it == stage_tasks.end())
-                return;
-            auto task_it = stage_it->second.find(task->second);
-            if (task_it == stage_it->second.end())
-                return;
-            auto task_info = task_it->second;
-
-            auto check_status = [this, task, task_info]()
-                {
-                    try
-                    {
-                        checkStatusFunc(task->first, task_info);
-                    }
-                    catch (...)
-                    {
-                        /// recordFailure logs and stores the exception. Ok.
-                        recordFailure(std::current_exception());
-                    }
-                    /// Decrement the in-flight counter before scheduling the next check so
-                    /// the next `enqueueGetStatus` is not gated by an already-finished slot.
-                    /// Otherwise, when the counter sits at the limit, every re-enqueue
-                    /// inside `checkStatusFunc` sees a full pipeline, all in-flight checks
-                    /// then decrement to zero, and no further check is ever scheduled.
-                    --in_flight_request_count;
-                    /// The re-enqueue must not escape the worker lambda: scheduleOrThrow can throw
-                    /// (CANNOT_SCHEDULE_TASK on shutdown, MEMORY_LIMIT_EXCEEDED), and an escaping
-                    /// exception is rethrown by thread_pool.wait() in ~TaskTracker.
-                    try
-                    {
-                        fiu_do_on(FailPoints::distributed_plan_status_check_reenqueue_fault,
-                        {
-                            throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Injected re-enqueue fault");
-                        });
-                        enqueueGetStatus();
-                    }
-                    catch (...)
-                    {
-                        /// recordFailure logs and stores the exception. Ok.
-                        recordFailure(std::current_exception());
-                    }
-                };
-            thread_pool.scheduleOrThrow(
-                std::move(check_status), Priority{}, /*wait_microseconds=*/ 0, /*propagate_opentelemetry_tracing_context=*/ false);
-            ++in_flight_request_count;
-        }
-
-        struct StageInfo
-        {
-            const String name;
-            /// Queue of the tasks from this stage that are not finished and are not being checked at the moment
-            DequeWithMemoryTracking<String> tasks_to_check;
-            Int64 started_tasks = 0;
-            Int64 finished_tasks = 0;
-            std::promise<void> promise;
-            bool promise_signaled = false;
-            /// When the counts last matched in `setTaskFinished`: the end of the last task once the stage is done,
-            /// to the precision of the status polling.
-            std::optional<std::chrono::system_clock::time_point> finish_time;
-        };
-
-        using StageInfoPtr = std::shared_ptr<StageInfo>;
-
-        ContextPtr context;
-        QueryStatusPtr query_status;
-
-        const Int64 max_in_flight_requests;
-
-        std::mutex lock;
-        UnorderedMapWithMemoryTracking<String, StageInfoPtr> all_stages TSA_GUARDED_BY(lock);
-        UnorderedMapWithMemoryTracking<String, MapWithMemoryTracking<String, RunningTaskInfo>> stage_tasks TSA_GUARDED_BY(lock);
-        /// Per task: where the next batch should start and how many worker drops were already reported.
-        /// Kept after the task ends, so a late poll reads as "nothing new".
-        struct WorkerLogCursor
-        {
-            UInt64 expected_offset = 0;
-            UInt64 dropped_reported = 0;
-        };
-        UnorderedMapWithMemoryTracking<String, WorkerLogCursor> worker_log_cursors TSA_GUARDED_BY(lock);
-        /// Set by `cancel`: status polls of one task may overlap from then on, see `handleWorkerLogs`.
-        bool cancel_started TSA_GUARDED_BY(lock) = false;
-        /// Tasks whose failure is recorded, see `recordTaskFailureOnce`.
-        UnorderedSetWithMemoryTracking<String> tasks_with_recorded_failure TSA_GUARDED_BY(lock);
-        std::atomic<Int64> in_flight_request_count = 0;
-        /// Queue of stages that have unfinished tasks to be checked
-        DequeWithMemoryTracking<StageInfoPtr> stages_to_check TSA_GUARDED_BY(lock);
-        UnorderedMapWithMemoryTracking<String, std::shared_future<void>> stage_results TSA_GUARDED_BY(lock);
-        DistributedQueryCancellationPtr cancellation;
-        StageWakeupPtr stage_wakeup;
-        ThreadPool thread_pool;
-        LoggerPtr logger;
-
-        /// Initiator logs queue captured at construction so it is tied to the main query's thread
-        InternalTextLogsQueuePtr initiator_logs_queue = CurrentThread::getInternalTextLogsQueue();
-    };
-
-    RunningTaskInfo buildTaskInfo(const DistributedQueryTaskDescription & task_description) const
-    {
-        const auto & worker = task_to_host_map->getTaskHosts().at(task_description.task.task_id);
-        String stateless_worker_endpoint_uri;
-        {
-            String default_endpoint = context->getConfigRef().getString("stateless_worker_server.endpoint", "localhost");
-            auto endpoint = context->getConfigRef().getString("stateless_worker_client.endpoint", "stateless_worker/" + default_endpoint);
-            Poco::URI stateless_worker_uri;
-            /// Match the interserver scheme so a server with interserver_https_port is not sent plaintext.
-            stateless_worker_uri.setScheme(context->getInterserverScheme());
-            stateless_worker_uri.setHost(worker.host);
-            stateless_worker_uri.setPort(worker.stateless_worker_port);
-            stateless_worker_uri.addQueryParameter("endpoint", endpoint);
-            stateless_worker_endpoint_uri = stateless_worker_uri.toString();
-        }
-
-        String unique_task_id = toString(unique_query_id) + "::" + task_description.task.task_id;
-        return {stateless_worker_endpoint_uri, unique_task_id};
-    }
-
     void startStage(const String & stage_name, const DistributedQueryStage & stage) override
     {
-        DistributedQueryTaskDescription task_description;
-        task_description.initial_query_id = logicalQueryId(context->getClientInfo());
-        task_description.serialized_query_plan = serializeQueryPlan(stage.query_plan_fragment, context);
-        task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
-        task_description.settings_changes = getTaskSettingsChanges(context);
+        auto serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
+        dispatcher->enqueueStage(groupStageTasksByWorker(stage_name, stage, serialized_query_plan));
+    }
 
-        /// Ask for worker logs only when the initiator has a queue to receive them (e.g. not over
-        /// HTTP without a framing format); the worker attaches its log collector accordingly.
-        TaskCollectors collectors;
-        collectors.logs = running_tasks.receivesWorkerLogs();
-
-        const String unique_temp_file_path = toString(unique_query_id);
-
-        for (const auto & task : stage.tasks)
+    void checkBeforeStartingTask()
+    {
+        /// Stands for a task that fails while the stage is queued: the next `checkCancelled` must report its failure.
+        fiu_do_on(FailPoints::distributed_plan_record_failure_while_starting_tasks,
         {
-            /// Reproduce the ordering a failing worker task creates: a task fails and records its
-            /// exception while this loop is still dispatching the rest of the stage, so the next
-            /// `checkCancelled` observes the cancellation. It must report the recorded failure.
-            fiu_do_on(FailPoints::distributed_plan_record_failure_while_starting_tasks,
-            {
-                try
-                {
-                    throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Injected task failure while starting tasks");
-                }
-                catch (...)
-                {
-                    /// `recordCurrentException` stores it as the query's first failure. Ok.
-                    cancellation->recordCurrentException();
-                }
-            });
-
-            checkCancelled();
-
-            task_description.task = task;
-
-            /// Add exchange destinations for output streams
-            task_description.exchange_stream_sources = {};
-            for (const auto & input_stream : task.input_exchange_streams)
-            {
-                String input_stream_name = input_stream.toString();
-                task_description.exchange_stream_sources.stream_hosts[input_stream_name] = task_to_host_map->getExchangeStreamSourceHosts().at(input_stream_name);
-            }
-            /// Send the task before registering it: status polling does not tolerate
-            /// UnknownTaskId, so a tracker poll racing the start would abort the query.
-            /// On send failure clean up directly in case the worker did accept the start;
-            /// cancel/forget tolerate UnknownTaskId.
-            auto task_info = buildTaskInfo(task_description);
-            LOG_DEBUG(logger, "Sending task {} to {}", task_info.task_id, task_info.endpoint_uri);
             try
             {
-                sendTask(task_info.endpoint_uri, task_info.task_id, task_description, unique_temp_file_path, collectors, context);
+                throw Exception(ErrorCodes::CANNOT_SCHEDULE_TASK, "Injected task failure while starting tasks");
             }
             catch (...)
             {
-                running_tasks.cancelAndForgetUntracked(task_info);
-                throw;
+                /// `recordCurrentException` stores it as the query's first failure. Ok.
+                cancellation->recordCurrentException();
             }
-            running_tasks.addTask(stage_name, task_info);
-            ProfileEvents::increment(ProfileEvents::DistributedPlanRemoteTasks);
+        });
+
+        checkCancelled();
+    }
+
+    /// The hosts that serve the input streams of `task`.
+    ExchangeStreamSources getExchangeStreamSources(const DistributedQueryTask & task) const
+    {
+        ExchangeStreamSources exchange_stream_sources;
+        for (const auto & input_stream : task.input_exchange_streams)
+        {
+            String input_stream_name = input_stream.toString();
+            exchange_stream_sources.stream_hosts[input_stream_name] = task_to_host_map->getExchangeStreamSourceHosts().at(input_stream_name);
         }
+        return exchange_stream_sources;
     }
 
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) override
     {
-        return running_tasks.waitForStage(stage_name, timeout_ms);
+        return dispatcher->waitForStage(stage_name, timeout_ms);
+    }
+
+    /// The tasks of a stage grouped by their worker, as one batch stage per worker.
+    RemoteTaskDispatcher::StagePerWorker groupStageTasksByWorker(const String & stage_name, const DistributedQueryStage & stage, const SerializedQueryPlanPtr & serialized_query_plan)
+    {
+        RemoteTaskDispatcher::StagePerWorker stage_per_worker;
+        for (const auto & task : stage.tasks)
+        {
+            checkBeforeStartingTask();
+            auto & batch_stage = stage_per_worker[task_to_host_map->getTaskWorkerIndex(task.task_id)];
+            batch_stage.name = stage_name;
+            batch_stage.serialized_query_plan = serialized_query_plan;
+            batch_stage.tasks.push_back({task, getExchangeStreamSources(task)});
+        }
+        return stage_per_worker;
+    }
+
+    void dispatchQueuedTasks() override
+    {
+        dispatcher->flush();
     }
 
     std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name) override
     {
-        return running_tasks.getStageFinishTime(stage_name);
+        return dispatcher->getStageFinishTime(stage_name);
     }
 
     TaskToHostMapPtr task_to_host_map;
-    TaskTracker running_tasks;
+    /// Set in the constructor, once the map is checked.
+    std::optional<RemoteTaskDispatcher> dispatcher;
 };
 
 
@@ -2304,6 +1794,7 @@ static std::string_view exchangeKindName(ExchangeDescription::Kind kind)
         case ExchangeDescription::Kind::Persisted: return "Persisted";
         case ExchangeDescription::Kind::Streaming: return "Streaming";
     }
+    UNREACHABLE();
 }
 
 DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_)
@@ -2469,6 +1960,9 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
             }
         }
 
+        if (!dependencies_to_wait.empty())
+            dispatchQueuedTasks();
+
         /// Wait in bounded steps so cancellation interrupts the wait. The caller holds the
         /// source's executor mutex, so blocking here unboundedly would also block onCancel.
         for (const auto & dependency : dependencies_to_wait)
@@ -2486,8 +1980,8 @@ void DistributedQueryPlanExecutor::startStageWithDependencies(const String & sta
         "==========================================================================",
         stage_name, dumpQueryPlan(stage.query_plan_fragment), stage.tasks.size());
     {
-        /// Only the tasks of this stage go under its span: the recursion below for its streaming
-        /// producers is outside the guard, so their stage spans stay siblings under `execution_span`.
+        /// In-process tasks inherit their stage span. Remote tasks are queued here and dispatched
+        /// outside this guard, because one batch can contain tasks from several stages.
         OpenTelemetry::ParentSpanGuard stage_span_guard(startStageSpan(stage_name, stage));
         startStage(stage_name, stage);
     }
@@ -2502,9 +1996,8 @@ void DistributedQueryPlanExecutor::start()
 {
     LOG_DEBUG(logger, "Starting distributed query, unique id: {}", toString(unique_query_id));
 
-    /// Everything started from here, the stage spans and, under them, the task requests and the
-    /// contexts the local task threads inherit, hangs under the execution span rather than under
-    /// the pipeline thread's span.
+    /// Stage spans and remote batch requests descend from the execution span.
+    /// In-process task threads inherit their respective stage spans.
     OpenTelemetry::ParentSpanGuard parent_span_guard(execution_span.getSpanId());
 
     /// Start from the root stages (those no other stage depends on) so the recursion can start each
@@ -2526,6 +2019,7 @@ void DistributedQueryPlanExecutor::start()
         for (const auto & [stage_name, _] : distributed_query_plan.stages)
             startStageWithDependencies(stage_name, executed_stages);
     }
+    dispatchQueuedTasks();
 
     /// Wait for all data stages to finish. Whether the filter-only stages are waited for depends on
     /// the executor, see `DistributedQueryStage::filter_only`.

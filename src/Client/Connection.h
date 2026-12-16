@@ -85,6 +85,10 @@ public:
 
     static ServerConnectionPtr createConnection(const ConnectionParameters & parameters, ContextPtr context);
 
+    /// Throws for a replay without a user (`ClientInfo::is_restricted_replay`): over an interserver secret it would run
+    /// with full access on the receiving server.
+    static void checkCanSendOverClusterSecret(const ClientInfo & client_info);
+
     /// Tell the connection which address of the host is already known to accept connections, so that it is
     /// tried first. The host can resolve to several addresses and connecting to them is sequential, so an
     /// unresponsive address in front of the list delays the connection by a whole connection timeout.
@@ -154,6 +158,9 @@ public:
     void sendQueryPlan(const QueryPlan & query_plan) override;
 
     void sendCancel() override;
+    /// Best effort: skips `Cancel` if the socket is not writable, and never calls the async callback, which belongs to
+    /// a coroutine suspended on this connection. The connection must be disconnected afterwards.
+    void sendCancelNoWait();
 
     void sendData(const Block & block, const String & name/* = "" */, bool scalar/* = false */) override;
 
@@ -310,6 +317,8 @@ private:
 
     /// What compression settings to use while sending data for INSERT queries and external tables.
     CompressionCodecPtr compression_codec;
+    /// The `allow_experimental_codecs_in_received_data` setting of the last query, for the data received from the server.
+    bool allow_gated_codecs_in_received_data = false;
 
     /** If not nullptr, used to limit network traffic.
       * Only traffic for transferring blocks is accounted. Other packets don't.

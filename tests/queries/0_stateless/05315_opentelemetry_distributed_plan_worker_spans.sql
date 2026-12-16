@@ -7,11 +7,11 @@
 --
 --   query (initiator)
 --   └── DistributedPlanExecutor::execute
---       └── DistributedPlanStage::execute
---           └── StatelessWorkerClient::sendTask [CLIENT]
---               └── InterserverIOHTTPHandler [SERVER]
---                   └── (worker thread pool span)
---                       └── DistributedPlanTask::execute [SERVER]
+--       ├── DistributedPlanStage::execute
+--       └── StatelessWorkerClient::sendTaskBatch [CLIENT]
+--           └── InterserverIOHTTPHandler [SERVER]
+--               └── (worker thread pool span)
+--                   └── DistributedPlanTask::execute [SERVER]
 --
 -- The harness worker cluster (test_cluster_one_shard_two_replicas) is this same server, so every
 -- span lands in the local span log. The traces are started by sampling (a .sql test has no client
@@ -103,15 +103,16 @@ SELECT 'traces found:', arraySort(groupUniqArray(label)) FROM spans;
 SELECT 'dispatch spans:';
 SELECT DISTINCT
     label, operation_name, kind,
-    'task_id: ' || if(attribute['clickhouse.distributed.task_id'] != '', 'set', 'MISSING'),
+    'query_id: ' || if(attribute['clickhouse.distributed.query_id'] != '', 'set', 'MISSING'),
+    'task_count: ' || if(toUInt64OrZero(attribute['clickhouse.distributed.task_count']) > 0, 'set', 'MISSING'),
     'initial_query_id: ' || if(has_initiator_query_id, 'initiator', attribute['clickhouse.initial_query_id']),
     'target_host: ' || if(attribute['clickhouse.target_host'] != '', 'set', 'MISSING'),
     'exception: ' || if(mapContains(attribute, 'clickhouse.exception'), attribute['clickhouse.exception'], 'none')
 FROM spans
-WHERE operation_name = 'StatelessWorkerClient::sendTask'
+WHERE operation_name = 'StatelessWorkerClient::sendTaskBatch'
 ORDER BY ALL;
 
--- The parent of a dispatch request is `StatelessWorkerClient::sendTask`; the failed request is a child of some span
+-- The parent of a dispatch request is `StatelessWorkerClient::sendTaskBatch`; the failed request is a child of some span
 -- of the initiator query (the thread that reads the URL), which does not matter here.
 SELECT 'request spans:';
 SELECT DISTINCT
@@ -145,8 +146,9 @@ WHERE operation_name = 'DistributedPlanTask::execute'
 ORDER BY ALL;
 
 -- Every task span must reach the initiator's `query` span through its parents. Printed are the
--- distributed-plan spans met on the way: the execution and stage spans of the initiator, and the
--- dispatch request for a worker. The depth of the chain depends on the thread pools in between.
+-- distributed-plan spans met on the way. Local tasks descend from their stage span. A batch can
+-- carry tasks from several stages, so remote tasks reach the execution span through the batch
+-- dispatch. The depth of the chain depends on the thread pools in between.
 SELECT 'ancestors of the task spans:';
 WITH RECURSIVE chain AS
 (
@@ -169,7 +171,7 @@ FROM chain
 WHERE next_span_id = 0 OR next_span_id NOT IN (SELECT span_id FROM spans)
 ORDER BY ALL;
 
-SELECT 'spans dispatched by the local execution:', countIf(operation_name = 'StatelessWorkerClient::sendTask'), countIf(operation_name = 'InterserverIOHTTPHandler')
+SELECT 'spans dispatched by the local execution:', countIf(operation_name LIKE 'StatelessWorkerClient::%'), countIf(operation_name = 'InterserverIOHTTPHandler')
 FROM spans WHERE label = 'local execution';
 
 DROP TABLE t_dp_otel;

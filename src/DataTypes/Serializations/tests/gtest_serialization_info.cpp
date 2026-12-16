@@ -116,24 +116,24 @@ void expectJSONRejected(const NamesAndTypesList & columns, const std::string & j
 
 DataTypePtr uint64Type()
 {
-    return std::make_shared<DataTypeUInt64>();
+    return make_intrusive<DataTypeUInt64>();
 }
 
 DataTypePtr mapType()
 {
-    return std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), uint64Type());
+    return make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), uint64Type());
 }
 
 DataTypePtr tupleType()
 {
-    return std::make_shared<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"a", "b"});
+    return make_intrusive<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"a", "b"});
 }
 
 /// Tuple(a Tuple(x UInt64, y UInt64), b UInt64).
 DataTypePtr nestedTupleType()
 {
-    auto inner = std::make_shared<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"x", "y"});
-    return std::make_shared<DataTypeTuple>(DataTypes{inner, uint64Type()}, Strings{"a", "b"});
+    auto inner = make_intrusive<DataTypeTuple>(DataTypes{uint64Type(), uint64Type()}, Strings{"x", "y"});
+    return make_intrusive<DataTypeTuple>(DataTypes{inner, uint64Type()}, Strings{"a", "b"});
 }
 
 }
@@ -271,11 +271,11 @@ TEST(SerializationInfoByNameJSON, WriteJSONCanBeReadBack)
     settings.string_serialization_version = MergeTreeStringSerializationVersion::WITH_SIZE_STREAM;
     settings.propagate_types_serialization_versions_to_nested_types = true;
 
-    auto string_type = std::make_shared<DataTypeString>();
+    auto string_type = make_intrusive<DataTypeString>();
     NamesAndTypesList columns
     {
         {"string\"with\\escapes", string_type},
-        {"tuple", std::make_shared<DataTypeTuple>(DataTypes{string_type, string_type}, Strings{"a", "b"})},
+        {"tuple", make_intrusive<DataTypeTuple>(DataTypes{string_type, string_type}, Strings{"a", "b"})},
     };
 
     SerializationInfoByName infos(columns, settings);
@@ -345,7 +345,7 @@ TEST(SerializationInfoByNameJSON, RejectsUnknownMissingColumnField)
 TEST(SerializationInfoByNameJSON, RejectsPhysicalMissingColumnConflict)
 {
     constexpr auto * json = R"({"columns":[],"types_serialization_versions":{"string":0},"missing_columns":[{"name":"value","type":"UInt64"}],"version":2})";
-    NamesAndTypesList columns{{"value", std::make_shared<DataTypeUInt64>()}};
+    NamesAndTypesList columns{{"value", make_intrusive<DataTypeUInt64>()}};
     EXPECT_THROW(SerializationInfoByName::readJSONFromString(columns, json), DB::Exception);
 }
 
