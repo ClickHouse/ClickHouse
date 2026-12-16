@@ -1002,7 +1002,8 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
         if (table_metadata.hasLocation() || !lightweight)
             result.storage_type = table_metadata.getStorageType();
     }
-    if (!isNonS3StorageType(result.storage_type))
+    /// A table on a `disk` reads its positional arguments as the format and the compression method.
+    if (!settings[DatabaseDataLakeSetting::disk].changed && !isNonS3StorageType(result.storage_type))
         DataLake::rewriteS3CredentialArguments(result.args);
 
     /// Only one arg means the user gave no credentials in CREATE DATABASE. Find them elsewhere.
@@ -2263,7 +2264,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
 
         storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
         const auto storage_type = table_metadata.tryGetStorageType();
-        if (!storage_type || !isNonS3StorageType(*storage_type))
+        if (!settings[DatabaseDataLakeSetting::disk].changed && (!storage_type || !isNonS3StorageType(*storage_type)))
             DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
     }
     else
