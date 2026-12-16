@@ -908,9 +908,24 @@
              however you can change this behaviour by setting this to true -->
         <table_engines_require_grant>false</table_engines_require_grant>
 
+        <!-- "CREATE TABLE ... AS source_table" gives the new table the secrets from the definition of the source table
+             (for example, a password of its engine), which "SHOW CREATE TABLE" does not show.
+             By default, for backward compatibility it requires SELECT on the source table and no row policies on it.
+             If this setting is true it requires the INHERIT TABLE SECRETS privilege on the source table instead.
+             A user who can see the secrets (has the displaySecretsInShowAndSelect privilege, and both
+             display_secrets_in_show_and_select and the format setting format_display_secrets_in_show_and_select
+             are true) does not need it. -->
+        <inherit_table_secrets_requires_grant>false</inherit_table_secrets_requires_grant>
+
         <!-- Whether `SET ROLE` and `SET DEFAULT ROLE` are refused when the session or the query is readonly.
-             By default this setting is false. -->
-        <readonly_restricts_set_role>false</readonly_restricts_set_role>
+             By default this setting is true. -->
+        <readonly_restricts_set_role>true</readonly_restricts_set_role>
+
+        <!-- Whether a name in a list that accepts both users and roles (GRANT ... TO, REVOKE ... FROM,
+             CREATE ROW POLICY / QUOTA / SETTINGS PROFILE ... TO, GRANTEES, SHOW GRANTS FOR) throws an exception
+             when both a user and a role with this name exist. If false, such a name refers to the user.
+             By default this setting is true. -->
+        <throw_on_ambiguous_user_or_role_names>true</throw_on_ambiguous_user_or_role_names>
 
         <!-- Number of seconds since last access a role is stored in the Role Cache -->
         <role_cache_expiration_time_seconds>600</role_cache_expiration_time_seconds>
