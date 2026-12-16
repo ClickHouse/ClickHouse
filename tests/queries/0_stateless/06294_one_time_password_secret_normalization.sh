@@ -24,9 +24,8 @@ for pair in "$config $users" "$auth_config $auth_users"; do
 EOF
 done
 
-# `upper_case` holds the secret from the documentation, `spaced_lower_case` the same secret as an
-# authenticator application shows it, `padded` the base32 of `foobar` which ends with real padding.
-# `&#196;` is `Ae` with two dots: the parser sees a byte outside ASCII, this file stays ASCII.
+# `upper_case` holds the documented secret, `spaced_lower_case` the same one as an authenticator
+# shows it, `padded` the base32 of `foobar` with real padding, `&#196;` a byte outside ASCII (`Ae` dots).
 cat > "$users" <<'EOF'
 <clickhouse>
     <users>
@@ -81,23 +80,24 @@ check only_padding
 # The normalized key is visible only through authentication. The first code below is the one of the
 # canonical secret `JBSWY3DPEHPK3PXP`; it lets `spaced_lower_case` in only if the spaces were
 # dropped and the letters upper-cased. The second is the nearest code no accepted time step gives.
+# The step comes from the binary, whose clock the clock-offset job moves and python does not see.
+step=$($CLICKHOUSE_LOCAL --query "SELECT intDiv(toUnixTimestamp64Milli(now64(3)), 30000)")
 codes=$(python3 -c "
-import base64, hmac, hashlib, struct, time
+import base64, hmac, hashlib, struct
 key = base64.b32decode('JBSWY3DPEHPK3PXP')
 def code(step):
     digest = hmac.new(key, struct.pack('>Q', step), hashlib.sha1).digest()
     offset = digest[-1] & 15
     return '%06d' % ((struct.unpack('>I', digest[offset:offset + 4])[0] & 0x7FFFFFFF) % 1000000)
-step = int(time.time()) // 30
+step = $step
 good, accepted = code(step), {code(step + delta) for delta in (-1, 0, 1)}
 bad = good
 while bad in accepted: bad = '%06d' % ((int(bad) + 1) % 1000000)
 print(good, bad)
 ")
-# The listener takes an OS-assigned port, so copies of this test cannot collide, and
-# `http_make_head_request = 0` keeps `url` at one request: a code is accepted once per step.
-# An accepted request answers with the authenticated user name and a wrong code with the name of the
-# error code; every other answer is printed as it is, so that it cannot read as a rejection.
+# The listener takes an OS-assigned port, so copies cannot collide; `http_make_head_request = 0`
+# keeps `url` at one request, as a code is accepted once per step. An accepted request answers with
+# the user name, a wrong code with the error code name, anything else is printed as it is.
 function authenticate()
 {
     local answer

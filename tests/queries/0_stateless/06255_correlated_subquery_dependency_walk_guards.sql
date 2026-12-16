@@ -11,36 +11,54 @@
 SET allow_correlated_subqueries = 1;
 
 -- Dropped top down first, so a second run in the same database starts from a clean fixture.
-DROP VIEW IF EXISTS vw01_walk; DROP VIEW IF EXISTS vw02_walk; DROP VIEW IF EXISTS vw03_walk;
-DROP VIEW IF EXISTS vw04_walk; DROP VIEW IF EXISTS vw05_walk; DROP VIEW IF EXISTS vw06_walk;
-DROP VIEW IF EXISTS vw07_walk; DROP VIEW IF EXISTS vw08_walk; DROP VIEW IF EXISTS vw09_walk;
-DROP VIEW IF EXISTS vw10_walk; DROP VIEW IF EXISTS vw11_walk; DROP VIEW IF EXISTS vw12_walk;
-DROP VIEW IF EXISTS vw13_walk; DROP VIEW IF EXISTS vw14_walk; DROP VIEW IF EXISTS vw15_walk;
-DROP VIEW IF EXISTS vw16_walk; DROP VIEW IF EXISTS vd_top_walk; DROP VIEW IF EXISTS vd_leaf_walk;
+DROP TABLE IF EXISTS bf01_walk; DROP TABLE IF EXISTS bf02_walk; DROP TABLE IF EXISTS bf03_walk; DROP TABLE IF EXISTS bf04_walk;
+DROP TABLE IF EXISTS bf05_walk; DROP TABLE IF EXISTS bf06_walk; DROP TABLE IF EXISTS bf07_walk; DROP TABLE IF EXISTS bf08_walk;
+DROP TABLE IF EXISTS bf09_walk; DROP TABLE IF EXISTS bf10_walk; DROP TABLE IF EXISTS bf11_walk; DROP TABLE IF EXISTS bf12_walk;
+DROP TABLE IF EXISTS bf13_walk; DROP TABLE IF EXISTS bf14_walk; DROP TABLE IF EXISTS bf15_walk; DROP TABLE IF EXISTS bf16_walk;
+DROP VIEW IF EXISTS vd_top_walk; DROP VIEW IF EXISTS vd_leaf_walk;
 DROP TABLE IF EXISTS buf_walk; DROP TABLE IF EXISTS buf_nodest_walk; DROP TABLE IF EXISTS src_walk;
 
 CREATE TABLE src_walk (n UInt32, v Int64) ENGINE = MergeTree ORDER BY n;
 INSERT INTO src_walk SELECT number, number * 10 FROM numbers(10);
 
-SELECT 'a chain of views longer than the dependency depth cap';
-CREATE VIEW vw16_walk AS SELECT n, v FROM src_walk;
-CREATE VIEW vw15_walk AS SELECT n, v FROM vw16_walk;
-CREATE VIEW vw14_walk AS SELECT n, v FROM vw15_walk;
-CREATE VIEW vw13_walk AS SELECT n, v FROM vw14_walk;
-CREATE VIEW vw12_walk AS SELECT n, v FROM vw13_walk;
-CREATE VIEW vw11_walk AS SELECT n, v FROM vw12_walk;
-CREATE VIEW vw10_walk AS SELECT n, v FROM vw11_walk;
-CREATE VIEW vw09_walk AS SELECT n, v FROM vw10_walk;
-CREATE VIEW vw08_walk AS SELECT n, v FROM vw09_walk;
-CREATE VIEW vw07_walk AS SELECT n, v FROM vw08_walk;
-CREATE VIEW vw06_walk AS SELECT n, v FROM vw07_walk;
-CREATE VIEW vw05_walk AS SELECT n, v FROM vw06_walk;
-CREATE VIEW vw04_walk AS SELECT n, v FROM vw05_walk;
-CREATE VIEW vw03_walk AS SELECT n, v FROM vw04_walk;
-CREATE VIEW vw02_walk AS SELECT n, v FROM vw03_walk;
-CREATE VIEW vw01_walk AS SELECT n, v FROM vw02_walk;
--- 16 views above the table, so the hop down to the table itself is the one that reaches the cap.
-SELECT count() FROM vw01_walk AS o WHERE EXISTS (SELECT 1 FROM src_walk AS i WHERE i.n = o.n);
+SELECT 'a chain longer than the dependency depth cap';
+-- The chain is built from `Buffer` tables rather than from views: a `Buffer` declares its
+-- destination as a referential dependency just like a view declares its source, so the walk is the
+-- same length, but reading it does not nest sixteen view expansions inside one another.
+CREATE TABLE bf16_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), src_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf15_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf16_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf14_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf15_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf13_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf14_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf12_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf13_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf11_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf12_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf10_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf11_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf09_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf10_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf08_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf09_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf07_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf08_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf06_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf07_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf05_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf06_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf04_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf05_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf03_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf04_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf02_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf03_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+CREATE TABLE bf01_walk (n UInt32, v Int64)
+    ENGINE = Buffer(currentDatabase(), bf02_walk, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+-- 16 buffers above the table, so the hop down to the table itself is the one that reaches the cap.
+SELECT count() FROM bf01_walk AS o WHERE EXISTS (SELECT 1 FROM src_walk AS i WHERE i.n = o.n);
 
 SELECT 'a table the walk reaches twice';
 CREATE VIEW vd_leaf_walk AS SELECT n, v FROM src_walk;
@@ -63,9 +81,9 @@ CREATE TABLE buf_nodest_walk (n UInt32, v Int64)
 SELECT count() FROM buf_nodest_walk AS o WHERE EXISTS (SELECT 1 FROM src_walk AS i WHERE i.n = o.n);
 
 -- Dropped top down again, so the test leaves no object behind.
-DROP VIEW vw01_walk; DROP VIEW vw02_walk; DROP VIEW vw03_walk; DROP VIEW vw04_walk;
-DROP VIEW vw05_walk; DROP VIEW vw06_walk; DROP VIEW vw07_walk; DROP VIEW vw08_walk;
-DROP VIEW vw09_walk; DROP VIEW vw10_walk; DROP VIEW vw11_walk; DROP VIEW vw12_walk;
-DROP VIEW vw13_walk; DROP VIEW vw14_walk; DROP VIEW vw15_walk; DROP VIEW vw16_walk;
+DROP TABLE bf01_walk; DROP TABLE bf02_walk; DROP TABLE bf03_walk; DROP TABLE bf04_walk; DROP TABLE bf05_walk;
+DROP TABLE bf06_walk; DROP TABLE bf07_walk; DROP TABLE bf08_walk; DROP TABLE bf09_walk; DROP TABLE bf10_walk;
+DROP TABLE bf11_walk; DROP TABLE bf12_walk; DROP TABLE bf13_walk; DROP TABLE bf14_walk; DROP TABLE bf15_walk;
+DROP TABLE bf16_walk;
 DROP VIEW vd_top_walk; DROP VIEW vd_leaf_walk;
 DROP TABLE buf_walk; DROP TABLE buf_nodest_walk; DROP TABLE src_walk;
