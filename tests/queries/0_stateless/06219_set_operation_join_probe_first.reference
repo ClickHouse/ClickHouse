@@ -1,0 +1,17 @@
+-- 80 rows with 40 distinct keys on the first arm
+80	40
+-- INTERSECT DISTINCT: count, sum, min, max of the 5 keys of both arms
+5	10	0	4
+-- the same without the rewrite to a join
+5	10	0	4
+-- EXCEPT DISTINCT: count, sum, min, max of the other 35 keys
+35	2370	5	119
+-- the same without the rewrite to a join
+35	2370	5	119
+-- every key of the intersection, once each
+0
+1
+2
+-- an empty first arm intersects to nothing, and excepts to nothing
+0
+0

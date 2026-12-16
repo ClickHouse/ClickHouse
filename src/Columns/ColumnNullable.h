@@ -96,8 +96,8 @@ public:
     ColumnPtr sliceImpl(size_t start, size_t length, const IColumn & owner) const override;
     size_t size() const final
     {
-        if (const auto * map = tryGetNullMapColumn())
-            return map->size();
+        if (null_map)
+            return assert_cast<const ColumnUInt8 &>(*null_map).size();
         return nested_column->size();
     }
 
@@ -149,13 +149,14 @@ public:
 
     void insertDefault() override
     {
-        materializeNullMap();
+        if (!null_map) [[unlikely]]
+            materializeNullMapSlow();
         nested_column->insertDefault();
         /// Keep the nested column and the null map in sync even if appending to the
         /// null map throws (e.g. on a memory limit).
         try
         {
-            getNullMapData().push_back(true);
+            assert_cast<ColumnUInt8 &>(*null_map).getData().push_back(true);
         }
         catch (...)
         {

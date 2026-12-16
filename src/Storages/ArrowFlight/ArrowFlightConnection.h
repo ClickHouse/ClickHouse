@@ -28,6 +28,9 @@ public:
     const String & getHost() const { return host; }
     int getPort() const { return port; }
 
+    /// The address that is connected to, as a gRPC target: `host:port`, an IPv6 address in brackets.
+    String getTarget() const;
+
     /// The stub of the Flight service. Connects and authenticates first if needed, within `timeout_sec` (0 = none).
     std::shared_ptr<Stub> getStub(UInt64 timeout_sec) const;
 
