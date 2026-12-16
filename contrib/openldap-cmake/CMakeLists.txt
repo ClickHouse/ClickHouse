@@ -125,7 +125,6 @@ set(_ldap_srcs
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/options.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/os-ip.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/os-local.c"
-    "${OPENLDAP_SOURCE_DIR}/libraries/libldap/print.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/rdwr.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/references.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/request.c"
@@ -148,6 +147,11 @@ set(_ldap_srcs
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/utf-8.c"
     "${OPENLDAP_SOURCE_DIR}/libraries/libldap/util-int.c"
 )
+
+# Only the s390x `portable.h` defines `LDAP_DEBUG`, which makes `Debug` call `ldap_log_printf`.
+if (_system_name STREQUAL "linux" AND _system_processor STREQUAL "s390x")
+    list(APPEND _ldap_srcs "${OPENLDAP_SOURCE_DIR}/libraries/libldap/print.c")
+endif ()
 
 mkversion(ldap)
 

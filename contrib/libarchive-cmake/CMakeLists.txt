@@ -12,7 +12,6 @@ set(SRCS
     "${LIBRARY_DIR}/libarchive/archive_check_magic.c"
     "${LIBRARY_DIR}/libarchive/archive_cmdline.c"
     "${LIBRARY_DIR}/libarchive/archive_cryptor.c"
-    "${LIBRARY_DIR}/libarchive/archive_digest.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_darwin.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_freebsd.c"
     "${LIBRARY_DIR}/libarchive/archive_disk_acl_linux.c"
@@ -77,6 +76,11 @@ set(SRCS
     "${LIBRARY_DIR}/libarchive/filter_fork_windows.c"
     "${LIBRARY_DIR}/libarchive/xxhash.c"
 )
+
+# Only the illumos `config.h` enables the digests (`ARCHIVE_CRYPTO_*_OPENSSL`) that the `mtree` writer uses.
+if (OS_SUNOS)
+    list(APPEND SRCS "${LIBRARY_DIR}/libarchive/archive_digest.c")
+endif ()
 
 add_library(_libarchive ${SRCS})
 if (OS_SUNOS)
