@@ -122,9 +122,11 @@ public:
         auto * ptr = repository.get();
         repositories.emplace(ptr, RepositoryInfo{std::move(repository), {}});
         need_collect_object_configs = true;
+        has_uncollected_changes = true;
     }
 
-    void removeConfigRepository(Repository * repository)
+    /// `objects_removed`: the caller has removed the objects of the repository from the loader itself.
+    void removeConfigRepository(Repository * repository, bool objects_removed = false)
     {
         std::lock_guard lock{mutex};
         auto it = repositories.find(repository);
@@ -132,6 +134,8 @@ public:
             return;
         repositories.erase(it);
         need_collect_object_configs = true;
+        if (!objects_removed)
+            has_uncollected_changes = true;
     }
 
     void setConfigSettings(const ExternalLoaderConfigSettings & settings_)
@@ -151,11 +155,12 @@ public:
     using ObjectConfigsPtr = std::shared_ptr<const ObjectConfigs>;
 
     /// Returns the names of the objects defined by the repository if removing it only removes them: the collected configuration
-    /// is the applied one and has no name defined twice. Otherwise returns nothing: the configuration must be applied again.
+    /// is the applied one, contains every change of the repositories (`has_uncollected_changes`) and has no name defined twice.
+    /// Otherwise returns nothing: the configuration must be applied again.
     std::optional<Strings> getObjectNamesToRemove(Repository * repository, const ObjectConfigsPtr & applied_configs)
     {
         std::lock_guard lock{mutex};
-        if (!object_configs || object_configs != applied_configs || object_configs->has_duplicate_names)
+        if (!object_configs || object_configs != applied_configs || object_configs->has_duplicate_names || has_uncollected_changes)
             return {};
 
         auto it = repositories.find(repository);
@@ -241,7 +246,10 @@ private:
                 {
                     FileInfo & file_info = it->second;
                     if (readFileInfo(file_info, *repository, path))
+                    {
                         need_collect_object_configs = true;
+                        has_uncollected_changes = true;
+                    }
                 }
                 else
                 {
@@ -250,6 +258,7 @@ private:
                     {
                         repository_info.files.emplace(path, std::move(file_info));
                         need_collect_object_configs = true;
+                        has_uncollected_changes = true;
                     }
                 }
             }
@@ -271,6 +280,7 @@ private:
                 for (const String & deleted_path : deleted_paths)
                     repository_info.files.erase(deleted_path);
                 need_collect_object_configs = true;
+                has_uncollected_changes = true;
             }
         }
     }
@@ -409,6 +419,7 @@ private:
 
         new_configs->counter = counter++;
         object_configs = new_configs;
+        has_uncollected_changes = false;
     }
 
     const String type_name;
@@ -419,6 +430,9 @@ private:
     std::unordered_map<Repository *, RepositoryInfo> repositories;
     ObjectConfigsPtr object_configs;
     bool need_collect_object_configs = false;
+    /// A change of the repositories is not in `object_configs` yet. Unlike `need_collect_object_configs`, not set when
+    /// the caller removes the objects of a removed repository itself.
+    bool has_uncollected_changes = false;
     size_t counter = 0;
 };
 
@@ -1592,7 +1606,8 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
         {
             return config_files_reader->getObjectNamesToRemove(ptr, applied_configs);
         };
-        if (loading_dispatcher->removeObjects(get_names, [&] { config_files_reader->removeConfigRepository(ptr); }))
+        auto remove_repository = [&] { config_files_reader->removeConfigRepository(ptr, /* objects_removed */ true); };
+        if (loading_dispatcher->removeObjects(get_names, remove_repository))
             return;
 
         loading_dispatcher->setConfiguration([&]
