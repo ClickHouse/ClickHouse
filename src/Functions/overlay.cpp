@@ -1,4 +1,3 @@
-#include <base/arithmeticOverflow.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnString.h>
 #include <Common/UTF8Helpers.h>
@@ -30,13 +29,6 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    /// A row whose result is NULL, or an unused dictionary entry of a `LowCardinality` argument, may hold a UInt64 that
-    /// does not fit Int64, and `executeImpl` would throw for it
-    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
-    {
-        return !uint64ArgumentMayHoldUnusedValues(arguments);
-    }
-
     [[nodiscard]] String getSignatureString() const override
     {
         return "(String, String, NativeInteger, [NativeInteger]) -> String";
@@ -44,7 +36,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return make_intrusive<DataTypeString>();
+        return std::make_shared<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -53,12 +45,6 @@ public:
             return ColumnString::create();
 
         bool has_four_args = (arguments.size() == 4);
-
-        /// The offset and the length are read with IColumn::getInt() below, so a UInt64 value that
-        /// does not fit Int64 must be rejected here rather than read as a negative number.
-        checkIntegerArgumentFitsInt64(*arguments[2].column, function_name, "offset");
-        if (has_four_args)
-            checkIntegerArgumentFitsInt64(*arguments[3].column, function_name, "length");
 
         ColumnPtr col_input = arguments[0].column;
         const auto * col_input_const = checkAndGetColumn<ColumnConst>(col_input.get());
@@ -214,12 +200,9 @@ private:
             return offset - 1;
         }
 
-        /// Both the comparison and the sum below used to be computed on the wrapped-around
-        /// magnitude of a negative offset; taking the magnitude once keeps them ordinary.
-        const size_t magnitude = common::negateIgnoreOverflow(static_cast<size_t>(offset));
-        if (input_size < magnitude)
+        if (input_size < -static_cast<size_t>(offset))
             return 0;
-        return input_size - magnitude;
+        return input_size + offset;
     }
 
     /// get character count of a slice [data, data+bytes)
@@ -345,8 +328,8 @@ private:
     template <bool is_utf8_, bool has_four_args, bool offset_is_const, bool length_is_const>
     void vectorConstant(
         size_t rows,
-        ColumnString::CharsView input_data,
-        ColumnString::OffsetsView input_offsets,
+        const ColumnString::Chars & input_data,
+        const ColumnString::Offsets & input_offsets,
         const std::string_view & replace,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
@@ -381,8 +364,8 @@ private:
         size_t res_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            size_t input_offset = input_offsets[static_cast<ssize_t>(i) - 1];
-            size_t input_bytes = input_offsets[i] - input_offsets[static_cast<ssize_t>(i) - 1];
+            size_t input_offset = input_offsets[i - 1];
+            size_t input_bytes = input_offsets[i] - input_offsets[i - 1];
             size_t input_size = getSliceSize<is_utf8_>(&input_data[input_offset], input_bytes);
 
             if constexpr (offset_is_const)
@@ -461,8 +444,8 @@ private:
     void constantVector(
         size_t rows,
         const std::string_view & input,
-        ColumnString::CharsView replace_data,
-        ColumnString::OffsetsView replace_offsets,
+        const ColumnString::Chars & replace_data,
+        const ColumnString::Offsets & replace_offsets,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
         Int64 const_offset,
@@ -497,8 +480,8 @@ private:
         size_t res_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            size_t replace_offset = replace_offsets[static_cast<ssize_t>(i) - 1];
-            size_t replace_bytes = replace_offsets[i] - replace_offsets[static_cast<ssize_t>(i) - 1];
+            size_t replace_offset = replace_offsets[i - 1];
+            size_t replace_bytes = replace_offsets[i] - replace_offsets[i - 1];
             size_t replace_size = getSliceSize<is_utf8_>(&replace_data[replace_offset], replace_bytes);
 
             if constexpr (!offset_is_const)
@@ -572,10 +555,10 @@ private:
     template <bool is_utf8_, bool has_four_args, bool offset_is_const, bool length_is_const>
     void vectorVector(
         size_t rows,
-        ColumnString::CharsView input_data,
-        ColumnString::OffsetsView input_offsets,
-        ColumnString::CharsView replace_data,
-        ColumnString::OffsetsView replace_offsets,
+        const ColumnString::Chars & input_data,
+        const ColumnString::Offsets & input_offsets,
+        const ColumnString::Chars & replace_data,
+        const ColumnString::Offsets & replace_offsets,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
         Int64 const_offset,
@@ -614,12 +597,12 @@ private:
         size_t res_offset = 0;
         for (size_t i = 0; i < rows; ++i)
         {
-            size_t input_offset = input_offsets[static_cast<ssize_t>(i) - 1];
-            size_t input_bytes = input_offsets[i] - input_offsets[static_cast<ssize_t>(i) - 1];
+            size_t input_offset = input_offsets[i - 1];
+            size_t input_bytes = input_offsets[i] - input_offsets[i - 1];
             size_t input_size = getSliceSize<is_utf8_>(&input_data[input_offset], input_bytes);
 
-            size_t replace_offset = replace_offsets[static_cast<ssize_t>(i) - 1];
-            size_t replace_bytes = replace_offsets[i] - replace_offsets[static_cast<ssize_t>(i) - 1];
+            size_t replace_offset = replace_offsets[i - 1];
+            size_t replace_bytes = replace_offsets[i] - replace_offsets[i - 1];
             size_t replace_size = getSliceSize<is_utf8_>(&replace_data[replace_offset], replace_bytes);
 
             if constexpr (offset_is_const)

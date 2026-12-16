@@ -10,7 +10,6 @@
 #include <Common/Exception.h>
 #include <Common/ErrorCodes.h>
 #include <Common/logger_useful.h>
-#include <Common/ServerOwnedMemory.h>
 #include <Common/randomSeed.h>
 #include <Common/SharedLockGuard.h>
 #include <Common/StackTrace.h>
@@ -22,9 +21,11 @@
 #include <pcg_random.hpp>
 
 #include <xray/xray_interface.h>
+#include <llvm/XRay/InstrumentationMap.h>
 
 #include <chrono>
 #include <cmath>
+#include <filesystem>
 #include <limits>
 #include <thread>
 #include <random>
@@ -39,6 +40,7 @@ namespace DB
 namespace ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int CANNOT_READ_ALL_DATA;
 extern const int INSTRUMENTATION_ERROR;
 extern const int LOGICAL_ERROR;
 }
@@ -82,7 +84,7 @@ static Float64 validateSleepArgumentValue(const InstrumentationManager::Instrume
     return value;
 }
 
-static void validateSleepArguments(const VectorWithMemoryTracking<InstrumentationManager::InstrumentedArgument> & args)
+static void validateSleepArguments(const std::vector<InstrumentationManager::InstrumentedArgument> & args)
 {
     if (args.empty() || args.size() > 2)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected one or two arguments for sleep instrumentation, but got {}", args.size());
@@ -171,8 +173,6 @@ void InstrumentationManager::ensureInitialization()
 {
     callOnce(initialized, [this]()
     {
-        /// Lives as long as the process, not the query that first needs it (the map takes about 170 MiB).
-        ServerOwnedMemoryScope not_charged_to_the_query;
         __xray_init();
         parseInstrumentationMap();
         if (__xray_set_handler(&InstrumentationManager::dispatchHandler) == 0)
@@ -198,8 +198,7 @@ static void handleXRayPatchingStatus(XRayPatchingStatus status, Int32 function_i
 
 void InstrumentationManager::patchFunctionIfNeeded(Int32 function_id)
 {
-    /// Called after the new point is added to `instrumented_points`, so only the first point of the function patches it.
-    if (instrumented_points.get<FunctionId>().count(function_id) > 1)
+    if (instrumented_points.get<FunctionId>().contains(function_id))
         return;
     const auto status = __xray_patch_function(function_id);
     handleXRayPatchingStatus(status, function_id, "patching");
@@ -244,7 +243,7 @@ bool InstrumentationManager::shouldPatchFunction(String function_to_patch, Strin
     return false;
 }
 
-void InstrumentationManager::patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const VectorWithMemoryTracking<InstrumentedArgument> & arguments)
+void InstrumentationManager::patchFunction(ContextPtr context, const String & function_name, const String & handler_name, Instrumentation::EntryType entry_type, const std::vector<InstrumentedArgument> & arguments)
 {
     auto handler_name_lower = Poco::toLower(handler_name);
 
@@ -290,20 +289,11 @@ void InstrumentationManager::patchFunction(ContextPtr context, const String & fu
 
     for (const auto & [function_id, symbol] : functions_to_patch)
     {
-        /// Add the point before patching the function, and remove it if patching fails: otherwise an allocation that
-        /// fails after patching would leave the function patched without a point that `unpatchFunction` could find.
+        patchFunctionIfNeeded(function_id);
+
         InstrumentedPointInfo info{context, instrumented_point_ids, function_id, function_name, handler_name_lower, entry_type, symbol, arguments};
         LOG_INFO(logger, "Adding instrumentation point for {}", info.toString());
-        const auto it = instrumented_points.emplace(std::move(info)).first;
-        try
-        {
-            patchFunctionIfNeeded(function_id);
-        }
-        catch (...)
-        {
-            instrumented_points.erase(it);
-            throw;
-        }
+        instrumented_points.emplace(std::move(info));
         instrumented_point_ids++;
     }
 }
@@ -389,19 +379,7 @@ void InstrumentationManager::dispatchHandler(Int32 func_id, XRayEntryType entry_
 
     dispatching = true;
     SCOPE_EXIT(dispatching = false);
-
-    /// Called from the XRay trampoline of the instrumented function, which an exception cannot unwind through.
-    /// Collecting the instrumentation points allocates, so it can throw `MEMORY_LIMIT_EXCEEDED` in a query near its
-    /// memory limit: then the points are skipped for this call, as when a handler throws.
-    try
-    {
-        InstrumentationManager::instance().dispatchHandlerImpl(func_id, entry_type);
-    }
-    catch (...)
-    {
-        /// Without a message, which would allocate.
-        tryLogCurrentException(logger);
-    }
+    InstrumentationManager::instance().dispatchHandlerImpl(func_id, entry_type);
 }
 
 void InstrumentationManager::dispatchHandlerImpl(Int32 func_id, XRayEntryType entry_type)
@@ -442,20 +420,29 @@ void InstrumentationManager::dispatchHandlerImpl(Int32 func_id, XRayEntryType en
     }
 }
 
-/// Resolves the function ids of the XRay runtime's instrumentation map into demangled names.
+/// Takes path to the elf-binary file(that should contain xray_instr_map section),
+/// and gets mapping of functionIDs to the addresses, then resolves IDs into human-readable names
 void InstrumentationManager::parseInstrumentationMap()
 {
-    const size_t max_function_id = __xray_max_function_id();
+    auto binary_path = std::filesystem::canonical(std::filesystem::path("/proc/self/exe")).string();
+
+    auto instr_map_or_error = llvm::xray::loadInstrumentationMap(binary_path);
+    if (!instr_map_or_error)
+        throw Exception(ErrorCodes::CANNOT_READ_ALL_DATA, "Failed to load instrumentation map: {}", toString(instr_map_or_error.takeError()));
+
+    auto & instr_map = *instr_map_or_error;
+
+    const auto function_addresses = instr_map.getFunctionAddresses();
 
     LOG_DEBUG(logger, "Starting to parse the XRay instrumentation map. This takes a few seconds...");
 
-    functions_container.reserve(max_function_id);
+    functions_container.reserve(function_addresses.size());
     const SymbolIndex & symbol_index = SymbolIndex::instance();
     size_t errors = 0;
 
-    for (Int32 func_id = 1; static_cast<size_t>(func_id) <= max_function_id; ++func_id)
+    for (const auto & [func_id, addr] : function_addresses)
     {
-        const auto * symbol = symbol_index.findSymbolByAddress(reinterpret_cast<const void *>(__xray_function_address(func_id)));
+        const auto * symbol = symbol_index.findSymbol(reinterpret_cast<const void *>(addr));
         if (symbol)
         {
             if (const char * symbol_name = symbol_index.getSymbolNameCString(*symbol); *symbol_name)

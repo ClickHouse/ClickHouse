@@ -44,7 +44,7 @@ private:
     String structure = "auto";
     ColumnsDescription structure_hint;
 
-    const ColumnsDescription default_structure{NamesAndTypesList{{"dummy", make_intrusive<DataTypeUInt8>()}}};
+    const ColumnsDescription default_structure{NamesAndTypesList{{"dummy", std::make_shared<DataTypeUInt8>()}}};
 };
 
 void TableFunctionNull::parseArguments(const ASTPtr & ast_function, ContextPtr context)

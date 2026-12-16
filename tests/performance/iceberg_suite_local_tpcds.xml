@@ -1,7 +1,7 @@
 <!-- https://clickhouse.com/docs/getting-started/example-datasets/tpcds -->
 <!-- Scale factor: 1. The queries of tpcds.xml over an IcebergLocal copy of its `tpcds` dataset. -->
 <!-- Each table is one data file. Iceberg has no FixedString: those columns are copied as String. -->
-<test>
+<test run_all_queries="1">
 
 <settings file="../benchmarks/tpc-ds/settings.json"/>
 <!-- As in tpcds.xml: keep the join order the same on every run. -->
@@ -12,7 +12,6 @@
     <iceberg_delete_data_on_drop>1</iceberg_delete_data_on_drop>
     <iceberg_insert_max_rows_in_data_file>100000000</iceberg_insert_max_rows_in_data_file>
     <iceberg_insert_max_bytes_in_data_file>100000000000</iceberg_insert_max_bytes_in_data_file>
-    <iceberg_write_table_statistics_ndv>1</iceberg_write_table_statistics_ndv>
     <max_insert_threads>1</max_insert_threads>
 </settings>
 

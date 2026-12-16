@@ -36,43 +36,37 @@ struct ArrayCumSumNonNegativeImpl
         if (which.isUInt())
         {
             if (which.isNativeUInt())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
             if (which.isUInt128())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt128>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt128>());
             if (which.isUInt256())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt256>());
-            if (which.isUInt512())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt512>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt256>());
             UNREACHABLE();
         }
 
         if (which.isInt())
         {
             if (which.isNativeInt())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt64>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt64>());
             if (which.isInt128())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt128>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt128>());
             if (which.isInt256())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt256>());
-            if (which.isInt512())
-                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeInt512>());
+                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeInt256>());
             UNREACHABLE();
         }
 
         if (which.isFloat())
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeFloat64>());
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeFloat64>());
 
         if (which.isDecimal())
         {
             UInt32 scale = getDecimalScale(*expression_return);
             DataTypePtr nested;
-            if (which.isDecimal512())
-                nested = make_intrusive<DataTypeDecimal<Decimal512>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal512>), scale);
-            else if (which.isDecimal256())
-                nested = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal256>), scale);
+            if (which.isDecimal256())
+                nested = std::make_shared<DataTypeDecimal<Decimal256>>(DecimalUtils::max_precision<Decimal256>, scale);
             else
-                nested = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(DecimalUtils::max_precision<Decimal128>), scale);
-            return make_intrusive<DataTypeArray>(nested);
+                nested = std::make_shared<DataTypeDecimal<Decimal128>>(DecimalUtils::max_precision<Decimal128>, scale);
+            return std::make_shared<DataTypeArray>(nested);
         }
 
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "arrayCumSumNonNegativeImpl cannot add values of type {}", expression_return->getName());
@@ -110,8 +104,8 @@ struct ArrayCumSumNonNegativeImpl
         if (!column)
             return false;
 
-        IColumn::OffsetsView offsets = array.getOffsets();
-        typename ColVecType::ContainerView data = column->getData();
+        const IColumn::Offsets & offsets = array.getOffsets();
+        const typename ColVecType::Container & data = column->getData();
 
         typename ColVecResult::MutablePtr res_nested;
         if constexpr (is_decimal<Element>)
@@ -139,9 +133,7 @@ struct ArrayCumSumNonNegativeImpl
             || executeType<Int128, Int128>(mapped, array, res) || executeType<Int256, Int256>(mapped, array, res)
             || executeType<Float32, Float64>(mapped, array, res) || executeType<Float64, Float64>(mapped, array, res)
             || executeType<Decimal32, Decimal128>(mapped, array, res) || executeType<Decimal64, Decimal128>(mapped, array, res)
-            || executeType<Decimal128, Decimal128>(mapped, array, res) || executeType<Decimal256, Decimal256>(mapped, array, res)
-            || executeType<Decimal512, Decimal512>(mapped, array, res)
-            || executeType<UInt512, UInt512>(mapped, array, res) || executeType<Int512, Int512>(mapped, array, res))
+            || executeType<Decimal128, Decimal128>(mapped, array, res) || executeType<Decimal256, Decimal256>(mapped, array, res))
             return res;
         throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Unexpected column for arrayCumSumNonNegativeImpl: {}", mapped->getName());
     }

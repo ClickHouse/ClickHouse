@@ -390,10 +390,10 @@ void TableFunctionMergeTreeAnalyzeIndexes::parseArgumentsForOptimizations(const 
 ColumnsDescription TableFunctionMergeTreeAnalyzeIndexes::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     return ColumnsDescription(NamesAndTypesList({
-        {"part_name", make_intrusive<DataTypeString>()},
-        {"ranges", make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{
-            make_intrusive<DataTypeUInt64>(), // begin
-            make_intrusive<DataTypeUInt64>(), // end
+        {"part_name", std::make_shared<DataTypeString>()},
+        {"ranges", std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{
+            std::make_shared<DataTypeUInt64>(), // begin
+            std::make_shared<DataTypeUInt64>(), // end
         }))},
     }));
 }
