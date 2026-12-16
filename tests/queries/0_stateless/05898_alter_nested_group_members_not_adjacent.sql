@@ -121,6 +121,13 @@ INSERT INTO t_readd VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
 ALTER TABLE t_readd DROP COLUMN n, ADD COLUMN n.c Array(UInt32);
 SELECT * FROM t_readd;
 
+-- with `alter_column_secondary_index_mode = 'throw'` a group CLEAR is refused when a member declared apart is indexed
+CREATE TABLE t_clear_index (p UInt8, n Nested(a UInt32, b UInt32), x UInt8, `n.c` Array(UInt32), INDEX i length(n.c) TYPE minmax)
+ENGINE = MergeTree ORDER BY p SETTINGS alter_column_secondary_index_mode = 'throw';
+INSERT INTO t_clear_index VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
+ALTER TABLE t_clear_index CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+SELECT * FROM t_clear_index;
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_clear;
@@ -137,3 +144,4 @@ DROP TABLE t_alias_clear;
 DROP TABLE t_if_exists;
 DROP TABLE t_if_exists_adjacent;
 DROP TABLE t_readd;
+DROP TABLE t_clear_index;
