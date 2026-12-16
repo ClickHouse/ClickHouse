@@ -1882,7 +1882,7 @@ getColumnsForNewDataPart(
                 rebuilt_statistics.insert(command.statistics_columns.begin(), command.statistics_columns.end());
             }
 
-            const NameSet excluded_columns = getColumnsExcludedFromAutomaticLowCardinality(metadata);
+            const NameSet excluded_columns = getColumnsExcludedFromAutomaticLowCardinality(metadata, source_part->storage);
             NameSet source_names_to_load;
             std::vector<std::pair<String, String>> column_to_source_name;
             for (const auto & column : rewritten_columns)

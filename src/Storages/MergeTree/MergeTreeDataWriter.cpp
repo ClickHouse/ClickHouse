@@ -1138,7 +1138,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     /// the existing statistics - it does not change statistics serialization.
     auto low_cardinality_candidates = chooseColumnsForAutomaticLowCardinality(
         columns, statistics, (*data_settings)[MergeTreeSetting::max_uniq_number_for_low_cardinality],
-        getColumnsExcludedFromAutomaticLowCardinality(*metadata_snapshot));
+        getColumnsExcludedFromAutomaticLowCardinality(*metadata_snapshot, data));
 
     /// The entries have to exist before the data of the block is accumulated, so that the recorded
     /// number of defaults is the real one.

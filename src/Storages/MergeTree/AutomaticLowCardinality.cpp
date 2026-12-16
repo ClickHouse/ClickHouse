@@ -2,6 +2,7 @@
 
 #include <DataTypes/IDataType.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/Statistics/Statistics.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
@@ -36,7 +37,7 @@ NameSet chooseColumnsForAutomaticLowCardinality(
     return result;
 }
 
-NameSet getColumnsExcludedFromAutomaticLowCardinality(const StorageInMemoryMetadata & metadata)
+NameSet getColumnsExcludedFromAutomaticLowCardinality(const StorageInMemoryMetadata & metadata, const MergeTreeData & data)
 {
     NameSet result;
     const auto & columns = metadata.getColumns();
@@ -58,6 +59,15 @@ NameSet getColumnsExcludedFromAutomaticLowCardinality(const StorageInMemoryMetad
         if (index.expression)
             add(index.expression->getRequiredColumns());
     }
+
+    /// `ReplacingMergeTree(s.size)` and the like: the merging algorithms read these columns from the source parts.
+    const auto & merging_params = data.merging_params;
+    for (const auto * column_name : {&merging_params.sign_column, &merging_params.version_column, &merging_params.is_deleted_column})
+    {
+        if (!column_name->empty())
+            add({*column_name});
+    }
+    add(merging_params.columns_to_sum);
     return result;
 }
 

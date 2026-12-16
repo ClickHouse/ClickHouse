@@ -8,6 +8,7 @@ namespace DB
 {
 
 class ColumnsStatistics;
+class MergeTreeData;
 struct StorageInMemoryMetadata;
 
 /// Automatic `LowCardinality` serialization: a `String`/`FixedString` column that has a cardinality
@@ -23,9 +24,10 @@ NameSet chooseColumnsForAutomaticLowCardinality(
 
 /// The storage columns that must not be stored with automatic `LowCardinality` serialization, because
 /// the server itself reads a subcolumn of them from the parts: a subcolumn used in the partition, sorting,
-/// primary or sampling key (read by `FINAL` and by merges) or in a skip index (read by `MATERIALIZE INDEX`).
+/// primary or sampling key (read by `FINAL` and by merges), in a skip index (read by `MATERIALIZE INDEX`), or
+/// as a merging parameter of @data (the sign, version, `is_deleted` or summed columns, read by merges).
 /// The substreams of the declared type of such a column do not exist in an encoded part.
-NameSet getColumnsExcludedFromAutomaticLowCardinality(const StorageInMemoryMetadata & metadata);
+NameSet getColumnsExcludedFromAutomaticLowCardinality(const StorageInMemoryMetadata & metadata, const MergeTreeData & data);
 
 /// Appends the `LowCardinality` kind to the serialization infos of @column_names, creating the missing
 /// entries. `SerializationInfoByName` creates entries only for columns eligible for sparse serialization,

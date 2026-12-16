@@ -1254,7 +1254,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             global_ctx->storage_columns,
             global_ctx->gathered_data.statistics,
             max_uniq_number_for_low_cardinality,
-            getColumnsExcludedFromAutomaticLowCardinality(*global_ctx->metadata_snapshot));
+            getColumnsExcludedFromAutomaticLowCardinality(*global_ctx->metadata_snapshot, *global_ctx->data));
 
         appendAutomaticLowCardinalityKind(infos, global_ctx->storage_columns, low_cardinality_candidates, info_settings);
     }
