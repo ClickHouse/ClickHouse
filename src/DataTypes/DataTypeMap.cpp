@@ -174,6 +174,13 @@ void DataTypeMap::updateHashImpl(SipHash & hash) const
     value_type->updateHash(hash);
 }
 
+void DataTypeMap::updateShapeHash(SipHash & hash) const
+{
+    updateShapeHashWithName(getFamilyName(), hash);
+    key_type->updateShapeHash(hash);
+    value_type->updateShapeHash(hash);
+}
+
 DataTypePtr DataTypeMap::doCloneWithChildren(const DataTypes & new_children) const
 {
     return make_intrusive<DataTypeMap>(new_children[0], new_children[1]);

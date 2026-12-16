@@ -62,6 +62,8 @@ public:
 
     void allowReadingShardFromSeveralReplicas(bool allow) { allow_reading_shard_from_several_replicas = allow; }
 
+    [[nodiscard]] QueryProcessingStage::Enum getStage() const { return stage; }
+    [[nodiscard]] const StorageID & getMainTable() const { return main_table; }
     const ClusterProxy::SelectStreamFactory::Shards & getShards() const { return shards; }
 
 private:
@@ -145,6 +147,7 @@ public:
     void enableGroupByTopK(size_t top_k_limit);
 
     [[nodiscard]] StorageID getStorageID() const { return storage_id; }
+    [[nodiscard]] QueryProcessingStage::Enum getStage() const { return stage; }
     [[nodiscard]] ParallelReplicasReadingCoordinatorPtr getCoordinator() const { return coordinator; }
 
     /// The connection pools (sized to the coordinator's replica count) and the local replica's index

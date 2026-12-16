@@ -32,6 +32,7 @@ public:
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings) override;
 
     [[nodiscard]] const StoragePtr & getStorage() const { return storage; }
+    [[nodiscard]] const std::shared_ptr<const IDictionary> & getDictionary() const { return dictionary; }
 
 private:
     StoragePtr storage;

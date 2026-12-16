@@ -106,6 +106,17 @@ void IDataType::updateHash(SipHash & hash) const
     updateHashImpl(hash);
 }
 
+void IDataType::updateShapeHash(SipHash & hash) const
+{
+    updateShapeHashWithName(getName(), hash);
+}
+
+void IDataType::updateShapeHashWithName(std::string_view name, SipHash & hash)
+{
+    hash.update(name.size());
+    hash.update(name);
+}
+
 void IDataType::updateAvgValueSizeHint(const IColumn & column, double & avg_value_size_hint)
 {
     /// Update the average value size hint if amount of read rows isn't too small

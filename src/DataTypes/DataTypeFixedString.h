@@ -53,6 +53,7 @@ public:
     bool canBeInsideLowCardinality() const override { return true; }
 
     void updateHashImpl(SipHash & hash) const override;
+    void updateShapeHash(SipHash & hash) const override { updateShapeHashWithName(this->getFamilyName(), hash); }
 };
 
 }

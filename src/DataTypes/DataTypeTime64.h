@@ -39,6 +39,7 @@ public:
     const char * getFamilyName() const override { return family_name; }
     std::string doGetName() const override;
     void updateHashImpl(SipHash & hash) const override;
+    void updateShapeHash(SipHash & hash) const override { updateShapeHashWithName(this->getFamilyName(), hash); }
     TypeIndex getTypeId() const override { return type_id; }
 
     bool equals(const IDataType & rhs) const override;

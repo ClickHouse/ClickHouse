@@ -41,6 +41,7 @@ public:
     /// any input (the set deduplicates anyway); enabled when the input streams carry disjoint sets of the
     /// key values, so per-stream deduplication is complete and the filling transform only hashes unique rows.
     void enablePreliminaryDistinct() { preliminary_distinct = true; }
+    [[nodiscard]] bool isPreliminaryDistinct() const { return preliminary_distinct; }
 
 private:
     void updateOutputHeader() override;

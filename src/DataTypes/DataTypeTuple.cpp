@@ -521,6 +521,15 @@ void DataTypeTuple::updateHashImpl(SipHash & hash) const
     }
 }
 
+void DataTypeTuple::updateShapeHash(SipHash & hash) const
+{
+    /// The names of the elements are left out: those of `tuple(a + 1, b)` are named after the expressions.
+    updateShapeHashWithName(getFamilyName(), hash);
+    hash.update(elems.size());
+    for (const auto & elem : elems)
+        elem->updateShapeHash(hash);
+}
+
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())

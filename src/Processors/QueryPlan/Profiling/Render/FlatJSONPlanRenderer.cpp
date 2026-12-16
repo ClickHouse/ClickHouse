@@ -6,6 +6,7 @@
 #include <IO/WriteBuffer.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
+#include <Processors/QueryPlan/QueryPlanShapeHash.h>
 #include <base/types.h>
 
 #include <memory>
@@ -229,6 +230,7 @@ JSONBuilder::ItemPtr capturedStepToJSON(const CapturedStep & step)
     map->add(PlanJSONKeys::node_type, step.type);
     map->add(PlanJSONKeys::node_id, step.id);
 
+
     if (!step.description.empty())
         map->add(PlanJSONKeys::description, step.description);
 
@@ -262,6 +264,8 @@ JSONBuilder::ItemPtr capturedPlanToJSON(const CapturedPlan & captured)
     auto result = std::make_unique<JSONBuilder::JSONMap>();
     result->add(PlanJSONKeys::version, QUERY_PLAN_JSON_VERSION);
     result->add(PlanJSONKeys::root, captured.root_id);
+    if (captured.shape_hash)
+        result->add(PlanJSONKeys::shape_hash, formatQueryPlanShapeHash(*captured.shape_hash));
 
     if (captured.execution_time_ns)
         result->add(PlanJSONKeys::execution_time_ns, *captured.execution_time_ns);

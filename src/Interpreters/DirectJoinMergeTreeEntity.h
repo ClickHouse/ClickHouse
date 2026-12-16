@@ -34,6 +34,9 @@ public:
 
     Block getSampleBlock(const Names & required_columns) const override;
 
+    /// The plan that reads the rows of the given keys from the table.
+    const QueryPlan & getLookupPlan() const { return lookup_plan; }
+
 private:
     Chunk executePlan(QueryPlan & plan) const;
 
