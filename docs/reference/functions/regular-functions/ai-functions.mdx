@@ -98,11 +98,40 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 | `api_key` | String | — | Authentication key for the provider. Optional: when omitted, the auth header is not sent, which allows targeting OpenAI-compatible servers that do not require authentication. |
 | `max_tokens` | UInt64 | `1024` | Maximum number of output tokens per API call. |
 | `api_version` | String | — | API version string. Used by Anthropic (`'2023-06-01'`). |
+| `headers.<label>.name` | String | — | Custom HTTP header name. Use a distinct label for each header. |
+| `headers.<label>.value` | String | — | Value of the corresponding custom HTTP header. |
 | `allow_insecure_endpoint` | Bool | `0` | Allows a plaintext `http://` `endpoint` on a remote host. See [Transport security](#transport-security). |
 
 <Note>
 Any OpenAI-compatible API (e.g. vLLM, Ollama, LiteLLM) can be used by setting `provider = 'openai'` and pointing the `endpoint` to your service.
 </Note>
+
+### Custom HTTP headers {#custom-http-headers}
+
+For a gateway that authenticates with a custom header (e.g. `x-api-key`) instead of Bearer authentication,
+omit `api_key` and supply the header in the named collection. Custom headers are
+sent with both text and embedding requests:
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+The same `headers` subtree can be set in a server-configured named collection.
+Header names are case-insensitive. Custom headers cannot duplicate another
+custom header or a provider-generated authentication or API-version header.
+All headers are validated by the server's `http_forbid_headers` policy, including
+the checks for invalid header names and CR/LF in values.
 
 ### Selecting credentials {#selecting-credentials}
 
