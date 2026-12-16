@@ -694,14 +694,19 @@ bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position
         = removeLowCardinalityAndNullable(reading->getStorageMetadata()->getSortingKey().data_types.at(0))->getSizeOfValueInMemory();
     if (size > sizeof(Int64))
         return true;
-    /// An existing analysis is the one the read executes. A new one must not become it and must not apply the row limits, before
-    /// the read order is known; it skips the query condition cache, whose TopK entries hold only for a read that is not in order.
-    const auto analysis = reading->getAnalyzedResult() ? reading->getAnalyzedResult() : reading->selectRangesToReadForEstimation(false);
-    return std::ranges::any_of(analysis->parts_with_ranges, [&](const auto & part)
+    /// The parts after partition pruning, without an index analysis: the read analyzes them once its order is known.
+    const auto & indexes = reading->getIndexes();
+    return std::ranges::any_of(reading->getPartsForPrewhere(/*selectivity_estimator_columns=*/nullptr).parts, [&](const auto & part)
     {
         const auto index = part.data_part->getIndex();
-        return index->empty() || index->front()->empty() || index->front()->isNullAt(0)
-            || index->front()->getInt(0) == (std::numeric_limits<Int64>::min() >> (64 - 8 * size));
+        if (index->empty() || index->front()->empty() || index->front()->isNullAt(0))
+            return true;
+        /// No row with the minimum passes the filter if the primary key condition excludes it.
+        const FieldRef first = (*index->front())[0];
+        return index->front()->getInt(0) == (std::numeric_limits<Int64>::min() >> (64 - 8 * size))
+            && (!indexes || !indexes->key_condition
+                || indexes->key_condition->generateForPart(part.data_part).mayBeTrueInRange(
+                    1, &first, &first, reading->getStorageMetadata()->getPrimaryKey().data_types));
     });
 }
 

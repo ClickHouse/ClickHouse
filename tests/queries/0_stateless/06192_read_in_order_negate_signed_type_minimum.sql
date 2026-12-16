@@ -89,11 +89,21 @@ SELECT x FROM t_negate_part WHERE k = 1 ORDER BY -x SETTINGS optimize_read_in_or
 SELECT x FROM t_negate_part WHERE k = 2 ORDER BY -x SETTINGS optimize_read_in_order = 1;
 
 SELECT 'row limit';
--- The check analyzes the parts before the read order is known, so it must not apply `max_rows_to_read`.
+-- The check runs before the read order is known, so it must not apply `max_rows_to_read`, and it runs no index analysis of its own.
 CREATE TABLE t_negate_rows (x Int64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192;
 INSERT INTO t_negate_rows SELECT number FROM numbers(1000000);
 OPTIMIZE TABLE t_negate_rows FINAL;
 SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, max_rows_to_read = 100000, max_threads = 1, enable_parallel_replicas = 0;
+SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 FORMAT Null SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0, log_comment = '06192_index_analysis_rounds';
+SYSTEM FLUSH LOGS query_log;
+SELECT ProfileEvents['IndexAnalysisRounds'] FROM system.query_log WHERE event_date >= yesterday() AND current_database = currentDatabase() AND log_comment = '06192_index_analysis_rounds' AND type = 'QueryFinish';
+-- The primary key condition excludes the minimum, so the read with it stays in reverse order (without the statistics, which
+-- prune that part too). The other one is not read in order.
+INSERT INTO t_negate_rows VALUES (-9223372036854775808);
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: InReverseOrder%';
+SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
+SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, max_rows_to_read = 100000, max_threads = 1, enable_parallel_replicas = 0; -- { serverError TOO_MANY_ROWS }
+SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
 
 DROP TABLE t_negate_i64;
 DROP TABLE t_negate_i32;
