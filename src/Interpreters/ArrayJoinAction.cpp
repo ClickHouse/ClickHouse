@@ -159,7 +159,7 @@ static ColumnWithTypeAndName getArrayOfSizes(const ColumnWithTypeAndName & colum
 
     return {
         ColumnArray::create(ColumnNothing::create(total), std::move(offsets_column)),
-        std::make_shared<DataTypeArray>(std::make_shared<DataTypeNothing>()),
+        make_intrusive<DataTypeArray>(make_intrusive<DataTypeNothing>()),
         column.name};
 }
 
