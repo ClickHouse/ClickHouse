@@ -26,6 +26,8 @@
 #include <azure/storage/common/storage_exception.hpp>
 #include <azure/core/credentials/credentials.hpp>
 
+#include <algorithm>
+
 
 namespace DB::ErrorCodes
 {
@@ -591,7 +593,7 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
         /// Test-only: lose the answer to an applied conditional write. Put Blob, Put Block List and ADLS Create answer 201.
         /// The condition comes first, so that another request does not use up the failpoint.
         if (status == Poco::Net::HTTPResponse::HTTP_CREATED && method == Poco::Net::HTTPRequest::HTTP_PUT
-            && (poco_request.has("If-None-Match") || poco_request.has("If-Match")))
+            && std::ranges::any_of(DB::CONDITIONAL_WRITE_HEADERS, [&](const char * header) { return poco_request.has(header); }))
         {
             fiu_do_on(DB::FailPoints::azure_inject_lost_response_of_conditional_write_once,
                 { throw Poco::Net::ConnectionResetException("connection reset after the answer (injected by failpoint)"); });

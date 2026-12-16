@@ -130,9 +130,7 @@ bool isConditionalWriteAttempt(const Aws::Http::HttpRequest & request)
 {
     const auto method = request.GetMethod();
     const bool is_write = method == Aws::Http::HttpMethod::HTTP_PUT || method == Aws::Http::HttpMethod::HTTP_POST;
-    /// GCS ignores `If-None-Match` on a `PUT` and enforces only `x-goog-if-generation-match`.
-    return is_write
-        && (request.HasHeader("if-none-match") || request.HasHeader("if-match") || request.HasHeader("x-goog-if-generation-match"));
+    return is_write && std::ranges::any_of(CONDITIONAL_WRITE_HEADERS, [&](const char * header) { return request.HasHeader(header); });
 }
 
 bool attemptMayHaveBeenApplied(Aws::Http::HttpResponseCode code, const Aws::String & exception_name)

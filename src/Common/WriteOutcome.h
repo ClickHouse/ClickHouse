@@ -1,10 +1,15 @@
 #pragma once
 
+#include <array>
 #include <cstdint>
 
 
 namespace DB
 {
+
+/// The request headers that make a write conditional. Lowercase, because Poco and the AWS SDK look up header names in any
+/// case. GCS ignores `If-None-Match` on a `PUT` and enforces only `x-goog-if-generation-match`.
+inline constexpr std::array<const char *, 3> CONDITIONAL_WRITE_HEADERS = {"if-none-match", "if-match", "x-goog-if-generation-match"};
 
 /// The outcome of a write, decided by the answers to its attempts.
 enum class WriteOutcome : uint8_t
