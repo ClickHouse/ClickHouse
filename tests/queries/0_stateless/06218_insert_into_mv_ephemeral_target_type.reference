@@ -1,0 +1,4 @@
+target	Int32	7	8
+view	Int32	42	43
+Nullable(Int32)	1
+Nullable(Int32)	6

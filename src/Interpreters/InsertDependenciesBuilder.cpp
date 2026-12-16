@@ -22,6 +22,7 @@
 #include <Storages/StorageValues.h>
 
 #include <DataTypes/DataTypeEnum.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/addMissingDefaults.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
@@ -2025,6 +2026,23 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     /// connects to the sink built from the target header. addMissingDefaults only fills columns that
     /// are absent from the input, never retypes present ones.
     auto to_convert = mapWidenedEnumColumnsToTargetTypes(*input_headers.at(view_id), *output_header);
+
+    /// The input of an insert into a materialized view has the types of the view query. EPHEMERAL columns are not in
+    /// the output header, but the defaults read them, so convert them to their declared types, as a direct insert does.
+    /// A `Nullable` input stays `Nullable`: `insert_null_as_default` lets the defaults see the NULL.
+    const auto & inner_columns = inner_metadata->getColumns();
+    for (auto & column : to_convert)
+    {
+        const auto * description = inner_columns.tryGet(column.name);
+        if (!description || description->default_desc.kind != ColumnDefaultKind::Ephemeral)
+            continue;
+
+        auto type = description->type;
+        if (isNullableOrLowCardinalityNullable(column.type))
+            type = makeNullableOrLowCardinalityNullableSafe(type);
+        if (!type->equals(*column.type))
+            column = ColumnWithTypeAndName(type, column.name);
+    }
 
     auto converting_types_dag = ActionsDAG::makeConvertingActions(
         input_headers.at(view_id)->getColumnsWithTypeAndName(),
