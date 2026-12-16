@@ -562,7 +562,7 @@ bool HedgedConnections::expectsDistributedTopKCandidates(const ReplicaState & re
 {
     return replica_selection_mode == ReplicaSelectionMode::DistributedTopKCandidates
         && replica.connection->getServerRevision(ConnectionTimeouts{}) >= DBMS_MIN_PROTOCOL_VERSION_WITH_QUERY_COORDINATION
-        && replica.connection->getServerQueryPlanSerializationVersion() >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SHARD_LIMIT;
+        && replica.connection->getQueryPlanSerializationVersion() >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SHARD_LIMIT;
 }
 
 void HedgedConnections::replaceFailedReplica(const ReplicaLocation & replica_location)

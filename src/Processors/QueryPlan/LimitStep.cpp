@@ -260,12 +260,12 @@ QueryPlanStepPtr LimitStep::deserialize(Deserialization & ctx)
 
     SortDescription description;
     if (with_ties)
-        deserializeSortDescription(description, ctx.in, ctx.version, ctx.max_type_complexity);
+        deserializeSortDescription(description, ctx.in, ctx.max_type_complexity);
 
     SortDescription distributed_top_k_sort_description;
     if (is_distributed_top_k_candidate_limit)
     {
-        deserializeSortDescription(distributed_top_k_sort_description, ctx.in, ctx.version, ctx.max_type_complexity);
+        deserializeSortDescription(distributed_top_k_sort_description, ctx.in, ctx.max_type_complexity);
         if (!is_shard_limit || limit == 0 || offset != 0 || always_read_till_end || with_ties
             || distributed_top_k_sort_description.empty())
             throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid distributed Top-K candidate limit");
