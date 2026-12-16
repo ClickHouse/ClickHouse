@@ -442,7 +442,7 @@ void StorageAlias::alter(
     AlterLockHolder & /*table_lock_holder*/,
     DDLGuardPtr & ddl_guard)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER_TABLE});
 
     /// Read under the alias guard: a concurrent RENAME of the alias can change it after the release.
     auto alias_database_name = getStorageID().database_name;
@@ -540,9 +540,9 @@ bool StorageAlias::optimize(
 
 StoragePtr StorageAlias::getTargetTableForPartitionCommands(const PartitionCommands & commands, const ContextPtr & local_context) const
 {
-    /// `InterpreterAlterQuery` checks the commands' grants on the alias. On the target, `ALTER` covers them, except
+    /// `InterpreterAlterQuery` checks the commands' grants on the alias. On the target, `ALTER TABLE` covers them, except
     /// `INSERT` for the commands that add parts.
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER_TABLE});
     const bool adds_parts = std::ranges::any_of(commands, [](const PartitionCommand & command)
     {
         return command.type == PartitionCommand::ATTACH_PARTITION || command.type == PartitionCommand::REPLACE_PARTITION;
@@ -575,13 +575,13 @@ void StorageAlias::checkAlterPartitionIsPossible(
 
 void StorageAlias::mutate(const MutationCommands & commands, ContextPtr local_context)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER_TABLE});
     target_storage->mutate(commands, local_context);
 }
 
 QueryPipeline StorageAlias::updateLightweight(const MutationCommands & commands, ContextPtr local_context)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER_TABLE});
     auto lock = target_storage->lockForShare(
         local_context->getCurrentQueryId(),
         local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
@@ -607,7 +607,7 @@ bool StorageAlias::hasUniqueKey() const
 
 void StorageAlias::deleteByUniqueKey(const ASTPtr & query_ptr, ContextPtr local_context)
 {
-    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER});
+    auto target_storage = getTargetTable(TargetAccess{local_context, AccessType::ALTER_TABLE});
     /// The caller refused a Replicated database for the alias's own database, not for the target's.
     if (DatabaseCatalog::instance().getDatabase(target_storage->getStorageID().database_name)->shouldReplicateQuery(local_context, query_ptr))
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
