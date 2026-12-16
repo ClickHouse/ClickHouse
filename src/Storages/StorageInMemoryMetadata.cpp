@@ -1102,7 +1102,8 @@ void StorageInMemoryMetadata::addImplicitIndicesForColumn(const ColumnDescriptio
 
         for (const auto & index : secondary_indices)
         {
-            if (index.column_names.front() == column.name && index.type == "minmax")
+            /// A partial index (with `WHERE`) covers only some rows, so it does not replace the implicit index.
+            if (index.column_names.front() == column.name && index.type == "minmax" && !index.where_expression)
             {
                 minmax_index_exists = true;
                 break;
@@ -1159,7 +1160,8 @@ void StorageInMemoryMetadata::addImplicitIndicesForVirtualColumns(ContextPtr con
             return;
 
         for (const auto & index : secondary_indices)
-            if (!index.column_names.empty() && index.column_names.front() == column_name && index.type == "minmax")
+            if (!index.column_names.empty() && index.column_names.front() == column_name && index.type == "minmax"
+                && !index.where_expression)
                 return;
 
         /// A projection has these only when its query selects them.
