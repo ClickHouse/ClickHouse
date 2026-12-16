@@ -360,9 +360,6 @@ class QueryMetadataCache;
 using QueryMetadataCachePtr = std::shared_ptr<QueryMetadataCache>;
 using QueryMetadataCacheWeakPtr = std::weak_ptr<QueryMetadataCache>;
 
-class IQuerySnapshotParticipant;
-using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
-
 using DatabasePtr = std::shared_ptr<IDatabase>;
 using DatabaseAndTable = std::pair<DatabasePtr, StoragePtr>;
 
@@ -865,8 +862,6 @@ protected:
     MergeTreeTransactionHolder merge_tree_transaction_holder;   /// It will rollback or commit transaction on Context destruction.
 
     ResetOnCopy<std::shared_ptr<BackupsInMemoryHolder>> backups_in_memory; /// Backups stored in memory (see "BACKUP ... TO Memory()" statement)
-
-    QuerySnapshotParticipantPtr query_snapshot_participant;
 
     QueryExecutionStartedCallback query_execution_started_callback;
 
@@ -1555,10 +1550,6 @@ public:
 
     std::shared_ptr<BackupsInMemoryHolder> getBackupsInMemory();
     std::shared_ptr<const BackupsInMemoryHolder> getBackupsInMemory() const;
-
-    /// The participant of the query snapshots of this query, null when the query takes none.
-    void setQuerySnapshotParticipant(QuerySnapshotParticipantPtr participant);
-    QuerySnapshotParticipantPtr getQuerySnapshotParticipant() const;
 
     /// I/O formats.
     /// The overloads without FormatSettings exist so that this header does not need its definition.

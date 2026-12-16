@@ -22,8 +22,11 @@ public:
     /// The snapshot that is requested and not acknowledged yet, if there is one.
     virtual std::optional<String> getRequestedSnapshotId() = 0;
 
-    /// A plan step says how many of its processors save state in every snapshot.
-    virtual void registerStep(const String & step_id, size_t processors, StepSnapshotFactoryPtr step_snapshot_factory) = 0;
+    /// Adds a plan step to those that take part in snapshots.
+    virtual void registerStep(const String & step_id, StepSnapshotFactoryPtr step_snapshot_factory) = 0;
+
+    /// Adds a processor of the step to those that give a snapshot.
+    virtual void registerProcessor(const String & step_id) = 0;
 
     /// A processor of the step gives what it saved for the snapshot.
     virtual void addProcessorSnapshot(const String & snapshot_id, const String & step_id, ProcessorSnapshotPtr snapshot) = 0;

@@ -5364,16 +5364,6 @@ std::shared_ptr<const BackupsInMemoryHolder> Context::getBackupsInMemory() const
     return const_cast<Context *>(this)->getBackupsInMemory();
 }
 
-void Context::setQuerySnapshotParticipant(QuerySnapshotParticipantPtr participant)
-{
-    query_snapshot_participant = std::move(participant);
-}
-
-QuerySnapshotParticipantPtr Context::getQuerySnapshotParticipant() const
-{
-    return query_snapshot_participant;
-}
-
 void Context::setProgressCallback(ProgressCallback callback)
 {
     /// Callback is set to a session or to a query. In the session, only one query is processed at a time. Therefore, the lock is not needed.

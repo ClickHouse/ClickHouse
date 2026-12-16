@@ -26,14 +26,19 @@ std::optional<String> LocalQuerySnapshotParticipant::getRequestedSnapshotId()
     return requested_snapshot_id;
 }
 
-void LocalQuerySnapshotParticipant::registerStep(const String & step_id, size_t processors, StepSnapshotFactoryPtr step_snapshot_factory)
+void LocalQuerySnapshotParticipant::registerStep(const String & step_id, StepSnapshotFactoryPtr step_snapshot_factory)
 {
     std::lock_guard lock(mutex);
 
     Step step;
-    step.factory = std::move(step_snapshot_factory);
-    step.expected_processors = processors;
+    step.snapshot_factory = std::move(step_snapshot_factory);
     steps.emplace(step_id, std::move(step));
+}
+
+void LocalQuerySnapshotParticipant::registerProcessor(const String & step_id)
+{
+    std::lock_guard lock(mutex);
+    steps.at(step_id).expected_processors += 1;
 }
 
 void LocalQuerySnapshotParticipant::addProcessorSnapshot(const String & snapshot_id, const String & step_id, ProcessorSnapshotPtr snapshot)
@@ -45,7 +50,7 @@ void LocalQuerySnapshotParticipant::addProcessorSnapshot(const String & snapshot
 
         auto & step = steps.at(step_id);
         if (!step.snapshot)
-            step.snapshot = step.factory->createStepSnapshot();
+            step.snapshot = step.snapshot_factory->createStepSnapshot();
 
         step.snapshot->addProcessorSnapshot(std::move(snapshot));
         ++step.reported_processors;
@@ -54,7 +59,8 @@ void LocalQuerySnapshotParticipant::addProcessorSnapshot(const String & snapshot
             return;
 
         for (auto & [id, complete_step] : steps)
-            step_snapshots.emplace(id, std::move(complete_step.snapshot));
+            if (complete_step.snapshot)
+                step_snapshots.emplace(id, std::move(complete_step.snapshot));
 
         requested_snapshot_id.reset();
     }

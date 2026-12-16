@@ -93,6 +93,7 @@ namespace RefreshSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int QUERY_WAS_CANCELLED;
@@ -1725,7 +1726,6 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             query_snapshot_coordinator = std::make_shared<LocalQuerySnapshotCoordinator>(query_snapshot_store);
             query_snapshot_participant = std::make_shared<LocalQuerySnapshotParticipant>(query_snapshot_coordinator);
             query_snapshot_coordinator->setParticipant(query_snapshot_participant);
-            refresh_context->setQuerySnapshotParticipant(query_snapshot_participant);
         }
 
         syncDependenciesForRefresh(deps, refresh_context);
@@ -1789,7 +1789,8 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* async_isnert */ false,
                 /* is_initial_insert */ false,
                 /* positional_arguments_already_resolved */ false,
-                query_snapshot_store);
+                query_snapshot_store,
+                query_snapshot_participant);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
 
@@ -1835,6 +1836,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 ///    (specifically, the assert in ~WriteBuffer()).
                 if (execution.interrupt_execution.load())
                     throw Exception(ErrorCodes::QUERY_WAS_CANCELLED, "Refresh for view {} cancelled", view_storage_id.getFullTableName());
+
+                if (query_snapshot_store && !query_snapshot_store->getLastCommittedSnapshot())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Refresh for view {} has no query snapshot, because the read of its source did not come to its end", view_storage_id.getFullTableName());
 
                 /// `executor` must be destroyed before `pipeline`!
             }

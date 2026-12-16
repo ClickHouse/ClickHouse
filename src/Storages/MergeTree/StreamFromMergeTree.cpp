@@ -129,24 +129,28 @@ QueryPlanStepPtr StreamFromMergeTree::clone() const
     return std::make_unique<StreamFromMergeTree>(data, required_source_columns, query_info, storage_snapshot, context, max_block_size, num_streams);
 }
 
-void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & /*settings*/)
+void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings & settings)
 {
     const auto source_header = std::make_shared<const Block>(makeSourceHeader(storage_snapshot, required_source_columns, query_info));
     const auto source_columns = makeSourceColumns(required_source_columns, query_info);
 
-    const auto query_snapshot_participant = context->getQuerySnapshotParticipant();
+    const auto & query_snapshot_participant = settings.query_snapshot_participant;
     const auto step_id = getUniqID();
 
     if (query_snapshot_participant)
-        query_snapshot_participant->registerStep(step_id, num_streams, std::make_shared<StreamFromMergeTreeSnapshotFactory>());
+        query_snapshot_participant->registerStep(step_id, std::make_shared<StreamFromMergeTreeSnapshotFactory>());
 
     Pipes pipes;
     pipes.reserve(num_streams);
 
     for (size_t i = 0; i < num_streams; ++i)
     {
+        if (query_snapshot_participant)
+            query_snapshot_participant->registerProcessor(step_id);
+
         auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
         data.subscription_manager.registerSubscription(subscription);
+
         pipes.emplace_back(makeMergeTreeCommitOrderSource(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription), query_snapshot_participant, step_id));
     }
 

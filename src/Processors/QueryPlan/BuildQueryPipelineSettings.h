@@ -22,6 +22,8 @@ struct IParameterLookup;
 using ParameterLookupPtr = std::shared_ptr<IParameterLookup>;
 struct IExchangeLookup;
 using ExchangeLookupPtr = std::shared_ptr<IExchangeLookup>;
+class IQuerySnapshotParticipant;
+using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 
 struct BuildQueryPipelineSettings
 {
@@ -39,6 +41,7 @@ struct BuildQueryPipelineSettings
     BlockMarshallingCallback block_marshalling_callback;
     ParameterLookupPtr parameter_lookup;
     ExchangeLookupPtr exchange_lookup;
+    QuerySnapshotParticipantPtr query_snapshot_participant;
 
 
     size_t max_threads;

@@ -19,7 +19,7 @@ class LocalQuerySnapshotParticipant final : public IQuerySnapshotParticipant
 {
     struct Step
     {
-        StepSnapshotFactoryPtr factory;
+        StepSnapshotFactoryPtr snapshot_factory;
         StepSnapshotPtr snapshot;
         size_t expected_processors = 0;
         size_t reported_processors = 0;
@@ -30,7 +30,8 @@ public:
 
     void requestSnapshot(const String & snapshot_id) override;
     std::optional<String> getRequestedSnapshotId() override;
-    void registerStep(const String & step_id, size_t processors, StepSnapshotFactoryPtr step_snapshot_factory) override;
+    void registerStep(const String & step_id, StepSnapshotFactoryPtr step_snapshot_factory) override;
+    void registerProcessor(const String & step_id) override;
     void addProcessorSnapshot(const String & snapshot_id, const String & step_id, ProcessorSnapshotPtr snapshot) override;
 
 private:

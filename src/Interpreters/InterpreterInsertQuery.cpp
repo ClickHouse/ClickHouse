@@ -161,7 +161,7 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_, QuerySnapshotParticipantPtr query_snapshot_participant_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -172,6 +172,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , is_initial_insert(is_initial_insert_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
     , query_snapshot_store(std::move(query_snapshot_store_))
+    , query_snapshot_participant(std::move(query_snapshot_participant_))
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -930,7 +931,7 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
             };
         }
 
-        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order);
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order, query_snapshot_participant);
         select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
         return select_pipeline;
     }();
