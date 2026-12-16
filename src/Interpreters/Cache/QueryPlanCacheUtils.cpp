@@ -1712,7 +1712,8 @@ String serializeQueryPlanForCache(const QueryPlan & plan)
     });
 
     WriteBufferFromOwnString out;
-    plan.serialize(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    /// The cached plan is read back by this binary only, so it is written at its own version and in the `Binary` format.
+    plan.serialize(out, QueryPlanSerializationChoice{});
     out.finalize();
     return out.str();
 }
