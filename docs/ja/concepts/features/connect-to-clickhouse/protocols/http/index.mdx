@@ -691,7 +691,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. `user` および `password` の URL パラメータで指定する
 
 <Warning>
-  パラメータが Web プロキシによってログに記録されたり、ブラウザにキャッシュされたりする可能性があるため、この方法は推奨されません
+  この方法は推奨されません。パスワードが URL の一部となるため、次のような問題が生じる可能性があります。
+
+  * Web プロキシによってログに記録されたり、ブラウザにキャッシュされたりする
+  * [`currentRequestURL`](/ja/reference/functions/regular-functions/other-functions#currentRequestURL) によって返される (別のユーザーが定義した [`CREATE HANDLER`](/ja/reference/statements/create/handler) ハンドラー内で返される場合も含む)
+  * クエリの接続先のリモートサーバーに送信される
+
+  代わりに、HTTP Basic認証、または `X-ClickHouse-User` および `X-ClickHouse-Key` ヘッダーを使用してください。
 </Warning>
 
 例:

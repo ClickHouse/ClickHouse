@@ -694,7 +694,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. في معلمتَي URL `user` و`password`
 
 <Warning>
-  لا نوصي باستخدام هذه الطريقة، إذ قد يُسجِّل وكيل الويب هذه المَعلمة، وقد تُخزَّن مؤقتًا في المتصفح
+  لا نوصي باستخدام هذه الطريقة. فكلمة المرور جزء من URL، ولذلك قد:
+
+  * يُسجِّلها وكيل الويب وتُخزَّن مؤقتًا في المتصفح؛
+  * تُعيدها الدالة [`currentRequestURL`](/ar/reference/functions/regular-functions/other-functions#currentRequestURL)، بما في ذلك داخل معالج [`CREATE HANDLER`](/ar/reference/statements/create/handler) عرّفه مستخدم آخر؛
+  * تُرسَل إلى الخوادم البعيدة التي يتصل بها الاستعلام.
+
+  استخدم بدلًا من ذلك المصادقة الأساسية عبر HTTP (HTTP Basic Authentication) أو الترويستين `X-ClickHouse-User` و`X-ClickHouse-Key`.
 </Warning>
 
 على سبيل المثال:

@@ -694,7 +694,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. В параметрах URL `user` и `password`
 
 <Warning>
-  Мы не рекомендуем использовать этот способ, поскольку параметр может быть записан в журнал веб-прокси и закэширован в браузере
+  Мы не рекомендуем использовать этот способ. Пароль является частью URL, поэтому он может быть:
+
+  * записан в журнал веб-прокси и закэширован в браузере;
+  * возвращён функцией [`currentRequestURL`](/ru/reference/functions/regular-functions/other-functions#currentRequestURL), в том числе в обработчике [`CREATE HANDLER`](/ru/reference/statements/create/handler), определённом другим пользователем;
+  * отправлен на удалённые серверы, к которым подключается запрос.
+
+  Вместо этого используйте базовую аутентификацию HTTP или заголовки `X-ClickHouse-User` и `X-ClickHouse-Key`.
 </Warning>
 
 Например:

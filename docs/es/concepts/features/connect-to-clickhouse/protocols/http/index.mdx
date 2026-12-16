@@ -695,7 +695,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. En los parámetros de URL `user` y `password`
 
 <Warning>
-  No recomendamos usar este método, ya que el parámetro podría quedar registrado en el proxy web y almacenado en caché en el navegador
+  No recomendamos usar este método. La contraseña forma parte de la URL, por lo que puede:
+
+  * quedar registrada en un proxy web y almacenada en caché en el navegador;
+  * ser devuelta por [`currentRequestURL`](/es/reference/functions/regular-functions/other-functions#currentRequestURL), incluso en un handler [`CREATE HANDLER`](/es/reference/statements/create/handler) definido por otro usuario;
+  * enviarse a los servidores remotos a los que se conecta la consulta.
+
+  En su lugar, utilice la autenticación básica HTTP o los encabezados `X-ClickHouse-User` y `X-ClickHouse-Key`.
 </Warning>
 
 Por ejemplo:

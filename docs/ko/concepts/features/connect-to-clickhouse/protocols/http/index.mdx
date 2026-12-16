@@ -692,7 +692,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. `user` 및 `password` URL 매개변수를 사용하는 방법
 
 <Warning>
-  매개변수가 웹 프록시에 로그로 기록되거나 브라우저에 캐시될 수 있으므로 이 방법은 권장하지 않습니다.
+  이 방법은 권장하지 않습니다. 비밀번호가 URL의 일부로 포함되므로 다음과 같은 위험이 있습니다.
+
+  * 웹 프록시에 로그로 기록되거나 브라우저에 캐시될 수 있습니다.
+  * [`currentRequestURL`](/ko/reference/functions/regular-functions/other-functions#currentRequestURL)을 통해 반환될 수 있으며, 다른 사용자가 정의한 [`CREATE HANDLER`](/ko/reference/statements/create/handler) 핸들러에서도 반환될 수 있습니다.
+  * 쿼리가 연결하는 원격 서버로 전송될 수 있습니다.
+
+  대신 HTTP 기본 인증 또는 `X-ClickHouse-User` 및 `X-ClickHouse-Key` 헤더를 사용하십시오.
 </Warning>
 
 예시:

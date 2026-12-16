@@ -695,7 +695,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. Dans les paramètres d’URL `user` et `password`
 
 <Warning>
-  Nous déconseillons d&#39;utiliser cette méthode, car le paramètre risque d’être journalisé par un proxy web et mis en cache dans le navigateur
+  Nous déconseillons d&#39;utiliser cette méthode. Le mot de passe faisant partie de l’URL, il peut être :
+
+  * journalisé par un proxy web et mis en cache dans le navigateur ;
+  * renvoyé par [`currentRequestURL`](/fr/reference/functions/regular-functions/other-functions#currentRequestURL), y compris dans un handler [`CREATE HANDLER`](/fr/reference/statements/create/handler) défini par un autre utilisateur ;
+  * envoyé aux serveurs distants auxquels la requête se connecte.
+
+  Utilisez plutôt l’authentification de base HTTP ou les en-têtes `X-ClickHouse-User` et `X-ClickHouse-Key`.
 </Warning>
 
 Par exemple :

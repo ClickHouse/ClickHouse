@@ -690,7 +690,13 @@ echo 'SELECT 1' | curl 'http://user:password@localhost:8123/' -d @-
 2. 在 `user` 和 `password` URL 参数中
 
 <Warning>
-  不建议使用此方法，因为参数可能被 Web proxy 记录到日志中，并被浏览器缓存
+  不建议使用此方法。密码是 URL 的一部分，因此可能会：
+
+  * 被 Web proxy 记录到日志中，并被浏览器缓存；
+  * 被 [`currentRequestURL`](/zh/reference/functions/regular-functions/other-functions#currentRequestURL) 返回，包括在其他用户定义的 [`CREATE HANDLER`](/zh/reference/statements/create/handler) 处理器中；
+  * 被发送到查询所连接的远程服务器。
+
+  请改用 HTTP 基本身份验证或 `X-ClickHouse-User` 和 `X-ClickHouse-Key` 请求头。
 </Warning>
 
 例如：
