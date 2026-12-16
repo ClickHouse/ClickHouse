@@ -819,7 +819,7 @@ If it is set true, file function will read TSV format with \\r\\n instead of \\n
     DECLARE(Bool, input_format_text_batch_parsing, true, R"(
 Parse the data of the `CSV` and `TabSeparated` families of formats in batches of rows: the boundaries of all fields of the next several dozen rows are found first, and then the values are converted one column after another. It is faster than parsing one field after another. The parsed data and the errors do not depend on this setting.
 )", 0, \
-        {"26.12", false, true, "New setting. The data of the `CSV` and `TabSeparated` formats is parsed in batches of rows, which is faster."}) \
+        {"27.1", false, true, "New setting. The data of the `CSV` and `TabSeparated` formats is parsed in batches of rows, which is faster."}) \
     \
     DECLARE(Bool, input_format_native_allow_types_conversion, true, R"(
 Allow data types conversion in Native input format
