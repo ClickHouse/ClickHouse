@@ -1778,6 +1778,20 @@ static void expandSubscripts(ASTPtr & node, size_t depth, size_t max_depth)
             literal->setParenthesized(node->isParenthesized());
             node = std::move(literal);
         }
+        /// The same for round brackets, like `(1[], 2)`, see `RoundBracketsLayer`: a tuple of at least two literals is a literal.
+        else if (function && function->isOperator() && function->name == "tuple" && function->arguments
+            && function->arguments->children.size() >= 2
+            && allElementsAreCompatibleLiterals(function->arguments->children, Field::Types::Tuple))
+        {
+            Tuple tuple;
+            tuple.reserve(function->arguments->children.size());
+            for (const auto & element : function->arguments->children)
+                tuple.push_back(element->as<const ASTLiteral &>().value);
+            auto literal = make_intrusive<ASTLiteral>(std::move(tuple));
+            literal->setAlias(node->tryGetAlias());
+            literal->setParenthesized(node->isParenthesized());
+            node = std::move(literal);
+        }
         return;
     }
 
