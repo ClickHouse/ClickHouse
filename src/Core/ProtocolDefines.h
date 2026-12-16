@@ -178,8 +178,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
-/// Version 23 adds version 1 of the `ReadFromTable` step, which carries the row policy filter of the read.
-/// Version 23 also adds the `enable_amac_in_hash_join` plan setting. Older plans use ordinary hash join lookups.
+/// Version 23 adds the `enable_amac_in_hash_join` plan setting. Older plans use ordinary hash join lookups.
 /// Version 23 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
 /// plan, and the version of every top-level `ActionsDAG` (`DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
 /// below it reads neither.
@@ -188,6 +187,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// version 23 do not change anymore.
 /// Version 24 is the version of release 27.1. It writes the same bytes as version 23 until a change of the 27.1 cycle
 /// uses it.
+/// Version 24 adds version 1 of the `ReadFromTable` step, which carries the row policy filter of the read.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 24, the next release 25.
@@ -280,7 +280,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_L
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_STORE_STRING_COLUMN_BYTES = 21;
 /// First global query-plan version that writes version 1 of `ReadFromTable`, which carries the row policy
 /// filter of the read. A read with such a filter is not sent to a peer below this version.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = 23;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_LEVEL_FILTER = 24;
 /// First global query-plan version that writes version 1 of `Window`, which carries the `IntervalKind`
 /// of INTERVAL window frame offsets. A frame with an INTERVAL offset cannot be shipped to a peer below
 /// this version: the peer would read the count of units as a plain offset, so `WindowStep::serialize`
