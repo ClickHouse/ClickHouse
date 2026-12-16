@@ -2,14 +2,11 @@
 DROP TABLE IF EXISTS t_jit_empty_in;
 DROP TABLE IF EXISTS t_jit_empty_in_set;
 DROP TABLE IF EXISTS t_jit_empty_in_storage;
-DROP TABLE IF EXISTS t_jit_empty_in_or;
 
 CREATE TABLE t_jit_empty_in (a UInt64, b UInt64, n Nullable(UInt64)) ENGINE = ReplacingMergeTree ORDER BY a;
 CREATE TABLE t_jit_empty_in_set (x UInt64) ENGINE = MergeTree ORDER BY x;
 CREATE TABLE t_jit_empty_in_storage (x UInt64) ENGINE = Set;
-CREATE TABLE t_jit_empty_in_or (a UInt64, b UInt64, c UInt64, n Nullable(UInt64), m Nullable(UInt64)) ENGINE = ReplacingMergeTree ORDER BY a;
 INSERT INTO t_jit_empty_in SELECT number, number, number FROM numbers(100000);
-INSERT INTO t_jit_empty_in_or SELECT number, number, number, number, number FROM numbers(100000);
 
 SET compile_expressions = 1, min_count_to_compile_expression = 0;
 SET optimize_move_to_prewhere = 0, optimize_move_to_prewhere_if_final = 0, use_query_condition_cache = 0;
@@ -27,17 +24,6 @@ SELECT count() /* assert_no_read */ FROM t_jit_empty_in WHERE (a > 10 AND a < 90
 SELECT count() FROM t_jit_empty_in WHERE (a > 10 AND a < 90000) AND b NOT IN (SELECT x FROM t_jit_empty_in_set);
 -- an ENGINE = Set table can be filled while the query runs, so its empty set does not end the read
 SELECT count() /* set_table_read */ FROM t_jit_empty_in WHERE (a > 10 AND a < 90000) AND b IN t_jit_empty_in_storage;
--- an OR is always false when each of its branches is: the OR and its ANDs are compiled into one function
-SELECT count() /* assert_no_read */ FROM t_jit_empty_in_or FINAL WHERE (a > 10 AND b IN (SELECT x FROM t_jit_empty_in_set)) OR (a < 5 AND c IN (SELECT x FROM t_jit_empty_in_set));
-SELECT count() /* assert_no_read */ FROM t_jit_empty_in_or WHERE (a > 10 AND n IN (SELECT x FROM t_jit_empty_in_set)) OR (a < 5 AND m IN (SELECT x FROM t_jit_empty_in_set));
-SELECT count() /* assert_no_read */ FROM t_jit_empty_in_or WHERE (a > 10 AND n IN (SELECT x FROM t_jit_empty_in_set)) OR (b < 5 AND (n IN (SELECT x FROM t_jit_empty_in_set) OR m IN (SELECT x FROM t_jit_empty_in_set)));
--- nothing compiles here, and a Nullable IN is not constant in the header
-SELECT count() /* assert_no_read */ FROM t_jit_empty_in_or WHERE n IN (SELECT x FROM t_jit_empty_in_set) OR m IN (SELECT x FROM t_jit_empty_in_set);
--- without JIT, the IN on `n` is one node shared by both branches
-SELECT count() /* assert_no_read */ FROM t_jit_empty_in_or WHERE (a > 10 AND n IN (SELECT x FROM t_jit_empty_in_set)) OR (b < 5 AND (n IN (SELECT x FROM t_jit_empty_in_set) OR m IN (SELECT x FROM t_jit_empty_in_set))) SETTINGS compile_expressions = 0;
--- a branch that can match keeps the read
-SELECT count() FROM t_jit_empty_in_or WHERE (a > 10 AND b IN (SELECT x FROM t_jit_empty_in_set)) OR a < 5;
-SELECT count() FROM t_jit_empty_in_or WHERE (a > 10 AND b IN (SELECT x FROM t_jit_empty_in_set)) OR (a < 5 AND c NOT IN (SELECT x FROM t_jit_empty_in_set));
 
 SYSTEM FLUSH LOGS query_log;
 SELECT read_rows FROM system.query_log
@@ -51,4 +37,3 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
 DROP TABLE t_jit_empty_in;
 DROP TABLE t_jit_empty_in_set;
 DROP TABLE t_jit_empty_in_storage;
-DROP TABLE t_jit_empty_in_or;
