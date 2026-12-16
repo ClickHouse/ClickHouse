@@ -42,6 +42,16 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
   値 `0` は、すべてのコアを意味します。
 </Note>
 
+## max_cache_dictionary_update_thread_pool_size {#max_cache_dictionary_update_thread_pool_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="1000" changeable_without_restart="No" />
+
+`cache` 系レイアウト (`cache`、`complex_key_cache`、`ssd_cache`、`complex_key_ssd_cache`) の Dictionary を更新するスレッドの合計数の上限です。これらの Dictionary はすべて、これらのスレッドを共有します。Dictionary がスレッドを使用するのは、ソースにキーを要求している間だけです。個々の Dictionary が使用できるスレッド数の上限は、レイアウトの `max_threads_for_updates` パラメータで指定します。
+
+すべてのスレッドがビジー状態の場合、更新を実行中の Dictionary は、新しいリクエストをその実行中の更新に委ねます。実行中の更新がない Dictionary は、レイアウトの `update_queue_push_timeout_milliseconds` で指定された時間を上限としてスレッドの空きを待ちます。この時間を過ぎると、その Dictionary のルックアップと、キューで待機している他のリクエストは `CANNOT_SCHEDULE_TASK` エラーで失敗します。`allow_read_expired_keys` によって期限切れのキーを読み取るルックアップも対象となります。
+
+この設定を変更するには、サーバーの再起動が必要です。
+
 ## max_connections {#max_connections}
 
 <SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />サーバーの最大接続数。

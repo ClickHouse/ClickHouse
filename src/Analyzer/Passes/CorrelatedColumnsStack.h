@@ -67,6 +67,8 @@ public:
 
     void leave() { stack.pop_back(); }
 
+    [[nodiscard]] bool innermostIsCorrelated() const { return !stack.empty() && !stack.back().empty(); }
+
     [[nodiscard]] bool contains(const ColumnInSource & column_in_source) const
     {
         for (const auto & columns : stack)

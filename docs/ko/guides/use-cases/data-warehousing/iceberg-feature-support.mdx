@@ -149,16 +149,6 @@ doc_type: 'reference'
 | 메타데이터 로그 및 `write.metadata.previous-versions-max` |  v1 |  ✅  |  ✅  | 메타데이터 로그의 길이는 테이블 속성 또는 `iceberg_metadata_previous_versions_max` 설정(26.12부터)으로 제한됩니다.                                           |
 | 압축된 메타데이터 파일                                      |  v1 |  ✅  |  ⚠️ | 압축된 `metadata.json` 파일을 읽을 수 있습니다. gzip으로 압축된 메타데이터 쓰기는 실험적 기능입니다(`iceberg_metadata_compression_method`).                       |
 
-## 테이블 유지 관리 {#maintenance}
-
-| 기능              |  읽기 |  쓰기 | 참고                                                                                                                                                                                                                                                                                                                       |
-| --------------- | :-: | :-: | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| 스냅샷 만료          |  —  |  ⚠️ | 실험적 기능: `allow_expire_snapshots = 1` 설정과 함께 `ALTER TABLE ... EXECUTE expire_snapshots(...)`를 사용합니다. 브랜치 및 태그의 보존 기간과 `history.expire.*` 테이블 속성을 따릅니다. [스냅샷 만료](/ko/reference/functions/table-functions/iceberg#iceberg-expire-snapshots)를 참조하십시오.                                                                           |
-| 고아 파일 제거        |  —  |  ⚠️ | 실험적 기능: `allow_iceberg_remove_orphan_files = 1` 설정과 함께 `ALTER TABLE ... EXECUTE remove_orphan_files(...)`를 사용합니다. [고아 파일 제거](/ko/reference/functions/table-functions/iceberg#iceberg-remove-orphan-files)를 참조하십시오.                                                                                                          |
-| 매니페스트 재작성       |  —  |  ⚠️ | 실험적 기능: `allow_experimental_iceberg_compaction = 1` 설정과 함께 `OPTIMIZE TABLE ... MANIFEST`를 사용합니다. 버전 2 테이블에서 지원됩니다. [manifest 파일 컴팩션](/ko/reference/engines/table-engines/integrations/iceberg#manifest-compaction)을 참조하십시오.                                                                                                 |
-| 데이터 파일 재작성(컴팩션) |  —  |  ⚠️ | 실험적 기능: `allow_experimental_iceberg_compaction = 1` 설정과 함께 `OPTIMIZE TABLE`을 실행하면 위치 삭제(position deletes)가 데이터 파일에 반영됩니다. 버전 2 테이블에서 지원되며, 카탈로그(Catalog)에 속한 테이블에는 사용할 수 없습니다. [컴팩션](/ko/reference/functions/table-functions/iceberg#iceberg-writes-compaction)을 참조하십시오.                                                    |
-| 테이블 속성          |  ⚠️ |  ❌  | ClickHouse는 `history.expire.*`, `write.data.path`, `write.metadata.previous-versions-max`, `write.metadata.compression-codec`를 따르지만, Iceberg 테이블 속성을 변경하지는 않습니다. `write.target-file-size-bytes`, `write.parquet.compression-codec`, `write.metadata.metrics.*`, `write.metadata.delete-after-commit.enabled`는 반영되지 않습니다. |
-
 ## 통계 및 쿼리 최적화(query optimization) {#statistics}
 
 | 기능                                          |  명세 |  읽기 |  쓰기 | 참고 사항                                                                                                                                                                                                                                                       |
@@ -223,16 +213,3 @@ doc_type: 'reference'
 | 참조된 스냅샷만 로딩                   |  ✅  | 데이터베이스 설정 `snapshot_loading_mode = 'refs'`(26.11부터 지원).                    |
 | 원격 서명, 테이블 등록, 자격 증명 갱신 엔드포인트 |  ❌  |                                                                            |
 | `rest` 카탈로그 유형의 AWS SigV4     |  ❌  | SigV4는 `s3tables` 카탈로그 유형에서 사용됩니다.                                         |
-
-### 내장 Iceberg REST 카탈로그 서버 {#rest-catalog-server}
-
-ClickHouse는 Spark, Trino, PyIceberg 등 다른 엔진을 위한 Iceberg REST 카탈로그(REST catalog) 역할을 직접 수행할 수 있습니다. 이 기능은 실험적 기능이며, 서버 설정 `enable_iceberg_rest_catalog`와 구성 키 `iceberg_rest_catalog.port` 또는 `iceberg_rest_catalog.secure_port`(26.10부터)로 활성화합니다.
-
-| 기능                                                    | 지원됨 | 참고                                                     |
-| ----------------------------------------------------- | :-: | ------------------------------------------------------ |
-| 구성, 네임스페이스 및 네임스페이스 속성                                |  ✅  | 목록 조회, 생성, 로딩, 속성 갱신 및 빈 네임스페이스 삭제(삭제는 26.12부터)        |
-| 테이블                                                   |  ✅  | 목록 조회, 생성(임시 저장 방식 생성 포함), 로딩, 커밋, 이름 변경 및 삭제(26.11부터) |
-| 다중 테이블 커밋                                             |  ✅  | 26.11부터                                                |
-| 웨어하우스                                                 |  ✅  | 26.11부터                                                |
-| 커밋 시 스키마 및 파티션 명세 진화                                  |  ❌  |                                                        |
-| 테이블 등록, 인증 정보 발급(credential vending), 원격 서명, 스캔 계획, 뷰 |  ❌  |                                                        |
