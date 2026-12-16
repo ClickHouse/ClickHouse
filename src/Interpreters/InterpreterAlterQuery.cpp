@@ -126,7 +126,8 @@ void checkModifiedQueryPermissions(
     bool refreshable = false;
     if (table)
     {
-        auto metadata = table->getInMemoryMetadataPtr();
+        /// Bypass the per-query snapshot cache: a snapshot cached here would be returned to `alter` and to the reads after it.
+        auto metadata = table->getInMemoryMetadataPtr(/*bypass_metadata_cache=*/ true);
         refreshable = metadata->refresh != nullptr;
     }
 
