@@ -93,9 +93,13 @@ protected:
     ObjectStoragePtr getObjectStorage(const ContextPtr & context, bool create_readonly) const;
     StorageObjectStorageConfigurationPtr getConfiguration(ContextPtr context) const;
 
+    void checkPathsIfSourceGrantFiltered(const ContextPtr & context, bool is_insert_query) const;
+
     static std::shared_ptr<Settings> createEmptySettings();
 
     mutable StorageObjectStorageConfigurationPtr configuration;
+    /// Whether `checkPathsIfSourceGrantFiltered` decided for an insert, once it decided.
+    mutable std::optional<bool> paths_checked_for_insert;
     mutable ObjectStoragePtr object_storage;
     ColumnsDescription structure_hint;
     std::shared_ptr<Settings> settings;

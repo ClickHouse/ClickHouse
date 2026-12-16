@@ -99,6 +99,7 @@
 
 #include <Storages/buildQueryTreeForShard.h>
 #include <Storages/IStorageCluster.h>
+#include <Storages/ObjectStorage/StorageObjectStorageCluster.h>
 
 #include <Processors/Executors/PushingPipelineExecutor.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
@@ -1462,6 +1463,14 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteFromClusterStor
     const IStorageCluster & src_storage_cluster, const ASTInsertQuery & query, ContextPtr local_context) const
 {
     const auto & settings = local_context->getSettingsRef();
+
+    /// The shards of this table run the forwarded query.
+    if (const auto * object_storage_cluster = typeid_cast<const StorageObjectStorageCluster *>(&src_storage_cluster);
+        object_storage_cluster && !object_storage_cluster->canSendToNodes(local_context, cluster_name))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED,
+            "Not enough privileges. To execute this query, it's necessary to have the grant on the source without a filter: "
+            "the nodes of the cluster without an interserver secret read the table as the cluster user");
 
     auto filter = getFilterFromQuery(query.select, local_context);
     const ActionsDAG::Node * predicate = nullptr;
