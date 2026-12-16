@@ -2636,7 +2636,7 @@ message SystemCommand {
         bool disable_all_failpoints = 126;
         ResetFileLog reset_filelog = 127;
         bool drop_ai_call_result_cache = 128;
-        bool drop_vortex_metadata_cache = 129;
+        bool drop_vortex_metadata_cache = 130;
     }
     /// The optional `FOR <storage>` clause of `DROP SCHEMA CACHE`
     enum SchemaCacheStorage {
