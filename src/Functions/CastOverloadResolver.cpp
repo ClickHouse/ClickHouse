@@ -254,6 +254,10 @@ public:
         DataTypeValidationSettings validation_settings(settings_ref);
         /// The setting only gates the columns of tables, `FixedArray` values can be used in queries without it.
         validation_settings.allow_experimental_fixed_array_type = true;
+        /// A `CAST` of a stored definition (a key, an index, a TTL) keeps the version it spells,
+        /// and a DDL worker replays what its initiator accepted.
+        if (!context_->shouldCheckAggregateFunctionsAgainstSettings() || context_->isDDLOrOnClusterInternal())
+            validation_settings.allow_suspicious_aggregate_function_version_0 = true;
         return std::make_unique<CastOverloadResolverImpl>(
             context_, cast_type, internal, diagnostic, settings_ref[Setting::cast_keep_nullable], validation_settings);
     }
