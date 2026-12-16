@@ -258,13 +258,14 @@ void checkColumnDeclarationIsSupportedByAlter(const ASTColumnDeclaration & ast_c
 /// Stored `SimpleAggregateFunction` values are results of its function, and merges apply the current one, also to `Tuple` elements.
 void checkSimpleAggregateFunctionsAreKept(const String & name, const DataTypePtr & from, const DataTypePtr & to)
 {
-    if (dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName())
-        && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName()))
+    const auto * from_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(from->getCustomName());
+    const auto * to_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(to->getCustomName());
+    if (from_simple && to_simple)
     {
-        if (!isSameType(*from, *to))
+        if (from_simple->getFunctionName() != to_simple->getFunctionName() || from_simple->getParameters() != to_simple->getParameters())
             throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
                 "Cannot change column {} from {} to {}: a SimpleAggregateFunction column keeps the values aggregated by its function, "
-                "so the function, its parameters and its argument types cannot change",
+                "so the function and its parameters cannot change",
                 backQuote(name), from->getName(), to->getName());
         return;
     }
@@ -994,14 +995,7 @@ void AlterCommand::apply(
                 if (data_type)
                 {
                     if (!isSecondaryDDLReplay(context))
-                    {
-                        if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
-                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
-                                "Cannot add enum values to column {} of type {}: a SimpleAggregateFunction column keeps the values "
-                                "aggregated by its function, so its argument types cannot change",
-                                backQuote(target_column), column.type->getName());
                         checkSimpleAggregateFunctionsAreKept(target_column, column.type, data_type);
-                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())
@@ -2297,6 +2291,14 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                             if (eti.is_nullable)
                             {
                                 command.data_type = make_intrusive<DataTypeNullable>(command.data_type);
+                            }
+
+                            if (const auto * simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(
+                                    column_from_table.type->getCustomName()))
+                            {
+                                DataTypes argument_types = simple->getArgumentsDataTypes();
+                                argument_types[0] = command.data_type;
+                                command.data_type = createSimpleAggregateFunctionType(simple->getFunction(), argument_types, simple->getParameters());
                             }
 
                             /// Advance the working snapshot so that a subsequent command in the same

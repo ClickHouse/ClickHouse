@@ -10,10 +10,8 @@ OPTIMIZE TABLE t_saf FINAL;
 ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(max, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
 ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(any, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
 ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sumWithOverflow, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
--- Other argument types.
-ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sum, Nullable(UInt64)); -- { serverError CANNOT_CONVERT_TYPE }
-ALTER TABLE t_saf MODIFY COLUMN m SimpleAggregateFunction(max, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
-ALTER TABLE t_saf MODIFY COLUMN b SimpleAggregateFunction(any, Bool); -- { serverError CANNOT_CONVERT_TYPE }
+-- Another function and another argument type.
+ALTER TABLE t_saf MODIFY COLUMN m SimpleAggregateFunction(sum, UInt64); -- { serverError CANNOT_CONVERT_TYPE }
 
 SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf' ORDER BY name;
 INSERT INTO t_saf VALUES (1, 5, 5, 1);
@@ -26,6 +24,15 @@ ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sum, UInt64);
 ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sum, UInt64) COMMENT 'sum';
 SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf' ORDER BY name;
 SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_saf';
+
+-- Other argument types are converted as for the plain type.
+ALTER TABLE t_saf MODIFY COLUMN s SimpleAggregateFunction(sum, Nullable(UInt64));
+ALTER TABLE t_saf MODIFY COLUMN m SimpleAggregateFunction(max, UInt64);
+ALTER TABLE t_saf MODIFY COLUMN b SimpleAggregateFunction(any, Bool);
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf' ORDER BY name;
+INSERT INTO t_saf VALUES (1, 1, 30, 1);
+OPTIMIZE TABLE t_saf FINAL;
+SELECT k, s, m, b FROM t_saf;
 DROP TABLE t_saf;
 
 -- Arrays and parameters.
@@ -68,13 +75,17 @@ SELECT type FROM system.columns WHERE database = currentDatabase() AND table = '
 DROP TABLE t_saf_alias;
 DROP TABLE t_saf_replicated;
 
--- `ADD ENUM VALUES` changes the argument type too.
+-- `ADD ENUM VALUES` keeps the function.
 DROP TABLE IF EXISTS t_saf_enum;
-CREATE TABLE t_saf_enum (k UInt8, e SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2))) ENGINE = AggregatingMergeTree ORDER BY k;
-INSERT INTO t_saf_enum VALUES (1, 'b');
-ALTER TABLE t_saf_enum MODIFY COLUMN e ADD ENUM VALUES ('c' = 3); -- { serverError CANNOT_CONVERT_TYPE }
-INSERT INTO t_saf_enum VALUES (1, 'a');
+CREATE TABLE t_saf_enum (k UInt8, e SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2)),
+    n SimpleAggregateFunction(max, Nullable(Enum8('a' = 1, 'b' = 2)))) ENGINE = AggregatingMergeTree ORDER BY k;
+INSERT INTO t_saf_enum VALUES (1, 'b', 'a');
+ALTER TABLE t_saf_enum MODIFY COLUMN e ADD ENUM VALUES ('c' = 3), MODIFY COLUMN e ADD ENUM VALUES ('d' = 4);
+ALTER TABLE t_saf_enum MODIFY COLUMN n ADD ENUM VALUES ('c' = 3);
+INSERT INTO t_saf_enum VALUES (1, 'd', 'c');
+INSERT INTO t_saf_enum VALUES (1, 'a', 'b');
 OPTIMIZE TABLE t_saf_enum FINAL;
-SELECT type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf_enum' AND name = 'e';
-SELECT k, e FROM t_saf_enum;
+SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf_enum' ORDER BY name;
+SELECT k, e, n FROM t_saf_enum;
+SELECT count() FROM system.mutations WHERE database = currentDatabase() AND table = 't_saf_enum';
 DROP TABLE t_saf_enum;

@@ -8,9 +8,17 @@ k	UInt8
 m	SimpleAggregateFunction(max, UInt32)
 s	SimpleAggregateFunction(sum, UInt64)
 0
+b	SimpleAggregateFunction(any, Bool)
+k	UInt8
+m	SimpleAggregateFunction(max, UInt64)
+s	SimpleAggregateFunction(sum, Nullable(UInt64))
+1	36	30	true
 0
 1	(35,20)
 0
 SimpleAggregateFunction(sum, UInt64)
-SimpleAggregateFunction(min, Enum8(\'a\' = 1, \'b\' = 2))
-1	a
+e	SimpleAggregateFunction(min, Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3, \'d\' = 4))
+k	UInt8
+n	SimpleAggregateFunction(max, Nullable(Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3)))
+1	a	c
+0
