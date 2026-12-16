@@ -11596,7 +11596,21 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     }
     else if (auto * create_wasm_function = typeid_cast<ASTCreateWasmFunctionQuery *>(ast.get()))
     {
-        fuzzChildrenWithAlias(*create_wasm_function, create_wasm_function->result_type_ast);
+        /// `result_type_ast` is private, but the return type is the only data type among the children:
+        /// set a replaced one through `setReturnType`, then rebuild the children from the members
+        ASTPtr new_return_type;
+        for (auto & child : create_wasm_function->children)
+        {
+            const IAST * old_ptr = child.get();
+            fuzz(child);
+            if (child.get() != old_ptr && dynamic_cast<const ASTDataType *>(child.get()))
+                new_return_type = child;
+        }
+        if (new_return_type)
+        {
+            create_wasm_function->setReturnType(new_return_type);
+            create_wasm_function->normalizeChildrenOrder();
+        }
     }
     else if (auto * drop_function = typeid_cast<ASTDropFunctionQuery *>(ast.get()))
     {
