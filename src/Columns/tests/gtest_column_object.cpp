@@ -497,6 +497,81 @@ TEST(ColumnObject, InsertFromMappingAfterSourceAddsPath)
     }
 }
 
+TEST(ColumnObject, InsertFromFixedDynamicStructure)
+{
+    auto type = DataTypeFactory::instance().get("JSON(max_dynamic_paths=4)");
+
+    auto source_column = type->createColumn();
+    auto & source = assert_cast<ColumnObject &>(*source_column);
+    source.insert(Object{{"a", Field{1u}}, {"b", Field{2u}}});
+    source.insert(Object{{"a", Field{3u}}, {"c", Field{"x"}}});
+    ASSERT_EQ(source.getDynamicStructureId(), 0);
+    source.fixDynamicStructure();
+    ASSERT_NE(source.getDynamicStructureId(), 0);
+
+    for (bool insert_range : {false, true})
+    {
+        SCOPED_TRACE(insert_range);
+        auto column = type->createColumn();
+        auto & destination = assert_cast<ColumnObject &>(*column);
+        destination.setDynamicPaths(VectorWithMemoryTracking<String>{"a", "d"});
+        destination.fixDynamicStructure();
+        const auto structure_id = destination.getDynamicStructureId();
+        ASSERT_NE(structure_id, 0);
+        ASSERT_NE(structure_id, source.getDynamicStructureId());
+
+        /// The second pass uses the cached mapping.
+        for (size_t pass = 0; pass != 2; ++pass)
+        {
+            if (insert_range)
+            {
+                destination.insertRangeFrom(source, 0, 2);
+            }
+            else
+            {
+                destination.insertFrom(source, 0);
+                destination.insertFrom(source, 1);
+            }
+        }
+
+        const auto & destination_const = destination;
+        ASSERT_EQ(destination.size(), 4);
+        ASSERT_EQ(destination_const.getDynamicPaths().size(), 2);
+        ASSERT_EQ(destination_const.getDynamicPaths().at("d")->size(), 4);
+        for (size_t i = 0; i != 4; ++i)
+            ASSERT_EQ(destination[i], source[i % 2]);
+
+        ASSERT_EQ(assert_cast<const ColumnObject &>(*destination.clone()).getDynamicStructureId(), structure_id);
+        auto empty_column = destination.cloneEmpty();
+        auto & empty = assert_cast<ColumnObject &>(*empty_column);
+        ASSERT_EQ(empty.getDynamicStructureId(), structure_id);
+        empty.setMaxDynamicPaths(4);
+        ASSERT_EQ(empty.getDynamicStructureId(), 0);
+    }
+}
+
+/// `LOGICAL_ERROR` aborts instead of unwinding in debug and sanitizer builds, which are the builds that run unit tests.
+#ifdef DEBUG_OR_SANITIZER_BUILD
+
+TEST(ColumnObjectDeathTest, ChangeFixedDynamicStructure)
+{
+    ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+
+    auto type = DataTypeFactory::instance().get("JSON(max_dynamic_paths=4)");
+    auto column = type->createColumn();
+    auto & object = assert_cast<ColumnObject &>(*column);
+    auto checkpoint = object.getCheckpoint();
+    object.insert(Object{{"a", Field{1u}}});
+    object.fixDynamicStructure();
+
+    VectorWithMemoryTracking<std::pair<String, ColumnPtr>> new_paths;
+    new_paths.emplace_back("b", ColumnDynamic::create());
+    EXPECT_DEATH(object.setDynamicPaths(new_paths), "Cannot add dynamic paths to non-empty Object column with fixed dynamic structure");
+    EXPECT_DEATH(object.rollback(*checkpoint), "Cannot rollback Object column with fixed dynamic structure");
+}
+
+#endif
+
 TEST(ColumnObject, RepairDuplicatesInDynamicPathsAndSharedData)
 {
     auto type_with_dynamic_paths = DataTypeFactory::instance().get("JSON");
