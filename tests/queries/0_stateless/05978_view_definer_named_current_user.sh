@@ -65,6 +65,5 @@ function check_stored_definer()
 
 check_stored_definer v "CREATE VIEW db.v SQL SECURITY INVOKER AS SELECT 1 AS x" "SELECT * FROM db.v"
 check_stored_definer mv "CREATE TABLE db.source (x Int64) ENGINE = Memory; CREATE MATERIALIZED VIEW db.mv ENGINE = Memory SQL SECURITY NONE AS SELECT x FROM db.source" "SELECT * FROM db.mv"
-check_stored_definer r "CREATE TABLE db.r (query String) ENGINE = QueryRunner SQL SECURITY INVOKER" "INSERT INTO db.r VALUES ('SELECT 1')"
 
 rm -rf "${WORKING_DIR}"

@@ -6,10 +6,6 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-
-# Disable force_primary_key_reverse_order: tests parallel replicas count optimization, creates MergeTree internally
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
-
 function has_used_parallel_replicas () {
     # Not using current_database = '$CLICKHOUSE_DATABASE' as nested parallel queries aren't run with it
     $CLICKHOUSE_CLIENT --query "
@@ -29,8 +25,18 @@ function run_query_with_pure_parallel_replicas () {
     $CLICKHOUSE_CLIENT \
         --query "$2" \
         --query_id "${1}_disabled" \
-        --max_parallel_replicas 1 \
-        --optimize_trivial_count_query 1
+        --max_parallel_replicas 1
+
+    $CLICKHOUSE_CLIENT \
+        --query "$2" \
+        --query_id "${1}_pure" \
+        --max_parallel_replicas 3 \
+        --prefer_localhost_replica 1 \
+        --cluster_for_parallel_replicas 'test_cluster_one_shard_three_replicas_localhost' \
+        --automatic_parallel_replicas_mode 0 \
+        --enable_parallel_replicas 1 \
+        --enable_analyzer 0 \
+        --parallel_replicas_only_with_analyzer 0
 
     $CLICKHOUSE_CLIENT \
         --query "$2" \
@@ -40,7 +46,7 @@ function run_query_with_pure_parallel_replicas () {
         --cluster_for_parallel_replicas 'test_cluster_one_shard_three_replicas_localhost' \
         --automatic_parallel_replicas_mode 0 \
         --enable_parallel_replicas 1 \
-        --optimize_trivial_count_query 1
+        --enable_analyzer 1
 }
 
 function run_query_with_custom_key_parallel_replicas () {
@@ -51,10 +57,19 @@ function run_query_with_custom_key_parallel_replicas () {
 
     $CLICKHOUSE_CLIENT \
         --query "$2" \
+        --query_id "${1}_custom_key" \
+        --max_parallel_replicas 3 \
+        --parallel_replicas_mode 'custom_key_sampling' \
+        --parallel_replicas_custom_key "$2" \
+        --enable_analyzer 0
+
+    $CLICKHOUSE_CLIENT \
+        --query "$2" \
         --query_id "${1}_custom_key_analyzer" \
         --max_parallel_replicas 3 \
         --parallel_replicas_mode 'custom_key_sampling' \
-        --parallel_replicas_custom_key "$2"
+        --parallel_replicas_custom_key "$2" \
+        --enable_analyzer 1
 }
 
 $CLICKHOUSE_CLIENT --query "

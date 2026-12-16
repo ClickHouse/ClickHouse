@@ -5,9 +5,6 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CURDIR"/../shell_config.sh
 
-# Disable force_primary_key_reverse_order: creates MergeTree with ORDER BY and PROJECTIONs
-CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --force_primary_key_reverse_order=0"
-
 $CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS test_opt_proj;"
 
 $CLICKHOUSE_CLIENT -q "
@@ -47,7 +44,7 @@ SELECT test_string
 FROM test_opt_proj
 WHERE (test_id > 50)
     AND (test_id < 150)
-GROUP BY test_string SETTINGS parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0, optimize_use_projections = 1;"
+GROUP BY test_string SETTINGS parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0;"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log;"
 
@@ -70,7 +67,7 @@ SELECT test_string
 FROM test_opt_proj
 WHERE (test_id > 50)
     AND (test_id < 150)
-GROUP BY test_string SETTINGS parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0, optimize_use_projections = 1;"
+GROUP BY test_string SETTINGS parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0;"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log;"
 
@@ -93,7 +90,7 @@ SELECT test_string
 FROM test_opt_proj
 WHERE (test_id > 50)
     AND (test_id < 150)
-GROUP BY test_string SETTINGS parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0, optimize_use_projections = 1;"
+GROUP BY test_string SETTINGS parallel_replicas_local_plan = 1, parallel_replicas_support_projection = 1, optimize_aggregation_in_order = 0;"
 
 $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log;"
 
