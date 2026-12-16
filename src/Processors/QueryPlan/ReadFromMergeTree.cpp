@@ -5381,7 +5381,12 @@ bool ReadFromMergeTree::slicedPoolRequested() const
 
 bool ReadFromMergeTree::usesSlicedPool() const
 {
-    const auto & analysis = getAnalysisResult();
+    /// Index analysis runs only for a read that asks for the pool.
+    return slicedPoolRequested() && usesSlicedPool(getAnalysisResult());
+}
+
+bool ReadFromMergeTree::usesSlicedPool(const AnalysisResult & analysis) const
+{
     /// A read split into layers is built by `readByLayers`, which does not go through the pool.
     return slicedPoolRequested() && analysis.split_parts.layers.empty() && !needsPreliminaryMerge(analysis.parts_with_ranges.size());
 }

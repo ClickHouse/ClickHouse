@@ -434,6 +434,9 @@ public:
     /// rather than one stream per part. The optimizer asks so that SortingStep skips its buffering exactly
     /// when the router, which buffers per part itself, is in the pipeline.
     bool usesSlicedPool() const;
+    /// The same by the analysis of another read: a read of the probe plan of automatic parallel replicas has no
+    /// index conditions, and reads by the analysis of its single-node read.
+    bool usesSlicedPool(const AnalysisResult & analysis) const;
     const SortDescription & getSortDescription() const override { return result_sort_description; }
 
     void updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value) override;

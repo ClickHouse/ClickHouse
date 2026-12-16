@@ -2135,6 +2135,23 @@ InputOrderInfoPtr getInputOrderIfReadInOrderIsUseful(
     return order_info.input_order;
 }
 
+namespace
+{
+
+/// A read of the probe plan of automatic parallel replicas has no index conditions, and reads by the analysis of
+/// its single-node read if that plan is chosen. Decide by that analysis: one made here would select every part.
+bool readsThroughSlicedPool(const ReadFromMergeTree & reader, const QueryPlanOptimizationSettings & optimization_settings)
+{
+    if (!optimization_settings.find_single_node_read)
+        return reader.usesSlicedPool();
+
+    const auto * single_node_read = optimization_settings.find_single_node_read(reader);
+    const auto analyzed = single_node_read ? single_node_read->getAnalyzedResult() : nullptr;
+    return analyzed && reader.usesSlicedPool(*analyzed);
+}
+
+}
+
 void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     if (node.children.size() != 1)
@@ -2254,7 +2271,7 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
         /// here would only make it read further ahead than the merge needs. An input read any other way
         /// still needs them, so they stay unless every input of the union reads through the pool.
         const bool all_inputs_sliced = virtual_row_readers.size() == union_node->children.size()
-            && std::ranges::all_of(virtual_row_readers, [](const ReadFromMergeTree * reader) { return reader->usesSlicedPool(); });
+            && std::ranges::all_of(virtual_row_readers, [&](const ReadFromMergeTree * reader) { return readsThroughSlicedPool(*reader, optimization_settings); });
         if (all_inputs_sliced)
         {
             use_buffering = false;
@@ -2272,7 +2289,7 @@ void optimizeReadInOrder(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
         bool use_buffering = order_info->limit == 0;
         /// The sliced pool buffers and reads ahead on the reading side; buffering or a read-ahead window
         /// here would only make it read further ahead than the merge needs.
-        if (virtual_row_reader && virtual_row_reader->usesSlicedPool())
+        if (virtual_row_reader && readsThroughSlicedPool(*virtual_row_reader, optimization_settings))
         {
             use_buffering = false;
             sorting->disableDefaultReadAheadWindow();
