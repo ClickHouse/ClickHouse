@@ -4,7 +4,7 @@ not key	1	(7,8)	7
 not key	2	(10,20)	10
 sorting key	1	\N	\N
 sorting key	2	(10,20)	10
-memory	1			0	\N	5	7
-memory	2	5	5	5	bb	\N	77
+memory	1			0	\N	5	7	[7]
+memory	2	5	5	5	bb	\N	77	[77,78]
 memory key	1	
 memory key	2	5

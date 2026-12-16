@@ -30,6 +30,8 @@ SET allow_experimental_nullable_tuple_type = 1, allow_suspicious_low_cardinality
     ('n28', 'Map(String, UInt8)', 'Map(String, UInt16)', ['{}', "{'k': 5}", "{'j': 1}"], ['@.key_k'], '@.key_k = 0'),
     ('n29', 'Array(LowCardinality(String))', 'Array(String)', ["['a']", "['bb', 'c']", '[]'], ['@.size0', 'length(@)'], 'length(@) = 2'),
     ('n30', 'Tuple(a UInt32, b UInt32)', 'Tuple(b UInt32, c UInt32)', ['tuple(1, 2)', 'tuple(3, 4)', 'tuple(0, 0)'], ['@.b', '@.c'], '@.b = 4'),
+    ('n31', 'Array(Tuple(x UInt32))', 'Array(Tuple(size0 UInt32))', ['[tuple(7)]', '[tuple(77), tuple(78)]', '[]'], ['@.size0'], 'has(@.size0, 77)'),
+    ('n32', 'Array(Tuple(size0 UInt32))', 'Array(Tuple(x UInt32))', ['[tuple(7)]', '[tuple(77), tuple(78)]', '[]'], ['@.size0', '@.x'], '@.size0 = 2'),
 ] %}
 
 {% macro q(label, name, before, after, select, prewhere) -%}

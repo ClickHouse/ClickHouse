@@ -65,11 +65,12 @@ SELECT 'not key', id, x, x.a FROM t_not_key ORDER BY id;
 SELECT 'sorting key', id, x, x.a FROM t_sorting_key ORDER BY id;
 
 -- A block of `Memory` keeps the type it was inserted with.
-CREATE TABLE t_memory (id UInt8, m Map(String, UInt8), m16 Map(String, UInt8), v Variant(UInt64, String), t Tuple(x UInt32)) ENGINE = Memory;
-INSERT INTO t_memory VALUES (1, {}, {}, 5::UInt64, tuple(7)), (2, {'k': 5}, {'k': 5}, 'bb', tuple(77));
+CREATE TABLE t_memory (id UInt8, m Map(String, UInt8), m16 Map(String, UInt8), v Variant(UInt64, String), t Tuple(x UInt32), a Array(Tuple(x UInt32)))
+ENGINE = Memory;
+INSERT INTO t_memory VALUES (1, {}, {}, 5::UInt64, tuple(7), [tuple(7)]), (2, {'k': 5}, {'k': 5}, 'bb', tuple(77), [tuple(77), tuple(78)]);
 ALTER TABLE t_memory MODIFY COLUMN m Map(String, String), MODIFY COLUMN m16 Map(String, UInt16),
-    MODIFY COLUMN v Variant(UInt64, String, Array(UInt8)), MODIFY COLUMN t Tuple(y UInt32);
-SELECT 'memory', id, m.key_k, m['k'], m16.key_k, v.String, v.UInt64, t.y FROM t_memory ORDER BY id;
+    MODIFY COLUMN v Variant(UInt64, String, Array(UInt8)), MODIFY COLUMN t Tuple(y UInt32), MODIFY COLUMN a Array(Tuple(size0 UInt32));
+SELECT 'memory', id, m.key_k, m['k'], m16.key_k, v.String, v.UInt64, t.y, a.size0 FROM t_memory ORDER BY id;
 SELECT 'memory key', id, m.key_k FROM t_memory ORDER BY id;
 
 DROP TABLE t_wide;

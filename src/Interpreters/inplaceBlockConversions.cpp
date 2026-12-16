@@ -758,6 +758,13 @@ std::optional<size_t> findLongestComponent(std::string_view name, const Strings 
     return result;
 }
 
+/// Whether `name` resolves to a substream of `kind` in `type`: a declared name (a `Tuple` element) takes the place of a generated one.
+bool resolvesToSubstream(const IDataType & type, std::string_view name, ISerialization::Substream::Type kind)
+{
+    auto info = type.tryGetSubcolumnInfo(name);
+    return info && !info->substreams_path.empty() && info->substreams_path.back().type == kind;
+}
+
 bool canHoldJSONObject(const DataTypePtr & type)
 {
     auto nested = removeNullable(removeLowCardinality(type));
@@ -882,12 +889,18 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             break;
         }
 
+        auto is_substream_in_both = [&](ISerialization::Substream::Type kind)
+        {
+            String name_in_part = current.in_part.empty() ? String(rest) : current.in_part + "." + String(rest);
+            return resolvesToSubstream(*type_in_part, name_in_part, kind) && resolvesToSubstream(*type_in_table, subcolumn_name, kind);
+        };
+
         if (const auto * part_array = typeid_cast<const DataTypeArray *>(part.get()))
         {
             const auto * table_array = typeid_cast<const DataTypeArray *>(table.get());
             if (!table_array)
                 break;
-            if (rest == "size" + std::to_string(array_level))
+            if (rest == "size" + std::to_string(array_level) && is_substream_in_both(ISerialization::Substream::ArraySizes))
             {
                 accepted = current;
                 break;
@@ -903,7 +916,7 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             const auto * table_nullable = typeid_cast<const DataTypeNullable *>(table.get());
             if (!table_nullable)
                 break;
-            if (rest == "null")
+            if (rest == "null" && is_substream_in_both(ISerialization::Substream::NullMap))
             {
                 accepted = current;
                 break;

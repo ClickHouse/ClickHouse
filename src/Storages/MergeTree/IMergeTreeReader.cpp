@@ -154,8 +154,8 @@ IMergeTreeReader::IMergeTreeReader(
                 }
                 columns_extracted_from_source.insert(original_column.name);
             }
-            else if (prefix && prefix->in_part != subcolumn_name && column.name == original_column.name
-                     && column.getSubcolumnName() == subcolumn_name)
+            else if (prefix && prefix->isWholeSubcolumn(subcolumn_name) && prefix->in_part != subcolumn_name
+                     && column.name == original_column.name && column.getSubcolumnName() == subcolumn_name)
             {
                 subcolumn_name_in_part = prefix->in_part;
             }

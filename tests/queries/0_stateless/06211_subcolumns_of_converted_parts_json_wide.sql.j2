@@ -2,7 +2,7 @@
 -- long: many statements, over the time limit of the flaky check under sanitizers.
 
 -- The same as 06210_subcolumns_of_converted_parts for `JSON` in Wide parts (06212 for Compact parts): typed paths changed by a mutation, lazy type hints on dynamic
--- paths (read as the stored path cast from `Dynamic`), `SKIP` rules, a column named like a subcolumn of the `JSON` column.
+-- paths (read as the stored path cast from `Dynamic`), `SKIP` rules.
 
 SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0, enable_lightweight_update = 1;
 

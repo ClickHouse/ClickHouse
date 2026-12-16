@@ -166,7 +166,11 @@ c onfly_patch n17 pwx1	[(1,1),(2,0),(3,1)]	OK
 c onfly_patch n17 pwx2	[(1,7),(2,0),(3,0)]	OK
 c onfly_patch n17 pwsub	[(2,\'{"a":0,"n":6}\')]	OK
 c onfly_patch n17 k	[(1,0),(2,1),(3,0)]	OK
+text index stale parts	t_text_index_hint	1
+text index stale parts	t_text_index_whole	1
 text index hint	101	5950
 text index hint	101	5950
-text index tuple	101	5950
-text index tuple	101	5950
+text index whole	101	5950
+text index whole	101	5950
+text index hint fallback	1
+text index whole fallback	1
