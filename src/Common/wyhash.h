@@ -1,8 +1,8 @@
 #pragma once
 
 /** wyhash, the "final version 3", with the default secret and the default `WYHASH_CONDOM=1`.
-  * Adapted from https://github.com/wangyi-fudan/wyhash (public domain, The Unlicense).
-  * Author: Wang Yi.
+  * Adapted from https://github.com/wangyi-fudan/wyhash (public domain, The Unlicense, see `LICENSE.wyhash.md`
+  * in this directory). Author: Wang Yi.
   *
   * The result must stay bit-identical to the original, because it is exposed as the SQL function `wyHash64`.
   * Input is read as little-endian on every platform, as in the original.
