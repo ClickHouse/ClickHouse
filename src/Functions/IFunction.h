@@ -16,6 +16,7 @@
 
 #include "config.h"
 
+#include <concepts>
 #include <functional>
 #include <memory>
 
@@ -62,6 +63,13 @@ struct FunctionExecutionProfile
     /// of the pair indicating the argument's index.
     VectorWithMemoryTracking<std::pair<size_t, FunctionExecutionProfile>> argument_profiles;
 };
+
+/// The trailing parameter pack of the `IExecutableFunction::execute` wrappers: a single profile pointer for
+/// the profiled execution, or nothing at all for the plain one. The plain instantiation has exactly the
+/// signature and the code of the wrappers without profiling: even an unused parameter changes their stack
+/// frames, and the hot functions executed under them are sensitive to the stack layout.
+template <typename T>
+concept FunctionExecutionProfilePointer = std::same_as<T, FunctionExecutionProfile *>;
 
 /// The simplest executable object.
 /// Motivation:
@@ -201,60 +209,60 @@ protected:
 
 private:
 
-    template <bool with_profile>
+    template <FunctionExecutionProfilePointer... Profile>
     [[nodiscard]] ColumnPtr defaultImplementationForConstantArguments(
             const ColumnsWithTypeAndName & args,
             const DataTypePtr & result_type,
             size_t input_rows_count,
             bool dry_run,
-            FunctionExecutionProfile * profile) const;
+            Profile... profile) const;
 
-    template <bool with_profile>
+    template <FunctionExecutionProfilePointer... Profile>
     [[nodiscard]] ColumnPtr defaultImplementationForNulls(
             const ColumnsWithTypeAndName & args,
             const DataTypePtr & result_type,
             size_t input_rows_count,
             bool dry_run,
-            FunctionExecutionProfile * profile) const;
+            Profile... profile) const;
 
     [[nodiscard]] ColumnPtr defaultImplementationForNothing(
             const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const;
 
-    template <bool with_profile>
+    template <FunctionExecutionProfilePointer... Profile>
     [[nodiscard]] ColumnPtr executeWithoutLowCardinalityColumns(
             const ColumnsWithTypeAndName & args,
             const DataTypePtr & result_type,
             size_t input_rows_count,
             bool dry_run,
-            FunctionExecutionProfile * profile) const;
+            Profile... profile) const;
 
     /// The function and every lambda passed to it are deterministic in the scope of the query.
     [[nodiscard]] bool isCallDeterministicInScopeOfQuery(const ColumnsWithTypeAndName & arguments) const;
 
-    template <bool with_profile>
+    template <FunctionExecutionProfilePointer... Profile>
     [[nodiscard]] ColumnPtr executeWithoutSparseColumns(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
             size_t input_rows_count,
             bool dry_run,
-            FunctionExecutionProfile * profile) const;
+            Profile... profile) const;
 
     /// `execute` without overriding `FunctionExecutionProfile::executed_rows` with the logical rows of the call.
-    template <bool with_profile>
+    template <FunctionExecutionProfilePointer... Profile>
     [[nodiscard]] ColumnPtr executeWithoutProfiledRows(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
             size_t input_rows_count,
             bool dry_run,
-            FunctionExecutionProfile * profile) const;
+            Profile... profile) const;
 
-    template <bool with_profile>
+    template <FunctionExecutionProfilePointer... Profile>
     [[nodiscard]] ColumnPtr executeWithoutReplicatedColumns(
             const ColumnsWithTypeAndName & arguments,
             const DataTypePtr & result_type,
             size_t input_rows_count,
             bool dry_run,
-            FunctionExecutionProfile * profile) const;
+            Profile... profile) const;
 
     bool short_circuit_function_evaluation_for_nulls = false;
     double short_circuit_function_evaluation_for_nulls_threshold = 0.0;
