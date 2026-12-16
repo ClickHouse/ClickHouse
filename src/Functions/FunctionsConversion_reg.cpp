@@ -20,7 +20,7 @@ public:
                 const auto & zone_name = value.safeGet<String>();
                 /// An invalid zone is reported by execution only for rows that are formatted.
                 if (DateLUTImpl::isSupportedTimeZoneName(zone_name))
-                    formatted_type = make_intrusive<DataTypeDateTime>(zone_name);
+                    formatted_type = std::make_shared<DataTypeDateTime>(zone_name);
             }
         }
     }
