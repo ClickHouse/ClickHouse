@@ -26,6 +26,7 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBuffer.h>
@@ -223,6 +224,8 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 output_format_compression_level;
+    extern const SettingsMaxThreads max_generic_compression_threads;
+    extern const SettingsSnappyMode snappy_mode;
     extern const SettingsString polyglot_dialect;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
@@ -499,9 +502,6 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
         element.query_partitions.insert(access_info.partitions.begin(), access_info.partitions.end());
         element.query_projections.insert(access_info.projections.begin(), access_info.projections.end());
         element.used_data_skipping_indices.insert(access_info.data_skipping_indices.begin(), access_info.data_skipping_indices.end());
-        /// The access info keeps the totals of the whole query, so they replace the values copied at the start.
-        for (const auto & [name, stats] : access_info.data_skipping_indices_stats)
-            element.data_skipping_indices_stats[name] = stats;
         element.query_views.insert(access_info.views.begin(), access_info.views.end());
         element.used_row_policies.insert(access_info.row_policies.begin(), access_info.row_policies.end());
     }
@@ -545,6 +545,8 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
         element.used_join_strictness = std::move(counters.join_strictness);
         element.spilled_to_disk = std::move(counters.spilled_to_disk);
     }
+
+    element.stateless_worker_cluster = context_ptr->getStatelessWorkerClusterForQueryLog();
 
     addPrivilegesInfoToQueryLogElement(element, context_ptr);
 }
@@ -659,7 +661,6 @@ QueryLogElement logQueryStart(
             elem.query_partitions = info.partitions;
             elem.query_projections = info.projections;
             elem.used_data_skipping_indices = info.data_skipping_indices;
-            elem.data_skipping_indices_stats = info.data_skipping_indices_stats;
             elem.query_views = info.views;
             elem.used_row_policies = info.row_policies;
         }
@@ -1056,8 +1057,6 @@ static void logSQLSecurityOverriddenBodies(
             row.query_columns = body_access_info.columns;
             row.query_partitions = body_access_info.partitions;
             row.query_projections = body_access_info.projections;
-            row.used_data_skipping_indices = body_access_info.data_skipping_indices;
-            row.data_skipping_indices_stats = body_access_info.data_skipping_indices_stats;
             row.query_views = body_access_info.views;
             row.used_row_policies = body_access_info.row_policies;
         }
@@ -2685,6 +2684,43 @@ static void checkQueryIsAllowedOnIntrospectionPort(const IAST & ast, const Conte
             ASTSystemQuery::typeToString(system_query->type));
 }
 
+bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDetails & result_details, bool throw_if_invalid)
+{
+    auto error = [&](FormatStringHelper<> message)
+    {
+        if (throw_if_invalid)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, std::move(message));
+        result_details.additional_headers.clear();
+        return false;
+    };
+
+    for (const auto & key_value : additional_http_headers)
+    {
+        if (key_value.getType() != Field::Types::Tuple
+            || key_value.safeGet<Tuple>().size() != 2)
+            return error("The value of the `http_response_headers` setting must be a Map");
+
+        if (key_value.safeGet<Tuple>().at(0).getType() != Field::Types::String)
+            return error("The keys of the `http_response_headers` setting must be Strings");
+
+        if (key_value.safeGet<Tuple>().at(1).getType() != Field::Types::String)
+            return error("The values of the `http_response_headers` setting must be Strings");
+
+        String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
+        String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
+
+        if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
+            return error("The keys of the `http_response_headers` setting must be valid HTTP header names");
+
+        if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
+            return error("The values of the `http_response_headers` setting cannot contain ASCII control characters");
+
+        if (!result_details.additional_headers.emplace(key, value).second)
+            return error("There are duplicate entries in the `http_response_headers` setting");
+    }
+    return true;
+}
+
 
 static BlockIO executeQueryImpl(
     const char * begin,
@@ -3243,6 +3279,26 @@ static BlockIO executeQueryImpl(
             }
 
             const auto client_interface = context->getClientInfo().interface;
+
+            if (client_interface == ClientInfo::Interface::HTTP
+                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+            {
+                const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
+                if (query_with_output && query_with_output->out_file)
+                    context->setSetting("framing_output_format", String("None"));
+            }
+
+            if (client_interface == ClientInfo::Interface::HTTP && !internal)
+            {
+                const Map & headers = settings[Setting::http_response_headers].value;
+                /// A `SET` may repair an invalid value of the session: `InterpreterSetQuery` checks the new value.
+                const auto * set_query = out_ast->as<ASTSetQuery>();
+                const bool may_repair_session_value = set_query && InterpreterSetQuery::changesHTTPResponseHeaders(*set_query)
+                    && context->hasSessionContext()
+                    && headers == context->getSessionContext()->getSettingsRef()[Setting::http_response_headers].value;
+                fillHTTPResponseHeaders(headers, result_details, /* throw_if_invalid= */ !may_repair_session_value);
+            }
+
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
 
             /// The query itself may contain `SETTINGS run_query_in_background = 1`.
@@ -4117,6 +4173,16 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
         return format_override;
     if (ast_query_with_output && ast_query_with_output->format_ast != nullptr)
         return getIdentifierName(ast_query_with_output->format_ast);
+    /// HTTP only: a native client writes its `INTO OUTFILE` itself, in a format it may still change (`\G`).
+    /// For `stdin`, `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
+    if (ast_query_with_output && ast_query_with_output->out_file
+        && context->getClientInfo().interface == ClientInfo::Interface::HTTP)
+    {
+        const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+        if (out_file != "stdin")
+            if (auto format_from_file_name = FormatFactory::instance().tryGetFormatFromFileName(out_file))
+                return *format_from_file_name;
+    }
     return context->getDefaultFormat();
 }
 
@@ -4610,6 +4676,18 @@ std::pair<ASTPtr, BlockIO> executeQuery(
 namespace
 {
 
+/// Forwards into a buffer it does not own and, unlike the compression buffers, never finalizes or cancels it.
+class ForwardingWriteBuffer final : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    explicit ForwardingWriteBuffer(WriteBuffer & out_) : out(out_) {}
+
+private:
+    void nextImpl() override { out.write(working_buffer.begin(), offset()); }
+
+    WriteBuffer & out;
+};
+
 /// The content type of some formats depends on the settings: for example, `JSONEachRow` is a JSON document
 /// with `output_format_json_array_of_rows`, and `Chart` is either text or an image.
 String getContentTypeOfOutputFormat(
@@ -5034,6 +5112,9 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    /// Declared before the pipeline and the output format that write into it, so it outlives them.
+    std::unique_ptr<WriteBuffer> out_file_buf;
+    WriteBuffer * out_file_forwarding_buf = nullptr;
     BlockIO streams;
     String format_name;
     OutputFormatPtr output_format;
@@ -5160,6 +5241,9 @@ void executeQuery(
     }
     catch (...)
     {
+        /// No custom headers on an error before execution: clear them before they are sent below.
+        result_details.additional_headers.clear();
+
         if (handle_exception_in_output_format)
         {
             update_format_on_exception_if_needed();
@@ -5184,35 +5268,6 @@ void executeQuery(
     /// settings, now that they are final, before the framing format is created and the pipeline is
     /// executed - so the queues match the framing decision and no queue captures packets nobody drains.
     syncFramingQueuesWithSettings(context, framing_queues);
-
-    const Map & additional_http_headers = context->getSettingsRef()[Setting::http_response_headers].value;
-    if (!additional_http_headers.empty())
-    {
-        for (const auto & key_value : additional_http_headers)
-        {
-            if (key_value.getType() != Field::Types::Tuple
-                || key_value.safeGet<Tuple>().size() != 2)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The value of the `http_response_headers` setting must be a Map");
-
-            if (key_value.safeGet<Tuple>().at(0).getType() != Field::Types::String)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be Strings");
-
-            if (key_value.safeGet<Tuple>().at(1).getType() != Field::Types::String)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting must be Strings");
-
-            String key = key_value.safeGet<Tuple>().at(0).safeGet<String>();
-            String value = key_value.safeGet<Tuple>().at(1).safeGet<String>();
-
-            if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The keys of the `http_response_headers` setting must be valid HTTP header names");
-
-            if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "The values of the `http_response_headers` setting cannot contain ASCII control characters");
-
-            if (!result_details.additional_headers.emplace(key, value).second)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "There are duplicate entries in the `http_response_headers` setting");
-        }
-    }
 
     if (streams.dispatched)
     {
@@ -5294,7 +5349,44 @@ void executeQuery(
 
             WriteBuffer * out_buf = &ostr;
             if (ast_query_with_output && ast_query_with_output->out_file)
-                throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+            {
+                if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
+                    throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+
+                const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+                String compression_method_name;
+                if (ast_query_with_output->compression)
+                    compression_method_name = ast_query_with_output->compression->as<ASTLiteral &>().value.safeGet<String>();
+
+                const CompressionMethod compression_method = chooseCompressionMethod(out_file, compression_method_name);
+                const auto & settings = context->getSettingsRef();
+                UInt64 compression_level = settings[Setting::output_format_compression_level];
+                if (ast_query_with_output->compression_level)
+                {
+                    const bool is_integer = ast_query_with_output->compression_level->as<ASTLiteral &>().value.tryGet<UInt64>(compression_level);
+                    const auto range = getCompressionLevelRange(compression_method);
+                    if (!is_integer || compression_level < range.first || compression_level > range.second)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Invalid compression level, must be positive integer in range {}-{}", range.first, range.second);
+                }
+
+                if (compression_method != CompressionMethod::None)
+                {
+                    auto forwarding_buf = std::make_unique<ForwardingWriteBuffer>(ostr);
+                    out_file_forwarding_buf = forwarding_buf.get();
+                    out_file_buf = wrapWriteBufferWithCompressionMethod(
+                        std::move(forwarding_buf),
+                        compression_method,
+                        static_cast<int>(compression_level),
+                        /*zstd_window_log=*/ 0,
+                        settings[Setting::snappy_mode],
+                        DBMS_DEFAULT_BUFFER_SIZE, /*existing_memory=*/ nullptr, /*alignment=*/ 0, /*compress_empty=*/ true,
+                        settings[Setting::max_generic_compression_threads]);
+                    out_buf = out_file_buf.get();
+                }
+
+                result_details.out_file = out_file;
+            }
 
             const Block header = pipeline.getHeader();
 
@@ -5395,6 +5487,10 @@ void executeQuery(
             implicit_tcl_executor->commit(context);
 
         run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+
+        /// Last, so a failure of anything above leaves the compressed file unfinished.
+        if (out_file_buf)
+            out_file_buf->finalize();
     }
     catch (...)
     {
@@ -5403,7 +5499,14 @@ void executeQuery(
         /// due to possible exceptions in functions called below (passed as parameter here)
         streams.onException();
 
-        if (handle_exception_in_output_format)
+        if (out_file_buf)
+        {
+            /// A compression buffer canceled over an open nested buffer flushes its trailer into it.
+            out_file_forwarding_buf->cancel();
+            out_file_buf->cancel();
+        }
+        /// The `INTO OUTFILE` file never carries the exception: the HTTP response reports it.
+        else if (handle_exception_in_output_format && !result_details.out_file)
         {
             update_format_on_exception_if_needed();
             if (output_format)

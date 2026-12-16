@@ -32,9 +32,8 @@ CLIENT="${CLICKHOUSE_CLIENT} --server_logs_file=/dev/null"
 ZK_ROOT="/${CLICKHOUSE_TEST_ZOOKEEPER_PREFIX}_other_identity"
 KEEPER_OTHER="$CLICKHOUSE_BINARY keeper-client --port $CLICKHOUSE_PORT_KEEPER --connection-timeout 60 --session-timeout 60 --operation-timeout 60 --identity other_user:other_secret"
 
-# Only the last node is read with a permission check: the three `exists` probes that
-# ReplicatedMergeTreeAttachThread::runImpl() does first answer for a node of any identity, and the
-# replica metadata is the first node whose content the initialization needs.
+# Every node below grants access only to the other identity, so the server's session is answered
+# with ZNOAUTH by the first probe of one of them, an exists or a read.
 $KEEPER_OTHER -q "touch '$ZK_ROOT'"
 $KEEPER_OTHER -q "create '$ZK_ROOT/metadata' 'readable by another identity only'"
 $KEEPER_OTHER -q "touch '$ZK_ROOT/replicas'"

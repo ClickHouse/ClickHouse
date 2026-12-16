@@ -34,6 +34,11 @@ SELECT position(arrayStringConcat(groupArray(trimLeft(explain)), '|'), 'Concat Ã
 SELECT countIf(trimLeft(explain) LIKE 'Overflow%') FROM (EXPLAIN PIPELINE SELECT count() FROM file(currentDatabase() || '_05361_*.parquet')) SETTINGS optimize_count_from_files = 1, optimize_trivial_count_query = 1;
 SELECT countIf(trimLeft(explain) LIKE 'Overflow%') FROM (EXPLAIN PIPELINE SELECT count() FROM s3(s3_conn, filename = currentDatabase() || '_05361/data_*.parquet')) SETTINGS optimize_count_from_files = 1, optimize_trivial_count_query = 1;
 SELECT countIf(trimLeft(explain) LIKE 'Overflow%') FROM (EXPLAIN PIPELINE SELECT count() FROM url('http://localhost:11111/test/' || currentDatabase() || '_05361/data_{0..3}.parquet', Parquet, 'k UInt64')) SETTINGS optimize_count_from_files = 1, optimize_trivial_count_query = 1;
+-- So does one that reads fewer files than threads: it would only start threads to add up the counts.
+SELECT countIf(trimLeft(explain) LIKE 'Resize%') FROM (EXPLAIN PIPELINE SELECT count() FROM file(currentDatabase() || '_05361_0.parquet')) SETTINGS optimize_count_from_files = 1, optimize_trivial_count_query = 1;
+SELECT countIf(trimLeft(explain) LIKE 'Resize%') FROM (EXPLAIN PIPELINE SELECT count() FROM s3(s3_conn, filename = currentDatabase() || '_05361/data_0.parquet')) SETTINGS optimize_count_from_files = 1, optimize_trivial_count_query = 1;
+SELECT countIf(trimLeft(explain) LIKE 'Resize%') FROM (EXPLAIN PIPELINE SELECT count() FROM url('http://localhost:11111/test/' || currentDatabase() || '_05361/data_0.parquet', Parquet, 'k UInt64')) SETTINGS optimize_count_from_files = 1, optimize_trivial_count_query = 1;
+SELECT (SELECT count() FROM file(currentDatabase() || '_05361_0.parquet')), (SELECT count() FROM s3(s3_conn, filename = currentDatabase() || '_05361/data_0.parquet')), (SELECT count() FROM url('http://localhost:11111/test/' || currentDatabase() || '_05361/data_0.parquet', Parquet, 'k UInt64')) SETTINGS optimize_count_from_files = 1, optimize_trivial_count_query = 1;
 -- Reading in order and `parallelize_output_from_storages = 0` keep the streams as they are.
 SET input_format_parquet_preserve_order = 1;
 SELECT countIf(trimLeft(explain) LIKE 'Overflow%') FROM (EXPLAIN PIPELINE SELECT k % 7 AS g, count() FROM file(currentDatabase() || '_05361_*.parquet') GROUP BY g);
