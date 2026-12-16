@@ -1,11 +1,12 @@
 #include <Storages/MergeTree/StreamFromMergeTree.h>
 
+#include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageSnapshot.h>
 
-#include <Processors/Streaming/AssignTimeAttributeTransform.h>
+#include <Processors/Streaming/Watermarks/AssignTimeAttributeTransform.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
@@ -15,6 +16,7 @@
 #include <Core/Settings.h>
 #include <Core/Streaming/Settings.h>
 
+#include <Common/assert_cast.h>
 #include <Common/Exception.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 
@@ -89,6 +91,28 @@ size_t limitNumStreams(size_t num_streams, const ContextPtr & context)
     return std::clamp<size_t>(num_streams, 1, 256 * getNumberOfCPUCoresToUse());
 }
 
+SelectQueryInfo makeSelectQueryInfo(SelectQueryInfo query_info, const StorageSnapshotPtr & storage_snapshot)
+{
+    const auto modifiers = *query_info.table_expression_modifiers;
+    auto stream_settings = *modifiers.getStreamSettings();
+
+    if (stream_settings.tail)
+    {
+        const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
+
+        stream_settings.tail = false;
+        stream_settings.cursor = buildTailCursor(*snapshot_data.parts);
+
+        query_info.table_expression_modifiers = TableExpressionModifiers(
+            modifiers.hasFinal(),
+            modifiers.getSampleSizeRatio(),
+            modifiers.getSampleOffsetRatio(),
+            std::move(stream_settings));
+    }
+
+    return query_info;
+}
+
 }
 
 StreamFromMergeTree::StreamFromMergeTree(
@@ -102,7 +126,7 @@ StreamFromMergeTree::StreamFromMergeTree(
     : SourceStepWithFilter(
         std::make_shared<const Block>(makeOutputHeader(storage_snapshot_, column_names_, query_info_)),
         column_names_,
-        query_info_,
+        makeSelectQueryInfo(query_info_, storage_snapshot_),
         storage_snapshot_,
         context_)
     , data(data_)

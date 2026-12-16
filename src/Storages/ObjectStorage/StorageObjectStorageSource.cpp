@@ -1529,10 +1529,14 @@ Chunk StorageObjectStorageSource::generate()
             total_rows_in_file += num_rows;
 
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (const auto * input_format = reader.getInputFormat())
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
 
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             const auto & object_info = reader.getObjectInfo();
             const auto & filename = object_info->getFileName();
@@ -1775,6 +1779,15 @@ Chunk StorageObjectStorageSource::generate()
             }
         }
 
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (const auto * input_format = reader.getInputFormat())
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
+        }
+
         /// TopN dynamic filtering: such an entry must never land under the plain predicate key (see
         /// above), but it is sound under the TopK key (`ObjectStorageTopKQueryConditionCacheKey`), which
         /// only the same TopN over the same set of files consults: the threshold only ever tightens
@@ -1864,7 +1877,14 @@ void StorageObjectStorageSource::addNumRowsToCache(const ObjectInfo & object_inf
         object_info.getFileFormat().value_or(configuration->format),
         format_settings,
         read_context);
-    schema_cache.addNumRows(cache_key, num_rows);
+    schema_cache.addNumRows(
+        cache_key,
+        num_rows,
+        getColumnNamesHashForNumRowsCache(
+            object_info.getFileFormat().value_or(configuration->format),
+            format_settings,
+            read_from_format_info.format_header,
+            read_context));
 }
 
 StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReader(bool prefetch_input_format)
@@ -2165,7 +2185,14 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
                 return std::nullopt;
             return std::optional<time_t>(metadata->last_modified.epochTime());
         };
-        return schema_cache->tryGetNumRows(cache_key, get_last_mod_time);
+        return schema_cache->tryGetNumRows(
+            cache_key,
+            get_last_mod_time,
+            getColumnNamesHashForNumRowsCache(
+                object_info->getFileFormat().value_or(configuration->format),
+                format_settings,
+                read_from_format_info.format_header,
+                context_));
     };
 
     /// Row-level delete transformers need real row values: an equality-delete FilterTransform
