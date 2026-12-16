@@ -127,10 +127,12 @@ def test_recovery_keeps_directory_with_data(started_cluster):
 
         node2.start_clickhouse()
         # Logged by the recovery of the lost replica, after the replay failed
-        # `max_retries_before_automatic_recovery` times.
+        # `max_retries_before_automatic_recovery` times. `look_behind_lines=0`: only an attempt
+        # made after `start_clickhouse` returned, when the server is completely started.
         node2.wait_for_log_line(
             f"Error on initialization of {db}: .*{t2_dir} already exists",
             timeout=180,
+            look_behind_lines=0,
         )
         assert node2.query(f"EXISTS TABLE {db}.t2") == "0\n"
         assert node2.path_exists(f"/var/lib/clickhouse/{t2_dir}detached/keep")

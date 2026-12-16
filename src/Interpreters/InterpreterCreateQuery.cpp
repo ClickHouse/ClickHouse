@@ -272,7 +272,7 @@ size_t getNumberOfTablesToCreate(const ASTCreateQuery & create, LoadingStrictnes
 }
 
 /// Whether `path` is a directory without data: it holds only directories and a top-level `format_version.txt`,
-/// which is all a table writes on `CREATE` before its first insert.
+/// which is all a MergeTree, Log, Set or Join table writes on `CREATE` before its first insert.
 bool holdsNoTableData(const fs::path & path)
 {
     std::error_code ec;
