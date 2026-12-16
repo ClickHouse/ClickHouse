@@ -2,14 +2,6 @@
 #include <IO/PeekableReadBuffer.h>
 #include <IO/UTFConvertingReadBuffer.h>
 #include <Common/Exception.h>
-#include <base/MemorySanitizer.h>
-#include <bit>
-
-#include "config.h"
-
-#if USE_SIMDUTF
-#    include <simdutf.h>
-#endif
 
 namespace DB
 {
@@ -515,71 +507,8 @@ bool UTFConvertingReadBuffer::convertFromUTF16()
             break;
         }
 
-#if USE_SIMDUTF
-        /// Check 2-byte alignment of impl->position()
-        if (reinterpret_cast<uintptr_t>(impl->position()) % alignof(char16_t) == 0)
         {
-            const char16_t * u16_ptr = reinterpret_cast<const char16_t *>(impl->position());
-
-            char16_t last_unit = u16_ptr[num_units - 1];
-            if (encoding == Encoding::UTF16_BE)
-            {
-                last_unit = std::byteswap(static_cast<uint16_t>(last_unit));
-            }
-
-            if (isHighSurrogate(static_cast<uint16_t>(last_unit)))
-            {
-                if (num_units == 1)
-                {
-                    pending_high_surrogate = static_cast<uint16_t>(last_unit);
-                    impl->ignore(2);
-                    continue;
-                }
-                --num_units;
-            }
-
-            size_t written = 0;
-            if (encoding == Encoding::UTF16_LE)
-            {
-                if (replace_invalid_sequences)
-                {
-                    written = simdutf::convert_utf16le_to_utf8_with_replacement(u16_ptr, num_units, output_ptr);
-                }
-                else
-                {
-                    auto res = simdutf::convert_utf16le_to_utf8_with_errors(u16_ptr, num_units, output_ptr);
-                    if (res.error != simdutf::SUCCESS)
-                    {
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid UTF-16LE sequence at offset {}", res.count);
-                    }
-                    written = res.count;
-                }
-            }
-            else
-            {
-                if (replace_invalid_sequences)
-                {
-                    written = simdutf::convert_utf16be_to_utf8_with_replacement(u16_ptr, num_units, output_ptr);
-                }
-                else
-                {
-                    auto res = simdutf::convert_utf16be_to_utf8_with_errors(u16_ptr, num_units, output_ptr);
-                    if (res.error != simdutf::SUCCESS)
-                    {
-                        throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid UTF-16BE sequence at offset {}", res.count);
-                    }
-                    written = res.count;
-                }
-            }
-
-            __msan_unpoison(output_ptr, written);
-            output_ptr += written;
-            impl->ignore(num_units * 2);
-        }
-        else
-#endif
-        {
-            /// Fallback for unaligned source buffer (or a build without `simdutf`): one code unit at a time.
+            /// One code unit at a time.
             uint16_t code_unit = 0;
             if (!readUTF16CodeUnit(code_unit))
             {
