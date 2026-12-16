@@ -1374,7 +1374,7 @@ void ColumnNullable::applyNullMapImpl(NullMapView map, size_t offset)
     /// `map` can refer to the borrowed memory of this null map (for example, if the column is applied to itself):
     /// keep that memory alive until the function returns.
     ColumnUInt8 & null_map_column = getNullMapColumn();
-    BorrowedMemoryHolderPtr keep_borrowed_memory = null_map_column.getData().getBorrowedMemoryHolder();
+    BorrowedMemoryHolderPtr keep_borrowed_memory = null_map_column.getBorrowedMemoryHolder();
     null_map_column.copyBorrowedMemory();
     NullMap & arr = null_map_column.getData();
 

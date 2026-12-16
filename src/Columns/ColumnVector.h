@@ -208,6 +208,13 @@ public:
         return data.isBorrowed();
     }
 
+    /// The owner of the memory that the column refers to (see `slice`), or nullptr if the column owns its memory.
+    /// Lets a caller keep that memory alive across `copyBorrowedMemory`, without asserting ownership as the mutable `getData` does.
+    [[nodiscard]] BorrowedMemoryHolderPtr getBorrowedMemoryHolder() const
+    {
+        return data.getBorrowedMemoryHolder();
+    }
+
     [[nodiscard]] const char * getFamilyName() const override { return TypeName<T>.data(); }
     [[nodiscard]] TypeIndex getDataType() const override { return TypeToTypeIndex<T>; }
 
