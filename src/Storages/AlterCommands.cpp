@@ -1391,25 +1391,24 @@ void AlterCommand::apply(
         /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
         /// that did not have the check, and the replica has to store the same expressions as the initiator.
         const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
+        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
         {
             if (is_secondary_replay)
                 RenameColumnVisitor(data).visit(expression);
             else
-                renameColumnInStoredExpression(expression, data);
+                renameColumnInStoredExpression(expression, data, is_ttl);
         };
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
-                if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
                 if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
+                    rename_in(column_to_modify.ttl, rename_data, /*is_ttl=*/ true);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_in(metadata.table_ttl.definition_ast, rename_data);
+            rename_in(metadata.table_ttl.definition_ast, rename_data, /*is_ttl=*/ true);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
