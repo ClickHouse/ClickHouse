@@ -1134,6 +1134,10 @@ Les méthodes de configuration des différentes valeurs de `type` sont présent�
 
 La valeur de `query` est une requête prédéfinie de `predefined_query_handler`, exécutée par ClickHouse lorsqu&#39;une requête HTTP correspond aux critères définis. L&#39;ensemble de résultats de la requête est alors renvoyé. Ce paramètre est obligatoire.
 
+Le corps de la requête n&#39;est ajouté à la requête qu&#39;en tant que données d&#39;un `INSERT` (ou de la fonction de table `input`). Il ne complète jamais aucune autre requête configurée.
+
+Le corps d&#39;une requête `INSERT` est constitué de ses données telles quelles. Les caractères d&#39;espacement en début de corps, comme une espace ou un saut de ligne, font partie des données et ne sont pas ignorés.
+
 L&#39;exemple suivant définit les valeurs des paramètres [`max_threads`](/fr/reference/settings/session-settings/max-threads#max_threads) et [`max_final_threads`](/fr/reference/settings/session-settings/max#max_final_threads), puis interroge la table système pour vérifier que ces paramètres ont bien été définis.
 
 <Note>

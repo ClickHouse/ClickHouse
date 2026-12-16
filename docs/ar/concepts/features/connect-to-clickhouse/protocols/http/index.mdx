@@ -1133,6 +1133,10 @@ $ curl -v 'http://localhost:8123/predefined_query'
 
 قيمة `query` هي الاستعلام المحدد مسبقًا لـ `predefined_query_handler`، إذ ينفّذه ClickHouse عند مطابقة طلب HTTP ثم يُعيد نتيجته. وهي إعدادات إلزامية.
 
+لا يُلحَق جسم الطلب بالاستعلام إلا بوصفه بيانات لعملية `INSERT` (أو لدالة الجدول `input`)، ولا يُضاف أبدًا إلى أي استعلام آخر مُهيَّأ.
+
+متن استعلام `INSERT` هو بياناته كما هي حرفيًا. وتُعدّ المسافات البيضاء البادئة في المتن، مثل المسافة أو السطر الجديد، جزءًا من البيانات ولا تُتجاهَل.
+
 يحدد المثال التالي قيم الإعدادين [`max_threads`](/ar/reference/settings/session-settings/max-threads#max_threads) و[`max_final_threads`](/ar/reference/settings/session-settings/max#max_final_threads)، ثم يستعلم جدول النظام للتحقق من نجاح تعيين هذين الإعدادين.
 
 <Note>

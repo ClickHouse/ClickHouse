@@ -1134,6 +1134,10 @@ A continuación se describen los métodos de configuración para los distintos v
 
 El valor de `query` es una consulta predefinida de `predefined_query_handler` que ClickHouse ejecuta cuando una solicitud HTTP coincide con la regla, tras lo cual devuelve el resultado de la consulta. Este parámetro de configuración es obligatorio.
 
+El cuerpo de la solicitud se añade al final de la consulta únicamente como los datos de un `INSERT` (o de la función de tabla `input`). Nunca amplía ninguna otra consulta configurada.
+
+El cuerpo de una consulta `INSERT` son sus datos, tal cual. Los espacios en blanco iniciales del cuerpo, como un espacio o un salto de línea, forman parte de los datos y no se omiten.
+
 El siguiente ejemplo establece los valores de los ajustes [`max_threads`](/es/reference/settings/session-settings/max-threads#max_threads) y [`max_final_threads`](/es/reference/settings/session-settings/max#max_final_threads) y, a continuación, consulta la tabla del sistema para comprobar si se aplicaron correctamente.
 
 <Note>

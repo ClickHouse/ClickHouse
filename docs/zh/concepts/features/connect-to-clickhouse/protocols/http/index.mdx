@@ -1129,6 +1129,10 @@ $ curl -v 'http://localhost:8123/predefined_query'
 
 `query` 用于指定 `predefined_query_handler` 的预定义查询。当 HTTP 请求匹配时，ClickHouse 会执行该查询并返回查询结果。此项为必填配置。
 
+请求体仅作为 `INSERT` (或 `input` 表函数) 的数据追加到查询中，绝不会用于扩展其他任何已配置的查询。
+
+`INSERT` 查询的请求正文会原样作为其数据。请求正文中的前导空白字符 (例如空格或换行符) 属于数据的一部分，不会被跳过。
+
 以下示例设置了 [`max_threads`](/zh/reference/settings/session-settings/max-threads#max_threads) 和 [`max_final_threads`](/zh/reference/settings/session-settings/max#max_final_threads) 的值，然后查询系统表，检查这些设置是否生效。
 
 <Note>

@@ -1131,6 +1131,10 @@ $ curl -v 'http://localhost:8123/predefined_query'
 
 `query` 값은 `predefined_query_handler`의 미리 정의된 쿼리입니다. HTTP 요청이 일치하면 ClickHouse가 이 쿼리를 실행하고 그 결과를 반환합니다. 이 값은 반드시 구성해야 합니다.
 
+요청 body는 `INSERT`(또는 `input` 테이블 함수)의 데이터로서만 쿼리 끝에 추가됩니다. 그 밖의 구성된 쿼리에는 덧붙여지지 않습니다.
+
+`INSERT` 쿼리의 body는 있는 그대로 해당 쿼리의 데이터가 됩니다. body 앞부분의 공백이나 줄바꿈 같은 공백 문자도 데이터의 일부로 취급되며 건너뛰지 않습니다.
+
 다음 예시에서는 [`max_threads`](/ko/reference/settings/session-settings/max-threads#max_threads) 및 [`max_final_threads`](/ko/reference/settings/session-settings/max#max_final_threads) 설정의 값을 정의한 다음, 시스템 테이블을 쿼리하여 해당 설정이 제대로 적용되었는지 확인합니다.
 
 <Note>

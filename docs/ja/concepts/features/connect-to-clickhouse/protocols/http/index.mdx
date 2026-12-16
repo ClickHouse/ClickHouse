@@ -1130,6 +1130,10 @@ $ curl -v 'http://localhost:8123/predefined_query'
 
 `query` の値は `predefined_query_handler` の事前定義クエリです。HTTPリクエストが一致すると ClickHouse がこのクエリを実行し、その結果を返します。これは必須の設定です。
 
+リクエストボディがクエリに追記されるのは、`INSERT` (または `input` テーブル関数) のデータとして扱われる場合に限られます。それ以外の設定済みクエリが拡張されることはありません。
+
+`INSERT` クエリのボディは、そのままデータとして扱われます。ボディ先頭の空白文字 (スペースや改行など) もデータの一部であり、スキップされません。
+
 次の例では、[`max_threads`](/ja/reference/settings/session-settings/max-threads#max_threads) と [`max_final_threads`](/ja/reference/settings/session-settings/max#max_final_threads) の設定値を定義したうえで、システムテーブルにクエリを実行し、これらの設定が正しく適用されたかを確認します。
 
 <Note>
