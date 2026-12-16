@@ -43,3 +43,7 @@ target_link_libraries (wallaby_decompress_fuzzer PRIVATE dbms)
 
 clickhouse_add_executable (minlz_fuzzer minlz_fuzzer.cpp)
 target_link_libraries (minlz_fuzzer PRIVATE dbms)
+
+# One target for the codecs that a method byte selects; the nightly job runs an instance per codec, see `CODEC_FUZZER_METHODS`.
+clickhouse_add_executable (codec_by_method_fuzzer codec_by_method_fuzzer.cpp)
+target_link_libraries (codec_by_method_fuzzer PRIVATE dbms)

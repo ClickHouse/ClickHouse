@@ -72,9 +72,14 @@ public:
         Chunk chunk;
         BlockMissingValues block_missing_values;
         size_t virtual_bytes_read = 0;
+        /// The rows read to produce `chunk`, including the rows that `PREWHERE` filtered out, as `MergeTree` counts
+        /// them (see `RowSubgroup::rows_pass_before_prewhere`). Also the rows of the row subgroups read since the
+        /// previous chunk in which `PREWHERE` filtered out all the rows: such a row subgroup delivers no chunk.
+        size_t virtual_rows_read = 0;
     };
 
     /// Not thread safe.
+    /// At the end, returns no chunk, with the rows and bytes read after the last chunk.
     ReadResult read();
 
     void cancel() noexcept;
@@ -171,6 +176,17 @@ private:
     VectorWithMemoryTracking<size_t> column_data_read_ahead_run_slots;
     /// Slots held by all row groups.
     std::atomic<size_t> column_data_read_ahead_count {0};
+
+    /// The rows and the estimated bytes of the row subgroups that were read but deliver no chunk, see
+    /// `countReadWithoutChunk`. `read` adds them to the next chunk, or returns them at the end.
+    std::atomic<size_t> rows_read_without_chunk {0};
+    std::atomic<size_t> bytes_read_without_chunk {0};
+
+    /// For a row subgroup that was read but delivers no chunk, because the filter steps up to `last_step` (the TopN
+    /// filter, the row-level filter and `PREWHERE`) dropped all its rows: its rows count as read all the same, with
+    /// the bytes of the columns these steps read. (Not for a row subgroup that TopN dynamic filtering skips at
+    /// delivery.)
+    void countReadWithoutChunk(const RowGroup & row_group, const RowSubgroup & row_subgroup, size_t last_step);
 
     void scheduleTask(Task task, bool is_first_in_group, MemoryUsageDiff & diff, VectorWithMemoryTracking<Task> & out_tasks);
     /// The estimated memory of the output of the primitive column `column_idx` in the row subgroup.

@@ -317,6 +317,8 @@ private:
 
     /// What compression settings to use while sending data for INSERT queries and external tables.
     CompressionCodecPtr compression_codec;
+    /// The `allow_experimental_codecs_in_received_data` setting of the last query, for the data received from the server.
+    bool allow_gated_codecs_in_received_data = false;
 
     /** If not nullptr, used to limit network traffic.
       * Only traffic for transferring blocks is accounted. Other packets don't.
