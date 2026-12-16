@@ -179,7 +179,7 @@ ObjectStorageQueueSource::FileIterator::FileIterator(
 
 bool ObjectStorageQueueSource::FileIterator::isInvalidated() const
 {
-    return iterator_invalidated || metadata->getServerLockOwnerGeneration() != lock_owner.getGeneration();
+    return iterator_invalidated || !metadata->isCurrentServerLockOwner(lock_owner);
 }
 
 bool ObjectStorageQueueSource::FileIterator::isFinished()

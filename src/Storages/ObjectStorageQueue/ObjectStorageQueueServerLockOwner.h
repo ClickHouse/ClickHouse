@@ -28,8 +28,6 @@ public:
     [[nodiscard]] bool isEnabled() const { return !path.empty(); }
     /// The id which is stored in every lock of this owner. Empty if lock owners are not used.
     [[nodiscard]] const std::string & getID() const { return id; }
-    /// See `ObjectStorageQueueServerLockOwnerHolder::getGeneration`.
-    [[nodiscard]] size_t getGeneration() const { return generation; }
 
     /// Add a check that the owner node exists: an owner which was considered dead
     /// must not take, refresh or remove a lock. Does nothing if lock owners are not used.
@@ -43,9 +41,12 @@ public:
     [[nodiscard]] bool existsInKeeper(std::shared_ptr<ZooKeeperWithFaultInjection> zk_client) const;
 
 private:
+    friend class ObjectStorageQueueServerLockOwnerHolder;
+
     std::string id;
     /// Path of the owner node in keeper.
     std::string path;
+    /// The generation of the holder when this owner was returned, see `isCurrentOwner`.
     size_t generation = 0;
 };
 
@@ -100,20 +101,36 @@ public:
     /// Finds out if the node was removed, which means that all locks are lost.
     /// Returns false if there is no owner node to update.
     bool update();
-    /// Changes when this process finds out that it lost all its locks, see `update`.
-    [[nodiscard]] size_t getGeneration() const { return generation; }
+    /// False if this process found out that `owner` was removed, see `update`.
+    /// True if lock owners are not used.
+    [[nodiscard]] bool isCurrentOwner(const ObjectStorageQueueServerLockOwner & owner) const;
 
     /// Remove owners which did not update their node for longer than their timeout.
     /// Returns the ids of the owners which are alive.
-    /// `cleanup_session` is the keeper session which holds the cleanup lock.
+    /// `cleanup_session` is the keeper session which holds the cleanup lock. It is used without
+    /// retries: a new session does not hold the lock, so any keeper error ends the cleanup pass.
     NameSet removeDeadOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session);
     /// Add a check that the owner with this id does not exist, for a request which releases its lock.
     void addOwnerNotExistsCheckRequest(
         Coordination::Requests & requests,
-        const ZooKeeperWithFaultInjection & zk_client,
+        const zkutil::ZooKeeper & zk_client,
         const std::string & owner_id) const;
 
 private:
+    /// Data of an owner node in keeper.
+    struct OwnerInfo
+    {
+        /// For debugging.
+        std::string hostname;
+        std::string server_uuid;
+        /// Stored in the node, so that cleanup on any server uses the timeout
+        /// of the owner and not its own setting.
+        UInt64 timeout_seconds = 0;
+
+        [[nodiscard]] std::string toString() const;
+        static OwnerInfo fromString(const std::string & str);
+    };
+
     void heartbeatFunc();
     void registerOwner() TSA_REQUIRES(mutex);
     std::string getOwnerData() const;
@@ -134,6 +151,7 @@ private:
     std::mutex mutex;
     /// Empty until the first lock is taken, and after the owner was considered dead.
     std::string owner_id TSA_GUARDED_BY(mutex);
+    /// Changes when this process finds out that it lost all its locks.
     std::atomic<size_t> generation = 0;
     ObjectStorageQueueHeartbeatHistory heartbeat_history;
     BackgroundSchedulePoolTaskHolder heartbeat_task;

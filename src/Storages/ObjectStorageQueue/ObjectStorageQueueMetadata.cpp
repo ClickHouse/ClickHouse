@@ -27,10 +27,6 @@
 #include <Interpreters/DDLTask.h>
 #include <shared_mutex>
 #include <Core/ServerUUID.h>
-#include <Core/UUID.h>
-#include <Poco/JSON/Object.h>
-#include <Poco/JSON/Parser.h>
-#include <Poco/JSON/Stringifier.h>
 
 
 namespace ProfileEvents
@@ -56,7 +52,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int ABORTED;
     extern const int LOGICAL_ERROR;
     extern const int BAD_ARGUMENTS;
     extern const int METADATA_MISMATCH;
@@ -113,31 +108,6 @@ namespace
         hash.update(path);
         return hash.get128();
     }
-
-    /// Data of a lock or of a lock owner in keeper is a JSON object. Locks written by
-    /// old versions have fewer fields, and a node can also hold something unexpected.
-    Poco::JSON::Object::Ptr tryParseNodeData(const std::string & data)
-    {
-        if (data.empty() || data.front() != '{')
-            return nullptr;
-        try
-        {
-            Poco::JSON::Parser parser;
-            return parser.parse(data).extract<Poco::JSON::Object::Ptr>();
-        }
-        catch (const Poco::Exception &)
-        {
-            return nullptr;
-        }
-    }
-
-    /// Empty for a lock without an owner.
-    std::string getLockOwnerIDFromLock(const std::string & lock_data)
-    {
-        auto json = tryParseNodeData(lock_data);
-        return json ? json->optValue<std::string>("owner_id", "") : "";
-    }
-
 }
 
 ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
@@ -178,6 +148,11 @@ ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
         "StorageObjectStorageQueue({}{})",
         zookeeper_name_ == zkutil::DEFAULT_ZOOKEEPER_NAME ? "" : zookeeper_name_ + ":",
         zookeeper_path_)))
+    , local_file_statuses(
+        CurrentMetrics::ObjectStorageQueueMetadataCacheSizeBytes,
+        CurrentMetrics::ObjectStorageQueueMetadataCacheSizeElements,
+        metadata_cache_size_bytes_,
+        metadata_cache_size_elements_)
     , server_lock_owner(
         zookeeper_name,
         zookeeper_path,
@@ -186,11 +161,6 @@ ObjectStorageQueueMetadata::ObjectStorageQueueMetadata(
         keeper_multiread_batch_size,
         [this] { onServerLockOwnerLost(); },
         log)
-    , local_file_statuses(
-        CurrentMetrics::ObjectStorageQueueMetadataCacheSizeBytes,
-        CurrentMetrics::ObjectStorageQueueMetadataCacheSizeElements,
-        metadata_cache_size_bytes_,
-        metadata_cache_size_elements_)
 {
     // Initialize regex-based parser if configured
     if (partitioning_mode == ObjectStorageQueuePartitioningMode::REGEX)
@@ -229,30 +199,18 @@ ObjectStorageQueueMetadata::~ObjectStorageQueueMetadata()
 
 ZooKeeperWithFaultInjection::Ptr ObjectStorageQueueMetadata::getZooKeeper(LoggerPtr log, const String & zookeeper_name)
 {
-    return addFaultInjection(Context::getGlobalContextInstance()->getDefaultOrAuxiliaryZooKeeper(zookeeper_name), log);
-}
-
-ZooKeeperWithFaultInjection::Ptr ObjectStorageQueueMetadata::addFaultInjection(const zkutil::ZooKeeper::Ptr & session, LoggerPtr log)
-{
     auto context = Context::getGlobalContextInstance();
+    auto zk_client = context->getDefaultOrAuxiliaryZooKeeper(zookeeper_name);
     if (context->getSettingsRef()[Setting::s3queue_keeper_fault_injection_probability] != 0.0f)
     {
         return ZooKeeperWithFaultInjection::createInstance(
             static_cast<double>(context->getSettingsRef()[Setting::s3queue_keeper_fault_injection_probability]),
             /* seed */0,
-            session,
+            zk_client,
             "S3Queue",
             log);
     }
-    return std::make_shared<ZooKeeperWithFaultInjection>(session);
-}
-
-ZooKeeperWithFaultInjection::Ptr ObjectStorageQueueMetadata::getCleanupZooKeeper(const zkutil::ZooKeeper::Ptr & cleanup_session, LoggerPtr log)
-{
-    /// Not a keeper error, so that it is not retried: a new session does not hold the cleanup lock.
-    if (cleanup_session->expired())
-        throw Exception(ErrorCodes::ABORTED, "Keeper session which holds the cleanup lock expired, cleanup is stopped");
-    return addFaultInjection(cleanup_session, log);
+    return std::make_shared<ZooKeeperWithFaultInjection>(zk_client);
 }
 
 ZooKeeperRetriesControl ObjectStorageQueueMetadata::getKeeperRetriesControl(LoggerPtr log)
@@ -306,6 +264,7 @@ void ObjectStorageQueueMetadata::onServerLockOwnerLost()
 {
     /// Keep only the `Processed` statuses, they are final. Every other status can belong to
     /// a lost lock or to a file which is being taken right now, so a new owner must not share it.
+    /// Not a plain lambda: it also converts to the key type (`UInt128`), so the call would be ambiguous.
     using FileStatus = ObjectStorageQueueIFileMetadata::FileStatus;
     std::function<bool(const UInt128 &, const std::shared_ptr<FileStatus> &)> is_not_final = [](const auto &, const auto & status)
     {
@@ -327,7 +286,7 @@ ObjectStorageQueueMetadata::FileMetadataPtr ObjectStorageQueueMetadata::getFileM
         });
     /// The owner was lost and the cache was cleaned for a new owner. Checked after the cache
     /// is read: work of the lost owner must not share a status with the new owner.
-    if (lock_owner.isEnabled() && lock_owner.getGeneration() != server_lock_owner.getGeneration())
+    if (!server_lock_owner.isCurrentOwner(lock_owner))
         file_status = std::make_shared<ObjectStorageQueueIFileMetadata::FileStatus>(path);
     switch (mode)
     {
@@ -1439,7 +1398,15 @@ void ObjectStorageQueueMetadata::cleanupThreadFuncImpl()
     }
 
     if (cleanup_processing_files)
-        cleanupPersistentProcessingNodes(zookeeper_cleanup_lock_path, cleanup_session);
+    {
+        Coordination::Stat cleanup_lock_stat;
+        if (!cleanup_session->exists(zookeeper_cleanup_lock_path, &cleanup_lock_stat))
+        {
+            LOG_WARNING(log, "Cleanup lock {} does not exist anymore, cleanup is stopped", zookeeper_cleanup_lock_path);
+            return;
+        }
+        cleanupPersistentProcessingNodes(cleanup_session, cleanup_lock_stat);
+    }
 
     if (table_metadata.hasTrackedFilesLimit())
     {
@@ -1683,10 +1650,9 @@ void ObjectStorageQueueMetadata::updateSettings(const SettingsChanges & changes)
 }
 
 void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
-    const std::string & cleanup_lock_path,
-    const zkutil::ZooKeeper::Ptr & cleanup_session)
+    const zkutil::ZooKeeper::Ptr & cleanup_session,
+    const Coordination::Stat & cleanup_lock_stat)
 {
-    auto zk_retries = getKeeperRetriesControl(log);
     const auto zookeeper_persistent_processing_path = zkutil::joinZooKeeperPath(zookeeper_path, "processing");
 
     /// Owners are checked before the locks are read. Once an owner is removed, it can
@@ -1696,26 +1662,10 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
     /// The current time is taken from keeper, to compare it with the modification
     /// time of an owner node without depending on the local clock: the cleanup lock
     /// was created by keeper a moment ago.
-    std::optional<NameSet> alive_lock_owners;
-    {
-        Coordination::Stat cleanup_lock_stat;
-        bool cleanup_lock_exists = false;
-        zk_retries.retryLoop([&]
-        {
-            cleanup_lock_exists = getCleanupZooKeeper(cleanup_session, log)->exists(cleanup_lock_path, &cleanup_lock_stat);
-        });
-        if (cleanup_lock_exists)
-            alive_lock_owners = server_lock_owner.removeDeadOwners(cleanup_lock_stat.ctime, cleanup_session);
-    }
+    const auto alive_lock_owners = server_lock_owner.removeDeadOwners(cleanup_lock_stat.ctime, cleanup_session);
 
     Strings persistent_processing_nodes;
-
-    Coordination::Error code = {};
-    zk_retries.resetFailures();
-    zk_retries.retryLoop([&]
-    {
-        code = getCleanupZooKeeper(cleanup_session, log)->tryGetChildren(zookeeper_persistent_processing_path, persistent_processing_nodes);
-    });
+    auto code = cleanup_session->tryGetChildren(zookeeper_persistent_processing_path, persistent_processing_nodes);
     if (code != Coordination::Error::ZOK)
     {
         if (code == Coordination::Error::ZNONODE)
@@ -1749,12 +1699,7 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
     Strings get_batch;
     auto get_paths = [&]
     {
-        zkutil::ZooKeeper::MultiTryGetResponse response;
-        zk_retries.resetFailures();
-        zk_retries.retryLoop([&]
-        {
-            response = getCleanupZooKeeper(cleanup_session, log)->tryGet(get_batch);
-        });
+        auto response = cleanup_session->tryGet(get_batch);
 
         for (size_t i = 0; i < response.size(); ++i)
         {
@@ -1765,8 +1710,11 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
             }
 
             /// A lock of a dead owner is released at once, no matter how old the lock is.
-            const auto owner_id_of_lock = getLockOwnerIDFromLock(response[i].data);
-            if (!owner_id_of_lock.empty() && alive_lock_owners && !alive_lock_owners->contains(owner_id_of_lock))
+            /// A lock created after the cleanup lock is skipped: its owner could register after the owners were listed.
+            const auto owner_id_of_lock = ObjectStorageQueueIFileMetadata::ProcessorInfo::fromString(response[i].data).owner_id;
+            if (!owner_id_of_lock.empty()
+                && !alive_lock_owners.contains(owner_id_of_lock)
+                && response[i].stat.czxid < cleanup_lock_stat.czxid)
             {
                 nodes_to_remove.push_back({get_batch[i], response[i].stat.version, owner_id_of_lock});
                 continue;
@@ -1809,10 +1757,6 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
         return;
     }
 
-    /// Locks are removed with one attempt and without fault injection: a retry is not safe
-    /// even on the same session, because the lock can be taken again with the same version.
-    const auto removal_client = std::make_shared<ZooKeeperWithFaultInjection>(cleanup_session);
-
     size_t removed = 0;
     for (const auto & node_to_remove : nodes_to_remove)
     {
@@ -1823,17 +1767,17 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
 
         if (!has_dead_owner)
         {
-            code = removal_client->tryRemove(node, node_to_remove.version);
+            code = cleanup_session->tryRemove(node, node_to_remove.version);
         }
         else
         {
             /// The owner could register after the owners were listed and before
             /// the lock was read, so make sure that it does not exist.
             Coordination::Requests requests;
-            server_lock_owner.addOwnerNotExistsCheckRequest(requests, *removal_client, node_to_remove.dead_lock_owner_id);
+            server_lock_owner.addOwnerNotExistsCheckRequest(requests, *cleanup_session, node_to_remove.dead_lock_owner_id);
             requests.push_back(zkutil::makeRemoveRequest(node, node_to_remove.version));
             Coordination::Responses responses;
-            code = removal_client->tryMulti(requests, responses);
+            code = cleanup_session->tryMulti(requests, responses);
         }
 
         if (code == Coordination::Error::ZOK)

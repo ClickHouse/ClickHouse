@@ -194,8 +194,6 @@ public:
     std::shared_ptr<ZooKeeperWithFaultInjection> getZooKeeper() const { return getZooKeeper(log, zookeeper_name); }
     static std::shared_ptr<ZooKeeperWithFaultInjection> getZooKeeper(LoggerPtr log, const String & zookeeper_name);
     static ZooKeeperRetriesControl getKeeperRetriesControl(LoggerPtr log);
-    /// A client for the keeper session which holds the cleanup lock. Throws if the session expired.
-    static std::shared_ptr<ZooKeeperWithFaultInjection> getCleanupZooKeeper(const zkutil::ZooKeeper::Ptr & cleanup_session, LoggerPtr log);
 
     /// Set local ref count for metadata.
     void setMetadataRefCount(std::atomic<size_t> & ref_count_) { chassert(!metadata_ref_count); metadata_ref_count = &ref_count_; }
@@ -218,8 +216,8 @@ public:
     ObjectStorageQueueServerLockOwner getServerLockOwner() { return server_lock_owner.get(); }
     /// Update the owner node and find out if the owner was lost.
     void updateServerLockOwner() { server_lock_owner.update(); }
-    /// Changes when this process finds out that it lost all its locks.
-    size_t getServerLockOwnerGeneration() const { return server_lock_owner.getGeneration(); }
+    /// False if this process found out that `owner` was removed, so everything taken under it is lost.
+    bool isCurrentServerLockOwner(const ObjectStorageQueueServerLockOwner & owner) const { return server_lock_owner.isCurrentOwner(owner); }
     size_t getServerLockOwnerTimeoutSeconds() const { return server_lock_owner.getTimeoutSeconds(); }
     size_t getProcessingStateCacheTTLSeconds() const { return processing_state_cache_ttl_seconds; }
 
@@ -240,12 +238,12 @@ public:
 private:
     void cleanupThreadFunc();
     void cleanupThreadFuncImpl();
-    /// `cleanup_session` is the keeper session which holds the cleanup lock.
-    /// All requests of a cleanup pass for locks and lock owners go to this session.
+    /// `cleanup_session` is the keeper session which holds the cleanup lock, and
+    /// `cleanup_lock_stat` is the stat of that lock. The session is used without retries:
+    /// a new session does not hold the lock, so any keeper error ends the cleanup pass.
     void cleanupPersistentProcessingNodes(
-        const std::string & cleanup_lock_path,
-        const zkutil::ZooKeeper::Ptr & cleanup_session);
-    static std::shared_ptr<ZooKeeperWithFaultInjection> addFaultInjection(const zkutil::ZooKeeper::Ptr & session, LoggerPtr log);
+        const zkutil::ZooKeeper::Ptr & cleanup_session,
+        const Coordination::Stat & cleanup_lock_stat);
     /// Called when this process finds out that its lock owner was removed.
     void onServerLockOwnerLost();
     void cleanupTrackedNodes(const std::string & nodes_path, std::string_view description);
@@ -301,9 +299,9 @@ private:
     std::atomic_bool startup_called = false;
     BackgroundSchedulePoolTaskHolder cleanup_task;
 
-    ObjectStorageQueueServerLockOwnerHolder server_lock_owner;
-
     FileStatusesCache local_file_statuses;
+    /// After `local_file_statuses`, which its callback uses.
+    ObjectStorageQueueServerLockOwnerHolder server_lock_owner;
     std::mutex exclusive_processing_paths_mutex;
     std::unordered_set<UInt128, UInt128TrivialHash> exclusive_processing_paths TSA_GUARDED_BY(exclusive_processing_paths_mutex);
 

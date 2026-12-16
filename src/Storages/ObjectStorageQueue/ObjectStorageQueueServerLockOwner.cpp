@@ -24,23 +24,6 @@ namespace
     {
         return clock_gettime_ns(CLOCK_MONOTONIC) / 1'000'000;
     }
-
-    /// Zero if the owner did not declare a timeout, or if the node holds something unexpected.
-    UInt64 getTimeoutSecondsFromOwnerData(const std::string & owner_data)
-    {
-        if (owner_data.empty())
-            return 0;
-        try
-        {
-            Poco::JSON::Parser parser;
-            auto json = parser.parse(owner_data).extract<Poco::JSON::Object::Ptr>();
-            return json ? json->optValue<UInt64>("timeout_seconds", 0) : 0;
-        }
-        catch (const Poco::Exception &)
-        {
-            return 0;
-        }
-    }
 }
 
 ObjectStorageQueueServerLockOwner::ObjectStorageQueueServerLockOwner(
@@ -165,19 +148,43 @@ size_t ObjectStorageQueueServerLockOwnerHolder::getHeartbeatIntervalMS() const
     return std::max<size_t>(1, timeout_seconds / 4) * 1000;
 }
 
-std::string ObjectStorageQueueServerLockOwnerHolder::getOwnerData() const
+std::string ObjectStorageQueueServerLockOwnerHolder::OwnerInfo::toString() const
 {
-    /// The timeout is stored in the node, so that cleanup on any server uses
-    /// the timeout of the owner and not its own setting.
     Poco::JSON::Object json;
-    json.set("hostname", DNSResolver::instance().getHostName());
-    json.set("server_uuid", toString(ServerUUID::get()));
-    json.set("timeout_seconds", static_cast<UInt64>(timeout_seconds));
+    json.set("hostname", hostname);
+    json.set("server_uuid", server_uuid);
+    json.set("timeout_seconds", timeout_seconds);
 
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     oss.exceptions(std::ios::failbit);
     Poco::JSON::Stringifier::stringify(json, oss);
     return oss.str();
+}
+
+ObjectStorageQueueServerLockOwnerHolder::OwnerInfo ObjectStorageQueueServerLockOwnerHolder::OwnerInfo::fromString(const std::string & str)
+{
+    Poco::JSON::Parser parser;
+    auto json = parser.parse(str).extract<Poco::JSON::Object::Ptr>();
+    chassert(json);
+
+    OwnerInfo info;
+    info.hostname = json->getValue<String>("hostname");
+    info.server_uuid = json->getValue<String>("server_uuid");
+    info.timeout_seconds = json->getValue<UInt64>("timeout_seconds");
+    return info;
+}
+
+std::string ObjectStorageQueueServerLockOwnerHolder::getOwnerData() const
+{
+    return OwnerInfo{
+        .hostname = DNSResolver::instance().getHostName(),
+        .server_uuid = toString(ServerUUID::get()),
+        .timeout_seconds = timeout_seconds}.toString();
+}
+
+bool ObjectStorageQueueServerLockOwnerHolder::isCurrentOwner(const ObjectStorageQueueServerLockOwner & owner) const
+{
+    return !owner.isEnabled() || owner.generation == generation;
 }
 
 ObjectStorageQueueServerLockOwner ObjectStorageQueueServerLockOwnerHolder::get()
@@ -305,7 +312,7 @@ bool ObjectStorageQueueServerLockOwnerHolder::canRemoveSilentOwner(size_t owner_
 
 void ObjectStorageQueueServerLockOwnerHolder::addOwnerNotExistsCheckRequest(
     Coordination::Requests & requests,
-    const ZooKeeperWithFaultInjection & zk_client,
+    const zkutil::ZooKeeper & zk_client,
     const std::string & owner_id_) const
 {
     zkutil::addCheckNotExistsRequest(requests, zk_client, getOwnerPath(owner_id_));
@@ -313,15 +320,8 @@ void ObjectStorageQueueServerLockOwnerHolder::addOwnerNotExistsCheckRequest(
 
 NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session)
 {
-    auto zk_retries = ObjectStorageQueueMetadata::getKeeperRetriesControl(log);
-    auto get_zookeeper = [&] { return ObjectStorageQueueMetadata::getCleanupZooKeeper(cleanup_session, log); };
-
     Strings owner_ids;
-    Coordination::Error code = {};
-    zk_retries.retryLoop([&]
-    {
-        code = get_zookeeper()->tryGetChildren(owners_path, owner_ids);
-    });
+    auto code = cleanup_session->tryGetChildren(owners_path, owner_ids);
     if (code == Coordination::Error::ZNONODE)
         return {};
     if (code != Coordination::Error::ZOK)
@@ -338,12 +338,7 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
         for (size_t i = batch_begin; i < batch_end; ++i)
             owner_paths.push_back(getOwnerPath(owner_ids[i]));
 
-        zkutil::ZooKeeper::MultiTryGetResponse responses;
-        zk_retries.resetFailures();
-        zk_retries.retryLoop([&]
-        {
-            responses = get_zookeeper()->tryGet(owner_paths);
-        });
+        auto responses = cleanup_session->tryGet(owner_paths);
 
         for (size_t i = 0; i < responses.size(); ++i)
         {
@@ -358,7 +353,7 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
 
             /// An owner is judged by the timeout which it declared itself,
             /// so that servers with different settings agree.
-            const auto owner_timeout_seconds = getTimeoutSecondsFromOwnerData(response.data);
+            const auto owner_timeout_seconds = OwnerInfo::fromString(response.data).timeout_seconds;
             const bool is_silent = owner_timeout_seconds
                 && response.stat.mtime + static_cast<Int64>(owner_timeout_seconds) * 1000 < keeper_time_ms;
             if (!is_silent)
@@ -377,11 +372,7 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
             }
 
             /// The version check keeps an owner which updated its node after it was read.
-            zk_retries.resetFailures();
-            zk_retries.retryLoop([&]
-            {
-                code = get_zookeeper()->tryRemove(owner_path, response.stat.version);
-            });
+            code = cleanup_session->tryRemove(owner_path, response.stat.version);
 
             if (code == Coordination::Error::ZBADVERSION)
             {

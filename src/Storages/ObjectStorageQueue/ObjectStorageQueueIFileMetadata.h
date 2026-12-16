@@ -220,6 +220,21 @@ public:
         static NodeMetadata fromString(const std::string & metadata_str);
     };
 
+    /// Data of a persistent lock (a processing node or a bucket lock) in keeper.
+    struct ProcessorInfo
+    {
+        /// For debugging.
+        std::string hostname;
+        /// Random id of this one lock, to check that the node was created by us.
+        std::string processor_id;
+        /// Id of the server process, the same in all its locks. Cleanup releases the lock when
+        /// this owner is dead. Empty for a lock without an owner (written by an old version).
+        std::string owner_id;
+
+        [[nodiscard]] std::string toString() const;
+        static ProcessorInfo fromString(const std::string & str);
+    };
+
 protected:
     /// Returns a single-component Keeper node name for the given file path.
     /// Raw file paths contain '/' and cannot be used directly as Keeper node names,

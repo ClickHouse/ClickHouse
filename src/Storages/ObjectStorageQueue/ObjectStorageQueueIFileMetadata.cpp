@@ -314,21 +314,39 @@ ObjectStorageQueueIFileMetadata::NodeMetadata ObjectStorageQueueIFileMetadata::c
     return metadata;
 }
 
-std::string ObjectStorageQueueIFileMetadata::getProcessorInfo(const std::string & processor_id, const std::string & lock_owner_id)
+std::string ObjectStorageQueueIFileMetadata::ProcessorInfo::toString() const
 {
-    /// Add information which will be useful for debugging just in case.
     Poco::JSON::Object json;
-    json.set("hostname", DNSResolver::instance().getHostName());
-    /// Random id of this one lock, to check that the node was created by us.
+    json.set("hostname", hostname);
     json.set("processor_id", processor_id);
-    /// Id of the server process, the same in all its locks. Cleanup releases the lock when this owner is dead.
-    if (!lock_owner_id.empty())
-        json.set("owner_id", lock_owner_id);
+    if (!owner_id.empty())
+        json.set("owner_id", owner_id);
 
     std::ostringstream oss; // STYLE_CHECK_ALLOW_STD_STRING_STREAM
     oss.exceptions(std::ios::failbit);
     Poco::JSON::Stringifier::stringify(json, oss);
     return oss.str();
+}
+
+ObjectStorageQueueIFileMetadata::ProcessorInfo ObjectStorageQueueIFileMetadata::ProcessorInfo::fromString(const std::string & str)
+{
+    Poco::JSON::Parser parser;
+    auto json = parser.parse(str).extract<Poco::JSON::Object::Ptr>();
+    chassert(json);
+
+    ProcessorInfo info;
+    info.hostname = json->optValue<String>("hostname", "");
+    info.processor_id = json->optValue<String>("processor_id", "");
+    info.owner_id = json->optValue<String>("owner_id", "");
+    return info;
+}
+
+std::string ObjectStorageQueueIFileMetadata::getProcessorInfo(const std::string & processor_id, const std::string & lock_owner_id)
+{
+    return ProcessorInfo{
+        .hostname = DNSResolver::instance().getHostName(),
+        .processor_id = processor_id,
+        .owner_id = lock_owner_id}.toString();
 }
 
 std::string ObjectStorageQueueIFileMetadata::generateProcessingID()
