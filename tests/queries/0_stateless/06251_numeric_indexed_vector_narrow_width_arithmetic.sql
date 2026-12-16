@@ -225,3 +225,22 @@ SELECT
     JSONExtractUInt(numericIndexedVectorShortDebugString(numericIndexedVectorPointwiseAdd(numericIndexedVectorPointwiseAdd(u, u), numericIndexedVectorPointwiseAdd(u, u))), 'integer_bit_num'),
     JSONExtractUInt(numericIndexedVectorShortDebugString(numericIndexedVectorPointwiseAdd(m, m)), 'integer_bit_num'),
     JSONExtractUInt(numericIndexedVectorShortDebugString(numericIndexedVectorPointwiseAdd(x, x)), 'integer_bit_num');
+
+SELECT '-- a signed vector with one integer bit holds -1';
+WITH
+    (SELECT groupNumericIndexedVectorState('BSI', 0, 8)(1::UInt32, -0.25::Float64)) AS a,
+    numericIndexedVectorPointwiseMultiply(a, 4) AS b,
+    numericIndexedVectorBuild(map(1::UInt32, 2::Float64)) AS two
+SELECT
+    numericIndexedVectorToMap(b),
+    JSONExtractUInt(numericIndexedVectorShortDebugString(b), 'integer_bit_num'),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(b, 2)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(b, two)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseDivide(two, b));
+WITH
+    (SELECT groupNumericIndexedVectorState('BSI', 1, 0)(k, v) FROM values('k UInt32, v Int64', (1, -1))) AS a,
+    numericIndexedVectorBuild(map(1::UInt32, 2::Int64)) AS b
+SELECT
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(a, b)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseDivide(b, a)),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(a, 2));

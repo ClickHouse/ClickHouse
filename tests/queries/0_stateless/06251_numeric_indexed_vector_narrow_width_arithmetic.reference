@@ -38,3 +38,6 @@
 {1:1.75}
 -- the widths grow only when needed
 2	2	3	3	40
+-- a signed vector with one integer bit holds -1
+{1:-1}	1	{1:-2}	{1:-2}	{1:-2}
+{1:-2}	{1:-2}	{1:-2}

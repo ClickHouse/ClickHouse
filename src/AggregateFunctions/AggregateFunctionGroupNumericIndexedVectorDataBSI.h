@@ -718,6 +718,10 @@ public:
         if (fraction_bit_num >= total_bit_num)
             return false;
 
+        /// With one signed integer bit, that bit is the sign, and the vector holds -1 instead of 1.
+        if (isValueTypeSigned() && integer_bit_num == 1)
+            return false;
+
         /// An empty vector carries no values, so it is not all-ones. The value 1 is the single
         /// bit at index `fraction_bit_num`, hence at least one index must carry that bit. Without
         /// this check an empty (but initialized) vector would be misclassified as all-ones and the
