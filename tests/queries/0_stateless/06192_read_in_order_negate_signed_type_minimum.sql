@@ -11,6 +11,7 @@ DROP TABLE IF EXISTS t_negate_desc;
 DROP TABLE IF EXISTS t_negate_ab;
 DROP TABLE IF EXISTS t_negate_proj;
 DROP TABLE IF EXISTS t_negate_part;
+DROP TABLE IF EXISTS t_negate_rows;
 
 CREATE TABLE t_negate_i64 (x Int64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_negate_i64 VALUES (1), (2), (3), (9223372036854775807);
@@ -87,6 +88,13 @@ SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_part WHERE k = 2
 SELECT x FROM t_negate_part WHERE k = 1 ORDER BY -x SETTINGS optimize_read_in_order = 1;
 SELECT x FROM t_negate_part WHERE k = 2 ORDER BY -x SETTINGS optimize_read_in_order = 1;
 
+SELECT 'row limit';
+-- The check analyzes the parts before the read order is known, so it must not apply `max_rows_to_read`.
+CREATE TABLE t_negate_rows (x Int64) ENGINE = MergeTree ORDER BY x SETTINGS index_granularity = 8192;
+INSERT INTO t_negate_rows SELECT number FROM numbers(1000000);
+OPTIMIZE TABLE t_negate_rows FINAL;
+SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, max_rows_to_read = 100000, max_threads = 1, enable_parallel_replicas = 0;
+
 DROP TABLE t_negate_i64;
 DROP TABLE t_negate_i32;
 DROP TABLE t_negate_d64;
@@ -96,3 +104,4 @@ DROP TABLE t_negate_desc;
 DROP TABLE t_negate_ab;
 DROP TABLE t_negate_proj;
 DROP TABLE t_negate_part;
+DROP TABLE t_negate_rows;

@@ -692,7 +692,12 @@ bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position
         return requires_check;
     const size_t size
         = removeLowCardinalityAndNullable(reading->getStorageMetadata()->getSortingKey().data_types.at(0))->getSizeOfValueInMemory();
-    return size > sizeof(Int64) || std::ranges::any_of(reading->getOrCreateAnalyzedResult()->parts_with_ranges, [&](const auto & part)
+    if (size > sizeof(Int64))
+        return true;
+    /// An existing analysis is the one the read executes. A new one must not become it and must not apply the row limits, before
+    /// the read order is known; it skips the query condition cache, whose TopK entries hold only for a read that is not in order.
+    const auto analysis = reading->getAnalyzedResult() ? reading->getAnalyzedResult() : reading->selectRangesToReadForEstimation(false);
+    return std::ranges::any_of(analysis->parts_with_ranges, [&](const auto & part)
     {
         const auto index = part.data_part->getIndex();
         return index->empty() || index->front()->empty() || index->front()->isNullAt(0)
