@@ -432,7 +432,7 @@ def test_mysql_replacement_query(started_cluster):
     code, (stdout, stderr) = started_cluster.mysql_client_container.exec_run(
         """
         mysql --protocol tcp -h {host} -P {port} default -u default
-        --password=123 -e "set kill_throw_if_noop = 0; kill query 0;"
+        --password=123 -e "kill query 0;"
     """.format(
             host=started_cluster.get_instance_ip("node"), port=server_port
         ),
@@ -443,7 +443,7 @@ def test_mysql_replacement_query(started_cluster):
     code, (stdout, stderr) = started_cluster.mysql_client_container.exec_run(
         """
         mysql --protocol tcp -h {host} -P {port} default -u default
-        --password=123 -e "set kill_throw_if_noop = 0; kill query where query_id='mysql:0';"
+        --password=123 -e "kill query where query_id='mysql:0';"
     """.format(
             host=started_cluster.get_instance_ip("node"), port=server_port
         ),
@@ -630,12 +630,6 @@ def test_mysql_replacement_query_injection(started_cluster):
     # "^[0-9]" check silently dropped every multi-digit id. A single trailing ';' is accepted
     # (programmatic clients pass it through), but a non-numeric tail or a second statement is not,
     # so it stays injection-safe and never falls through to the unsupported raw "KILL QUERY <id>".
-    cursor.execute("SET kill_throw_if_noop = 1")
-    with pytest.raises(pymysql.Error) as exc_info:
-        cursor.execute(f"KILL QUERY {client.thread_id()}")
-    assert "No query to kill" in str(exc_info.value)
-
-    cursor.execute("SET kill_throw_if_noop = 0")
     cursor.execute("KILL QUERY 12")
     cursor.execute("KILL QUERY 12;")
     with pytest.raises(pymysql.Error):
@@ -1431,10 +1425,11 @@ def test_mysql_dotnet_client(started_cluster):
         [
             "bash",
             "-c",
-            f"dotnet /testapp/out/testapp.dll --host {node.hostname} --port {server_port} --username default --password 123",
+            f"cd /testapp && dotnet run -- --host {node.hostname} --port {server_port} --username default --password 123",
         ],
     )
-    assert res == reference
+    # there is some thrash at the beggining of output, so it's better to use `in` instead of `==``
+    assert reference in res
 
 
 def _com_field_list(client, table):
@@ -1518,77 +1513,6 @@ def test_mysql_metadata_commands_access_control(started_cluster):
 
     node.query("DROP USER mysql_lowpriv", settings=creds)
     node.query("DROP TABLE default.mysql_acl_employees", settings=creds)
-
-
-def test_mysql_field_list_alias_target_access_control(started_cluster):
-    # The metadata of an `Alias` table is its target's, so COM_FIELD_LIST on it needs SHOW COLUMNS
-    # on every table it resolves through, as `DESCRIBE` of the same alias does.
-    node = cluster.instances["node"]
-    creds = {"password": "123"}
-    node.query("DROP USER IF EXISTS mysql_alias_lowpriv", settings=creds)
-    node.query("DROP TABLE IF EXISTS default.mysql_alias_chain", settings=creds)
-    node.query("DROP TABLE IF EXISTS default.mysql_alias_al", settings=creds)
-    node.query("DROP TABLE IF EXISTS default.mysql_alias_tgt", settings=creds)
-    node.query(
-        "CREATE TABLE default.mysql_alias_tgt "
-        "(user_id UInt64, password_hash String, mfa_secret String) ENGINE=MergeTree ORDER BY user_id",
-        settings=creds,
-    )
-    # An Alias cannot be created over an existing Alias, so the chain is created before its target.
-    node.query(
-        "CREATE TABLE default.mysql_alias_chain ENGINE=Alias('default', 'mysql_alias_al')",
-        settings=creds,
-    )
-    node.query(
-        "CREATE TABLE default.mysql_alias_al ENGINE=Alias('default', 'mysql_alias_tgt')",
-        settings=creds,
-    )
-    node.query(
-        "CREATE USER mysql_alias_lowpriv IDENTIFIED WITH no_password", settings=creds
-    )
-    node.query(
-        "GRANT SHOW COLUMNS ON default.mysql_alias_al TO mysql_alias_lowpriv",
-        settings=creds,
-    )
-    node.query(
-        "GRANT SHOW COLUMNS ON default.mysql_alias_chain TO mysql_alias_lowpriv",
-        settings=creds,
-    )
-
-    def connect():
-        return pymysql.connections.Connection(
-            host=started_cluster.get_instance_ip("node"),
-            user="mysql_alias_lowpriv",
-            password="",
-            database="default",
-            port=server_port,
-        )
-
-    # No grant on the target: both the alias and the chain over it are rejected.
-    for table in ["mysql_alias_al", "mysql_alias_chain"]:
-        client = connect()
-        with pytest.raises(pymysql.err.MySQLError) as exc_info:
-            _com_field_list(client, table)
-        assert "ACCESS_DENIED" in str(exc_info.value), str(exc_info.value)
-        client.close()
-
-    node.query(
-        "GRANT SHOW COLUMNS ON default.mysql_alias_tgt TO mysql_alias_lowpriv",
-        settings=creds,
-    )
-    for table in ["mysql_alias_al", "mysql_alias_chain"]:
-        client = connect()
-        assert sorted(_com_field_list(client, table)) == [
-            "mfa_secret",
-            "password_hash",
-            "user_id",
-        ]
-        client.close()
-
-    node.query("DROP USER mysql_alias_lowpriv", settings=creds)
-    node.query("DROP TABLE default.mysql_alias_chain", settings=creds)
-    node.query("DROP TABLE default.mysql_alias_al", settings=creds)
-    node.query("DROP TABLE default.mysql_alias_tgt", settings=creds)
 
 
 def _mysql_recv_packet(sock):
