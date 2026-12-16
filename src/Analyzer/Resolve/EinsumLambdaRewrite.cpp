@@ -7,6 +7,7 @@
 #include <Common/Exception.h>
 #include <Common/StringUtils.h>
 #include <Common/checkStackSize.h>
+#include <base/scope_guard.h>
 
 #include <functional>
 #include <optional>
@@ -200,14 +201,21 @@ bool containsFunction(const IQueryTreeNode & node)
   *   arr[][f(0)] -> arrayMap((b, s1) -> arrayMap(x -> x[s1], b), [arr], [f(0)])[1]
   * Then the generated lambda functions contain only the generated names.
   */
-QueryTreeNodePtr applySubscriptsWithoutCapture(QueryTreeNodePtr array, std::span<const QueryTreeNodePtr> subscripts)
+/// Whether `applySubscriptsWithoutCapture` calculates the subscripts outside of the generated lambda functions,
+/// wrapping them and the array in the calls of `array`.
+bool subscriptsAreHoisted(std::span<const QueryTreeNodePtr> subscripts)
 {
     auto first_empty = std::find(subscripts.begin(), subscripts.end(), nullptr);
-    bool has_function = std::any_of(first_empty, subscripts.end(),
+    return std::any_of(first_empty, subscripts.end(),
         [](const QueryTreeNodePtr & subscript) { return subscript && containsFunction(*subscript); });
-    if (!has_function)
+}
+
+QueryTreeNodePtr applySubscriptsWithoutCapture(QueryTreeNodePtr array, std::span<const QueryTreeNodePtr> subscripts)
+{
+    if (!subscriptsAreHoisted(subscripts))
         return applySubscripts(std::move(array), subscripts);
 
+    auto first_empty = std::find(subscripts.begin(), subscripts.end(), nullptr);
     array = applySubscripts(std::move(array), subscripts.first(first_empty - subscripts.begin()));
 
     Names names{"b"};
@@ -490,14 +498,14 @@ struct BoundNames
     /// or an identifier which is bound as a function itself, like `f` in `f AS g` with a parameter `f` of a lambda function
     /// passed to a lambda function bound in the query. The analyzer looks up the identifier of the alias of a called function
     /// as a function, and if it is not a function, like a scalar `x` in `x -> ((x AS g) + g(0))`, then `g` is looked up further
-    /// and calls the outer function. An identifier which is not bound inside is not a function here: the outer function with
-    /// its name is expanded where it is used as an identifier, and the outer function with the name of the alias is expanded
-    /// at the call, so the free names of both are collected.
-    void enterAliasScope(const IQueryTreeNode & node)
+    /// and calls the outer function. `identifier_is_outer_function` is for an identifier which is not bound inside and names
+    /// a function bound in the query outside, like `h` in `h AS g` with `WITH x -> 7 AS h`: then the alias is a function as well,
+    /// and the free names of that function are collected where its identifier is used.
+    void enterAliasScope(const IQueryTreeNode & node, bool identifier_is_outer_function = false)
     {
         bool is_function = node.getNodeType() == QueryTreeNodeType::LAMBDA;
         if (const auto * identifier = node.as<IdentifierNode>(); identifier && identifier->getIdentifier().isShort())
-            is_function = hasFunction(identifier->getIdentifier().getFullName());
+            is_function = identifier_is_outer_function || hasFunction(identifier->getIdentifier().getFullName());
 
         alias_is_function[&node].push_back(is_function);
         bindAlias(node);
@@ -711,15 +719,30 @@ void collectFreeNames(
         /// The aliases of identifiers are visible in the whole scope, so a chain of them can refer forward, like `h AS g`
         /// before `f AS h` with `(y -> 7) AS f`. The aliases whose identifiers are functions are bound until none is left,
         /// so that the order of the definitions does not matter, and then the others are bound as values.
+        /// An identifier is a function if it is bound as a function, or if it is not bound inside at all (neither bound
+        /// as a value, nor the name of an alias of an identifier of this scope that is not bound yet) and names a function
+        /// bound in the query outside, like `h` in `h AS g` with `WITH x -> 7 AS h`.
         for (bool bound_function_alias = true; bound_function_alias;)
         {
             bound_function_alias = false;
+            std::unordered_set<String> pending_alias_names;
+            for (const auto * aliased_node : identifier_aliases)
+                pending_alias_names.insert(aliased_node->getAlias());
             for (auto it = identifier_aliases.begin(); it != identifier_aliases.end();)
             {
                 const auto & identifier = (*it)->as<const IdentifierNode &>().getIdentifier();
-                if (identifier.isShort() && bound.hasFunction(identifier.getFullName()))
+                bool is_function = false;
+                bool is_outer_function = false;
+                if (identifier.isShort())
                 {
-                    bound.enterAliasScope(**it);
+                    const auto & name = identifier.getFullName();
+                    is_function = bound.hasFunction(name);
+                    is_outer_function = !is_function && !bound.hasValue(name) && !pending_alias_names.contains(name)
+                        && get_called_lambda(name) != nullptr;
+                }
+                if (is_function || is_outer_function)
+                {
+                    bound.enterAliasScope(**it, is_outer_function);
                     bound.aliased_nodes.insert(*it);
                     it = identifier_aliases.erase(it);
                     bound_function_alias = true;
@@ -1341,13 +1364,18 @@ private:
         }
 
         /// The generated calls of `arrayMap` and `array` are resolved where einsum is called, so the names must refer to the builtin functions,
-        /// like `arrayElement` (see the constructor).
+        /// like `arrayElement` (see the constructor). The calls of `array` are generated only for the subscripts that are calculated
+        /// outside of the generated lambda functions, see `applySubscriptsWithoutCapture`.
+        std::vector<const char *> generated_names;
         if (maps_elements)
-            for (const auto * generated_name : {"arrayMap", "array"})
-                if (is_scoped_function(generated_name) || hasFunctionAlias(*lambda.getExpression(), generated_name))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "The lambda form of einsum is not supported for the element {} when the name '{}' is bound to another function in the query",
-                        array->formatASTForErrorMessage(), generated_name);
+            generated_names.push_back("arrayMap");
+        if (maps_elements && subscriptsAreHoisted(fixed_subscripts))
+            generated_names.push_back("array");
+        for (const auto * generated_name : generated_names)
+            if (is_scoped_function(generated_name) || hasFunctionAlias(*lambda.getExpression(), generated_name))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "The lambda form of einsum is not supported for the element {} when the name '{}' is bound to another function in the query",
+                    array->formatASTForErrorMessage(), generated_name);
 
         element.tensor = applySubscriptsWithoutCapture(array->clone(), fixed_subscripts);
 
@@ -1453,42 +1481,79 @@ private:
                 collectIndices(*child, scope, used, visited_aliases);
     }
 
+    /// The factors of a product, like `flattenProduct`, each with the aliased calls of `multiply` around it inside the product.
+    void flattenProductWithEnclosingAliases(
+        const QueryTreeNodePtr & node,
+        const AliasScope & scope,
+        std::vector<const IQueryTreeNode *> & enclosing_aliases,
+        std::vector<std::pair<QueryTreeNodePtr, std::vector<const IQueryTreeNode *>>> & factors) const
+    {
+        checkStackSize();
+
+        if (isMultiply(*node, scope))
+        {
+            if (node->hasAlias())
+                enclosing_aliases.push_back(node.get());
+            for (const auto & argument : node->as<const FunctionNode &>().getArguments().getNodes())
+                flattenProductWithEnclosingAliases(argument, scope, enclosing_aliases, factors);
+            if (node->hasAlias())
+                enclosing_aliases.pop_back();
+            return;
+        }
+        factors.emplace_back(node, enclosing_aliases);
+    }
+
     /// An index is a summation index if it is used in two or more factors of some product.
     void findSummationIndices(const QueryTreeNodePtr & body, const AliasScope & scope)
     {
         is_summation.assign(indices.size(), false);
-        findSummationIndicesImpl(body, scope);
+        std::vector<const IQueryTreeNode *> enclosing_aliases;
+        findSummationIndicesImpl(body, scope, enclosing_aliases);
     }
 
-    void findSummationIndicesImpl(const QueryTreeNodePtr & node, const AliasScope & scope)
+    /// `enclosing_aliases` are the nodes with aliases around `node`. An alias does not bind its name inside its own expression,
+    /// like `v` in `(v * a[i]) AS v`, which is the name from outside, so the indices are not collected through such references.
+    void findSummationIndicesImpl(
+        const QueryTreeNodePtr & node, const AliasScope & scope, std::vector<const IQueryTreeNode *> & enclosing_aliases)
     {
         checkStackSize();
 
         if (const auto * nested_lambda = node->as<LambdaNode>())
         {
             auto lambda_scope = makeScope(*nested_lambda, scope);
-            findSummationIndicesImpl(nested_lambda->getExpression(), lambda_scope);
+            findSummationIndicesImpl(nested_lambda->getExpression(), lambda_scope, enclosing_aliases);
             return;
         }
+
+        if (node->hasAlias())
+            enclosing_aliases.push_back(node.get());
+        SCOPE_EXIT({
+            if (node->hasAlias())
+                enclosing_aliases.pop_back();
+        });
 
         if (isSubquery(*node))
         {
             auto subquery_scope = makeSubqueryScope(*node, scope);
             for (const auto & child : node->getChildren())
                 if (child)
-                    findSummationIndicesImpl(child, subquery_scope);
+                    findSummationIndicesImpl(child, subquery_scope, enclosing_aliases);
             return;
         }
 
-        QueryTreeNodes factors;
-        flattenProduct(node, scope, factors);
+        std::vector<std::pair<QueryTreeNodePtr, std::vector<const IQueryTreeNode *>>> factors;
+        {
+            std::vector<const IQueryTreeNode *> product_aliases;
+            flattenProductWithEnclosingAliases(node, scope, product_aliases, factors);
+        }
         if (factors.size() > 1)
         {
             std::vector<size_t> number_of_factors(indices.size(), 0);
-            for (const auto & factor : factors)
+            for (const auto & [factor, product_aliases] : factors)
             {
                 std::vector<bool> used(indices.size(), false);
-                std::set<const IQueryTreeNode *> visited_aliases;
+                std::set<const IQueryTreeNode *> visited_aliases(enclosing_aliases.begin(), enclosing_aliases.end());
+                visited_aliases.insert(product_aliases.begin(), product_aliases.end());
                 collectIndices(*factor, scope, used, visited_aliases);
                 for (size_t index = 0; index < indices.size(); ++index)
                     number_of_factors[index] += used[index];
@@ -1497,14 +1562,22 @@ private:
                 if (number_of_factors[index] >= 2)
                     is_summation[index] = true;
 
-            for (const auto & factor : factors)
-                findSummationIndicesImpl(factor, scope);
+            for (const auto & [factor, product_aliases] : factors)
+            {
+                /// The aliased calls of `multiply` inside the product are not visited by the recursion, so they are added here.
+                size_t size_before = enclosing_aliases.size();
+                for (const auto * alias : product_aliases)
+                    if (alias != node.get())
+                        enclosing_aliases.push_back(alias);
+                findSummationIndicesImpl(factor, scope, enclosing_aliases);
+                enclosing_aliases.resize(size_before);
+            }
             return;
         }
 
         for (const auto & child : node->getChildren())
             if (child)
-                findSummationIndicesImpl(child, scope);
+                findSummationIndicesImpl(child, scope, enclosing_aliases);
     }
 };
 
