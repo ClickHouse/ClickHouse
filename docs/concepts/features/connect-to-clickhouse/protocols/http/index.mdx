@@ -1178,12 +1178,14 @@ See [constraints on settings](/concepts/features/configuration/settings/constrai
 
 To serve a query that a request cannot change, define the handler with [`CREATE HANDLER`](/reference/statements/create/handler#sql-security) and `SQL SECURITY DEFINER` or `NONE`.
 A request to such a handler can only bind query parameters and choose the output format.
+`SQL SECURITY` for handlers is available since versions 26.11.21 and 26.12.
 
 For a configuration-defined handler, for example one with a fixed `user`, the profile and the grants of that user decide what a request can do:
 
 - grant the user only what the query needs, because the grants limit which tables a request can read;
 - set `readonly = 1` in the user's profile, which blocks most other settings;
-- add `const` constraints to that profile for `readonly`, so that a request cannot lift it by selecting another profile, and for the settings that change what the query reads or returns.
+- add a `const` constraint for `readonly` to that profile, so that a request cannot lift it by selecting another profile;
+- add `const` constraints for the settings that change what the query reads or returns.
 
 ```xml
 <profiles>
