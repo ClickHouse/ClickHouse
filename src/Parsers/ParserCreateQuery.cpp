@@ -2191,20 +2191,20 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 This creates a table with the same schema and data as an existing table.  After the new table is created, all partitions from `db.table` are attached to it. In other words, the data of `db.table` is cloned into `db2.table_clone` upon creation.
 
 <Note>
-`CLONE AS` is not supported when the destination database uses the [Replicated](/reference/engines/database-engines/replicated) database engine.
+`CLONE AS` is not supported with `ON CLUSTER`, or when the destination database uses the [Replicated](/reference/engines/database-engines/replicated) database engine.
 
 Instead use:
 
 ```sql
-CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
-ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
+CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
+ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
 ```
 </Note>
 
 For both features, you can specify a different engine for the table.
 If the engine is not specified, the same engine will be used as for the original table (`db.table`).
 
-A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials.
+A copy of the schema needs the `SHOW COLUMNS` privilege on `db.table`. If the inherited definition holds credentials, which `SHOW CREATE TABLE` masks, the copy also needs the `SELECT` privilege, because the new table can read the data with those credentials. Since version 26.12, such a copy is also refused when a row policy applies to the user on `db.table`. The new table would read the rows that the policy hides. If the [`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements) server setting is turned on, such a copy needs the [`INHERIT TABLE SECRETS`](/reference/statements/grant#inherit-table-secrets) privilege on `db.table` instead of `SELECT` and the absence of row policies.
 
 ### Create a table with a table function {#from-a-table-function}
 
@@ -3623,6 +3623,13 @@ ALTER TABLE MODIFY SQL SECURITY { DEFINER | INVOKER | NONE } [DEFINER = { user |
 
 A `DEFINER` that is not the current user requires the `SET DEFINER` grant on that user, both when the view is created and with `MODIFY SQL SECURITY`.
 To change the query of a `SQL SECURITY DEFINER` or `SQL SECURITY NONE` view with [`ALTER TABLE ... MODIFY QUERY`](/reference/statements/alter/view#required-privileges), the same grants are necessary as to declare its SQL security.
+
+Since version 26.10, a normal view with `SQL SECURITY DEFINER` or `SQL SECURITY NONE` is read in full if it does more than select stored columns from one `MergeTree` table.
+For example, a view with `FINAL`, `GROUP BY`, or a computed column is read in full.
+Your query's conditions then apply to the result of the view, so the query can read much more data.
+Since version 26.10.5, the definer can query a `SQL SECURITY DEFINER` view without reading it in full, under some conditions.
+With a `compatibility` setting before 26.10 in the settings of the definer (or in the default profile for a `SQL SECURITY NONE` view), such a view is read as before 26.10.
+See [`sql_security_view_isolation`](/reference/settings/session-settings/other#sql_security_view_isolation) for the exact conditions and the workarounds.
 
 ### Examples {#examples}
 ```sql

@@ -35,7 +35,7 @@ std::optional<UInt64> tryGetNonNegativeUInt64(const ConstantNode * node)
 {
     if (!node)
         return std::nullopt;
-    ColumnPtr converted = convertColumnToTypeOrNull(*node->getColumn(), node->getResultType(), std::make_shared<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*node->getColumn(), node->getResultType(), make_intrusive<DataTypeUInt64>());
     if (!converted)
         return std::nullopt;
     return converted->getUInt(0);

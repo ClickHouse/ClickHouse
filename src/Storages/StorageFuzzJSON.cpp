@@ -557,8 +557,8 @@ StorageFuzzJSON::StorageFuzzJSON(
 VirtualColumnsDescription StorageFuzzJSON::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 
@@ -619,10 +619,10 @@ void StorageFuzzJSON::processNamedCollectionResult(Configuration & configuration
         configuration.random_seed = collection.get<UInt64>("random_seed");
 
     if (collection.has("reuse_output"))
-        configuration.should_reuse_output = static_cast<bool>(collection.get<UInt64>("reuse_output"));
+        configuration.should_reuse_output = collection.get<bool>("reuse_output");
 
     if (collection.has("malform_output"))
-        configuration.should_malform_output = static_cast<bool>(collection.get<UInt64>("malform_output"));
+        configuration.should_malform_output = collection.get<bool>("malform_output");
 
     if (collection.has("probability"))
     {
@@ -697,7 +697,7 @@ StorageFuzzJSON::Configuration StorageFuzzJSON::getConfiguration(ASTs & engine_a
 {
     StorageFuzzJSON::Configuration configuration{};
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, local_context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, local_context, /* spec= */ {}, true, nullptr, table_id))
     {
         /// Perform strict validation of ASTs in addition to name collection extraction.
         for (auto args_it = std::next(engine_args.begin()); args_it != engine_args.end(); ++args_it)
