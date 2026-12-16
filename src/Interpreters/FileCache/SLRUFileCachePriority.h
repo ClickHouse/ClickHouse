@@ -127,13 +127,13 @@ public:
     CachePriorityGuard & getPriorityGuardForTests() { return getPriorityGuard(); }
 
 protected:
-    void setInvalidateNotifier(size_t threshold, std::function<void()> on_invalidate) override
+    void setMaintenance(const Maintenance & maintenance_) override
     {
-        /// Remember the hook on this priority as well: `OvercommitFileCachePriority`
-        /// reads it back when wiring newly created per-user priorities.
-        IFileCachePriority::setInvalidateNotifier(threshold, on_invalidate);
-        protected_queue.setInvalidateNotifier(threshold, on_invalidate);
-        probationary_queue.setInvalidateNotifier(threshold, on_invalidate);
+        /// Stored in this priority too: `OvercommitFileCachePriority` copies it from here into the per-user
+        /// priorities which it creates later.
+        IFileCachePriority::setMaintenance(maintenance_);
+        protected_queue.setMaintenance(maintenance_);
+        probationary_queue.setMaintenance(maintenance_);
     }
 
     size_t removeInvalidatedEntries(size_t max_batch) override

@@ -1,0 +1,40 @@
+multi_block: the reference implementation reads it: True
+Reading what the reference implementation has written
+preset_0: OK
+preset_6: OK
+preset_9_extreme: OK
+check_none: OK
+check_crc32: OK
+check_sha256: OK
+delta_4: OK
+delta_256: OK
+bcj_x86: OK
+bcj_arm: OK
+bcj_armthumb: OK
+bcj_powerpc: OK
+bcj_ia64: OK
+bcj_sparc: OK
+two_filters: OK
+lc0_lp2_pb0: OK
+lc4_lp0_pb4: OK
+binary_tree_2: OK
+concatenated: OK
+multi_block: OK
+Reading damaged files
+truncated: LZMA_BUF_ERROR LZMA_STREAM_DECODER_FAILED 
+damaged: LZMA_DATA_ERROR LZMA_STREAM_DECODER_FAILED 
+wrong_check: LZMA_DATA_ERROR LZMA_STREAM_DECODER_FAILED 
+not_xz: LZMA_FORMAT_ERROR LZMA_STREAM_DECODER_FAILED 
+garbage_after: LZMA_DATA_ERROR LZMA_STREAM_DECODER_FAILED 
+Writing with all the levels, and the reference implementation reads it
+level 0: OK
+level 1: OK
+level 2: OK
+level 3: OK
+level 4: OK
+level 5: OK
+level 6: OK
+level 7: OK
+level 8: OK
+level 9: OK
+higher levels compress better: True

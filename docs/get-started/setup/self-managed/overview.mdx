@@ -3,7 +3,7 @@ title: 'Self-managed install'
 sidebarTitle: 'Overview'
 description: 'Install ClickHouse on your own infrastructure.'
 doc_type: 'landing-page'
-keywords: ['install', 'self-managed', 'linux', 'macos', 'windows', 'docker']
+keywords: ['install', 'self-managed', 'linux', 'macos', 'windows', 'docker', 'kubernetes']
 ---
 
 Install ClickHouse on the platform you operate.
@@ -45,5 +45,23 @@ Install ClickHouse Server from packages or binaries for a long-running deploymen
   </Card>
   <Card title="Other Linux" href="/get-started/setup/self-managed/other-linux" icon="linux">
     Generic Linux distribution install via tarball.
+  </Card>
+</CardGroup>
+
+## Kubernetes {#kubernetes}
+Run ClickHouse and ClickHouse Keeper clusters on Kubernetes with the official ClickHouse Operator.
+
+<CardGroup cols={2}>
+  <Card title="ClickHouse Operator" href="/products/kubernetes-operator/overview" icon="/images/kubernetes-logo.svg">
+    What the operator does and how it manages `ClickHouseCluster` and `KeeperCluster` resources.
+  </Card>
+  <Card title="Helm" href="/products/kubernetes-operator/install/helm" icon="box-archive">
+    Install the operator from the official Helm chart.
+  </Card>
+  <Card title="kubectl" href="/products/kubernetes-operator/install/kubectl" icon="terminal">
+    Install the operator from the release manifests.
+  </Card>
+  <Card title="OLM" href="/products/kubernetes-operator/install/olm" icon="layer-group">
+    Install the operator with Operator Lifecycle Manager.
   </Card>
 </CardGroup>
