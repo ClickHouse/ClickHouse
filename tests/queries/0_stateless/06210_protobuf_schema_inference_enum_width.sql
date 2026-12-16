@@ -19,4 +19,6 @@ DESCRIBE TABLE format(Protobuf, '') SETTINGS format_schema = 'syntax = "proto2";
 -- With skipping, only the field that fits no width is left out.
 DESCRIBE TABLE format(Protobuf, '') SETTINGS input_format_protobuf_skip_fields_with_unsupported_types_in_schema_inference = 1, format_schema = 'syntax = "proto2"; message Message { enum E { minimum = -32768; } optional E value = 1; enum F { below = -32769; } optional F skipped = 2; optional int32 x = 3; }';
 -- A message with value = -32768 (field 1, varint), read with the inferred structure.
-SELECT value FROM format(ProtobufSingle, '\x08\x80\x80\xfe\xff\xff\xff\xff\xff\xff\x01') SETTINGS format_schema = 'syntax = "proto2"; message Message { enum E { minimum = -32768; } optional E value = 1; }';
+SELECT value FROM format(ProtobufSingle, '\x08\x80\x80\xfe\xff\xff\xff\xff\xff\xff\x01') SETTINGS format_schema = 'syntax = "proto2"; message Message { enum E { zero = 0; minimum = -32768; } optional E value = 1; }';
+-- The same schema without the field (only field 2 is set) gives the default, so the line above reads the payload.
+SELECT value FROM format(ProtobufSingle, '\x10\x00') SETTINGS format_schema = 'syntax = "proto2"; message Message { enum E { zero = 0; minimum = -32768; } optional E value = 1; }';

@@ -6,3 +6,4 @@ value	Enum16(\'above\' = 128)
 value	Enum16(\'minimum\' = -32768)
 x	Int32
 minimum
+zero
