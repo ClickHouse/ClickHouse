@@ -254,6 +254,7 @@ private:
     /// `updateConfiguration` takes it too: shrinking the cache evicts entries through `onEntryRemoval`,
     /// and such an eviction must not land between a same-key `set` releasing the old resident's charge
     /// and `Base::set` overwriting that resident, or the old entry's bytes would be subtracted twice.
+    /// `remove` takes it as well, for the same reason (see `QueryPlanCache::remove`).
     std::mutex admission_mutex;
 
     mutable std::mutex per_user_mutex;

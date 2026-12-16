@@ -294,6 +294,12 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
 
 void QueryPlanCache::remove(const QueryPlanCacheKey & key, const MappedPtr & entry)
 {
+    /// Keep `remove` out of a running `set`. A `set` replacing the same key installs its record before
+    /// `Base::set`, so a `remove` of the old resident landing in between would skip the release (the record
+    /// is no longer the old entry's), and a failing `Base::set` would then restore the old entry's record and
+    /// charge for an entry that is gone. See `admission_mutex`.
+    std::lock_guard admission_lock(admission_mutex);
+
     /// Remove only while the resident under `key` is still the exact entry the caller looked up:
     /// a concurrent execution may have already replaced it with a fresh plan, which must survive.
     if (!Base::removeIfMatches(key, [&](const MappedPtr & resident) { return resident == entry; }))
@@ -304,14 +310,8 @@ void QueryPlanCache::remove(const QueryPlanCacheKey & key, const MappedPtr & ent
     /// same-key replacement bookkeeping in `set`.
     ///
     /// Release only while `entry_weights[key]` still identifies the exact entry we just evicted.
-    /// `removeIfMatches` above dropped the residency of `entry` outside `per_user_mutex`; between
-    /// that and this lock a concurrent `set` of the same key can run to completion - releasing our
-    /// record's charge (its own replacement bookkeeping), charging its fresh plan, and installing a
-    /// new record. Keyed only by `key`, we would then release the fresh plan's charge and leave it
-    /// resident but unaccounted, undercounting `query_plan_cache_size_in_bytes_quota` until the key
-    /// is re-inserted or the cache is cleared. The identity check makes the release a no-op in that
-    /// race: the fresh plan keeps its accounting, and our entry's charge was already released by the
-    /// concurrent `set`.
+    /// `admission_mutex` keeps every `set` out, so the record is ours unless the entry was not charged;
+    /// the identity check keeps the release from ever dropping the charge of another entry.
     std::lock_guard lock(per_user_mutex);
     if (auto it = entry_weights.find(key); it != entry_weights.end() && it->second.entry == entry.get())
     {
