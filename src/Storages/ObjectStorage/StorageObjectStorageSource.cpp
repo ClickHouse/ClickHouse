@@ -304,11 +304,10 @@ namespace
         return sipHash128String(description.substr(0, description.find('?')) + '\0' + object_storage.getObjectsNamespace());
     }
 
-    /// The identity of the credentials with which `object_storage` reads, for the keys of the page cache and of the
-    /// Vortex metadata cache: they serve what they keep without a request, so a reader must not get what was read with
-    /// other credentials (e.g. a reader allowed to list the objects but not to read them). `std::nullopt` if it is not
-    /// known, then a read uses these caches only after a request with its own credentials. Not used for the page cache
-    /// of `Web`, whose key includes the URLs and the headers.
+    /// The identity of the credentials with which `object_storage` reads, for the keys of the caches that answer without a
+    /// request, the page cache and the Vortex metadata cache. A reader allowed to list objects but not to read them must
+    /// not get what was read with other credentials. `std::nullopt` if it is not known, then a read uses these caches
+    /// only after a request with its own credentials. Not used for the page cache of `Web`, whose key has the URLs.
     std::optional<String> getCredentialsIdentity(IObjectStorage & object_storage)
     {
         switch (object_storage.getType())
@@ -2244,7 +2243,7 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
         CompressionMethod compression_method = {};
-        /// Only `createReadBuffer` pins a read to the ETag. The buffer of a file in an archive reads the whole archive.
+        /// Set by `createReadBuffer`, which does not read a file in an archive.
         object_info->relative_path_with_metadata.read_pinned_to_etag = false;
         auto open_object = [&]
         {
@@ -3320,8 +3319,7 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// cross-generation data.
     if ((validate_etag_on_read || pin_read_to_etag_for_page_cache) && object_info.metadata.has_value())
         stored_object.etag = object_info.metadata->etag;
-    /// A read of an explicit version does not check the ETag (`ReadBufferFromS3`), and the null version of a bucket with
-    /// suspended versioning can be overwritten.
+    /// `ReadBufferFromS3` does not check the ETag of an explicit version, and the version `null` can be overwritten.
     object_info.read_pinned_to_etag = !stored_object.etag.empty() && !reads_explicit_object_version;
     /// The distributed cache keys on the content cache token whether or not this read validates the etag. The cache
     /// server also checks the etag of its own `GET` against the token if it is an etag, so it needs to know the kind.

@@ -104,7 +104,7 @@ public:
     VectorWithMemoryTracking<std::pair<size_t, Field>> getTopKBestValuesOfBuckets() const override;
     bool isTopKFilterApplied() const override;
 
-    /// The footer of the file is taken from `cache` under `key`, or put there once it is read. Until `resetParser`.
+    /// Takes the footer of the file from `cache` under `key`, or puts it there once it is read. Until the buffer is reset.
     void setMetadataCache(std::shared_ptr<Vortex::VortexMetadataCache> cache, String key);
 
     void resetParser() override;

@@ -1280,9 +1280,8 @@ bool fileCacheVersionTokenStillHolds(const String & path, const String & expecte
     return 0 == platformFileVersion(path, version) && computeFileCacheVersionToken(version) == expected_token;
 }
 
-/// Whether `buf`, opened by `path`, reads the version `expected_token` of the file. The descriptor of the read is
-/// checked, because a check of the path does not see another file that was put at the path for the open and moved
-/// away after it (`renameat2` with `RENAME_EXCHANGE`), or a descriptor from a cache of opened files.
+/// Whether `buf`, opened by `path`, reads the version `expected_token` of the file. The descriptor is checked, because
+/// the path can name another file than the one opened, after a `RENAME_EXCHANGE` or with a cache of opened files.
 bool fileCacheVersionTokenHoldsForReadBuffer(const ReadBuffer & buf, const String & path, const String & expected_token)
 {
     const ReadBuffer * current = &buf;
@@ -2924,7 +2923,7 @@ Chunk StorageFileSource::generate()
                 md.etag_is_strong = current_file_version_settled;
                 object_with_metadata.emplace(current_path, std::move(md));
                 /// The path of a local file is absolute, so it identifies the file on the server, which reads it with its
-                /// own permissions. The file is open, and a settled version is checked again after the open (see above).
+                /// own permissions. A settled version is checked on the opened file above.
                 object_with_metadata->path_for_content_cache = current_path;
                 object_with_metadata->credentials_identity_for_content_cache = String{};
                 object_with_metadata->read_pinned_to_etag = true;

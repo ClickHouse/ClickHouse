@@ -50,7 +50,7 @@ pub struct FFI_VortexReader {
     runtime: Arc<HostRuntime>,
     file: VortexFile,
     file_size: u64,
-    /// The bytes that the open read: those of the footer, or none if the reader was opened with one.
+    /// The bytes that the open read, none with a footer.
     footer_read_bytes: u64,
     schema: SchemaRef,
     /// Taken while a scan of this reader is alive. Sibling scans would share the read callback's
@@ -122,7 +122,6 @@ struct CallbackReader {
     /// When to merge neighbouring segment reads into one call. `None` asks for one call apiece.
     coalesce: Option<CoalesceConfig>,
     handle: Handle,
-    /// The bytes read so far.
     bytes_read: Arc<AtomicU64>,
 }
 
@@ -188,21 +187,19 @@ pub struct FFI_VortexReaderOptions {
     /// merging.
     pub coalesce_max_gap_bytes: u64,
     pub coalesce_max_read_bytes: u64,
-    /// The footer of this very file, from `vortex_ffi_reader_footer`, or null. The file is then
-    /// opened without a read.
+    /// The footer of this file from `vortex_ffi_reader_footer`, or null. With a footer the open reads
+    /// nothing.
     pub footer: *const FFI_VortexFooter,
 }
 
-/// The parsed footer of a file: its schema, statistics, layout and segment map. Every reader opened
-/// with it (`FFI_VortexReaderOptions::footer`) shares it, and several threads may use it at once.
+/// The parsed footer of a file. The readers opened with it share it, also on several threads.
 pub struct FFI_VortexFooter {
     footer: Footer,
     /// See `vortex_ffi_footer_memory_estimate`.
     memory_estimate: u64,
 }
 
-// The host shares one footer between the readers of all threads through a raw pointer, which the
-// compiler does not check.
+// Readers on several threads share a footer through a raw pointer, which the compiler does not check.
 const _: () = {
     const fn assert_send_sync<T: Send + Sync>() {}
     assert_send_sync::<FFI_VortexFooter>();
@@ -283,19 +280,15 @@ pub unsafe extern "C" fn vortex_ffi_reader_row_count(reader: *const FFI_VortexRe
     unsafe { (*reader).file.row_count() }
 }
 
-/// Returns the footer of the file, for `FFI_VortexReaderOptions::footer`. It stays valid after the
-/// reader is freed and has to be freed with `vortex_ffi_footer_free`. Returns null if the file is so
-/// small that the read of its footer brings all of it: opening such a file with the footer would
-/// read its data on its own. Also null for a reader opened with a footer, which the caller has.
+/// Returns the footer of the file for `FFI_VortexReaderOptions::footer`, to free with
+/// `vortex_ffi_footer_free`. It outlives the reader. Null for a reader opened with a footer, and for
+/// a file that the first read of the open brings whole, which a footer does not open faster.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_reader_footer(
     reader: *const FFI_VortexReader,
 ) -> *mut FFI_VortexFooter {
     let reader = unsafe { &*reader };
-    // Vortex reads at least this much from the end of a file to find its footer.
-    let footer_read_size = MAX_POSTSCRIPT_SIZE as u64 + EOF_SIZE as u64;
-    // A real open reads at least the end of the file.
-    if reader.file_size <= footer_read_size || reader.footer_read_bytes == 0 {
+    if reader.file_size <= FIRST_READ_SIZE || reader.footer_read_bytes == 0 {
         return std::ptr::null_mut();
     }
     let footer = reader.file.footer().clone();
@@ -307,39 +300,35 @@ pub unsafe extern "C" fn vortex_ffi_reader_footer(
     }))
 }
 
-/// An estimate of the memory that the footer keeps, in bytes. Vortex builds the layouts below the
-/// root as readers reach them and keeps them in the footer, so the estimate counts the layouts of
-/// every column, also those no reader has reached yet.
+/// An estimate of the memory that the footer keeps, in bytes. Readers add to the footer the layouts
+/// they build, so the estimate counts the layouts of every column.
 #[no_mangle]
 pub unsafe extern "C" fn vortex_ffi_footer_memory_estimate(footer: *const FFI_VortexFooter) -> u64 {
     unsafe { (*footer).memory_estimate }
 }
 
-/// How many times `footer_memory_estimate` counts the serialized footer. The footer keeps the type
-/// and the layout as they are in the file, and what it parses from them and from the statistics
-/// takes about as much again.
+/// What Vortex reads from the end of a file to find its footer.
+const FIRST_READ_SIZE: u64 = MAX_POSTSCRIPT_SIZE as u64 + EOF_SIZE as u64;
+
+/// The footer keeps the serialized type and layout, and what it parses from them takes about twice
+/// as much.
 const SERIALIZED_FOOTER_COPIES: u64 = 3;
 
-/// What `footer_memory_estimate` counts for each segment of the file: its entry in the segment map
-/// and the layout over it, which keeps a few hundred bytes once it is built. A layout over the
-/// segments of others (statistics of zones, dictionaries) adds about one more layout per segment.
+/// The entry of a segment in the segment map and the layouts over the segment once they are built.
 const BYTES_PER_SEGMENT: u64 = 1536;
 
-/// What `footer_memory_estimate` counts for each field that the file has statistics of: the footer
-/// keeps the state and the value of each aggregate of the field.
+/// The state and the value of each statistics aggregate of a field.
 const BYTES_PER_FIELD: u64 = 2048;
 
-/// What `footer_memory_estimate` counts for the footer itself and the root of its layout.
+/// The footer itself and the root of its layout.
 const FOOTER_BYTES: u64 = 16384;
 
 fn footer_memory_estimate(footer: &Footer, file_size: u64, read_bytes: u64) -> u64 {
-    // The serialized footer (the type, the statistics, the layout and the segment map) is what the
-    // open read, unless all of it came with the first read from the end of the file. Then it is
-    // what the Vortex writer puts after the last segment. Neither the size of the file nor the end
-    // of its segments bounds it alone, because a file can place its segments anywhere.
-    // The arithmetic saturates, because nothing catches a panic here and it would abort the host.
-    let first_read = (MAX_POSTSCRIPT_SIZE as u64 + EOF_SIZE as u64).min(file_size);
-    let serialized = if read_bytes > first_read {
+    // The serialized footer is what the open read, or the part of the first read after the last
+    // segment if it came whole with it. A file can place its segments anywhere, so neither the file
+    // size nor the end of the segments bounds it alone. The arithmetic saturates, because a panic
+    // here aborts the host.
+    let serialized = if read_bytes > FIRST_READ_SIZE.min(file_size) {
         read_bytes
     } else {
         file_size

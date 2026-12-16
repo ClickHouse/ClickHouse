@@ -207,23 +207,19 @@ struct RelativePathWithMetadata
     std::optional<String> path_for_glob_matching;
     std::optional<String> path_for_deduplication;
     bool derive_file_name_from_url_path = false;
-    /// The path that identifies the object among all storages, with its namespace and connection
-    /// (see `StorageObjectStorageSource::getUniqueStoragePathIdentifier`). The caches of what is
-    /// decoded from the object, such as the columns cache and the Vortex metadata cache, are not
-    /// used for an object without it.
+    /// The path that identifies the object among all storages, see
+    /// `StorageObjectStorageSource::getUniqueStoragePathIdentifier`. The columns cache and the Vortex
+    /// metadata cache are not used for an object without it.
     std::optional<String> path_for_content_cache;
-    /// The identity of the credentials of the read. An empty string if the server reads the object with its own
-    /// permissions, or if the identity is not known but a request with the credentials has authorized the read. A
-    /// reader can be allowed to list the objects but not to read them, so the Vortex metadata cache, which answers
-    /// without a request, is not used for an object without it.
+    /// The identity of the credentials of the read, empty if the server reads with its own permissions or if a request
+    /// with the credentials has authorized the read. A hit of the Vortex metadata cache sends no request, and a reader
+    /// can be allowed to list objects but not to read them, so the cache is not used for an object without it.
     std::optional<String> credentials_identity_for_content_cache;
-    /// Whether the read gets the bytes of the version that `metadata->etag` names or fails. It does if every request of
-    /// an object storage read checks the ETag (see `createReadBuffer`), or if the version of a local file is taken again
-    /// after the file is opened. Otherwise the bytes can be of another version, so the Vortex metadata cache, which
-    /// keeps what it parses from them under the ETag, is not used.
+    /// Whether the read fails instead of getting the bytes of another version than `metadata->etag`, because each request
+    /// checks the ETag (`createReadBuffer`) or the opened local file is checked. The Vortex metadata cache needs it.
     bool read_pinned_to_etag = false;
     /// The type of the storage, which decides the source grant required to see the entries of the
-    /// columns cache. It stays `None` for an object that the columns cache does not take, see
+    /// columns cache. `None` for an object that the columns cache does not take, see
     /// `getColumnsCacheTableUUIDOfExternalFile`.
     ObjectStorageType storage_type_for_content_cache = ObjectStorageType::None;
     /// The table the object is read by, which decides who may see the cached entries, or the nil

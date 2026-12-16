@@ -1651,9 +1651,9 @@ fn ffi_read_coalescing() {
     );
 }
 
-/// A file opened with the footer of an earlier reader is opened without a read, outlives that
-/// reader, and scans the same rows. The footer of a file that comes whole with its footer read is
-/// not given out, and a footer does not open a file that is too short for its segments.
+/// The footer of an earlier reader opens the file without a read and scans the same rows. A reader
+/// opened with a footer and a small file give no footer, and a footer does not open a file too
+/// short for its segments.
 #[test]
 fn ffi_open_with_footer() {
     let batches: Vec<RecordBatch> = (0..8)

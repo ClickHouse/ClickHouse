@@ -128,8 +128,7 @@ enum class FFI_VortexCompression : int32_t
 
 struct FFI_VortexExpression;
 
-/// The parsed footer of a file: its schema, statistics, layout and segment map. Every reader opened
-/// with it (`FFI_VortexReaderOptions::footer`) shares it, and several threads may use it at once.
+/// The parsed footer of a file. The readers opened with it share it, also on several threads.
 struct FFI_VortexFooter;
 
 struct FFI_VortexReader;
@@ -182,8 +181,8 @@ struct FFI_VortexReaderOptions
     /// merging.
     uint64_t coalesce_max_gap_bytes;
     uint64_t coalesce_max_read_bytes;
-    /// The footer of this very file, from `vortex_ffi_reader_footer`, or null. The file is then
-    /// opened without a read.
+    /// The footer of this file from `vortex_ffi_reader_footer`, or null. With a footer the open reads
+    /// nothing.
     const FFI_VortexFooter *footer;
 };
 
@@ -416,15 +415,13 @@ FFI_VortexReader *vortex_ffi_reader_open(const FFI_VortexRuntime *runtime,
 /// Returns the total number of rows in the file.
 uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
 
-/// Returns the footer of the file, for `FFI_VortexReaderOptions::footer`. It stays valid after the
-/// reader is freed and has to be freed with `vortex_ffi_footer_free`. Returns null if the file is so
-/// small that the read of its footer brings all of it: opening such a file with the footer would
-/// read its data on its own. Also null for a reader opened with a footer, which the caller has.
+/// Returns the footer of the file for `FFI_VortexReaderOptions::footer`, to free with
+/// `vortex_ffi_footer_free`. It outlives the reader. Null for a reader opened with a footer, and for
+/// a file that the first read of the open brings whole, which a footer does not open faster.
 FFI_VortexFooter *vortex_ffi_reader_footer(const FFI_VortexReader *reader);
 
-/// An estimate of the memory that the footer keeps, in bytes. Vortex builds the layouts below the
-/// root as readers reach them and keeps them in the footer, so the estimate counts the layouts of
-/// every column, also those no reader has reached yet.
+/// An estimate of the memory that the footer keeps, in bytes. Readers add to the footer the layouts
+/// they build, so the estimate counts the layouts of every column.
 uint64_t vortex_ffi_footer_memory_estimate(const FFI_VortexFooter *footer);
 
 /// Frees a footer returned by `vortex_ffi_reader_footer`. Null is allowed.

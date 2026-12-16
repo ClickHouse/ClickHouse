@@ -117,8 +117,7 @@ VortexExpressionPtr buildVortexExpression(Builder builder, Args... args)
     return expression;
 }
 
-/// Opens the file of `in`. With `footer`, which has to be the footer of this very file (`vortex_ffi_reader_footer`), the
-/// open does not read.
+/// Opens the file of `in`. With `footer`, the footer of this file from `vortex_ffi_reader_footer`, the open reads nothing.
 FFI_VortexReader * openVortexReader(
     const FFI_VortexRuntime * runtime,
     ReadBuffer & in,

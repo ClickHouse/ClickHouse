@@ -2,8 +2,7 @@
 # Tags: no-fasttest, no-msan, no-parallel
 # ^ the Vortex format is not included in the fast test and MSan builds; the test clears the cache of the whole server
 
-# `SYSTEM DROP VORTEX METADATA CACHE` needs its privilege. A user without the privilege gets an error and the footer
-# stays in the cache. With the privilege the cache is cleared, and the next read of the file is a miss.
+# `SYSTEM DROP VORTEX METADATA CACHE` without its privilege fails and keeps the footer, with it the next read is a miss.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -17,9 +16,9 @@ trap 'rm -f "$DATA_FILE"; ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $use
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS $user"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER $user IDENTIFIED WITH no_password"
 
-# The hashes do not compress, so the file is well over the 64 KiB that Vortex reads to find its footer.
+# The hashes do not compress, so the file is over the 64 KiB that Vortex reads to find its footer.
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO FUNCTION file('${FILE}') SELECT number AS x, cityHash64(number) AS h FROM numbers(20000) SETTINGS engine_file_truncate_on_insert = 1"
-# The modification time is far in the past, so the version of the file identifies its content.
+# The version of a file modified long ago identifies its content.
 touch -m -d '2020-01-01 00:00:01' "$DATA_FILE"
 
 query() {

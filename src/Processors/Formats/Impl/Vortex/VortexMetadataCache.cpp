@@ -32,8 +32,8 @@ size_t VortexMetadataCacheWeightFunction::operator()(const FFI_VortexFooter & fo
 {
     /// The cell, its key and its place in the cache.
     static constexpr size_t SIZE_IN_MEMORY_OVERHEAD = 512;
-    /// A weight over the size of the cache only makes the footer leave it at once. The cap keeps the sum of the weights
-    /// far from overflowing, which the cache policies do not survive, whatever size a file claims.
+    /// A file can claim any size. The cap keeps the sum of the weights from overflowing, which the cache policies do not
+    /// survive.
     static constexpr size_t MAX_WEIGHT = 1ULL << 48;
     return std::min<size_t>(vortex_ffi_footer_memory_estimate(&footer), MAX_WEIGHT) + SIZE_IN_MEMORY_OVERHEAD;
 }
@@ -53,7 +53,7 @@ std::optional<String> VortexMetadataCache::makeKey(const RelativePathWithMetadat
     /// An immutable content id needs no check of the read.
     if (object.metadata->isEtagUsableAsCacheKey() && !object.read_pinned_to_etag)
         return std::nullopt;
-    /// Each part has its length before it, so that the key splits into its parts in one way only, whatever bytes they have.
+    /// The lengths make the key split into its parts in one way only.
     const String & path = *object.path_for_content_cache;
     const String & identity = *object.credentials_identity_for_content_cache;
     return fmt::format("{}:{}{}:{}{}:{}", path.size(), path, identity.size(), identity, token->size(), *token);

@@ -1061,7 +1061,7 @@ void VortexBlockInputFormat::resetParser()
     closeReader();
     IInputFormat::resetParser();
 
-    /// The next buffer may have another file.
+    /// The next buffer can be another file.
     metadata_cache.reset();
 
     pending_rows_without_columns = 0;
@@ -1091,7 +1091,7 @@ void VortexBlockInputFormat::resetReadBuffer()
     /// Same here: the buffer the scan tasks read through is about to be released.
     closeReader();
     IInputFormat::resetReadBuffer();
-    /// The key is of the file of this buffer.
+    /// The next buffer can be another file.
     metadata_cache.reset();
 }
 
@@ -1267,8 +1267,7 @@ void registerInputFormatVortex(FormatFactory & factory)
                 std::move(parser_shared_resources),
                 std::move(format_filter_info),
                 is_remote_fs);
-            /// The version of the file identifies its bytes and not the bytes decompressed from them, which differ with
-            /// `compression_method`.
+            /// The version identifies the bytes of the file, not the bytes decompressed from them.
             if (object_with_metadata && context->getSettingsRef()[Setting::use_vortex_metadata_cache]
                 && !dynamic_cast<const CompressedReadBufferWrapper *>(&buf))
             {
