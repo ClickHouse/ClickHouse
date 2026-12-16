@@ -52,9 +52,14 @@ SELECT a != b;
 
 CREATE ROW POLICY pay_policy ON pay FOR SELECT USING dept = 'public' TO CURRENT_USER;
 
+-- The row count rendered after `no_stats~` is an implementation detail: a build may substitute the row count of the
+-- primary key analysis for an unknown one. So the checks under a row policy assert only that the estimate does not
+-- come from the statistics (the `no_stats` tag) and does not follow the predicate over the hidden values (`a = b`).
 SELECT '-- T1-R: under a row policy the join estimate of `p` does not use the statistics';
-SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1500) WHERE explain LIKE '%Join:%';
-SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1900) WHERE explain LIKE '%Join:%';
+WITH
+    (SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1500) WHERE explain LIKE '%Join:%') AS a,
+    (SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1900) WHERE explain LIKE '%Join:%') AS b
+SELECT a LIKE 'no_stats%' AND b LIKE 'no_stats%' AND a = b;
 
 SELECT '-- T3-R: under a row policy the PREWHERE condition order does not depend on the hidden values of `salary`';
 WITH
@@ -63,7 +68,7 @@ WITH
 SELECT a = b;
 
 SELECT '-- T5: under a row policy with use_statistics = 0';
-SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1500 SETTINGS use_statistics = 0) WHERE explain LIKE '%Join:%';
+SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') LIKE 'no_stats%' FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1500 SETTINGS use_statistics = 0) WHERE explain LIKE '%Join:%';
 
 SELECT '-- T6: under a row policy without a predicate the estimate is the number of rows of the parts, not a statistics estimate';
 SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay AS p JOIN dim AS d ON p.id = d.id) WHERE explain LIKE '%Join:%';
@@ -72,8 +77,10 @@ DROP ROW POLICY pay_policy ON pay;
 CREATE ROW POLICY pay_alias_policy ON pay_alias FOR SELECT USING dept = 'public' TO CURRENT_USER;
 
 SELECT '-- T4: a row policy pushed from a wrapper (`Alias`)';
-SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay_alias AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1500) WHERE explain LIKE '%Join:%';
-SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay_alias AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1900) WHERE explain LIKE '%Join:%';
+WITH
+    (SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay_alias AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1500) WHERE explain LIKE '%Join:%') AS a,
+    (SELECT extract(explain, '\\bp\\[([^\\]]*)\\]') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT count() FROM pay_alias AS p JOIN dim AS d ON p.id = d.id WHERE p.salary > 1900) WHERE explain LIKE '%Join:%') AS b
+SELECT a LIKE 'no_stats%' AND b LIKE 'no_stats%' AND a = b;
 
 DROP ROW POLICY pay_alias_policy ON pay_alias;
 DROP TABLE pay_alias;
