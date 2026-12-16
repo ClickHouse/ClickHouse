@@ -2088,6 +2088,10 @@ void DatabaseCatalog::dropTableFinally(const TableMarkedAsDropped & table)
 
     if (table.table)
     {
+        /// Ensure background tasks and replica activity are shut down before dropping storage data,
+        /// e.g. if `flushAndShutdown` threw after `DatabaseAtomic::dropTable` detached the table or
+        /// when cleaning up a partially dropped table reloaded during startup.
+        table.table->flushAndShutdown(/*is_drop=*/ true);
         table.table->drop();
     }
 

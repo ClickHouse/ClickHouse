@@ -36,6 +36,7 @@ namespace Setting
 
 namespace FailPoints
 {
+    extern const char database_atomic_drop_table_before_metadata_move[];
     extern const char rename_database_after_dependency_check[];
 }
 
@@ -50,6 +51,7 @@ namespace ErrorCodes
     extern const int FILE_ALREADY_EXISTS;
     extern const int INCORRECT_QUERY;
     extern const int ABORTED;
+    extern const int FAULT_INJECTED;
     extern const int LOGICAL_ERROR;
     extern const int UNFINISHED;
 }
@@ -233,6 +235,12 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
         /// to reduce probability of failures between these operations
         /// (it's more likely to lost connection, than to fail before applying local changes).
         /// TODO better detection and recovery
+
+        if (!DatabaseCatalog::isPredefinedDatabase(database_name))
+            fiu_do_on(FailPoints::database_atomic_drop_table_before_metadata_move,
+            {
+                throw Exception(ErrorCodes::FAULT_INJECTED, "Injected fault before moving metadata for table {}", backQuote(table_name));
+            });
 
         db_disk->replaceFile(table_metadata_path, table_metadata_path_drop); /// Mark table as dropped
         DatabaseOrdinary::detachTableUnlocked(table_name);  /// Should never throw
