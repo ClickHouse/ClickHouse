@@ -36,6 +36,15 @@ query="SELECT sum(number % 20) FROM numbers(10) WHERE ${prefix}${rest% AND } $se
 filter_count "$query"
 $CLICKHOUSE_CLIENT --query "$query"
 
+# `intHash32(number)` is computed by the tenth condition and by the last one, outside the group. If the group
+# included the tenth condition, it would compute `intHash32(number)` for every row it receives. So the ninth condition
+# gets a filter of its own, the next sixteen are grouped, and the last one is in the final filter.
+prefix=$(seq 11 18 | sed 's/.*/number % & AND /' | tr -d '\n')
+rest=$(seq 20 34 | sed 's/.*/number % & AND /' | tr -d '\n')
+query="SELECT number FROM numbers(10) WHERE ${prefix}number % 19 AND intHash32(number) % 5 AND ${rest}(intHash32(number) % 7 + number % 3) = 0 ORDER BY number $settings"
+filter_count "$query"
+$CLICKHOUSE_CLIENT --query "$query"
+
 # The first eight filters admit zero. The ninth must discard it before `intDiv` runs.
 prefix=$(seq 11 18 | sed 's/.*/number % & < 2 AND /' | tr -d '\n')
 query="SELECT number FROM numbers(2) WHERE ${prefix}number % 2 AND intDiv(10, number) $settings"

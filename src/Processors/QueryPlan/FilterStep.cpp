@@ -530,10 +530,61 @@ static bool isComputedNode(const ActionsDAG::Node * node)
     return (node->type == ActionsDAG::ActionType::FUNCTION || node->type == ActionsDAG::ActionType::ARRAY_JOIN) && !node->column;
 }
 
-/// Does the atom compute something that another output needs? It is then computed for every row the filter receives.
-static bool usesNodesOfOtherOutputs(const ActionsDAG::Node * atom, const std::unordered_set<const ActionsDAG::Node *> & used_by_other_outputs) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+/// For every computed node, the index of the last atom that needs it, or `SIZE_MAX` if another output of the step needs it.
+/// A group of atoms evaluates such a node for every row it receives if it is needed outside the group: the node becomes
+/// an output of the group's expression and is evaluated eagerly, even if a condition of the group rejects the row.
+static std::unordered_map<const ActionsDAG::Node *, size_t> findLastUsersOfComputedNodes( /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+    const ActionsDAG::NodeRawConstPtrs & atoms,
+    const std::unordered_set<const ActionsDAG::Node *> & used_by_other_outputs) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 {
-    return anyReachableNode({atom}, [&](const ActionsDAG::Node * node) { return isComputedNode(node) && used_by_other_outputs.contains(node); });
+    std::unordered_map<const ActionsDAG::Node *, size_t> last_user; /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+    for (const auto * node : used_by_other_outputs)
+        if (isComputedNode(node))
+            last_user[node] = std::numeric_limits<size_t>::max();
+
+    for (size_t i = 0; i < atoms.size(); ++i)
+    {
+        visitReachableNodes({atoms[i]}, [&](const ActionsDAG::Node * node)
+        {
+            if (isComputedNode(node))
+            {
+                auto & last = last_user[node];
+                last = std::max(last, i);
+            }
+            return VisitResult::Continue;
+        });
+    }
+    return last_user;
+}
+
+/// The largest `size` not greater than `candidate` such that the atoms after the first one in the group `atoms[0, size)`
+/// compute nothing that is needed outside the group. The first atom is evaluated on every row the filter receives anyway.
+static size_t limitGroupToLazyAtoms(
+    const ActionsDAG::NodeRawConstPtrs & atoms,
+    size_t candidate,
+    const std::unordered_map<const ActionsDAG::Node *, size_t> & last_user) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
+{
+    /// For each atom, the index of the last atom that shares a computed node with it.
+    VectorWithMemoryTracking<size_t> last_sharing(candidate, 0);
+    for (size_t i = 1; i < candidate; ++i)
+    {
+        visitReachableNodes({atoms[i]}, [&](const ActionsDAG::Node * node)
+        {
+            if (isComputedNode(node))
+                last_sharing[i] = std::max(last_sharing[i], last_user.at(node));
+            return VisitResult::Continue;
+        });
+    }
+
+    for (size_t size = candidate; size > 1; --size)
+    {
+        bool valid = true;
+        for (size_t i = 1; i < size && valid; ++i)
+            valid = last_sharing[i] < size;
+        if (valid)
+            return size;
+    }
+    return std::min<size_t>(candidate, 1);
 }
 
 /// With `reorder`, `trySplitSingleAndFilter` may split an atom before the heavy atoms in front of it.
@@ -609,18 +660,13 @@ static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters
                 limit = atoms.empty() ? 0 : atoms.size() - 1;
             }
 
-            atoms.resize(reorder ? countAtomsSplitInWrittenOrder(atoms, limit) : std::min(limit, atoms.size()));
+            size_t group_size = reorder ? countAtomsSplitInWrittenOrder(atoms, limit) : std::min(limit, atoms.size());
 
             /// A condition after the first one in a group may run on rows the first one rejects. Its arguments
-            /// are evaluated lazily, unless another output needs them: then end the group before it.
-            for (size_t i = 1; i < atoms.size(); ++i)
-            {
-                if (usesNodesOfOtherOutputs(atoms[i], used_by_other_outputs))
-                {
-                    atoms.resize(i);
-                    break;
-                }
-            }
+            /// are evaluated lazily, unless another output or a condition outside the group needs them: then end the group before it.
+            if (group_size > 1)
+                group_size = limitGroupToLazyAtoms(atoms, group_size, findLastUsersOfComputedNodes(atoms, used_by_other_outputs));
+            atoms.resize(group_size);
 
             if (atoms.size() > 1 && canEvaluateAndAtomsTogether(atoms))
             {
