@@ -7756,7 +7756,20 @@ class QueryResultElement extends HTMLElement
             if (siblings.some((el) => el !== this && el._flame_requested))
                 return;
             cell.flameAvailable = false;
-            if (!cellOwnsChrome(cell)) return;
+            if (!cellOwnsChrome(cell))
+            {
+                /// A background cell does not own the shared toggles, so `hideFlameToggle` below would
+                /// not return it to the result view: do it here, like the `set-view` handler, so that
+                /// the cell shows the query error rather than an empty Flame pane when it is activated.
+                if (cell.view === 'flame')
+                {
+                    cell.view = 'result';
+                    const results = cell.el ? cell.el.querySelectorAll('query-result') : [this];
+                    for (const el of results)
+                        el.showView('result');
+                }
+                return;
+            }
         }
         progressEl.hideFlameToggle();
     }
@@ -9398,6 +9411,13 @@ function profilerPeriodNs(tab)
     return tab?.profilerPeriodNs || '';
 }
 
+/// The Flame graph opt-in and the period of a run, captured once when it starts, so that changing
+/// them during a Run all does not change the later statement groups of the same run.
+function profilerSnapshot(tab)
+{
+    return { profileTraces: !!tab?.profileTraces, periodNs: profilerPeriodNs(tab) };
+}
+
 function selectProfilerPeriod(result_el, value)
 {
     const tab = result_el._ownerCell?.tab;
@@ -9542,7 +9562,8 @@ function accumulateProfileTraces(state, traces)
         const allCost = flameStackCost(state.types.get(type), frames);
         const hostCost = flameStackCost(hostState?.types.get(type), frames);
         const new_nodes = allCost.nodes + hostCost.nodes;
-        const new_chars = allCost.chars + hostCost.chars + (hostState ? 0 : host.length + query_id.length);
+        /// A new producer retains its `host` and `query_id` and the serialized key of `state.hosts`.
+        const new_chars = allCost.chars + hostCost.chars + (hostState ? 0 : host.length + query_id.length + producer.length);
         if (state.nodes + new_nodes > MAX_FLAME_NODES || state.labelChars + new_chars > MAX_FLAME_LABEL_CHARS)
         {
             ++state.dropped;
@@ -12620,7 +12641,7 @@ function parseInbandExceptionFromTail(tail, format)
 /// not be re-read here, or a tab switch + database/connection edit during that await (or between the
 /// sequential statement groups of a "Run all") would send this run's already-snapshotted query to a
 /// different database, server or identity.
-async function postImpl(cell, posted_request_num, query, targetResultEl, abortController, paramValuesSnapshot, query_database, connection, queryStart, shape_params = '')
+async function postImpl(cell, posted_request_num, query, targetResultEl, abortController, paramValuesSnapshot, query_database, connection, queryStart, shape_params = '', profiler = profilerSnapshot(cell.tab))
 {
     const tab = cell.tab;
     /// The connection tuple (server address, user, password) is snapshotted once per run by the
@@ -12650,8 +12671,9 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
     /// We will put the result in the query cache, so it can be used when download is initiated later.
     /// But we don't use cached results, so the results that we get here, are always fresh.
     url += '&use_query_cache=1&enable_reads_from_query_cache=0&enable_writes_to_query_cache=1&query_cache_ttl=600&query_cache_nondeterministic_function_handling=save&query_cache_system_table_handling=ignore';
-    const requested_profile_traces = !!tab.profileTraces;
-    const profiler_period_ns = profilerPeriodNs(tab);
+    /// A multi-statement run passes the profiler controls it captured at launch (see `postMulti`).
+    const requested_profile_traces = profiler.profileTraces;
+    const profiler_period_ns = profiler.periodNs;
     const connection_params = new URLSearchParams(server_address.split('#', 1)[0].split('?').slice(1).join('?'));
     const framing_settings = await detectFramingSetting(query, paramValuesSnapshot, connection_params);
     const profile_traces = requested_profile_traces && !framing_settings.user_disables_profile_traces;
@@ -13887,6 +13909,8 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
     /// Per-run start time, as in `postSingle`: concurrent tabs must not share it.
     const query_start = performance.now();
     const tab = cell.tab;
+    /// Statement groups run one after another; all of them use the profiler controls of the launch.
+    const profiler = profilerSnapshot(tab);
     const active = () => cellOwnsChrome(cell);
     /// See `postSingle`: the database, server address and user are snapshotted by the caller before
     /// the lexer preflight await and threaded in; every statement group of this run uses the same
@@ -14028,7 +14052,7 @@ async function postMulti(cell, posted_request_num, parsed, paramValuesSnapshot, 
         const promises = group.indices.map(i => {
             const ac = new AbortController();
             tab.multiControllers.push(ac);
-            return postImpl(cell, posted_request_num, parsed[i].query, resultElements[i], ac, paramValuesSnapshot, query_database, connection, parsed[i].queryStart)
+            return postImpl(cell, posted_request_num, parsed[i].query, resultElements[i], ac, paramValuesSnapshot, query_database, connection, parsed[i].queryStart, '', profiler)
                 .then(result => ({ index: i, result }));
         });
 
