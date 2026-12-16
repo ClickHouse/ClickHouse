@@ -130,8 +130,9 @@ def _is_llvm_coverage_family_job(job_name):
 # what the `excluded_from_llvm` jobs need). The coverage shards cannot serve as the flaky check:
 # they run without random settings and sanitizers and never fail the pipeline
 # (`functional_tests.py`). Made for pull requests that only add tests and need the coverage
-# report, such as the pull requests of the test-writing agents: `ci-force-all` runs about three
-# times as many machine minutes for them. `can_be_merged.py` lets a pull request that changes only
+# report: `ci-force-all` runs about three times as many machine minutes for them. The test-writing
+# agents run the full CI instead (`AGENT_PRS` in `pr_labels_and_category.py`), because a failed
+# test does not fail a coverage shard. `can_be_merged.py` lets a pull request that changes only
 # stateless tests merge with the label. The code review is the review of such a pull request:
 # nobody else reads a generated test, so its threads must be answered before the merge.
 LLVM_COVERAGE_ONLY_JOBS = [

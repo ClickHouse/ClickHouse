@@ -33,6 +33,7 @@
 #include <Parsers/QueryParameterVisitor.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
+#include <Common/SQLDefinedHandlers/SQLDefinedHandlerFromAST.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Session.h>
 #include <Processors/Port.h>
@@ -85,6 +86,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool add_http_cors_header;
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool cancel_http_readonly_queries_on_client_close;
     extern const SettingsBool enable_http_compression;
     extern const SettingsUInt64 http_headers_progress_interval_ms;
@@ -1024,6 +1026,8 @@ void HTTPHandler::processQuery(
         /// Apply the checksum policy before any body read, including the path-upload eof() probe.
         if (settings[Setting::http_native_compression_disable_checksumming_on_decompress])
             compressed_body->disableChecksumming();
+        if (!settings[Setting::allow_experimental_codecs_in_received_data])
+            compressed_body->refuseGatedCodecs();
         in_post_maybe_compressed = std::move(compressed_body);
     }
     else
@@ -1288,7 +1292,7 @@ void HTTPHandler::processQuery(
     /// The pointer is cleared below if the body is destroyed instead.
     ReadBuffer * path_upload_body = is_path_table_upload ? in_post_maybe_compressed.get() : nullptr;
     std::unique_ptr<ReadBuffer> in;
-    /// `feeds_request_body_to_query` is false for a SQL-defined handler whose query never reads the body. Appending
+    /// `feeds_request_body_to_query` is false for a handler whose stored query never reads the body. Appending
     /// the body to such a query would be meaningless, and it would also hang a lengthless non-chunked `PUT`: that
     /// body is delimited only by the connection close, while `executeQuery` reads the query text ahead up to
     /// `max_query_size`, so it would wait for a client that is itself waiting for the response.
@@ -1653,7 +1657,7 @@ void HTTPHandler::processQuery(
     };
     query_flags.parse_query_from_initial_buffer
         = settings[Setting::input_format_max_block_wait_ms] != 0 && url_query_starts_with_insert();
-    /// A SQL-defined handler appends the request body to the text of its query only as the data of an `INSERT` (see
+    /// A handler with a stored query appends the request body to its query text only as the data of an `INSERT` (see
     /// `SQLDefinedHandler::feeds_request_body_to_query`). Parse the query from the stored text alone, so that the body
     /// is never parsed as SQL: otherwise a query without a literal data boundary, such as `INSERT INTO t SELECT x FROM
     /// input('x UInt64')` without `FORMAT`, would be extended by a body starting with `UNION ALL SELECT ...`.
@@ -1931,10 +1935,10 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         /// (`consumes_request_body`) or by the form/multipart parsing that the handler layer itself performs. A
         /// handler such as `CREATE HANDLER h URL '/x' METHODS (DELETE) AS SELECT 1` never looks at the body, and
         /// demanding `Content-Length: 0` from every ordinary HTTP client would make that class of handlers unusable.
-        /// The same applies to `POST` when the handler's body contract is known (a SQL-defined handler): a plain
-        /// `curl -X POST` sends neither a body nor `Content-Length`, and a handler that never reads the body must
-        /// accept it. For the other handlers `POST` keeps the historical unconditional requirement: their body may
-        /// be the rest of the query text or the data of an `INSERT`, so they have to assume that it is consumed.
+        /// The same applies to `POST` when the handler's body contract is known (a handler with a stored query): a
+        /// plain `curl -X POST` sends neither a body nor `Content-Length`, and a handler that never reads the body
+        /// must accept it. For the dynamic query handler `POST` keeps the historical unconditional requirement: its
+        /// body may be the rest of the query text or the data of an `INSERT`, so it has to assume that it is consumed.
         ///
         /// Accepting a lengthless non-chunked `POST`/`PUT` here is framing-safe even if the client does send
         /// bytes: the request stream stays unbounded (EOF-delimited), so `HTTPServerRequest::canKeepAlive`
@@ -2092,6 +2096,8 @@ PredefinedQueryHandler::PredefinedQueryHandler(
     const HTTPHandlerConnectionConfig & connection_config,
     const NameSet & receive_params_,
     const std::string & predefined_query_,
+    bool consumes_request_body_,
+    bool feeds_request_body_to_query_,
     const CompiledRegexPtr & url_regexp_,
     const std::unordered_map<String, CompiledRegexPtr> & header_name_with_regexp_,
     const HTTPResponseHeaderSetup & http_response_headers_override_)
@@ -2103,6 +2109,7 @@ PredefinedQueryHandler::PredefinedQueryHandler(
     , uses_request_body_param(receive_params_.contains("_request_body"))
 {
     setHasServerOwnedQuery();
+    setRequestBodyContract(consumes_request_body_, feeds_request_body_to_query_);
 }
 
 bool PredefinedQueryHandler::customizeQueryParam(NameToNameMap & query_parameters, const std::string & key, const std::string & value)
@@ -2114,9 +2121,9 @@ bool PredefinedQueryHandler::customizeQueryParam(NameToNameMap & query_parameter
     };
 
     /// `_request_body` is bound from the request body (see `customizeContext`), or from a capture of the `URL REGEXP`
-    /// of a SQL-defined handler. Supplying it in the URL query string would leave the body unread, so that the body
-    /// would be appended to the text of the handler's query instead. This is checked with `uses_request_body_param`
-    /// rather than `receive_params`, which does not contain a captured `_request_body` of a SQL-defined handler.
+    /// of a SQL-defined handler. Supplying it in the URL query string would leave the body unread. This is checked with
+    /// `uses_request_body_param` rather than `receive_params`, which does not contain a captured `_request_body` of a
+    /// SQL-defined handler.
     const auto check_not_request_body = [&](const String & name)
     {
         if (uses_request_body_param && name == "_request_body")
@@ -2149,9 +2156,8 @@ void PredefinedQueryHandler::customizeInheritedQueryParams(NameToNameMap & query
 {
     /// `_request_body` is bound only from the current request: from its body, or from a capture of the `URL REGEXP`
     /// of a SQL-defined handler. A value left in a named session by `SET param__request_body = ...` would make
-    /// `getQuery` and `customizeContext` skip reading the body, so a SQL-defined handler would get a stale value
-    /// instead of the current body, and a configuration-defined handler would append the unread body to the text of
-    /// its query, letting the body extend the handler's SQL.
+    /// `getQuery` and `customizeContext` skip reading the body, so the handler would get a stale value instead of the
+    /// current body.
     if (uses_request_body_param)
         query_parameters.erase("_request_body");
 }
@@ -2179,10 +2185,9 @@ void PredefinedQueryHandler::customizeContext(HTTPServerRequest & request, Conte
                 const auto & capturing_value = matches[capturing_index];
 
                 /// A capture binding `_request_body` would leave the body unread (see below). A configuration-defined
-                /// handler appends an unread body to the query text, because its query is not analyzed and the body
-                /// may be the data of an `INSERT`, so the body would extend the handler's SQL. A SQL-defined handler
-                /// never has a captured `_request_body` in `receive_params` (see `makeSQLDefinedHandler`): it binds
-                /// the capture and appends the body only to an `INSERT`, so it is not rejected here.
+                /// handler binds `_request_body` only from the request body. A SQL-defined handler never has a captured
+                /// `_request_body` in `receive_params` (see `makeSQLDefinedHandler`): it binds the capture and appends
+                /// the body only to an `INSERT`, so it is not rejected here.
                 if (capturing_value.data() && capturing_name == "_request_body" && receive_params.contains(capturing_name))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "The query parameter `_request_body` is bound from the HTTP request body and cannot be captured "
@@ -2307,12 +2312,13 @@ SQLDefinedQueryHandler::SQLDefinedQueryHandler(
         connection_config,
         handler.receive_params,
         handler.query,
+        handler.consumes_request_body,
+        handler.feeds_request_body_to_query,
         handler.url_match_type == SQLDefinedHandler::URLMatchType::Regexp ? handler.url_regex : CompiledRegexPtr{},
         {},
         std::nullopt)
 {
     setIntrospectionHandlerName(handler.name);
-    setRequestBodyContract(handler.consumes_request_body, handler.feeds_request_body_to_query);
     setUsesRequestBodyParam(handler.uses_request_body_param);
     if (handler.sql_security_type)
         setSQLSecurity(*handler.sql_security_type, handler.definer, handler.requires_mutating_method);
@@ -2393,6 +2399,9 @@ HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
     ParserQuery parser(query_end);
     auto query_ast = parseQuery(parser, query_begin, query_end, "predefined query handler", 0, 0, 0);
     NameSet analyze_receive_params = analyzeReceiveQueryParams(query_ast);
+    /// The body contract of the stored query, as for a SQL-defined handler, see `makeSQLDefinedHandler`.
+    const bool feeds_request_body_to_query = queryConsumesRequestBody(*query_ast);
+    const bool consumes_request_body = feeds_request_body_to_query || analyze_receive_params.contains("_request_body");
 
     HTTPHandlerConnectionConfig connection_config(config, config_prefix);
     connection_config.default_session_user = default_session_user;
@@ -2413,6 +2422,8 @@ HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
         &server,
         analyze_receive_params,
         predefined_query,
+        consumes_request_body,
+        feeds_request_body_to_query,
         url_regexp = regexps.url_regexp,
         headers_name_with_regexp = std::move(regexps.headers_name_with_regexp),
         http_response_headers_override,
@@ -2424,6 +2435,8 @@ HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
             connection_config,
             analyze_receive_params,
             predefined_query,
+            consumes_request_body,
+            feeds_request_body_to_query,
             url_regexp,
             headers_name_with_regexp,
             http_response_headers_override);

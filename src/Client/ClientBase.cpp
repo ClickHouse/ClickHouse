@@ -1443,6 +1443,7 @@ try
         {
             format_settings.pretty.squash_consecutive_ms = 0;
             format_settings.pretty.squash_max_wait_ms = 0;
+            format_settings.pretty.max_rows = std::numeric_limits<UInt64>::max();
         }
 
         if (!non_empty_appended_file.empty()
@@ -7817,7 +7818,7 @@ void ClientBase::addCommonOptions(OptionsDescription & options_description)
 
         ("highlight,hilite", po::value<bool>()->default_value(true), "Toggle syntax highlighting of the command prompt and the echoed queries (can also use --hilite)")
         ("hints", po::value<bool>()->default_value(true), "Show as-you-type autocompletion hints (ghost text) in interactive mode; navigate with Up/Down or Ctrl-Up/Ctrl-Down. Accept the inline hint with Tab or Right; Enter accepts a hint only after one is explicitly selected, otherwise it runs the query. Requires --highlight (hints need color). The suggestion hints also need the suggestions, so --disable_suggestion turns those off, while the client's /-commands are a static list and stay hinted. Disable with --hints 0.")
-        ("autocomplete_model", po::value<bool>()->default_value(false), "Additionally predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. Off by default.")
+        ("autocomplete_model", po::value<bool>()->default_value(true), "Predict the next tokens (words, punctuation, literals with their values) from a Markov model seeded from your recent query history (from system.user_query_log, which requires no grants) and updated with the queries you enter this session. The queries with secrets are not learned. The predictions are offered as higher-priority completions, and as inline hints when --hints and --highlight are enabled. It is a part of the suggestions, so --disable_suggestion turns it off as well. Disable with --autocomplete_model 0.")
 
         ("ignore-error", "Do not stop processing after an error occurred")
         ("stacktrace", "Print stack traces of exceptions")
@@ -8204,6 +8205,14 @@ void ClientBase::runInteractive()
     LineReader::Patterns query_delimiters = {";", "\\G", "\\G;"};
     char word_break_characters[] = " \t\v\f\a\b\r\n`~!@#$%^&*()-=+[{]}\\|;:'\",<.>/?";
 
+    /// The predictive autocomplete model (see below) does not outlive the interactive session. Its
+    /// background loader runs a query, in `clickhouse-local` in the context of the application
+    /// itself, and the application shuts that context down when the session is over: a loader that
+    /// is still running then would use databases that are being destroyed (the suggestions are
+    /// destroyed before that as well, see `LocalServer::cleanup`). The guard is declared before the
+    /// line reader, which holds a pointer to the model, so the model is destroyed after it.
+    SCOPE_EXIT({ autocomplete.reset(); });
+
     std::unique_ptr<LineReader> lr;
 
     LineReader::Highlighter highlight_callback{};
@@ -8253,13 +8262,13 @@ void ClientBase::runInteractive()
         actual_history_file_path = pathToGenericString(history_file);
     }
 
-    /// Optionally set up the predictive autocomplete model (opt-in via `--autocomplete_model`). It
-    /// is constructed only when enabled, so the disabled paths pay no cost. It feeds the completion
-    /// machinery, so `--disable_suggestion` turns it off too; it does not need color: without
-    /// highlighting the predictions still enrich Tab completion, only the ghost-text hints (gated
-    /// by `enable_hints` below) are unavailable.
+    /// Set up the predictive autocomplete model. It is on by default and is turned off with
+    /// `--autocomplete_model 0`; it is constructed only when enabled, so the disabled paths pay no
+    /// cost. It feeds the completion machinery, so `--disable_suggestion` turns it off too; it does
+    /// not need color: without highlighting the predictions still enrich Tab completion, only the
+    /// ghost-text hints (gated by `enable_hints` below) are unavailable.
     autocomplete.reset();
-    if (getClientConfiguration().getBool("autocomplete_model", false)
+    if (getClientConfiguration().getBool("autocomplete_model", true)
         && !getClientConfiguration().getBool("disable_suggestion", false))
     {
         autocomplete = std::make_unique<Autocomplete>();
@@ -8280,7 +8289,14 @@ void ClientBase::runInteractive()
                 connection_needs_resynchronization = false;
         }
         else if (client_context->getApplicationType() == Context::ApplicationType::CLIENT)
-            autocomplete->load<Connection>(client_context, connection_parameters);
+        {
+            /// A server that is older than `system.user_query_log` is not asked for the history:
+            /// the model starts empty and learns from this session.
+            if (server_revision >= Autocomplete::MIN_SERVER_REVISION)
+                autocomplete->load<Connection>(client_context, connection_parameters);
+            else
+                autocomplete->startWithoutHistory();
+        }
         /// `clickhouse-local` reads its own context: usually there is no query log there and the
         /// seeding quietly yields an empty model that then learns from this session, but a
         /// `clickhouse-local` with a persisted path and a configured query log genuinely seeds
