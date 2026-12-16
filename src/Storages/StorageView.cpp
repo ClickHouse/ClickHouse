@@ -587,6 +587,10 @@ bool runsAsDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & 
     if (context->getClientInfo().query_kind != ClientInfo::QueryKind::INITIAL_QUERY || context->getAuthenticationGrants())
         return false;
 
+    /// The body of a `DEFINER` view runs as its definer, but for its invoker, who sees how much it reads.
+    if (context->isSQLSecurityOverriddenBody())
+        return false;
+
     /// By ID: users of different storages may share a name.
     const auto definer_id = context->getAccessControl().find<User>(*metadata.definer);
     const auto user = context->getAccess()->tryGetUser();

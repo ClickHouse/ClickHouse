@@ -197,3 +197,15 @@ OK
 (BAD_ARGUMENTS)
 (BAD_ARGUMENTS)
 1
+--- 25. a DEFINER view with the same definer is read sealed by the query of a handler
+(ACCESS_DENIED)
+OK
+0
+OK
+0
+OK
+0
+OK
+0
+2	1
+2	1

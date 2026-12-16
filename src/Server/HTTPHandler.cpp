@@ -1691,6 +1691,8 @@ ContextMutablePtr HTTPHandler::makeSQLSecurityQueryContext(const ContextPtr & ca
     query_context->makeQueryContext();
     /// The client info of a normal query of this request: the query kind, the addresses, the interface.
     query_context->setClientInfo(caller_context->getClientInfo());
+    /// The query runs with the access of the handler, not of the requesting user.
+    query_context->setSQLSecurityOverriddenBody(true);
 
     if (*sql_security_type == SQLSecurityType::DEFINER)
     {
@@ -1712,6 +1714,8 @@ ContextMutablePtr HTTPHandler::makeSQLSecurityQueryContext(const ContextPtr & ca
     const UInt64 definer_readonly = query_context->getSettingsRef()[Setting::readonly].value;
     const UInt64 readonly = (caller_readonly == 1 || definer_readonly == 1) ? 1 : std::max(caller_readonly, definer_readonly);
     query_context->setSetting("readonly", Field(readonly));
+    /// After the definer's profile has been applied: it can enable parallel replicas on its own.
+    query_context->restrictParallelReplicasInSQLSecurityOverriddenBody();
     return query_context;
 }
 

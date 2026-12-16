@@ -26,7 +26,9 @@ EE2="ee2_${DB}"
 U_RET="u_ret_${DB}"
 U_BG="u_bg_${DB}"
 U_BGCALLER="u_bgcaller_${DB}"
-USERS="${U_DEF}, ${U_DEF2}, ${U_DEF3}, ${U_LIM}, ${U_CALLER}, ${U_ROCALLER}, ${U_SD}, ${U_NONE}, ${U_RO}, ${E}, ${EE}, \`${EE}:definer\`, ${EE2}, \`${EE2}:definer\`, ${U_RET}, ${U_BG}, ${U_BGCALLER}"
+U_VR="u_vr_${DB}"
+U_VD="u_vd_${DB}"
+USERS="${U_DEF}, ${U_DEF2}, ${U_DEF3}, ${U_LIM}, ${U_CALLER}, ${U_ROCALLER}, ${U_SD}, ${U_NONE}, ${U_RO}, ${E}, ${EE}, \`${EE}:definer\`, ${EE2}, \`${EE2}:definer\`, ${U_RET}, ${U_BG}, ${U_BGCALLER}, ${U_VR}, ${U_VD}"
 
 # Queries go over HTTP: starting a client for each one makes the test too slow under sanitizers.
 http_query() { ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" --data-binary "$1"; }
@@ -36,6 +38,8 @@ cleanup() {
     for h in $(http_query "SELECT name FROM system.handlers WHERE endsWith(name, '_${DB}')"); do
         http_query "DROP HANDLER IF EXISTS \`$h\`"
     done
+    # A user cannot be dropped while it is the definer of a view.
+    http_query "DROP VIEW IF EXISTS ${DB}.v25"
     http_query "DROP USER IF EXISTS ${USERS}"
     http_query "DROP SETTINGS PROFILE IF EXISTS p_caller_${DB}, p_ro_${DB}, p_def_ro_${DB}, p_rw_${DB}, p_bg_${DB}"
     http_query "DROP DATABASE IF EXISTS ${DB_B}"
@@ -326,3 +330,30 @@ request -X POST -F "ext=@${CLICKHOUSE_TMP}/ext_${DB}.tsv" "${BASE}/${DB}/h24?ext
 # Refused before its data is read: the data does not match the structure.
 request -X POST -F "ext=@${CLICKHOUSE_TMP}/ext_${DB}.tsv" "${BASE}/${DB}/h24?ext_structure=v%20UInt8&param_p=a"
 request -X POST -F "param_p=a" "${BASE}/${DB}/h24"
+
+echo "--- 25. a DEFINER view with the same definer is read sealed by the query of a handler"
+http_query "CREATE USER ${U_VR} NOT IDENTIFIED"
+# The query of a handler takes no settings from the request: pin them in the definer.
+http_query "CREATE USER ${U_VD} NOT IDENTIFIED SETTINGS use_query_condition_cache = 0, enable_parallel_replicas = 0"
+$CLICKHOUSE_CLIENT -q "
+CREATE TABLE ${DB}.t25 (owner String, secret String) ENGINE = MergeTree ORDER BY secret SETTINGS index_granularity = 1;
+INSERT INTO ${DB}.t25 VALUES ('alice', 'visible'), ('bob', 'HIDDEN');
+CREATE VIEW ${DB}.v25 DEFINER = ${U_VD} SQL SECURITY DEFINER AS SELECT owner, secret FROM ${DB}.t25 WHERE owner = 'alice';
+GRANT SELECT ON ${DB}.t25 TO ${U_VD};
+GRANT SELECT ON ${DB}.v25 TO ${U_VD}, ${U_VR};
+GRANT SET DEFINER ON ${U_VD} TO ${U_VR};
+GRANT CREATE HANDLER ON *.* TO ${U_VR}, ${U_VD};"
+as_user "${U_VR}" "CREATE HANDLER h25t_${DB} URL '/${DB}/h25t' DEFINER = ${U_VD} SQL SECURITY DEFINER AS SELECT * FROM ${DB}.t25"
+for s in HIDDEN zzz; do
+    as_user "${U_VR}" "CREATE HANDLER h25_${s}_${DB} URL '/${DB}/h25_${s}' DEFINER = ${U_VD} SQL SECURITY DEFINER AS SELECT count() FROM ${DB}.v25 WHERE secret = '${s}'"
+    request -u "${U_VR}:" "${BASE}/${DB}/h25_${s}"
+    as_user "${U_VD}" "CREATE HANDLER h25o_${s}_${DB} URL '/${DB}/h25o_${s}' DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT count() FROM ${DB}.v25 WHERE secret = '${s}'"
+    request -u "${U_VD}:" "${BASE}/${DB}/h25o_${s}"
+done
+http_query "SYSTEM FLUSH LOGS query_log"
+for h in h25 h25o; do
+    http_query "SELECT count(), min(read_rows) = max(read_rows) FROM system.query_log
+        WHERE type = 'QueryFinish' AND event_date >= yesterday() AND is_initial_query
+          AND http_handler_name IN ('${h}_HIDDEN_${DB}', '${h}_zzz_${DB}')
+        SETTINGS enable_parallel_replicas = 0, max_rows_to_read = 0"
+done
