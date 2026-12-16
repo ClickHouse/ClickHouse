@@ -10,6 +10,10 @@
 
 SET enable_analyzer = 1;
 SET max_threads = 8;
+-- Keep all eight read streams when the server is low on free memory: the default of 1 GiB per thread
+-- lowers `max_threads` below the two shards of four streams that this test needs; 0 disables the limit
+-- (the description of `max_threads_min_free_memory_per_thread` in `src/Core/Settings.cpp`).
+SET max_threads_min_free_memory_per_thread = 0;
 SET enable_parallel_replicas = 0, automatic_parallel_replicas_mode = 0;
 -- The other sharding pass takes the joins it can shard first.
 SET query_plan_join_shard_by_pk_ranges = 0;
