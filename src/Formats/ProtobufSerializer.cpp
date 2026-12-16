@@ -474,7 +474,11 @@ namespace
             {
                 DestType result{};
                 ReadBufferFromMemory buf(str.data(), str.length());
-                readText(result, buf);
+                if constexpr (is_integer<DestType>)
+                    readIntText<ReadIntTextCheckOverflow::CHECK_OVERFLOW>(result, buf);
+                else
+                    readText(result, buf);
+                assertEOF(buf);
                 return result;
             }
             catch (const Exception &)
