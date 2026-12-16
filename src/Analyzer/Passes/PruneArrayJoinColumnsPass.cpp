@@ -78,16 +78,7 @@ public:
         {
             auto * array_join_node = parent->as<ArrayJoinNode>();
             if (array_join_node && child.get() == array_join_node->getJoinExpressionsNode().get())
-            {
-                /// a definition can read columns of an earlier ARRAY JOIN
-                for (auto & expression : array_join_node->getJoinExpressions().getNodes())
-                {
-                    auto * column_node = expression->as<ColumnNode>();
-                    if (column_node && column_node->hasExpression())
-                        visit(column_node->getExpression());
-                }
                 return false;
-            }
         }
 
         /// If the parent is tupleElement whose first argument is a column from a tracked
@@ -332,9 +323,11 @@ void PruneArrayJoinColumnsPass::run(QueryTreeNodePtr & query_tree_node, ContextP
             if (!column_node || !column_node->hasExpression())
                 continue;
 
-            ExpressionUsage expr_usage;
             /// arrayJoin multiplies rows even when its result is unused
-            expr_usage.fully_used = hasFunctionNode(column_node->getExpression(), "arrayJoin");
+            if (hasFunctionNode(column_node->getExpression(), "arrayJoin"))
+                return;
+
+            ExpressionUsage expr_usage;
 
             auto * function_node = column_node->getExpression()->as<FunctionNode>();
             /// names of several dimensions give an array of tuples: no element to prune
