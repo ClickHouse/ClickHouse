@@ -171,3 +171,62 @@ $$));
 
 SELECT hex(f) FROM format(MySQLDump, 'f FixedString(3)', $$INSERT INTO `t` VALUES ('\Z\Z\Z\Z');
 $$); -- { serverError TOO_LARGE_STRING_SIZE }
+
+-- A comment before SET, or between SET and its assignments, does not hide it.
+SELECT hex(s) FROM format(MySQLDump, 's String', concat(
+    $$/* load settings */ SET NAMES sjis;
+INSERT INTO t VALUES ('$$, unhex('955C5A'), $$');$$));
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$# load settings
+SET NAMES sjis;
+INSERT INTO `t` VALUES (1,'$$, unhex('955C5A'), $$');
+SET/**/ NAMES utf8mb4;
+INSERT INTO `t` VALUES (2,'$$, unhex('955C5A'), $$');
+SET
+NAMES sjis /* ; */;
+INSERT INTO `t` VALUES (3,'$$, unhex('955C5A'), $$');
+/*!40101 /* nested */ SET NAMES utf8mb4 */; INSERT INTO `t` VALUES (4,'$$, unhex('955C5A'), $$');
+$$)) ORDER BY id;
+
+-- An escaped quote in one assignment does not hide the next one.
+SELECT hex(s) FROM format(MySQLDump, 's String',
+    $$SET @author='O\'Reilly', sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO t VALUES ('A\ZB');$$);
+
+-- The reader follows MySQL 8.4, so a versioned comment of a newer version may or may not run.
+SELECT hex(s) FROM format(MySQLDump, 's String',
+    $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+/*!99999 SET sql_mode='' */;
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+/*!080000 SET sql_mode='' */;
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+/*!100000 SET sql_mode='' */;
+INSERT INTO `t` VALUES (2,'A\ZB');
+$$) ORDER BY id;
+
+-- sql_mode = 0 is the empty mode.
+SELECT hex(s) FROM format(MySQLDump, 's FixedString(3)',
+    $$SET sql_mode=0;
+INSERT INTO t VALUES ('A\ZB');$$);
+
+-- MySQL runs no assignment of a SET statement if one fails, so the reader keeps \Z as two bytes when it cannot tell.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET GLOBAL sql_mode='', @@sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode='';
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+SET sql_mode='NO_AUTO_CREATE_USER';
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+SET sql_mode='', foo=1;
+INSERT INTO `t` VALUES (4,'A\ZB');
+SET sql_mode='NO_BACKSLASH_ESCAPES';
+SET @p='C:\', sql_mode='';
+INSERT INTO `t` VALUES (5,'A\ZB');
+SET NAMES sjis;
+SET TIME_ZONE='+00:00', NAMES utf8mb4;
+INSERT INTO `t` VALUES (6,'$$, unhex('955C5A'), $$');
+$$)) ORDER BY id;

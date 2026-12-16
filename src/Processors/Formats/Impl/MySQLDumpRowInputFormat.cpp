@@ -101,32 +101,122 @@ static String readTableName(ReadBuffer & in)
 }
 
 
-/// Skip all data until '*/' and all data after it until '\n'. The data before '*/' is appended to `text` if it is set.
-static void skipMultilineComment(ReadBuffer & in, String * text = nullptr)
+/// Copy the rest of a comment after its `/*`, up to and including the first `*/`.
+static void copyComment(ReadBuffer & in, String * text)
 {
     while (!in.eof())
     {
-        auto * pos = find_first_symbols<'*'>(in.position(), in.buffer().end());
+        char * pos = find_first_symbols<'*'>(in.position(), in.buffer().end());
         if (text)
             text->append(in.position(), pos);
         in.position() = pos;
-        if (pos == in.buffer().end())
+        if (!in.hasPendingData())
             continue;
 
         ++in.position();
-        if (in.eof())
-            break;
-
-        if (*in.position() == '/')
-        {
-            ++in.position();
-            break;
-        }
         if (text)
             text->push_back('*');
+        if (checkChar('/', in))
+        {
+            if (text)
+                text->push_back('/');
+            return;
+        }
     }
+}
 
-    skipToNextLineOrEOF(in);
+static void copyUntilEndOfLine(ReadBuffer & in, String * text)
+{
+    while (!in.eof())
+    {
+        char * pos = find_first_symbols<'\n'>(in.position(), in.buffer().end());
+        if (text)
+            text->append(in.position(), pos);
+        in.position() = pos;
+        if (in.hasPendingData())
+            return;
+    }
+}
+
+/// Copy the rest of a quoted string after its opening quote, up to and including its closing quote.
+template <char quote>
+static void copyQuotedString(ReadBuffer & in, String * text, bool backslash_escapes)
+{
+    while (!in.eof())
+    {
+        char * pos = backslash_escapes ? find_first_symbols<quote, '\\'>(in.position(), in.buffer().end())
+                                       : find_first_symbols<quote>(in.position(), in.buffer().end());
+        if (text)
+            text->append(in.position(), pos);
+        in.position() = pos;
+        if (!in.hasPendingData())
+            continue;
+
+        const char c = *in.position();
+        ++in.position();
+        if (text)
+            text->push_back(c);
+        if (c == quote)
+            return;
+        if (!in.eof())
+        {
+            if (text)
+                text->push_back(*in.position());
+            ++in.position();
+        }
+    }
+}
+
+/// Copy the code of a statement after `SET` up to its `;`, or of a versioned comment up to its `*/`, without them. As in MySQL,
+/// a quoted string or a comment can contain them, and a versioned comment is code in a statement but a comment in a versioned comment.
+static void copyStatement(ReadBuffer & in, String * text, bool until_end_of_comment, bool backslash_escapes)
+{
+    auto append = [&](char c)
+    {
+        if (text)
+            text->push_back(c);
+    };
+
+    while (!in.eof())
+    {
+        char * pos = find_first_symbols<';', '*', '\'', '"', '`', '/', '#', '-'>(in.position(), in.buffer().end());
+        if (text)
+            text->append(in.position(), pos);
+        in.position() = pos;
+        if (!in.hasPendingData())
+            continue;
+
+        const char c = *in.position();
+        ++in.position();
+        if (c == ';' && !until_end_of_comment)
+            return;
+        if (c == '*' && until_end_of_comment && checkChar('/', in))
+            return;
+
+        append(c);
+        if (c == '\'')
+            copyQuotedString<'\''>(in, text, backslash_escapes);
+        else if (c == '"')
+            copyQuotedString<'"'>(in, text, backslash_escapes);
+        else if (c == '`')
+            copyQuotedString<'`'>(in, text, false);
+        else if (c == '/' && checkChar('*', in))
+        {
+            append('*');
+            if (!until_end_of_comment && checkChar('!', in))
+                append('!');
+            else
+                copyComment(in, text);
+        }
+        else if (c == '#')
+            copyUntilEndOfLine(in, text);
+        else if (c == '-' && checkChar('-', in))
+        {
+            append('-');
+            if (in.eof() || isWhitespaceASCII(*in.position()) || isControlASCII(*in.position()))
+                copyUntilEndOfLine(in, text);
+        }
+    }
 }
 
 /// Read all data until ';' into a string.
@@ -180,7 +270,7 @@ static void skipQuery(ReadBuffer & in)
 namespace
 {
 
-/// A token of a `SET` statement. Words and strings are in lower case.
+/// A token of a `SET` statement. Words and quoted strings are in lower case, and a quoted string keeps its escapes.
 struct SetToken
 {
     enum Kind : uint8_t
@@ -193,21 +283,61 @@ struct SetToken
     Kind kind;
     String text;
 
-    bool isWord(std::string_view word) const { return kind == Word && text == word; }
-    bool isSymbol(char symbol) const { return kind == Symbol && text.size() == 1 && text[0] == symbol; }
+    [[nodiscard]] bool isWord(std::string_view word) const { return kind == Word && text == word; }
+    [[nodiscard]] bool isSymbol(char symbol) const { return kind == Symbol && text.size() == 1 && text[0] == symbol; }
 };
 
 using SetTokens = VectorWithMemoryTracking<SetToken>;
+
+struct SetStatement
+{
+    SetTokens tokens;
+    /// False if MySQL can read the code otherwise, e.g. a versioned comment that runs only on some server versions.
+    bool certain = true;
+};
 
 bool isSetWordChar(char c)
 {
     return isWordCharASCII(c) || c == '$' || static_cast<UInt8>(c) >= 0x80;
 }
 
-/// Splits the text of a `SET` statement after `SET` into tokens. Comments are skipped, and the text of a versioned comment is read.
-SetTokens tokenizeSetStatement(std::string_view text)
+/// MySQL runs the code of a versioned comment, e.g. `/*!40101 ... */`, on a server of that version or newer. The reader follows
+/// MySQL 8.4, so it does not know whether the code of a newer version runs.
+constexpr UInt64 mysql_version = 80400;
+
+/// The length of the version at the start of `text`, after `/*!`: six digits before a whitespace, else five, else none.
+/// Also returns whether the code of the comment surely runs.
+std::pair<size_t, bool> readCommentVersion(std::string_view text)
 {
-    SetTokens tokens;
+    size_t digits = 0;
+    while (digits < text.size() && digits < 6 && isNumericASCII(text[digits]))
+        ++digits;
+
+    size_t length = 0;
+    if (digits == 6 && text.size() > 6 && isWhitespaceASCII(text[6]))
+        length = 6;
+    else if (digits >= 5)
+        length = 5;
+
+    UInt64 version = 0;
+    for (size_t i = 0; i < length; ++i)
+        version = version * 10 + (text[i] - '0');
+    return {length, version <= mysql_version};
+}
+
+/// Splits the code of a `SET` statement into tokens as MySQL reads it: comments are skipped, and outside a versioned comment
+/// the code of a versioned comment is read. `backslash_escapes` is empty if the reader does not know the `sql_mode`.
+SetStatement tokenizeSetStatement(std::string_view text, bool inside_versioned_comment, std::optional<bool> backslash_escapes)
+{
+    SetStatement statement;
+    bool in_versioned_comment = inside_versioned_comment;
+    auto skip_after = [&](size_t & pos, std::string_view end)
+    {
+        const size_t found = text.find(end, pos);
+        pos = found == std::string_view::npos ? text.size() : found + end.size();
+        return found != std::string_view::npos;
+    };
+
     size_t pos = 0;
     while (pos < text.size())
     {
@@ -215,49 +345,71 @@ SetTokens tokenizeSetStatement(std::string_view text)
         const std::string_view rest = text.substr(pos);
         if (isWhitespaceASCII(c))
             ++pos;
-        else if (rest.starts_with("/*!"))
+        else if (rest.starts_with("/*!") && !in_versioned_comment)
         {
-            pos += 3;
-            while (pos < text.size() && isNumericASCII(text[pos]))
-                ++pos;
+            const auto [length, runs] = readCommentVersion(rest.substr(3));
+            pos += 3 + length;
+            statement.certain = statement.certain && runs;
+            in_versioned_comment = true;
         }
-        else if (rest.starts_with("*/"))
+        else if (rest.starts_with("*/") && in_versioned_comment && !inside_versioned_comment)
+        {
             pos += 2;
+            in_versioned_comment = false;
+        }
         else if (rest.starts_with("/*"))
         {
-            const size_t comment_end = text.find("*/", pos + 2);
-            pos = comment_end == std::string_view::npos ? text.size() : comment_end + 2;
+            pos += 2;
+            statement.certain = skip_after(pos, "*/") && statement.certain;
         }
-        else if (c == '#' || (rest.starts_with("--") && (rest.size() == 2 || isWhitespaceASCII(rest[2]))))
-            pos = std::min(text.size(), text.find('\n', pos));
+        else if (c == '#' || (rest.starts_with("--") && (rest.size() == 2 || isWhitespaceASCII(rest[2]) || isControlASCII(rest[2]))))
+            skip_after(pos, "\n");
         else if (c == '\'' || c == '"' || c == '`')
         {
             String value;
-            for (++pos; pos < text.size() && text[pos] != c; ++pos)
+            bool closed = false;
+            size_t i = pos + 1;
+            for (; i < text.size(); ++i)
             {
-                if (text[pos] == '\\' && c != '`' && pos + 1 < text.size())
-                    ++pos;
-                value.push_back(toLowerASCII(text[pos]));
+                if (text[i] == c)
+                {
+                    closed = i + 1 == text.size() || text[i + 1] != c;
+                    if (closed)
+                        break;
+                    value.push_back(c);
+                    ++i;
+                }
+                else if (text[i] == '\\' && c != '`' && backslash_escapes != false)
+                {
+                    /// Without `ANSI_QUOTES` in `sql_mode` a double quote starts a string, else an identifier, where `\` is a byte.
+                    statement.certain = statement.certain && backslash_escapes == true && c == '\'';
+                    value.push_back('\\');
+                    if (++i == text.size())
+                        break;
+                }
+                value.push_back(toLowerASCII(text[i]));
             }
-            ++pos;
-            tokens.push_back({c == '`' ? SetToken::Word : SetToken::Quoted, std::move(value)});
+            statement.certain = statement.certain && closed;
+            pos = closed ? i + 1 : text.size();
+            statement.tokens.push_back({c == '`' ? SetToken::Word : SetToken::Quoted, std::move(value)});
         }
         else if (isSetWordChar(c))
         {
             String word;
             for (; pos < text.size() && isSetWordChar(text[pos]); ++pos)
                 word.push_back(toLowerASCII(text[pos]));
-            tokens.push_back({SetToken::Word, std::move(word)});
+            statement.tokens.push_back({SetToken::Word, std::move(word)});
         }
         else
         {
             /// `:=` is the same as `=`.
             const bool is_assignment = rest.starts_with(":=");
-            tokens.push_back({SetToken::Symbol, String(1, is_assignment ? '=' : c)});
+            statement.tokens.push_back({SetToken::Symbol, String(1, is_assignment ? '=' : c)});
             pos += is_assignment ? 2 : 1;
         }
     }
-    return tokens;
+    statement.certain = statement.certain && (!in_versioned_comment || inside_versioned_comment);
+    return statement;
 }
 
 std::optional<MySQLDumpCharset> getCharsetByName(std::string_view name)
@@ -279,46 +431,88 @@ std::optional<MySQLDumpCharset> getCharsetByName(std::string_view name)
     return {};
 }
 
-/// The value of a `SET` assignment, e.g. `'sjis'`, `@saved_cs_client` or `@@session.sql_mode`.
-MySQLDumpSessionState resolveSetValue(std::span<const SetToken> value, const MySQLDumpSession & session)
+/// Whether a value of `sql_mode` keeps backslash escapes, e.g. `'no_auto_value_on_zero'`. Empty if MySQL 8.4 rejects it.
+std::optional<bool> getBackslashEscapesBySQLMode(std::string_view value)
 {
-    if (value.size() == 1 && value[0].kind != SetToken::Symbol && !value[0].isWord("default"))
+    static constexpr std::string_view modes[] = {
+        "allow_invalid_dates", "ansi", "ansi_quotes", "error_for_division_by_zero", "high_not_precedence", "ignore_space",
+        "no_auto_value_on_zero", "no_backslash_escapes", "no_dir_in_create", "no_engine_substitution", "no_unsigned_subtraction",
+        "no_zero_date", "no_zero_in_date", "only_full_group_by", "pad_char_to_full_length", "pipes_as_concat", "real_as_float",
+        "strict_all_tables", "strict_trans_tables", "time_truncate_fractional", "traditional"};
+
+    bool backslash_escapes = true;
+    for (size_t begin = 0; !value.empty();)
     {
-        const auto & text = value[0].text;
-        std::optional<bool> backslash_escapes;
-        if (text.empty() || !std::ranges::all_of(text, isNumericASCII))
-            backslash_escapes = !text.contains("no_backslash_escapes");
-        return {getCharsetByName(text), backslash_escapes};
+        const size_t comma = value.find(',', begin);
+        const std::string_view mode = value.substr(begin, comma == std::string_view::npos ? std::string_view::npos : comma - begin);
+        if (std::ranges::find(modes, mode) == std::end(modes))
+            return {};
+        backslash_escapes = backslash_escapes && mode != "no_backslash_escapes";
+        if (comma == std::string_view::npos)
+            break;
+        begin = comma + 1;
+    }
+    return backslash_escapes;
+}
+
+/// The value of a `SET` assignment if it is a literal, e.g. `'sjis'` or `0`, or a variable, e.g. `@saved_cs_client` or
+/// `@@session.sql_mode`. A part of it is empty if the value is not such a setting or the reader does not know it. Empty if
+/// MySQL can reject the value, e.g. an expression or a word that is a column name, unless `word_is_string`.
+std::optional<MySQLDumpSessionState> evaluateSetValue(std::span<const SetToken> value, bool word_is_string, const MySQLDumpSession & session)
+{
+    static constexpr MySQLDumpSessionState unknown{std::nullopt, std::nullopt};
+    if (value.size() == 1 && value[0].kind != SetToken::Symbol)
+    {
+        const String & text = value[0].text;
+        if (value[0].kind == SetToken::Word && !text.empty())
+        {
+            /// The id of a character set, or the bits of `sql_mode`, where 0 is the empty mode.
+            if (std::ranges::all_of(text, isNumericASCII))
+                return MySQLDumpSessionState{std::nullopt, text == "0" ? std::optional<bool>(true) : std::nullopt};
+            if (text == "default")
+                return word_is_string ? std::optional(unknown) : std::nullopt;
+            if (text == "null" || text == "true" || text == "false")
+                return unknown;
+            if (!word_is_string)
+                return {};
+        }
+        return MySQLDumpSessionState{getCharsetByName(text), getBackslashEscapesBySQLMode(text)};
     }
 
+    /// An unset user variable is NULL.
     if (value.size() == 2 && value[0].isSymbol('@') && value[1].kind != SetToken::Symbol)
     {
         auto it = session.variables.find(value[1].text);
-        if (it != session.variables.end())
-            return it->second;
+        return it == session.variables.end() ? unknown : it->second;
     }
 
     if (value.size() >= 3 && value[0].isSymbol('@') && value[1].isSymbol('@'))
     {
         size_t name = 2;
-        if (value.size() == 5 && (value[2].isWord("session") || value[2].isWord("local")) && value[3].isSymbol('.'))
+        bool is_session = true;
+        if (value.size() == 5 && value[3].isSymbol('.'))
+        {
+            if (!value[2].isWord("session") && !value[2].isWord("local") && !value[2].isWord("global"))
+                return {};
+            is_session = !value[2].isWord("global");
             name = 4;
+        }
         if (value.size() == name + 1 && value[name].isWord("character_set_client"))
-            return {session.state.charset, {}};
+            return MySQLDumpSessionState{is_session ? session.state.charset : std::nullopt, std::nullopt};
         if (value.size() == name + 1 && value[name].isWord("sql_mode"))
-            return {{}, session.state.backslash_escapes};
+            return MySQLDumpSessionState{std::nullopt, is_session ? session.state.backslash_escapes : std::nullopt};
     }
 
-    return {{}, {}};
+    return {};
 }
 
-/// Apply the assignments of a `SET` statement to `character_set_client`, `sql_mode` and user variables. MySQL runs none of them
-/// if one does not parse, and so the values that such a statement can change become unknown.
-void applySetStatement(std::string_view text, MySQLDumpSession & session)
+/// Apply a `SET` statement, from its token `first`, to `character_set_client`, `sql_mode` and user variables. MySQL changes nothing
+/// if one assignment fails, so the values that the statement assigns become unknown, unless the reader knows each assignment.
+void applySetStatement(std::string_view text, const SetStatement & statement, size_t first, MySQLDumpSession & session)
 {
-    const SetTokens tokens = tokenizeSetStatement(text);
+    const SetTokens & tokens = statement.tokens;
     size_t end = tokens.size();
-    if (end && tokens[end - 1].isSymbol(';'))
+    if (end > first && tokens[end - 1].isSymbol(';'))
         --end;
 
     enum class Target : uint8_t
@@ -353,37 +547,51 @@ void applySetStatement(std::string_view text, MySQLDumpSession & session)
     };
 
     bool parsed = true;
+    bool certain = statement.certain;
     bool global = false;
-    for (size_t pos = 0; parsed;)
+    for (size_t pos = first; parsed;)
     {
-        /// A modifier holds for the next assignments of the statement.
+        /// A modifier holds for the next assignments of the statement, and is followed by a variable name.
+        bool has_modifier = true;
         if (is_word(pos, "session") || is_word(pos, "local"))
-        {
             global = false;
-            ++pos;
-        }
         else if (is_word(pos, "global") || is_word(pos, "persist") || is_word(pos, "persist_only"))
-        {
             global = true;
+        else
+            has_modifier = false;
+        if (has_modifier)
             ++pos;
-        }
 
-        Assignment assignment{Target::None, {}, {}};
-        if (is_word(pos, "names") || is_word(pos, "charset") || (is_word(pos, "character") && is_word(pos + 1, "set")))
+        Assignment assignment{Target::None, {}, {std::nullopt, std::nullopt}};
+        const bool is_names = is_word(pos, "names");
+        if (is_names || is_word(pos, "charset") || (is_word(pos, "character") && is_word(pos + 1, "set")))
         {
             pos += is_word(pos, "character") ? 2 : 1;
             auto value = read_value(pos);
-            if (value.size() == 3 && value[1].isWord("collate"))
+            if (is_names && value.size() == 3 && value[1].isWord("collate") && value[2].kind != SetToken::Symbol)
+            {
+                /// The name of a collation starts with the name of its character set, e.g. `sjis_japanese_ci`.
+                certain = certain && (value[2].text == value[0].text || value[2].text.starts_with(value[0].text + "_"));
                 value = value.first(1);
-            assignment = {Target::Charset, {}, resolveSetValue(value, session)};
-            parsed = !value.empty();
+            }
+            if (has_modifier || value.size() != 1 || value[0].kind == SetToken::Symbol)
+            {
+                parsed = false;
+                break;
+            }
+            const auto charset = value[0].isWord("default") ? std::nullopt : getCharsetByName(value[0].text);
+            certain = certain && charset;
+            assignment = {Target::Charset, {}, {charset, std::nullopt}};
         }
         else
         {
+            const bool has_prefix = is_symbol(pos, '@');
             bool is_global = global;
             bool is_user_variable = false;
             if (is_symbol(pos, '@') && is_symbol(pos + 1, '@'))
             {
+                /// `@@name` is the session variable, whatever the modifier before it.
+                is_global = false;
                 pos += 2;
                 if (is_symbol(pos + 1, '.'))
                 {
@@ -397,39 +605,60 @@ void applySetStatement(std::string_view text, MySQLDumpSession & session)
                 is_user_variable = true;
             }
 
-            if (pos >= end || tokens[pos].kind == SetToken::Symbol || !is_symbol(pos + 1, '='))
+            if ((has_modifier && has_prefix) || pos >= end || tokens[pos].kind == SetToken::Symbol || !is_symbol(pos + 1, '='))
             {
                 parsed = false;
                 break;
             }
             const String & name = tokens[pos].text;
             pos += 2;
-            auto value = read_value(pos);
+            const auto value = read_value(pos);
+            if (value.empty())
+            {
+                parsed = false;
+                break;
+            }
+
+            const auto result = evaluateSetValue(value, /*word_is_string=*/ !is_user_variable, session);
             if (is_user_variable)
-                assignment = {Target::Variable, name, resolveSetValue(value, session)};
+            {
+                certain = certain && result;
+                assignment = {Target::Variable, name, result.value_or(assignment.value)};
+            }
             else if (!is_global && name == "character_set_client")
-                assignment = {Target::Charset, {}, resolveSetValue(value, session)};
+            {
+                certain = certain && result && result->charset;
+                assignment = {Target::Charset, {}, {result ? result->charset : std::nullopt, std::nullopt}};
+            }
             else if (!is_global && name == "sql_mode")
-                assignment = {Target::SQLMode, {}, resolveSetValue(value, session)};
-            parsed = !value.empty();
+            {
+                certain = certain && result && result->backslash_escapes;
+                assignment = {Target::SQLMode, {}, {std::nullopt, result ? result->backslash_escapes : std::nullopt}};
+            }
+            else
+            {
+                /// MySQL can reject the assignment to another variable, and so the whole statement.
+                certain = false;
+            }
         }
 
         assignments.push_back(std::move(assignment));
         if (pos == end)
             break;
-        parsed = parsed && is_symbol(pos++, ',');
+        parsed = is_symbol(pos++, ',');
     }
 
-    if (!parsed)
+    if (!parsed || !statement.certain)
     {
-        for (size_t i = 0; i < tokens.size(); ++i)
+        /// The reader cannot tell which variables the statement assigns, so every variable that it names becomes unknown.
+        const String lower = Poco::toLower(String(text));
+        if (lower.contains("names") || lower.contains("charset") || lower.contains("character"))
+            session.state.charset.reset();
+        if (lower.contains("sql_mode"))
+            session.state.backslash_escapes.reset();
+        for (size_t i = first; i + 1 < tokens.size(); ++i)
         {
-            const auto & token = tokens[i];
-            if (token.isWord("names") || token.isWord("charset") || token.isWord("character") || token.isWord("character_set_client"))
-                session.state.charset.reset();
-            else if (token.isWord("sql_mode"))
-                session.state.backslash_escapes.reset();
-            else if (token.isSymbol('@') && i + 1 < tokens.size() && tokens[i + 1].kind != SetToken::Symbol && (i == 0 || !tokens[i - 1].isSymbol('@')))
+            if (tokens[i].isSymbol('@') && tokens[i + 1].kind != SetToken::Symbol && (i == 0 || !tokens[i - 1].isSymbol('@')))
                 session.variables.erase(tokens[i + 1].text);
         }
         return;
@@ -438,13 +667,13 @@ void applySetStatement(std::string_view text, MySQLDumpSession & session)
     for (const auto & assignment : assignments)
     {
         if (assignment.target == Target::Charset)
-            session.state.charset = assignment.value.charset;
+            session.state.charset = certain ? assignment.value.charset : std::nullopt;
         else if (assignment.target == Target::SQLMode)
-            session.state.backslash_escapes = assignment.value.backslash_escapes;
+            session.state.backslash_escapes = certain ? assignment.value.backslash_escapes : std::nullopt;
         else if (assignment.target == Target::Variable)
         {
             static constexpr size_t max_variables = 1024;
-            if (!assignment.value.charset && !assignment.value.backslash_escapes)
+            if (!certain || (!assignment.value.charset && !assignment.value.backslash_escapes))
                 session.variables.erase(assignment.variable);
             else if (session.variables.size() < max_variables || session.variables.contains(assignment.variable))
                 session.variables[assignment.variable] = assignment.value;
@@ -452,6 +681,35 @@ void applySetStatement(std::string_view text, MySQLDumpSession & session)
     }
 }
 
+}
+
+/// Read a versioned comment after its `/*!`, e.g. `/*!40101 SET NAMES utf8mb4 */`, and apply it if it is a `SET` statement.
+static void readVersionedComment(ReadBuffer & in, MySQLDumpSession * session)
+{
+    String code;
+    while (code.size() < 6 && !in.eof() && isNumericASCII(*in.position()))
+    {
+        code.push_back(*in.position());
+        ++in.position();
+    }
+    if (code.size() == 6 && !in.eof() && isWhitespaceASCII(*in.position()))
+    {
+        code.push_back(*in.position());
+        ++in.position();
+    }
+    const auto [version_length, runs] = readCommentVersion(code);
+    code.erase(0, version_length);
+
+    const std::optional<bool> backslash_escapes = session ? session->state.backslash_escapes : true;
+    copyStatement(in, session ? &code : nullptr, /*until_end_of_comment=*/ true, backslash_escapes != false);
+    if (!session)
+        return;
+
+    SetStatement statement = tokenizeSetStatement(code, /*inside_versioned_comment=*/ true, backslash_escapes);
+    if (statement.tokens.empty() || !statement.tokens[0].isWord("set"))
+        return;
+    statement.certain = statement.certain && runs;
+    applySetStatement(code, statement, 1, *session);
 }
 
 static bool skipUntilRowStartedWithOneOfKeywords(
@@ -464,30 +722,38 @@ static bool skipUntilRowStartedWithOneOfKeywords(
         if (in.eof())
             return false;
 
+        /// A comment or a `SET` statement can be followed by another statement on the same line.
         if (checkString("/*", in))
         {
-            /// MySQL runs the statement in a versioned comment, e.g. `/*!40101 SET NAMES utf8mb4 */`.
-            if (session && checkChar('!', in))
-            {
-                while (!in.eof() && isNumericASCII(*in.position()))
-                    ++in.position();
-                skipWhitespaceIfAny(in);
-                if (checkStringCaseInsensitive("set", in) && (in.eof() || !isSetWordChar(*in.position())))
-                {
-                    String statement;
-                    skipMultilineComment(in, &statement);
-                    applySetStatement(statement, *session);
-                    continue;
-                }
-            }
-            skipMultilineComment(in);
+            if (checkChar('!', in))
+                readVersionedComment(in, session);
+            else
+                copyComment(in, nullptr);
         }
-        else if (checkString("--", in))
+        else if (checkString("--", in) || checkChar('#', in))
             skipToNextLineOrEOF(in);
-        else
+        else if (!checkChar(';', in))
         {
             String keyword;
-            readStringUntilWhitespace(keyword, in);
+            while (!in.eof() && isSetWordChar(*in.position()))
+            {
+                keyword.push_back(*in.position());
+                ++in.position();
+            }
+            if (boost::to_lower_copy(keyword) == "set")
+            {
+                String statement;
+                const std::optional<bool> backslash_escapes = session ? session->state.backslash_escapes : true;
+                copyStatement(in, session ? &statement : nullptr, /*until_end_of_comment=*/ false, backslash_escapes != false);
+                skipWhitespaceIfAny(in);
+                if (session)
+                    applySetStatement(statement, tokenizeSetStatement(statement, /*inside_versioned_comment=*/ false, backslash_escapes), 0, *session);
+                continue;
+            }
+
+            String rest;
+            readStringUntilWhitespace(rest, in);
+            keyword += rest;
             boost::to_lower(keyword);
             if (keywords.contains(keyword))
             {
@@ -497,10 +763,7 @@ static bool skipUntilRowStartedWithOneOfKeywords(
                 /// Note that position in the buffer is located after keyword.
                 return true;
             }
-            if (session && keyword == "set")
-                applySetStatement(readUntilEndOfQuery(in), *session);
-            else
-                skipQuery(in);
+            skipQuery(in);
         }
     }
 }
