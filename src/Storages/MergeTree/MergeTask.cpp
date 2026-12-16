@@ -11,10 +11,6 @@
 #include <memory>
 #include <fmt/format.h>
 
-#include <Analyzer/ColumnNode.h>
-#include <Analyzer/ConstantNode.h>
-#include <Analyzer/FunctionNode.h>
-#include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
 #include <Core/ServerSettings.h>
 #include <DataTypes/NestedUtils.h>
@@ -25,14 +21,8 @@
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/createSubcolumnsExtractionActions.h>
-#include <Interpreters/parseColumnsListForTableFunction.h>
 #include <Interpreters/parseIdentifiersOrStringLiteralsWithSettings.h>
-#include <Planner/PlannerProjectionAnalysis.h>
-#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTLiteral.h>
-#include <Parsers/ASTOrderByElement.h>
-#include <Parsers/ASTSelectQuery.h>
 #include <Processors/Merges/AggregatingSortedTransform.h>
 #include <Processors/Merges/CoalescingSortedTransform.h>
 #include <Processors/Merges/CollapsingSortedTransform.h>
@@ -1741,67 +1731,6 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
     return RowsReduction::OnlyDrops;
 }
 
-/// only plain names of stored columns: no alias, matcher or subcolumn can hide what is read
-static bool namesOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns)
-{
-    if (!ast.tryGetAlias().empty())
-        return false;
-
-    if (const auto * identifier = ast.as<ASTIdentifier>())
-        return columns.hasPhysical(identifier->name());
-
-    if (!ast.as<ASTFunction>() && !ast.as<ASTLiteral>() && !ast.as<ASTExpressionList>() && !ast.as<ASTOrderByElement>())
-        return false;
-
-    return std::ranges::all_of(ast.children, [&](const auto & child) { return namesOnlyStoredColumns(*child, columns); });
-}
-
-/// such an expression keeps its value for the rows that a merge keeps
-static bool keepsValueOfKeptRows(const QueryTreeNodePtr & node, const ColumnsDescription & columns, const MergeTreeData::DataPartsVector & parts)
-{
-    if (const auto * column = node->as<ColumnNode>())
-    {
-        /// the value must not depend on an ALTER or on how a merge lays out a dynamic structure
-        const auto & name = column->getColumnName();
-        return !column->hasExpression() && columns.hasPhysical(name) && !column->getResultType()->hasDynamicStructure()
-            && std::ranges::all_of(parts, [&](const auto & part)
-            {
-                auto stored_column = part->tryGetColumn(name);
-                return stored_column && stored_column->type->getName() == column->getResultType()->getName();
-            });
-    }
-
-    if (const auto * constant = node->as<ConstantNode>())
-        return constant->isDeterministic();
-
-    if (const auto * function = node->as<FunctionNode>())
-    {
-        auto resolved_function = function->getFunction();
-        if (!resolved_function || !resolved_function->isDeterministic() || function->getResultType()->hasDynamicStructure())
-            return false;
-    }
-    else if (node->getNodeType() != QueryTreeNodeType::LIST && node->getNodeType() != QueryTreeNodeType::SORT)
-        return false;
-
-    return std::ranges::all_of(node->getChildren(), [&](const auto & child) { return !child || keepsValueOfKeptRows(child, columns, parts); });
-}
-
-/// the projection parts are merged by the sorting key, so it must keep its values
-static bool keepsSortingKeyOfKeptRows(
-    const ProjectionDescription & projection,
-    const StorageInMemoryMetadata & metadata,
-    const MergeTreeData::DataPartsVector & parts,
-    const ContextPtr & context)
-{
-    const auto & select = projection.query_ast->as<ASTSelectQuery &>();
-    if (select.with() || (select.orderBy() && !namesOnlyStoredColumns(*select.orderBy(), metadata.getColumns())))
-        return false;
-
-    auto query_tree = buildProjectionQueryTree(projection.query_ast, projection.createQuerySource(metadata), createContextForStoredDefinition(context));
-    const auto & order_by = query_tree->as<QueryNode &>().getOrderByNode();
-    return !order_by || keepsValueOfKeptRows(order_by, metadata.getColumns(), parts);
-}
-
 static bool readsAliasColumn(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>(); identifier && columns.hasAlias(identifier->name()))
@@ -1982,9 +1911,7 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
             && !projection.with_block_offset
             /// A projection `WHERE` may depend on `_part_offset`, which the merge changes.
             && !projection.where_clause_ast
-            && !some_source_column_expired
-            && (global_ctx->metadata_snapshot->hasSortingKey()
-                || keepsSortingKeyOfKeptRows(projection, *global_ctx->metadata_snapshot, global_ctx->future_part->parts, global_ctx->context));
+            && !some_source_column_expired;
 
         /// The IGNORE mode is checked here purely for backward compatibility.
         /// However, if the projection contains `_parent_part_offset`, it must still be rebuilt,
