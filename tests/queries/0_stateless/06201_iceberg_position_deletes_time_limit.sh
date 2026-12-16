@@ -16,7 +16,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The last line it prints is 1 if the third read fails with `TIMEOUT_EXCEEDED` and its requests satisfy $3.
 function check_time_limit()
 {
-    local query="SELECT count() FROM icebergS3(s3_conn, filename = '$1') SETTINGS max_threads = 1, use_iceberg_metadata_files_cache = 1"
+    # Reads through the distributed cache (where it is enabled) are not counted in `S3GetObject` of this server.
+    local query="SELECT count() FROM icebergS3(s3_conn, filename = '$1') SETTINGS max_threads = 1, use_iceberg_metadata_files_cache = 1, table_engine_read_through_distributed_cache = 0"
     local whole_read stopped_read
     whole_read="${CLICKHOUSE_DATABASE}_whole_$(random_str 10)"
     stopped_read="${CLICKHOUSE_DATABASE}_stopped_$(random_str 10)"
