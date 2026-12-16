@@ -145,6 +145,7 @@
 #include <Poco/Net/SocketAddress.h>
 
 #include <exception>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <random>
@@ -4155,33 +4156,130 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// Nothing else drops the fuzzer's copies of a database or a table, so they are dropped together with the original.
-/// The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed.
-static void collectDropQueriesForFuzzedCopies(const ASTPtr & ast, const ContextPtr & context, ASTs & drop_queries)
+namespace
 {
-    if (const auto * drop = ast->as<ASTDropQuery>())
+
+/// `{database, table}`, the table empty for a database.
+using FuzzedObjectName = std::pair<String, String>;
+
+struct FuzzedCopy
+{
+    FuzzedObjectName name;
+    /// The object the fuzzer created: a later object with the same name is not its copy.
+    std::weak_ptr<const void> object;
+    /// Created by a statement that succeeded. After a failure, someone else may have created the object at the name.
+    bool verified = false;
+};
+
+/// The copies the server-side fuzzer created, by their original. Nothing else drops them.
+struct FuzzedCopies
+{
+    std::mutex mutex;
+    std::map<FuzzedObjectName, std::vector<FuzzedCopy>> by_original;
+
+    static FuzzedCopies & instance()
     {
-        auto [fuzzer, lock] = getGlobalASTFuzzer();
-        for (const auto & single : drop->getRewrittenASTsOfSingleTable(ast))
-        {
-            auto single_ast = single->clone();
-            auto & single_drop = single_ast->as<ASTDropQuery &>();
-            /// The drops run in a context of their own, whose current database is not the seed's.
-            if (single_drop.table && !single_drop.database && !single_drop.isTemporary())
-                single_drop.setDatabase(context->getCurrentDatabase());
-            for (auto & query : fuzzer->getDropQueriesForFuzzedTables(single_drop))
-                drop_queries.push_back(std::move(query));
-        }
+        static FuzzedCopies copies;
+        return copies;
     }
-    else if (ast->as<ASTParallelWithQuery>())
+
+    void add(const FuzzedObjectName & original, FuzzedCopy copy)
+    {
+        std::lock_guard lock(mutex);
+        by_original[original].push_back(std::move(copy));
+    }
+
+    std::vector<FuzzedCopy> take(const FuzzedObjectName & original)
+    {
+        std::lock_guard lock(mutex);
+        /// The tables of a dropped database go with it, and so do their copies.
+        if (original.second.empty())
+            for (auto it = by_original.upper_bound(original); it != by_original.end() && it->first.first == original.first;)
+                it = by_original.erase(it);
+        auto node = by_original.extract(original);
+        return node.empty() ? std::vector<FuzzedCopy>{} : std::move(node.mapped());
+    }
+};
+
+struct DropOfFuzzedCopy
+{
+    FuzzedObjectName original;
+    FuzzedCopy copy;
+    ASTPtr query;
+    bool done = false;
+};
+
+}
+
+static std::shared_ptr<const void> tryGetObject(const FuzzedObjectName & name, const ContextPtr & context)
+{
+    if (name.second.empty())
+        return DatabaseCatalog::instance().tryGetDatabase(name.first);
+    /// Not a query context, which caches the storages it has seen.
+    return DatabaseCatalog::instance().tryGetTable(StorageID(name.first, name.second), context->getGlobalContext());
+}
+
+/// The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed on their own.
+static void forEachStatement(const ASTPtr & ast, const std::function<void(const ASTPtr &)> & f)
+{
+    if (ast->as<ASTParallelWithQuery>())
     {
         for (const auto & child : ast->children)
-            collectDropQueriesForFuzzedCopies(child, context, drop_queries);
+            forEachStatement(child, f);
     }
     else if (const auto * execute_as = ast->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+        forEachStatement(execute_as->subquery, f);
+    else
+        f(ast);
+}
+
+/// The copy and its original, when the statement creates one of the fuzzer's `<original>__fuzz_<N>` copies.
+static std::optional<std::pair<FuzzedObjectName, FuzzedObjectName>> getFuzzedCopyCreatedBy(const ASTPtr & ast, const ContextPtr & context)
+{
+    const auto * create = ast->as<ASTCreateQuery>();
+    /// A temporary copy belongs to the fuzzed query's own session and goes with it.
+    if (!create || create->isTemporary())
+        return {};
+    const bool is_database = !create->table;
+    const String name = is_database ? create->getDatabase() : create->getTable();
+    const size_t pos = name.find("__fuzz_");
+    if (pos == String::npos || pos == 0)
+        return {};
+    if (is_database)
+        return std::pair{FuzzedObjectName{name, ""}, FuzzedObjectName{name.substr(0, pos), ""}};
+    const String database = create->database ? create->getDatabase() : context->getCurrentDatabase();
+    return std::pair{FuzzedObjectName{database, name}, FuzzedObjectName{database, name.substr(0, pos)}};
+}
+
+static std::vector<DropOfFuzzedCopy> takeDropsOfFuzzedCopies(const ASTPtr & ast, const ContextPtr & context)
+{
+    std::vector<DropOfFuzzedCopy> drops;
+    forEachStatement(ast, [&](const ASTPtr & statement)
     {
-        collectDropQueriesForFuzzedCopies(execute_as->subquery, context, drop_queries);
-    }
+        const auto * drop = statement->as<ASTDropQuery>();
+        if (!drop || drop->kind != ASTDropQuery::Drop || drop->isTemporary())
+            return;
+        for (const auto & single : drop->getRewrittenASTsOfSingleTable(statement))
+        {
+            const auto & single_drop = single->as<ASTDropQuery &>();
+            FuzzedObjectName original = single_drop.table
+                ? FuzzedObjectName{single_drop.database ? single_drop.getDatabase() : context->getCurrentDatabase(), single_drop.getTable()}
+                : FuzzedObjectName{single_drop.getDatabase(), ""};
+            for (auto & copy : FuzzedCopies::instance().take(original))
+            {
+                auto query = single->clone();
+                auto & copy_drop = query->as<ASTDropQuery &>();
+                copy_drop.setDatabase(copy.name.first);
+                if (!copy.name.second.empty())
+                    copy_drop.setTable(copy.name.second);
+                copy_drop.if_exists = true;
+                /// A copy can hold rows the original did not.
+                copy_drop.if_empty = false;
+                drops.push_back({original, std::move(copy), std::move(query)});
+            }
+        }
+    });
+    return drops;
 }
 
 static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr & context, Float64 ast_fuzzer_runs_value, bool any_query)
@@ -4230,10 +4328,15 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             ++num_runs;
     }
 
-    ASTs drop_queries_for_copies;
-    collectDropQueriesForFuzzedCopies(ast, context, drop_queries_for_copies);
+    auto drops_of_copies = takeDropsOfFuzzedCopies(ast, context);
+    /// A drop that failed or did not run is retried with the next drop of the original.
+    SCOPE_EXIT_SAFE({
+        for (auto & drop : drops_of_copies)
+            if (!drop.done)
+                FuzzedCopies::instance().add(drop.original, std::move(drop.copy));
+    });
 
-    if (num_runs == 0 && drop_queries_for_copies.empty())
+    if (num_runs == 0 && drops_of_copies.empty())
         return;
 
     auto logger = getLogger("ASTFuzzer");
@@ -4251,7 +4354,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
 
     ASTPtr base_ast = ast;
 
-    for (size_t i = 0; i < drop_queries_for_copies.size() + num_runs; ++i)
+    for (size_t i = 0; i < drops_of_copies.size() + num_runs; ++i)
     {
         if (CurrentMetrics::get(CurrentMetrics::IsServerShuttingDown))
         {
@@ -4272,12 +4375,12 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             break;
         }
 
-        const bool is_drop_of_copy = i < drop_queries_for_copies.size();
+        const bool is_drop_of_copy = i < drops_of_copies.size();
         ASTPtr fuzzed_ast;
         NameToNameMap fuzzed_query_params;
         if (is_drop_of_copy)
         {
-            fuzzed_ast = drop_queries_for_copies[i];
+            fuzzed_ast = drops_of_copies[i].query;
         }
         else
         {
@@ -4348,6 +4451,16 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         ContextMutablePtr fuzz_session_context;
         ContextMutablePtr fuzz_context;
 
+        /// Copies whose name was free before the query: a name collision or an `IF NOT EXISTS` no-op is not a copy.
+        struct NewCopy
+        {
+            FuzzedObjectName copy;
+            FuzzedObjectName original;
+            /// Its success does not show that it created the object: someone else may have, after the check.
+            bool if_not_exists;
+        };
+        std::vector<NewCopy> new_copies;
+
         /// Everything this iteration owes once the query is over, on either outcome: the fuzzer state
         /// it has to report the result to, and the transactions it has to release.
         auto finish_iteration = [&](bool succeeded)
@@ -4362,12 +4475,45 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                 auto [fuzzer, lock] = getGlobalASTFuzzer();
                 fuzzer->notifyQueryFailed(fuzzed_ast);
             }
+
+            /// Also after a failure: a `CREATE ... AS SELECT` that fails to fill its table, or a failed `PARALLEL WITH`, leaves copies.
+            for (const auto & new_copy : new_copies)
+            {
+                try
+                {
+                    if (auto object = tryGetObject(new_copy.copy, context))
+                        FuzzedCopies::instance().add(new_copy.original, {new_copy.copy, object, succeeded && !new_copy.if_not_exists});
+                }
+                catch (...) // Ok: an untracked copy is only left behind
+                {
+                }
+            }
         };
 
         try
         {
+            if (is_drop_of_copy)
+            {
+                auto & drop = drops_of_copies[i];
+                auto object = tryGetObject(drop.copy.name, context);
+                if (!object || object != drop.copy.object.lock())
+                {
+                    drop.done = true;
+                    continue;
+                }
+            }
+            else
+            {
+                forEachStatement(fuzzed_ast, [&](const ASTPtr & statement)
+                {
+                    if (auto copy = getFuzzedCopyCreatedBy(statement, context); copy && !tryGetObject(copy->first, context))
+                        new_copies.push_back({std::move(copy->first), std::move(copy->second), statement->as<ASTCreateQuery &>().if_not_exists});
+                });
+            }
+
             /// A copy was made by an internal `CREATE`, which needs no grant, so it is dropped with the same rights.
-            fuzz_session_context = Context::createCopy(is_drop_of_copy ? context->getGlobalContext() : context);
+            const bool privileged = is_drop_of_copy && drops_of_copies[i].copy.verified;
+            fuzz_session_context = Context::createCopy(privileged ? context->getGlobalContext() : context);
             fuzz_session_context->makeSessionContext();
             /// Like a real session context, it has no query context: the copied one leads to the seed query's session.
             fuzz_session_context->setQueryContext({});
@@ -4526,7 +4672,9 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             }
 
             finish_iteration(/*succeeded=*/true);
-            if (!is_drop_of_copy)
+            if (is_drop_of_copy)
+                drops_of_copies[i].done = true;
+            else
                 base_ast = fuzzed_ast;
         }
         catch (const Exception & e)
