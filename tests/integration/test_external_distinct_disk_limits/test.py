@@ -46,10 +46,12 @@ def user():
         node.query(f"DROP USER {name}")
 
 
-def spill_query(rows, remote=False):
+def spill_query(rows, remote=False, user=None):
     source = f"numbers({rows})"
     if remote:
-        source = f"remote('127.0.0.1', view(SELECT number FROM {source}))"
+        # The connection of the server to itself authenticates as the user of the query: as another
+        # user it would be refused.
+        source = f"remote('127.0.0.1', view(SELECT number FROM {source}), '{user}', '')"
     return f"SELECT DISTINCT number FROM {source} FORMAT Null"
 
 
@@ -72,7 +74,7 @@ def test_query_limit(remote, user):
         "max_parallel_replicas": 1,
     }
     error = node.query_and_get_error(
-        spill_query(262144, remote), settings=settings, user=user
+        spill_query(262144, remote, user), settings=settings, user=user
     )
     assert "Limit for temporary files size exceeded" in error
     assert "/ 65536 bytes" in error
@@ -99,7 +101,7 @@ def test_spill_below_limits(remote, user):
         "max_parallel_replicas": 1,
     }
     node.query(
-        spill_query(16384, remote),
+        spill_query(16384, remote, user),
         settings=settings,
         user=user,
         query_id=query_id,
