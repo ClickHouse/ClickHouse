@@ -12,6 +12,15 @@
 namespace DB
 {
 
+/// The character set of `SET NAMES` in a dump, if the byte `\` can be the second byte of one of its two-byte characters.
+enum class MySQLDumpCharset : uint8_t
+{
+    Other,
+    SJIS, /// sjis, cp932
+    Big5,
+    GBK, /// gbk, gb18030
+};
+
 class MySQLDumpRowInputFormat final : public IRowInputFormat
 {
 public:
@@ -36,6 +45,7 @@ private:
     /// 0 for a String column, N for a FixedString(N) column, under any Nullable / LowCardinality wrapper; empty otherwise.
     VectorWithMemoryTracking<std::optional<size_t>> string_column_sizes;
     PaddedPODArray<UInt8> quoted_value;
+    MySQLDumpCharset charset = MySQLDumpCharset::Other;
     const FormatSettings format_settings;
 };
 

@@ -54,5 +54,27 @@ $$);
 SELECT hex(s) FROM format(MySQLDump, 's String', concat($$INSERT INTO `t` VALUES ('$$, unhex('955C8EA6'), $$'),('$$, unhex('B35CA569'), $$');
 $$)) ORDER BY s;
 
+-- With SET NAMES sjis, cp932, big5, gbk or gb18030, a 0x5C that is the second byte of a character does not start \Z.
+SELECT hex(b) FROM format(MySQLDump, 'b String', concat(
+    $$/*!50503 SET NAMES sjis */;
+INSERT INTO `t` VALUES ('$$, unhex('955C5A'), $$');$$));
+
+SELECT id, hex(s), hex(l) FROM format(MySQLDump, 'id Int32, s String, l LowCardinality(String)', concat($$/*!50503 SET NAMES sjis */;
+INSERT INTO `t` VALUES (1,'$$, unhex('955C5A'), $$','$$, unhex('955C5A'), $$'),(2,'A\ZB','A\ZB'),(3,'$$, unhex('81955C5A'), $$','$$, unhex('81955C5A'), $$');
+$$)) ORDER BY id;
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET NAMES cp932;
+INSERT INTO `t` VALUES (1,'$$, unhex('955C5A'), $$');
+/*!40101 SET NAMES big5 */;
+INSERT INTO `t` VALUES (2,'$$, unhex('A45C5A'), $$');
+/*!40101 SET NAMES gb18030 */;
+INSERT INTO `t` VALUES (3,'$$, unhex('815C5A'), $$');
+/*!40101 SET NAMES utf8mb4 */;
+INSERT INTO `t` VALUES (4,'$$, unhex('955C5A'), $$');
+$$)) ORDER BY id;
+
+SELECT hex(s) FROM format(MySQLDump, 's String', concat($$INSERT INTO `t` VALUES ('$$, unhex('955C5A'), $$');
+$$));
+
 SELECT hex(f) FROM format(MySQLDump, 'f FixedString(3)', $$INSERT INTO `t` VALUES ('\Z\Z\Z\Z');
 $$); -- { serverError TOO_LARGE_STRING_SIZE }

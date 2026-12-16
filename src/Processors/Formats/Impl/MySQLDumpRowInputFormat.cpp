@@ -171,8 +171,36 @@ static void skipQuery(ReadBuffer & in)
     readUntilEndOfQuery(in);
 }
 
+/// Read the character set of `SET NAMES <charset>` after `SET`.
+static void tryReadSetNames(ReadBuffer & in, MySQLDumpCharset & charset)
+{
+    skipWhitespaceIfAny(in);
+    if (!checkStringCaseInsensitive("names", in) || in.eof() || !isWhitespaceASCII(*in.position()))
+        return;
 
-static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String * keyword_out = nullptr)
+    skipWhitespaceIfAny(in);
+    if (!in.eof() && (*in.position() == '\'' || *in.position() == '"' || *in.position() == '`'))
+        ++in.position();
+
+    String name;
+    while (!in.eof() && isWordCharASCII(*in.position()) && name.size() < 16)
+    {
+        name.push_back(toLowerIfAlphaASCII(*in.position()));
+        ++in.position();
+    }
+
+    if (name == "sjis" || name == "cp932")
+        charset = MySQLDumpCharset::SJIS;
+    else if (name == "big5")
+        charset = MySQLDumpCharset::Big5;
+    else if (name == "gbk" || name == "gb18030")
+        charset = MySQLDumpCharset::GBK;
+    else
+        charset = MySQLDumpCharset::Other;
+}
+
+static bool skipUntilRowStartedWithOneOfKeywords(
+    const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String * keyword_out = nullptr, MySQLDumpCharset * charset = nullptr)
 {
     while (true)
     {
@@ -182,7 +210,18 @@ static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTra
             return false;
 
         if (checkString("/*", in))
+        {
+            /// MySQL runs the statement in a versioned comment, e.g. `/*!40101 SET NAMES utf8mb4 */`.
+            if (charset && checkChar('!', in))
+            {
+                while (!in.eof() && isNumericASCII(*in.position()))
+                    ++in.position();
+                skipWhitespaceIfAny(in);
+                if (checkStringCaseInsensitive("set", in))
+                    tryReadSetNames(in, *charset);
+            }
             skipMultilineComment(in);
+        }
         else if (checkString("--", in))
             skipToNextLineOrEOF(in);
         else
@@ -198,6 +237,8 @@ static bool skipUntilRowStartedWithOneOfKeywords(const UnorderedSetWithMemoryTra
                 /// Note that position in the buffer is located after keyword.
                 return true;
             }
+            if (charset && keyword == "set")
+                tryReadSetNames(in, *charset);
             skipQuery(in);
         }
     }
@@ -350,7 +391,8 @@ static void tryReadColumnNames(ReadBuffer & in, Names * column_names)
     assertChar(')', in);
 }
 
-static MySQLQueryType skipToInsertOrCreateQuery(String & table_name, ReadBuffer & in, bool skip_create_query = false)
+static MySQLQueryType skipToInsertOrCreateQuery(
+    String & table_name, ReadBuffer & in, bool skip_create_query = false, MySQLDumpCharset * charset = nullptr)
 {
     String current_table_name;
     String keyword;
@@ -362,7 +404,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(String & table_name, ReadBuffer 
 
     do
     {
-        if (!skipUntilRowStartedWithOneOfKeywords(keywords, in, &keyword))
+        if (!skipUntilRowStartedWithOneOfKeywords(keywords, in, &keyword, charset))
             return MySQLQueryType::NONE;
 
         skipWhitespaceIfAny(in);
@@ -393,9 +435,9 @@ static MySQLQueryType skipToInsertOrCreateQuery(String & table_name, ReadBuffer 
     return type;
 }
 
-static bool skipToInsertQuery(String & table_name, ReadBuffer & in)
+static bool skipToInsertQuery(String & table_name, ReadBuffer & in, MySQLDumpCharset * charset = nullptr)
 {
-    return skipToInsertOrCreateQuery(table_name, in, true) != MySQLQueryType::NONE;
+    return skipToInsertOrCreateQuery(table_name, in, true, charset) != MySQLQueryType::NONE;
 }
 
 static void skipToDataInInsertQuery(ReadBuffer & in, Names * column_names = nullptr)
@@ -458,9 +500,35 @@ static void skipBinaryIntroducerIfAny(ReadBuffer & in)
         skipWhitespaceIfAny(in);
 }
 
-/// Read a quoted string as raw bytes, with `\Z` for the byte 0x1A, which mysqldump writes. The other escapes are those of
-/// ClickHouse's quoted strings, except in a BIT value, where an escape is one character and an unknown one is that character, as in MySQL.
-static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value)
+/// The byte ranges of MySQL's `ismbchar` for a two-byte character.
+static bool isLeadByte(MySQLDumpCharset charset, UInt8 c)
+{
+    switch (charset)
+    {
+        case MySQLDumpCharset::SJIS: return (c >= 0x81 && c <= 0x9F) || (c >= 0xE0 && c <= 0xFC);
+        case MySQLDumpCharset::Big5: return c >= 0xA1 && c <= 0xF9;
+        case MySQLDumpCharset::GBK: return c >= 0x81 && c <= 0xFE;
+        case MySQLDumpCharset::Other: break;
+    }
+    return false;
+}
+
+static bool isTrailByte(MySQLDumpCharset charset, UInt8 c)
+{
+    switch (charset)
+    {
+        case MySQLDumpCharset::SJIS: return (c >= 0x40 && c <= 0x7E) || (c >= 0x80 && c <= 0xFC);
+        case MySQLDumpCharset::Big5: return (c >= 0x40 && c <= 0x7E) || (c >= 0xA1 && c <= 0xFE);
+        case MySQLDumpCharset::GBK: return (c >= 0x40 && c <= 0x7E) || (c >= 0x80 && c <= 0xFE);
+        case MySQLDumpCharset::Other: break;
+    }
+    return false;
+}
+
+/// Read a quoted string as raw bytes, with `\Z` for the byte 0x1A, which mysqldump writes, unless its `\` is the second byte of a
+/// character in `charset`. The other escapes are those of ClickHouse's quoted strings, except in a BIT value, where an escape is
+/// one character and an unknown one is that character, as in MySQL.
+static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value, MySQLDumpCharset charset = MySQLDumpCharset::Other)
 {
     const size_t start = bytes.size();
     auto check_size = [&](size_t size)
@@ -469,11 +537,21 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
             throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
     };
 
+    /// Whether the last byte read is the first byte of a two-byte character in `charset`.
+    bool after_lead_byte = false;
     assertChar('\'', in);
     while (!in.eof())
     {
         char * pos = find_first_symbols<'\\', '\''>(in.position(), in.buffer().end());
         check_size(bytes.size() + (pos - in.position()));
+        if (charset != MySQLDumpCharset::Other)
+        {
+            for (const char * byte = in.position(); byte != pos; ++byte)
+            {
+                const auto c = static_cast<UInt8>(*byte);
+                after_lead_byte = !(after_lead_byte && isTrailByte(charset, c)) && isLeadByte(charset, c);
+            }
+        }
         bytes.insert(in.position(), pos);
         in.position() = pos;
         if (pos == in.buffer().end())
@@ -486,6 +564,7 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
                 return;
             bytes.push_back('\'');
             ++in.position();
+            after_lead_byte = false;
         }
         else if (is_bit_value)
         {
@@ -497,14 +576,16 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         }
         else
         {
+            const bool is_trail_byte = after_lead_byte && isTrailByte(charset, '\\');
             const size_t escape_start = bytes.size();
             parseComplexEscapeSequenceInto(bytes, in);
             /// ClickHouse keeps the backslash of `\Z`.
-            if (bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
+            if (!is_trail_byte && bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
             {
                 bytes.pop_back();
                 bytes.back() = '\x1A';
             }
+            after_lead_byte = false;
         }
         check_size(bytes.size());
     }
@@ -513,7 +594,7 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
     throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
 }
 
-static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name)
+static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, MySQLDumpCharset * charset = nullptr)
 {
     skipWhitespaceIfAny(in);
     if (!in.eof() && *in.position() == ';')
@@ -521,12 +602,12 @@ static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name)
         /// ';' means end of INSERT query, skip until data from
         /// next INSERT query into the same table or until EOF.
         ++in.position();
-        if (skipToInsertQuery(table_name, in))
+        if (skipToInsertQuery(table_name, in, charset))
             skipToDataInInsertQuery(in);
     }
 }
 
-static void skipEndOfRow(ReadBuffer & in, String & table_name)
+static void skipEndOfRow(ReadBuffer & in, String & table_name, MySQLDumpCharset * charset = nullptr)
 {
     skipWhitespaceIfAny(in);
     assertChar(')', in);
@@ -535,7 +616,7 @@ static void skipEndOfRow(ReadBuffer & in, String & table_name)
     if (!in.eof() && *in.position() == ',')
         ++in.position();
 
-    skipEndOfInsertQueryIfNeeded(in, table_name);
+    skipEndOfInsertQueryIfNeeded(in, table_name, charset);
 }
 
 /// Poco decodes every invalid UTF-8 sequence to the same code point, so a name that is not valid UTF-8 is compared ignoring ASCII case only.
@@ -553,9 +634,10 @@ static void readFirstCreateAndInsertQueries(
     NamesAndTypesList & structure_from_create,
     Names & column_names,
     const BlockNameMap * header_names = nullptr,
-    NameSet * bit_columns = nullptr)
+    NameSet * bit_columns = nullptr,
+    MySQLDumpCharset * charset = nullptr)
 {
-    auto type = skipToInsertOrCreateQuery(table_name, in);
+    auto type = skipToInsertOrCreateQuery(table_name, in, false, charset);
     bool insert_query_present = type == MySQLQueryType::INSERT;
     if (type == MySQLQueryType::CREATE)
     {
@@ -564,7 +646,7 @@ static void readFirstCreateAndInsertQueries(
         /// so the next query must not be skipped: it can be the first INSERT query.
         if (tryToExtractStructureFromCreateQuery(in, structure_from_create, bit_columns))
             column_names = structure_from_create.getNames();
-        insert_query_present = skipToInsertQuery(table_name, in);
+        insert_query_present = skipToInsertQuery(table_name, in, charset);
     }
 
     if (!insert_query_present)
@@ -600,7 +682,7 @@ void MySQLDumpRowInputFormat::readPrefix()
     NamesAndTypesList structure_from_create;
     Names column_names;
     NameSet bit_columns;
-    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names, &column_indexes_by_names, &bit_columns);
+    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names, &column_indexes_by_names, &bit_columns, &charset);
 
     if (!column_names.empty() && format_settings.mysql_dump.map_column_names)
         column_mapping->addColumns(column_names, column_indexes_by_names, format_settings);
@@ -637,7 +719,7 @@ bool MySQLDumpRowInputFormat::readRow(MutableColumns & columns, RowReadExtension
         else
             skipField();
     }
-    skipEndOfRow(*in, table_name);
+    skipEndOfRow(*in, table_name, &charset);
 
     column_mapping->insertDefaultsForNotSeenColumns(columns, types, ext.read_columns);
 
@@ -654,7 +736,7 @@ size_t MySQLDumpRowInputFormat::countRows(size_t max_block_size)
     while (!in->eof() && num_rows < max_block_size)
     {
         ValuesBlockInputFormat::skipToNextRow(in, 1, 0);
-        skipEndOfInsertQueryIfNeeded(*in, table_name);
+        skipEndOfInsertQueryIfNeeded(*in, table_name, &charset);
         ++num_rows;
     }
 
@@ -697,7 +779,7 @@ void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_st
     if (auto * low_cardinality_column = typeid_cast<ColumnLowCardinality *>(&column))
     {
         PaddedPODArray<UInt8> value;
-        readQuotedBytes(*in, value, /*is_bit_value=*/ false);
+        readQuotedBytes(*in, value, /*is_bit_value=*/ false, charset);
         if (fixed_string_size)
             SerializationFixedString::alignStringLength(fixed_string_size, value, 0);
         low_cardinality_column->insertData(reinterpret_cast<const char *>(value.data()), value.size());
@@ -711,7 +793,7 @@ void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_st
     const size_t old_size = chars.size();
     try
     {
-        readQuotedBytes(*in, chars, /*is_bit_value=*/ false);
+        readQuotedBytes(*in, chars, /*is_bit_value=*/ false, charset);
         if (fixed_string_size)
             SerializationFixedString::alignStringLength(fixed_string_size, chars, old_size);
     }
