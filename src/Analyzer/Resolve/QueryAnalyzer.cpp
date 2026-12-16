@@ -30,6 +30,7 @@
 #include <Analyzer/WindowNode.h>
 
 #include <Analyzer/Resolve/CorrelatedColumnsCollector.h>
+#include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 #include <Analyzer/Resolve/IdentifierResolver.h>
 #include <Analyzer/Resolve/IdentifierResolveScope.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
@@ -5424,6 +5425,45 @@ bool QueryAnalyzer::expandMatchersInsideProjectionExpression(QueryTreeNodePtr & 
             arguments_order = std::move(order->first);
             arguments_may_be_unreachable = std::move(order->second);
         }
+    }
+
+    /** `resolveFunction` rewrites some arguments to lambdas before resolving them, see `FunctionCompositionRewrite.h`:
+      * a composition `f | g` in any position, and the first argument of a higher-order function with free placeholders,
+      * as `tuple(_1, _1.*)` in `arrayMap(tuple(_1, _1.*), arr)`. The matchers of such an argument belong to the body
+      * of the lambda, as for an explicit lambda, so the argument is kept as it is. The conditions are the same
+      * as in `resolveFunction`.
+      */
+    {
+        std::vector<bool> becomes_lambda(arguments.size(), false);
+        for (size_t i = 0; i < arguments.size(); ++i)
+            becomes_lambda[i] = isFunctionComposition(*arguments[i]);
+
+        if (arguments.size() >= 2 && arguments[0]->getNodeType() != QueryTreeNodeType::LAMBDA && !becomes_lambda[0])
+        {
+            IsHigherOrderFunction is_higher_order_function = [&](const String & name)
+            {
+                auto resolver = FunctionFactory::instance().tryGet(name, scope.context);
+                return resolver && resolver->isHigherOrderFunction();
+            };
+
+            if (is_higher_order_function(function_node->getFunctionName()))
+            {
+                auto placeholder_names = collectFreePlaceholderNames(arguments[0], is_higher_order_function);
+                bool any_placeholder_resolves = false;
+                for (const auto & placeholder_name : placeholder_names)
+                {
+                    if (scope.hasFunctionAlias(placeholder_name)
+                        || tryResolveIdentifier({Identifier{placeholder_name}, IdentifierLookupContext::EXPRESSION}, scope, {}).isResolved())
+                    {
+                        any_placeholder_resolves = true;
+                        break;
+                    }
+                }
+                becomes_lambda[0] = !placeholder_names.empty() && !any_placeholder_resolves;
+            }
+        }
+
+        std::erase_if(arguments_order, [&](size_t i) { return becomes_lambda[i]; });
     }
 
     auto expand_matchers_in_node = [&](QueryTreeNodePtr & list_node, bool drops_unqualified, QueryTreeNodes & expanded_nodes)
