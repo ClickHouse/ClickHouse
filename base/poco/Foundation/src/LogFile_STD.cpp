@@ -108,8 +108,9 @@ UInt64 LogFileImpl::sizeImpl() const
 {
 	/// From the descriptor, not from a count of what was written: the file may have been truncated by someone else.
 	Int64 pos = _file.position();
+	/// A pipe or a terminal has no position and cannot be rotated: it never reaches the rotation size.
 	if (pos == -1)
-		return static_cast<UInt64>(-1);
+		return _buffer.size();
 	return static_cast<UInt64>(pos) + _buffer.size();
 }
 
