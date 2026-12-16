@@ -479,6 +479,14 @@ def test_invalid_auth_header_format(started_cluster):
 
 
 
+# This branch cannot create a catalog table without engine arguments.
+def iceberg_engine(namespace):
+    return (
+        f"IcebergS3('http://minio1:9001/warehouse-rest/{namespace}/events/', "
+        f"'{minio_access_key}', '{minio_secret_key}')"
+    )
+
+
 @pytest.fixture
 def commit_response_proxy(started_cluster):
     node = started_cluster.instances["node1"]
@@ -559,7 +567,7 @@ def test_preserves_files_after_lost_commit_response(
     try:
         partition = "PARTITION BY id" if operation == "drop_partition" else ""
         node.query(
-            f"CREATE TABLE {table_name} (id Int32) ENGINE = Iceberg {partition}",
+            f"CREATE TABLE {table_name} (id Int32) ENGINE = {iceberg_engine(namespace)} {partition}",
             settings=settings,
         )
         node.query(f"INSERT INTO {table_name} VALUES (1)", settings=settings)
@@ -700,7 +708,10 @@ def test_insert_retries_before_commit(started_cluster, commit_response_proxy):
         settings={"allow_database_iceberg": 1},
     )
     try:
-        node.query(f"CREATE TABLE {table_name} (id Int32) ENGINE = Iceberg", settings=settings)
+        node.query(
+            f"CREATE TABLE {table_name} (id Int32) ENGINE = {iceberg_engine(namespace)}",
+            settings=settings,
+        )
         node.query(f"INSERT INTO {table_name} VALUES (1)", settings=settings)
         requests.post(
             f"{control_url}/arm",
@@ -751,7 +762,8 @@ def test_insert_cleans_files_after_rejected_commit(started_cluster, commit_respo
     insert = None
     try:
         node.query(
-            f"CREATE TABLE {table_name} (id Int32) ENGINE = Iceberg", settings=settings
+            f"CREATE TABLE {table_name} (id Int32) ENGINE = {iceberg_engine(namespace)}",
+            settings=settings,
         )
         node.query(f"INSERT INTO {table_name} VALUES (1)", settings=settings)
         baseline = catalog.load_table(identifier)
