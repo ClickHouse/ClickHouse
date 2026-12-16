@@ -84,6 +84,43 @@ INSERT INTO t_dot_first VALUES (1, [5, 6, 7], 9, [1, 2], [3, 4]);
 ALTER TABLE t_dot_first DROP COLUMN n;
 SELECT * FROM t_dot_first;
 
+-- a group with an ALIAS first member: the mutation drops only the stored members, so the scalar `n.s` (a sorting key) keeps its values
+CREATE TABLE t_alias_key (p UInt8, `n.a` Array(UInt32) ALIAS [1], x UInt8, `n.b` Array(UInt32), y UInt8, `n.s` UInt32) ENGINE = MergeTree ORDER BY `n.s`
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_alias_key VALUES (1, 9, [5, 6], 8, 17);
+ALTER TABLE t_alias_key DROP COLUMN n;
+SELECT * FROM t_alias_key;
+
+-- the same for CLEAR COLUMN
+CREATE TABLE t_alias_clear (p UInt8, `n.a` Array(UInt32) ALIAS [1], x UInt8, `n.b` Array(UInt32), y UInt8, `n.s` UInt32) ENGINE = MergeTree ORDER BY `n.s`
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_alias_clear VALUES (1, 9, [5, 6], 8, 17);
+ALTER TABLE t_alias_clear CLEAR COLUMN n;
+SELECT * FROM t_alias_clear;
+
+-- DROP COLUMN IF EXISTS of a group removes the group from the metadata too
+CREATE TABLE t_if_exists (p UInt8, `n.a` Array(UInt32) ALIAS [1], x UInt8, `n.b` Array(UInt32)) ENGINE = MergeTree ORDER BY p
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_if_exists VALUES (1, 9, [5, 6]);
+ALTER TABLE t_if_exists DROP COLUMN IF EXISTS n;
+SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_if_exists' ORDER BY position);
+SELECT * FROM t_if_exists;
+
+CREATE TABLE t_if_exists_adjacent (p UInt8, n Nested(a UInt32, b UInt32)) ENGINE = MergeTree ORDER BY p
+SETTINGS min_bytes_for_wide_part = '10G', min_rows_for_wide_part = 1000000000;
+INSERT INTO t_if_exists_adjacent VALUES (1, [1, 2], [5, 6]);
+ALTER TABLE t_if_exists_adjacent DROP COLUMN IF EXISTS n;
+SELECT groupArray(name) FROM (SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_if_exists_adjacent' ORDER BY position);
+SELECT * FROM t_if_exists_adjacent;
+
+-- a member dropped and added again by the same ALTER reads no old data on a wide part
+CREATE TABLE t_readd (p UInt8, n Nested(a UInt32, b UInt32), x UInt8) ENGINE = MergeTree ORDER BY p
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+ALTER TABLE t_readd ADD COLUMN n.c Array(UInt32);
+INSERT INTO t_readd VALUES (1, [1, 2], [3, 4], 9, [5, 6]);
+ALTER TABLE t_readd DROP COLUMN n, ADD COLUMN n.c Array(UInt32);
+SELECT * FROM t_readd;
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_clear;
@@ -95,3 +132,8 @@ DROP TABLE t_alias;
 DROP TABLE t_scalar;
 DROP TABLE t_dot;
 DROP TABLE t_dot_first;
+DROP TABLE t_alias_key;
+DROP TABLE t_alias_clear;
+DROP TABLE t_if_exists;
+DROP TABLE t_if_exists_adjacent;
+DROP TABLE t_readd;

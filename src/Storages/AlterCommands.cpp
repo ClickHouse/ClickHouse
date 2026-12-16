@@ -880,7 +880,8 @@ void AlterCommand::apply(
         /// Otherwise just clear data on disk
         if (!clear && !partition)
         {
-            if (should_skip_column_operation(column_name))
+            /// With shared offsets `n` names the group of `n.*` columns, as in `prepare` and `validate`.
+            if (should_skip_column_operation(column_name) && !(share_nested_offsets && metadata.columns.hasNested(column_name)))
                 return;
             metadata.columns.remove(column_name);
         }
@@ -2851,9 +2852,33 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     MutationCommands result;
     for (const auto & alter_cmd : *this)
     {
+        /// A part's column `n.x` is dropped by a mutation that drops `n`, also when `n.x` is not a member of the group,
+        /// so the DROP or CLEAR of a Nested group names its stored members.
+        Names group_members;
+        if (alter_cmd.type == AlterCommand::DROP_COLUMN && share_nested_offsets && !alter_cmd.isClearOfBlockColumns(metadata)
+            && !metadata.columns.has(alter_cmd.column_name))
+        {
+            for (const auto & member : metadata.columns.getNested(alter_cmd.column_name))
+                if (metadata.columns.hasPhysical(member.name))
+                    group_members.push_back(member.name);
+        }
+
         if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
         {
-            result.push_back(*mutation_cmd);
+            if (group_members.empty())
+                result.push_back(*mutation_cmd);
+
+            for (const auto & member : group_members)
+            {
+                MutationCommand member_cmd = *mutation_cmd;
+                member_cmd.column_name = member;
+                {
+                    auto member_ast = member_cmd.mutateAst();
+                    member_ast->IAST::replace(member_ast->column, make_intrusive<ASTIdentifier>(member));
+                    member_ast.commit();
+                }
+                result.push_back(std::move(member_cmd));
+            }
         }
         else if (with_alters)
         {
