@@ -16,9 +16,9 @@
 0
 0
 --- a table of version 0 is stored without the setting, as the servers before the setting wrote it ---
-
-	1
-
+0
+0	1
+0
 time_series
 1
 --- a stored definition without the setting is formatted as version 0 ---
