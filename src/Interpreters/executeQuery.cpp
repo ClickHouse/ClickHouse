@@ -860,6 +860,20 @@ static void usedQuotaProfileEvents(
         /* check_exceeded = */ false);
 }
 
+/// Charges a query against the quota when it starts: counts it in `queries` and in `query_kind` (`query_selects` or
+/// `query_inserts`, if set), checks that neither these counters, nor `errors`, nor the quotas over profile events are
+/// exceeded, and tracks the per-normalized-query-hash limits. `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH`
+/// keyed quotas it charges the per-hash intervals, otherwise the shared session intervals, so this covers all key types.
+static void chargeQueryStartAgainstQuota(const EnabledQuota & quota, UInt64 normalized_query_hash, std::optional<QuotaType> query_kind)
+{
+    if (query_kind)
+        quota.usedForQuery(normalized_query_hash, *query_kind, 1);
+    quota.usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
+    quota.usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
+    quota.checkExceededProfileEvents(normalized_query_hash);
+    quota.usedPerNormalizedHash(normalized_query_hash);
+}
+
 /// Whether a query exempt from quotas (see `IInterpreter::ignoreQuota`) is charged against the quotas over profile events all the
 /// same, because a scalar subquery not exempt from quotas has been executed while it was analyzed, in its thread group (see
 /// `QueryStatus::executed_non_exempt_scalar_subquery`). The predefined counters of such a subquery are charged by its own pipeline.
@@ -3521,15 +3535,7 @@ static BlockIO executeQueryImpl(
             if (quota)
             {
                 quota_checked = true;
-                /// Each governing quota is accounted appropriately: NORMALIZED_QUERY_HASH quotas
-                /// track against per-hash intervals, the rest against shared session intervals.
-                quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
-                quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
-                quota->checkExceededProfileEvents(normalized_query_hash);
-
-                /// Track per-normalized-query-hash quota limits (works for all key types).
-                quota->usedPerNormalizedHash(normalized_query_hash);
+                chargeQueryStartAgainstQuota(*quota, normalized_query_hash, QuotaType::QUERY_INSERTS);
             }
 
             /// Invoke HTTP 100-Continue callback after async insert quota checks are completed
@@ -3673,19 +3679,22 @@ static BlockIO executeQueryImpl(
                         quota_ignored = reader->entryIgnoresQuota();
 
                         /// A result read from the query result cache is charged against the quota like the same `SELECT`
-                        /// executed without the cache. Only `SELECT` queries can use the cache, so a hit is a select query.
-                        /// Since `quota` is set, the pipeline also charges the result rows and bytes and the execution time
-                        /// (see `setLimitsAndQuota`), and the quotas over profile events are charged at the end of the query.
-                        if (!quota_ignored && !quota_checked)
+                        /// executed without the cache. Only `SELECT` queries can use the cache, so a hit is a select query
+                        /// (and never an asynchronous insert, which charges the quota above). Since `quota` is set, the
+                        /// pipeline also charges the result rows and bytes and the execution time (see `setLimitsAndQuota`),
+                        /// and the quotas over profile events are charged at the end of the query.
+                        ///
+                        /// A hit reads no tables, so it is not charged `read_rows` and `read_bytes`. But a user who has
+                        /// exhausted them is rejected, as the same query executed without the cache would be on its first
+                        /// read, instead of being served cached results.
+                        if (!quota_ignored)
                         {
                             quota = context->getQuota();
                             if (quota)
                             {
-                                quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_SELECTS, 1);
-                                quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                                quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
-                                quota->checkExceededProfileEvents(normalized_query_hash);
-                                quota->usedPerNormalizedHash(normalized_query_hash);
+                                chargeQueryStartAgainstQuota(*quota, normalized_query_hash, QuotaType::QUERY_SELECTS);
+                                quota->checkExceededForQuery(normalized_query_hash, QuotaType::READ_ROWS);
+                                quota->checkExceededForQuery(normalized_query_hash, QuotaType::READ_BYTES);
                             }
                         }
 
@@ -3806,19 +3815,12 @@ static BlockIO executeQueryImpl(
                             || out_ast->as<ASTSelectWithUnionQuery>()
                             || is_executable_analyze;
 
-                        /// `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH` keyed
-                        /// quotas it charges the per-hash intervals, otherwise the shared session
-                        /// intervals. So a single set of calls covers all key types.
+                        std::optional<QuotaType> query_kind;
                         if (charge_as_select)
-                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_SELECTS, 1);
+                            query_kind = QuotaType::QUERY_SELECTS;
                         else if (out_ast->as<ASTInsertQuery>())
-                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
-                        quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                        quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
-                        quota->checkExceededProfileEvents(normalized_query_hash);
-
-                        /// Track per-normalized-query-hash quota limits (works for all key types).
-                        quota->usedPerNormalizedHash(normalized_query_hash);
+                            query_kind = QuotaType::QUERY_INSERTS;
+                        chargeQueryStartAgainstQuota(*quota, normalized_query_hash, query_kind);
                     }
                 }
 
