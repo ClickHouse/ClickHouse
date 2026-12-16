@@ -78,10 +78,14 @@ namespace ErrorCodes
 namespace
 {
 
+bool isPlainKeyCharacter(char c)
+{
+    return isWordCharASCII(c) || c == '-' || c == '@' || c == '%';
+}
+
 bool isPlainKey(std::string_view key)
 {
-    return !key.empty() && !isWhitespaceASCII(key.front()) && !isWhitespaceASCII(key.back())
-        && !key.contains('\\') && !key.contains('*');
+    return !key.empty() && std::ranges::all_of(key, isPlainKeyCharacter);
 }
 
 bool hasOnlyPlainKeys(std::string_view path)
