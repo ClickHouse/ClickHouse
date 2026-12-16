@@ -134,6 +134,28 @@ public:
         need_collect_object_configs = true;
     }
 
+    /// Removes the repository without collecting the configuration, and returns the names of the objects it defined.
+    /// Returns nothing and removes nothing if the configuration has a name defined twice: then it must be collected again.
+    std::optional<Strings> removeConfigRepositoryWithoutCollecting(Repository * repository)
+    {
+        std::lock_guard lock{mutex};
+        if (!object_configs || object_configs->has_duplicate_names)
+            return {};
+
+        auto it = repositories.find(repository);
+        if (it == repositories.end())
+            return Strings{};
+
+        Strings names;
+        for (const auto & file_info : it->second.files | boost::adaptors::map_values)
+            for (const auto & object_name : file_info.objects | boost::adaptors::map_keys)
+                names.push_back(object_name);
+
+        repositories.erase(it);
+        need_collect_object_configs = true;
+        return names;
+    }
+
     void setConfigSettings(const ExternalLoaderConfigSettings & settings_)
     {
         std::lock_guard lock{mutex};
@@ -144,6 +166,8 @@ public:
     {
         std::unordered_map<String /* object's name */, std::shared_ptr<const ObjectConfig>> configs_by_name;
         size_t counter = 0;
+        /// An object name is defined more than once; the first definition found is used.
+        bool has_duplicate_names = false;
     };
 
     using ObjectConfigsPtr = std::shared_ptr<const ObjectConfigs>;
@@ -370,6 +394,7 @@ private:
                     }
                     else
                     {
+                        new_configs->has_duplicate_names = true;
                         const auto & already_added = already_added_it->second;
                         if (!already_added->from_temp_repository && !repository->isTemporary())
                         {
@@ -526,13 +551,7 @@ public:
         for (const auto & [name, _] : removed)
         {
             if (auto it = infos.find(name); it != infos.end())
-            {
-                auto & info = it->second;
-                if (info.loaded() || info.isLoading())
-                    LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", name);
-                cancelLoading(info);
-                infos.erase(it);
-            }
+                removeInfo(it);
         }
 
         /// Assigned only after the changes are applied, so a call that threw is not skipped when retried.
@@ -542,6 +561,31 @@ public:
         /// or maybe we have just removed object which were been loaded,
         /// so we should notify `event` to recheck conditions in load() and loadAll() now.
         event.notify_all();
+    }
+
+    /// Removes the objects of a repository. `remove_repository` removes it from the reader and returns the names of its
+    /// objects, or nothing if the whole configuration must be applied again instead: then returns false.
+    bool removeObjects(const std::function<std::optional<Strings>()> & remove_repository)
+    {
+        /// Destroyed after `mutex` and `config_mutex` are unlocked.
+        std::vector<LoadableMutablePtr> removed_objects;
+        std::lock_guard config_lock{config_mutex};
+        auto names = remove_repository();
+        if (!names)
+            return false;
+        removed_objects.reserve(names->size());
+
+        std::lock_guard lock{mutex};
+        for (const auto & name : *names)
+        {
+            if (auto it = infos.find(name); it != infos.end())
+            {
+                removed_objects.push_back(it->second.object);
+                removeInfo(it);
+            }
+        }
+        event.notify_all();
+        return true;
     }
 
     /// Sets whether all the objects from the configuration should be always loaded (even if they aren't used).
@@ -1125,6 +1169,16 @@ private:
         info.loading_end_time = std::chrono::system_clock::now();
     }
 
+    /// Stops the loading of the object and forgets it. Allocates nothing except logging.
+    void removeInfo(std::unordered_map<String, Info>::iterator it)
+    {
+        auto & info = it->second;
+        if (info.loaded() || info.isLoading())
+            LOG_TRACE(log, "Unloading '{}' because its configuration has been removed or detached", info.name);
+        cancelLoading(info);
+        infos.erase(it);
+    }
+
     /// Returns a thread-local set of object names currently being loaded by the current thread.
     /// Used to detect circular dependencies that would cause a deadlock.
     static std::unordered_set<String> & objects_being_loaded_by_current_thread()
@@ -1532,6 +1586,9 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
+        if (loading_dispatcher->removeObjects([&] { return config_files_reader->removeConfigRepositoryWithoutCollecting(ptr); }))
+            return;
+
         loading_dispatcher->setConfiguration([&]
         {
             config_files_reader->removeConfigRepository(ptr);
