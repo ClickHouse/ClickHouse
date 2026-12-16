@@ -548,7 +548,14 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
         if (!is_ready_in_memory(*set) || set->limits != first.limits || set->transform_null_in != first.transform_null_in)
             return {};
         if (set->spill_settings.tmp_data)
-            tighten_limit(max_result_bytes, set->spill_settings.max_bytes_before_external_set);
+        {
+            /// The private copy cannot spill when query memory grows later. Keep it
+            /// below the same minimum run size that excludes each source from spilling.
+            const size_t min_run_bytes = DiskSetBuilder::getMinBytesInRun(set->spill_settings.max_bytes_before_external_set);
+            if (min_run_bytes <= 1)
+                return {};
+            tighten_limit(max_result_bytes, min_run_bytes - 1);
+        }
         if (expected_type == Type::EMPTY)
         {
             expected_type = set->data->type;

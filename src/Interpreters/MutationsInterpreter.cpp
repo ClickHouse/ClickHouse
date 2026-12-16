@@ -5,12 +5,15 @@
 #include <Common/FailPoint.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/SipHash.h>
+#include <Core/Defines.h>
 #include <Core/UUID.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeSet.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/ExpressionActions.h>
@@ -446,7 +449,8 @@ std::optional<ParsedRowMaskInOperands> parseRowMaskInOperands(
 bool tryUniteRowMaskPrecheckSets(
     QueryPlan & plan, const QueryTreeNodePtr & query_tree, const PlannerContext & planner_context,
     const MergeTreeData::DataPartPtr & source_part, const StorageMetadataPtr & metadata_snapshot,
-    const ContextPtr & context, size_t max_input_rows, size_t max_input_bytes)
+    const ContextPtr & context, size_t max_input_rows, size_t max_input_bytes,
+    const std::function<void(const Progress &)> & check_operation_is_not_cancelled)
 {
     const auto & query_settings = context->getSettingsRef();
     if (max_input_rows < 2 || !max_input_bytes || !source_part || !metadata_snapshot || query_settings[Setting::make_distributed_plan])
@@ -546,7 +550,10 @@ bool tryUniteRowMaskPrecheckSets(
 
         const auto rows = literal->getInputRowCount();
         const auto set_rows = literal->get()->getTotalRowCount();
-        if (rows > max_input_rows - input_rows || set_rows > max_input_rows - unique_rows || input_rows + rows > max_input_bytes / first_in->key_bytes)
+        /// `getKeyColumns` materializes an entire literal. Bound the work between cancellation
+        /// checks even when the configured window is much larger than a block.
+        if (rows > DEFAULT_BLOCK_SIZE || rows > max_input_rows - input_rows || set_rows > max_input_rows - unique_rows
+            || input_rows + rows > max_input_bytes / first_in->key_bytes)
             return false;
         input_rows += rows;
         unique_rows += set_rows;
@@ -609,10 +616,12 @@ bool tryUniteRowMaskPrecheckSets(
     union_set->fillSetElements();
     for (const auto * literal : literal_sets)
     {
+        check_operation_is_not_cancelled(Progress{});
         auto cols = literal->getKeyColumns();
         if (!cols.empty() && !cols.front()->empty())
             union_set->insertFromColumns(cols);
     }
+    check_operation_is_not_cancelled(Progress{});
     union_set->finishInsert();
 
     if ((max_rows_in_set && union_set->getTotalRowCount() > max_rows_in_set)
@@ -836,7 +845,8 @@ IsStorageTouched isStorageTouchedByMutations(
             if (unite_row_mask_sets)
                 united_precheck = tryUniteRowMaskPrecheckSets(
                     interpreter.getQueryPlan(), select_query_tree, *interpreter.getPlanner().getPlannerContext(),
-                    source_part, metadata_snapshot, context, max_row_mask_set_union_source_rows, max_row_mask_set_union_source_key_bytes);
+                    source_part, metadata_snapshot, context, max_row_mask_set_union_source_rows, max_row_mask_set_union_source_key_bytes,
+                    check_operation_is_not_cancelled);
         });
     if (united_precheck)
         ProfileEvents::increment(ProfileEvents::RowMaskTypedSetUnionPrechecks);
@@ -3434,6 +3444,23 @@ bool hasExactNonConstColumn(const Block & header, std::string_view name, const D
     return col && Set::sameExactKeyType(col->type, type) && (!col->column || !isColumnConst(*col->column));
 }
 
+/// A one-column `Tuple` set casts the whole probe, matching named fields by name.
+/// Positional type equality alone does not rule out a throwing cast. Moving `IN`
+/// behind a guard or into a branch of `if` could then suppress the exception.
+bool canReorderRowMaskTupleProbe(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    const auto * from = typeid_cast<const DataTypeTuple *>(lhs.get());
+    const auto * to = typeid_cast<const DataTypeTuple *>(rhs.get());
+    if (!from || !to || from->getElements().size() != to->getElements().size())
+        return false;
+
+    const auto positions = getTupleCastElementPositions(*from, *to);
+    for (size_t i = 0; i < positions.size(); ++i)
+        if (!positions[i] || !Set::sameExactKeyType(from->getElements()[*positions[i]], to->getElements()[i]))
+            return false;
+    return true;
+}
+
 std::optional<ActionsDAG> buildRowMaskWindowUnionPlan(
     const Block & input_header, const Block & output_header, const VectorWithMemoryTracking<RowMaskReadySetGroup> & groups,
     const FunctionOverloadResolverPtr & and_resolver, const FunctionOverloadResolverPtr & if_resolver,
@@ -3481,7 +3508,10 @@ std::optional<ActionsDAG> buildRowMaskWindowUnionPlan(
             const size_t rows = set->getTotalRowCount();
             remaining_rows -= rows;
             remaining_bytes -= rows * group.key_bytes;
-            auto & dst = split[group.key_header.size() >= 2 && set->getDataTypes().size() == 1 ? 1 : 0];
+            const bool tuple_set = group.key_header.size() >= 2 && set->getDataTypes().size() == 1;
+            if (tuple_set && !canReorderRowMaskTupleProbe(group.lhs_type, set->getDataTypes().front()))
+                return {};
+            auto & dst = split[tuple_set ? 1 : 0];
             dst.rows += rows;
             dst.sets.push_back(std::move(set));
         }

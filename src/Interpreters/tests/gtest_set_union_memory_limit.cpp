@@ -22,6 +22,7 @@
 #include <array>
 #include <exception>
 #include <memory>
+#include <span>
 #include <thread>
 
 using namespace DB;
@@ -176,6 +177,18 @@ TEST(SetMemoryLimit, SpillCapableAndTypeSafetyChecks)
 
     const std::array sub_run{make_spill_set(rows_per_source, 0, 12000), make_spill_set(rows_per_source, rows_per_source, 12000)};
     EXPECT_EQ(Set::tryUniteReadyFixedWidthSets(sub_run, makeKeyHeader(u64), 2 * rows_per_source, 0, 0), nullptr);
+
+    /// Each source fits below one spill run, but a private copy of both would need a
+    /// full run. It cannot spill if the query crosses the threshold during a later lookup.
+    constexpr size_t half_run_rows = 1 << 19;
+    for (const size_t threshold : {size_t{0}, size_t{128} << 20})
+    {
+        const std::array sources{
+            make_spill_set(half_run_rows, 0, threshold),
+            make_spill_set(half_run_rows, half_run_rows, threshold)};
+        ASSERT_NE(Set::tryUniteReadyFixedWidthSets(std::span(sources).first(1), makeKeyHeader(u64), half_run_rows, 0, 0), nullptr);
+        EXPECT_EQ(Set::tryUniteReadyFixedWidthSets(sources, makeKeyHeader(u64), 2 * half_run_rows, 0, 0), nullptr);
+    }
 
     const DataTypePtr bool_type = DataTypeFactory::instance().get("Bool");
     const DataTypePtr u8 = make_intrusive<DataTypeUInt8>();

@@ -297,6 +297,28 @@ SELECT 'named_tuple_events',
     (SELECT prechecks FROM ev_snap WHERE step = 's5') > (SELECT prechecks FROM ev_snap WHERE step = 's4');
 SQL
 
+# The first command covers the part, so the precheck can short-circuit. During
+# the rewrite, IN must throw before z = 0 can hide the named Tuple cast.
+for mode in 0 1; do
+    if result=$($CLICKHOUSE_LOCAL --enable_named_columns_in_function_tuple=1 --compile_expressions=0 \
+        --short_circuit_function_evaluation=force_enable --short_circuit_function_evaluation_reorder_arguments=0 \
+        --optimize_move_to_prewhere=0 --multiquery --query "
+        CREATE TABLE t (id UInt64, a UInt8, b FixedString(4), z UInt8) ENGINE = ${local_mt_engine} ORDER BY id
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+                 enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = ${mode}, count_affected_rows_in_mutations = 0;
+        INSERT INTO t VALUES (1, 1, 'abcd', 1), (2, 2, 'abcd', 1);
+        ALTER TABLE t
+            UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(number + 1) FROM numbers(2)),
+            UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt8(1) AS x, toFixedString('abcd', 4) AS y)) AND z = 0,
+            UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt8(2) AS x, toFixedString('abcd', 4) AS y)) AND z = 0
+            SETTINGS mutations_sync = 2;" 2>&1); then
+        echo "Expected named Tuple cast failure with union=${mode}" >&2
+        exit 1
+    fi
+    [[ "$result" == *"Code: 341."*"Code: 48."*"CAST AS FixedString"* ]] || { echo "$result" >&2; exit 1; }
+    echo "named_tuple_cast_error_${mode}"
+done
+
 # Each source has 80 keys, but their union has only 81. Checking only the final
 # Set would accept both tight limits. Admission must budget for all 160 keys
 # (including growth past the initial hash table's 128-key capacity).
@@ -320,3 +342,21 @@ SQL
 check_precheck_limits precheck_fits 160 65536
 check_precheck_limits precheck_rows 81 65536
 check_precheck_limits precheck_bytes 160 8192
+
+# Same total and same union. Only the second split requires materializing
+# more than one block in a single uninterruptible getKeyColumns call.
+for split in 40000 79998; do
+    $CLICKHOUSE_LOCAL --multiquery <<SQL
+CREATE TABLE t (n UInt64) ENGINE = ${local_mt_engine} ORDER BY n
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+         enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1,
+         max_row_mask_typed_set_union_source_rows = 80000, max_row_mask_typed_set_union_source_key_bytes = 640000;
+INSERT INTO t VALUES (1), (80000);
+ALTER TABLE t
+    UPDATE _row_exists = 0 WHERE n IN range(0, ${split}),
+    UPDATE _row_exists = 0 WHERE n IN range(${split}, 80000)
+    SETTINGS mutations_sync = 2;
+SELECT 'precheck_split_${split}', (SELECT groupArray(n) FROM t), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') > 0
+FROM system.events;
+SQL
+done
