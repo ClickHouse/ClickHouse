@@ -2207,16 +2207,21 @@ bool RestCatalog::createTable(
         location = metadata_content->getValue<String>("location");
     auto request_body = buildCreateTableRequestBody(table_name, location, metadata_content);
 
+    /// The OneLake branch below tells a retried registration of our own metadata file from a conflict by comparing
+    /// metadata files. Other catalogs cannot tell them apart: if the first POST is committed but its response is lost,
+    /// the retry gets `409`, which must not be reported as an existing table (e.g. `CREATE TABLE IF NOT EXISTS ... AS SELECT`
+    /// would then succeed without inserting). So with `if_not_exists` the POST is sent once, and a lost response fails the query.
+    const bool can_verify_conflict = getCatalogType() == DB::DatabaseDataLakeCatalogType::ICEBERG_ONELAKE && !new_metadata_path.empty();
+    const bool allow_retries = !if_not_exists || can_verify_conflict;
+
     try
     {
-        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, /* allow_retries */ true);
+        sendRequest(*state_snapshot, endpoint, request_body, Poco::Net::HTTPRequest::HTTP_POST, /* ignore_result */ false, allow_retries);
     }
     catch (const DB::HTTPException & ex)
     {
         /// A retried registration of the metadata file written by this client is not a conflict.
-        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTPStatus::HTTP_CONFLICT
-            && getCatalogType() == DB::DatabaseDataLakeCatalogType::ICEBERG_ONELAKE
-            && !new_metadata_path.empty())
+        if (ex.getHTTPStatus() == Poco::Net::HTTPResponse::HTTPStatus::HTTP_CONFLICT && can_verify_conflict)
         {
             TableMetadata existing_table;
             existing_table.withDataLakeSpecificProperties();
@@ -2227,6 +2232,14 @@ bool RestCatalog::createTable(
 
             if (!exists || splitLocationURI(registered_metadata_path) != splitLocationURI(new_metadata_path))
             {
+                /// The caller removes the files it staged for this table before reporting the conflict.
+                if (if_not_exists)
+                {
+                    LOG_DEBUG(
+                        log, "Table {}.{} is already registered in the catalog with the metadata file {}, not with {}: {}",
+                        namespace_name, table_name, registered_metadata_path, new_metadata_path, ex.displayText());
+                    return false;
+                }
                 throw DB::Exception(
                     DB::ErrorCodes::TABLE_ALREADY_EXISTS,
                     "Table {}.{} already exists in the catalog and points at {}, not at the metadata file {} "

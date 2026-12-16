@@ -315,7 +315,13 @@ String constructTableLocation(
                 "`storage_endpoint` ({}); set `default_base_location` (a full s3://<bucket>/<prefix>) instead.",
                 storage_endpoint);
 
-        if (path.empty())
+        /// A path-style HTTP endpoint names the bucket in the first path component,
+        /// a storage URI (`s3://<bucket>`, `gs://<bucket>`) in the authority.
+        const bool bucket_in_authority = uri.getScheme() != "http" && uri.getScheme() != "https";
+        const String bucket = bucket_in_authority ? uri.getAuthority() : path;
+        const bool has_path_below_bucket = bucket_in_authority ? !path.empty() : path.contains('/');
+
+        if (bucket.empty())
             throw DB::Exception(
                 DB::ErrorCodes::BAD_ARGUMENTS,
                 "`storage_endpoint` ({}) does not contain a bucket; "
@@ -323,7 +329,7 @@ String constructTableLocation(
                 storage_endpoint);
 
         /// Same as for Azure: a prefix below the bucket would be repeated when the table is reopened.
-        if (path.contains('/'))
+        if (has_path_below_bucket)
             throw DB::Exception(
                 DB::ErrorCodes::BAD_ARGUMENTS,
                 "`storage_endpoint` ({}) has a path below the bucket, which CREATE TABLE in DataLakeCatalog "
@@ -331,7 +337,7 @@ String constructTableLocation(
                 "to s3://<bucket>/<prefix> instead",
                 storage_endpoint);
 
-        return fmt::format("s3://{}/{}/{}", path, namespace_name, table_name);
+        return fmt::format("s3://{}/{}/{}", bucket, namespace_name, table_name);
     }
 
     String authority = uri.getAuthority();

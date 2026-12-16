@@ -1154,13 +1154,22 @@ String DatabaseDataLake::getNewTableLocation(
             if (virtual_hosted && Poco::URI(storage_endpoint).getPath().find_first_not_of('/') == String::npos)
                 return location;
         }
-        else if (storage_type != DatabaseDataLakeStorageType::Azure)
+        else if (storage_type == DatabaseDataLakeStorageType::Other)
             return location;
 
         auto table_metadata = DataLake::TableMetadata().withLocation();
         if (settings[DatabaseDataLakeSetting::force_add_bucket])
             table_metadata.withForceAddBucket();
         table_metadata.setLocation(location);
+
+        /// HDFS and local storage take the reopened location verbatim, see `getStorageEndpointForTable`.
+        if (storage_type == DatabaseDataLakeStorageType::HDFS || storage_type == DatabaseDataLakeStorageType::Local)
+        {
+            String reopened_location = getStorageEndpointForTable(table_metadata);
+            while (reopened_location.ends_with('/'))
+                reopened_location.pop_back();
+            return reopened_location;
+        }
 
         const Poco::URI reopened_uri(getStorageEndpointForTable(table_metadata));
         String path = reopened_uri.getPath();
@@ -1225,6 +1234,11 @@ String DatabaseDataLake::getNewTableLocation(
         return location;
     };
 
+    /// A catalog table name with `/`, `?`, `#` or `%` is spelled percent-encoded, see `checkTableNameIsCanonical`.
+    /// The location uses the decoded name, as the catalog does for a table it places itself.
+    String location_table_name;
+    Poco::URI::decode(table_name, location_table_name);
+
     String base_location = catalog->getDefaultBaseLocation();
     if (base_location.empty())
         base_location = settings[DatabaseDataLakeSetting::default_base_location].value;
@@ -1242,13 +1256,13 @@ String DatabaseDataLake::getNewTableLocation(
         while (base_location.ends_with('/'))
             base_location.pop_back();
         return check_reopened_at_same_location(
-            fmt::format("{}/{}/{}", base_location, namespace_name, table_name), "the default base location");
+            fmt::format("{}/{}/{}", base_location, namespace_name, location_table_name), "the default base location");
     }
 
     /// A catalog can report a placeholder instead of a location, e.g. Databricks reports `not_used` for a schema of managed tables.
     auto get_namespace_table_location = [&]() -> std::optional<String>
     {
-        auto location = catalog->getDefaultTableLocation(namespace_name, table_name);
+        auto location = catalog->getDefaultTableLocation(namespace_name, location_table_name);
         if (location && !location->contains("://"))
         {
             LOG_DEBUG(log, "Ignoring location {} reported by the catalog for new table {}.{}: it is not a URI", *location, namespace_name, table_name);
@@ -1270,8 +1284,9 @@ String DatabaseDataLake::getNewTableLocation(
         String location = *namespace_table_location;
         LOG_DEBUG(log, "Location assigned by the catalog for new table {}.{}: {}", namespace_name, table_name, location);
 
-        /// The location has to name the same objects the table is reopened at.
-        return check_reopened_at_same_location(get_reopened_location(location), "the namespace location");
+        /// The location has to name the same objects the table is reopened at, so a `storage_endpoint` in another
+        /// bucket or container is rejected instead of moving the table outside the namespace location.
+        return check_reopened_at_same_location(location, "the namespace location");
     }
 
     const auto storage_endpoint = settings[DatabaseDataLakeSetting::storage_endpoint].value;
@@ -1286,7 +1301,7 @@ String DatabaseDataLake::getNewTableLocation(
 
     return check_reopened_at_same_location(
         DataLake::constructTableLocation(
-            getLocationScheme(catalog), storage_endpoint, namespace_name, table_name,
+            getLocationScheme(catalog), storage_endpoint, namespace_name, location_table_name,
             settings[DatabaseDataLakeSetting::storage_uri_style]),
         "`storage_endpoint`");
 }
@@ -1298,7 +1313,11 @@ std::optional<DataLake::TableMetadata> DatabaseDataLake::tryGetNewTableMetadata(
 {
     const auto [namespace_name, table_name] = DataLake::parseTableName(name);
 
-    auto location = catalog.getDefaultTableLocation(namespace_name, table_name);
+    /// Same as in `getNewTableLocation`: the location uses the decoded catalog table name.
+    String location_table_name;
+    Poco::URI::decode(table_name, location_table_name);
+
+    auto location = catalog.getDefaultTableLocation(namespace_name, location_table_name);
     if (!location)
         return std::nullopt;
 
@@ -1495,7 +1514,8 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
 
     /// Build JSON for the CreateTable request to the catalog. It includes schema, specs, and properties, but not location.
     auto metadata_object = Iceberg::createEmptyMetadataFile(
-        /* path_location */ "", columns, partition_by, order_by, context_, (*storage_settings)[DataLakeStorageSetting::iceberg_format_version]).first;
+        /* path_location */ "", columns, partition_by, order_by, context_, (*storage_settings)[DataLakeStorageSetting::iceberg_format_version],
+        /*is_catalog_table=*/ true).first;
     Iceberg::setMetadataCompressionCodecProperty(metadata_object, context_);
 
     catalog->createNamespaceIfNotExists(namespace_name);
@@ -2512,6 +2532,21 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
     ContextPtr context_,
     bool throw_on_error) const
 {
+    /// `tryGetCreateTableQuery` (e.g. a scan of `system.tables`) gets no query for a table whose catalog entry
+    /// or metadata file cannot be read, like `DatabaseOnDisk` for a broken metadata file, instead of failing for all tables.
+    if (!throw_on_error)
+    {
+        try
+        {
+            return getCreateTableQueryImpl(name, context_, /*throw_on_error=*/ true);
+        }
+        catch (const Exception &)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot get the CREATE query of table {}", name), LogsLevel::debug);
+            return {};
+        }
+    }
+
     const auto settings_version = database_settings.get();
     const DatabaseDataLakeSettings & settings = *settings_version;
 
@@ -2576,17 +2611,16 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
 
     /// The catalog rejects an explicit `ENGINE` with arguments in `CREATE TABLE` when it assigns table
     /// locations itself, so the `ENGINE` clause is omitted to keep the query replayable.
+    /// The storage definition is set even without keys: `InterpreterCreateQuery::setEngine` reads a source
+    /// table of `CREATE TABLE ... AS` with a storage definition but without `ENGINE` as such a table.
     if (catalog->managesTableLocation())
     {
-        if (partition_by || order_by)
-        {
-            auto storage = make_intrusive<ASTStorage>();
-            if (partition_by)
-                storage->set(storage->partition_by, partition_by);
-            if (order_by)
-                storage->set(storage->order_by, order_by);
-            create_table_query->set(create_table_query->storage, storage);
-        }
+        auto storage = make_intrusive<ASTStorage>();
+        if (partition_by)
+            storage->set(storage->partition_by, partition_by);
+        if (order_by)
+            storage->set(storage->order_by, order_by);
+        create_table_query->set(create_table_query->storage, storage);
         return create_table_query;
     }
 

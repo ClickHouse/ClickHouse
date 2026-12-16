@@ -3259,8 +3259,18 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
                 create.storage->reset(create.storage->sample_by);
                 create.storage->reset(create.storage->ttl_table);
                 create.storage->reset(create.storage->unique_key);
-                if (!engine_user_specified)
+                if (!engine_user_specified && create.storage->settings)
+                {
+                    /// `iceberg_format_version` is not a property to omit: it decides the format of the created table,
+                    /// and the database setting would silently replace it. It is applied with an explicit table engine.
+                    for (const auto & change : create.storage->settings->changes)
+                        if (change.name == "iceberg_format_version")
+                            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "DataLakeCatalog CREATE TABLE without a table engine does not support the setting `iceberg_format_version`, "
+                                "and `datalake_ignore_unsupported_table_properties` does not omit it: specify the table engine "
+                                "or set the format version with the database setting `iceberg_format_version`");
                     create.storage->reset(create.storage->settings);
+                }
             }
         }
     }
