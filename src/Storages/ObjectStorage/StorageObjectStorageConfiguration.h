@@ -117,12 +117,12 @@ public:
     [[nodiscard]] virtual Path getRawPath() const = 0;
     virtual void setRawPath(const Path & path) = 0;
 
-    /// Raw URI, specified by a user. Used in permission check.
-    [[nodiscard]] virtual std::string_view getRawURI() const = 0;
+    /// The URI that source grant filters are matched against; empty when only the whole-source grant applies.
+    [[nodiscard]] virtual String getRawURI() const = 0;
 
     /// The function returns the URI of the object at `write_path` in the form the source access check uses, so that a
-    /// write to a path computed at write time is checked against the same filtered grants. It returns an empty string
-    /// when the raw URI does not end with the raw path, and then only an unfiltered grant allows the write.
+    /// write to a path computed at write time is checked against the same filtered grants. An empty string means that
+    /// only an unfiltered grant allows the write, e.g. when the raw URI does not end with the raw path.
     [[nodiscard]] virtual String getURIForAccessCheck(const String & write_path) const;
 
     [[nodiscard]] const Path & getPathForRead() const;
@@ -479,6 +479,8 @@ public:
 
     /// Set by `initialize` to the named collection the arguments come from.
     String named_collection_name;
+    /// The named collection, with the overrides of the engine arguments.
+    std::shared_ptr<const NamedCollection> named_collection;
 
     /// False when the storage is instantiated from anything other than a user-issued `CREATE`
     /// (ATTACH, server startup, RESTORE, replicated-DDL replay). `initPartitionStrategy` must not
