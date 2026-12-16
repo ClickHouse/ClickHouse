@@ -335,6 +335,21 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         return std::move(*properties);
     }
 
+    if (const auto * array_join_step = typeid_cast<const ArrayJoinStep *>(parent->step.get()))
+    {
+        /// replicated rows keep their order, an expanded column does not
+        const auto & header = *array_join_step->getOutputHeader();
+        const auto & joined_columns = array_join_step->getColumns();
+        auto & description = properties->sort_description;
+        description.erase(
+            std::ranges::find_if(description, [&](const SortColumnDescription & column)
+            {
+                return !header.has(column.column_name) || std::ranges::contains(joined_columns, column.column_name);
+            }),
+            description.end());
+        return std::move(*properties);
+    }
+
     if (auto * sorting_step = typeid_cast<SortingStep *>(parent->step.get()))
     {
         if (optimization_settings.optimize_sorting_by_input_stream_properties
