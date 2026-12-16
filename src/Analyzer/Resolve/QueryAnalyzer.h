@@ -1,5 +1,6 @@
 #pragma once
 
+#include <optional>
 #include <unordered_map>
 #include <unordered_set>
 #include <Analyzer/TableNode.h>
@@ -121,17 +122,36 @@ struct Settings;
 class QueryAnalyzer
 {
 public:
+    /// `identifier_typo_hint_columns_` restricts the `maybe you meant` suggestions for an unresolved
+    /// identifier to these names. A caller that analyzes an expression over every column of a table
+    /// but whose own subsequent check accepts only a part of them (@sa `KeyDescription::getKeyFromAST`)
+    /// uses it so that the suggestion names a column the expression may actually use. Unset means
+    /// every identifier visible in the scope is a candidate.
+    ///
+    /// `typo_correction_columns_` are additional candidates for the `maybe you meant` suggestions, for a
+    /// caller that resolves an expression over a part of the columns it accepts (@sa `buildExpressionCoreDAG`).
+    /// The list must outlive the analyzer.
     explicit QueryAnalyzer(
         bool only_analyze_,
         bool positional_arguments_already_resolved_ = false,
         StoragePtr replaced_storage_ = nullptr,
         bool view_source_in_subqueries_ = false,
-        bool allow_compound_table_identifier_qualification_ = true);
+        bool allow_compound_table_identifier_qualification_ = true,
+        std::optional<Names> identifier_typo_hint_columns_ = {},
+        const NamesAndTypesList * typo_correction_columns_ = nullptr);
     ~QueryAnalyzer();
 
     void resolve(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
 
     void resolveConstantExpression(QueryTreeNodePtr & node, const TableExpressionNodePtr & table_expression, ContextPtr context);
+
+    /// the aggregate function name the analyzer uses for a written name
+    static std::string rewriteAggregateFunctionNameIfNeeded(
+        const std::string & aggregate_function_name,
+        NullsAction action,
+        const DataTypes & argument_types,
+        const Array & parameters,
+        const ContextPtr & context);
 
 private:
     /// Utility functions
@@ -174,20 +194,21 @@ private:
 
     void checkDuplicateTableNamesOrAliasForPasteJoin(const JoinNode & join_node, IdentifierResolveScope & scope) const;
 
-    static std::pair<bool, UInt64> recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
+    /// `referenced_lambda_arguments`: arguments of the lambdas outside the sub-expression whose
+    /// parameters it references. While it is non-empty, the sub-expression is not a valid GROUP BY key.
+    struct MaxOrdinaryExpressionsResult
+    {
+        bool has_aggregate = false;
+        std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
+        UInt64 pushed_children = 0;
+    };
+    static MaxOrdinaryExpressionsResult recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into);
 
     static void expandGroupByAll(QueryNode & query_tree_node_typed);
 
     void expandOrderByAll(QueryNode & query_tree_node_typed, const Settings & settings);
 
     static void expandLimitByAll(QueryNode & query_tree_node_typed);
-
-    static std::string rewriteAggregateFunctionNameIfNeeded(
-        const std::string & aggregate_function_name,
-        NullsAction action,
-        const DataTypes & argument_types,
-        const Array & parameters,
-        const ContextPtr & context);
 
     static std::optional<JoinTableSide> getColumnSideFromJoinTree(const QueryTreeNodePtr & resolved_identifier, const JoinNode & join_node);
 
@@ -417,6 +438,12 @@ private:
     std::map<std::pair<IQueryTreeNode::Hash, bool>, FunctionBasePtr> functions_cache;
 
     const bool only_analyze;
+
+    /// @sa the constructor.
+    const std::optional<Names> identifier_typo_hint_columns;
+
+    /// @sa the constructor.
+    const NamesAndTypesList * const typo_correction_columns;
 
     /// Not passed to the analyzers of inlined views and their row policies: those queries are not printed from a resolved tree.
     const bool positional_arguments_already_resolved;
