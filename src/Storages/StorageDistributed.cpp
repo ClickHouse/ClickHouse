@@ -1280,6 +1280,18 @@ void StorageDistributed::read(
 }
 
 
+namespace
+{
+
+/// Whether a regular insert can choose the shard for each row: without a sharding key it needs a single shard or a setting.
+bool canChooseShardForInsert(const Settings & settings, bool has_sharding_key, const Cluster & cluster)
+{
+    return settings[Setting::insert_shard_id] || settings[Setting::insert_distributed_one_random_shard] || has_sharding_key
+        || cluster.getLocalShardCount() + cluster.getRemoteShardCount() < 2;
+}
+
+}
+
 SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr local_context, bool /*async_insert*/)
 {
     checkLocalShardAccess(AccessType::INSERT, local_context);
@@ -1300,7 +1312,7 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     auto shard_num = cluster->getLocalShardCount() + cluster->getRemoteShardCount();
 
     /// If sharding key is not specified, then you can only write to a shard containing only one shard
-    if (!settings[Setting::insert_shard_id] && !settings[Setting::insert_distributed_one_random_shard] && !has_sharding_key && shard_num >= 2)
+    if (!canChooseShardForInsert(settings, has_sharding_key, *cluster))
     {
         throw Exception(ErrorCodes::STORAGE_REQUIRES_PARAMETER,
                         "Method write is not supported by storage {} with more than one shard and no sharding key provided", getName());
@@ -1467,14 +1479,12 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         const DatabaseAndTableWithAlias source_name(*source);
         /// A qualifier naming the Distributed table does not exist on the shard, so run the query without the parallel mode.
         /// Skip that when the regular insert cannot write to this table: the parallel mode then stays as it was.
-        const auto cluster = getCluster();
-        const bool regular_insert_possible = !remote_table_function_ptr
-            && (settings[Setting::insert_shard_id] || settings[Setting::insert_distributed_one_random_shard] || has_sharding_key
-                || cluster->getLocalShardCount() + cluster->getRemoteShardCount() < 2);
+        const bool regular_insert_possible
+            = !remote_table_function_ptr && canChooseShardForInsert(settings, has_sharding_key, *getCluster());
         std::unordered_set<String> visited_functions;
         if (regular_insert_possible
             && hasSourceQualifier(
-                select->clone(),
+                new_select_query,
                 source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
                 source_name.table,
                 visited_functions))
