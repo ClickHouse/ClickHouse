@@ -1791,16 +1791,27 @@ TEST(Statistics, AssumedDistinctCardinality)
         EXPECT_EQ(zeros_and_nans_stats->estimateEqual(Field(Float64(10))), 0.0);
     }
 
+    /// A single value is in all non-NULL rows, as with a uniq sketch that counts one value.
     {
         auto stats = buildStats({StatisticsType::Basic}, "Float64", std::vector<Field>(100, Field(Float64(7.5))));
         stats->setAssumeAllDistinct(true);
         EXPECT_EQ(stats->estimateCardinality(), 1u);
+        EXPECT_EQ(stats->estimateEqual(Field(Float64(7.5))), 100.0);
 
         std::vector<Field> values(100, Field(Float64(7.5)));
         values.insert(values.end(), 100, Field());
         auto nullable_stats = buildStats({StatisticsType::Basic}, "Nullable(Float64)", values);
         nullable_stats->setAssumeAllDistinct(true);
         EXPECT_EQ(nullable_stats->estimateCardinality(), 1u);
+        EXPECT_EQ(nullable_stats->estimateEqual(Field(Float64(7.5))), 100.0);
+
+        /// The default of a Nullable column is NULL, so `Basic` doesn't answer for zero.
+        std::vector<Field> zeros_and_nulls(100, Field(Float64(0)));
+        zeros_and_nulls.insert(zeros_and_nulls.end(), 100, Field());
+        auto nullable_zeros_stats = buildStats({StatisticsType::Basic}, "Nullable(Float64)", zeros_and_nulls);
+        nullable_zeros_stats->setAssumeAllDistinct(true);
+        EXPECT_EQ(nullable_zeros_stats->estimateCardinality(), 1u);
+        EXPECT_EQ(nullable_zeros_stats->estimateEqual(Field(Float64(0))), 100.0);
     }
 
     /// NaN: `min == max` says nothing.

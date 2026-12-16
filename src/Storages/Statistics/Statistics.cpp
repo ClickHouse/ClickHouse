@@ -492,24 +492,20 @@ std::optional<Float64> ColumnStatistics::estimateEqual(const Field & val) const
     {
         if (*cardinality == 0 || rows == 0)
             return 0;
-        /// The cardinality excludes NULLs, so divide non-NULL row count by distinct values.
-        /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
-        UInt64 matching_rows = getNonNullRowCount();
-        UInt64 distinct_values = *cardinality;
-        /// The assumed cardinality counts the default rows of a column that is not `Nullable` as one value. `Basic`
-        /// answered above for the default value, so `val` is one of the other values.
-        if (getCardinalitySource() == CardinalitySource::AssumedDistinct && !hasNullCount())
+        if (getCardinalitySource() == CardinalitySource::AssumedDistinct)
         {
-            if (const UInt64 default_rows = std::min(estimateDefaults(), matching_rows))
-            {
-                matching_rows -= default_rows;
-                /// Zero if `min == max` capped the cardinality to the default value.
-                distinct_values -= 1;
-                if (matching_rows == 0 || distinct_values == 0)
-                    return 0;
-            }
+            /// Every value is assumed to be in one row. `Basic` answered above for the default value of a column that is
+            /// not `Nullable`, so `val` is another value.
+            if (*cardinality > 1)
+                return 1;
+            /// A single value (`min == max`, or a single row) is in all non-NULL rows, unless it is the default value.
+            if (hasNullCount() || estimateDefaults() == 0)
+                return static_cast<Float64>(getNonNullRowCount());
+            return 0;
         }
-        return static_cast<Float64>(matching_rows) / static_cast<Float64>(distinct_values);
+        /// Uniq ignores NULLs, so divide non-NULL row count by distinct values.
+        /// `getNonNullRowCount` returns `rows` when null-count tracking is absent.
+        return static_cast<Float64>(getNonNullRowCount()) / static_cast<Float64>(*cardinality);
     }
 
     return std::nullopt;
