@@ -1226,6 +1226,7 @@ void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,
     bool direct_read_from_text_index,
+    bool rewrite_read_filters,
     const FindSingleNodeRead & find_single_node_read,
     const Optimization::ExtraSettings & settings)
 {
@@ -1256,9 +1257,12 @@ void processAndOptimizeTextIndexFunctions(
     /// register any read column.
     bool already_has_direct_read = !read_from_merge_tree_step->getIndexReadTasks().empty();
 
+    /// The filters of the read itself, its PREWHERE and the filter right above it, are where the direct read applies. They are
+    /// left as written unless `rewrite_read_filters`.
+
     /// --- PREWHERE ---
     bool prewhere_optimized = false;
-    if (auto prewhere_info = read_from_merge_tree_step->getPrewhereInfo())
+    if (auto prewhere_info = read_from_merge_tree_step->getPrewhereInfo(); prewhere_info && rewrite_read_filters)
     {
         /// virtual-column/direct-read rewrite is pointless for a deferred PREWHERE (the filter never runs during reading)
         bool direct_read_allowed = direct_read_from_text_index && !already_has_direct_read && !read_from_merge_tree_step->isPrewhereDeferredAfterFinal();
@@ -1308,6 +1312,10 @@ void processAndOptimizeTextIndexFunctions(
         source_columns = std::move(updated);
     };
 
+    /// The filters and expressions right above the read, up to the first other step, are the read's filters too: like the
+    /// PREWHERE, they are left as written unless `rewrite_read_filters`. The steps from the first other step on are rewritten.
+    bool skipping_read_filters = !rewrite_read_filters;
+
     /// Walk the steps above the scan; traverse row-preserving pass-throughs (liftUpFunctions may hoist a projection above a sort) and stop where the column set changes (aggregation, join).
     for (auto it = walk_begin; it != stack.rend(); ++it)
     {
@@ -1326,12 +1334,18 @@ void processAndOptimizeTextIndexFunctions(
 
         if (!filter_step && !expression_step)
         {
+            skipping_read_filters = false;
             if (isRowScanPassThroughStep(step))
                 continue;
             break;
         }
 
-        /// Direct read only for the WHERE filter directly above the scan (its rebuild uses the scan's header).
+        if (skipping_read_filters)
+        {
+            update_source_columns(filter_step ? filter_step->getExpression() : expression_step->getExpression());
+            continue;
+        }
+
         if (filter_step && it == walk_begin)
         {
             ActionsDAG & filter_dag = filter_step->getExpression();
