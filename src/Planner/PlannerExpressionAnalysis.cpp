@@ -1,7 +1,4 @@
-#include <memory>
 #include <Common/UnorderedSetWithMemoryTracking.h>
-#include <optional>
-#include <stack>
 #include <Planner/PlannerExpressionAnalysis.h>
 
 #include <Columns/ColumnNullable.h>
@@ -36,6 +33,10 @@
 #include <Planner/Utils.h>
 
 #include <Core/Settings.h>
+
+#include <memory>
+#include <optional>
+#include <stack>
 
 namespace DB
 {

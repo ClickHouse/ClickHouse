@@ -916,6 +916,7 @@ private:
     mutable std::mutex stateless_worker_allocation_mutex;
     mutable StatelessWorkerAllocationPtr stateless_worker_allocation;
     mutable StatelessWorkersProviderPtr stateless_worker_provider;
+    mutable String stateless_worker_cluster_log_name;
 
     Context();
     Context(const Context &);
@@ -1829,6 +1830,8 @@ public:
     StatelessWorkersProviderPtr getStatelessWorkersProvider() const;
     /// The query's allocation, shared by all of its distributed plans.
     StatelessWorkerAllocationPtr getOrCreateStatelessWorkerAllocation() const;
+    /// The name `system.query_log` shows for the cluster the query allocated workers from, empty if it allocated none.
+    String getStatelessWorkerClusterForQueryLog() const;
 
     /// Set auxiliary zookeepers configuration at server starting or configuration reloading.
     void reloadAuxiliaryZooKeepersConfigIfChanged(const ConfigurationPtr & config);
