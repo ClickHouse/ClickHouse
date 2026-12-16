@@ -10,7 +10,7 @@ ENGINE = MergeTree ORDER BY d PARTITION BY (toYYYYMM(d), isNull(v));
 INSERT INTO t_variant_partition VALUES ('2026-01-01', 1), ('2026-01-02', NULL), ('2026-01-03', 5);
 
 SELECT count() FROM t_variant_partition WHERE v IS NULL;
-SELECT min(v), max(v), count() FROM t_variant_partition SETTINGS optimize_use_implicit_projections = 1;
+SELECT min(v), max(v), count() FROM t_variant_partition SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 
 ALTER TABLE t_variant_partition DELETE WHERE v = 5 SETTINGS mutations_sync = 2;
 INSERT INTO t_variant_partition VALUES ('2026-01-04', 7);
@@ -22,7 +22,7 @@ ATTACH TABLE t_variant_partition;
 SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 't_variant_partition';
 SELECT d, v FROM t_variant_partition ORDER BY d;
 SELECT count() FROM t_variant_partition WHERE v IS NULL;
-SELECT min(v), max(v), count() FROM t_variant_partition SETTINGS optimize_use_implicit_projections = 1;
+SELECT min(v), max(v), count() FROM t_variant_partition SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 1;
 
 DROP TABLE t_variant_partition;
 
