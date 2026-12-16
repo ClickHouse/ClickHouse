@@ -110,7 +110,7 @@ SerializationVariant::SerializationVariant(
     , variant_serializations(variant_serializations_)
     , variant_names(variant_names_)
     , deserialize_text_order(getVariantsDeserializeTextOrder(variant_types_))
-    , deserialize_text_priorities_without_time(getVariantsDeserializeTextPrioritiesWithoutTime(variant_types_, deserialize_text_order))
+    , deserialize_text_fallback_positions(getVariantsDeserializeTextFallbackPositions(variant_types_, deserialize_text_order))
     , variant_name(variant_name_)
 {
 }
@@ -1022,13 +1022,17 @@ const std::unordered_map<TypeIndex, size_t> & getTypesTextDeserializePriorityMap
     return priority_map;
 }
 
-const std::unordered_map<TypeIndex, size_t> & getTypesTextDeserializePriorityMapWithoutTime()
+/// The ranks without the ones of `Time`, `Time64`, `BFloat16` and `Interval`,
+/// so the other types are ordered as when these four had no rank.
+const std::unordered_map<TypeIndex, size_t> & getTypesTextDeserializeFallbackPriorityMap()
 {
     static const std::unordered_map<TypeIndex, size_t> priority_map = []
     {
         auto pm = getTypesTextDeserializePriorityMap();
         pm.erase(TypeIndex::Time);
         pm.erase(TypeIndex::Time64);
+        pm.erase(TypeIndex::BFloat16);
+        pm.erase(TypeIndex::Interval);
         return pm;
     }();
 
@@ -1108,15 +1112,12 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
     return {nested_depth, it == priority_map.end() ? 0 : it->second, simple_nested_depth};
 }
 
-}
-
-VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
+VectorWithMemoryTracking<size_t> getVariantsOrderByPriority(const DataTypes & variant_types, const std::unordered_map<TypeIndex, size_t> & priority_map)
 {
     VectorWithMemoryTracking<std::tuple<size_t, size_t, size_t>> priorities;
     priorities.reserve(variant_types.size());
     VectorWithMemoryTracking<size_t> order;
     order.reserve(variant_types.size());
-    const auto & priority_map = getTypesTextDeserializePriorityMap();
     for (size_t i = 0; i != variant_types.size(); ++i)
     {
         priorities.push_back(getTypeTextDeserializePriority(variant_types[i], 0, 0, priority_map));
@@ -1127,14 +1128,25 @@ VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTex
     return order;
 }
 
-VectorWithMemoryTracking<std::tuple<size_t, size_t, size_t>> SerializationVariant::getVariantsDeserializeTextPrioritiesWithoutTime(const DataTypes & variant_types, const VectorWithMemoryTracking<size_t> & order)
+}
+
+VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
 {
-    VectorWithMemoryTracking<std::tuple<size_t, size_t, size_t>> priorities;
-    priorities.reserve(order.size());
-    const auto & priority_map = getTypesTextDeserializePriorityMapWithoutTime();
+    return getVariantsOrderByPriority(variant_types, getTypesTextDeserializePriorityMap());
+}
+
+VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextFallbackPositions(const DataTypes & variant_types, const VectorWithMemoryTracking<size_t> & order)
+{
+    auto fallback_order = getVariantsOrderByPriority(variant_types, getTypesTextDeserializeFallbackPriorityMap());
+    VectorWithMemoryTracking<size_t> position_by_discr(variant_types.size());
+    for (size_t i = 0; i != fallback_order.size(); ++i)
+        position_by_discr[fallback_order[i]] = i;
+
+    VectorWithMemoryTracking<size_t> positions;
+    positions.reserve(order.size());
     for (size_t global_discr : order)
-        priorities.push_back(getTypeTextDeserializePriority(variant_types[global_discr], 0, 0, priority_map));
-    return priorities;
+        positions.push_back(position_by_discr[global_discr]);
+    return positions;
 }
 
 
@@ -1156,13 +1168,13 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     };
 
     /// Once a variant takes the value only by saturating an out-of-range `Time` or `Time64` value,
-    /// the variant ranked first without a rank for `Time` and `Time64` is chosen, as before they were ranked.
+    /// the variant first in the fallback order is chosen, and the caller is told so that an enclosing
+    /// Variant chooses by its fallback order as well.
     std::optional<size_t> chosen;
     size_t chosen_offset = 0;
-    bool chosen_saturated = false;
     for (size_t i = 0; i != deserialize_text_order.size(); ++i)
     {
-        if (chosen && deserialize_text_priorities_without_time[i] <= deserialize_text_priorities_without_time[*chosen])
+        if (chosen && deserialize_text_fallback_positions[i] > deserialize_text_fallback_positions[*chosen])
             continue;
         size_t global_discr = deserialize_text_order[i];
         time_overflow_saturated = false;
@@ -1183,7 +1195,6 @@ bool SerializationVariant::tryDeserializeVariantFromField(
             }
             chosen = i;
             chosen_offset = prev_size;
-            chosen_saturated = time_overflow_saturated;
             continue;
         }
         if (variant_column.size() > prev_size)
@@ -1195,7 +1206,7 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     if (!chosen)
         return false;
     insert_discriminator(deserialize_text_order[*chosen], chosen_offset);
-    if (chosen_saturated && settings.time_overflow_saturated)
+    if (settings.time_overflow_saturated)
         *settings.time_overflow_saturated = true;
     return true;
 }
@@ -1560,7 +1571,7 @@ size_t SerializationVariant::allocatedBytes() const
         bytes += name.capacity();
     bytes += variant_types.capacity() * sizeof(DataTypePtr);
     bytes += deserialize_text_order.capacity() * sizeof(size_t);
-    bytes += deserialize_text_priorities_without_time.capacity() * sizeof(std::tuple<size_t, size_t, size_t>);
+    bytes += deserialize_text_fallback_positions.capacity() * sizeof(size_t);
     bytes += variant_name.capacity();
     return bytes;
 }

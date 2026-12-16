@@ -171,7 +171,7 @@ public:
     static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
-    static VectorWithMemoryTracking<std::tuple<size_t, size_t, size_t>> getVariantsDeserializeTextPrioritiesWithoutTime(const DataTypes & variant_types, const VectorWithMemoryTracking<size_t> & order);
+    static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextFallbackPositions(const DataTypes & variant_types, const VectorWithMemoryTracking<size_t> & order);
 
     friend SerializationVariantElement;
     friend SerializationVariantElementNullMap;
@@ -274,8 +274,9 @@ private:
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
     VectorWithMemoryTracking<size_t> deserialize_text_order;
-    /// The priority of each variant of deserialize_text_order when `Time` and `Time64` have no rank.
-    VectorWithMemoryTracking<std::tuple<size_t, size_t, size_t>> deserialize_text_priorities_without_time;
+    /// The position of each variant of deserialize_text_order in the order computed
+    /// when `Time`, `Time64`, `BFloat16` and `Interval` have no rank.
+    VectorWithMemoryTracking<size_t> deserialize_text_fallback_positions;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };
