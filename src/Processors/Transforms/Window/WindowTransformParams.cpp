@@ -219,8 +219,7 @@ RangeOffsetComparator chooseRangeOffsetComparator(const IColumn & column, bool i
                               : chooseRangeOffsetComparatorForMissingOrder<false>(column, is_calendar);
 }
 
-/// The type of the values that a column of `type` stores, e.g. Int32 for Date32 or UInt32 for DateTime.
-/// Null for a type whose column is not a native number.
+/// The number type a column of `type` stores (Int32 for Date32, UInt32 for DateTime), null if it is not a native number.
 DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
 {
     DataTypePtr number_type;
