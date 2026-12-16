@@ -2688,10 +2688,13 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
             if (object_info->isArchive())
                 object_with_metadata->relative_path = getArchiveEntryKey(object_info->getPath(), object_info->archive_entry_index);
             /// The relative path alone does not identify the object: another bucket, container or
-            /// endpoint can have an object with the same key and version token. An object that
+            /// endpoint can have an object with the same key and version token. The path qualified by
+            /// the storage has only the host of the URL, so the description of the object storage
+            /// adds the scheme and the endpoint after the addressing style is resolved. An object that
             /// any of several URLs can serve has no identity, see `webObjectHasSeveralURLs`.
             if (object_storage->getType() != ObjectStorageType::Web)
-                object_with_metadata->path_for_content_cache = getUniqueStoragePathIdentifier(*configuration, *object_info);
+                object_with_metadata->path_for_content_cache
+                    = getObjectStorageHash(*object_storage) + ":" + getUniqueStoragePathIdentifier(*configuration, *object_info);
             else if (const auto & web_object_storage = assert_cast<const WebObjectStorage &>(*object_storage);
                      !webObjectHasSeveralURLs(*object_with_metadata, web_object_storage))
                 object_with_metadata->path_for_content_cache = getWebObjectIdentity(*object_with_metadata, web_object_storage);
