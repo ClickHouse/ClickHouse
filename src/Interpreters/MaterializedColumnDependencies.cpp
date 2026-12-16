@@ -41,7 +41,8 @@ const NamesAndTypesList & MaterializedColumnDependencies::getSourceColumns() con
         source_columns->push_back(column);
     }
 
-    /// INSERT lets a MATERIALIZED expression read a flattened `Nested` group as a whole, but the group is not stored.
+    /// INSERT lets a MATERIALIZED expression read a flattened `Nested` group as a whole, and analysing it without the
+    /// groups fails with UNKNOWN_IDENTIFIER. The groups are not stored, so they are kept apart from the source columns.
     for (const auto & column : Nested::collect(*source_columns))
         if (!source_columns->contains(column.name))
             nested_groups.push_back(column);

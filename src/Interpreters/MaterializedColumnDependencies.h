@@ -67,7 +67,7 @@ private:
     /// Physical columns plus EPHEMERAL ones, built on the first analysis.
     mutable std::optional<NamesAndTypesList> source_columns;
     mutable NameSet ephemeral_columns;
-    /// The `Nested` groups of the flattened arrays among them, which an expression may read but no part stores.
+    /// `Nested` groups of the flattened arrays in `source_columns`, which an expression may read but no part stores.
     mutable NamesAndTypesList nested_groups;
 
     mutable std::optional<NameSet> memo_changed_columns;
