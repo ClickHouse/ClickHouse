@@ -20,6 +20,8 @@
 
 #include <Poco/String.h>
 
+#include <base/arithmeticOverflow.h>
+
 #include <fmt/ranges.h>
 
 #include <algorithm>
@@ -465,8 +467,13 @@ void TableUpdater::addSnapshot(const Poco::JSON::Object & update)
             throw Exception(
                 ErrorCodes::METADATA_MISMATCH, "Snapshot first-row-id {} must not be less than next-row-id {}", first_row_id, next_row_id);
 
+        Int64 new_next_row_id = 0;
+        if (common::addOverflow(first_row_id, added_rows, new_next_row_id))
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS, "Snapshot first-row-id {} plus added-rows {} overflows", first_row_id, added_rows);
+
         /// Next snapshot takes row ids after this one.
-        metadata->set(f_next_row_id, first_row_id + added_rows);
+        metadata->set(f_next_row_id, new_next_row_id);
     }
 
     /// Add snapshot.
