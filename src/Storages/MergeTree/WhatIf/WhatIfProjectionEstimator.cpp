@@ -17,6 +17,7 @@
 #include <Interpreters/sortBlock.h>
 #include <Processors/Executors/PullingPipelineExecutor.h>
 #include <Processors/IProcessor.h>
+#include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <QueryPipeline/SizeLimits.h>
 #include <Storages/MergeTree/AlterConversions.h>
@@ -1157,11 +1158,10 @@ void setVerdict(
             return parent_marks;
         return marks > deferred->above ? deferred->marks_after : deferred->marks_before;
     };
-    /// the rule against the base table: fewer marks, or the same marks and a served ORDER BY or aggregated rows
+    /// the rule of the optimizer against the base table, where a served ORDER BY or aggregated rows win a tie
     auto beats_base = [&](UInt64 marks)
     {
-        const UInt64 base = base_marks(marks);
-        return marks < base || (marks == base && (outcome.serves_order || aggregated));
+        return QueryPlanOptimizations::projectionBeatsParent(marks, base_marks(marks), outcome.serves_order || aggregated);
     };
     if (chosen_in == weighed && outcome.forced)
     {
