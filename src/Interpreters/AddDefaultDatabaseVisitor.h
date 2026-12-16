@@ -1,5 +1,7 @@
 #pragma once
 
+#include <Common/Exception.h>
+#include <Common/quoteString.h>
 #include <Common/typeid_cast.h>
 #include <Parsers/ASTWithElement.h>
 #include <Parsers/ASTLiteral.h>
@@ -32,6 +34,11 @@
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
 
 /// Visitors consist of functions with unified interface 'void visit(Cast & x, ASTPtr & y)', there x is y, successfully cast to Cast.
 /// Both types and function could have const specifiers. The second argument is used by visitor to replaces AST node (y) if needed.
@@ -530,9 +537,20 @@ private:
 
     void visit(ASTRefreshStrategy & refresh, ASTPtr &) const
     {
-        if (refresh.dependencies)
-            for (auto & table : refresh.dependencies->children)
-                tryVisit<ASTTableIdentifier>(table);
+        if (!refresh.dependencies)
+            return;
+
+        for (auto & table : refresh.dependencies->children)
+        {
+            /// The refresh task resolves the dependencies against the database of the view, and a temporary table
+            /// goes away with the session.
+            const auto * identifier = table->as<ASTTableIdentifier>();
+            if (identifier && !identifier->compound() && external_tables.contains(identifier->shortName()))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                    "A refreshable materialized view cannot depend on the temporary table {}", backQuoteIfNeed(identifier->shortName()));
+
+            tryVisit<ASTTableIdentifier>(table);
+        }
     }
 
     void visitChildren(IAST & ast) const
