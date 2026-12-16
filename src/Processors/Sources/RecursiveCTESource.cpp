@@ -476,7 +476,6 @@ private:
 
     void collectStepCandidates(const Chunk & chunk, StepCandidates & candidates)
     {
-        /// Hash keys treat `-0.` and `0.` as one key, as in `GROUP BY` and `IN`.
         Columns chunk_columns = chunk.getColumns();
         for (auto key_column_index : key_column_indices)
             chunk_columns[key_column_index] = replaceNegativeZeros(chunk_columns[key_column_index]);
