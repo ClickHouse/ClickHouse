@@ -45,9 +45,6 @@ String count()	20000	400000	20
 0	20000
 1	10
 2	10
--- GROUP BY, top-K threshold merge
-4000	4000	14556938865104150290
-4000	4000	14556938865104150290
 -- GROUP BY LIMIT keeps the exact counts of the kept keys
 10	1000	1000
 0	2

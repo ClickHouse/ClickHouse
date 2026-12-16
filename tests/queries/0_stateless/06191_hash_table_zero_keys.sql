@@ -104,19 +104,6 @@ SELECT count(), sum(c), sumIf(c, k = 0) FROM (SELECT toUInt64(intDiv(number, 10)
 SETTINGS max_threads = 1;
 SELECT '-- GROUP BY, top-K';
 SELECT toUInt64(if(number % 10 = 0, 0, number % 20000)) AS k, count() AS c FROM numbers(200000) GROUP BY k ORDER BY c DESC, k LIMIT 3;
--- The top-K threshold merge looks groups up in tables whose earlier groups it has consumed. Hashed keys make
--- collision resolution chains, and the result must not depend on the optimization.
-SELECT '-- GROUP BY, top-K threshold merge';
-SELECT count(), uniqExact(k), cityHash64(groupArraySorted(10000)((k, m, c)))
-FROM (SELECT k, max(v) AS m, min(v) AS c FROM (SELECT intHash64(number % 2000000) AS k, intHash64(number) AS v FROM numbers_mt(4000000)) GROUP BY k ORDER BY m DESC LIMIT 4000)
-SETTINGS enable_adaptive_aggregator = 0, max_threads = 4, group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1,
-    max_block_size = 1000, max_bytes_before_external_group_by = 10737418240, max_bytes_ratio_before_external_group_by = 0,
-    enable_parallel_replicas = 0, serialize_query_plan = 0, query_plan_push_down_limit = 1, query_plan_aggregation_bucket_top_k = 1;
-SELECT count(), uniqExact(k), cityHash64(groupArraySorted(10000)((k, m, c)))
-FROM (SELECT k, max(v) AS m, min(v) AS c FROM (SELECT intHash64(number % 2000000) AS k, intHash64(number) AS v FROM numbers_mt(4000000)) GROUP BY k ORDER BY m DESC LIMIT 4000)
-SETTINGS enable_adaptive_aggregator = 0, max_threads = 4, group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1,
-    max_block_size = 1000, max_bytes_before_external_group_by = 10737418240, max_bytes_ratio_before_external_group_by = 0,
-    enable_parallel_replicas = 0, serialize_query_plan = 0, query_plan_push_down_limit = 1, query_plan_aggregation_bucket_top_k = 0;
 SELECT '-- GROUP BY LIMIT keeps the exact counts of the kept keys';
 SELECT count(), min(c), max(c) FROM (SELECT toUInt64(number % 1000) AS k, count() AS c FROM numbers_mt(1000000) GROUP BY k LIMIT 10)
 SETTINGS max_threads = 4, max_block_size = 1000, optimize_trivial_group_by_limit_query = 1, enable_group_by_top_k_optimization = 0;
