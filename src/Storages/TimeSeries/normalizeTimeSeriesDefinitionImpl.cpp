@@ -784,6 +784,27 @@ namespace
 
     /// One `TTL ... GROUP BY` rule per level of `samples_downsampling_periods`, or nothing if the setting is empty.
     /// A rule groups by the primary key, `(id, bucket)` or `(bucket, id)`, so each row is rewritten on its own.
+    ///
+    /// For example, `2m:20s,1h:1m` and the primary key `(id, bucket)` give two rules, one per level:
+    ///
+    ///   TTL
+    ///       -- 2m:20s
+    ///       toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(120)
+    ///           GROUP BY id, bucket
+    ///           SET
+    ///               samples    = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 20),
+    ///               histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 20),
+    ///               min_time   = min(min_time),
+    ///               max_time   = max(max_time),
+    ///
+    ///       -- 1h:1m
+    ///       toDateTime64(bucket, 0, 'UTC') + toIntervalSecond(3600)
+    ///           GROUP BY id, bucket
+    ///           SET
+    ///               samples    = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(samples), 60),
+    ///               histograms = timeSeriesDownsampleSortedArray(timeSeriesGroupArray(histograms), 60),
+    ///               min_time   = min(min_time),
+    ///               max_time   = max(max_time)
     ASTs getSamplesDownsamplingTTLRulesFromSettings(const TimeSeriesSettings & settings, const ASTStorage & inner_engine)
     {
         const auto periods = TimeSeriesDownsamplingPeriods::parse(settings[TimeSeriesSetting::samples_downsampling_periods].value);
