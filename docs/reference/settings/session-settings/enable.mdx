@@ -80,6 +80,16 @@ the files that no other snapshot references. It also drops the metadata files re
 them, unless a transactional catalog writes the metadata of the table. The snapshots that a query on any replica is reading stay
 until a later run. Does nothing for a table of the format version 1.
 
+## enable_database_cluster {#enable_database_cluster}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}]}]}/>
+
+Allow to create databases with `Engine = Cluster(...)`.
+
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge/>
@@ -103,6 +113,16 @@ Allow database engine `DataLakeCatalog` with `catalog_type = 'hms'`
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}]}]}/>
 
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
+
+## enable_database_overlay {#enable_database_overlay}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}]}]}/>
+
+Allow to create databases with `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
@@ -470,6 +490,16 @@ If the aggregation on the remote servers is done in the order of the `GROUP BY` 
 
 Enables the `MinLZ` compression codec.
 
+## enable_misa77_codec {#enable_misa77_codec}
+
+<ExperimentalBadge/>
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "New setting to enable the experimental `MISA77` compression codec."}]}]}/>
+
+Enables the `MISA77` compression codec.
+
 ## enable_mssql {#enable_mssql}
 
 <ExperimentalBadge/>
@@ -762,6 +792,10 @@ Note that this is a compatibility setting for the analyzer to allow running some
 
 If enabled, all subqueries within a single query will share the same StorageSnapshot for each table.
 This ensures a consistent view of the data across the entire query, even if the same table is accessed multiple times.
+
+This setting only applies to tables of the `MergeTree` family.
+Tables of other engines, such as `Iceberg`, do not share a snapshot.
+A query that reads such a table more than once can see different data in each read.
 
 This is required for queries where internal consistency of data parts is important. Example:
 
