@@ -1,0 +1,9 @@
+-- the column `p` is supplied
+-- the column `p` is omitted
+-- the column `p` is omitted in INSERT SELECT
+1	[7]	4	13	33	13	13	11	4
+2	[7]	4	13	33	13	13	11	4
+3	[7]	4	13	33	13	13	11	4
+1	[7]	4	13	33	13	13	11	4
+2	[7]	4	13	33	13	13	11	4
+3	[7]	4	13	33	13	13	11	4
