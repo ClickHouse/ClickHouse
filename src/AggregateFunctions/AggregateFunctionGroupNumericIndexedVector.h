@@ -34,7 +34,7 @@ public:
 
     [[nodiscard]] String getName() const override { return AggregateFunctionGroupNumericIndexedVectorData<VectorImpl>::name(); }
 
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeNumber<Float64>>(); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeNumber<Float64>>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 

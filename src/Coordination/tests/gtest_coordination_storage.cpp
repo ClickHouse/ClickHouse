@@ -6,12 +6,26 @@
 
 #include <Coordination/KeeperStorage.h>
 
+#include <Common/ZooKeeper/KeeperSpans.h>
 #include <Common/ZooKeeper/Types.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/Stopwatch.h>
 
+#include <fmt/format.h>
+
 #include <map>
 #include <unordered_set>
+
+namespace HistogramMetrics
+{
+    extern MetricFamily & KeeperReadProcessTimeMetricFamily;
+}
+
+namespace DB::CoordinationSetting
+{
+    extern const CoordinationSettingsUInt64 parallel_read_threads;
+    extern const CoordinationSettingsUInt64 parallel_read_min_batch;
+}
 
 TEST_P(CoordinationTest, TestSystemNodeModify)
 {
@@ -182,6 +196,106 @@ TEST_P(CoordinationTest, TestRequestsForUnknownSessionDoNotAddIt)
     write(std::make_shared<ZooKeeperHeartbeatRequest>(), session_id);
     EXPECT_TRUE(storage.getActiveSessions().empty());
     EXPECT_TRUE(storage.getDeadSessions().empty());
+}
+
+/// `keeper_read_process_time_milliseconds` gets one sample per client request, also for a `MultiRead`
+/// with many subrequests (processed on the read thread pool) and for a `MultiRead` without subrequests.
+TEST_P(CoordinationTest, TestReadProcessTimeSamplePerClientRequest)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    constexpr size_t num_nodes = 200;
+
+    /// The parallel path of `KeeperReadThreadPool::execute` runs when there are threads and the batch has
+    /// at least `parallel_read_min_batch` tasks. The fixture uses the default settings (8 and 128).
+    const auto & settings = this->keeper_context->getCoordinationSettings();
+    ASSERT_GT(settings[CoordinationSetting::parallel_read_threads], 0);
+    ASSERT_LE(settings[CoordinationSetting::parallel_read_min_batch], num_nodes);
+
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+
+    int64_t zxid = 0;
+    const auto create = [&](const String & path, const String & data)
+    {
+        auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        ++zxid;
+        storage.preprocessRequest(request, 1, 0, zxid, /*check_acl=*/true, /*log_idx=*/0);
+        auto responses = storage.processRequest(request, 1, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    };
+
+    ASSERT_NO_FATAL_FAILURE(create("/test_read_hist", ""));
+    for (size_t i = 0; i < num_nodes; ++i)
+        ASSERT_NO_FATAL_FAILURE(create(fmt::format("/test_read_hist/{}", i), fmt::format("data_{}", i)));
+
+    const auto make_get = [](size_t i)
+    {
+        auto request = std::make_shared<ZooKeeperGetRequest>();
+        request->path = fmt::format("/test_read_hist/{}", i);
+        return request;
+    };
+
+    auto big_multi = std::make_shared<ZooKeeperMultiRequest>();
+    big_multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+    for (size_t i = 0; i < num_nodes; ++i)
+        big_multi->requests.push_back(make_get(i));
+    big_multi->xid = 1;
+    ASSERT_EQ(big_multi->getOpNum(), OpNum::MultiRead);
+
+    auto get = make_get(7);
+    get->xid = 2;
+
+    auto empty_multi = std::make_shared<ZooKeeperMultiRequest>();
+    empty_multi->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+    empty_multi->xid = 3;
+    ASSERT_EQ(empty_multi->getOpNum(), OpNum::MultiRead);
+
+    /// `Metric::observe` increments exactly one (non-cumulative) bucket counter, so sum all of them,
+    /// including the last one for values above the highest bucket bound.
+    const auto count_observations = []
+    {
+        const auto & metric = HistogramMetrics::KeeperReadProcessTime;
+        const size_t num_buckets = HistogramMetrics::KeeperReadProcessTimeMetricFamily.getBuckets().size();
+        HistogramMetrics::Metric::Counter total = 0;
+        for (size_t i = 0; i <= num_buckets; ++i)
+            total += metric.getCounter(i);
+        return total;
+    };
+
+    KeeperRequestsForSessions requests{
+        KeeperRequestForSession{.session_id = 1, .request = big_multi},
+        KeeperRequestForSession{.session_id = 1, .request = get},
+        KeeperRequestForSession{.session_id = 1, .request = empty_multi},
+    };
+
+    const auto observations_before = count_observations();
+    const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+    const auto observations_after = count_observations();
+
+    EXPECT_EQ(observations_after - observations_before, requests.size());
+
+    ASSERT_EQ(responses.size(), 3);
+    for (const auto & response : responses)
+        EXPECT_EQ(response.response->error, Error::ZOK);
+
+    const auto & big_multi_response = dynamic_cast<const ZooKeeperMultiReadResponse &>(*responses[0].response);
+    ASSERT_EQ(big_multi_response.responses.size(), num_nodes);
+    for (const size_t i : {size_t{0}, size_t{7}, size_t{127}, size_t{128}, num_nodes - 1})
+    {
+        const auto & get_response = dynamic_cast<const GetResponse &>(*big_multi_response.responses[i]);
+        EXPECT_EQ(get_response.error, Error::ZOK) << "index " << i;
+        EXPECT_EQ(get_response.data, fmt::format("data_{}", i)) << "index " << i;
+    }
+
+    EXPECT_EQ(dynamic_cast<const ZooKeeperGetResponse &>(*responses[1].response).data, "data_7");
+
+    const auto & empty_multi_response = dynamic_cast<const ZooKeeperMultiReadResponse &>(*responses[2].response);
+    EXPECT_TRUE(empty_multi_response.responses.empty());
 }
 
 TEST_P(CoordinationTest, TestCheckNotExistsRequest)
@@ -1612,6 +1726,141 @@ TEST_P(CoordinationTest, TestListWithOptionsAcls)
         EXPECT_EQ(response.error, Error::ZOK);
         EXPECT_EQ(response.names, std::vector<String>({"visible"}));
     }
+}
+
+TEST_P(CoordinationTest, TestExistsRequestAcl)
+{
+    using namespace DB;
+    using namespace Coordination;
+
+    constexpr int64_t authorized_session_id = 1;
+    constexpr int64_t unauthorized_session_id = 2;
+    const auto storage_ptr = KeeperStorage::create(500, "", this->keeper_context);
+    KeeperStorage & storage = *storage_ptr;
+    int32_t zxid = 0;
+
+    {
+        const auto request = std::make_shared<ZooKeeperAuthRequest>();
+        request->scheme = "digest";
+        request->data = "test_user:test_password";
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, authorized_session_id, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    }
+
+    const auto create = [&](const String & path, const String & data, ACLs acls = {})
+    {
+        const auto request = std::make_shared<ZooKeeperCreateRequest>();
+        request->path = path;
+        request->data = data;
+        request->acls = std::move(acls);
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, authorized_session_id, zxid);
+        ASSERT_EQ(responses.size(), 1);
+        ASSERT_EQ(responses[0].response->error, Error::ZOK);
+    };
+    const auto process_local = [&](const ZooKeeperRequestPtr & request, int64_t session_id)
+    {
+        request->xid = ++zxid;
+        KeeperRequestsForSessions requests {KeeperRequestForSession {.session_id = session_id, .request = request}};
+        const auto responses = storage.processLocalRequests(requests, /*check_acl=*/true);
+        EXPECT_EQ(responses.size(), 1);
+        return responses[0].response;
+    };
+    const auto make_exists = [](const String & path, bool watch)
+    {
+        const auto request = std::make_shared<ZooKeeperExistsRequest>();
+        request->path = path;
+        request->has_watch = watch;
+        return request;
+    };
+    const auto local_exists = [&](const String & path, int64_t session_id, bool watch)
+    {
+        return std::dynamic_pointer_cast<ZooKeeperExistsResponse>(process_local(make_exists(path, watch), session_id));
+    };
+    const auto local_get = [&](const String & path, int64_t session_id)
+    {
+        const auto request = std::make_shared<ZooKeeperGetRequest>();
+        request->path = path;
+        return process_local(request, session_id)->error;
+    };
+    const auto log_exists = [&](const String & path, int64_t session_id)
+    {
+        const auto request = make_exists(path, /*watch=*/true);
+        storage.preprocessRequest(request, session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        const auto responses = storage.processRequest(request, session_id, zxid);
+        EXPECT_EQ(responses.size(), 1);
+        return responses[0].response->error;
+    };
+    const auto multi_read_exists = [&](const String & path, int64_t session_id)
+    {
+        const auto request = std::make_shared<ZooKeeperMultiRequest>();
+        request->operation_type = ZooKeeperMultiRequest::OperationType::Read;
+        request->requests.push_back(make_exists(path, /*watch=*/true));
+        EXPECT_EQ(request->getOpNum(), OpNum::MultiRead);
+        const auto response = std::dynamic_pointer_cast<ZooKeeperMultiReadResponse>(process_local(request, session_id));
+        EXPECT_EQ(response->error, Error::ZOK);
+        EXPECT_EQ(response->responses.size(), 1);
+        return response->responses[0]->error;
+    };
+    const auto set = [&](const String & path, const String & data)
+    {
+        const auto request = std::make_shared<ZooKeeperSetRequest>();
+        request->path = path;
+        request->data = data;
+        storage.preprocessRequest(request, authorized_session_id, 0, ++zxid, /*check_acl=*/true, /*log_idx=*/0);
+        return storage.processRequest(request, authorized_session_id, zxid);
+    };
+    const auto has_watch = [&](const String & path, int64_t session_id)
+    {
+        const auto it = storage.watches.find(path);
+        return it != storage.watches.end() && it->second.contains(session_id);
+    };
+    const auto changed_event_sessions = [](const KeeperResponsesForSessions & responses, const String & path)
+    {
+        std::unordered_set<int64_t> sessions;
+        for (const auto & response_for_session : responses)
+        {
+            const auto * watch_response = dynamic_cast<const ZooKeeperWatchResponse *>(response_for_session.response.get());
+            if (watch_response && watch_response->path == path
+                && static_cast<Coordination::Event>(watch_response->type) == Coordination::Event::CHANGED)
+                sessions.insert(response_for_session.session_id);
+        }
+        return sessions;
+    };
+
+    create("/exists_acl", "secret", {{.permissions = ACL::All, .scheme = "auth", .id = ""}});
+    create("/exists_acl_open", "open");
+
+    /// The ACL applies: get is denied to the unauthorized session only.
+    EXPECT_EQ(local_get("/exists_acl", unauthorized_session_id), Error::ZNOAUTH);
+    EXPECT_EQ(local_get("/exists_acl", authorized_session_id), Error::ZOK);
+
+    {
+        const auto response = local_exists("/exists_acl", unauthorized_session_id, /*watch=*/true);
+        EXPECT_EQ(response->error, Error::ZNOAUTH);
+        EXPECT_EQ(response->stat, Coordination::Stat{});
+    }
+    EXPECT_EQ(log_exists("/exists_acl", unauthorized_session_id), Error::ZNOAUTH);
+    EXPECT_EQ(multi_read_exists("/exists_acl", unauthorized_session_id), Error::ZNOAUTH);
+    EXPECT_FALSE(has_watch("/exists_acl", unauthorized_session_id));
+
+    {
+        const auto response = local_exists("/exists_acl", authorized_session_id, /*watch=*/true);
+        EXPECT_EQ(response->error, Error::ZOK);
+        EXPECT_EQ(response->stat.dataLength, 6);
+    }
+    EXPECT_EQ(local_exists("/exists_acl_open", unauthorized_session_id, /*watch=*/true)->error, Error::ZOK);
+    EXPECT_TRUE(has_watch("/exists_acl", authorized_session_id));
+    EXPECT_TRUE(has_watch("/exists_acl_open", unauthorized_session_id));
+
+    EXPECT_EQ(local_exists("/exists_acl_missing", unauthorized_session_id, /*watch=*/false)->error, Error::ZNONODE);
+
+    const auto denied_set_responses = set("/exists_acl", "changed");
+    EXPECT_EQ(changed_event_sessions(denied_set_responses, "/exists_acl"), std::unordered_set<int64_t>{authorized_session_id});
+    const auto open_set_responses = set("/exists_acl_open", "changed");
+    EXPECT_EQ(changed_event_sessions(open_set_responses, "/exists_acl_open"), std::unordered_set<int64_t>{unauthorized_session_id});
 }
 
 TEST_P(CoordinationTest, TestGetChildrenWithStatsAndData)
