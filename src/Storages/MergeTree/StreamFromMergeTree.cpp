@@ -5,7 +5,7 @@
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/StorageSnapshot.h>
 
-#include <Processors/Streaming/AssignTimeAttributeTransform.h>
+#include <Processors/Streaming/Watermarks/AssignTimeAttributeTransform.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
