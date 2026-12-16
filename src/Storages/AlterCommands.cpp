@@ -2629,7 +2629,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     [&command](ColumnDescription & column)
                     {
                         column.default_desc.kind = command.default_kind;
-                        column.default_desc.expression = command.default_expression;
+                        column.default_desc.expression = command.default_expression->clone();
                         column.default_desc.ephemeral_default = command.ephemeral_default;
                     });
             }
