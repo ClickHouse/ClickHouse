@@ -7,7 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 set -euo pipefail
 
 settings="SETTINGS max_threads = 1, query_plan_merge_filters = 1, query_plan_filter_push_down = 0,
-    short_circuit_function_evaluation = 'disable'"
+    short_circuit_function_evaluation = 'enable', short_circuit_function_evaluation_reorder_arguments = 0"
 
 filter_count()
 {
@@ -50,6 +50,12 @@ prefix=$(seq 11 18 | sed 's/.*/number % & < 2 AND /' | tr -d '\n')
 query="SELECT number FROM numbers(2) WHERE ${prefix}number % 2 AND intDiv(10, number) $settings"
 filter_count "$query"
 $CLICKHOUSE_CLIENT --query "$query"
+
+# Without short-circuit evaluation, a group would evaluate all its conditions on every row it receives,
+# so every condition gets a filter of its own.
+prefix=$(seq 11 34 | sed 's/.*/number % & AND /' | tr -d '\n')
+filter_count "SELECT number FROM numbers(10) WHERE ${prefix}number % 3 = 0 SETTINGS max_threads = 1, query_plan_merge_filters = 1,
+    query_plan_filter_push_down = 0, short_circuit_function_evaluation = 'disable'"
 
 # The ninth condition rejects every row. The multiplications after it must not be evaluated together on the whole block,
 # because their results would exceed the memory limit.

@@ -621,19 +621,38 @@ static size_t countAtomsSplitInWrittenOrder(const ActionsDAG::NodeRawConstPtrs &
     return std::min(i, limit);
 }
 
-static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, bool reorder)
+/// How `splitAndChainIntoMultipleFilters` splits the `AND` chain, derived from the short-circuit evaluation settings.
+struct AndChainSplitMode
+{
+    /// Whether the atoms are reordered like the arguments of `and`.
+    bool reorder = false;
+    /// Whether the atoms after the first ones can be grouped into one filter. A group relies on the lazy evaluation
+    /// of the arguments of `and`: without it, every condition of the group runs on every row the group receives.
+    bool group = false;
+};
+
+static AndChainSplitMode getAndChainSplitMode(ShortCircuitFunctionEvaluation short_circuit_function_evaluation, bool reorder_arguments)
+{
+    const bool lazy = short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE;
+    return {.reorder = lazy && reorder_arguments, .group = lazy};
+}
+
+static VectorWithMemoryTracking<ActionsAndName> splitAndChainIntoMultipleFilters(ActionsDAG & dag, const std::string & filter_name, AndChainSplitMode mode)
 {
     /// Each split copies the remaining DAG, so splitting every condition takes quadratic time.
     /// The first conditions get a filter each to discard rows early. Then the conditions that can run
     /// on rows an earlier condition would discard are split in groups: a group is evaluated in one expression,
     /// so its size bounds the number of intermediate columns that are alive at once.
+    /// Without short-circuit evaluation, every condition gets its own filter, so that each one discards rows
+    /// before the next condition is evaluated.
+    const bool reorder = mode.reorder;
     constexpr size_t max_single_atom_filters = 8;
     constexpr size_t max_atoms_per_filter = 16;
     VectorWithMemoryTracking<ActionsAndName> res;
 
     while (true)
     {
-        if (res.size() >= max_single_atom_filters)
+        if (mode.group && res.size() >= max_single_atom_filters)
         {
             const auto & output = dag.findInOutputs(filter_name);
             const auto * filter = &output;
@@ -726,9 +745,11 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     if (settings.enable_multiple_filters_transforms_for_and_chain && !actions_dag.hasStatefulFunctions())
     {
         const auto & actions_settings = settings.getActionsSettings();
-        bool reorder = actions_settings.short_circuit_function_evaluation != ShortCircuitFunctionEvaluation::DISABLE
-            && actions_settings.short_circuit_function_evaluation_reorder_arguments;
-        and_atoms = splitAndChainIntoMultipleFilters(actions_dag, filter_column_name, reorder);
+        and_atoms = splitAndChainIntoMultipleFilters(
+            actions_dag,
+            filter_column_name,
+            getAndChainSplitMode(
+                actions_settings.short_circuit_function_evaluation, actions_settings.short_circuit_function_evaluation_reorder_arguments));
     }
 
     /// All streams of the pipe have the same header, so compute the transformed header once
@@ -783,19 +804,20 @@ void FilterStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQ
     }
 }
 
-/// Whether the AND chain atoms are reordered (`short_circuit_function_evaluation_reorder_arguments` with short-circuit evaluation enabled), to show the AND chain split as it is executed.
-/// The pipeline is not built for `EXPLAIN`, so the setting is taken from the query context. Without a query context
-/// (the plan is described outside of a query), the default value of the setting is used.
-static bool reorderAndChainForDescription()
+/// How the AND chain is split (depends on the short-circuit evaluation settings), to show the AND chain split as it is executed.
+/// The pipeline is not built for `EXPLAIN`, so the settings are taken from the query context. Without a query context
+/// (the plan is described outside of a query), the default values of the settings are used.
+static AndChainSplitMode andChainSplitModeForDescription()
 {
-    auto reorder = [](const Settings & query_settings)
+    auto mode = [](const Settings & query_settings)
     {
-        return query_settings[Setting::short_circuit_function_evaluation] != ShortCircuitFunctionEvaluation::DISABLE
-            && query_settings[Setting::short_circuit_function_evaluation_reorder_arguments];
+        return getAndChainSplitMode(
+            query_settings[Setting::short_circuit_function_evaluation],
+            query_settings[Setting::short_circuit_function_evaluation_reorder_arguments]);
     };
     if (auto query_context = CurrentThread::tryGetQueryContext())
-        return reorder(query_context->getSettingsRef());
-    return reorder(Settings());
+        return mode(query_context->getSettingsRef());
+    return mode(Settings());
 }
 
 void FilterStep::describeActions(FormatSettings & settings) const
@@ -806,7 +828,7 @@ void FilterStep::describeActions(FormatSettings & settings) const
 
     VectorWithMemoryTracking<ActionsAndName> and_atoms;
     if (!settings.pretty && !actions_dag.hasStatefulFunctions())
-        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
+        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, andChainSplitModeForDescription());
 
     for (auto & and_atom : and_atoms)
     {
@@ -848,7 +870,7 @@ void FilterStep::describeActions(JSONBuilder::JSONMap & map) const
 
     VectorWithMemoryTracking<ActionsAndName> and_atoms;
     if (!actions_dag.hasStatefulFunctions())
-        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, reorderAndChainForDescription());
+        and_atoms = splitAndChainIntoMultipleFilters(cloned_dag, filter_column_name, andChainSplitModeForDescription());
 
     for (auto & and_atom : and_atoms)
     {
