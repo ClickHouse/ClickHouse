@@ -46,13 +46,13 @@ struct RecordedRequest
     /// Whether the request went out inside an armed `HTTPConnectionInfoScope`.
     bool connection_info_captured = false;
 
-    String header(const String & name) const
+    [[nodiscard]] String header(const String & name) const
     {
         auto it = headers.find(name);
         return it == headers.end() ? String{} : it->second;
     }
 
-    bool hasHeader(const String & name) const { return headers.contains(name); }
+    [[nodiscard]] bool hasHeader(const String & name) const { return headers.contains(name); }
 };
 
 /// What the fake service answers with. `status == Created/Ok/Accepted` (per operation) means success.
@@ -91,7 +91,7 @@ Op classifyRequest(const RecordedRequest & request)
 class EmptyBodyStream : public Azure::Core::IO::BodyStream
 {
 public:
-    int64_t Length() const override { return 0; }
+    [[nodiscard]] int64_t Length() const override { return 0; }
     void Rewind() override { }
     size_t OnRead(uint8_t *, size_t, Azure::Core::Context const &) override { return 0; }
 };
@@ -226,13 +226,14 @@ struct WriteFixture
     WriteSettings write_settings;
     AzureBlobStorage::RequestSettings request_settings;
     BlobStorageLogWriterPtr blob_log;
+    Azure::Storage::Metadata metadata;
 
     /// SDK-level retries the caller asks for. Production passes a non-zero value here, so the tests
     /// that pin single-shot behaviour must leave it non-zero: the writer is responsible for turning
     /// retries off where an operation cannot be repeated.
     Int32 sdk_max_retries = 3;
 
-    Azure::Storage::Blobs::BlobClientOptions clientOptions() const
+    [[nodiscard]] Azure::Storage::Blobs::BlobClientOptions clientOptions() const
     {
         Azure::Storage::Blobs::BlobClientOptions options;
         options.Transport.Transport = transport;
@@ -255,11 +256,12 @@ struct WriteFixture
             write_settings,
             std::make_shared<AzureBlobStorage::RequestSettings>(request_settings),
             /*container_for_logging_=*/ String{},
-            blob_log);
+            blob_log,
+            metadata);
     }
 
     /// Requests of a kind, in order.
-    std::vector<RecordedRequest> requestsOf(Op op) const
+    [[nodiscard]] std::vector<RecordedRequest> requestsOf(Op op) const
     {
         std::vector<RecordedRequest> out;
         for (const auto & request : transport->requests)
@@ -270,7 +272,7 @@ struct WriteFixture
 
     /// Every request whose target is the final object, i.e. the one holding already-committed rows.
     /// A rename's target is its destination URL, so a successful publish shows up here.
-    std::vector<RecordedRequest> requestsTargetingFinalPath() const
+    [[nodiscard]] std::vector<RecordedRequest> requestsTargetingFinalPath() const
     {
         std::vector<RecordedRequest> out;
         for (const auto & request : transport->requests)
@@ -279,7 +281,7 @@ struct WriteFixture
         return out;
     }
 
-    String stagingPath() const
+    [[nodiscard]] String stagingPath() const
     {
         for (const auto & request : transport->requests)
             if (classifyRequest(request) == Op::Create)
@@ -402,6 +404,26 @@ TEST(AdlsGen2Write, IfNoneMatchTravelsOnRenameNotCreate)
     const auto renames = fixture.requestsOf(Op::Rename);
     ASSERT_EQ(renames.size(), 1u);
     EXPECT_EQ(renames[0].header("If-None-Match"), "*");
+}
+
+/// Blob metadata is set when the staging object is created; the rename sends no properties, so the
+/// service keeps them on the published file.
+TEST(AdlsGen2Write, MetadataTravelsOnStagingCreateNotRename)
+{
+    WriteFixture fixture;
+    fixture.metadata = {{"origin", "clickhouse"}};
+
+    auto buffer = fixture.makeBuffer();
+    writeSomeData(*buffer);
+    buffer->finalize();
+
+    const auto creates = fixture.requestsOf(Op::Create);
+    ASSERT_EQ(creates.size(), 1u);
+    EXPECT_EQ(creates[0].header("x-ms-properties"), "origin=Y2xpY2tob3VzZQ==");
+
+    const auto renames = fixture.requestsOf(Op::Rename);
+    ASSERT_EQ(renames.size(), 1u);
+    EXPECT_FALSE(renames[0].hasHeader("x-ms-properties"));
 }
 
 /// A precondition failure on publish must propagate, so conditional writers still see it.
