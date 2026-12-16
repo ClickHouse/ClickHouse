@@ -233,7 +233,7 @@ When a query reads only virtual columns, the document `_source` is not requested
 Count the documents of an index:
 
 ```sql
-SELECT count()
+SELECT count(_id)
 FROM elasticsearch('https://localhost:9200', 'logs', 'elastic', 'changeme');
 ```
 
@@ -277,12 +277,48 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 ## Limitations {#limitations}
 
 - The function is read-only; `INSERT` is not supported.
-- Predicates are not pushed down. A `WHERE` condition is applied in ClickHouse after the documents have been downloaded; use the `query` argument to filter on the Elasticsearch side.
-- The `query` is sent with the `size` of a page. A query whose result depends on `size`, such as a `knn` query without `k`, returns a set of documents that depends on `page_size`. Specify such parameters explicitly.
-- Each page is a separate search request, and Elasticsearch evaluates date math such as `now-1h` in the `query` anew for each request. The point in time freezes the documents but not the clock, so a time-dependent `query` can silently skip documents near the moving boundary. Use absolute dates in the `query`.
-- Each read opens a point in time, pages through the results with `search_after` sorted by `_shard_doc`, and closes the point in time at the end. A page request that fails on any shard, or that times out in Elasticsearch, raises an error instead of returning partial results.
-- Elasticsearch 7.12 or later is required: the function relies on the point in time API and on the `_shard_doc` sort field, so older versions and OpenSearch reject the first request.
-- `page_size` cannot exceed the `index.max_result_window` index setting of Elasticsearch (`10000` by default).
+- Only the `query` argument is sent to Elasticsearch. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
+- Documents are read in index order, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
+- The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
+- `WHERE` is applied in ClickHouse to the downloaded documents and compares the stored values. To filter on the Elasticsearch side, and for full-text search, use `query`.
+- A `knn` query without `k` returns as many nearest neighbors as `page_size` (10000 by default), because Elasticsearch uses the page size as `k`. Set `k` in the query to get the number of neighbors you need.
+- Use absolute dates in `query`. Relative dates such as `now-1h` are evaluated again for each page, so documents near the boundary can be skipped.
+- Requires Elasticsearch 7.12 or later. OpenSearch is not supported.
+
+### Fields with one value or an array {#fields-with-one-value-or-an-array}
+
+Elasticsearch has no array type: `"tags": "a"` and `"tags": ["a", "b"]` are the same field. In ClickHouse, these values have different types, `String` and `Array(Nullable(String))`, and `document.tags = 'a'` fails with an error. Check both types:
+
+```sql
+SELECT count()
+FROM elasticsearch('https://localhost:9200', 'logs')
+WHERE document.tags.:String = 'a' OR has(document.tags.:`Array(Nullable(String))`, 'a');
+```
+
+To see the types of a field, run `SELECT DISTINCT dynamicType(document.tags) FROM ...`.
+
+Objects work the same way. If `user` is an array of objects in some documents, `document.user.first` is `NULL` there, and only `document.user[].first` returns the values. A query that reads only one form returns fewer rows without an error. Check both forms:
+
+```sql
+WHERE document.user.first = 'John' OR has(document.user[].first, 'John')
+```
+
+## Performance tips {#performance-tips}
+
+- `count()` downloads every document. Use `count(_id)`: it reads only the document ids.
+- `LIMIT` does not reduce the request: `LIMIT 10` still downloads one page of `page_size` documents.
+- For slow queries, raise [`http_receive_timeout`](/reference/settings/session-settings/http#http_receive_timeout).
+
+## Migrating a large index {#migrating-a-large-index}
+
+One query reads an index with one thread. To copy a large index faster, run several `INSERT ... SELECT` queries at the same time, each with a `query` for one range of a field:
+
+```sql
+INSERT INTO target SELECT document
+FROM elasticsearch('https://localhost:9200', 'logs', query('{"range": {"@timestamp": {"gte": "2026-01-01", "lt": "2026-02-01"}}}'));
+```
+
+Choose a field that follows the order in which the documents are stored, usually the ingestion or event time. If the index has `index.sort`, use its first sort field. With another field, the copy can be slower than with one query.
 
 ## Related {#related}
 
