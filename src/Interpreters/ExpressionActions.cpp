@@ -184,9 +184,8 @@ namespace
     struct LazyExecutionInfo
     {
         bool can_be_lazy_executed{};
-        /// For each node we need to know its ancestors that are short-circuit functions and execute it on all rows
-        /// passed to some of their arguments (a lazily executed argument of another short-circuit function in between
-        /// executes it only on some of them).
+        /// For each node we need to know its ancestors that are short-circuit functions, except the ones that reach it
+        /// only through a lazily executed argument of another short-circuit function.
         /// Also we need to know which arguments of this short-circuit functions are ancestors for the node
         /// (we will store the set of indexes of arguments), because for some short-circuit function we shouldn't
         /// enable lazy execution for nodes that are common descendants of different function arguments.
@@ -222,7 +221,6 @@ static void setLazyExecutionInfo(
     for (const auto & parent : node_info.parents)
     {
         setLazyExecutionInfo(parent, reverse_info, short_circuit_nodes, lazy_execution_infos);
-        /// Is the node executed on all rows the parent is executed on?
         bool is_executed_on_all_rows_of_parent = true;
         /// Update current node info according to parent info.
         if (short_circuit_nodes.contains(parent))
@@ -258,9 +256,7 @@ static void setLazyExecutionInfo(
             /// If lazy execution is disabled for one of parents, we should disable it for current node.
             lazy_execution_info.can_be_lazy_executed &= lazy_execution_infos[parent].can_be_lazy_executed;
 
-        /// A lazily executed argument is executed only on some rows of the short-circuit function, so it is
-        /// not a common descendant of the arguments of the function's short-circuit ancestors.
-        /// Example: if(cond1, expr, if(cond2, expr, 0)), here expr is not executed on all rows.
+        /// Example: if(cond1, expr, if(cond2, expr, 0)), expr is not a common descendant of the outer if arguments.
         if (!is_executed_on_all_rows_of_parent)
             continue;
 
