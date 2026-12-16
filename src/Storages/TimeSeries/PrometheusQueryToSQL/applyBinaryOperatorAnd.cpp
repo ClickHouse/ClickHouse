@@ -45,12 +45,12 @@ SQLQueryPiece applyBinaryOperatorAnd(
     {
         SelectQueryBuilder builder;
 
-        MetricNameCount right_metric_name_count = right_argument.metric_name_count;
+        bool right_metric_name_dropped = right_argument.metric_name_dropped;
         builder.select_list.push_back(transformGroupASTForBinaryOperator(
             operator_node,
             make_intrusive<ASTIdentifier>(ColumnNames::Group),
-            right_metric_name_count,
-            /*drop_metric_name=*/ true));
+            /*drop_metric_name=*/ true,
+            right_metric_name_dropped));
         builder.select_list.back()->setAlias(ColumnNames::JoinGroup);
 
         builder.select_list.push_back(makePresenceMask(make_intrusive<ASTIdentifier>(ColumnNames::Values)));
@@ -73,16 +73,6 @@ SQLQueryPiece applyBinaryOperatorAnd(
     ///
     ASTPtr step2;
     {
-        MetricNameCount left_metric_name_count = left_argument.metric_name_count;
-        ASTPtr left_join_key = makeJoinKeyColumn(
-            left,
-            transformGroupASTForBinaryOperator(
-                operator_node,
-                make_intrusive<ASTIdentifier>(ColumnNames::Group),
-                left_metric_name_count,
-                /*drop_metric_name=*/ true),
-            context);
-
         SelectQueryBuilder builder;
 
         builder.select_list.push_back(make_intrusive<ASTIdentifier>(ColumnNames::Group));
@@ -108,17 +98,22 @@ SQLQueryPiece applyBinaryOperatorAnd(
         builder.join_strictness = JoinStrictness::Semi;
         builder.join_table = step1;
 
+        bool left_metric_name_dropped = left_argument.metric_name_dropped;
         builder.join_on = makeASTFunction(
             "equals",
-            std::move(left_join_key),
-            make_intrusive<ASTIdentifier>(Strings{step1, ColumnNames::JoinGroup}));
+            transformGroupASTForBinaryOperator(
+                operator_node,
+                make_intrusive<ASTIdentifier>(ColumnNames::Group),
+                /*drop_metric_name=*/ true,
+                left_metric_name_dropped),
+            make_intrusive<ASTIdentifier>(ColumnNames::JoinGroup));
 
         step2 = builder.getSelectQuery();
     }
 
     SQLQueryPiece res{operator_node, ResultType::INSTANT_VECTOR, StoreMethod::VECTOR_GRID};
     res.select_query = std::move(step2);
-    res.metric_name_count = left_argument.metric_name_count;
+    res.metric_name_dropped = left_argument.metric_name_dropped;
 
     res.start_time = left_argument.start_time;
     res.end_time = left_argument.end_time;

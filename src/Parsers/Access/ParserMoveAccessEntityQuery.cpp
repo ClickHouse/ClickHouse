@@ -6,8 +6,9 @@
 #include <Parsers/Access/parseUserName.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
+#include <Parsers/StatementFactory.h>
+#include <Parsers/registerStatements.h>
 #include <base/range.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -92,12 +93,14 @@ bool ParserMoveAccessEntityQuery::parseImpl(Pos & pos, ASTPtr & node, Expected &
 
     return true;
 }
+}
 
-MapWithMemoryTracking<String, Documentation> ParserMoveAccessEntityQuery::getDocumentation() const
+namespace DB
 {
-    MapWithMemoryTracking<String, Documentation> documentation;
 
-    documentation["MOVE"] =
+void registerStatementMoveAccessEntity(StatementFactory & factory)
+{
+    factory.registerStatement("MOVE",
     {
         .description = R"DOCS_MD(
 This statement allows to move an access entity from one access storage to another.
@@ -129,9 +132,7 @@ MOVE ROLE test TO memory
 MOVE {USER | ROLE | QUOTA | SETTINGS PROFILE | ROW POLICY} name1 [, name2, ...] TO access_storage_type
 )",
         .related = {"CREATE USER", "CREATE ROLE", "SHOW"},
-    };
-
-    return documentation;
+    });
 }
 
 }
