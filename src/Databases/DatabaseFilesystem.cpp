@@ -20,7 +20,7 @@
 #include <Storages/IStorage.h>
 #include <TableFunctions/TableFunctionFactory.h>
 #include <Common/filesystemHelpers.h>
-#include <Common/parseGlobs.h>
+#include <Common/isPathPatternInsideDirectory.h>
 #include <Common/StringUtils.h>
 #include <Formats/FormatFactory.h>
 
@@ -59,26 +59,6 @@ std::pair<String, String> splitToArchiveParts(const String & table_path, const C
         return {{}, table_path};
 
     return splitToArchivePathAndPathInArchive(table_path);
-}
-
-/// Whether `table_path`, already normalized, stays inside `directory`. The `file` table function
-/// expands `{a,b}` groups before it walks the filesystem and does not normalize the result, so an
-/// alternative carrying a `..` is refused instead of being resolved against a possible symlink.
-bool isInsideDirectory(const String & table_path, const String & directory)
-{
-    if (!containsGlobs(table_path))
-        return fileOrSymlinkPathStartsWith(table_path, directory);
-
-    for (const auto & expanded_path : expandSelectionGlob(table_path))
-    {
-        for (const auto & component : fs::path(expanded_path))
-            if (component == "..")
-                return false;
-
-        if (!fileOrSymlinkPathStartsWith(expanded_path, directory))
-            return false;
-    }
-    return true;
 }
 
 /// The path to the archive a name resolves to through the archive path syntax, or an empty string
@@ -170,7 +150,7 @@ bool DatabaseFilesystem::checkTableFilePath(const std::string & table_path, Cont
     }
 
     /// A table of this database is a file under its own directory, not anywhere in `user_files`.
-    if (check_path && !isInsideDirectory(path_to_probe, path))
+    if (check_path && !isPathPatternInsideDirectory(path_to_probe, path))
         throw Exception(ErrorCodes::PATH_ACCESS_DENIED, "File is not inside the database directory {}", path);
 
     if (!containsGlobs(path_to_probe))

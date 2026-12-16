@@ -7,7 +7,7 @@
 
 #include <Common/Logger.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/parseGlobs.h>
+#include <Common/isPathPatternInsideDirectory.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -94,17 +94,14 @@ bool DatabaseS3::isInsidePrefix(const std::string & name, ContextPtr context_) c
     if (config.url_prefix.empty() || context_->getApplicationType() == Context::ApplicationType::LOCAL)
         return true;
 
-    /// A name with a root replaces the prefix in `getFullUrl`. A key is literal for S3, but a server or proxy
-    /// in between may resolve a `..` segment, also one that a `{a,b}` group expands into.
-    for (const auto & expanded : expandSelectionGlob(name))
-    {
-        if (expanded.starts_with('/'))
-            return false;
-        for (const auto & segment : fs::path(expanded))
-            if (segment == "..")
-                return false;
-    }
-    return true;
+    /// A name with a root replaces the prefix in `getFullUrl`.
+    if (name.starts_with('/'))
+        return false;
+
+    /// A key is literal for S3, but a server or proxy in between may resolve a `..` segment, so the key is checked
+    /// as a path under a placeholder directory.
+    const String directory = "/prefix/";
+    return isPathPatternInsideDirectory(fs::path(directory + name).lexically_normal().string(), directory);
 }
 
 bool DatabaseS3::isTableExist(const String & name, ContextPtr context_) const

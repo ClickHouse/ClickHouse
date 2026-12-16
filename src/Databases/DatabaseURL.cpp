@@ -19,7 +19,7 @@
 #include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
-#include <Common/parseGlobs.h>
+#include <Common/isPathPatternInsideDirectory.h>
 #include <Common/parseRemoteDescription.h>
 #include <Common/maskURIPassword.h>
 #include <Common/quoteString.h>
@@ -83,9 +83,9 @@ std::optional<URLLocation> splitURLLocation(const String & url)
     return location;
 }
 
-/// The segments of `path` as a server may resolve them: percent-decoded, with `\` taken as a separator.
-/// Nothing if a segment is `..`. A `%` that does not start an escape is a literal character.
-std::optional<Strings> splitPathSegments(const String & path)
+/// The path part of a URL as a server may resolve it: percent-decoded, with a backslash taken as a separator. A `%`
+/// that does not start an escape is a literal character.
+String decodeURLPath(const String & path)
 {
     String decoded;
     decoded.reserve(path.size());
@@ -100,70 +100,67 @@ std::optional<Strings> splitPathSegments(const String & path)
             decoded += path[i];
     }
     std::replace(decoded.begin(), decoded.end(), '\\', '/');
-
-    Strings segments;
-    for (const auto & segment : fs::path(decoded))
-    {
-        const String name = segment.string();
-        if (name.empty() || name == "/" || name == ".")
-            continue;
-        if (name == "..")
-            return {};
-        segments.push_back(name);
-    }
-    return segments;
+    return decoded.empty() ? "/" : decoded;
 }
 
-/// Whether every URL that `url` expands into stays under the base URL `base`: the same scheme and authority,
-/// and a path inside the directory of the base path. The `{a,b}` groups and `|` alternatives are expanded
-/// as the `url` table function and its delegates do, and a `..` segment that survives is refused.
+/// The local path a `file://` URL leads to, as the `file` delegate resolves it: relative to `user_files`, normalized,
+/// and for the archive path syntax (`archive.tar.zst::data.native`) the path to the archive.
+String getLocalPathOfFileURL(const String & url, const ContextPtr & context)
+{
+    String local_path = getLocalPathFromFileURL(url);
+    if (context->getSettingsRef()[Setting::allow_archive_path_syntax])
+    {
+        if (auto path_to_archive = splitToArchivePathAndPathInArchive(local_path).first; !path_to_archive.empty())
+            local_path = std::move(path_to_archive);
+    }
+
+    fs::path fs_path(local_path);
+    if (fs_path.is_relative())
+        fs_path = fs::path(context->getUserFilesPath()) / fs_path;
+    return fs::absolute(fs_path).lexically_normal().string();
+}
+
+/// Whether every URL that `url` expands into stays under the base URL `base`: the same scheme and authority, and a
+/// path inside the directory of the base path, as `isPathPatternInsideDirectory` decides it. A base without a path
+/// restricts only the scheme and the authority; for `file://` the `file` delegate keeps the path inside `user_files`.
 bool isURLInsideBase(const String & url, const String & base, const ContextPtr & context)
 {
     const auto base_location = splitURLLocation(base);
     if (!base_location)
         return false;
 
-    const size_t base_directory_end = base_location->path.rfind('/');
-    const String base_directory = base_directory_end == String::npos ? String{} : base_location->path.substr(0, base_directory_end + 1);
-    const auto base_segments = splitPathSegments(base_directory);
-    if (!base_segments)
-        return false;
-
-    auto is_inside = [&](const String & expanded)
+    const bool is_file = base_location->scheme == "file";
+    String base_directory_path;
+    if (!base_location->path.empty())
     {
-        const auto location = splitURLLocation(expanded);
-        if (!location || location->scheme != base_location->scheme || location->authority != base_location->authority)
-            return false;
+        const String base_directory = base_location->path.substr(0, base_location->path.rfind('/') + 1);
+        base_directory_path = is_file ? getLocalPathOfFileURL("file://" + base_directory, context) : decodeURLPath(base_directory);
+    }
 
-        const auto segments = splitPathSegments(location->path);
-        if (!segments)
+    auto is_inside = [&](const String & alternative)
+    {
+        const auto location = splitURLLocation(alternative);
+        if (!location || location->scheme != base_location->scheme || location->authority != base_location->authority)
             return false;
         if (base_location->path.empty())
             return true;
 
-        /// A relative `file://` path is resolved against `user_files`, an absolute one is not.
-        if (location->path.starts_with('/') != base_location->path.starts_with('/'))
-            return false;
-        return segments->size() >= base_segments->size() && std::equal(base_segments->begin(), base_segments->end(), segments->begin());
+        const String path = is_file ? getLocalPathOfFileURL(alternative, context) : decodeURLPath(location->path);
+        return isPathPatternInsideDirectory(path, base_directory_path);
     };
 
-    Strings alternatives;
-    if (urlWithGlobs(url))
-    {
-        const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
-        const auto caller = globCaller("Database engine 'URL'");
-        RemoteDescriptionGenerator shards(url, 0, url.size(), ',', max_addresses, caller, '|');
-        String shard;
-        while (shards.next(shard))
-            for (auto & replica : parseReplicasOfShard(shard, url, max_addresses, caller))
-                alternatives.push_back(std::move(replica));
-    }
-    else
-        alternatives.push_back(url);
+    /// The `file` delegate expands only the `{a,b}` groups, which `isPathPatternInsideDirectory` does as well. The `url`
+    /// table function also generates alternatives separated by `,` and `|`, which can change the scheme and the authority.
+    if (is_file || !urlWithGlobs(url))
+        return is_inside(url);
 
-    for (const auto & alternative : alternatives)
-        for (const auto & expanded : expandSelectionGlob(alternative))
-            if (!is_inside(expanded))
+    const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
+    const auto caller = globCaller("Database engine 'URL'");
+    RemoteDescriptionGenerator shards(url, 0, url.size(), ',', max_addresses, caller, '|');
+    String shard;
+    while (shards.next(shard))
+        for (const auto & replica : parseReplicasOfShard(shard, url, max_addresses, caller))
+            if (!is_inside(replica))
                 return false;
     return true;
 }
