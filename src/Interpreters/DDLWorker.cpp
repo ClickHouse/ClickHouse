@@ -16,6 +16,7 @@
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ZooKeeperLog.h>
+#include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/executeQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTCreateIndexQuery.h>
@@ -612,6 +613,9 @@ bool DDLWorker::tryExecuteQuery(DDLTaskBase & task, const ZooKeeperPtr & zookeep
         /// Parallel replicas would send the `SELECT` of `CREATE ... AS SELECT` over the interserver secret, which a replay without a user cannot do.
         if (query_context->getClientInfo().initial_user.empty())
             query_context->setSetting("enable_parallel_replicas", Field{0});
+
+        /// Uses the query context, so `Alias` targets are resolved with the access rights the query runs with.
+        checkQueryDatabasesSupportOnClusterDDL(task.query, {context->getCurrentDatabase()}, query_context);
 
         chassert(!query_context->getCurrentTransaction());
         if (query_context->getSettingsRef()[Setting::implicit_transaction])

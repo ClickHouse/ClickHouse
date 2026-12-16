@@ -71,7 +71,7 @@ namespace Setting
     extern const SettingsInt64 delta_lake_snapshot_start_version;
     extern const SettingsInt64 delta_lake_snapshot_end_version;
     extern const SettingsUInt64 max_streams_for_files_processing_in_cluster_functions;
-    extern const SettingsBool iceberg_delete_data_on_drop;
+    extern const SettingsBool data_lake_delete_data_on_drop;
     extern const SettingsString cluster_for_parallel_replicas;
     extern const SettingsBool parallel_replicas_for_object_storage_tables;
     extern const SettingsNonZeroUInt64 max_parallel_replicas;
@@ -85,6 +85,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_DENIED;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int FILE_DOESNT_EXIST;
 }
 
 namespace FailPoints
@@ -1248,38 +1249,106 @@ void StorageObjectStorage::truncate(
     object_storage->removeObjectsIfExist(objects);
 }
 
-void StorageObjectStorage::checkTableCanBeDropped(ContextPtr query_context) const
+void StorageObjectStorage::prepareForDrop(ContextPtr query_context)
 {
-    /// Dropping a data lake may delete its data with the client it holds: in the query, or later in the background with
-    /// the global settings.
-    if (configuration->isDataLakeConfiguration()
-        && (query_context->getSettingsRef()[Setting::iceberg_delete_data_on_drop]
-            || query_context->getGlobalContext()->getSettingsRef()[Setting::iceberg_delete_data_on_drop]))
+    delete_data_on_drop = prepareForDropImpl(object_storage, configuration, catalog, query_context);
+}
+
+bool StorageObjectStorage::prepareForDropImpl(
+    const ObjectStoragePtr & object_storage,
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const std::shared_ptr<DataLake::ICatalog> & catalog,
+    const ContextPtr & query_context)
+{
+    if (!query_context->getSettingsRef()[Setting::data_lake_delete_data_on_drop])
+        return false;
+
+    /// On a secondary replica of a `Replicated` database, data shared by the replicas was already deleted by the initiator.
+    /// Local data belongs to each replica.
+    if (object_storage->getType() != ObjectStorageType::Local)
+    {
+        if (auto txn = query_context->getZooKeeperMetadataTransaction(); txn && !txn->isInitialQuery())
+            return false;
+    }
+
+    /// Dropping a data lake deletes its data with the client it holds, which may have been built for another session:
+    /// rebuild it under the credential restriction of this one.
+    if (configuration->isDataLakeConfiguration())
+    {
         checkSessionMayUseServerIdentity(*object_storage, query_context);
+        configuration->StorageObjectStorageConfiguration::update(object_storage, query_context);
+    }
+
+    /// `drop` runs in the background, where the metadata of a table that has not been accessed since the server
+    /// started is still unloaded and `configuration->drop` would find nothing to delete: load it now, with the
+    /// query context at hand. Only Iceberg deletes its own data, and a catalog table is purged by the catalog instead.
+    if (!catalog && configuration->isIcebergConfiguration())
+    {
+        try
+        {
+            configuration->lazyInitializeIfNeeded(object_storage, query_context);
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
+                throw;
+
+            /// No metadata file, and nothing at all is left under the table directory: the data was already deleted,
+            /// e.g. by another host of a `DROP TABLE ... ON CLUSTER` that shares the table, or by an earlier attempt of
+            /// this drop. There is nothing to delete, so the definition can be dropped. If anything is left, the error
+            /// is thrown, so the drop is refused rather than leaving the remaining data behind.
+            String table_directory = configuration->getPathForRead().path;
+            if (!table_directory.ends_with('/'))
+                table_directory += '/';
+            if (object_storage->existsOrHasAnyChild(table_directory))
+                throw;
+
+            LOG_INFO(
+                getLogger("StorageObjectStorage"),
+                "Nothing to delete for the Iceberg table at '{}': its data was already deleted",
+                table_directory);
+            return false;
+        }
+    }
+    return true;
 }
 
 void StorageObjectStorage::drop()
 {
-    dropTable(configuration, catalog, storage_id);
+    dropImpl(delete_data_on_drop.load(), catalog, configuration, storage_id, log);
 }
 
-void StorageObjectStorage::dropTable(
-    const StorageObjectStorageConfigurationPtr & configuration,
+void StorageObjectStorage::dropImpl(
+    const std::optional<bool> & delete_data_on_drop,
     const std::shared_ptr<DataLake::ICatalog> & catalog,
-    const StorageID & storage_id)
+    const StorageObjectStorageConfigurationPtr & configuration,
+    const StorageID & storage_id,
+    const LoggerPtr & log)
 {
-    /// A table of an `Atomic` database is dropped by a background thread, which has no query context.
-    /// A table of a `DataLakeCatalog` database is dropped inside the query, so the query settings apply.
-    auto query_context = CurrentThread::tryGetQueryContext();
-    auto drop_context = query_context ? query_context : Context::getGlobalContextInstance();
+    const bool delete_data = delete_data_on_drop.value_or(false);
+
+    if (!delete_data_on_drop
+        && Context::getGlobalContextInstance()->getSettingsRef()[Setting::data_lake_delete_data_on_drop])
+    {
+        LOG_WARNING(
+            log,
+            "Keeping the data of table {} although `data_lake_delete_data_on_drop` is enabled server-wide: the value for this drop "
+            "could not be captured, which happens when the table was never loaded, and data is never deleted on a fallback path. "
+            "Access the table before dropping it, so that the settings of the `DROP TABLE` query reach the table.",
+            storage_id.getNameForLogs());
+    }
+
     if (catalog)
     {
         const auto [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
-        catalog->dropTable(namespace_name, table_name, drop_context->getSettingsRef()[Setting::iceberg_delete_data_on_drop]);
+        /// `if_exists`: this runs after the table definition is already dropped, and is retried by `DatabaseCatalog`
+        /// if a later step of the drop fails, also after a restart. An entry that is already gone was removed by an
+        /// earlier attempt, so the retry has to go on with the local cleanup instead of failing forever.
+        catalog->dropTable(namespace_name, table_name, delete_data, /* if_exists */ true);
         /// The data of a catalog table is left to the catalog: other tables of the catalog may share its location.
         return;
     }
-    configuration->drop(drop_context);
+    configuration->drop(delete_data);
 }
 
 std::unique_ptr<ReadBufferIterator> StorageObjectStorage::createReadBufferIterator(

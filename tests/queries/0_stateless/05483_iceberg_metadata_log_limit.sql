@@ -41,7 +41,7 @@ SELECT 'limit 3', * FROM latest_metadata_log;
 INSERT INTO t VALUES (7);
 SELECT 'limit 3', * FROM latest_metadata_log;
 
--- A limit of one keeps only the entry of the metadata file being written.
+-- A write that adds a snapshot logs the metadata file it replaces, so a limit of one keeps only that entry.
 SET iceberg_metadata_previous_versions_max = 1;
 DELETE FROM t WHERE id = 1;
 SELECT 'limit 1', * FROM latest_metadata_log;
@@ -49,7 +49,7 @@ SELECT 'limit 1', * FROM latest_metadata_log;
 SELECT groupArray(id) FROM (SELECT id FROM t ORDER BY id);
 SELECT count() FROM system.iceberg_history WHERE database = currentDatabase() AND table = 't';
 
--- Commits without a new snapshot honor the limit too.
+-- Commits without a new snapshot honor the limit too. They log the metadata file they write.
 ALTER TABLE t ADD COLUMN extra Nullable(Int64);
 SELECT 'alter', * FROM latest_metadata_log;
 
@@ -57,6 +57,7 @@ ALTER TABLE t EXECUTE expire_snapshots(retention_period = '1ms', retain_last = 1
 SELECT 'expire_snapshots', * FROM latest_metadata_log;
 
 -- With an older `compatibility` the log is unbounded, as before the setting was introduced.
+-- The replaced metadata file is already the last entry, so it is not logged twice.
 SET iceberg_metadata_previous_versions_max = DEFAULT;
 SET compatibility = '26.10';
 INSERT INTO t (id) VALUES (8);

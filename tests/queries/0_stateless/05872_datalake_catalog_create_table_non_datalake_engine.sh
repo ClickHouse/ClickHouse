@@ -5,6 +5,7 @@
 
 # A `DataLakeCatalog` database reads its tables back from the catalog, so `CREATE TABLE` with an engine
 # that is not a data lake engine must fail instead of returning `Ok.` for a table that never exists.
+# `validateCreateTableEngine` rejects such an engine before the storage is created.
 # For `S3Queue` the started but unregistered storage used to be destroyed without `shutdown()`, while
 # its streaming tasks could still run. A mock Unity server stands in for the catalog.
 
@@ -94,19 +95,19 @@ ${CLICKHOUSE_CLIENT} --query "
              allow_experimental_delta_kernel_rs = 1;
 "
 
-${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${DB}.\`ns.t_memory\` (x UInt8) ENGINE = Memory" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE ${DB}.\`ns.t_memory\` (x UInt8) ENGINE = Memory" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE ${DB}.\`ns.t_queue\` (x UInt8)
     ENGINE = S3Queue('http://localhost:11111/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/', 'test', 'testtest', CSV)
     SETTINGS mode = 'unordered', keeper_path = '/clickhouse/${CLICKHOUSE_TEST_UNIQUE_NAME}/s3queue'
-" 2>&1 | grep -o -m1 'NOT_IMPLEMENTED'
+" 2>&1 | grep -o -m1 'BAD_ARGUMENTS'
 
 # A data lake engine is still accepted.
 ${CLICKHOUSE_CLIENT} --query "
     SET allow_experimental_delta_kernel_rs = 1;
     SET allow_delta_lake_writes = 1;
     SET allow_delta_lake_create_table = 1;
-    CREATE TABLE ${DB}.\`ns.t_delta\` (x Int32) ENGINE = DeltaLakeLocal('${CLICKHOUSE_USER_FILES_UNIQUE}', Parquet);
+    CREATE TABLE ${DB}.\`ns.t_delta\` (x Int32) ENGINE = DeltaLakeLocal('${CLICKHOUSE_USER_FILES_UNIQUE}');
 "
 ${CLICKHOUSE_CLIENT} --query "EXISTS TABLE ${DB}.\`ns.t_delta\`"
