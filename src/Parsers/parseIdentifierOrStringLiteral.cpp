@@ -82,8 +82,9 @@ NameSet parseColumnNameList(std::string_view str)
             if (ParserStringLiteral().parse(pos, ast, expected))
             {
                 auto name = ast->as<ASTLiteral &>().value.safeGet<String>();
-                /// An empty identifier does not even tokenize as one, but an empty string literal does: reject
-                /// it here, the position of the furthest token would point past it.
+                /// An empty quoted identifier is a token as well, but `ParserIdentifier` below rejects it without moving
+                /// past it, so the error at the end reports it. `ParserStringLiteral` accepts an empty string literal,
+                /// though: reject it here, the position of the furthest token would point past it.
                 if (name.empty())
                     throw Exception(
                         ErrorCodes::CANNOT_PARSE_TEXT,
