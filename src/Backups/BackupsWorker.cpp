@@ -39,6 +39,7 @@
 #include <Common/setThreadName.h>
 #include <Common/scope_guard_safe.h>
 #include <Common/ThreadPool.h>
+#include <Common/ThreadPoolTaskTracker.h>
 #include <Common/thread_local_rng.h>
 #include <Common/formatReadable.h>
 #include <Common/ThrottlerArray.h>
@@ -1049,50 +1050,115 @@ void BackupsWorker::writeBackupEntries(
         std::shuffle(writing_order.begin(), writing_order.end(), thread_local_rng);
     }
 
-    ThreadPoolCallbackRunnerLocal<void> runner(thread_pool, ThreadName::BACKUP_WORKER);
-    for (size_t i = 0; i != backup_entries.size(); ++i)
+    /// A task per file or pack to write, bounded so that a full backup does not keep a finished task for each of its files
+    /// until the end, as in `buildFileInfosForBackupEntries`: `TaskTracker::add` waits while this many are in flight and
+    /// collects the finished ones, rethrowing the first failure among them.
+    const size_t max_tasks_inflight = 2 * std::max<size_t>(1, thread_pool.getMaxThreads());
+
+    LogSeriesLimiterPtr limited_log = std::make_shared<LogSeriesLimiter>(log, 1, 5);
+
+    /// Capturing by reference is fine: everything captured by reference is, or is bound to, an object created before the tracker.
+    TaskTracker task_tracker(threadPoolCallbackRunnerUnsafe<void>(thread_pool, ThreadName::BACKUP_WORKER), max_tasks_inflight, limited_log);
+
+    try
     {
-        if (failed)
-            break;
-
-        size_t index = !writing_order.empty() ? writing_order[i] : i;
-
-        auto & entry = backup_entries[index];
-
-        if (entry->isFromRemoteFile())
+        for (size_t i = 0; i != backup_entries.size(); ++i)
         {
-            backup->setOriginalEndpointAndNamespaceIfEmpty(entry->getEndpointURI(), entry->getNamespace());
-            continue;
+            if (failed)
+                break;
+
+            size_t index = !writing_order.empty() ? writing_order[i] : i;
+
+            auto & entry = backup_entries[index];
+
+            if (entry->isFromRemoteFile())
+            {
+                backup->setOriginalEndpointAndNamespaceIfEmpty(entry->getEndpointURI(), entry->getNamespace());
+                continue;
+            }
+
+            const auto & file_info = file_infos[index];
+
+            /// The pack pass below still needs this entry to read the member's bytes, so don't move it.
+            if (file_info.pack_id >= 0)
+                continue;
+
+            auto job = [&failed, &process_list_element, &backup, &file_info, &entry, this, is_internal_backup, &backup_id,
+                        current_component = Coordination::getCurrentComponent()]()
+            {
+                auto local_component_guard = Coordination::setCurrentComponent(current_component);
+                if (failed)
+                    return;
+                try
+                {
+                    if (process_list_element)
+                        process_list_element->checkTimeLimit();
+
+                    backup->writeFile(file_info, std::move(entry));
+
+                    maybeSleepForTesting();
+
+                    // Update metadata
+                    if (!is_internal_backup)
+                    {
+                        setNumFilesAndSize(
+                                backup_id,
+                                backup->getNumFiles(),
+                                backup->getTotalSize(),
+                                backup->getNumEntries(),
+                                backup->getUncompressedSize(),
+                                backup->getCompressedSize(),
+                                0, 0);
+                    }
+                }
+                catch (...)
+                {
+                    failed = true;
+                    throw;
+                }
+            };
+
+            /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
+            /// the counters, so it runs inline rather than waiting for a place among the tasks in flight behind real
+            /// writes: an incremental backup is mostly such entries.
+            if (always_single_threaded || !file_info.hasDataToWrite())
+            {
+                job();
+                continue;
+            }
+
+            task_tracker.add(std::move(job));
         }
 
-        const auto & file_info = file_infos[index];
-
-        /// The pack pass below still needs this entry to read the member's bytes, so don't move it.
-        if (file_info.pack_id >= 0)
-            continue;
-
-        /// Using references here is fine as the variables reference objects either belonging to `this` or passed as references in the
-        /// function. The exception is file_info, which is itself a reference to `file_infos`, created before the runner (so it will be
-        /// destroyed after)
-        auto job = [&failed, &process_list_element, &backup, &file_info, &entry, this, is_internal_backup, &backup_id,
-                    current_component = Coordination::getCurrentComponent()]()
+        /// One job per pack: packs share no state and write distinct objects, so they run in parallel with each
+        /// other and with the own-object writes above. Members within a pack stay serial (one writer per object).
+        for (size_t pack_id = 0; pack_id != member_indices_by_pack_id.size(); ++pack_id)
         {
-            auto local_component_guard = Coordination::setCurrentComponent(current_component);
             if (failed)
-                return;
-            try
+                break;
+
+            const auto & member_indices = member_indices_by_pack_id[pack_id];
+
+            auto job = [&failed, &process_list_element, &backup, &file_infos, &backup_entries, this, is_internal_backup,
+                        &backup_id, pack_id, member_indices, current_component = Coordination::getCurrentComponent()]()
             {
-                if (process_list_element)
-                    process_list_element->checkTimeLimit();
-
-                backup->writeFile(file_info, std::move(entry));
-
-                maybeSleepForTesting();
-
-                // Update metadata
-                if (!is_internal_backup)
+                auto local_component_guard = Coordination::setCurrentComponent(current_component);
+                if (failed)
+                    return;
+                try
                 {
-                    setNumFilesAndSize(
+                    if (process_list_element)
+                        process_list_element->checkTimeLimit();
+
+                    IBackup::PackMembers members;
+                    members.reserve(member_indices.size());
+                    for (size_t index : member_indices)
+                        members.emplace_back(&file_infos[index], backup_entries[index]);
+
+                    backup->writeFilePack(pack_id, members);
+
+                    if (!is_internal_backup)
+                        setNumFilesAndSize(
                             backup_id,
                             backup->getNumFiles(),
                             backup->getTotalSize(),
@@ -1101,80 +1167,33 @@ void BackupsWorker::writeBackupEntries(
                             backup->getCompressedSize(),
                             0, 0);
                 }
-            }
-            catch (...)
-            {
-                failed = true;
-                throw;
-            }
-        };
+                catch (...)
+                {
+                    failed = true;
+                    throw;
+                }
+            };
 
-        /// An entry with nothing to write - the base backup has it, it is empty, or it is a reference - only updates
-        /// the counters, so it runs inline: the runner keeps every task until the end, and an incremental backup is
-        /// mostly such entries.
-        if (always_single_threaded || !file_info.hasDataToWrite())
-        {
-            job();
-            continue;
+            if (always_single_threaded)
+            {
+                job();
+                continue;
+            }
+
+            task_tracker.add(std::move(job));
         }
 
-        runner.enqueueAndKeepTrack(std::move(job));
+        task_tracker.waitAll();
     }
-
-    /// One job per pack: packs share no state and write distinct objects, so they run in parallel with each
-    /// other and with the own-object writes above. Members within a pack stay serial (one writer per object).
-    for (size_t pack_id = 0; pack_id != member_indices_by_pack_id.size(); ++pack_id)
+    catch (...)
     {
-        if (failed)
-            break;
-
-        const auto & member_indices = member_indices_by_pack_id[pack_id];
-
-        auto job = [&failed, &process_list_element, &backup, &file_infos, &backup_entries, this, is_internal_backup,
-                    &backup_id, pack_id, member_indices, current_component = Coordination::getCurrentComponent()]()
-        {
-            auto local_component_guard = Coordination::setCurrentComponent(current_component);
-            if (failed)
-                return;
-            try
-            {
-                if (process_list_element)
-                    process_list_element->checkTimeLimit();
-
-                IBackup::PackMembers members;
-                members.reserve(member_indices.size());
-                for (size_t index : member_indices)
-                    members.emplace_back(&file_infos[index], backup_entries[index]);
-
-                backup->writeFilePack(pack_id, members);
-
-                if (!is_internal_backup)
-                    setNumFilesAndSize(
-                        backup_id,
-                        backup->getNumFiles(),
-                        backup->getTotalSize(),
-                        backup->getNumEntries(),
-                        backup->getUncompressedSize(),
-                        backup->getCompressedSize(),
-                        0, 0);
-            }
-            catch (...)
-            {
-                failed = true;
-                throw;
-            }
-        };
-
-        if (always_single_threaded)
-        {
-            job();
-            continue;
-        }
-
-        runner.enqueueAndKeepTrack(std::move(job));
+        /// Not every failure comes from a task that has set `failed`: scheduling in `add` and the loops above can throw
+        /// too, so set it here to stop the tasks still in the pool's queue. `~TaskTracker` asserts that no task is left,
+        /// so drain it before unwinding.
+        failed = true;
+        task_tracker.safeWaitAll();
+        throw;
     }
-
-    runner.waitForAllToFinishAndRethrowFirstError();
 }
 
 

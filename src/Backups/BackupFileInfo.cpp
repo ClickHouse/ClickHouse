@@ -300,8 +300,11 @@ BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup
     }
     catch (...)
     {
+        /// Not every failure comes from a task that has set `failed`: scheduling in `add` can throw too, so set it here to
+        /// stop the tasks still in the pool's queue.
         /// `~TaskTracker` asserts that no task is left before it waits, so a failed or cancelled backup has to
         /// drain it here, as `copyS3File` does, or the assertion aborts a debug build while it unwinds.
+        failed = true;
         task_tracker.safeWaitAll();
         throw;
     }
