@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Core/SerializationVersions.h>
 #include <DataTypes/IDataType.h>
 #include <Interpreters/Context_fwd.h>
 
@@ -203,8 +204,13 @@ Aggregate function parameter binary encoding (binary encoding of a Field, see sr
 |------------------------|------------------------------------------------------------------------------------------------------------------------------|
 */
 
+/// Encode a type with the last version of the encoding (`DBMS_DATA_TYPE_BINARY_ENCODING_VERSION`). For data that stays
+/// in this binary or is stored on disk.
 String encodeDataType(const DataTypePtr & type);
 void encodeDataType(const DataTypePtr & type, WriteBuffer & buf);
+/// Encode a type for a reader that decodes the `version` of the encoding. A change of the encoding must keep the bytes of
+/// every version that a container still writes.
+void encodeDataType(const DataTypePtr & type, WriteBuffer & buf, DataTypeBinaryEncodingVersion version);
 
 /// Special version of type encoding that is used for generic hash calculation.
 /// It can skip serializing some data types parameters.

@@ -392,6 +392,21 @@ It is recommended that you don't carry out any disruptive operations like upgrad
 
 To resolve this issue, you can trigger a resync from the ClickPipes UI. This will restart the initial load process from the beginning.
 
+### My ClickPipe failed with an initial load progress timeout. What should I do? {#initial-load-progress-timeout}
+
+The initial load fails with this error if no partition completes within 72 hours.
+
+By default, the Postgres ClickPipe partitions a table by [CTID](/integrations/clickpipes/postgres/parallel-initial-load#ctid-pg-snapshot) during parallel initial load and splits the table into block ranges of equal size. If initial load progress times out, check for these causes:
+
+- The source database is slow to return rows. Verify that reads are not throttled.
+- The table has many dead rows, which makes the CTID partitions uneven.
+- The source runs Postgres 13 or older, or the table is a compressed TimescaleDB hypertable. ClickPipes can't partition these tables by CTID, so it falls back to a single partition snapshot.
+- The table uses a custom partition key that isn't indexed.
+
+To resolve the last three causes, select a custom partition key column in the table picker. The column should be an indexed integer or timestamp column.
+
+After you resolve the cause, [resync the ClickPipe](/integrations/clickpipes/postgres/resync). This will restart the initial load process from the beginning.
+
 ### What happens if I drop a publication in Postgres? {#what-happens-if-i-drop-a-publication-in-postgres}
 
 Dropping a publication in Postgres will break your ClickPipe connection since the publication is required for the ClickPipe to pull changes from the source. When this happens, you'll typically receive an error alert indicating that the publication no longer exists.

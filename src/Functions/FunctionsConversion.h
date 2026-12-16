@@ -4190,7 +4190,7 @@ inline bool renderingCollapsesDistinctValues(const DataTypePtr & type, const For
 }
 
 template <typename ToDataType, typename Name, typename MonotonicityImpl>
-class FunctionConvert final : public IFunction
+class FunctionConvert : public IFunction
 {
 public:
     using Monotonic = MonotonicityImpl;
@@ -4224,6 +4224,8 @@ public:
     {
         return name;
     }
+
+    [[nodiscard]] const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
 
@@ -5008,11 +5010,25 @@ public:
         return res;
     }
 
-    template <typename FromDataType, typename ConvertToDataType>
+    template <typename FromDataType, typename ConvertToDataType, ConvertFromStringParsingMode mode = parsing_mode>
     [[nodiscard]] ColumnPtr parse(
         const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count, UInt32 scale [[maybe_unused]]) const
     {
-        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, parsing_mode>;
+        /// Same as in ConvertImpl: toDateTimeOrNull and similar functions parse according to cast_string_to_date_time_mode, like toDateTime.
+        if constexpr (mode == ConvertFromStringParsingMode::Basic && has_best_effort_parsing_modes<ConvertToDataType>)
+        {
+            switch (settings.cast_string_to_date_time_mode)
+            {
+                case FormatSettings::DateTimeInputFormat::Basic:
+                    break;
+                case FormatSettings::DateTimeInputFormat::BestEffort:
+                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffort>(arguments, result_type, input_rows_count, scale);
+                case FormatSettings::DateTimeInputFormat::BestEffortUS:
+                    return parse<FromDataType, ConvertToDataType, ConvertFromStringParsingMode::BestEffortUS>(arguments, result_type, input_rows_count, scale);
+            }
+        }
+
+        using Convert = ConvertThroughParsing<FromDataType, ConvertToDataType, exception_mode, mode>;
 
         /// Only the decimal types (`DateTime64` and `Time64` are among them) take the scale. Without it, the other types
         /// share the code with the conversions of `CAST` and of the functions that throw an exception, which do not pass it.
@@ -5769,7 +5785,11 @@ struct ToStringMonotonicity
         if (const auto * low_cardinality_type = checkAndGetDataType<DataTypeLowCardinality>(type_ptr))
             type_ptr = low_cardinality_type->getDictionaryType().get();
 
-        /// Order on enum values (which is the order on integers) is completely arbitrary in respect to the order on strings.
+        if (const auto * nullable_type = checkAndGetDataType<DataTypeNullable>(type_ptr))
+            type_ptr = nullable_type->getNestedType().get();
+
+        /// Enum values are ordered by their numeric codes.
+        /// Their string labels need not have the same order.
         if (WhichDataType(*type_ptr).isEnum())
             return not_monotonic;
 

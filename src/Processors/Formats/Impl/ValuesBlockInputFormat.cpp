@@ -5,6 +5,7 @@
 #include <Interpreters/convertFieldToType.h>
 #include <Interpreters/castColumn.h>
 #include <Interpreters/Context.h>
+#include <Parsers/CommonParsers.h>
 #include <Parsers/TokenIterator.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <Formats/FormatFactory.h>
@@ -94,7 +95,8 @@ ValuesBlockInputFormat::ValuesBlockInputFormat(
         params(params_), format_settings(format_settings_), num_columns(header_->columns()),
         parser_type_for_column(num_columns, ParserType::Streaming),
         attempts_to_deduce_template(num_columns), attempts_to_deduce_template_cached(num_columns),
-        rows_parsed_using_template(num_columns), templates(num_columns), types(header_->getDataTypes()), serializations(header_->getSerializations())
+        rows_parsed_using_template(num_columns), keep_template_for_next_input(num_columns), templates(num_columns),
+        types(header_->getDataTypes()), serializations(header_->getSerializations())
     , block_missing_values(getPort().getHeader().columns())
 {
 }
@@ -301,21 +303,30 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     readUntilTheEndOfRowAndReTokenize(column_idx);
     IParser::Pos start = *token_iterator;
 
+    /// In the first row of an input the template can only be one that `resetParser` kept from the previous input.
+    const bool kept_from_previous_input = total_rows == 0;
+
     /// Try to parse expression using template if one was successfully deduced while parsing the first row
     const auto & settings = context->getSettingsRef();
     bool parsed = false;
-    try
+    if (!kept_from_previous_input || templates_cache.contains(*templates[column_idx]))
     {
-        Exception::SuppressErrorCodesScope suppress_error_codes;
-        parsed = templates[column_idx]->parseExpression(*buf, *token_iterator, format_settings, settings);
-    }
-    catch (Exception & e)
-    {
-        e.recordToSystemErrors();
-        throw;
+        try
+        {
+            Exception::SuppressErrorCodesScope suppress_error_codes;
+            parsed = templates[column_idx]->parseExpression(
+                *buf, *token_iterator, format_settings, settings, /*match_fresh_deduction=*/ kept_from_previous_input);
+        }
+        catch (Exception & e)
+        {
+            e.recordToSystemErrors();
+            throw;
+        }
     }
     if (parsed)
     {
+        if (kept_from_previous_input)
+            ++attempts_to_deduce_template_cached[column_idx];
         ++rows_parsed_using_template[column_idx];
         return true;
     }
@@ -336,6 +347,12 @@ bool ValuesBlockInputFormat::tryParseExpressionUsingTemplate(MutableColumnPtr & 
     templates[column_idx].reset();
     buf->rollbackToCheckpoint();
     token_iterator = start;
+
+    if (kept_from_previous_input)
+    {
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return tryReadValue(*column, column_idx);
+    }
 
     /// It will deduce new template or fallback to slow SQL parser
     return parseExpression(*column, column_idx);
@@ -509,6 +526,7 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
 
     bool expression_parsed = false;
     bool delimiter_found = false;
+    bool is_default = false;
     ASTPtr ast;
     std::optional<IParser::Pos> ti_start;
     LiteralTokenMap literal_token_map;
@@ -524,7 +542,16 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
         ti_start = IParser::Pos(
             *token_iterator, static_cast<unsigned>(settings[Setting::max_parser_depth]), static_cast<unsigned>(settings[Setting::max_parser_backtracks]));
 
-        expression_parsed = parser.parse(*token_iterator, ast, expected);
+        IParser::Pos after_default = *token_iterator;
+        if (ParserKeyword{Keyword::DEFAULT}.ignore(after_default, expected)
+            && (after_default->type == TokenType::Comma || after_default->type == TokenType::ClosingRoundBracket))
+        {
+            *token_iterator = after_default;
+            expression_parsed = true;
+            is_default = true;
+        }
+        else
+            expression_parsed = parser.parse(*token_iterator, ast, expected);
 
         /// The delimiter after the value ( ',' or ')' ) is considered part of the expression.
         if (is_last_column)
@@ -579,6 +606,14 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
             text_here());
 
     ++(*token_iterator);
+
+    if (is_default)
+    {
+        buf->position() = const_cast<char *>((*token_iterator)->begin);
+        type.insertDefaultInto(column);
+        parser_type_for_column[column_idx] = ParserType::Streaming;
+        return false;
+    }
 
     /** The data may be read with a context that has no user, so that nothing in it is checked against access rights:
       * this is how a streaming table engine consumes on its own and how a dictionary is loaded
@@ -673,6 +708,8 @@ bool ValuesBlockInputFormat::parseExpression(IColumn & column, size_t column_idx
                      column_idx, structure->dumpTemplate());
 
             templates[column_idx].emplace(structure);
+            /// Kept only if a fresh input would deduce the same template: not for a lone literal or inaccurate literal types.
+            keep_template_for_next_input[column_idx] = !ast->as<ASTLiteral>() && format_settings.values.accurate_types_of_literals;
             if (found_in_cache)
                 ++attempts_to_deduce_template_cached[column_idx];
             else
@@ -853,8 +890,12 @@ void ValuesBlockInputFormat::resetParser()
 {
     for (size_t i = 0; i < num_columns; ++i)
     {
-        templates[i].reset();
-        parser_type_for_column[i] = ParserType::Streaming;
+        /// An exception may have left rows in the template that were never evaluated.
+        if (got_exception || parser_type_for_column[i] != ParserType::BatchTemplate || !keep_template_for_next_input[i])
+        {
+            templates[i].reset();
+            parser_type_for_column[i] = ParserType::Streaming;
+        }
         attempts_to_deduce_template[i] = 0;
         attempts_to_deduce_template_cached[i] = 0;
         rows_parsed_using_template[i] = 0;
