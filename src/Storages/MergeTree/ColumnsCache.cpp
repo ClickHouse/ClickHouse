@@ -841,12 +841,17 @@ size_t ColumnsCache::setPendingEntries(
     /// hold their memory until the eviction reaches them, so take them out right away.
     ///
     /// An entry that a later insertion of this call has evicted is not resident any more: it is neither reported
-    /// as resident nor charged to the budget of the query.
+    /// as resident nor charged to the budget of the query. The same holds when the entry was evicted and another
+    /// reader has stored its own entry under the same key since: the key is in the cache, but this write is not,
+    /// so only the identity of the stored object tells whether the write has survived. The stripe is recorded
+    /// in either case, because the bucket has to be there for whichever entry the cache holds.
     bool stale = false;
     for (size_t i = 0; i < keys.size() && !stale; ++i)
     {
-        resident[i] = shardOf(keys[i]).doIfContains(keys[i], [&]
+        bool still_this_write = false;
+        shardOf(keys[i]).doIfContains(keys[i], [&](const MappedPtr & current)
         {
+            still_this_write = current == to_store[i];
             std::lock_guard lock(index_mutex);
             if (currentGeneration(table_uuid) != expected_table_generation)
             {
@@ -855,7 +860,8 @@ size_t ColumnsCache::setPendingEntries(
             }
             const auto & entry = *to_store[i];
             part_index[PartIdentifier{entry.table_uuid, entry.part_name}][keys[i].column_identity].insert(keys[i].stripe);
-        }) && resident[i];
+        });
+        resident[i] = still_this_write && resident[i];
 
         if (on_residency_checked_for_test)
             on_residency_checked_for_test();
