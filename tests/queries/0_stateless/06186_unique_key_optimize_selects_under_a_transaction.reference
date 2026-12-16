@@ -1,0 +1,26 @@
+1. OPTIMIZE FINAL
+returned_while_insert_paused 1
+insert_committed 1
+merge_ok 0
+Part all_2_2_0 is not visible in transaction
+parts	2	4
+0	a
+1	b
+2	a
+2. DRY RUN
+returned_while_insert_paused 1
+insert_committed 1
+merge_ok 0
+NO_SUCH_DATA_PART
+parts	2	4
+0	a
+1	b
+2	a
+3. OPTIMIZE FINAL behind a running merge
+optimize_waited 1
+optimize_ok 1
+parts	1	4
+0	a
+1	b
+2	a
+3	c
