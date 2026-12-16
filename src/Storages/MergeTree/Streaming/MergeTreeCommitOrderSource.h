@@ -7,6 +7,7 @@
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Core/Streaming/Settings.h>
 
 #include <QueryPipeline/Pipe.h>
@@ -31,7 +32,7 @@ class MergeTreeCommitOrderSource final : public IProcessor
     Status handleUnboundedReconfiguration(const ClassifiedPartitions & partitions);
     void startRound();
     void finishRound();
-    void surfaceFinalCursor();
+    void addToQuerySnapshot();
 
     bool needToEmitGlobalIdle(const ClassifiedPartitions & partitions, bool subscription_updated);
     Status handleEmitGlobalIdle();
@@ -45,7 +46,9 @@ public:
         Names user_requested_columns_,
         size_t requested_num_streams_,
         UInt64 max_block_size_,
-        MergeTreeBoundsSubscriptionPtr subscription_);
+        MergeTreeBoundsSubscriptionPtr subscription_,
+        QuerySnapshotParticipantPtr query_snapshot_participant_,
+        String step_id_);
 
     String getName() const override { return "MergeTreeCommitOrderSource"; }
 
@@ -65,6 +68,8 @@ private:
     const MergeTreeBoundsSubscriptionPtr subscription;
     const StreamSettings stream_settings;
     const ReadRoundContext reading_context;
+    const QuerySnapshotParticipantPtr query_snapshot_participant;
+    const String step_id;
     const LoggerPtr log;
 
     /// Runtime information
@@ -89,6 +94,8 @@ ProcessorPtr makeMergeTreeCommitOrderSource(
     Names user_requested_columns,
     size_t requested_num_streams,
     UInt64 max_block_size,
-    MergeTreeBoundsSubscriptionPtr subscription);
+    MergeTreeBoundsSubscriptionPtr subscription,
+    QuerySnapshotParticipantPtr query_snapshot_participant,
+    String step_id);
 
 }
