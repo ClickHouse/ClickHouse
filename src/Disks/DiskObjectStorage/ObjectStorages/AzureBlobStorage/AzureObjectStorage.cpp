@@ -425,7 +425,7 @@ AzureObjectStorage::buildDataLakeFileClient(const String & blob_path) const
 std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NOLINT
     const StoredObject & object,
     WriteMode mode,
-    std::optional<ObjectAttributes>,
+    std::optional<ObjectAttributes> attributes,
     size_t buf_size,
     const WriteSettings & write_settings)
 {
@@ -443,6 +443,14 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
         scheduler = threadPoolCallbackRunnerUnsafe<void>(getThreadPoolWriter(), ThreadName::REMOTE_FS_WRITE_THREAD_POOL);
 
     auto params = connection_params.get();
+
+    Azure::Storage::Metadata metadata(params->blob_metadata.begin(), params->blob_metadata.end());
+    if (attributes)
+    {
+        for (const auto & [key, value] : *attributes)
+            metadata[key] = value;
+    }
+
     if (isAdlsGen2Endpoint(params->endpoint))
     {
         return std::make_unique<WriteBufferFromAzureDataLakeStorage>(
@@ -458,7 +466,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
             patchSettings(write_settings),
             settings.get(),
             params->getContainer(),
-            std::move(blob_storage_log));
+            std::move(blob_storage_log),
+            std::move(metadata));
     }
 
     return std::make_unique<WriteBufferFromAzureBlobStorage>(
@@ -469,7 +478,8 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
         settings.get(),
         params->getContainer(),
         std::move(blob_storage_log),
-        std::move(scheduler));
+        std::move(scheduler),
+        std::move(metadata));
 }
 
 void AzureObjectStorage::removeObjectImpl(
@@ -898,6 +908,7 @@ void AzureObjectStorage::applyNewSettings(
     params->client_options = AzureBlobStorage::getClientOptions(context, context->getSettingsRef(), *settings.get(), is_client_for_disk);
     /// Endpoint and credentials come from the server configuration here, not from user SQL.
     params->forbid_implicit_credentials = false;
+    params->blob_metadata = connection_params.get()->blob_metadata;
 
     auto new_client = AzureBlobStorage::getContainerClient(*params, /*readonly=*/ true);
     objects_location.set(std::make_unique<ObjectsLocation>(getObjectsLocation(*params)));
