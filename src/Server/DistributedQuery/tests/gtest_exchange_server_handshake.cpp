@@ -145,8 +145,8 @@ TEST(ExchangeConnectionsRendezvous, DuplicateProducerKeepsFirstSocket)
     auto [client_1, server_1] = makeConnectedPair();
     auto [client_2, server_2] = makeConnectedPair();
 
-    connections->addConnection("query", "stream", server_1);
-    connections->addConnection("query", "stream", server_2);
+    connections->addConnection("query", "stream", server_1, DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
+    connections->addConnection("query", "stream", server_2, DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
 
     auto future = connections->getConnection("query", "stream");
     EXPECT_TRUE(future->isReady());
@@ -162,7 +162,7 @@ TEST(ExchangeConnectionsRendezvous, ConsumerBeforeProducer)
     auto future = connections->getConnection("query", "stream");
     EXPECT_FALSE(future->isReady());
 
-    connections->addConnection("query", "stream", server);
+    connections->addConnection("query", "stream", server, DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
     EXPECT_TRUE(future->isReady());
     EXPECT_NO_THROW(future->getSocket());
 }
@@ -181,7 +181,7 @@ TEST(ExchangeConnectionsRendezvous, DuplicateConsumerRejected)
     EXPECT_ANY_THROW(second->getSocket());
     EXPECT_FALSE(first->isReady());
 
-    connections->addConnection("query", "stream", server);
+    connections->addConnection("query", "stream", server, DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
     EXPECT_TRUE(first->isReady());
     EXPECT_NO_THROW(first->getSocket());
 }
@@ -194,7 +194,7 @@ TEST(ExchangeConnectionsRendezvous, ConnectionAfterReleaseRejected)
     auto [client, server] = makeConnectedPair();
 
     connections->removePendingStreams("query", {"stream"});
-    connections->addConnection("query", "stream", server);
+    connections->addConnection("query", "stream", server, DBMS_DISTRIBUTED_PLAN_FORMATS.exchange_protocol_version);
 
     /// The late socket was not stored, so a later consumer gets a cancelled future, not the socket.
     auto future = connections->getConnection("query", "stream");

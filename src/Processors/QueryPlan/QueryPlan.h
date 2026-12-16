@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Block_fwd.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Core/Names.h>
@@ -499,6 +500,8 @@ struct DistributedQueryPlan
     /// Maps exchange_id to exchange description
     ExchangeDescriptions exchange_descriptions;
     String final_result_stream_name;
+    /// The version of the formats of the data its tasks and the initiator exchange (see `DistributedPlanFormats`).
+    UInt64 formats_version = DBMS_DISTRIBUTED_PLAN_FORMATS_VERSION;
 };
 
 class FutureSetFromSubquery;

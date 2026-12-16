@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Columns/ColumnString.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Formats/NativeWriterTypeCache.h>
 #include <Processors/IInflatingTransform.h>
 
@@ -33,7 +34,8 @@ using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 class StreamingExchangeSerializingTransform final : public IInflatingTransform
 {
 public:
-    StreamingExchangeSerializingTransform(SharedHeader input_header, CompressionCodecPtr codec_, size_t max_held_state_packet_bytes_);
+    StreamingExchangeSerializingTransform(
+        SharedHeader input_header, CompressionCodecPtr codec_, const DistributedPlanFormats & formats_, size_t max_held_state_packet_bytes_);
 
     String getName() const override { return "StreamingExchangeSerializingTransform"; }
 
@@ -53,6 +55,7 @@ private:
     Chunk takeWaitingPackets();
 
     const CompressionCodecPtr codec;
+    const DistributedPlanFormats formats;
     const size_t max_held_state_packet_bytes;
     /// The input has at least one column of aggregation states.
     const bool has_state_columns;

@@ -1227,7 +1227,7 @@ Float64 AdaptiveSetRuntimeFilter::maxRatioOfSetBits() const
 
 static constexpr UInt64 RUNTIME_FILTER_STATE_VERSION = 1;
 
-void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
+void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out, UInt64 native_revision)
 {
     state_serialized = true;
 
@@ -1267,12 +1267,12 @@ void AdaptiveSetRuntimeFilter::serialize(WriteBuffer & out)
     auto values = exact_filter->getValuesColumn();
     writeVarUInt(values->size(), out);
     Block block({ColumnWithTypeAndName(values, recursiveRemoveLowCardinality(filter_column_target_type), "values")});
-    NativeWriter writer(out, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION, std::make_shared<const Block>(block.cloneEmpty()));
+    NativeWriter writer(out, native_revision, std::make_shared<const Block>(block.cloneEmpty()));
     writer.write(block);
 }
 
 AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
-    ReadBuffer & in, const DataTypePtr & filter_column_target_type_, const RuntimeFilterGeometry & geometry_)
+    ReadBuffer & in, const DataTypePtr & filter_column_target_type_, const RuntimeFilterGeometry & geometry_, UInt64 native_revision)
 {
     UInt64 version{};
     readVarUInt(version, in);
@@ -1340,7 +1340,7 @@ AdaptiveSetRuntimeFilter AdaptiveSetRuntimeFilter::deserialize(
         Block block;
         {
             LimitReadBuffer limited(in, {.read_no_more = max_state_bytes});
-            block = NativeReader(limited, DBMS_DISTRIBUTED_PLAN_NATIVE_REVISION).read();
+            block = NativeReader(limited, native_revision).read();
         }
         if (block.columns() != 1 || block.rows() != rows || !block.getByPosition(0).type->equals(*element_type))
             throw Exception(ErrorCodes::INCORRECT_DATA, "Runtime filter values have unexpected structure: {}", block.dumpStructure());

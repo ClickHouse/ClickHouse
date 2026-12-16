@@ -31,7 +31,8 @@ public:
     /// object its own copy.
     static std::shared_ptr<ExchangeConnections> instance();
 
-    void addConnection(const String & query_id, const String & exchange_stream_id, Poco::Net::StreamSocket socket);
+    /// `protocol_version` is the streaming exchange protocol version the consumer asked for in `SourceHello`.
+    void addConnection(const String & query_id, const String & exchange_stream_id, Poco::Net::StreamSocket socket, UInt64 protocol_version);
 
     /// Get a future connection that will be ready once the remote side connects.
     /// Returns immediately without blocking.

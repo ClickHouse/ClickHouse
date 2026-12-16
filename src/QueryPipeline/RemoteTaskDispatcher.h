@@ -28,7 +28,7 @@ public:
 
     /// `workers` are the query's workers, in the order of `WorkerIndex`; the other fields are the same in every batch.
     RemoteTaskDispatcher(const UUID & unique_query_id_, const VectorWithMemoryTracking<WorkerAddress> & worker_addresses,
-        String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_,
+        String initial_query_id_, ExchangeDescriptions exchanges_, SettingsChanges settings_changes_, UInt64 formats_version,
         ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_, LoggerPtr logger_);
 
     /// Appends each worker's part of the stage to that worker's queued batch; `flush` sends the batches.

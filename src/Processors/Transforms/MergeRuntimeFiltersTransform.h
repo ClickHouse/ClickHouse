@@ -50,6 +50,7 @@ public:
         const DataTypePtr & filter_column_target_type_,
         const RuntimeFilterGeometry & geometry_,
         RuntimeFilterLookupPtr filter_lookup_,
+        UInt64 native_revision_,
         size_t num_forward_destinations_ = 1,
         UInt64 max_received_state_bytes_ = MAX_TRANSPORTED_RUNTIME_FILTER_STATE_BYTES);
 
@@ -71,6 +72,8 @@ private:
     const DataTypePtr filter_column_target_type;
     const RuntimeFilterGeometry geometry;
     RuntimeFilterLookupPtr filter_lookup;
+    /// The revision of the exact sets in the states it reads and sends (see `DistributedPlanFormats`).
+    const UInt64 native_revision;
     /// How many destination streams the forwarded union feeds (after the CopyTransform outside);
     /// used only for the sent-state counters.
     const size_t num_forward_destinations;

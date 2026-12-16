@@ -85,7 +85,7 @@ bool StreamingExchangeSource::sendHello(const Stopwatch & handshake_watch)
 {
     WriteBufferFromOwnString body;
     StreamingExchangeProtocol::SourceHelloBody source_hello{
-        .source_version = StreamingExchangeProtocol::PROTOCOL_VERSION,
+        .source_version = formats.exchange_protocol_version,
         .query_id = query_id,
         .stream_name = stream_name,
         .auth_token = auth_token,
@@ -165,11 +165,11 @@ bool StreamingExchangeSource::receiveHello(const Stopwatch & handshake_watch)
     StreamingExchangeProtocol::SinkHelloBody sink_hello;
     sink_hello.read(body_in);
 
-    /// The protocol version must match exactly.
-    if (sink_hello.sink_version != StreamingExchangeProtocol::PROTOCOL_VERSION)
+    /// The sink answers in the version this source sent, or rejects it.
+    if (sink_hello.sink_version != formats.exchange_protocol_version)
         throw Exception(ErrorCodes::PROTOCOL_VERSION_MISMATCH,
             "Streaming exchange protocol version mismatch for stream {}: this node speaks version {}, sink at {}:{} speaks version {}",
-            stream_name, StreamingExchangeProtocol::PROTOCOL_VERSION,
+            stream_name, formats.exchange_protocol_version,
             host, port, sink_hello.sink_version);
     return true;
 }
@@ -500,7 +500,7 @@ std::optional<Chunk> StreamingExchangeSource::readChunk()
     {
         /// Hand the whole packet on as one row for the deserializers behind this source. Only the
         /// end-of-stream marker is read here, because it ends this stream.
-        const auto prefix = StreamingExchangeProtocol::readDataPacketPrefix(packet_in->position(), packet_in->available(), stream_name);
+        const auto prefix = StreamingExchangeProtocol::readDataPacketPrefix(packet_in->position(), packet_in->available(), stream_name, formats);
         rows_read += prefix.num_rows;
         if (prefix.end_of_stream)
         {
@@ -517,7 +517,7 @@ std::optional<Chunk> StreamingExchangeSource::readChunk()
     }
     else
     {
-        auto packet = StreamingExchangeProtocol::readDataPacketBody(*packet_in, output.getHeader(), stream_name, &type_cache);
+        auto packet = StreamingExchangeProtocol::readDataPacketBody(*packet_in, output.getHeader(), stream_name, formats, &type_cache);
         rows_read += packet.chunk.getNumRows();
         if (packet.end_of_stream)
             finished_reading = true;

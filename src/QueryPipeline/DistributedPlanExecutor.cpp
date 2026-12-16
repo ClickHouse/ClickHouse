@@ -45,12 +45,14 @@
 #include <Processors/Sources/NativeCompressedSource.h>
 #include <Planner/Utils.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/ObjectStorageFactory.h>
+#include <Core/DistributedPlanFormats.h>
 #include <Core/ProtocolDefines.h>
 #include <Common/ClickHouseVersion.h>
 #include <Common/config_version.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteBufferFromFileBase.h>
 #include <IO/ReadBufferFromString.h>
+#include <IO/VarInt.h>
 #include <Server/DistributedQuery/StreamingExchangeLookup.h>
 #include <Server/DistributedQuery/StreamingExchangeProtocol.h>
 #include <Processors/Transforms/MergeRuntimeFiltersTransform.h>
@@ -190,8 +192,9 @@ private:
 class ExchangeViaTemporaryFiles : public IExchangeLookup
 {
 public:
-    explicit ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_)
+    ExchangeViaTemporaryFiles(TemporaryFileLookupPtr temporary_files_, UInt64 native_revision_)
         : temporary_files(std::move(temporary_files_))
+        , native_revision(native_revision_)
     {
     }
 
@@ -205,7 +208,8 @@ public:
                 "Object storage for Persisted exchanges is not configured, exchange stream id: {}",
                 exchange_stream_id.toString());
         auto file_name = exchange_stream_id.toString();
-        return std::make_shared<NativeCompressedSink>(input_header, temporary_files->getTemporaryFileForWriting(file_name), file_name);
+        return std::make_shared<NativeCompressedSink>(
+            input_header, temporary_files->getTemporaryFileForWriting(file_name), file_name, native_revision);
     }
 
     /// `advisory` is ignored: a persisted stream is read only after its producer finished, and a
@@ -223,11 +227,13 @@ public:
 
         auto file_name = exchange_stream_id.toString();
         std::unique_ptr<QueryPipelineBuilder> pipeline_ptr = std::make_unique<QueryPipelineBuilder>();
-        return std::make_shared<NativeCompressedSource>(output_header, temporary_files->getTemporaryFileForReading(file_name), file_name);
+        return std::make_shared<NativeCompressedSource>(
+            output_header, temporary_files->getTemporaryFileForReading(file_name), file_name, native_revision);
     }
 
 private:
     TemporaryFileLookupPtr temporary_files;
+    const UInt64 native_revision;
 };
 
 /// Simple implementation of streaming exchange for local execution.
@@ -711,6 +717,7 @@ ExchangeLookupPtr createExchangeLookup(
     const ExchangeDescriptions & exchanges_,
     const ExchangeStreamSources & exchange_stream_sources,
     TemporaryFileLookupPtr temporary_files_,
+    const DistributedPlanFormats & formats,
     ContextPtr context,
     bool execute_locally,
     DistributedQueryCancellationPtr cancellation)
@@ -721,7 +728,7 @@ ExchangeLookupPtr createExchangeLookup(
         return std::make_shared<ExchangeViaChunks>(query_id);
     }
 
-    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_);
+    auto persisted_exchanges = std::make_shared<ExchangeViaTemporaryFiles>(temporary_files_, formats.native_revision);
 
     bool has_streaming_exchange = false;
     for (const auto & [exchange_id, exchange] : exchanges_)
@@ -770,7 +777,7 @@ ExchangeLookupPtr createExchangeLookup(
     /// the query context (empty when connection authentication is not configured).
     auto streaming_exchanges = createStreamingExchangeLookup(
         query_id, ExchangeConnections::instance(), sources_with_ports, std::move(cancellation), /*auth_token=*/ String{},
-        streamingExchangeCompressionCodec(context->getSettingsRef()),
+        streamingExchangeCompressionCodec(context->getSettingsRef()), formats,
         context->getSettingsRef()[Setting::distributed_plan_exchange_max_held_state_packet_bytes]);
     return std::make_shared<AllKindsExchangeLookup>(exchanges_, persisted_exchanges, streaming_exchanges);
 #else
@@ -793,6 +800,24 @@ static String serializeQueryPlan(const QueryPlan & query_plan, const ContextPtr 
     WriteBufferFromOwnString out;
     query_plan.serializeForDistributedTask(out, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, sets_transfer_limits);
     return out.str();
+}
+
+/// Reads the version that a serialized plan starts with; `QueryPlan::deserialize` checks it.
+static UInt64 readQueryPlanVersion(const String & serialized_query_plan)
+{
+    ReadBufferFromString in(serialized_query_plan);
+    UInt64 version = 0;
+    readVarUInt(version, in);
+    return version;
+}
+
+/// The formats version the initiator sent, or for an initiator that sends none, the one of its plan version.
+static UInt64 getTaskFormatsVersion(const DistributedQueryTaskDescription & task_description)
+{
+    for (const auto & change : task_description.settings_changes)
+        if (change.name == "distributed_plan_formats_version")
+            return change.value.safeGet<UInt64>();
+    return distributedPlanFormatsVersionOfPlanVersion(readQueryPlanVersion(*task_description.serialized_query_plan));
 }
 
 static QueryPlan deserializeQueryPlan(const String & serialized_query_plan, ContextPtr context)
@@ -954,11 +979,15 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
     auto pipeline_settings = BuildQueryPipelineSettings(context);
     pipeline_settings.temporary_file_lookup = temporary_files;
     pipeline_settings.parameter_lookup = std::make_shared<TaskParameters>(task.parameters);
+    const UInt64 formats_version = getTaskFormatsVersion(task_description);
+    LOG_DEBUG(logger, "Task '{}' reads and writes the exchanged data in formats version {}", task.task_id, formats_version);
+    pipeline_settings.distributed_plan_formats = getDistributedPlanFormats(formats_version);
     pipeline_settings.exchange_lookup = createExchangeLookup(
         distributed_query_id,
         task_description.exchanges,
         task_description.exchange_stream_sources,
         temporary_files,
+        pipeline_settings.distributed_plan_formats,
         context,
         execute_locally,
         /*cancellation=*/ nullptr);
@@ -1025,7 +1054,8 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
             descriptor.filter_key,
             descriptor.key_column_type,
             descriptor.geometry,
-            context->getRuntimeFilterLookup());
+            context->getRuntimeFilterLookup(),
+            pipeline_settings.distributed_plan_formats.native_revision);
         if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
             merge->enableIndexAnalysis();
         partials.addTransform(std::move(merge));
@@ -1138,7 +1168,7 @@ std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const Stri
 /// The settings a task runs with on a worker. `max_threads` describes the initiator's machine when it is `auto` or
 /// comes from the user's settings profile, so then the worker uses its own; only a value the user set over the
 /// profile caps the worker.
-static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
+static SettingsChanges getTaskSettingsChanges(const ContextPtr & context, UInt64 formats_version)
 {
     SettingsChanges changes = context->getSettingsRef().changes();
     const auto & max_threads = context->getSettingsRef()[Setting::max_threads];
@@ -1168,6 +1198,10 @@ static SettingsChanges getTaskSettingsChanges(const ContextPtr & context)
         if (user_value.empty() || ClickHouseVersion(user_value) > ClickHouseVersion(release))
             compatibility->value = release;
     }
+
+    /// Every task carries the formats version, so the workers write and read the data in the initiator's formats.
+    std::erase_if(changes, [](const SettingChange & change) { return change.name == "distributed_plan_formats_version"; });
+    changes.emplace_back("distributed_plan_formats_version", formats_version);
     return changes;
 }
 
@@ -1296,6 +1330,8 @@ protected:
         DistributedQueryTaskDescription task_description;
         task_description.serialized_query_plan = std::make_shared<const String>(serializeQueryPlan(stage.query_plan_fragment, context));
         task_description.exchanges = distributed_query_plan.exchange_descriptions; /// TODO: add only exchanges for this stage
+        /// The tasks take the formats of their data from the task, as on a worker.
+        task_description.settings_changes = {SettingChange("distributed_plan_formats_version", distributed_query_plan.formats_version)};
 
         /// Owned by the members before the first thread starts, so `cleanup` joins it if anything below throws.
         auto & started_tasks = stage_tasks[stage_name];
@@ -1526,7 +1562,8 @@ public:
         chassert(task_to_host_map);
         dispatcher.emplace(unique_query_id, task_to_host_map->getWorkerAddresses(), logicalQueryId(context->getClientInfo()),
             distributed_query_plan.exchange_descriptions, /// TODO: add only exchanges for this stage
-            getTaskSettingsChanges(context), context, cancellation, stage_wakeup, logger);
+            getTaskSettingsChanges(context, distributed_query_plan.formats_version), distributed_query_plan.formats_version, context,
+            cancellation, stage_wakeup, logger);
         QueryStatusPtr query_status = context->getProcessListElement();
         Strings worker_hosts;
         for (const auto & worker : task_to_host_map->getWorkerAddresses())
