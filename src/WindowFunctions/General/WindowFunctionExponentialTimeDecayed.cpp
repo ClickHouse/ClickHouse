@@ -79,8 +79,7 @@ Float64 argumentAt(const WindowArguments & arguments, size_t argument, Int64 row
     return arguments.at(argument, row).getFloat64();
 }
 
-/// Integer, DateTime, DateTime64 and 32/64-bit Decimal times are read as integer ticks, so that the difference of two times
-/// is exact before its conversion to Float64.
+/// Integer ticks keep the difference of two times exact until it is converted to Float64.
 template <typename Time>
 Time timeAt(const WindowArguments & arguments, size_t argument, Int64 row)
 {
