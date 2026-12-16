@@ -1158,7 +1158,9 @@ QueryPlan decorrelateQueryPlan(
                     if (conditions.size() > 1)
                     {
                         array_size_node = &filter_dag.addFunction(
-                            FunctionFactory::instance().get("and", query_context), conditions, fmt::format("{}_{}_size", marker_name, aggregate_index));
+                            FunctionFactory::instance().get("and", query_context),
+                            conditions,
+                            fmt::format("{}_{}_size", marker_name, aggregate_index));
                         array_size_node = &filter_dag.addCast(
                             *array_size_node, marker_type, fmt::format("{}_{}_size_cast", marker_name, aggregate_index), query_context);
                     }
