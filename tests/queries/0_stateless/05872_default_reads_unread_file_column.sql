@@ -37,6 +37,11 @@ SELECT count(), sum(d) FROM file(currentDatabase() || '/off.jsonl', JSONEachRow,
 SELECT external FROM file(currentDatabase() || '/external.parquet', Parquet, 'external UInt32 DEFAULT zz + 1, zz UInt32') SETTINGS input_format_defaults_for_omitted_fields = 0, input_format_parquet_allow_missing_columns = 0;
 INSERT INTO FUNCTION file(currentDatabase() || '/top_k.parquet', Parquet, 'k UInt64, g UInt64') SETTINGS engine_file_truncate_on_insert = 1 VALUES (1, 7), (2, 3), (3, 9);
 SELECT k, g FROM file(currentDatabase() || '/top_k.parquet', Parquet, 'k UInt64, g UInt64 DEFAULT x + 1, x UInt64') ORDER BY k LIMIT 1 SETTINGS input_format_defaults_for_omitted_fields = 0, use_top_k_dynamic_filtering = 1;
+-- `t.a.b` is the element `a.b`, not an element of the read `t.a`.
+INSERT INTO FUNCTION file(currentDatabase() || '/dotted.parquet', Parquet, 'k UInt64, g UInt64, t Tuple(`a.b` UInt64, a Tuple(c UInt64))') SETTINGS engine_file_truncate_on_insert = 1 VALUES (1, 7, (3, (4)));
+SELECT k, g, t.a FROM file(currentDatabase() || '/dotted.parquet', Parquet, 'k UInt64, g UInt64 DEFAULT t.a.b + 1, t Tuple(`a.b` UInt64, a Tuple(c UInt64))') ORDER BY k LIMIT 1 SETTINGS input_format_defaults_for_omitted_fields = 0, use_top_k_dynamic_filtering = 1;
+INSERT INTO FUNCTION file(currentDatabase() || '/dotted2.parquet', Parquet, 'k UInt64, g UInt64, t Tuple(`a.b` UInt64, a Tuple(b String))') SETTINGS engine_file_truncate_on_insert = 1 VALUES (1, 7, (3, ('bad')));
+SELECT k, g, t.a FROM file(currentDatabase() || '/dotted2.parquet', Parquet, 'k UInt64, g UInt64 DEFAULT t.a.b + 1, t Tuple(`a.b` UInt64, a Tuple(b String))') ORDER BY k LIMIT 1 SETTINGS input_format_defaults_for_omitted_fields = 0, use_top_k_dynamic_filtering = 1;
 
 -- Only a virtual column is requested, so the smallest column `next` is read.
 SELECT _file FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'next UInt8 DEFAULT id + 1, id UInt32 DEFAULT 5') SETTINGS optimize_count_from_files = 0;

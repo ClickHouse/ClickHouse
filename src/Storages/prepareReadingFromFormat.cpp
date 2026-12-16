@@ -279,12 +279,16 @@ ReadFromFormatInfo prepareReadingFromFormat(
             info.format_header.insert(ColumnWithTypeAndName{column.type, column.name});
 
     /// A subcolumn can be read on its own, as a tuple element `t.a`, or through a column or element that contains it.
+    /// `t.a` contains `t.a.b` only if its subcolumn `b` has the type of `t.a.b`: `t.a.b` can also be an element named `a.b`.
     auto format_reads = [&](const NameAndTypePair & column)
     {
-        for (size_t pos = column.getNameInStorage().size(); pos < column.name.size(); pos = column.name.find('.', pos + 1))
-            if (info.format_header.has(column.name.substr(0, pos)))
-                return true;
-        return info.format_header.has(column.name);
+        if (info.format_header.has(column.getNameInStorage()) || info.format_header.has(column.name))
+            return true;
+        for (size_t pos = column.name.find('.', column.getNameInStorage().size() + 1); pos < column.name.size(); pos = column.name.find('.', pos + 1))
+            if (const auto * element = info.format_header.findByName(column.name.substr(0, pos)))
+                if (auto type = element->type->tryGetSubcolumnType(std::string_view(column.name).substr(pos + 1)); type && type->equals(*column.type))
+                    return true;
+        return false;
     };
 
     NameSet unread_columns_read_by_defaults;
