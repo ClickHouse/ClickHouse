@@ -11,6 +11,14 @@
 1	nan	nan
 2	1	nan
 3	2	1.904837
+-inf	1	-inf	nan	nan	nan
+-inf	2	-inf	nan	nan	nan
+-inf	3	1	1	1	1
+-inf	4	2	1.904837	1.904837	1.904837
+nan	1	nan	nan	nan	nan
+nan	2	nan	nan	nan	nan
+nan	3	1	nan	nan	nan
+nan	4	2	nan	1.904837	1.904837
 -inf	1	-inf	nan	nan
 -inf	2	1	1	1
 -inf	3	2	1.904837	1.904837

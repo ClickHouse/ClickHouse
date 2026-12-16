@@ -20,6 +20,14 @@ SELECT id, t, round(exponentialTimeDecayedCount(10)(t) OVER (ORDER BY id ROWS BE
 FROM VALUES('id UInt8, t Float64', (1, nan), (2, 1), (3, 2))
 ORDER BY id;
 
+-- Consecutive non-finite last times.
+SELECT k, id, t,
+    round(exponentialTimeDecayedCount(10)(t) OVER (PARTITION BY k ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS c_growing,
+    round(exponentialTimeDecayedCount(10)(t) OVER (PARTITION BY k ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 6) AS c_sliding,
+    round(exponentialTimeDecayedSum(10)(1, t) OVER (PARTITION BY k ORDER BY id ROWS BETWEEN 1 PRECEDING AND CURRENT ROW), 6) AS s_sliding
+FROM VALUES('k String, id UInt8, t Float64', ('-inf', 1, -inf), ('-inf', 2, -inf), ('-inf', 3, 1), ('-inf', 4, 2), ('nan', 1, nan), ('nan', 2, nan), ('nan', 3, 1), ('nan', 4, 2))
+ORDER BY k, id;
+
 -- Growing frames whose first time is not finite.
 SELECT k, id, t, round(exponentialTimeDecayedCount(10)(t) OVER w, 6) AS c, round(exponentialTimeDecayedSum(10)(1, t) OVER w, 6) AS s
 FROM VALUES('k String, id UInt8, t Float64', ('-inf', 1, -inf), ('-inf', 2, 1), ('-inf', 3, 2), ('inf', 1, inf), ('inf', 2, 1), ('inf', 3, 2), ('nan', 1, nan), ('nan', 2, 1), ('nan', 3, 2))

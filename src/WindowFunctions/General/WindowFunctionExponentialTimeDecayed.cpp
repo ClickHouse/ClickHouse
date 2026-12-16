@@ -79,9 +79,10 @@ bool framesOverlap(Int64 covered_start, Int64 covered_end, Int64 start, Int64 en
 }
 
 /// A running total cannot drop a NaN or an infinity that left the frame, nor be rescaled from an infinite time.
-bool needsRecompute(bool finite, bool departed_finite, Float64 previous_time)
+/// A non-finite last time makes the last row's own term NaN, so recomputing cannot recover the result.
+bool needsRecompute(bool finite, bool departed_finite, Float64 previous_time, Float64 back_time)
 {
-    return !finite && (!departed_finite || std::isinf(previous_time));
+    return !finite && std::isfinite(back_time) && (!departed_finite || std::isinf(previous_time));
 }
 
 class WindowFunctionExponentialTimeDecayedSum final : public IGeneralWindowFunction
@@ -127,7 +128,7 @@ public:
                     for (Int64 row = state.covered_end; row < end; ++row)
                         sum += std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
                 }
-                if (!overlap || needsRecompute(std::isfinite(sum), departed_finite, state.previous_time))
+                if (!overlap || needsRecompute(std::isfinite(sum), departed_finite, state.previous_time, back_time))
                 {
                     sum = 0;
                     for (Int64 row = start; row < end; ++row)
@@ -237,7 +238,7 @@ public:
                     for (Int64 row = state.covered_end; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
                 }
-                if (!overlap || needsRecompute(std::isfinite(count), departed_finite, state.previous_time))
+                if (!overlap || needsRecompute(std::isfinite(count), departed_finite, state.previous_time, back_time))
                 {
                     count = 0;
                     for (Int64 row = start; row < end; ++row)
@@ -312,7 +313,7 @@ public:
                         count += row_decay;
                     }
                 }
-                if (!overlap || needsRecompute(std::isfinite(sum) && std::isfinite(count), departed_finite, state.previous_time))
+                if (!overlap || needsRecompute(std::isfinite(sum) && std::isfinite(count), departed_finite, state.previous_time, back_time))
                 {
                     sum = 0;
                     count = 0;
