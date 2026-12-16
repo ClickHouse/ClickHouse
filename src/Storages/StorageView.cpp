@@ -372,7 +372,6 @@ ContextPtr getViewContext(
     view_settings[Setting::max_result_rows] = 0;
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
-    /// `FINAL` written on the view applies to the tables of its query, as the `final` setting does.
     if (apply_final)
         view_settings[Setting::final] = true;
     view_context->setSettings(view_settings);
