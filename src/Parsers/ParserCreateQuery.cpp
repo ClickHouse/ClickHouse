@@ -3367,7 +3367,7 @@ Since version 27.1, a codec that is applicable only to some data types, such as 
 - in `TTL ... RECOMPRESS CODEC(...)`;
 - for a `Dynamic` or `JSON` column, whose values get their data types at insert, also when `ALTER TABLE ... MODIFY COLUMN` changes a column to such a type and keeps its codec.
 
-Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give `Delta` a width, e.g. `Delta(4)`. On a `Dynamic` or `JSON` column, `Gorilla` still needs `allow_suspicious_codecs`, as on any column that is not floating-point. Enabling `allow_suspicious_codecs` skips this check.
+Use it inside `FirstApplicable` there, e.g. `FirstApplicable(T64, ZSTD)`. `Delta` and `Gorilla` are accepted: without a data type they compress values of one byte. On a `JSON` column with typed paths, give `Delta` a width, e.g. `Delta(4)`. On a `Dynamic` or `JSON` column, `Gorilla` still needs `allow_suspicious_codecs`, as on any column that is not floating-point. Enabling `allow_suspicious_codecs` skips this check. For `TTL ... RECOMPRESS`, enabling `allow_suspicious_ttl_expressions` also skips it, together with the other checks of the TTL expression.
 
 ## Adaptive Codec Selection {#adaptive-codec-selection}
 
