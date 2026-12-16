@@ -8447,8 +8447,8 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
 
     if ((disk_setting_changed || storage_policy_setting_changed) && new_disk_registration)
     {
-        std::lock_guard lock(pending_alter_disk_registration_mutex);
-        pending_alter_disk_registration = std::move(new_disk_registration);
+        std::lock_guard lock(custom_disk_registrations->alter_mutex);
+        custom_disk_registrations->pending_alter = std::move(new_disk_registration);
     }
 }
 
@@ -8457,9 +8457,9 @@ void MergeTreeData::releaseAlterDiskRegistrations() const
     CustomDiskRegistrationPtr pending_registration;
     CustomDiskRegistrationPtr previous_registration;
     {
-        std::lock_guard lock(pending_alter_disk_registration_mutex);
-        pending_registration = std::move(pending_alter_disk_registration);
-        previous_registration = std::move(previous_custom_disk_registration);
+        std::lock_guard lock(custom_disk_registrations->alter_mutex);
+        pending_registration = std::move(custom_disk_registrations->pending_alter);
+        previous_registration = std::move(custom_disk_registrations->previous);
     }
     /// The disks may be released here, outside of the mutex.
     pending_registration.reset();
@@ -8755,7 +8755,7 @@ bool MergeTreeData::containsTableDataOnNewDisk(const DiskPtr & disk) const
 void MergeTreeData::checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const
 {
     /// The registrations keep the disks alive for as long as the checks below need them. A changed
-    /// `disk` is kept alive further, see `pending_alter_disk_registration`.
+    /// `disk` is kept alive further, see `CustomDiskRegistrations::pending_alter`.
     auto current_disk_registration
         = MergeTreeSettings::resolveDiskSetting(current_changes, local_context, /*is_loading_from_existing_metadata=*/true);
     auto checked_disk_registration
@@ -8920,11 +8920,11 @@ void MergeTreeData::changeSettings(
         CustomDiskRegistrationPtr replaced_pending_registration;
         CustomDiskRegistrationPtr replaced_previous_registration;
         {
-            std::lock_guard lock(pending_alter_disk_registration_mutex);
-            replaced_pending_registration = std::move(pending_alter_disk_registration);
-            replaced_previous_registration = std::exchange(previous_custom_disk_registration, std::move(custom_disk_registration));
+            std::lock_guard lock(custom_disk_registrations->alter_mutex);
+            replaced_pending_registration = std::move(custom_disk_registrations->pending_alter);
+            replaced_previous_registration = std::exchange(custom_disk_registrations->previous, std::move(custom_disk_registrations->current));
         }
-        custom_disk_registration = std::move(disk_registration);
+        custom_disk_registrations->current = std::move(disk_registration);
 
         /// Route the new `StorageInMemoryMetadata` clone (and the deeper clone produced by
         /// `setInMemoryMetadata`) into the dedicated MergeTree arena.
