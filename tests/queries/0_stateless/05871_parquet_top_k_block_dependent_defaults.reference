@@ -14,6 +14,9 @@ OK
 k UInt64, v UInt64 DEFAULT x, g UInt64 DEFAULT dictGet(d, 'v', k) + rowNumberInBlock(), x UInt64
 row groups skipped: 0
 OK
+k UInt64, v UInt64, tup Tuple(a UInt64), g UInt64 DEFAULT tup.a + rowNumberInBlock()
+row groups skipped: 0
+OK
 -- s3
 k UInt64, v UInt64, g UInt64 DEFAULT v % 7
 row groups skipped: 1

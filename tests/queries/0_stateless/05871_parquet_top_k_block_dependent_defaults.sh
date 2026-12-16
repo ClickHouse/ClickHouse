@@ -64,6 +64,19 @@ diff \
     <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${OFF}")") \
     && echo "OK"
 
+# The format reads the tuple element `tup.a` that the default uses on its own, without `tup`.
+echo "k UInt64, v UInt64, tup Tuple(a UInt64), g UInt64 DEFAULT tup.a + rowNumberInBlock()"
+${CLICKHOUSE_LOCAL} --query "
+    INSERT INTO FUNCTION file('${DIR}/tuple.parquet', Parquet, 'k UInt64, v UInt64, tup Tuple(a UInt64)') SELECT k, v, tuple(v) FROM (${DATA})
+    SETTINGS output_format_parquet_row_group_size = 1000, engine_file_truncate_on_insert = 1"
+CREATE="CREATE TABLE t (k UInt64, v UInt64, tup Tuple(a UInt64), g UInt64 DEFAULT tup.a + rowNumberInBlock())
+    ENGINE = File(Parquet, '${DIR}/tuple.parquet');"
+${CLICKHOUSE_LOCAL} --format JSON --query "${CREATE} ${ROWS_READ_QUERY}" | skipped
+diff \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${ON}")") \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${OFF}")") \
+    && echo "OK"
+
 echo "-- s3"
 S3_PATH="${CLICKHOUSE_DATABASE}/05871_top_k_block_dependent_defaults.parquet"
 ${CLICKHOUSE_CLIENT} --query "

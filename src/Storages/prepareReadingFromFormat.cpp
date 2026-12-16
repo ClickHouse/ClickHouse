@@ -278,6 +278,15 @@ ReadFromFormatInfo prepareReadingFromFormat(
         for (const auto & column : info.columns_description)
             info.format_header.insert(ColumnWithTypeAndName{column.type, column.name});
 
+    /// A subcolumn can be read on its own, as a tuple element `t.a`, or through a column or element that contains it.
+    auto format_reads = [&](const NameAndTypePair & column)
+    {
+        for (size_t pos = column.getNameInStorage().size(); pos < column.name.size(); pos = column.name.find('.', pos + 1))
+            if (info.format_header.has(column.name.substr(0, pos)))
+                return true;
+        return info.format_header.has(column.name);
+    };
+
     NameSet unread_columns_read_by_defaults;
     for (const auto & [_, column_default] : info.columns_description.getDefaults())
     {
@@ -289,11 +298,9 @@ ReadFromFormatInfo prepareReadingFromFormat(
         for (const auto & input : columns_context.requiredColumns())
         {
             auto column = storage_snapshot->metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
-            if (!column)
+            if (!column || format_reads(*column))
                 continue;
             const auto name = column->getNameInStorage();
-            if (info.format_header.has(name))
-                continue;
             auto it = hive_parameters.hive_partition_columns_to_read_from_file_path_map.find(name);
             if (it == hive_parameters.hive_partition_columns_to_read_from_file_path_map.end())
             {
