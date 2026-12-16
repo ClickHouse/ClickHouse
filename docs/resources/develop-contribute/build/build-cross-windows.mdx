@@ -386,11 +386,12 @@ are checked nowhere else. The script does four things.
   the configuration file, with `/` replaced, and a path with a drive and backslashes was still
   an absolute path after that, so the server wrote the preprocessed configuration over the
   configuration file itself.
-- It starts the server with `--daemon` on the same data, with the output of the command in a
-  pipe: the command has to return when the daemon has initialized, and the pipe has to be
-  closed by then, which it is not if the daemon keeps it. After `SYSTEM SHUTDOWN` the daemon
-  has to remove its pid file. Started with a configuration file that doesn't exist, the
-  command has to show the error and to exit with a code other than 0.
+- It starts the server with `--daemon` on the same data: the command has to return when the
+  daemon has initialized, and after `SYSTEM SHUTDOWN` the daemon has to remove its pid file.
+  Started with a configuration file that doesn't exist, the command has to show the error and
+  to exit with a code other than 0. That the daemon doesn't keep the standard streams of the
+  command, which matters when they are pipes, cannot be checked there: a process of Wine keeps
+  the descriptors that it was started with, whatever the program does with its handles.
 
 What the script does not do is to press Ctrl+C or to close the console: these come from a
 console, and the job runs without one. It runs the clients with `--tcp_keep_alive_timeout 0`,

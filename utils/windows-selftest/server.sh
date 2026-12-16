@@ -130,38 +130,19 @@ shutdown_server()
     wait_for_server
 }
 
-# Waits until a process of this shell has exited.
-wait_for_exit()
-{
-    local pid=$1
-    local deadline=$((SECONDS + timeout))
-    while kill -0 "$pid" 2> /dev/null
-    do
-        if [ "$SECONDS" -ge "$deadline" ]
-        then
-            return 1
-        fi
-        sleep 0.5
-    done
-}
-
-# Runs `server --daemon` with the given arguments, and waits until everything that it has written to its
-# output is read. The output is a pipe on purpose: the process that was started (the launcher) exits when
-# the daemon has initialized, and the daemon must not keep the pipe after that, or its reader would wait
-# for as long as the daemon runs. Leaves the output in `launcher.log` and the exit code in `launcher.status`.
+# Runs `server --daemon` with the given arguments: the process that was started (the launcher), which exits
+# when the daemon has initialized, or when the daemon has exited before that. Leaves the output in
+# `launcher.log` and the exit code in `launcher.status`.
+#
+# The output is a file and not a pipe. The daemon must not keep the standard streams of the launcher, or
+# the reader of a pipe would wait for as long as the daemon runs, but that cannot be checked under Wine:
+# a process of Wine keeps the descriptors that it was started with, whatever the program does with its
+# handles. It is checked on Windows itself.
 run_daemon_launcher()
 {
-    rm -f launcher.status
-    {
-        code=0
-        "${command[@]}" server --daemon "$@" || code=$?
-        echo "$code" > launcher.status
-    } 2>&1 | cat > launcher.log &
-    if ! wait_for_exit $!
-    then
-        echo "FAILED: the output of 'server --daemon' is still open after $timeout seconds"
-        return 1
-    fi
+    local code=0
+    timeout "$timeout" "${command[@]}" server --daemon "$@" > launcher.log 2>&1 || code=$?
+    echo "$code" > launcher.status
 }
 
 # With `--daemon`, the process that was started returns when the server has initialized, and the server
@@ -171,7 +152,7 @@ run_daemon()
     # The files of stderr and stdout are opened before the directory of the log is created.
     mkdir -p daemon
 
-    run_daemon_launcher --config-file="$binary_dir/config.xml" --log-file="$binary_dir/daemon/server.log" --pid-file="$binary_dir/daemon/server.pid" || return 1
+    run_daemon_launcher --config-file="$binary_dir/config.xml" --log-file="$binary_dir/daemon/server.log" --pid-file="$binary_dir/daemon/server.pid"
     if [ "$(cat launcher.status)" != 0 ]
     then
         echo "FAILED: 'server --daemon' has exited with the code $(cat launcher.status):"
@@ -216,7 +197,7 @@ run_daemon()
     done
 
     # An error at startup is shown by the process that was started, which exits with the code of the daemon.
-    run_daemon_launcher --config-file="$binary_dir/no-such-config.xml" || return 1
+    run_daemon_launcher --config-file="$binary_dir/no-such-config.xml"
     if [ "$(cat launcher.status)" = 0 ]
     then
         fail "'server --daemon' with a configuration file that does not exist has exited with 0"
