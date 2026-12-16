@@ -8,6 +8,7 @@
 #include <fmt/format.h>
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <iterator>
@@ -345,6 +346,57 @@ bool equalsIgnoreCase(std::string_view text, std::string_view lower)
     return true;
 }
 
+/// The value of the digits of an exponent, `text[begin, end)`, which are known to be digits. It is saturated at a power
+/// that is beyond every exponent which digits of a mantissa can make up for: a text has fewer than 10^15 characters,
+/// so it can cancel the power only by less than that. The zeros in front are skipped in blocks, with a look at
+/// the query between them, and then at most sixteen digits are read.
+Int64 parseExponentDigits(std::string_view text, size_t begin, size_t end)
+{
+    constexpr Int64 max_power = 1'000'000'000'000'000;
+    text = text.substr(0, end);
+    Int64 power = 0;
+    for (size_t pos = skipWithInterrupt(text, begin, [](char c) { return c == '0'; }); pos < end && power < max_power; ++pos)
+        power = std::min<Int64>(power * 10 + (text[pos] - '0'), max_power);
+    return power;
+}
+
+/// A number `mantissa * 2^exponent` as a `Float64`, rounded once, to the nearest one with ties to even, also when
+/// it is subnormal: converting the mantissa first and applying the exponent then would round it twice.
+Float64 roundedBinaryNumber(UInt64 mantissa, Int64 exponent)
+{
+    if (mantissa == 0)
+        return 0;
+
+    /// The powers of two of the bits of a `Float64`: 53 bits, and none below 2^-1074.
+    constexpr Int64 mantissa_bits = 53;
+    constexpr Int64 min_bit_exponent = -1074;
+    /// A power of two that far from zero makes the number the infinity or zero anyway.
+    constexpr Int64 max_exponent = 1000000;
+    exponent = std::clamp<Int64>(exponent, -max_exponent, max_exponent);
+
+    const Int64 bit_length = 64 - std::countl_zero(mantissa);
+    const Int64 kept_bits = std::min(mantissa_bits, exponent + bit_length - min_bit_exponent);
+    if (kept_bits >= bit_length)
+        return std::ldexp(static_cast<Float64>(mantissa), static_cast<int>(exponent));
+    if (kept_bits < 0)
+        return 0;
+    if (kept_bits == 0)
+    {
+        /// The number is between 2^-1075 and 2^-1074: the half is the smallest one, which is rounded to zero, the even one.
+        const bool is_above_half = (mantissa & ~(UInt64(1) << (bit_length - 1))) != 0;
+        return is_above_half ? std::ldexp(1.0, static_cast<int>(min_bit_exponent)) : 0.0;
+    }
+
+    const Int64 shift = bit_length - kept_bits;
+    UInt64 kept = mantissa >> shift;
+    const UInt64 rest = mantissa & ((UInt64(1) << shift) - 1);
+    const UInt64 half = UInt64(1) << (shift - 1);
+    if (rest > half || (rest == half && (kept & 1)))
+        ++kept;
+    /// `kept` has at most 54 bits, and then it is a power of two, so it is exact, and so is the result unless it is the infinity.
+    return std::ldexp(static_cast<Float64>(kept), static_cast<int>(exponent + shift));
+}
+
 /// The digits of a hexadecimal number of C after `0x`, such as `1.8p3`, as a whole. A digit after the point is
 /// 1/16 of the one before it, and the number after `p` is a power of two in decimal digits.
 bool parseHexadecimalNumber(std::string_view text, Float64 & value)
@@ -352,7 +404,6 @@ bool parseHexadecimalNumber(std::string_view text, Float64 & value)
     /// Fifteen digits are 60 bits, more than a `Float64` has. If digits are left behind, the lowest bit says
     /// whether they are zeros, so that the number is rounded the right way when it becomes a `Float64`.
     constexpr size_t max_significant_digits = 15;
-    constexpr Int64 max_exponent = 1000000;
 
     UInt64 mantissa = 0;
     size_t significant_digits = 0;
@@ -409,10 +460,8 @@ bool parseHexadecimalNumber(std::string_view text, Float64 & value)
         }
         if (pos == text.size() || !isDigit(text[pos]))
             return false;
-        Int64 power = 0;
         const size_t exponent_end = skipWithInterrupt(text, pos, isDigit);
-        for (; pos < exponent_end && power < max_exponent; ++pos)
-            power = std::min<Int64>(power * 10 + (text[pos] - '0'), max_exponent);
+        const Int64 power = parseExponentDigits(text, pos, exponent_end);
         pos = exponent_end;
         exponent += is_negative ? -power : power;
     }
@@ -421,7 +470,7 @@ bool parseHexadecimalNumber(std::string_view text, Float64 & value)
 
     if (has_dropped_bits)
         mantissa |= 1;
-    value = std::ldexp(static_cast<Float64>(mantissa), static_cast<int>(std::clamp<Int64>(exponent, -max_exponent, max_exponent)));
+    value = roundedBinaryNumber(mantissa, exponent);
     return true;
 }
 
@@ -507,7 +556,7 @@ bool parseDecimalNumber(std::string_view text, Float64 & value)
     if (has_dropped_digits)
         digits += '1';
 
-    /// The power of ten of the last digit that is written, and the exponent of the text, which is clamped:
+    /// The power of ten of the last digit that is written and the exponent of the text together, which is clamped then:
     /// a power of ten that far from zero makes the number the infinity or zero anyway.
     constexpr Int64 max_exponent = 1000000;
     Int64 exponent = static_cast<Int64>(total) - static_cast<Int64>(kept_end) - static_cast<Int64>(fraction.size());
@@ -519,9 +568,7 @@ bool parseDecimalNumber(std::string_view text, Float64 & value)
         const bool is_negative = text[i] == '-';
         if (text[i] == '-' || text[i] == '+')
             ++i;
-        Int64 power = 0;
-        for (; i < text.size() && power < max_exponent; ++i)
-            power = std::min<Int64>(power * 10 + (text[i] - '0'), max_exponent);
+        const Int64 power = parseExponentDigits(text, i, text.size());
         exponent += is_negative ? -power : power;
     }
     digits += 'e';
