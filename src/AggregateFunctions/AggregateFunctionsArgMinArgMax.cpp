@@ -3,7 +3,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/SingleValueData.h>
 #include <AggregateFunctions/SingleValueDataTuple.h>
-#include <Columns/ColumnFixedSizeHelper.h>
+#include <AggregateFunctions/StoredFixedSizeValues.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/CacheLine.h>
 #include <Common/HashTable/Prefetching.h>
@@ -61,7 +61,7 @@ public:
     }
 };
 
-/// The numeric result of `argMin` and `argMax`, stored as the unsigned integer `Storage` of the same width.
+/// The fixed-size result of `argMin` and `argMax`, stored as `StoredValueOfWidth` of its width (see `StoredFixedSizeValues.h`).
 template <typename Storage_>
 struct ArgMinMaxResultOfWidth
 {
@@ -78,8 +78,7 @@ struct ArgMinMaxResultOfWidth
     void set(const IColumn & column, size_t row_num, Arena *)
     {
         has_value = true;
-        value = unalignedLoad<Storage>(
-            static_cast<const ColumnFixedSizeHelper &>(column).getRawDataBegin<sizeof(Storage)>() + row_num * sizeof(Storage));
+        value = loadStoredValue<Storage>(column, row_num);
     }
 
     void set(const ArgMinMaxResultOfWidth & to, Arena *)
@@ -107,8 +106,7 @@ struct ArgMinMaxResultOfWidth
 
     void insertResultInto(IColumn & to, const DataTypePtr &) const
     {
-        const size_t size = to.size();
-        unalignedStore<Storage>(static_cast<ColumnFixedSizeHelper &>(to).resizeRawData<sizeof(Storage)>(size + 1) + size * sizeof(Storage), value);
+        unalignedStore<Storage>(appendStoredValues<Storage>(to, 1), value);
     }
 };
 
@@ -495,9 +493,7 @@ private:
     {
         static_assert(std::is_trivially_destructible_v<Data>);
         using Storage = typename std::remove_cvref_t<decltype(std::declval<const Data &>().result())>::Storage;
-        const size_t old_size = to.size();
-        char * dst = static_cast<ColumnFixedSizeHelper &>(to).resizeRawData<sizeof(Storage)>(old_size + (row_end - row_begin))
-            + old_size * sizeof(Storage);
+        char * dst = appendStoredValues<Storage>(to, row_end - row_begin);
         for (size_t i = row_begin; i < row_end; ++i)
         {
             unalignedStore<Storage>(dst, this->data(places[i] + place_offset).result().get());
@@ -589,11 +585,11 @@ IAggregateFunction * createWithTwoTypes(const DataTypes & argument_types, const 
     {
         case TypeIndex::UInt8:
         case TypeIndex::Int8:
-            return createWithTwoTypesSecond<isMin, UInt8>(argument_types, parameters, return_both);
+            return createWithTwoTypesSecond<isMin, StoredValueOfWidth<1>>(argument_types, parameters, return_both);
         case TypeIndex::UInt16:
         case TypeIndex::Int16:
         case TypeIndex::Date:
-            return createWithTwoTypesSecond<isMin, UInt16>(argument_types, parameters, return_both);
+            return createWithTwoTypesSecond<isMin, StoredValueOfWidth<2>>(argument_types, parameters, return_both);
         case TypeIndex::UInt32:
         case TypeIndex::Int32:
         case TypeIndex::Float32:
@@ -602,14 +598,14 @@ IAggregateFunction * createWithTwoTypes(const DataTypes & argument_types, const 
         case TypeIndex::Time:
         case TypeIndex::Decimal32:
         case TypeIndex::IPv4:
-            return createWithTwoTypesSecond<isMin, UInt32>(argument_types, parameters, return_both);
+            return createWithTwoTypesSecond<isMin, StoredValueOfWidth<4>>(argument_types, parameters, return_both);
         case TypeIndex::UInt64:
         case TypeIndex::Int64:
         case TypeIndex::Float64:
         case TypeIndex::DateTime64:
         case TypeIndex::Time64:
         case TypeIndex::Decimal64:
-            return createWithTwoTypesSecond<isMin, UInt64>(argument_types, parameters, return_both);
+            return createWithTwoTypesSecond<isMin, StoredValueOfWidth<8>>(argument_types, parameters, return_both);
         default:
             return nullptr;
     }
