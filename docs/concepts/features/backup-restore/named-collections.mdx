@@ -178,71 +178,86 @@ To back up the collections on these versions, run the steps below as a user with
 `SHOW NAMED COLLECTIONS`, the table leaves the collection out, without an error. Steps 1 and 2 need
 version 25.5 or later: earlier versions don't have the `source` and `create_query` columns.
 
-1. List the collections and where they are defined:
+<Steps>
+<Step title="List the collections" id="list-the-collections">
 
-   ```sql
-   SELECT name, source FROM system.named_collections
-   ```
+List the collections and where they are defined:
 
-   `source` is `SQL` for a DDL-created collection and `CONFIG` for one from the server configuration.
+```sql
+SELECT name, source FROM system.named_collections
+```
 
-2. Save the DDL-created collections as SQL statements in a new directory, `nc_export`. Run the
-   command from a directory that only you can write to, such as your home directory:
+`source` is `SQL` for a DDL-created collection and `CONFIG` for one from the server configuration.
+</Step>
+<Step title="Export the DDL-created collections" id="export-the-ddl-created-collections">
 
-   ```bash
-   (umask 077; mkdir nc_export && clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
-       SELECT create_query || ';' FROM system.named_collections WHERE source = 'SQL'
-       FORMAT TSVRaw" > nc_export/named_collections.sql)
-   ```
+Save the DDL-created collections as SQL statements in a new directory, `nc_export`. Run the
+command from a directory that only you can write to, such as your home directory:
 
-   The file holds the credentials in clear text. With `umask 077`, only their owner can access the
-   new directory and the file. Keep the directory as protected as the server configuration.
+```bash
+(umask 077; mkdir nc_export && clickhouse-client --format_display_secrets_in_show_and_select=1 --query "
+    SELECT create_query || ';' FROM system.named_collections WHERE source = 'SQL'
+    FORMAT TSVRaw" > nc_export/named_collections.sql)
+```
 
-   `mkdir` fails if `nc_export` already exists, so the file is never written into an older
-   directory. To run the command again, remove `nc_export` first.
+The file holds the credentials in clear text. With `umask 077`, only their owner can access the
+new directory and the file. Keep the directory as protected as the server configuration.
 
-   The statements hold the secret values only when the server setting
-   [`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
-   is enabled, which needs a server restart. The user also needs `SHOW NAMED COLLECTIONS SECRETS` and
-   [`displaySecretsInShowAndSelect`](/reference/statements/grant#displaysecretsinshowandselect).
-   Otherwise, the values are written as `[HIDDEN]`: check that the file doesn't contain `[HIDDEN]`.
+`mkdir` fails if `nc_export` already exists, so the file is never written into an older
+directory. To run the command again, remove `nc_export` first.
 
-3. Back up the server configuration files with the `<named_collections>` section, for example in
-   `/etc/clickhouse-server/config.d/`. They define the `CONFIG` collections.
+The statements hold the secret values only when the server setting
+[`display_secrets_in_show_and_select`](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+is enabled, which needs a server restart. The user also needs `SHOW NAMED COLLECTIONS SECRETS` and
+[`displaySecretsInShowAndSelect`](/reference/statements/grant#displaysecretsinshowandselect).
+Otherwise, the values are written as `[HIDDEN]`: check that the file doesn't contain `[HIDDEN]`.
+</Step>
+<Step title="Back up the configuration files" id="back-up-the-configuration-files">
 
-   Values that the section takes from elsewhere are not in these files. Back up their sources too:
+Back up the server configuration files with the `<named_collections>` section, for example in
+`/etc/clickhouse-server/config.d/`. They define the `CONFIG` collections.
 
-   - the environment variables of the server, for `from_env`;
-   - the Keeper nodes, for `from_zk`;
-   - the substitutions file, for `incl`;
-   - the encryption codec keys, for `encrypted_by`.
+Values that the section takes from elsewhere are not in these files. Back up their sources too:
 
-   A missing `from_env` variable or `incl` substitution leaves the value empty, without an error.
-   See [Configuration files](/concepts/features/configuration/server-config/configuration-files).
+- the environment variables of the server, for `from_env`;
+- the Keeper nodes, for `from_zk`;
+- the substitutions file, for `incl`;
+- the encryption codec keys, for `encrypted_by`.
 
-4. On the restoring server, restore the sources from step 3 and add the `<named_collections>`
-   section to the server configuration. For example, copy the files back into
-   `/etc/clickhouse-server/config.d/`. Then reload the configuration, or restart the server:
+A missing `from_env` variable or `incl` substitution leaves the value empty, without an error.
+See [Configuration files](/concepts/features/configuration/server-config/configuration-files).
+</Step>
+<Step title="Restore and reload the configuration" id="restore-and-reload-the-configuration">
 
-   ```sql
-   SYSTEM RELOAD CONFIG
-   ```
+On the restoring server, restore the sources from step 3 and add the `<named_collections>`
+section to the server configuration. For example, copy the files back into
+`/etc/clickhouse-server/config.d/`. Then reload the configuration, or restart the server:
 
-   A changed environment variable takes effect only after a restart.
+```sql
+SYSTEM RELOAD CONFIG
+```
 
-5. Create the DDL-created collections. This needs the
-   [`CREATE NAMED COLLECTION`](/reference/statements/grant#named-collection-admin) privilege on the
-   restoring server:
+A changed environment variable takes effect only after a restart.
+</Step>
+<Step title="Restore the DDL-created collections" id="restore-the-ddl-created-collections">
 
-   ```bash
-   clickhouse-client --queries-file nc_export/named_collections.sql
-   ```
+Create the DDL-created collections. This needs the
+[`CREATE NAMED COLLECTION`](/reference/statements/grant#named-collection-admin) privilege on the
+restoring server:
 
-6. Check that every collection listed in step 1 is present, then restore the tables that use them:
+```bash
+clickhouse-client --queries-file nc_export/named_collections.sql
+```
+</Step>
+<Step title="Check the collections before restoring tables" id="check-the-collections">
 
-   ```sql
-   SELECT name FROM system.named_collections
-   ```
+Check that every collection listed in step 1 is present, then restore the tables that use them:
+
+```sql
+SELECT name FROM system.named_collections
+```
+</Step>
+</Steps>
 
 With the default `local` storage, each DDL-created collection is also a `<collection>.sql` file in
 the `named_collections` directory of the server's [`path`](/reference/settings/server-settings/settings/other#path),
