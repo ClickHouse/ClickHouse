@@ -848,8 +848,8 @@ check_allow_list() {
         -e "Caught exception while loading metadata: .*not supported in the configuration of a dynamic disk" \
         "$log"
     then
-        # cleanup errors
-        echo -e "Found allow-listed error in logs. Suppressing failure"$OK > /test_output/test_results.tsv
+        # Keep the results of the earlier checks, only the failed start is suppressed
+        echo -e "Found allow-listed error in logs. Suppressing failure"$OK >> /test_output/test_results.tsv
         # Finishing tests because following checks would fail
         exit 0
     fi
