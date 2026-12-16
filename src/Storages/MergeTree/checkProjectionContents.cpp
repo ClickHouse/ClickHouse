@@ -436,8 +436,30 @@ void appendLine(String & text, const String & line)
     text += line;
 }
 
-}
+struct ProjectionContentsCheckResult
+{
+    /// The projections whose parts do not match their parent part. Not empty means that the check failed.
+    String error;
+    /// The projections whose parts could not be verified, see below.
+    String note;
+};
 
+/** Verifies the projection parts of a part with a lightweight delete mask against the part's rows.
+  *
+  * Every projection part which is not broken is calculated again from the parent part twice, once from the rows which exist and
+  * once from all rows, and the three results are compared as sets of rows, see `ProjectionDigest`. Only the values which do not
+  * depend on the order of the rows decide (the keys and the exact aggregate results, see `isExactResult`):
+  * - equal to the calculation from the existing rows: the projection part is correct, unless its other results differ, which
+  *   is reported as not verified;
+  * - equal to the calculation from all rows only: it holds lightweight-deleted rows, as older versions wrote it, so it is
+  *   marked broken: queries read the parent part instead, and the next mutation or merge rebuilds it;
+  * - equal to neither: a normal projection part fails the check, an aggregate one is reported as not verified.
+  *
+  * A projection whose calculation cannot be repeated with the same result (a nondeterministic function, a subquery, a table
+  * on the right side of `IN`, a column with a default which the parts do not store), or an aggregate projection with more
+  * groups than `check_query_verify_projection_max_aggregate_groups`, is not calculated, and is reported as not verified. A
+  * projection part which this check marked broken before is reported again, until a mutation or a merge rebuilds it.
+  */
 ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataPartPtr & part, const ContextPtr & context)
 {
     ProjectionContentsCheckResult result;
@@ -650,6 +672,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
     }
 
     return result;
+}
+
 }
 
 CheckResult addProjectionContentsCheck(const MergeTreeData::DataPartPtr & part, const ContextPtr & context, CheckResult result)
