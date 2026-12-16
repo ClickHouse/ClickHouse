@@ -1,14 +1,22 @@
 #include <Interpreters/InterpreterFactory.h>
 #include <Interpreters/InterpreterDropNamedCollectionQuery.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Databases/DatabaseOnDisk.h>
 #include <Databases/IDatabase.h>
+#include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropNamedCollectionQuery.h>
 #include <Access/ContextAccess.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/escapeForFileName.h>
+#include <Common/quoteString.h>
+#include <base/pathToString.h>
+
+#include <algorithm>
 
 
 namespace DB
@@ -22,6 +30,28 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int NAMED_COLLECTION_IS_USED;
+}
+
+/// The databases whose metadata file names the collection: the next server start loads it, also for a detached database.
+static std::vector<String> getDatabasesUsingNamedCollection(const String & collection_name, const ContextPtr & context)
+{
+    std::vector<String> result;
+    auto disk = context->getDatabaseDisk();
+    const auto metadata_dir = pathToGenericString(DatabaseCatalog::getMetadataDirPath());
+    if (!disk->existsDirectory(metadata_dir))
+        return result;
+    for (const auto it = disk->iterateDirectory(metadata_dir); it->isValid(); it->next())
+    {
+        const auto path = pathFromString(it->path());
+        if (path.extension() != ".sql")
+            continue;
+        auto ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, context->getGlobalContext(), disk, it->path(), /*throw_on_error=*/ false);
+        const auto * create = ast ? ast->as<ASTCreateQuery>() : nullptr;
+        if (create && getNamedCollectionsOfDefinition(*create).used.contains(collection_name))
+            result.push_back(backQuoteIfNeed(unescapeForFileName(pathToGenericString(path.stem()))));
+    }
+    std::ranges::sort(result);
+    return result;
 }
 
 BlockIO InterpreterDropNamedCollectionQuery::execute()
@@ -73,6 +103,11 @@ BlockIO InterpreterDropNamedCollectionQuery::execute()
                     fmt::join(dependent_names, ", "));
             }
         }
+
+        auto dependent_databases = getDatabasesUsingNamedCollection(query.collection_name, current_context);
+        if (!dependent_databases.empty())
+            throw Exception(ErrorCodes::NAMED_COLLECTION_IS_USED, "Named collection `{}` is used by databases: {}",
+                query.collection_name, fmt::join(dependent_databases, ", "));
     }
 
     NamedCollectionFactory::instance().removeFromSQL(query);

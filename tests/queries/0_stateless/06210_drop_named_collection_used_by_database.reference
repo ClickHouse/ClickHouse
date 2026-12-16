@@ -1,0 +1,8 @@
+replicated: NAMED_COLLECTION_IS_USED is used by databases: r_X
+renamed: NAMED_COLLECTION_IS_USED is used by databases: r_X_renamed
+attached: NAMED_COLLECTION_IS_USED is used by databases: a_X
+s3: NAMED_COLLECTION_IS_USED is used by databases: s3_X
+detached: NAMED_COLLECTION_IS_USED is used by databases: s3_X
+replicated after drop database: dropped
+s3 after drop database: dropped
+0
