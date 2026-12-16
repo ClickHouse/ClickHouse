@@ -2,6 +2,16 @@
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
+#include <Common/checkStackSize.h>
+#include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesDecimal.h>
+#include <Formats/FormatSettings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
@@ -19,8 +29,126 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsBool cast_string_to_dynamic_use_inference;
+    extern const SettingsBool cast_string_to_variant_use_inference;
+    extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+}
+
 namespace
 {
+
+bool canCastPreserveIfSemantics(const DataTypePtr & from_type, const DataTypePtr & to_type, const Settings & settings)
+{
+    checkStackSize();
+
+    if (isSameType(*from_type, *to_type))
+        return true;
+
+    if (isNothing(from_type))
+        return true;
+
+    if (from_type->onlyNull())
+        return canContainNull(*to_type);
+
+    /// `if` and `multiIf` strip `LowCardinality` recursively before converting to `Variant` or `Dynamic`,
+    /// whereas `_CAST` rejects `LowCardinality` to `Variant` and keeps `LowCardinality` inside `Dynamic`.
+    /// `_CAST` also honors string-inference settings that `castColumn` leaves disabled.
+    if (isVariant(to_type) || isDynamic(to_type))
+    {
+        if (recursiveRemoveLowCardinality(from_type).get() != from_type.get())
+            return false;
+
+        if (isStringOrFixedString(removeNullable(from_type)))
+        {
+            if (isVariant(to_type) && settings[Setting::cast_string_to_variant_use_inference])
+                return false;
+            if (isDynamic(to_type) && settings[Setting::cast_string_to_dynamic_use_inference])
+                return false;
+        }
+
+        return true;
+    }
+
+    if (const auto * from_lc = typeid_cast<const DataTypeLowCardinality *>(from_type.get()))
+        return canCastPreserveIfSemantics(from_lc->getDictionaryType(), removeLowCardinality(to_type), settings);
+    if (const auto * to_lc = typeid_cast<const DataTypeLowCardinality *>(to_type.get()))
+        return canCastPreserveIfSemantics(from_type, to_lc->getDictionaryType(), settings);
+
+    if (from_type->isNullable())
+    {
+        if (!to_type->isNullable())
+            return false;
+        return canCastPreserveIfSemantics(removeNullable(from_type), removeNullable(to_type), settings);
+    }
+    if (to_type->isNullable())
+        return canCastPreserveIfSemantics(from_type, removeNullable(to_type), settings);
+
+    if (const auto * from_array = typeid_cast<const DataTypeArray *>(from_type.get()))
+    {
+        const auto * to_array = typeid_cast<const DataTypeArray *>(to_type.get());
+        return to_array && canCastPreserveIfSemantics(from_array->getNestedType(), to_array->getNestedType(), settings);
+    }
+    if (const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_type.get()))
+    {
+        const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_type.get());
+        if (!to_tuple || from_tuple->getElements().size() != to_tuple->getElements().size())
+            return false;
+        for (size_t i = 0; i < from_tuple->getElements().size(); ++i)
+        {
+            if (!canCastPreserveIfSemantics(from_tuple->getElements()[i], to_tuple->getElements()[i], settings))
+                return false;
+        }
+        return true;
+    }
+    if (const auto * from_map = typeid_cast<const DataTypeMap *>(from_type.get()))
+    {
+        const auto * to_map = typeid_cast<const DataTypeMap *>(to_type.get());
+        return to_map
+            && canCastPreserveIfSemantics(from_map->getKeyType(), to_map->getKeyType(), settings)
+            && canCastPreserveIfSemantics(from_map->getValueType(), to_map->getValueType(), settings);
+    }
+
+    /// `FunctionIf::castForIf` preserves trailing NUL padding on `FixedString` to `String`, whereas `_CAST` trims it.
+    if (isFixedString(from_type) && isString(to_type))
+        return false;
+
+    /// `castColumn` treats `UInt8` and `Bool` as equal (no-op), whereas `_CAST` normalizes non-zero bytes to `1`.
+    if (isUInt8(from_type) && (isBool(to_type) || isSimpleAggregateFunctionOfBool(*to_type)))
+        return false;
+
+    /// `Object` (`JSON`) casts in `_CAST` read session format settings that `castColumn` ignores.
+    if (isObject(to_type))
+        return false;
+
+    /// `AggregateFunction` states may differ in ways `_CAST` rejects.
+    if (WhichDataType(to_type).isAggregateFunction())
+        return false;
+
+    /// `castColumn` uses `DateTimeOverflowBehavior::Saturate`, while `_CAST` uses the session setting.
+    if (isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(to_type))
+    {
+        if (settings[Setting::date_time_overflow_behavior].value == FormatSettings::DateTimeOverflowBehavior::Saturate)
+            return true;
+
+        if (from_type->getTypeId() == to_type->getTypeId())
+        {
+            if (isDateTime64(from_type) || isTime64(from_type))
+                return getDecimalScale(*from_type) == getDecimalScale(*to_type);
+            return true;
+        }
+
+        if (isDate(from_type) && (isDate32(to_type) || isDateTime64(to_type)))
+            return true;
+        if (isDateTime(from_type) && isDateTime64(to_type))
+            return true;
+
+        return false;
+    }
+
+    return true;
+}
 
 /// The planner tells GROUP BY keys apart by expression and by column source, not by the aliases in the expression.
 /// A column is named after the unique alias of its source instead, so that comparing keys does not compare sources.
@@ -122,23 +250,38 @@ public:
         if (!isQueryOrUnionNode(dropped_node) && (hasAggregateFunctionNodes(dropped_node) || hasFunctionNode(dropped_node, "arrayJoin")))
             return;
 
+        const auto function_result_type = function_node->getFunctionOrThrow()->getResultType();
+        const auto argument_result_type = argument_node->getResultType();
+
         /// `equals` does not tell `Bool` from `UInt8`: `if(0, x, b)` is `UInt8` for `x UInt8, b Bool`.
-        if (isSameType(*node->getResultType(), *argument_node->getResultType()))
+        if (isSameType(*node->getResultType(), *argument_result_type))
         {
             node = argument_node;
             return;
         }
 
         /// A `group_by_use_nulls` copy of a GROUP BY key is the key made Nullable: fold it like the key and keep it Nullable.
-        const auto argument_node_type = argument_node->getNodeType();
-        const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
-            || (argument_node_type == QueryTreeNodeType::FUNCTION && argument_node->as<FunctionNode &>().isOrdinaryCall());
-        if (argument_can_be_nullable && isSameType(*function_node->getFunctionOrThrow()->getResultType(), *argument_node->getResultType()))
+        if (isSameType(*function_result_type, *argument_result_type))
         {
-            auto nullable_argument_node = argument_node->clone();
-            nullable_argument_node->convertToNullable();
-            node = std::move(nullable_argument_node);
+            const auto argument_node_type = argument_node->getNodeType();
+            const bool argument_can_be_nullable = argument_node_type == QueryTreeNodeType::COLUMN
+                || (argument_node_type == QueryTreeNodeType::FUNCTION && argument_node->as<FunctionNode &>().isOrdinaryCall());
+            if (argument_can_be_nullable)
+            {
+                auto nullable_argument_node = argument_node->clone();
+                nullable_argument_node->convertToNullable();
+                node = std::move(nullable_argument_node);
+            }
+            return;
         }
+
+        if (!canCastPreserveIfSemantics(argument_result_type, function_result_type, getSettings()))
+            return;
+
+        auto cast_node = foldConstantCast(createCastFunction(argument_node, function_result_type, getContext()));
+        if (function_node->isConvertedToNullable())
+            cast_node->convertToNullable();
+        node = std::move(cast_node);
     }
 
 private:
