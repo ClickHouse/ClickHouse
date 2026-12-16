@@ -1905,6 +1905,18 @@ void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
     optimizeJoinLogicalImpl(join_step, node, nodes, optimization_settings);
 }
 
+/// The planner casts the second arm of `INTERSECT` to the types of the first arm only if `IDataType::equals` says that
+/// they are different, and `equals` ignores the time zone of `DateTime`, `Bool` vs `UInt8` and the parameters of
+/// aggregate functions. A swapped join returns the columns of the second arm, so with such keys it keeps its sides.
+static bool keysHaveSameTypeNames(const JoinOperator & join_operator)
+{
+    return std::ranges::all_of(join_operator.expression, [](const JoinActionRef & key)
+    {
+        auto [op, left, right] = key.asBinaryPredicate();
+        return left.getNode()->result_type->getName() == right.getNode()->result_type->getName();
+    });
+}
+
 void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node, QueryPlan::Nodes & nodes, const QueryPlanOptimizationSettings & optimization_settings)
 {
     for (auto * child : node.children)
@@ -1923,6 +1935,7 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
         || locality != JoinLocality::Unspecified
         || kind == JoinKind::Paste
         || !join_operator.residual_filter.empty()
+        || (set_operation == JoinSetOperation::IntersectDistinct && !keysHaveSameTypeNames(join_operator))
     )
     {
         join_step->setOptimized();

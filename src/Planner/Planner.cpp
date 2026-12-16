@@ -702,23 +702,6 @@ static void renameColumnsByPosition(QueryPlan & plan, const Block & header, cons
     plan.addStep(std::make_unique<ExpressionStep>(plan.getCurrentHeader(), std::move(dag)));
 }
 
-/// Checks that every arm has exactly the column types of the header.
-/// The planner casts an arm to the header only if `IDataType::equals` says that the types are different. But `equals`
-/// ignores some differences: the time zone of `DateTime`, `Bool` vs `UInt8`, and the parameters of an aggregate
-/// function. In these cases, the arm keeps its own type.
-/// When the join of `INTERSECT` swaps its inputs, it returns the columns of the second arm, so the result would get
-/// the types of the second arm. So `INTERSECT DISTINCT` runs as a join only if this check passes.
-static bool armsHaveHeaderTypes(const SharedHeaders & arm_headers, const Block & header)
-{
-    return std::ranges::all_of(arm_headers, [&](const auto & arm_header)
-    {
-        for (size_t i = 0; i < header.columns(); ++i)
-            if (arm_header->getByPosition(i).type->getName() != header.getByPosition(i).type->getName())
-                return false;
-        return true;
-    });
-}
-
 /// Executes `INTERSECT DISTINCT` or `EXCEPT DISTINCT` of the two arms as a join on all columns with `<=>`, which
 /// matches `NULL` with `NULL` like the set operation does. The `DISTINCT` step added after it deduplicates only after
 /// LEFT ANTI: INNER ANY and RIGHT ANTI emit each key once.
@@ -905,8 +888,7 @@ void Planner::buildPlanForUnionNode()
     /// The join does not pass on the totals of the arms, so set operations that can produce them skip the join rewrite.
     const bool execute_as_join = (union_mode == SelectUnionMode::INTERSECT_DISTINCT || union_mode == SelectUnionMode::EXCEPT_DISTINCT)
         && settings[Setting::rewrite_intersect_except_distinct_to_join] && union_common_header.columns() != 0
-        && std::ranges::none_of(query_plans, [](const auto & plan) { return QueryPlanOptimizations::canProduceTotals(*plan->getRootNode()); })
-        && (union_mode != SelectUnionMode::INTERSECT_DISTINCT || armsHaveHeaderTypes(query_plans_headers, union_common_header));
+        && std::ranges::none_of(query_plans, [](const auto & plan) { return QueryPlanOptimizations::canProduceTotals(*plan->getRootNode()); });
 
     if (union_mode == SelectUnionMode::UNION_ALL || union_mode == SelectUnionMode::UNION_DISTINCT)
     {
