@@ -202,9 +202,11 @@ for scenario in honest wrap near_max read_rows read_rows_split read_bytes read_b
         AS remote('127.0.0.1:${PEER_PORT}', view(SELECT 1 AS x), '${scenario}');"
 done | $CLICKHOUSE_CLIENT
 
+# Direct, so that the query itself reads the peer: a loaded dictionary is shared, and any query of the server can load it
+# first (e.g. a `merge` over all the databases).
 $CLICKHOUSE_CLIENT -q "CREATE DICTIONARY dict_peer_read_rows (id UInt64, x UInt8) PRIMARY KEY id
     SOURCE(CLICKHOUSE(HOST '127.0.0.1' PORT ${PEER_PORT} USER 'read_rows' DB '${CLICKHOUSE_DATABASE}' TABLE 'peer_source'))
-    LAYOUT(FLAT()) LIFETIME(0)"
+    LAYOUT(DIRECT())"
 
 $CLICKHOUSE_CLIENT -n -q "
     CREATE TABLE insert_src (k UInt8) ENGINE = MergeTree ORDER BY k;
