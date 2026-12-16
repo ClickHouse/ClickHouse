@@ -1,3 +1,4 @@
+#include <Compression/CompressionCodecQuantized.h>
 #include <Compression/CompressionFactory.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeAggregateFunction.h>
@@ -38,6 +39,7 @@
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -1389,25 +1391,24 @@ void AlterCommand::apply(
         /// its initiator has committed does not check it: the initiator has accepted the query, maybe with a version
         /// that did not have the check, and the replica has to store the same expressions as the initiator.
         const bool is_secondary_replay = isSecondaryDDLReplay(context);
-        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data)
+        auto rename_in = [&](ASTPtr & expression, RenameColumnData & data, bool is_ttl = false)
         {
             if (is_secondary_replay)
                 RenameColumnVisitor(data).visit(expression);
             else
-                renameColumnInStoredExpression(expression, data);
+                renameColumnInStoredExpression(expression, data, is_ttl);
         };
+        renameColumnInColumnDefaults(metadata.columns, rename_data, /*check=*/ !is_secondary_replay);
         for (const auto & column : metadata.columns)
         {
             metadata.columns.modify(column.name, [&](ColumnDescription & column_to_modify)
             {
-                if (column_to_modify.default_desc.expression)
-                    rename_in(column_to_modify.default_desc.expression, rename_data);
                 if (column_to_modify.ttl)
-                    rename_in(column_to_modify.ttl, rename_data);
+                    rename_in(column_to_modify.ttl, rename_data, /*is_ttl=*/ true);
             });
         }
         if (metadata.table_ttl.definition_ast)
-            rename_in(metadata.table_ttl.definition_ast, rename_data);
+            rename_in(metadata.table_ttl.definition_ast, rename_data, /*is_ttl=*/ true);
 
         auto constraints_data = metadata.constraints.getConstraints();
         for (auto & constraint : constraints_data)
@@ -1443,7 +1444,31 @@ void AlterCommand::apply(
                     index.column_names = {rename_to};
             }
             else
-                rename_in(index.definition_ast, rename_data);
+            {
+                const auto & declaration = index.definition_ast->as<const ASTIndexDeclaration &>();
+                ASTPtr expression = declaration.getExpression();
+                rename_in(expression, rename_data);
+
+                /// Of the named arguments of a `text` index, only the values of `preprocessor` and `postprocessor` can reference columns.
+                auto index_type = declaration.getType();
+                if (index_type && index_type->arguments)
+                {
+                    for (auto argument : index_type->arguments->children)
+                    {
+                        const auto * function = argument->as<ASTFunction>();
+                        if (function && function->name == "equals" && function->arguments && function->arguments->children.size() == 2)
+                        {
+                            if (const auto * key = function->arguments->children[0]->as<ASTIdentifier>())
+                            {
+                                if (key->name() != "preprocessor" && key->name() != "postprocessor")
+                                    continue;
+                                argument = function->arguments->children[1];
+                            }
+                        }
+                        rename_in(argument, rename_data);
+                    }
+                }
+            }
         }
     }
     else if (type == MODIFY_SQL_SECURITY)
@@ -2250,7 +2275,7 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
 
                             if (eti.is_nullable)
                             {
-                                command.data_type = std::make_shared<DataTypeNullable>(command.data_type);
+                                command.data_type = make_intrusive<DataTypeNullable>(command.data_type);
                             }
 
                             /// Advance the working snapshot so that a subsequent command in the same
@@ -2342,6 +2367,13 @@ void validateSubcolumnCodecCommand(
 
     CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
         command.codec, subcolumn.type, CodecValidationSettings(context->getSettingsRef()));
+}
+
+void checkQuantizedCodecIsSupported(const AlterCommand & command, const StoragePtr & table, const ContextPtr & context)
+{
+    if (tryExtractQuantizedCodecParams(command.codec) && !table->supportsQuantizedCodec() && !isSecondaryDDLReplay(context))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Engine {} doesn't support the Quantized codec of column {}",
+            table->getName(), backQuote(command.column_name));
 }
 
 }
@@ -2469,6 +2501,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     command.codec,
                     command.data_type,
                     codec_validation_settings);
+                checkQuantizedCodecIsSupported(command, table, context);
             }
 
             /// Advance the working snapshot with the exact columns apply() would materialize
@@ -2523,6 +2556,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     command.codec,
                     command.data_type ? command.data_type : all_columns.get(column_name).type,
                     codec_validation_settings);
+                checkQuantizedCodecIsSupported(command, table, context);
             }
             auto column_default = all_columns.getDefault(column_name);
             if (column_default)

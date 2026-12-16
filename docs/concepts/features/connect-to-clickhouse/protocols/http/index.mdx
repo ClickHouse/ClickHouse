@@ -78,7 +78,8 @@ The size of the URL is limited to 1 MiB by default, this can be changed with the
 </Note>
 
 If successful, you receive the 200 response code and the result in the response body.
-If an error occurs, you receive the 500 response code and an error description text in the response body.
+If an error occurs, you receive an error description text in the response body.
+The response code depends on the error, see [HTTP response codes of errors](#http-error-response-codes).
 
 Requests using GET are 'readonly'. This means that for queries that modify data, you can only use the POST method. 
 You can send the query itself either in the POST body or in the URL parameter. Let's look at some examples.
@@ -116,7 +117,7 @@ X-ClickHouse-Summary: {"read_rows":"1","read_bytes":"1","written_rows":"0","writ
 Date: Tue, 11 Nov 2025 18:16:01 GMT
 Connection: Close
 Content-Type: text/tab-separated-values; charset=UTF-8
-Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag
+Access-Control-Expose-Headers: X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition
 X-ClickHouse-Server-Display-Name: MacBook-Pro.local
 X-ClickHouse-Query-Id: ec0d8ec6-efc4-4e1d-a14f-b748e01f5294
 X-ClickHouse-Format: TabSeparated
@@ -319,7 +320,7 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 ```
 
 <Warning>
-`filter` is not an access-control mechanism. It adds a `WHERE` clause over a wrapping subquery, so the underlying data can be read and processed before the filter is applied. To restrict which rows a user can access, use [row policies](/concepts/features/security/access-rights#row-policy-management) or [`additional_table_filters`](/reference/settings/session-settings/additional#additional_table_filters).
+`filter` is not an access-control mechanism. It adds a `WHERE` clause over a wrapping subquery, so the underlying data can be read and processed before the filter is applied. To restrict which rows a user can access, use [row policies](/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
 ### Override formats and compression {#format-and-compression-overrides}
@@ -337,6 +338,28 @@ The format settings also work with other protocols, including the native client 
 `compression` is specific to HTTP response shaping and is consumed before query execution. Supply it through an HTTP URL parameter, a path extension, or a user profile. It is rejected in an in-query `SETTINGS` clause.
 
 Binary and compressed HTTP responses include a `Content-Disposition: attachment; filename=…` header. The filename is derived from the URL path, or uses `result.<format>.<compression>` when the path does not provide one.
+
+### Download a query result as a file {#into-outfile}
+
+A query with [`INTO OUTFILE`](/reference/statements/select/into-outfile) returns the file as the response. The server does not write a file. A query written for the command-line client can be pasted into a browser UI, and the browser downloads the result.
+
+- The response has a `Content-Disposition: attachment` header with the file name, without directories.
+- The format and the compression come from the file name, like in the command-line client.
+- The `FORMAT` clause and the `format` and `output_format` settings win over the file extension. `default_format` applies only to a file name without a known extension.
+- The response is never framed, even if `framing_output_format` is set.
+- If the query fails before the response starts, the response is the error message as plain text, without `Content-Disposition`, so a browser shows the error instead of saving it as the file. This applies to every response that would be an attachment, unless the message is compressed with the file: by the `compression` setting, the compression in the URL path, or `compress=1`.
+- If the query fails after the response starts, the transfer breaks. Discard the incomplete file.
+
+```bash
+curl -OJ 'http://localhost:8123/' --data-binary "SELECT number FROM numbers(3) INTO OUTFILE 'numbers.csv.gz'"
+zcat numbers.csv.gz
+```
+
+```response
+0
+1
+2
+```
 
 ### Use a path table with a query {#implicit-table}
 
@@ -817,6 +840,31 @@ In this case, `?role=my_role&role=my_other_role` works similarly to executing `S
 
 The `role` query parameter is not affected by the `access_control_improvements.readonly_restricts_set_role` server setting, which refuses only the `SET ROLE` and `SET DEFAULT ROLE` statements.
 
+## HTTP response codes of errors {#http-error-response-codes}
+
+The response code of an error depends on its ClickHouse error code.
+If the error occurs before ClickHouse finishes sending the response headers, the `X-ClickHouse-Exception-Code` response header contains the ClickHouse error code.
+The response code is set only when the error happens before the response starts, see [HTTP response codes caveats](#http_response_codes_caveats).
+
+| Response code | Errors |
+|---------------|--------|
+| `400 Bad Request` | An error in the query: a syntax error, a wrong type or number of arguments, a wrong use of an aggregate function, a value that cannot be parsed or converted, a division by zero, or a wrong setting value. For example, `SYNTAX_ERROR`, `ILLEGAL_TYPE_OF_ARGUMENT`, `NOT_AN_AGGREGATE`, `CANNOT_PARSE_TEXT`, `ILLEGAL_DIVISION`. |
+| `401 Unauthorized` | The user has to give a password: `REQUIRED_PASSWORD`. |
+| `403 Forbidden` | The user is unknown, the password is wrong, or access is denied. For example, `AUTHENTICATION_FAILED`, `ACCESS_DENIED`. |
+| `404 Not Found` | The query names an object that does not exist, such as a table, a database, a function or a setting. For example, `UNKNOWN_TABLE`, `UNKNOWN_FUNCTION`. |
+| `408 Request Time-out` | The query has run longer than its time limit: `TIMEOUT_EXCEEDED`. |
+| `409 Conflict` | The table, database, dictionary, access entity (such as a user or a role) or HTTP handler to create already exists. For example, `TABLE_ALREADY_EXISTS`. |
+| `411 Length Required` | The request has no length: `HTTP_LENGTH_REQUIRED`. |
+| `413 Request Entity Too Large` | An `ALTER` would make the metadata of a table larger than `max_query_size`, or a Kusto query is larger than `max_query_size`: `QUERY_IS_TOO_LARGE`. An SQL query larger than `max_query_size` is a `SYNTAX_ERROR` and returns `400`. |
+| `415 Unsupported Media Type` | The server does not accept the content type or the encoding of the request body: `UNSUPPORTED_MEDIA_TYPE`. |
+| `500 Internal Server Error` | Any other error. |
+| `501 Not Implemented` | The query uses a feature that is not supported: `NOT_IMPLEMENTED`. |
+| `503 Service Unavailable` | A temporary condition on the server, such as a network timeout. A retry can succeed. For example, `SOCKET_TIMEOUT`, `CANNOT_SCHEDULE_TASK`. |
+
+Since version 27.1, more errors in the query return `400`, for example `ILLEGAL_TYPE_OF_ARGUMENT` and `NOT_AN_AGGREGATE`.
+The `409` response code is also used since version 27.1.
+Before, these errors returned `500`.
+
 ## HTTP response codes caveats {#http_response_codes_caveats}
 
 Because of limitations of the HTTP protocol, a HTTP 200 response code doesn't guarantee that a query was successful.
@@ -1080,6 +1128,10 @@ The configuration methods for different `type`s are discussed next.
 `predefined_query_handler` supports setting `Settings` and `query_params` values. You can configure `query` in the type of `predefined_query_handler`.
 
 `query` value is a predefined query of `predefined_query_handler`, which is executed by ClickHouse when an HTTP request is matched and the result of the query is returned. It is a must configuration.
+
+The request body is appended to the query only as the data of an `INSERT` (or of the `input` table function). It never extends any other configured query.
+
+The body of an `INSERT` query is its data verbatim. Leading whitespace in the body, such as a space or a newline, is part of the data and is not skipped.
 
 The following example defines the values of [`max_threads`](/reference/settings/session-settings/max-threads#max_threads) and [`max_final_threads`](/reference/settings/session-settings/max#max_final_threads) settings, then queries the system table to check whether these settings were set successfully.
 

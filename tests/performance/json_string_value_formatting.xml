@@ -1,12 +1,20 @@
 <test>
     <!-- Cost of emitting String values in JSON row output formats, which is paid once per String
-         cell per row. `max_threads = 1` keeps that per-row cost visible instead of hiding it
-         behind threading, and `formatRow` keeps the output in memory so the sink is never the
-         bottleneck. -->
+         cell per row. The rows are written to `/dev/null` through a `File` table, so the format
+         runs per field per row and its prefix, suffix and finalize once per query;
+         `max_threads = 1` and `output_format_parallel_formatting = 0` keep that in one thread. -->
 
     <create_query>
         CREATE TABLE json_string_value_formatting (clean String, escaped String,
             separator String, escape_heavy String, doc String) ENGINE = Memory
+    </create_query>
+    <create_query>CREATE TABLE json_string_value_formatting_clean (clean String) ENGINE = File(JSONEachRow, '/dev/null')</create_query>
+    <create_query>CREATE TABLE json_string_value_formatting_escaped (escaped String) ENGINE = File(JSONEachRow, '/dev/null')</create_query>
+    <create_query>CREATE TABLE json_string_value_formatting_separator (separator String) ENGINE = File(JSONEachRow, '/dev/null')</create_query>
+    <create_query>CREATE TABLE json_string_value_formatting_escape_heavy (escape_heavy String) ENGINE = File(JSONEachRow, '/dev/null')</create_query>
+    <create_query>
+        CREATE TABLE json_string_value_formatting_tsv (clean String, escaped String,
+            separator String, escape_heavy String, doc String) ENGINE = File(TSV, '/dev/null')
     </create_query>
     <fill_query>
         INSERT INTO json_string_value_formatting
@@ -19,18 +27,26 @@
         FROM numbers(1700000)
     </fill_query>
 
-    <!-- A long value with nothing to escape: the whole value is one run -->
-    <query>SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', clean)) SETTINGS max_threads = 1</query>
-    <!-- Same length, a handful of escapes: several short runs -->
-    <query>SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', escaped)) SETTINGS max_threads = 1</query>
-    <!-- Contains U+2028, whose three-byte sequence needs a lookahead from a run boundary -->
-    <query>SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', separator)) SETTINGS max_threads = 1</query>
-    <!-- Almost every byte needs escaping, so there are no runs to copy in bulk -->
-    <query>SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', escape_heavy)) SETTINGS max_threads = 1</query>
+    <!-- `formatRow` runs the whole output format once per row, so these measured that more than the values -->
+    <query disabled="1">SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', clean)) SETTINGS max_threads = 1</query>
+    <query disabled="1">SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', escaped)) SETTINGS max_threads = 1</query>
+    <query disabled="1">SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', separator)) SETTINGS max_threads = 1</query>
+    <query disabled="1">SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('JSONEachRow', escape_heavy)) SETTINGS max_threads = 1</query>
     <!-- JSONExtractRaw writes its result through the same function with forward slashes unescaped -->
     <query>SELECT count() FROM json_string_value_formatting WHERE NOT ignore(JSONExtractRaw(doc)) SETTINGS max_threads = 1</query>
+    <!-- The scope control of the four `formatRow` queries above, disabled with them -->
+    <query disabled="1">SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('TSV', clean, escaped, separator, escape_heavy, doc)) SETTINGS max_threads = 1</query>
+
+    <!-- A long value with nothing to escape: the whole value is one run -->
+    <query>INSERT INTO json_string_value_formatting_clean SELECT clean FROM (SELECT clean FROM json_string_value_formatting UNION ALL SELECT clean FROM json_string_value_formatting) SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
+    <!-- Same length, a handful of escapes: several short runs -->
+    <query>INSERT INTO json_string_value_formatting_escaped SELECT escaped FROM (SELECT escaped FROM json_string_value_formatting UNION ALL SELECT escaped FROM json_string_value_formatting) SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
+    <!-- Contains U+2028, whose three-byte sequence needs a lookahead from a run boundary -->
+    <query>INSERT INTO json_string_value_formatting_separator SELECT separator FROM (SELECT separator FROM json_string_value_formatting UNION ALL SELECT separator FROM json_string_value_formatting) SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
+    <!-- Almost every byte needs escaping, so there are no runs to copy in bulk -->
+    <query>INSERT INTO json_string_value_formatting_escape_heavy SELECT escape_heavy FROM (SELECT escape_heavy FROM json_string_value_formatting UNION ALL SELECT escape_heavy FROM json_string_value_formatting) SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
     <!-- Scope control: every one of those values through a format that does not use this function, so it must not move -->
-    <query>SELECT count() FROM json_string_value_formatting WHERE NOT ignore(formatRow('TSV', clean, escaped, separator, escape_heavy, doc)) SETTINGS max_threads = 1</query>
+    <query>INSERT INTO json_string_value_formatting_tsv SELECT clean, escaped, separator, escape_heavy, doc FROM (SELECT clean, escaped, separator, escape_heavy, doc FROM json_string_value_formatting UNION ALL SELECT clean, escaped, separator, escape_heavy, doc FROM json_string_value_formatting) SETTINGS max_threads = 1, output_format_parallel_formatting = 0</query>
 
     <create_query>CREATE TABLE json_string_value_formatting_short (short String, medium String) ENGINE = Memory</create_query>
     <fill_query>INSERT INTO json_string_value_formatting_short SELECT leftPad(toString(number), 12, 'x'), leftPad(toString(number), 18, 'x') FROM numbers(5000000)</fill_query>
@@ -41,4 +57,9 @@
 
     <drop_query>DROP TABLE IF EXISTS json_string_value_formatting</drop_query>
     <drop_query>DROP TABLE IF EXISTS json_string_value_formatting_short</drop_query>
+    <drop_query>DROP TABLE IF EXISTS json_string_value_formatting_clean</drop_query>
+    <drop_query>DROP TABLE IF EXISTS json_string_value_formatting_escaped</drop_query>
+    <drop_query>DROP TABLE IF EXISTS json_string_value_formatting_separator</drop_query>
+    <drop_query>DROP TABLE IF EXISTS json_string_value_formatting_escape_heavy</drop_query>
+    <drop_query>DROP TABLE IF EXISTS json_string_value_formatting_tsv</drop_query>
 </test>

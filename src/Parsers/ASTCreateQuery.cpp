@@ -595,7 +595,7 @@ void ASTCreateQuery::writeJSON(WriteBuffer & out) const
     {
         std::optional<UInt64> time_series_version;
         if (is_time_series_table)
-            time_series_version = getTimeSeriesVersion(*this);
+            time_series_version = getTimeSeriesVersionForFormatting(*this);
         w.writeKey("targets");
         targets->writeJSON(out, time_series_version);
     }
@@ -1226,7 +1226,7 @@ void ASTCreateQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSettings & 
     {
         std::optional<UInt64> time_series_version;
         if (is_time_series_table)
-            time_series_version = getTimeSeriesVersion(*this);
+            time_series_version = getTimeSeriesVersionForFormatting(*this);
         for (const auto & target : targets->targets)
         {
             /// `To` and `Inner` are formatted separately above (for materialized views).
