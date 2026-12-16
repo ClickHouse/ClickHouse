@@ -360,6 +360,16 @@ static bool storesNestedMemberAsNonArray(
         if (column_in_part && !isArray(column_in_part->type))
             return true;
 
+        /// The part may omit the column and fill it from a frozen default of another type, which is converted on read
+        /// as a stored column of that type is.
+        if (!column_in_part)
+        {
+            auto frozen = tryGetFrozenColumnDefault(
+                part->getSerializationInfos(), &conversions, name_in_part, /*share_nested_offsets=*/ true);
+            if (frozen && !isArray(DataTypeFactory::instance().get(frozen->type_name)))
+                return true;
+        }
+
         for (const auto & patch : patches)
         {
             const auto & patch_conversions = patch.part->getAlterConversions();
