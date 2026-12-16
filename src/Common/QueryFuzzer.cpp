@@ -2994,7 +2994,11 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         {
             if (child.get() == create.storage->engine)
                 continue;
+            /// fuzz() may replace the node, so keep the raw pointers (order_by, partition_by...) valid
+            const IAST * old_ptr = child.get();
             fuzz(child);
+            if (child.get() != old_ptr)
+                create.storage->updatePointerToChild(old_ptr, child);
         }
     }
     /// Fuzz the AS table_function(...) argument list for CREATE TABLE ... AS <function>.
@@ -3004,8 +3008,12 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         {
             if (child.get() == create.as_table_function)
             {
+                /// fuzz() may replace the node (e.g. the arrayReduce rewrite), keep as_table_function valid
+                const IAST * old_ptr = child.get();
                 fuzzTableFunctionName(child);
                 fuzz(child);
+                if (child.get() != old_ptr)
+                    create.updatePointerToChild(old_ptr, child);
                 break;
             }
         }
