@@ -54,7 +54,7 @@ CREATE VIEW decayed_oracle AS
 SELECT
     frame,
     function,
-    countIf(NOT ((isNaN(got) AND isNaN(expected)) OR got = expected OR abs(got - expected) <= 1e-9 * greatest(1, abs(expected)))) AS mismatches,
+    countIf(NOT ((isNaN(got) AND isNaN(expected)) OR got = expected OR (isFinite(got) AND isFinite(expected) AND abs(got - expected) <= 1e-9 * greatest(1, abs(expected))))) AS mismatches,
     countIf(isFinite(expected) AND had_non_finite) AS recovered,
     countIf(NOT isFinite(expected)) AS non_finite
 FROM
