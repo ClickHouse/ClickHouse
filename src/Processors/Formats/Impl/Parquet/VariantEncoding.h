@@ -11,6 +11,7 @@
 #include <Interpreters/castColumn.h>
 
 #include <algorithm>
+#include <optional>
 #include <bit>
 #include <memory>
 #include <string_view>
@@ -166,5 +167,10 @@ void encodeVariantColumn(
 /// back into the members they came from: a member cannot be restored, or several members are written as the
 /// same type and none of them is of exactly this type.
 void checkVariantMembersCanBeReadBack(const DataTypeVariant & type, std::string_view column_name);
+
+/// The member of an ordinary `Variant` that the writer puts the values read back as `written_type_name` into (see
+/// `checkVariantMembersCanBeReadBack`): the member of exactly this type, or the only member written as this type.
+/// For example, an `Enum8` member is written as a `String`. Returns `nullopt` if there is no such member.
+std::optional<size_t> tryGetVariantMemberOfWrittenType(const DataTypeVariant & type, std::string_view written_type_name);
 
 }

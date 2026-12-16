@@ -1,0 +1,28 @@
+Enum name that is not valid UTF-8 is written as a binary
+FF
+Enum member of a Variant reads back into it
+[1,2]	Array(UInt8)
+a	Enum8(\'a\' = 1)
+SQL NULL of Dynamic and Variant stays NULL
+\N	1
+1	0
+{"a":1}	0
+\N	1
+x	0
+Declared paths named null or empty stay in the residual
+{"null":1,"x":2}
+1	2
+{"":1,"x":2}
+Object keys are matched case-sensitively
+\N
+\N
+1
+A missing declared path gets the default of its type
+7	String
+	String
+	String
+7
+
+
+A PREWHERE input that is not selected next to a declared path
+commit

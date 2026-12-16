@@ -950,14 +950,16 @@ static MutableColumnPtr finalizeExactOutputColumn(
         return IColumn::mutate(casted->convertToFullColumnIfConst());
     }
 
+    /// Convert the present values before adding the missing rows, so that a missing row gets the default of the
+    /// output type, as in the row-wise path, not the converted default of the exact type (e.g. `"0"` for a `String`).
+    if (!common_exact_type->equals(*output_info.output_type))
+        materialized_column = IColumn::mutate(castColumn(
+            {std::move(materialized_column), common_exact_type, output_info.name}, output_info.output_type)->convertToFullColumnIfConst());
+
     if (has_null_rows)
         materialized_column->expand(null_rows, /* inverted = */ true);
 
-    if (common_exact_type->equals(*output_info.output_type))
-        return materialized_column;
-
-    auto casted = castColumn({std::move(materialized_column), common_exact_type, output_info.name}, output_info.output_type);
-    return IColumn::mutate(casted->convertToFullColumnIfConst());
+    return materialized_column;
 }
 
 /// Returns the normalized plain scalar exact type for `type` (peeling `Nullable`), but only when it

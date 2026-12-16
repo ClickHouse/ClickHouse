@@ -116,6 +116,9 @@ private:
     struct VariantTraversalContext
     {
         bool inside_typed_value = false;
+        /// The size of the name of the outermost `VARIANT` column above `typed_value`. The part of the name after it
+        /// consists of object keys, which are matched case-sensitively.
+        size_t typed_value_root_name_size = 0;
         bool suppress_name_component = false;
         bool skip_requested_lookup = false;
         size_t metadata_column_idx = UINT64_MAX;

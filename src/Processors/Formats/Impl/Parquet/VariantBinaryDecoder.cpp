@@ -1641,6 +1641,15 @@ void insertVariantValueIntoTypedColumn(
             return;
         }
 
+        /// A member the writer encodes as another type, e.g. an enum written as its name `String`.
+        if (auto member = tryGetVariantMemberOfWrittenType(*variant_type, source_type->getName()))
+        {
+            ColumnPtr member_column = castColumnAccurate(
+                {source_column, source_type, "__parquet_variant_value"}, variant_type->getVariant(*member))->convertToFullColumnIfConst();
+            assert_cast<ColumnVariant &>(column).insertIntoVariantFrom(static_cast<ColumnVariant::Discriminator>(*member), *member_column, 0);
+            return;
+        }
+
         auto casted = castColumn({source_column, source_type, "__parquet_variant_value"}, type);
         column.insertFrom(*casted->convertToFullColumnIfConst(), 0);
         return;

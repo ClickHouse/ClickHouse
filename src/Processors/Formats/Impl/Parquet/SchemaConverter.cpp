@@ -849,7 +849,30 @@ void SchemaConverter::processSubtree(TraversalNode & node, size_t depth)
             /// E.g.:
             ///   insert into function file('t.parquet') select [(10,20,30)] as x;
             ///   select * from file('t.parquet', Parquet, '`x.2` Array(UInt8)'); -- outputs [20]
-            std::optional<size_t> pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
+            std::optional<size_t> pos;
+            if (node.variant && node.variant->inside_typed_value && matchesCaseInsensitively(*node.element))
+            {
+                /// The fields of a shredded `VARIANT` object are object keys, which are case-sensitive (as the `JSON`
+                /// paths of the whole value are), so only the name of the column is matched case-insensitively.
+                /// Otherwise a projected path would differ from the same path of the whole value.
+                const size_t root_size = std::min(node.variant->typed_value_root_name_size, node.name.size());
+                const std::string_view root = std::string_view(node.name).substr(0, root_size);
+                const std::string_view keys = std::string_view(node.name).substr(root_size);
+                for (size_t i = 0; i < sample_block->columns(); ++i)
+                {
+                    const std::string_view candidate = sample_block->getByPosition(i).name;
+                    if (candidate.size() == node.name.size() && candidate.substr(root_size) == keys
+                        && boost::iequals(candidate.substr(0, root_size), root))
+                    {
+                        pos = i;
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                pos = sample_block->findPositionByName(node.name, matchesCaseInsensitively(*node.element));
+            }
             if (pos.has_value())
             {
                 const auto & sample_column = sample_block->getByPosition(pos.value());
@@ -1697,6 +1720,8 @@ bool SchemaConverter::processSubtreeVariant(TraversalNode & node, size_t depth)
                 auto typed_node = node.prepareToRecurse(SchemaContext::None, nullptr);
                 if (!typed_node.variant)
                     typed_node.variant.emplace();
+                if (!typed_node.variant->inside_typed_value)
+                    typed_node.variant->typed_value_root_name_size = node.name.size();
                 typed_node.variant->inside_typed_value = true;
                 typed_node.variant->suppress_name_component = !node.requested && !requested_variant_subcolumns.empty();
                 if (node.variant)
@@ -2836,7 +2861,8 @@ void SchemaConverter::processSubtreeTuple(TraversalNode & node, size_t depth)
             /// A struct that is not in the data lake schema is read only as the key or the value of a requested map, which
             /// are taken by position. None of its fields is a field of the requested type, as in processSubtree.
             if (!not_in_schema && !node.not_in_datalake_schema)
-                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(element_name, matchesCaseInsensitively(element));
+                idx_in_output_tuple = tuple_type_hint->tryGetPositionByName(
+                    element_name, matchesCaseInsensitively(element) && !(node.variant && node.variant->inside_typed_value));
 
             if (idx_in_output_tuple.has_value() && idx_in_output_tuple.value() >= elements.size())
             {
