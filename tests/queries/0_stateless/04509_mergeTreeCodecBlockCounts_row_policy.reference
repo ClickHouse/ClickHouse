@@ -1,0 +1,14 @@
+with row policy, every column denied
+100
+row policy dropped
+a
+b
+['LZ4']
+row policy with always-true condition
+['LZ4']
+1000
+partition of hidden rows, with row policy
+1
+partition of hidden rows, row policy dropped
+1
+424242

@@ -12,6 +12,13 @@ namespace DB
 
 #if USE_AVRO
 
+/// Codec suffix used inside Iceberg metadata file names: `v{N}.<suffix>.metadata.json` or `{N}-<uuid>.<suffix>.metadata.json`.
+/// The Iceberg spec (org.apache.iceberg.TableMetadataParser.Codec) defines the gzip
+/// extension as "gz", not the HTTP Content-Encoding token "gzip" returned by
+/// toContentEncodingName(). Using the wrong token makes Spark / Hadoop-catalog readers
+/// unable to locate the metadata file.
+std::string toIcebergMetadataCompressionExtension(CompressionMethod method);
+
 struct GeneratedMetadataFileWithInfo
 {
     Iceberg::IcebergPathFromMetadata path;
@@ -20,6 +27,13 @@ struct GeneratedMetadataFileWithInfo
 };
 
 /// Generates Iceberg metadata paths (IcebergPathFromMetadata) for new files.
+///
+/// Metadata files of a table without a catalog are named `v<N>.metadata.json`: the name is the commit lock, since writing
+/// an existing name is refused. Metadata files of a catalog-backed table (`use_uuid_in_metadata`) are named
+/// `<N>-<uuid>.metadata.json` with `N` zero-padded to 5 digits, as the Iceberg spec (section "Metastore Tables") and
+/// Iceberg Java require. Iceberg Java and pyiceberg parse `N` only from this form, so other writers keep increasing it.
+/// The UUID is random: the catalog swaps its pointer conditionally and serializes the writers, so a file that a failed
+/// commit left behind must not take the name of the next commit on top of the same base.
 ///
 /// All generated paths use table_location as prefix, ensuring they are
 /// always in the correct format for writing into Iceberg metadata files.
@@ -47,8 +61,11 @@ public:
     GeneratedMetadataFileWithInfo generateMetadataPathWithInfo();
     Iceberg::IcebergPathFromMetadata generateVersionHint();
     Iceberg::IcebergPathFromMetadata generatePositionDeleteFile();
+    Iceberg::IcebergPathFromMetadata generateDeletionVectorFile();
+    Iceberg::IcebergPathFromMetadata generateStatisticsFileName(Int64 snapshot_id);
 
     void setVersion(Int32 initial_version_) { initial_version = initial_version_; }
+
     void setCompressionMethod(CompressionMethod compression_method_) { compression_method = compression_method_; }
 
     void setDataLocation(String data_location_)

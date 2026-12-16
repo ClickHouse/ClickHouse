@@ -5,6 +5,7 @@
 
 #include <Core/Field.h>
 #include <Common/TargetSpecific.h>
+#include <base/sanitizer_defs.h>
 
 namespace DB
 {
@@ -16,10 +17,12 @@ private:
 
     /* Nested tuple serialization that handles all the FixedString columns */
     SerializationPtr nested;
-    /* Size of the vector element: 16, 32, 64 */
+    /* Size of the vector element: 8, 16, 32, 64 */
     size_t element_size;
     /* Number of elements in the vector */
     size_t dimension;
+    /* Number of dimensions stored together in one group of streams. Equal to `dimension` when not strided. */
+    size_t stride;
 
     /// Helper template for serialization from Field tuple. Untransposes tuple data and writes floats
     template <typename FloatType>
@@ -45,16 +48,20 @@ private:
     template <typename Func>
     void dispatchByElementSize(Func && func) const;
 
-    SerializationQBit(const SerializationPtr & nested_, size_t element_size_, size_t dimension_)
+    SerializationQBit(const SerializationPtr & nested_, size_t element_size_, size_t dimension_, size_t stride_)
         : nested(nested_)
         , element_size(element_size_)
         , dimension(dimension_)
+        , stride(stride_)
     {
     }
 
+    /// Number of stride groups. Equal to 1 when not strided.
+    size_t getNumStrides() const { return dimension / stride; }
+
 public:
-    static UInt128 getHash(const SerializationPtr & nested_, size_t element_size_, size_t dimension_);
-    static SerializationPtr create(const SerializationPtr & nested_, size_t element_size_, size_t dimension_);
+    static UInt128 getHash(const SerializationPtr & nested_, size_t element_size_, size_t dimension_, size_t stride_);
+    static SerializationPtr create(const SerializationPtr & nested_, size_t element_size_, size_t dimension_, size_t stride_);
 
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings &) const override;
 
@@ -90,8 +97,7 @@ public:
         SerializeBinaryBulkStatePtr & state) const override;
 
     void deserializeBinaryBulkWithMultipleStreams(
-        ColumnPtr & column,
-        size_t rows_offset,
+        IColumn & column,
         size_t limit,
         DeserializeBinaryBulkSettings & settings,
         DeserializeBinaryBulkStatePtr & state,
@@ -147,10 +153,10 @@ public:
 /// Generic kernel that untransposes one bit plane. Defined in the header s.t. it inlines into hot loops.
 DECLARE_DEFAULT_CODE(
     template <typename T>
-    ALWAYS_INLINE void untransposeBitPlaneImpl(const UInt8 * __restrict src, T * __restrict dst, size_t stride_len, T bit_mask)
+    ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void untransposeBitPlaneImpl(const UInt8 * __restrict src, T * __restrict dst, size_t stride_len, T bit_mask)
     {
         const size_t bytes_per_fs = stride_len / 8;
-        ssize_t row_base = stride_len - 1;
+        ssize_t row_base = static_cast<ssize_t>(stride_len) - 1;
 
         for (size_t b = 0; b < bytes_per_fs; ++b, row_base -= 8)
         {

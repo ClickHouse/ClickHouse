@@ -45,6 +45,18 @@ void checkArgumentTypeForGroup(std::string_view function_name, const ColumnsWith
 /// Group is an integer (UInt64) which is used to identify a set of tags.
 VectorWithMemoryTracking<Group> extractGroupFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, bool return_single_element_if_const_column = false);
 
+/// Checks the type of a function argument containing either a tags array or a group.
+/// A tags array is a set of tags specified as Map(String, String) or Array(Tuple(String, String)).
+void checkArgumentTypeForTagsArrayOrGroup(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
+
+/// Checks the types of two function arguments, each containing either a tags array or a group.
+/// The arguments must be of the same kind: either both tags arrays or both groups.
+void checkArgumentTypesForTagsArrayOrGroup(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t first_argument_index, size_t second_argument_index);
+
+/// Extracts sets of tags from a function argument containing a tags array.
+/// Each returned set of tags is sorted by tag name, and tags with empty values are removed.
+VectorWithMemoryTracking<TagNamesAndValuesPtr> extractTagsArrayFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
+
 /// Checks the type of a function argument containing a constant tag name.
 void checkArgumentTypeForConstTagName(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
 void checkArgumentTypeForConstString(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
@@ -62,16 +74,26 @@ Strings extractConstTagNamesFromArgument(std::string_view function_name, const C
 Strings extractConstStringsFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
 
 /// Checks the type of a function argument containing an identifier of time series.
-const std::type_info & checkArgumentTypeForID(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, bool allow_nullable = false);
-
-/// Extracts an identifier of time series from a function argument.
-template <typename IDType>
-VectorWithMemoryTracking<IDType> extractIDFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index);
+/// Identifiers can be of any comparable non-Nullable type.
+/// If `allow_nullable` is set, the argument can also be wrapped in Nullable:
+/// NULL means a row without an identifier (`timeSeriesStoreTags` skips such rows), not a nullable identifier.
+void checkArgumentTypeForID(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, bool allow_nullable = false);
 
 /// Converts a vector of groups to a column.
 ColumnPtr makeColumnForGroup(const VectorWithMemoryTracking<Group> & groups);
 
-/// Convert a vector of tags to a column.
+/// Converts a vector of tags to a column of type Map(String, String).
 ColumnPtr makeColumnForTagNamesAndValues(const VectorWithMemoryTracking<TagNamesAndValuesPtr> & tags_vector);
+
+/// Applies a transformation to each set of tags extracted from a function argument containing a tags array,
+/// returns the transformed sets of tags as a column of type Map(String, String).
+template <typename Transform>
+ColumnPtr transformTagsArrayFromArgument(std::string_view function_name, const ColumnsWithTypeAndName & arguments, size_t argument_index, Transform && transform)
+{
+    auto tags_vector = extractTagsArrayFromArgument(function_name, arguments, argument_index);
+    for (auto & tags : tags_vector)
+        tags = transform(tags);
+    return makeColumnForTagNamesAndValues(tags_vector);
+}
 
 }

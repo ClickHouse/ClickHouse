@@ -9,6 +9,8 @@
 #include <Databases/PostgreSQL/fetchPostgreSQLTableStructure.h>
 #include <Storages/StorageInMemoryMetadata.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -34,11 +36,11 @@ private:
     {
         explicit StorageData(const StorageInfo & storage_info, LoggerPtr log_);
 
-        size_t getColumnsNum() const { return table_description.sample_block.columns(); }
+        [[nodiscard]] size_t getColumnsNum() const { return table_description.sample_block.columns(); }
 
-        const Block & getSampleBlock() const { return table_description.sample_block; }
+        [[nodiscard]] const Block & getSampleBlock() const { return table_description.sample_block; }
 
-        using ArrayInfo = std::unordered_map<size_t, PostgreSQLArrayInfo>;
+        using ArrayInfo = UnorderedMapWithMemoryTracking<size_t, PostgreSQLArrayInfo>;
 
         const StoragePtr storage;
         const StorageMetadataHandle metadata_snapshot;
@@ -49,11 +51,26 @@ private:
 
         struct Buffer : private boost::noncopyable
         {
+            struct UnchangedToastValue
+            {
+                size_t row_idx;
+                size_t column_idx;
+                size_t key_source_row_idx;
+            };
+
             Block sample_block;
             MutableColumns columns;
             ASTExpressionList columns_ast;
+            Int32 relation_id;
+            std::vector<size_t> key_column_indices;
+            std::unordered_set<size_t> rows_with_defaulted_key_values;
+            std::vector<UnchangedToastValue> unchanged_toast_values;
 
-            explicit Buffer(ColumnsWithTypeAndName && columns_, const ExternalResultDescription & table_description_);
+            explicit Buffer(
+                ColumnsWithTypeAndName && columns_,
+                Int32 relation_id_,
+                std::vector<size_t> key_column_indices_,
+                const ExternalResultDescription & table_description_);
 
             void assertInsertIsPossible(size_t col_idx) const;
         };
@@ -97,6 +114,13 @@ public:
 
     void setSetting(const SettingChange & setting);
 
+    /// Checks the layout of the tuples of an `Insert` ('I'), `Update` ('U') or `Delete` ('D') message without applying them:
+    /// the markers of the tuples, the number of columns of every tuple, the kinds of the values and their sizes.
+    /// The message is a hex string, two characters per byte; `pos` is the position of the marker of the first tuple
+    /// (it follows the id of the relation), and `num_columns` is the number of columns of the relation.
+    /// Throws `INCORRECT_DATA` for a malformed message.
+    static void checkTuplesOfChange(char change_type, const char * message, size_t pos, size_t size, size_t num_columns);
+
 private:
     void syncTables();
 
@@ -109,7 +133,9 @@ private:
     bool isSyncAllowed(Int32 relation_id, const String & relation_name);
 
     static void insertDefaultValue(StorageData & storage_data, size_t column_idx);
-    void insertValue(StorageData & storage_data, const std::string & value, size_t column_idx);
+    /// Returns true if a source-value conversion failure was replaced with the column default.
+    bool insertValue(StorageData & storage_data, const std::string & value, size_t column_idx);
+    void preserveUnchangedToastValues(StorageData & storage_data, StorageData::Buffer & buffer);
 
     enum class PostgreSQLQuery : uint8_t
     {
@@ -118,7 +144,17 @@ private:
         DELETE
     };
 
-    void readTupleData(StorageData & storage_data, const char * message, size_t & pos, size_t size, PostgreSQLQuery type, bool old_value = false);
+    size_t readTupleData(
+        StorageData & storage_data,
+        const char * message,
+        size_t & pos,
+        size_t size,
+        PostgreSQLQuery type,
+        bool old_value = false,
+        std::optional<size_t> key_source_row_idx = {});
+
+    /// Checks the TupleData at `pos` without applying it, and returns the position after it.
+    static size_t checkTupleData(const char * message, size_t pos, size_t size, size_t expected_num_columns);
 
     template<typename T>
     static T unhexN(const char * message, size_t pos, size_t n);
@@ -128,7 +164,10 @@ private:
     static Int16 readInt16(const char * message, size_t & pos, size_t size);
     static Int8 readInt8(const char * message, size_t & pos, size_t size);
 
-    void markTableAsSkipped(Int32 relation_id, const String & relation_name);
+    void markTableAsSkipped(
+        Int32 relation_id,
+        const String & relation_name,
+        const String & skip_reason = "because its structure has changes");
 
     /// lsn - log sequence number, like wal offset (64 bit).
     static Int64 getLSNValue(const std::string & lsn)

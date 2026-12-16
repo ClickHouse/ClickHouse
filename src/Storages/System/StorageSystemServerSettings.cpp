@@ -1,4 +1,5 @@
 #include <Core/ServerSettings.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -11,7 +12,7 @@ namespace DB
 
 ColumnsDescription StorageSystemServerSettings::getColumnsDescription()
 {
-    auto changeable_without_restart_type = std::make_shared<DataTypeEnum8>(
+    auto changeable_without_restart_type = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"No",              static_cast<Int8>(ServerSettings::ChangeableWithoutRestart::No)},
@@ -22,14 +23,14 @@ ColumnsDescription StorageSystemServerSettings::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Server setting name."},
-        {"value", std::make_shared<DataTypeString>(), "Server setting value."},
-        {"default", std::make_shared<DataTypeString>(), "Server setting default value."},
-        {"changed", std::make_shared<DataTypeUInt8>(), "Shows whether a setting was specified in config.xml"},
-        {"description", std::make_shared<DataTypeString>(), "Short server setting description."},
-        {"type", std::make_shared<DataTypeString>(), "Server setting value type."},
+        {"name", make_intrusive<DataTypeString>(), "Server setting name."},
+        {"value", make_intrusive<DataTypeString>(), "Server setting value."},
+        {"default", make_intrusive<DataTypeString>(), "Server setting default value."},
+        {"changed", make_intrusive<DataTypeUInt8>(), "Shows whether a setting was specified in config.xml"},
+        {"description", make_intrusive<DataTypeString>(), "Short server setting description."},
+        {"type", make_intrusive<DataTypeString>(), "Server setting value type."},
         {"changeable_without_restart", std::move(changeable_without_restart_type), "Shows whether a setting can be changed at runtime."},
-        {"is_obsolete", std::make_shared<DataTypeUInt8>(), "Shows whether a setting is obsolete."}
+        {"is_obsolete", make_intrusive<DataTypeUInt8>(), "Shows whether a setting is obsolete."}
     };
 }
 
@@ -46,3 +47,6 @@ void StorageSystemServerSettings::fillData(MutableColumns & res_columns, Context
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemServerSettings) }

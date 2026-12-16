@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeString.h>
 #include <Storages/System/StorageSystemLicenses.h>
 
@@ -11,10 +12,10 @@ ColumnsDescription StorageSystemLicenses::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"library_name", std::make_shared<DataTypeString>(), "Name of the library."},
-        {"license_type", std::make_shared<DataTypeString>(), "License type — e.g. Apache, MIT."},
-        {"license_path", std::make_shared<DataTypeString>(), "Path to the file with the license text."},
-        {"license_text", std::make_shared<DataTypeString>(), "License text."},
+        {"library_name", make_intrusive<DataTypeString>(), "Name of the library."},
+        {"license_type", make_intrusive<DataTypeString>(), "License type — e.g. Apache, MIT."},
+        {"license_path", make_intrusive<DataTypeString>(), "Path to the file with the license text."},
+        {"license_text", make_intrusive<DataTypeString>(), "License text."},
     };
 }
 
@@ -29,3 +30,6 @@ void StorageSystemLicenses::fillData(MutableColumns & res_columns, ContextPtr, c
     }
 }
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemLicenses) }

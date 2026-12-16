@@ -1,6 +1,8 @@
 -- Tags: no-replicated-database, no-parallel-replicas, no-random-settings, no-random-merge-tree-settings
 -- EXPLAIN output may differ
 
+SET explain_query_plan_default = 'legacy';
+
 DROP TABLE IF EXISTS t_sparse_pk_sfc;
 
 CREATE TABLE t_sparse_pk_sfc
@@ -10,7 +12,7 @@ CREATE TABLE t_sparse_pk_sfc
 )
 ENGINE = MergeTree
 ORDER BY mortonEncode(x, y)
-SETTINGS index_granularity = 4;
+SETTINGS index_granularity = 4, add_minmax_index_for_numeric_columns = 0;
 
 INSERT INTO t_sparse_pk_sfc SELECT number % 16, intDiv(number, 16) % 16 FROM numbers(256);
 

@@ -4,11 +4,13 @@
 #include <unordered_set>
 #include <vector>
 
+#include <Common/VectorWithMemoryTracking.h>
+#include <DataTypes/DataTypePtr_fwd.h>
+
 namespace DB
 {
 
 class IDataType;
-using DataTypePtr = std::shared_ptr<const IDataType>;
 
 class IQueryTreeNode;
 using QueryTreeNodePtr = std::shared_ptr<IQueryTreeNode>;
@@ -27,7 +29,7 @@ struct TypoCorrection
 
     static void collectTableExpressionValidIdentifiers(
         const Identifier & unresolved_identifier,
-        const QueryTreeNodePtr & table_expression,
+        const ITableExpressionNode & table_expression,
         const AnalysisTableExpressionData & table_expression_data,
         std::unordered_set<Identifier> & valid_identifiers_result);
 
@@ -47,7 +49,7 @@ struct TypoCorrection
         bool allow_table_expression_identifiers,
         std::unordered_set<Identifier> & valid_identifiers_result);
 
-    static std::vector<String> collectIdentifierTypoHints(
+    static VectorWithMemoryTracking<String> collectIdentifierTypoHints(
         const Identifier & unresolved_identifier,
         const std::unordered_set<Identifier> & valid_identifiers);
 };

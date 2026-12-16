@@ -3,15 +3,21 @@
 #include <Common/StackTrace.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
+#include <Common/ThreadOutsideGlobalPool.h>
 #include <Common/ThreadStatus.h>
 #include <Common/setThreadName.h>
 #include <Common/Exception.h>
 #include <Common/getNumberOfCPUCoresToUse.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/noexcept_scope.h>
+#include <Common/logger_useful.h>
+#include <Common/saturatedDuration.h>
+#include <Common/ServerOwnedMemory.h>
 #include <base/scope_guard.h>
 
+#include <map>
 #include <type_traits>
+#include <unordered_map>
 #include <vector>
 
 #include <Poco/Util/Application.h>
@@ -55,6 +61,135 @@ namespace ProfileEvents
 
 namespace
 {
+    /// Diagnostic registry of `ThreadPoolImpl<ThreadFromGlobalPool*>` instances that
+    /// currently own at least one worker thread. Used by `GlobalThreadPool::shutdown` to
+    /// identify the subsystem responsible for a "Hung check failed, possible deadlock
+    /// found" caused by a leaked local pool: a leaker's workers stay parked on the local
+    /// pool's `new_job_or_shutdown` condition variable, so they block
+    /// `GlobalThreadPool::finalize` when it tries to join the underlying `std::thread`.
+    ///
+    /// A pool is registered when its worker count transitions from 0 to 1 and
+    /// unregistered when it transitions back from 1 to 0. Long-lived shared pools
+    /// (`getIOThreadPool`, `getBackupsIOThreadPool`, ...) that are idle at shutdown
+    /// therefore do not appear in the snapshot, so the line in `GlobalThreadPool::shutdown`
+    /// is not noisy on healthy shutdowns. Only pools whose workers are still alive when
+    /// `GlobalThreadPool::shutdown` runs - i.e. the actual leakers - show up.
+    struct LocalThreadPoolRegistry
+    {
+        struct Entry
+        {
+            /// `std::string_view` pointing into `CurrentMetrics::names`, which is a
+            /// program-lifetime static `std::array<std::string_view, END>` of string
+            /// literals (see `src/Common/CurrentMetrics.cpp`). Storing the view rather
+            /// than copying into a `std::string` removes the only allocation from the
+            /// `add`/`remove` paths (apart from `unordered_map` bucket growth, which is
+            /// handled by the `try/catch` in `addLocalThreadPoolWorker`).
+            std::string_view metric_name;
+            size_t live_workers = 0;
+        };
+        std::mutex mutex;
+        std::unordered_map<const void *, Entry> pools;
+    };
+
+    LocalThreadPoolRegistry & getLocalThreadPoolRegistry()
+    {
+        /// Intentionally leak the registry: function-local statics inside this translation
+        /// unit (e.g. `getIOThreadPool` in `SharedThreadPools.cpp`) wrap `ThreadPool` instances
+        /// whose workers call `removeLocalThreadPoolWorker` from `~ThreadFromThreadPool`.
+        /// Those statics are initialized before this registry, so they are destroyed after
+        /// it would otherwise be gone. A leaked singleton avoids the use-after-destruction
+        /// with no observable cost (one mutex plus an empty map at program exit).
+        static LocalThreadPoolRegistry & registry = *new LocalThreadPoolRegistry();
+        return registry;
+    }
+
+    /// MUST NOT throw: this runs from `ThreadFromThreadPool::ThreadFromThreadPool` AFTER
+    /// `thread = Thread(...)` has started a joinable `ThreadFromGlobalPoolImpl`. An exception
+    /// escaping here would unwind through `~ThreadFromGlobalPoolImpl`, which calls `abort()`
+    /// when the thread is still initialized (`src/Common/ThreadPool.h`), terminating the
+    /// process. The only operations that could throw are `std::mutex::lock` (effectively
+    /// never under normal conditions) and `unordered_map::operator[]` on bucket growth -
+    /// both are caught and swallowed. The cost of a missed registration is a single pool
+    /// not appearing in the diagnostic snapshot at `GlobalThreadPool::shutdown`; the pool
+    /// itself continues to function normally.
+    void addLocalThreadPoolWorker(const void * pool, std::string_view metric_name) noexcept
+    {
+        try
+        {
+            auto & r = getLocalThreadPoolRegistry();
+            std::lock_guard lock(r.mutex);
+            auto & entry = r.pools[pool];
+            entry.metric_name = metric_name;
+            ++entry.live_workers;
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: diagnostic-only; swallow allocation failures, see comment above
+        {
+        }
+    }
+
+    /// MUST NOT throw, for the same reason as `addLocalThreadPoolWorker`: this runs from
+    /// `~ThreadFromThreadPool`, which is itself reached via stack unwinding when a
+    /// `ThreadPoolImpl` is destroyed. The only operation that could throw is
+    /// `std::mutex::lock`; lookup and erase on `unordered_map` are noexcept for pointer
+    /// keys.
+    void removeLocalThreadPoolWorker(const void * pool) noexcept
+    {
+        try
+        {
+            auto & r = getLocalThreadPoolRegistry();
+            std::lock_guard lock(r.mutex);
+            auto it = r.pools.find(pool);
+            if (it == r.pools.end())
+                return;
+            chassert(it->second.live_workers > 0);
+            if (--it->second.live_workers == 0)
+                r.pools.erase(it);
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: diagnostic-only; swallow lock failures, see comment above
+        {
+        }
+    }
+
+    /// Returns "<metric_name>x<live_worker_count>, ..." aggregated across pool
+    /// instances with the same metric name, sorted by metric name. The count is the
+    /// total number of worker threads currently alive across all pool instances with
+    /// that metric. "(none)" if no pool currently owns any workers. Safe to call
+    /// concurrently with `addLocalThreadPoolWorker` and `removeLocalThreadPoolWorker`.
+    ///
+    /// MUST NOT throw: this is called from `GlobalThreadPool::shutdown` BEFORE
+    /// `the_instance->finalize()`. An exception escaping the snapshot path (e.g.
+    /// `MEMORY_LIMIT_EXCEEDED` during `std::map`/`std::string` allocation or
+    /// `fmt::format_to`) would skip `finalize`, leaving background threads un-joined.
+    /// Returns "(unavailable)" if any operation throws; callers see a benign fallback
+    /// string and `finalize` always runs.
+    std::string snapshotLocalThreadPools() noexcept
+    {
+        try
+        {
+            auto & r = getLocalThreadPoolRegistry();
+            std::lock_guard lock(r.mutex);
+            if (r.pools.empty())
+                return "(none)";
+            /// Keys are `string_view`s into program-lifetime static storage, so no allocation
+            /// for the keys themselves.
+            std::map<std::string_view, size_t> workers_per_metric;
+            for (const auto & [_, entry] : r.pools)
+                workers_per_metric[entry.metric_name] += entry.live_workers;
+            std::string result;
+            for (const auto & [name, cnt] : workers_per_metric)
+            {
+                if (!result.empty())
+                    result += ", ";
+                fmt::format_to(std::back_inserter(result), "{}x{}", name, cnt);
+            }
+            return result;
+        }
+        catch (...) // NOLINT(bugprone-empty-catch) Ok: diagnostic-only; fall back so `finalize` always runs
+        {
+            return "(unavailable)";
+        }
+    }
+
     struct ScopedDecrement
     {
         std::optional<std::reference_wrapper<std::atomic<int64_t>>> atomic_var;
@@ -101,10 +236,15 @@ public:
 
     Job job;
     Priority priority;
+    /// The operation name of the job's span, if given.
+    DB::ThreadName name;
     CurrentMetrics::Increment metric_increment;
     ScopedDecrement available_threads_decrement;
 
     DB::OpenTelemetry::TracingContextOnThread thread_trace_context;
+
+    /// Propagated like the tracing context: a job scheduled under `QueryCancellationBlocker` runs under one.
+    bool query_cancellation_blocked = false;
 
     /// Call stacks of all jobs' schedulings leading to this one
     std::vector<FramePointers> frame_pointers;
@@ -120,12 +260,13 @@ public:
     JobWithPriority& operator=(JobWithPriority&&) noexcept = default;
 
     JobWithPriority(
-        Job job_, Priority priority_, CurrentMetrics::Metric metric,
-        const DB::OpenTelemetry::TracingContextOnThread & thread_trace_context_,
+        Job job_, Priority priority_, DB::ThreadName name_, CurrentMetrics::Metric metric,
+        const DB::OpenTelemetry::TracingContextOnThread & thread_trace_context_, bool query_cancellation_blocked_,
         bool capture_frame_pointers, ScopedDecrement available_threads_decrement_)
-        : job(job_), priority(priority_), metric_increment(metric),
+        : job(std::move(job_)), priority(priority_), name(name_), metric_increment(metric),
         available_threads_decrement(std::move(available_threads_decrement_)),
-        thread_trace_context(thread_trace_context_), enable_job_stack_trace(capture_frame_pointers)
+        thread_trace_context(thread_trace_context_), query_cancellation_blocked(query_cancellation_blocked_),
+        enable_job_stack_trace(capture_frame_pointers)
     {
         if (!capture_frame_pointers)
             return;
@@ -145,6 +286,19 @@ public:
     }
 };
 
+
+namespace
+{
+
+/// What the callable captured may be the query's, the rest was allocated as the server's.
+void releaseJob(std::optional<JobWithPriority> & job_data)
+{
+    job_data->job = {};
+    ServerOwnedMemoryScope server_owned;
+    job_data.reset();
+}
+
+}
 
 template <typename Thread>
 ThreadPoolImpl<Thread>::ThreadPoolImpl(Metric metric_threads_, Metric metric_active_threads_, Metric metric_scheduled_jobs_)
@@ -191,7 +345,8 @@ void ThreadPoolImpl<Thread>::setMaxThreads(size_t value)
 {
     value = std::min(value, static_cast<size_t>(MAX_THEORETICAL_THREAD_COUNT));
     std::lock_guard lock(mutex);
-    remaining_pool_capacity.fetch_add(value - max_threads, std::memory_order_relaxed);
+    remaining_pool_capacity.fetch_add(
+        static_cast<Int64>(value) - static_cast<Int64>(max_threads), std::memory_order_relaxed);
 
     bool need_start_threads = (value > max_threads);
     bool need_finish_free_threads = (value < max_free_threads);
@@ -202,6 +357,7 @@ void ThreadPoolImpl<Thread>::setMaxThreads(size_t value)
     /// We have to also adjust queue size, because it limits the number of scheduled and already running jobs in total.
     queue_size = queue_size ? std::max(queue_size, max_threads) : 0;
     jobs.reserve(std::min(queue_size, MAX_JOBS_TO_RESERVE));
+    slot_freed.notify_all();
 
     if (need_start_threads)
     {
@@ -265,13 +421,16 @@ void ThreadPoolImpl<Thread>::setQueueSize(size_t value)
     queue_size = value ? std::max(value, max_threads) : 0;
     /// Reserve memory to get rid of allocations
     jobs.reserve(std::min(queue_size, MAX_JOBS_TO_RESERVE));
+    /// A larger queue can admit the schedulers waiting for a slot.
+    slot_freed.notify_all();
 }
 
 template <typename Thread>
 template <typename ReturnType>
-ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std::optional<uint64_t> wait_microseconds, bool propagate_opentelemetry_tracing_context)
+ReturnType ThreadPoolImpl<Thread>::scheduleImpl(DB::ThreadName name, Job job, Priority priority, std::optional<Int64> wait_microseconds, bool propagate_opentelemetry_tracing_context)
 {
-    auto on_error = [&](const std::string & reason)
+    /// Builds the failure reason only for the throwing variant: reporting a `trySchedule` (`noexcept`) failure must not allocate.
+    auto on_error = [&]([[maybe_unused]] auto && make_reason)
     {
         if constexpr (std::is_same_v<ReturnType, void>)
         {
@@ -282,7 +441,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
                 std::rethrow_exception(exception);
             }
             throw DB::Exception(DB::ErrorCodes::CANNOT_SCHEDULE_TASK,
-                "Cannot schedule a task: {} (threads={}, jobs={})", reason,
+                "Cannot schedule a task: {} (threads={}, jobs={})", make_reason(),
                 threads.size(), scheduled_jobs);
         }
         else
@@ -295,6 +454,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
     ScopedDecrement available_threads_decrement(available_threads);
 
     std::unique_ptr<ThreadFromThreadPool> new_thread;
+    std::shared_ptr<std::condition_variable> idle_thread_cv;
     // Load the current capacity
     int64_t capacity = remaining_pool_capacity.load(std::memory_order_relaxed);
     int64_t currently_available_threads = available_threads.load(std::memory_order_relaxed);
@@ -313,7 +473,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
                 // Failed to create the thread, restore capacity
                 remaining_pool_capacity.fetch_add(1, std::memory_order_relaxed);
                 std::lock_guard lock(mutex); // needed to change first_exception.
-                return on_error(fmt::format("failed to start the thread: {}", DB::getCurrentExceptionMessage(true)));
+                return on_error([] { return fmt::format("failed to start the thread: {}", DB::getCurrentExceptionMessage(true)); });
             }
         }
         // capacity gets reloaded by (unsuccessful) compare_exchange_weak
@@ -328,21 +488,36 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
             watch.elapsedMicroseconds());
 
         if (CannotAllocateThreadFaultInjector::injectFault())
-            return on_error("fault injected");
+            return on_error([] { return "fault injected"; });
 
-        auto pred = [this] { return !queue_size || scheduled_jobs < queue_size || shutdown; };
+        auto pred = [this] { return !queue_size || scheduled_jobs < queue_size || finished; };
+
+        ++waiting_schedulers;
+        /// A freed slot wakes only one scheduler, so pass the wakeup on while slots remain free.
+        /// A scheduler that fails without taking the slot also releases a thread that stayed for it.
+        SCOPE_EXIT(
+            --waiting_schedulers;
+            if (queue_size && scheduled_jobs < queue_size)
+                slot_freed.notify_one();
+            wakeUpExcessIdleThreadsNoLock();
+        );
 
         /// Wait for available threads or timeout
         if (wait_microseconds)  /// Check for optional. Condition is true if the optional is set. Even if the value is zero.
         {
-            if (!job_finished.wait_for(lock, std::chrono::microseconds(*wait_microseconds), pred))
-                return on_error(fmt::format("no free thread (timeout={})", *wait_microseconds));
+            /// The timeout is user-controlled: it comes from settings such as `lock_acquire_timeout`, whose
+            /// Int64 microsecond value can be negative or huge. `wait_for` turns the duration into
+            /// nanoseconds (x 1'000) on top of `steady_clock::now()`, which overflows Int64 for such a
+            /// count. Clamping keeps the wait well-defined: a negative timeout has already expired, so it
+            /// gives up at once, and a count above the cap keeps meaning "wait until a thread frees up".
+            if (!slot_freed.wait_for(lock, DB::saturatedMicroseconds(*wait_microseconds), pred))
+                return on_error([&] { return fmt::format("no free thread (timeout={})", *wait_microseconds); });
         }
         else
-            job_finished.wait(lock, pred);
+            slot_freed.wait(lock, pred);
 
-        if (shutdown)
-            return on_error("shutdown");
+        if (finished)
+            return on_error([] { return "finished"; });
 
         /// We must not allocate memory or perform operations that could throw exceptions after adding a job to the queue,
         /// because if an exception occurs, it may leave the job in the queue without notifying any threads.
@@ -381,7 +556,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
             {
                 // If thread creation fails, restore the pool capacity and return an error.
                 remaining_pool_capacity.fetch_add(1, std::memory_order_relaxed);
-                return on_error(fmt::format("failed to start the thread: {}", DB::getCurrentExceptionMessage(true)));
+                return on_error([] { return fmt::format("failed to start the thread: {}", DB::getCurrentExceptionMessage(true)); });
             }
             adding_new_thread = true;
         }
@@ -395,7 +570,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
             }
             catch (const std::exception &)
             {
-                return on_error("cannot emplace the thread in the pool");
+                return on_error([] { return "cannot emplace the thread in the pool"; });
             }
         }
         else // we have a thread but there is no space for that in the pool.
@@ -405,14 +580,27 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
 
         try
         {
-            jobs.emplace(std::move(job),
+            /// A worker frees what the job holds besides the callable after detaching, so it is the server's. The callable
+            /// is moved in after, so that it stays the caller's when this throws; if the queue does, it is released like
+            /// on the worker.
+            std::optional<JobWithPriority> job_with_priority;
+            SCOPE_EXIT({ if (job_with_priority) releaseJob(job_with_priority); });
+            {
+                ServerOwnedMemoryScope server_owned;
+                job_with_priority.emplace(Job{},
                     priority,
+                    name,
                     metric_scheduled_jobs,
                     /// Tracing context on this thread is used as parent context for the sub-thread that runs the job
                     propagate_opentelemetry_tracing_context ? DB::OpenTelemetry::CurrentContext() : DB::OpenTelemetry::TracingContextOnThread(),
+                    /// Not for pool worker threads (created without propagation), which outlive the scheduling scope
+                    propagate_opentelemetry_tracing_context && DB::ThreadStatus::QueryCancellationBlocker::isActive(),
                     /// capture_frame_pointers
                     DB::Exception::enable_job_stack_trace,
                     std::move(available_threads_decrement));
+            }
+            job_with_priority->job = std::move(job);
+            jobs.emplace(std::move(*job_with_priority));
 
             ++scheduled_jobs;
 
@@ -425,7 +613,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
             if (adding_new_thread)
                 threads.pop_front();
 
-            return on_error("cannot start the job or thread");
+            return on_error([] { return "cannot start the job or thread"; });
         }
 
         /// Select the most recently idle thread (LIFO order) and wake only that one
@@ -435,13 +623,18 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
         /// avoids a thundering herd where every idle thread wakes, contends for the
         /// mutex, and goes back to sleep on every job schedule.
         ///
-        /// Notify while still holding `mutex`: once `idle_wakeup_flag` is set, a
-        /// spurious wakeup is enough for the worker to run and remove itself from
-        /// the pool, so the raw `ThreadFromThreadPool` pointer must not be used
-        /// after the lock is released.
+        /// Notify after releasing `mutex`, otherwise the woken thread blocks on it right away.
+        /// Once `idle_wakeup_flag` is set, a spurious wakeup is enough for the thread to run
+        /// and remove itself from the pool, so only its CV, not the thread, is used after unlock.
         if (ThreadFromThreadPool * thread_to_wake = popNewestIdleThreadNoLock())
-            wakeIdleThreadNoLock(thread_to_wake);
+        {
+            thread_to_wake->idle_wakeup_flag = true;
+            idle_thread_cv = thread_to_wake->cv;
+        }
     }
+
+    if (idle_thread_cv)
+        idle_thread_cv->notify_one();
 
     ProfileEvents::increment(std::is_same_v<Thread, GlobalThreadType> ? ProfileEvents::GlobalThreadPoolJobs : ProfileEvents::LocalThreadPoolJobs);
 
@@ -451,7 +644,7 @@ ReturnType ThreadPoolImpl<Thread>::scheduleImpl(Job job, Priority priority, std:
 template <typename Thread>
 void ThreadPoolImpl<Thread>::startNewThreadsNoLock()
 {
-    if (shutdown)
+    if (finished)
         return;
 
     /// Start new threads while there are more scheduled jobs in the queue and the limit `max_threads` is not reached.
@@ -508,19 +701,37 @@ void ThreadPoolImpl<Thread>::startNewThreadsNoLock()
 template <typename Thread>
 void ThreadPoolImpl<Thread>::scheduleOrThrowOnError(Job job, Priority priority)
 {
-    scheduleImpl<void>(std::move(job), priority, std::nullopt);
+    scheduleImpl<void>(DB::ThreadName::UNKNOWN, std::move(job), priority, std::nullopt);
 }
 
 template <typename Thread>
-bool ThreadPoolImpl<Thread>::trySchedule(Job job, Priority priority, uint64_t wait_microseconds) noexcept
+void ThreadPoolImpl<Thread>::scheduleOrThrowOnError(DB::NamedJob job, Priority priority)
 {
-    return scheduleImpl<bool>(std::move(job), priority, wait_microseconds);
+    scheduleImpl<void>(job.name, std::move(job.function), priority, std::nullopt);
 }
 
 template <typename Thread>
-void ThreadPoolImpl<Thread>::scheduleOrThrow(Job job, Priority priority, uint64_t wait_microseconds, bool propagate_opentelemetry_tracing_context)
+bool ThreadPoolImpl<Thread>::trySchedule(Job job, Priority priority, Int64 wait_microseconds) noexcept
 {
-    scheduleImpl<void>(std::move(job), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
+    return scheduleImpl<bool>(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds);
+}
+
+template <typename Thread>
+bool ThreadPoolImpl<Thread>::trySchedule(DB::NamedJob job, Priority priority, Int64 wait_microseconds) noexcept
+{
+    return scheduleImpl<bool>(job.name, std::move(job.function), priority, wait_microseconds);
+}
+
+template <typename Thread>
+void ThreadPoolImpl<Thread>::scheduleOrThrow(Job job, Priority priority, Int64 wait_microseconds, bool propagate_opentelemetry_tracing_context)
+{
+    scheduleImpl<void>(DB::ThreadName::UNKNOWN, std::move(job), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
+}
+
+template <typename Thread>
+void ThreadPoolImpl<Thread>::scheduleOrThrow(DB::NamedJob job, Priority priority, Int64 wait_microseconds, bool propagate_opentelemetry_tracing_context)
+{
+    scheduleImpl<void>(job.name, std::move(job.function), priority, wait_microseconds, propagate_opentelemetry_tracing_context);
 }
 
 template <typename Thread>
@@ -537,7 +748,7 @@ void ThreadPoolImpl<Thread>::wait()
     /// first worker-loop iteration, or a busy thread that will see the queued
     /// job when it finishes its current one). Waking all idle threads would
     /// destroy LIFO ordering — the whole point of this pool design.
-    job_finished.wait(lock, [this] { return scheduled_jobs == 0; });
+    all_jobs_finished.wait(lock, [this] { return scheduled_jobs == 0; });
 
     if (first_exception)
     {
@@ -545,6 +756,17 @@ void ThreadPoolImpl<Thread>::wait()
         std::swap(exception, first_exception);
         std::rethrow_exception(exception);
     }
+}
+
+template <typename Thread>
+bool ThreadPoolImpl<Thread>::waitUntil(std::chrono::steady_clock::time_point deadline)
+{
+    Stopwatch watch;
+    std::unique_lock lock(mutex);
+    ProfileEvents::increment(
+        std::is_same_v<Thread, GlobalThreadType> ? ProfileEvents::GlobalThreadPoolLockWaitMicroseconds : ProfileEvents::LocalThreadPoolLockWaitMicroseconds,
+        watch.elapsedMicroseconds());
+    return all_jobs_finished.wait_until(lock, deadline, [this] { return scheduled_jobs == 0; });
 }
 
 template <typename Thread>
@@ -559,24 +781,38 @@ ThreadPoolImpl<Thread>::~ThreadPoolImpl()
 }
 
 template <typename Thread>
+void ThreadPoolImpl<Thread>::finishNoLock(const std::lock_guard<std::mutex> &)
+{
+    finished = true;
+
+    /// scheduleImpl doesn't check for `finished` outside the critical section,
+    /// so we set remaining_pool_capacity to a large negative value
+    /// (e.g., -MAX_THEORETICAL_THREAD_COUNT) to signal that no new threads are needed.
+    /// This effectively prevents any new threads from being started during shutdown.
+    remaining_pool_capacity.store(-MAX_THEORETICAL_THREAD_COUNT, std::memory_order_relaxed);
+
+    /// Wake up all idle threads so they can see it and exit gracefully.
+    wakeUpAllIdleThreadsNoLock();
+    slot_freed.notify_all();
+}
+
+template <typename Thread>
+void ThreadPoolImpl<Thread>::finish()
+{
+    std::lock_guard lock(mutex);
+    finishNoLock(lock);
+}
+
+template <typename Thread>
 void ThreadPoolImpl<Thread>::finalize()
 {
     {
         std::lock_guard lock(mutex);
-        shutdown = true;
-
-        /// scheduleImpl doesn't check for shutdown outside the critical section,
-        /// so we set remaining_pool_capacity to a large negative value
-        /// (e.g., -MAX_THEORETICAL_THREAD_COUNT) to signal that no new threads are needed.
-        /// This effectively prevents any new threads from being started during shutdown.
-        remaining_pool_capacity.store(-MAX_THEORETICAL_THREAD_COUNT, std::memory_order_relaxed);
+        finishNoLock(lock);
 
         /// Disable thread self-removal from `threads`. Otherwise, if threads remove themselves,
         /// the thread.join() operation will fail later in this function.
         threads_remove_themselves = false;
-
-        /// Wake up all idle threads so they can see shutdown and exit gracefully.
-        wakeUpAllIdleThreadsNoLock();
     }
 
     /// Join all threads before clearing the list
@@ -674,7 +910,7 @@ template <typename Thread>
 void ThreadPoolImpl<Thread>::wakeIdleThreadNoLock(ThreadFromThreadPool * thread)
 {
     thread->idle_wakeup_flag = true;
-    thread->cv.notify_one();
+    thread->cv->notify_one();
 }
 
 template <typename Thread>
@@ -685,9 +921,15 @@ void ThreadPoolImpl<Thread>::wakeUpAllIdleThreadsNoLock()
 }
 
 template <typename Thread>
+size_t ThreadPoolImpl<Thread>::threadsToKeepNoLock() const
+{
+    return std::min(max_threads, scheduled_jobs + waiting_schedulers + max_free_threads);
+}
+
+template <typename Thread>
 void ThreadPoolImpl<Thread>::wakeUpExcessIdleThreadsNoLock()
 {
-    const size_t target = std::min(max_threads, scheduled_jobs + max_free_threads);
+    const size_t target = threadsToKeepNoLock();
     if (threads.size() <= target)
         return;
     const size_t excess = threads.size() - target;
@@ -712,10 +954,10 @@ size_t ThreadPoolImpl<Thread>::active() const
 }
 
 template <typename Thread>
-bool ThreadPoolImpl<Thread>::finished() const
+bool ThreadPoolImpl<Thread>::isFinished() const
 {
     std::lock_guard lock(mutex);
-    return shutdown;
+    return finished;
 }
 
 
@@ -735,6 +977,16 @@ ThreadPoolImpl<Thread>::ThreadFromThreadPool::ThreadFromThreadPool(ThreadPoolImp
         std::is_same_v<Thread, GlobalThreadType> ? ProfileEvents::GlobalThreadPoolExpansions : ProfileEvents::LocalThreadPoolExpansions);
 
     parent_pool.available_threads.fetch_add(1, std::memory_order_relaxed);
+
+    /// Diagnostic only: count this worker against its pool so the pool appears in
+    /// `snapshotLocalThreadPools()` while it owns live workers. Skip if `metric_threads`
+    /// is the placeholder `CurrentMetrics::end()` (used by some unit-test pools), because
+    /// `CurrentMetrics::getName(end())` would index out of bounds.
+    if constexpr (!std::is_same_v<Thread, GlobalThreadType>)
+    {
+        if (parent_pool.metric_threads < CurrentMetrics::end())
+            addLocalThreadPoolWorker(&parent_pool, CurrentMetrics::getName(parent_pool.metric_threads));
+    }
 }
 
 
@@ -778,6 +1030,18 @@ ThreadPoolImpl<Thread>::ThreadFromThreadPool::~ThreadFromThreadPool()
     thread_state.store(ThreadState::Destructing, std::memory_order_relaxed);
 
     join();
+
+    /// Diagnostic only: matched with `addLocalThreadPoolWorker` in the constructor.
+    /// Placed after `join()` so that a hung join (the actual leaker symptom we care
+    /// about) keeps the worker counted in `snapshotLocalThreadPools()`. For a leaked
+    /// pool, `~ThreadFromThreadPool` is never called at all because `threads.clear()`
+    /// in `finalize()` is never reached, and the entry stays in the registry by
+    /// construction.
+    if constexpr (!std::is_same_v<Thread, GlobalThreadType>)
+    {
+        if (parent_pool.metric_threads < CurrentMetrics::end())
+            removeLocalThreadPoolWorker(&parent_pool);
+    }
 
     ProfileEvents::increment(
         std::is_same_v<Thread, GlobalThreadType> ? ProfileEvents::GlobalThreadPoolShrinks : ProfileEvents::LocalThreadPoolShrinks);
@@ -836,9 +1100,9 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                         parent_pool.first_exception = exception_from_job;
                     if (parent_pool.shutdown_on_exception)
                     {
-                        parent_pool.shutdown = true;
+                        parent_pool.finished = true;
 
-                        // Prevent new thread creation, as explained in finalize.
+                        // Prevent new thread creation, as explained in finishNoLock.
                         parent_pool.remaining_pool_capacity.store(-MAX_THEORETICAL_THREAD_COUNT, std::memory_order_relaxed);
                     }
                     exception_from_job = {};
@@ -846,9 +1110,15 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
                 --parent_pool.scheduled_jobs;
 
-                parent_pool.job_finished.notify_all();
-                if (parent_pool.shutdown)
-                    parent_pool.wakeUpAllIdleThreadsNoLock(); /// `shutdown` was set, wake up other threads so they can finish themselves.
+                if (parent_pool.scheduled_jobs == 0)
+                    parent_pool.all_jobs_finished.notify_all();
+                if (parent_pool.finished)
+                {
+                    parent_pool.slot_freed.notify_all();
+                    parent_pool.wakeUpAllIdleThreadsNoLock(); /// `finished` was set, wake up other threads so they can finish themselves.
+                }
+                else
+                    parent_pool.slot_freed.notify_one();
             }
 
             /// LIFO idle thread scheduling: link this thread into the intrusive
@@ -874,23 +1144,23 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
             /// wait. When the worker wakes via the LIFO path the notifier has
             /// already popped it and `removeIdleThreadNoLock` is a no-op.
             while (parent_pool.jobs.empty()
-                && !parent_pool.shutdown
-                && parent_pool.threads.size() <= std::min(parent_pool.max_threads, parent_pool.scheduled_jobs + parent_pool.max_free_threads))
+                && !parent_pool.finished
+                && parent_pool.threads.size() <= parent_pool.threadsToKeepNoLock())
             {
                 idle_wakeup_flag = false;
                 parent_pool.pushIdleThreadNoLock(this);
-                cv.wait(lock, [this]
+                cv->wait(lock, [this]
                 {
                     return idle_wakeup_flag
                         || !parent_pool.jobs.empty()
-                        || parent_pool.shutdown
-                        || parent_pool.threads.size() > std::min(parent_pool.max_threads, parent_pool.scheduled_jobs + parent_pool.max_free_threads);
+                        || parent_pool.finished
+                        || parent_pool.threads.size() > parent_pool.threadsToKeepNoLock();
                 });
 
                 parent_pool.removeIdleThreadNoLock(this);
             }
 
-            if (parent_pool.jobs.empty() || parent_pool.threads.size() > std::min(parent_pool.max_threads, parent_pool.scheduled_jobs + parent_pool.max_free_threads))
+            if (parent_pool.jobs.empty() || parent_pool.threads.size() > parent_pool.threadsToKeepNoLock())
             {
                 // We enter here if:
                 //  - either this thread is not needed anymore due to max_free_threads excess;
@@ -911,13 +1181,13 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 std::is_same_v<Thread, GlobalThreadType> ? ProfileEvents::GlobalThreadPoolJobWaitTimeMicroseconds : ProfileEvents::LocalThreadPoolJobWaitTimeMicroseconds,
                 job_data->elapsedMicroseconds());
 
-            /// We don't run jobs after `shutdown` is set, but we have to properly dequeue all jobs and finish them.
-            if (parent_pool.shutdown)
+            /// We don't run jobs after `finished` is set, but we have to properly dequeue all jobs and finish them.
+            if (parent_pool.finished)
             {
                 {
                     ALLOW_ALLOCATIONS_IN_SCOPE;
                     /// job can contain packaged_task which can set exception during destruction
-                    job_data.reset();
+                    releaseJob(job_data);
                 }
                 job_is_done = true;
                 continue;
@@ -926,8 +1196,22 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
         ALLOW_ALLOCATIONS_IN_SCOPE;
 
+        auto operation_name = [&]() -> std::string
+        {
+            if (job_data->name != DB::ThreadName::UNKNOWN)
+                return std::string(DB::toString(job_data->name));
+            if (job_data->thread_trace_context.isTraceEnabled())
+                return demangle(job_data->job.target_type().name());
+            return "ThreadPool::worker()";
+        };
+
         /// Set up tracing context for this thread by its parent context.
-        DB::OpenTelemetry::TracingContextHolder thread_trace_context("ThreadPool::worker()", job_data->thread_trace_context);
+        DB::OpenTelemetry::TracingContextHolder thread_trace_context(operation_name(), job_data->thread_trace_context);
+
+        /// The job may attach to the thread group of the scheduling thread and inherit its cancellation predicates.
+        std::optional<DB::ThreadStatus::QueryCancellationBlocker> cancellation_blocker;
+        if (job_data->query_cancellation_blocked)
+            cancellation_blocker.emplace();
 
         DB::Exception::enable_job_stack_trace = job_data->enable_job_stack_trace;
         if (DB::Exception::enable_job_stack_trace)
@@ -966,25 +1250,9 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
                 throw DB::Exception(DB::ErrorCodes::LOGICAL_ERROR, "Thread pool job changed current ThreadStatus pointer ({} -> {}) or ThreadGroup ({} -> {}).", initial_thread ? "non-nullptr" : "nullptr", final_thread ? "non-nullptr" : "nullptr", initial_thread_group ? "master_thread_id " + std::to_string(initial_thread_group->master_thread_id) : "nullptr", final_thread_group ? "master_thread_id " + std::to_string(final_thread_group->master_thread_id) : "nullptr");
 #endif
 
-            if (thread_trace_context.root_span.isTraceEnabled())
-            {
-                /// Use the thread name as operation name so that the tracing log will be more clear.
-                /// The thread name is usually set in jobs, we can only get the name after the job finishes
-                auto thread_name = DB::getThreadName();
-                if (thread_name != DB::ThreadName::UNKNOWN && thread_name != DB::ThreadName::DEFAULT_THREAD_POOL)
-                {
-                    thread_trace_context.root_span.operation_name = DB::toString(thread_name);
-                }
-                else
-                {
-                    /// If the thread name is not set, use the type name of the job instead
-                    thread_trace_context.root_span.operation_name = demangle(job_data->job.target_type().name());
-                }
-            }
-
             /// job should be reset before decrementing scheduled_jobs to
             /// ensure that the Job destroyed before wait() returns.
-            job_data.reset();
+            releaseJob(job_data);
         }
         catch (...)
         {
@@ -1001,7 +1269,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 
             /// job should be reset before decrementing scheduled_jobs to
             /// ensure that the Job destroyed before wait() returns.
-            job_data.reset();
+            releaseJob(job_data);
         }
 
         DB::Exception::clearThreadFramePointers();
@@ -1013,6 +1281,7 @@ void ThreadPoolImpl<Thread>::ThreadFromThreadPool::worker()
 template class ThreadPoolImpl<GlobalThreadType>;
 template class ThreadPoolImpl<ThreadFromGlobalPoolImpl<false, true>>;
 template class ThreadPoolImpl<ThreadFromGlobalPoolImpl<false, false>>;
+template class ThreadPoolImpl<ThreadOutsideGlobalPool>;
 template class ThreadFromGlobalPoolImpl<true, true>;
 template class ThreadFromGlobalPoolImpl<true, false>;
 template class ThreadFromGlobalPoolImpl<false, false>;
@@ -1066,11 +1335,43 @@ void GlobalThreadPool::shutdown()
 {
     if (the_instance)
     {
+        /// Diagnostic for the chronic "Hung check failed, possible deadlock found" family:
+        /// if any local `ThreadPoolImpl<ThreadFromGlobalPool*>` instance was leaked by its
+        /// owner, its workers are still parked on the local pool's `new_job_or_shutdown`
+        /// condition variable and the `finalize` call below will block forever joining the
+        /// underlying `std::thread`. Log the live local pool workers first so the leaker
+        /// subsystem is identifiable in CI artifacts even when the join hangs. Pools whose
+        /// workers have all exited (e.g. idle long-lived shared pools) do not appear here.
+        ///
+        /// Only emit the line when something is actually still alive. On a healthy shutdown
+        /// the snapshot is "(none)" and we stay silent: this code also runs in short-lived
+        /// client tools (clickhouse-benchmark/-local/-client), and an unconditional line on
+        /// their stderr breaks tests that capture and diff tool output (03636_benchmark_error_messages).
+        ///
+        /// Wrapped in `try/catch` so that an exception from `LOG_INFO` (Poco channel I/O,
+        /// formatter allocation under `MEMORY_LIMIT_EXCEEDED`, etc.) cannot skip the
+        /// `finalize` call. `snapshotLocalThreadPools` is itself `noexcept` and falls back
+        /// to `"(unavailable)"` (also logged, since it signals a leaker we could not enumerate).
+        const std::string live_local_pools = snapshotLocalThreadPools();
+        if (live_local_pools != "(none)")
+        {
+            try
+            {
+                LOG_INFO(
+                    &Poco::Logger::get("GlobalThreadPool"),
+                    "shutdown(): live local ThreadPoolImpl worker threads at shutdown: [{}]",
+                    live_local_pools);
+            }
+            catch (...) // NOLINT(bugprone-empty-catch) Ok: diagnostic must not skip `finalize`
+            {
+            }
+        }
         the_instance->finalize();
     }
 }
 
 void startThreadFromGlobalPool(
+    DB::ThreadName name,
     std::shared_ptr<ThreadFromGlobalPoolState> state,
     std::function<void()> func,
     UInt64 global_profiler_real_time_period_ns,
@@ -1082,7 +1383,7 @@ void startThreadFromGlobalPool(
     /// - If scheduleOrThrow throws, the ThreadFromGlobalPoolImpl destructor won't be called.
     /// - `this` cannot be passed in the lambda since after detach() it is no longer valid.
     GlobalThreadPool::instance().scheduleOrThrow(
-        [my_state = std::move(state),
+        DB::NamedJob{name, [my_state = std::move(state),
          my_func = std::move(func),
          global_profiler_real_time_period_ns,
          global_profiler_cpu_time_period_ns,
@@ -1106,7 +1407,7 @@ void startThreadFromGlobalPool(
                 thread_status.initGlobalProfiler(global_profiler_real_time_period_ns, global_profiler_cpu_time_period_ns);
 
             function();
-        },
+        }},
         {},
         0,
         propagate_opentelemetry_context);

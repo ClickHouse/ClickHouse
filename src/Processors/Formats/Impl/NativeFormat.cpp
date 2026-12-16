@@ -15,21 +15,17 @@ namespace DB
 class NativeInputFormat final : public IInputFormat
 {
 public:
-    NativeInputFormat(ReadBuffer & buf, SharedHeader header_, const FormatSettings & settings_)
+    NativeInputFormat(ReadBuffer & buf, SharedHeader header_, const FormatSettings & settings_, bool with_defaults_masks_)
         : IInputFormat(header_, &buf)
-        , reader(std::make_unique<NativeReader>(
-              buf,
-              *header_,
-              0,
-              settings_,
-              settings_.defaults_for_omitted_fields ? &block_missing_values : nullptr))
+        , reader(makeReader(buf, *header_, settings_, block_missing_values, with_defaults_masks_))
         , header(header_)
         , block_missing_values(header->columns())
         , settings(settings_)
+        , with_defaults_masks(with_defaults_masks_)
         {
         }
 
-    String getName() const override { return "Native"; }
+    String getName() const override { return with_defaults_masks ? "NativeWithDefaults" : "Native"; }
 
     void resetParser() override
     {
@@ -56,19 +52,43 @@ public:
 
     void setReadBuffer(ReadBuffer & in_) override
     {
-        reader = std::make_unique<NativeReader>(in_, *header, 0, settings, settings.defaults_for_omitted_fields ? &block_missing_values : nullptr);
+        reader = makeReader(in_, *header, settings, block_missing_values, with_defaults_masks);
         IInputFormat::setReadBuffer(in_);
     }
 
-    const BlockMissingValues * getMissingValues() const override { return &block_missing_values; }
+    const BlockMissingValues * getMissingValues() const override
+    {
+        return settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
+    }
+    const BlockMissingValues * getOmittedValues() const override { return &block_missing_values; }
 
     size_t getApproxBytesReadForChunk() const override { return approx_bytes_read_for_chunk; }
 
 private:
+    /// Revision 0 has no serialization kinds in its layout, so the kind set takes effect only with a non-zero revision.
+    static std::unique_ptr<NativeReader> makeReader(
+        ReadBuffer & buf,
+        const Block & header_,
+        const FormatSettings & settings_,
+        BlockMissingValues & block_missing_values_,
+        bool with_defaults_masks_)
+    {
+        return std::make_unique<NativeReader>(
+            buf,
+            header_,
+            0,
+            settings_,
+            &block_missing_values_,
+            /*type_cache_=*/ nullptr,
+            ISerialization::KindSet{ISerialization::Kind::DEFAULT},
+            with_defaults_masks_);
+    }
+
     std::unique_ptr<NativeReader> reader;
     SharedHeader header;
     BlockMissingValues block_missing_values;
     const FormatSettings settings;
+    const bool with_defaults_masks;
     size_t approx_bytes_read_for_chunk = 0;
 };
 
@@ -88,8 +108,14 @@ protected:
     {
         if (chunk)
         {
+            const size_t num_rows = chunk.getNumRows();
             auto block = getPort(PortKind::Main).getHeader();
             block.setColumns(chunk.detachColumns());
+
+            /// A block takes its number of rows from its columns, so without them it has to be told.
+            if (block.columns() == 0)
+                block.setRowsWithoutColumns(num_rows);
+
             writer.write(block);
         }
     }
@@ -101,32 +127,42 @@ private:
 class NativeSchemaReader final : public ISchemaReader
 {
 public:
-    explicit NativeSchemaReader(ReadBuffer & in_, const FormatSettings & settings_) : ISchemaReader(in_), settings(settings_) {}
+    NativeSchemaReader(ReadBuffer & in_, const FormatSettings & settings_, bool with_defaults_masks_)
+        : ISchemaReader(in_), settings(settings_), with_defaults_masks(with_defaults_masks_)
+    {
+    }
 
     NamesAndTypesList readSchema() override
     {
-        auto reader = NativeReader(in, 0, settings);
+        auto reader = NativeReader(in, 0, settings, ISerialization::KindSet{ISerialization::Kind::DEFAULT}, with_defaults_masks);
         auto block = reader.read();
         return block.getNamesAndTypesList();
     }
 
+    [[nodiscard]] bool needSchemaInferenceHintsApplied() const override { return true; }
+
 private:
     const FormatSettings settings;
+    const bool with_defaults_masks;
 };
 
 
 void registerInputFormatNative(FormatFactory & factory);
 void registerInputFormatNative(FormatFactory & factory)
 {
-    factory.registerInputFormat("Native", [](
-        ReadBuffer & buf,
-        const Block & sample,
-        const RowInputFormatParams &,
-        const FormatSettings & settings)
+    for (bool with_defaults_masks : {false, true})
     {
-        return std::make_shared<NativeInputFormat>(buf, std::make_shared<const Block>(sample), settings);
-    });
-    factory.markFormatSupportsSubsetOfColumns("Native");
+        const String name = with_defaults_masks ? "NativeWithDefaults" : "Native";
+        factory.registerInputFormat(name, [with_defaults_masks](
+            ReadBuffer & buf,
+            const Block & sample,
+            const RowInputFormatParams &,
+            const FormatSettings & settings)
+        {
+            return std::make_shared<NativeInputFormat>(buf, std::make_shared<const Block>(sample), settings, with_defaults_masks);
+        }, /*supports_reset_parser=*/ true);
+        factory.markFormatSupportsSubsetOfColumns(name);
+    }
 
     factory.setDocumentation("Native", Documentation{
         .description = R"DOCS_MD(
@@ -136,31 +172,39 @@ void registerInputFormatNative(FormatFactory & factory)
 
 ## Description {#description}
 
+The full official specification of the `Native` format is available [here](/resources/develop-contribute/native-protocol/format), and the companion specification of the `Native` protocol — the TCP wire protocol that carries it — is available [here](/resources/develop-contribute/native-protocol/protocol).
+
+<Note>
+Both specifications were generated by LLMs from the ClickHouse source code. The code remains the main source of truth: where the specification and the code disagree, the code is correct.
+</Note>
+
 The `Native` format is ClickHouse's most efficient format because it is truly "columnar" 
 in that it does not convert columns to rows.  
 
-In this format data is written and read by [blocks](/development/architecture#block) in a binary format. 
+In this format data is written and read by [blocks](/resources/develop-contribute/introduction/architecture#block) in a binary format. 
 For each block, the number of rows, number of columns, column names and types, and parts of columns in the block are recorded one after another. 
 
 This is the format used in the native interface for interaction between servers, for using the command-line client, and for C++ clients.
 
-:::tip
+To insert data in which individual values take the `DEFAULT` of their column, use the [`NativeWithDefaults`](/reference/formats/NativeWithDefaults) format.
+
+<Tip>
 You can use this format to quickly generate dumps that can only be read by the ClickHouse DBMS.
 It might not be practical to work with this format yourself.
-:::
+</Tip>
 
 ## Data types wire format {#data-types-wire-format}
 
 Data is sent over the wire in a columnar format, which means that each column is sent separately,
 and all values of a column are sent together as a single array.
 
-Each column in a block contains a header similar to [RowBinaryWithNamesAndTypes](../formats/RowBinary/RowBinaryWithNamesAndTypes.md).
+Each column in a block contains a header similar to [RowBinaryWithNamesAndTypes](/reference/formats/RowBinary/RowBinaryWithNamesAndTypes).
 
-:::note
+<Note>
 When using the native TCP binary protocol (or when the HTTP endpoint receives `?client_protocol_version=<n>`),
 a `BlockInfo` structure is written before the column and row counts. The examples in this section use
 the plain HTTP interface without a protocol version, which omits `BlockInfo`.
-:::
+</Note>
 
 ### Block structure {#block-structure}
 
@@ -276,7 +320,7 @@ The full list of types that match this description includes:
 - IPv6
 - UUID
 
-Refer to the descriptions of the types above in ["RowBinary data types wire format"](/interfaces/formats/RowBinary#data-types-wire-format) for more details.
+Refer to the descriptions of the types above in ["RowBinary data types wire format"](/reference/formats/RowBinary/RowBinary#data-types-wire-format) for more details.
 
 ### Complex data types {#complex-data-types}
 
@@ -412,11 +456,11 @@ const data = new Uint8Array([
 
 #### LowCardinality {#lowcardinality}
 
-Unlike [RowBinary](RowBinary/RowBinary.md#lowcardinality) where `LowCardinality` is transparent, the Native format uses a dictionary-based columnar encoding. A column is encoded as a version prefix, then a dictionary of unique values, and an array of integer indexes into that dictionary.
+Unlike [RowBinary](/reference/formats/RowBinary/RowBinary#lowcardinality) where `LowCardinality` is transparent, the Native format uses a dictionary-based columnar encoding. A column is encoded as a version prefix, then a dictionary of unique values, and an array of integer indexes into that dictionary.
 
-:::note
+<Note>
 A column can be defined as `LowCardinality(Nullable(T))`, but it is not possible to define it as `Nullable(LowCardinality(T))` — it will always result in an error from the server.
-:::
+</Note>
 
 The version prefix is a `UInt64(LE)` with value `1`, written once per column. Then, per block, the following is written:
 
@@ -460,9 +504,9 @@ With `LowCardinality(Nullable(String))`, index 0 is `NULL`:
 
 #### Array {#array}
 
-Unlike [RowBinary](RowBinary/RowBinary.md#array) where each array is prefixed with a LEB128 element count, the Native format encodes arrays as two columnar sub-streams:
+Unlike [RowBinary](/reference/formats/RowBinary/RowBinary#array) where each array is prefixed with a LEB128 element count, the Native format encodes arrays as two columnar sub-streams:
 
-- N cumulative `UInt64` offsets (little-endian, 8 bytes each). Row `i` has `offset[i] - offset[i-1]` elements, with `offset[-1]` implicitly 0.
+- N cumulative `UInt64` offsets (little-endian, 8 bytes each). Row `i` has `offset[i] - offset[static_cast<ssize_t>(i) - 1]` elements, with `offset[-1]` implicitly 0.
 - All nested elements across all rows, bulk-serialized contiguously.
 
 For example, `Array(UInt32)` with 3 rows `[[0, 10], [1, 11], [2, 12]]`:
@@ -499,7 +543,7 @@ An empty array has the same offset as the previous row. For example, `Array(Stri
 
 #### Map {#map}
 
-A `Map(K, V)` is encoded as `Array(Tuple(K, V))` — array offsets followed by all keys, then all values. This differs from [RowBinary](RowBinary/RowBinary.md#map) where keys and values are interleaved per entry.
+A `Map(K, V)` is encoded as `Array(Tuple(K, V))` — array offsets followed by all keys, then all values. This differs from [RowBinary](/reference/formats/RowBinary/RowBinary#map) where keys and values are interleaved per entry.
 
 For example, `Map(String, UInt64)` with 3 rows `[{'a':0,'b':10}, {'a':1,'b':11}, {'a':2,'b':12}]`:
 
@@ -528,11 +572,11 @@ For example, `Map(String, UInt64)` with 3 rows `[{'a':0,'b':10}, {'a':1,'b':11},
 
 #### Variant {#variant}
 
-Unlike [RowBinary](RowBinary/RowBinary.md#variant) where each row carries its own discriminant byte followed by the value inline, the Native format separates discriminators from data.
+Unlike [RowBinary](/reference/formats/RowBinary/RowBinary#variant) where each row carries its own discriminant byte followed by the value inline, the Native format separates discriminators from data.
 
-:::warning
+<Warning>
 As with RowBinary, the types in the definition are always sorted alphabetically, and the discriminant is the index in that sorted list. `0xFF` (255) represents `NULL`.
-:::
+</Warning>
 
 A `Variant` column is encoded as:
 
@@ -557,7 +601,7 @@ For example, `Variant(String, UInt32)` with 5 rows `[0::UInt32, 'hello', NULL, 3
 
 #### Dynamic {#dynamic}
 
-Unlike [RowBinary](RowBinary/RowBinary.md#dynamic) where each value is self-describing (type prefix + value), the Native format serializes `Dynamic` as a structure prefix followed by a [Variant](#variant) column.
+Unlike [RowBinary](/reference/formats/RowBinary/RowBinary#dynamic) where each value is self-describing (type prefix + value), the Native format serializes `Dynamic` as a structure prefix followed by a [Variant](#variant) column.
 
 The structure prefix contains a `UInt64(LE)` serialization version, then the number of dynamic types (as VarUInt), then the type names as strings. In version V1 the type count is written twice for compatibility. The data that follows is a `Variant` column whose type list is the dynamic types plus an internal `SharedVariant` type, sorted alphabetically.
 
@@ -584,9 +628,84 @@ For example, `Dynamic` with 5 rows `[0::UInt32, 'hello', NULL, 3::UInt32, 'hello
 
 #### JSON {#json}
 
-Unlike [RowBinary](RowBinary/RowBinary.md#json) where each row is self-describing with path names and values, the Native format serializes `JSON` in a columnar structure. The encoding is complex and version-dependent: it consists of a structure prefix with the serialization version, dynamic path names, and shared data layout, followed by typed paths (each as a bulk column), dynamic paths (each as a [Dynamic](#dynamic) column), and shared data for overflow paths.
+Unlike [RowBinary](/reference/formats/RowBinary/RowBinary#json) where each row is self-describing with path names and values, the Native format serializes `JSON` in a columnar structure. The encoding is complex and version-dependent: it consists of a structure prefix with the serialization version, dynamic path names, and shared data layout, followed by typed paths (each as a bulk column), dynamic paths (each as a [Dynamic](#dynamic) column), and shared data for overflow paths.
 
 For simpler interoperability, consider using the setting `output_format_native_write_json_as_string=1`, which serializes JSON columns as plain JSON text strings (one `String` per row).
+)DOCS_MD"});
+
+    factory.setDocumentation("NativeWithDefaults", Documentation{
+        .description = R"DOCS_MD(
+| Input | Output | Alias |
+|-------|--------|-------|
+| ✔     | ✗      |       |
+
+## Description {#description}
+
+Similar to the [`Native`](/reference/formats/Native) format, but each column can mark individual values as taking the default of the column, like the per-value marker byte of the [`RowBinaryWithDefaults`](/reference/formats/RowBinary/RowBinaryWithDefaults) format. Such a value takes the `DEFAULT` expression of the target column, or the default value of the column type if the column has no `DEFAULT` expression.
+
+Taking the default is independent of `NULL`: a `Nullable` column can carry both `NULL`s and values that take the `DEFAULT` of the column.
+
+This format is input only.
+
+## Wire format {#wire-format}
+
+The data is a sequence of blocks. A block is laid out like a block of the [`Native`](/reference/formats/Native) format, with a marker and an optional defaults mask after the type of each column:
+
+1. A `VarUInt` with the number of columns.
+2. A `VarUInt` with the number of rows `N`.
+3. For each column:
+   1. The column name, a `String`.
+   2. The column type, a `String` with the type name, or the binary encoding of the type if [`input_format_native_decode_types_in_binary_format`](/reference/settings/formats/input-format#input_format_native_decode_types_in_binary_format) is enabled.
+   3. A `UInt8` marker: `0x00` if no value of the column takes the default, `0x01` if a defaults mask follows. Other values are rejected.
+   4. Only if the marker is `0x01`, the defaults mask: `N` bytes, one per row. A non-zero byte means that the row takes the default.
+   5. The values of the rows that don't take the default, in order, serialized like a column of that many rows in the `Native` format. If there are no such rows, there are no bytes.
+
+The rows that take the default have no value in the data: a column whose defaults mask has `K` non-zero bytes carries `N - K` values.
+
+The columns of the target table that are missing from a block take the default in every row, as in the `Native` format.
+
+## Defaults vs NULL {#defaults-vs-null}
+
+For a `Nullable(UInt32) DEFAULT 42` column, the rows `DEFAULT`, `NULL` and `7` are encoded as follows, after the name and the type of the column:
+
+```text
+01                 marker: a defaults mask follows
+01 00 00           defaults mask: row 0 takes the default
+01 00              null map of the two values that follow: the first one is NULL
+00 00 00 00        first value, ignored because it is NULL
+07 00 00 00        second value: 7
+```
+
+## Example usage {#example-usage}
+
+```sql title="Query"
+SELECT * FROM format(
+    'NativeWithDefaults',
+    'x UInt32 DEFAULT 42, y String',
+    x'020301780655496e743332010001000100000003000000017906537472696e6700016101620163'
+);
+```
+
+```response title="Response"
+┌──x─┬─y─┐
+│  1 │ a │
+│ 42 │ b │
+│  3 │ c │
+└────┴───┘
+```
+
+- The block has 2 columns and 3 rows.
+- Column `x` of type `UInt32` has the marker `01` and the defaults mask `00 01 00`, so its data holds only the values of rows 0 and 2: `01000000` and `03000000`. Row 1 takes `DEFAULT 42`.
+- Column `y` of type `String` has the marker `00`, so its data holds the values of all 3 rows.
+
+## Format settings {#format-settings}
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| [`input_format_defaults_for_omitted_fields`](/reference/settings/formats/input-format#input_format_defaults_for_omitted_fields) | Use the `DEFAULT` expression of the target column for the values that take the default and for the columns missing from a block. If disabled, they take the default value of the column type. | `1` |
+| [`input_format_native_allow_types_conversion`](/reference/settings/formats/input-format#input_format_native_allow_types_conversion) | Convert a column to the type of the target column if the types differ. The rows that take the default are not converted. | `1` |
+| [`input_format_null_as_default`](/reference/settings/formats/input-format#input_format_null_as_default) | `NULL`s of a `Nullable` column inserted into a column that is not `Nullable` take the default like the values marked in the defaults mask: they are not converted. | `1` |
+| [`input_format_skip_unknown_fields`](/reference/settings/formats/input-format#input_format_skip_unknown_fields) | Skip the columns that are not in the target table instead of throwing an exception. | `1` |
 )DOCS_MD"});
 }
 
@@ -609,10 +728,15 @@ void registerOutputFormatNative(FormatFactory & factory)
 void registerNativeSchemaReader(FormatFactory & factory);
 void registerNativeSchemaReader(FormatFactory & factory)
 {
-    factory.registerSchemaReader("Native", [](ReadBuffer & buf, const FormatSettings & settings)
+    for (bool with_defaults_masks : {false, true})
     {
-        return std::make_shared<NativeSchemaReader>(buf, settings);
-    });
+        factory.registerSchemaReader(
+            with_defaults_masks ? "NativeWithDefaults" : "Native",
+            [with_defaults_masks](ReadBuffer & buf, const FormatSettings & settings)
+            {
+                return std::make_shared<NativeSchemaReader>(buf, settings, with_defaults_masks);
+            });
+    }
 }
 
 

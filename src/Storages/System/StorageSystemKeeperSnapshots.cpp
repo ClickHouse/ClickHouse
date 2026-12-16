@@ -1,4 +1,5 @@
 #include <Storages/System/StorageSystemKeeperSnapshots.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 
 #if USE_NURAFT
 
@@ -19,11 +20,11 @@ ColumnsDescription StorageSystemKeeperSnapshots::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"last_log_index", std::make_shared<DataTypeUInt64>(), "Last log index covered by the snapshot."},
-        {"path", std::make_shared<DataTypeString>(), "Snapshot file path on the disk."},
-        {"disk_name", std::make_shared<DataTypeString>(), "Name of the disk that stores the snapshot."},
-        {"size_bytes", std::make_shared<DataTypeUInt64>(), "Size of the snapshot file on disk."},
-        {"last_modified_at", std::make_shared<DataTypeDateTime>(), "Last modification time of the snapshot file."},
+        {"last_log_index", make_intrusive<DataTypeUInt64>(), "Last log index covered by the snapshot."},
+        {"path", make_intrusive<DataTypeString>(), "Snapshot file path on the disk."},
+        {"disk_name", make_intrusive<DataTypeString>(), "Name of the disk that stores the snapshot."},
+        {"size_bytes", make_intrusive<DataTypeUInt64>(), "Size of the snapshot file on disk."},
+        {"last_modified_at", make_intrusive<DataTypeDateTime>(), "Last modification time of the snapshot file."},
         {"is_received", DataTypeFactory::instance().get("Bool"), "True if the snapshot is currently being received from the leader. For such rows `size_bytes` and `last_modified_at` reflect the partial file as written so far and may underreport."},
         {"exists_on_disk", DataTypeFactory::instance().get("Bool"), "Whether the snapshot file is currently present on disk. Always true for finalized snapshots (`is_received` = false) unless the file was removed out of band or is corrupted; may be false for snapshots being received (`is_received` = true) before any bytes are written."},
     };
@@ -70,5 +71,9 @@ void StorageSystemKeeperSnapshots::fillData(MutableColumns & res_columns, Contex
 }
 
 }
+
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemKeeperSnapshots) }
 
 #endif

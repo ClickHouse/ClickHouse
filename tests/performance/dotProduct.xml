@@ -1,5 +1,4 @@
 <test>
-
     <substitutions>
         <substitution>
             <name>element_type</name>
@@ -9,6 +8,7 @@
                 <!-- <value>Int16</value> -->
                 <!-- <value>Int32</value> -->
                 <!-- <value>Int64</value> -->
+                <value>BFloat16</value>
                 <value>Float32</value>
                 <value>Float64</value>
             </values>
@@ -21,7 +21,7 @@
         ) ENGINE=Memory;
     </create_query>
 
-    <!-- Gererate arrays with random data -->
+    <!-- Generate arrays with random data -->
     <!-- Dimension = 150 is realistic for vector search use cases -->
 
     <fill_query>
@@ -57,6 +57,10 @@
 
     <query>SELECT sum(dp) FROM (SELECT dotProduct(v, v) AS dp FROM vecs_{element_type})</query>
     <query>WITH (SELECT v FROM vecs_{element_type} limit 1) AS a SELECT sum(dp) FROM (SELECT dotProduct(a, v) AS dp FROM vecs_{element_type})</query>
+    <query>WITH (SELECT CAST(v AS Array(Float64)) FROM vecs_BFloat16 LIMIT 1) AS a SELECT sum(dp) FROM (SELECT dotProduct(a, v) AS dp FROM vecs_BFloat16)</query>
+    <query>WITH (SELECT CAST(v AS Array(Float64)) FROM vecs_Float32 LIMIT 1) AS a SELECT sum(dp) FROM (SELECT dotProduct(a, v) AS dp FROM vecs_Float32)</query>
+    <query>WITH (SELECT CAST(v AS Array(Float32)) FROM vecs_BFloat16 LIMIT 1) AS a SELECT sum(dp) FROM (SELECT dotProduct(a, v) AS dp FROM vecs_BFloat16)</query>
+    <query>WITH (SELECT CAST(v AS Array(BFloat16)) FROM vecs_Float32 LIMIT 1) AS a SELECT sum(dp) FROM (SELECT dotProduct(a, v) AS dp FROM vecs_Float32)</query>
 
     <drop_query>DROP TABLE vecs_{element_type}</drop_query>
 

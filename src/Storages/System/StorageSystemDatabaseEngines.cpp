@@ -1,4 +1,5 @@
 #include <Columns/IColumn.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
@@ -12,12 +13,12 @@ ColumnsDescription StorageSystemDatabaseEngines::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "The name of database engine."},
-        {"description", std::make_shared<DataTypeString>(), "A high-level description of what the database engine does."},
-        {"syntax", std::make_shared<DataTypeString>(), "How the database engine is specified in the ENGINE clause of a CREATE DATABASE query."},
-        {"examples", std::make_shared<DataTypeString>(), "Usage examples."},
-        {"introduced_in", std::make_shared<DataTypeString>(), "The ClickHouse version in which the database engine was first introduced, in the form major.minor."},
-        {"related", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The names of related database engines."},
+        {"name", make_intrusive<DataTypeString>(), "The name of database engine."},
+        {"description", make_intrusive<DataTypeString>(), "A high-level description of what the database engine does."},
+        {"syntax", make_intrusive<DataTypeString>(), "How the database engine is specified in the ENGINE clause of a CREATE DATABASE query."},
+        {"examples", make_intrusive<DataTypeString>(), "Usage examples."},
+        {"introduced_in", make_intrusive<DataTypeString>(), "The ClickHouse version in which the database engine was first introduced, in the form major.minor."},
+        {"related", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The names of related database engines."},
     };
 }
 
@@ -42,3 +43,6 @@ void StorageSystemDatabaseEngines::fillData(MutableColumns & res_columns, Contex
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemDatabaseEngines) }

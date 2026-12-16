@@ -3,6 +3,7 @@
 #include <Parsers/IAST.h>
 #include <Core/Field.h>
 #include <Common/SettingConstraintWritability.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace DB
 {
@@ -17,7 +18,7 @@ public:
     std::optional<Field> value;
     std::optional<Field> min_value;
     std::optional<Field> max_value;
-    std::vector<Field> disallowed_values;
+    VectorWithMemoryTracking<Field> disallowed_values;
     std::optional<SettingConstraintWritability> writability;
     bool id_mode = false;  /// If true then `parent_profile` keeps UUID, not a name.
     bool use_inherit_keyword = false;  /// If true then this element is a part of ASTCreateSettingsProfileQuery.
@@ -26,6 +27,7 @@ public:
 
     String getID(char) const override { return "SettingsProfileElement"; }
     ASTPtr clone() const override { return make_intrusive<ASTSettingsProfileElement>(*this); }
+    bool hasSecretParts() const override;
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
@@ -38,7 +40,7 @@ protected:
 class ASTSettingsProfileElements : public IAST
 {
 public:
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
 
     bool empty() const;
 
@@ -47,6 +49,7 @@ public:
 
     String getID(char) const override { return "SettingsProfileElements"; }
     ASTPtr clone() const override;
+    bool hasSecretParts() const override;
 
     void setUseInheritKeyword(bool use_inherit_keyword_);
 
@@ -76,6 +79,7 @@ public:
 
     String getID(char) const override;
     ASTPtr clone() const override;
+    bool hasSecretParts() const override;
 
     void add(ASTAlterSettingsProfileElements && other);
 

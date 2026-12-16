@@ -1,18 +1,23 @@
 #pragma once
 
+#include "config.h"
 #include <chrono>
 #include <optional>
+#include <Common/Macros.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/logger_useful.h>
 #include <Core/BackgroundSchedulePoolTaskHolder.h>
 #include <Core/UUID.h>
 #include <Storages/IStorage.h>
+#include <Storages/ObjectStorageQueue/ObjectStorageQueueBatchSizeOverride.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueuePostProcessor.h>
 #include <Storages/ObjectStorageQueue/ObjectStorageQueueSource.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/System/StorageSystemObjectStorageQueueSettings.h>
 #include <Interpreters/Context_fwd.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/IStreamingStorage.h>
 #include <base/defines.h>
 
 
@@ -21,7 +26,7 @@ namespace DB
 class ObjectStorageQueueMetadata;
 struct ObjectStorageQueueSettings;
 
-class StorageObjectStorageQueue : public IStorage, WithContext
+class StorageObjectStorageQueue : public IStreamingStorage, WithContext
 {
 public:
     StorageObjectStorageQueue(
@@ -32,12 +37,22 @@ public:
         const ConstraintsDescription & constraints_,
         const String & comment,
         ContextPtr context_,
+        bool allow_server_credentials_in_user_queries_,
         std::optional<FormatSettings> format_settings_,
         ASTStorage * engine_args,
         LoadingStrictnessLevel mode,
+        ObjectStorageQueueTableMetadata::Source source,
+        bool strict_metadata_check,
         bool keep_data_in_keeper_);
 
+    ~StorageObjectStorageQueue() override;
+
     String getName() const override { return engine_name; }
+
+#if CLICKHOUSE_CLOUD
+    ObjectStoragePtr getObjectStorage() const { return object_storage; }
+    StorageObjectStorageConfigurationPtr getObjectStorageConfiguration() const { return configuration; }
+#endif
 
     ObjectStorageType getType() { return type; }
 
@@ -56,17 +71,18 @@ public:
     void alter(
         const AlterCommands & commands,
         ContextPtr local_context,
-        AlterLockHolder & table_lock_holder) override;
+        AlterLockHolder & table_lock_holder,
+        DDLGuardPtr & ddl_guard) override;
 
     void renameInMemory(const StorageID & new_table_id) override;
 
     const auto & getFormatName() const { return configuration->format; }
 
-    const fs::path & getZooKeeperPath() const { return zk_path; }
+    const String & getZooKeeperPath() const { return zk_path; }
 
     zkutil::ZooKeeperPtr getZooKeeper() const;
 
-    ObjectStorageQueueSettings getSettings() const;
+    ObjectStorageQueueSettings getSettings(const ObjectStorageQueueTableMetadata * table_metadata = nullptr) const;
 
     /// Block until `path` is marked as processed (or failed) in Keeper by this
     /// queue, then return.
@@ -95,6 +111,13 @@ public:
         ContextPtr local_context,
         std::optional<std::chrono::steady_clock::time_point> deadline = std::nullopt) const;
 
+    /// Rebuild the object-storage S3 client under `context`, re-resolving credentials, without detaching the
+    /// table. Used by the server-internal log-pipeline bootstrap to re-apply the server-credential opt-in after
+    /// a restart loaded the table with a restricted (anonymous) client. Safe to call while streaming: the client
+    /// is hot-swapped (MultiVersion) and the running streaming task picks it up on its next object-storage
+    /// operation, so this avoids the `DETACH ... SYNC` that would otherwise block on the live table.
+    void rebuildObjectStorageClient(ContextPtr rebuild_context);
+
     /// Can setting be changed via ALTER TABLE MODIFY SETTING query.
     static bool isSettingChangeable(const std::string & name, ObjectStorageQueueMode mode);
 
@@ -108,11 +131,13 @@ public:
         const Settings & settings,
         const ObjectStorageQueueSettings & queue_settings,
         UUID database_uuid = UUIDHelpers::Nil,
-        String * result_zookeeper_name = nullptr);
+        String * result_zookeeper_name = nullptr,
+        Macros::MacroExpansionInfo * result_macro_info = nullptr);
 
     static constexpr auto engine_names = {"S3Queue", "AzureQueue"};
 
     void checkTableCanBeRenamed(const StorageID & new_name) const override;
+    void checkTableCanBeRenamedByDatabaseRename(const String & new_database_name) const override;
 
 private:
     friend class ReadFromObjectStorageQueue;
@@ -128,8 +153,11 @@ private:
     ObjectStorageType type;
     const std::string engine_name;
     std::string zookeeper_name;
-    fs::path zk_path;
+    /// A Keeper path, not a filesystem path: kept as a UTF-8 `String` end to end, so that no
+    /// `std::filesystem::path` round-trip can re-encode it or swap its separators.
+    String zk_path;
     const bool enable_logging_to_queue_log;
+    std::atomic<bool> parallel_inserts;
     mutable std::mutex mutex;
     UInt64 polling_min_timeout_ms TSA_GUARDED_BY(mutex);
     UInt64 polling_max_timeout_ms TSA_GUARDED_BY(mutex);
@@ -148,22 +176,36 @@ private:
     size_t min_insert_block_size_bytes_for_materialized_views TSA_GUARDED_BY(mutex);
 
     std::unique_ptr<ObjectStorageQueueMetadata> temp_metadata;
-    std::shared_ptr<ObjectStorageQueueMetadata> files_metadata;
+    std::shared_ptr<ObjectStorageQueueMetadata> files_metadata TSA_GUARDED_BY(mutex);
     StorageObjectStorageConfigurationPtr configuration;
     ObjectStoragePtr object_storage;
 
     const std::optional<FormatSettings> format_settings;
 
-    UInt64 reschedule_processing_interval_ms TSA_GUARDED_BY(mutex);
 
-    std::atomic<bool> shutdown_called = false;
     std::atomic<bool> startup_finished = false;
     std::atomic<bool> table_is_being_dropped = false;
 
+    void scheduleStreamingTasksImpl() override;
+
     mutable std::mutex streaming_mutex;
     std::shared_ptr<StorageObjectStorageQueue::FileIterator> streaming_file_iterator;
-    std::vector<BackgroundSchedulePoolTaskHolder> streaming_tasks;
-    std::atomic<size_t> max_files_override{0};
+    struct StreamingTask
+    {
+        /// Declared before the holder, since they are used by the task.
+        UInt64 refresh_epoch = 0;
+        /// The polling backoff, accessed only by this task (it never runs concurrently with itself).
+        /// It is per task, because with `parallel_inserts` the idle cycles of many tasks would otherwise
+        /// add up to one shared backoff, and a reset by the task which found files would not wake the others.
+        UInt64 reschedule_interval_ms = 0;
+        BackgroundSchedulePoolTaskHolder holder;
+    };
+    mutable std::mutex streaming_tasks_mutex;
+    using StreamingTasks = VectorWithMemoryTracking<std::unique_ptr<StreamingTask>>;
+    StreamingTasks streaming_tasks TSA_GUARDED_BY(streaming_tasks_mutex);
+    /// Set while `ALTER` waits for the streaming tasks to stop before re-creating them.
+    std::atomic<bool> restarting_streaming_tasks{false};
+    ObjectStorageQueueBatchSizeOverride max_files_override;
 
     LoggerPtr log;
 
@@ -175,7 +217,10 @@ private:
     bool supportsOptimizationToSubcolumns() const override { return false; }
     bool supportsColumnsWithDynamicStructure() const override { return true; }
 
-    const ObjectStorageQueueTableMetadata & getTableMetadata() const;
+    /// Returns the metadata handle, or nullptr when the table has not started up or has
+    /// already been shut down. The returned handle must stay in scope for as long as anything
+    /// borrowed from it (e.g. its table metadata) is used.
+    std::shared_ptr<ObjectStorageQueueMetadata> tryGetFilesMetadata() const;
 
     std::shared_ptr<FileIterator> createFileIterator(ContextPtr local_context, const ActionsDAG::Node * predicate);
     std::shared_ptr<ObjectStorageQueueSource> createSource(
@@ -184,9 +229,13 @@ private:
         FormatParserSharedResourcesPtr parser_shared_resources,
         ProcessingProgressPtr progress_,
         std::shared_ptr<StorageObjectStorageQueue::FileIterator> file_iterator,
+        std::shared_ptr<ObjectStorageQueueMetadata> metadata,
         size_t max_block_size,
         ContextPtr local_context,
+        const std::optional<FormatSettings> & source_format_settings,
         bool commit_once_processed,
+        bool is_direct_select,
+        bool is_deduplication_v2,
         size_t max_processed_files_override = 0);
 
     /// Get number of dependent materialized views.
@@ -194,21 +243,38 @@ private:
     /// A background thread function,
     /// executing the whole process of reading from object storage
     /// and pushing result to dependent tables.
-    void threadFunc(size_t streaming_tasks_index);
+    void threadFunc(StreamingTask & task, size_t streaming_tasks_index);
+    /// Create deactivated streaming tasks.
+    StreamingTasks createStreamingTasks(size_t count);
+    /// Replace streaming tasks, the old ones must be deactivated.
+    void setStreamingTasks(StreamingTasks tasks);
     /// A subset of logic executed by threadFunc.
-    bool streamToViews(size_t streaming_tasks_index);
+    bool streamToViews(size_t streaming_tasks_index, UInt64 cycle_epoch);
+    /// Remove the per-table gauges of the table with this name from the dimensional metrics,
+    /// and its watermarks from `metadata` (which can be null).
+    static void removeGaugeMetrics(const StorageID & storage_id, ObjectStorageQueueMetadata * metadata);
+    /// Set the last-poll gauge of the table to the current time.
+    static void setLastPollTimestamp(const StorageID & storage_id);
+
     /// Apply after_processing action to successfully processed files.
-    void postProcess(const StoredObjects & successful_objects) const;
+    void postProcess(
+        const StoredObjects & successful_objects,
+        UnorderedSetWithMemoryTracking<String> & post_processing_failed_paths,
+        const ObjectStorageQueueMetadata & metadata) const;
     /// Commit processed files to keeper as either successful or unsuccessful.
     void commit(
         bool insert_succeeded,
         size_t inserted_rows,
         std::vector<std::shared_ptr<ObjectStorageQueueSource>> & sources,
+        ObjectStorageQueueMetadata & metadata,
         time_t transaction_start_time,
         const std::string & exception_message = {},
         int error_code = 0) const;
 
     const bool can_be_moved_between_databases;
+    /// Set when `zk_path` was expanded from a `{database}` macro, to the database name it was expanded
+    /// with. Empty when the path does not depend on the database name.
+    std::optional<String> keeper_path_database_name;
     const bool keep_data_in_keeper;
 
     const bool use_hive_partitioning;

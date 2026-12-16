@@ -32,8 +32,8 @@ public:
 
     static DataTypePtr createResultType(UInt32 num_scale_)
     {
-        auto second_elem = std::make_shared<DataTypeUInt64>();
-        return std::make_shared<DataTypeTuple>(DataTypes{getReturnTypeFirstElement(num_scale_), std::move(second_elem)});
+        auto second_elem = make_intrusive<DataTypeUInt64>();
+        return make_intrusive<DataTypeTuple>(DataTypes{getReturnTypeFirstElement(num_scale_), std::move(second_elem)});
     }
 
     void insertResultInto(AggregateDataPtr __restrict place, IColumn & to, Arena *) const final
@@ -45,7 +45,7 @@ public:
             this->data(place).denominator);
     }
 
-    String getName() const final { return "sumCount"; }
+    [[nodiscard]] String getName() const final { return "sumCount"; }
 
     /// Keep the legacy nullable behavior/state layout for sumCount.
     /// After `Nullable(Tuple)` was introduced, for Nullable arguments in the
@@ -57,7 +57,7 @@ public:
     /// So we force the legacy adapter for sumCount to preserve compatibility.
     /// The extra null-flag is also redundant for sumCount: "has non-NULL rows"
     /// can be inferred from `count` (`count > 0` means at least one row was seen).
-    AggregateFunctionPtr getOwnNullAdapter(
+    [[nodiscard]] AggregateFunctionPtr getOwnNullAdapter(
         const AggregateFunctionPtr & nested_function,
         const DataTypes & arguments,
         const Array & params,
@@ -68,7 +68,7 @@ public:
 
 #if USE_EMBEDDED_COMPILER
 
-    bool isCompilable() const override
+    [[nodiscard]] bool isCompilable() const override
     {
         return false;
     }
@@ -81,11 +81,11 @@ private:
         using FieldType = AvgFieldType<T>;
 
         if constexpr (!is_decimal<T>)
-            return std::make_shared<DataTypeNumber<FieldType>>();
+            return make_intrusive<DataTypeNumber<FieldType>>();
         else
         {
             using DataType = DataTypeDecimal<FieldType>;
-            return std::make_shared<DataType>(DataType::maxPrecision(), num_scale_);
+            return make_intrusive<DataType>(static_cast<UInt32>(DataType::maxPrecision()), num_scale_);
         }
     }
 };
@@ -128,7 +128,7 @@ Calculates the sum of the numbers and counts the number of rows at the same time
 
 **See also**
 
-- [`optimize_syntax_fuse_functions`](../../../operations/settings/settings.md#optimize_syntax_fuse_functions) setting.
+- [`optimize_syntax_fuse_functions`](/reference/settings/session-settings/optimize#optimize_syntax_fuse_functions) setting.
     )";
     FunctionDocumentation::Syntax syntax_sumCount = R"(
 sumCount(x)
@@ -142,7 +142,7 @@ sumCount(x)
     {
         "Basic usage",
         R"(
-CREATE TABLE s_table (x Int8) ENGINE = Log;
+CREATE TABLE s_table (x Nullable(Int8)) ENGINE = Log;
 INSERT INTO s_table SELECT number FROM numbers(0, 20);
 INSERT INTO s_table VALUES (NULL);
 SELECT sumCount(x) FROM s_table;
@@ -158,7 +158,7 @@ SELECT sumCount(x) FROM s_table;
     FunctionDocumentation::Category category_sumCount = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation_sumCount = {description_sumCount, syntax_sumCount, arguments_sumCount, parameters_sumCount, returned_value_sumCount, examples_sumCount, introduced_in_sumCount, category_sumCount};
 
-    factory.registerFunction("sumCount", {createAggregateFunctionSumCount, documentation_sumCount});
+    factory.registerFunction("sumCount", {createAggregateFunctionSumCount, documentation_sumCount, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 }
 
 }

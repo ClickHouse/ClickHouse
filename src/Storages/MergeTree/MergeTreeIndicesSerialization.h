@@ -25,8 +25,10 @@ inline bool looksLikePackedSkipIndexFile(std::string_view name)
 }
 
 class IMergeTreeIndexCondition;
-class IMergeTreeDataPart;
+class IMergeTreeDataPartInfoForReader;
 struct IMergeTreeIndex;
+struct MarkRanges;
+struct IndexReadTask;
 
 /// Represents a substream of a merge tree index.
 /// By default skip indexes have one substream (skp_idx_<name>.idx),
@@ -39,6 +41,7 @@ struct MergeTreeIndexSubstream
         Regular,
         TextIndexDictionary,
         TextIndexPostings,
+        TextIndexPositions,
     };
 
     Type type;
@@ -49,9 +52,9 @@ struct MergeTreeIndexSubstream
 
     static bool isCompressed(Type type)
     {
-        /// Text index postings are not compressed by write buffer,
+        /// Text index postings and positions are not compressed by write buffer,
         /// because the compression is implicitly applied during building them.
-        return type != Type::TextIndexPostings;
+        return type != Type::TextIndexPostings && type != Type::TextIndexPositions;
     }
 };
 
@@ -74,10 +77,15 @@ using MergeTreeIndexInputStreams = std::map<MergeTreeIndexSubstream::Type, Merge
 
 struct MergeTreeIndexDeserializationState
 {
-    MergeTreeIndexVersion version;
-    const IMergeTreeIndexCondition * condition;
-    const IMergeTreeDataPart & part;
+    MergeTreeIndexVersion version = 0;
+    const IMergeTreeIndexCondition * condition = nullptr;
+    const IMergeTreeDataPartInfoForReader & part_info;
     const IMergeTreeIndex & index;
+    const MarkRanges * readable_ranges = nullptr;
+    bool text_index_read_postings = true;
+    /// The read task of the index if the query reads its virtual columns.
+    const IndexReadTask * index_read_task = nullptr;
+    const MergeTreeReaderSettings & reader_settings;
 };
 
 }

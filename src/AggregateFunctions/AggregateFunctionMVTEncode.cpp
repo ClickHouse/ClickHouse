@@ -47,7 +47,7 @@ namespace ErrorCodes
 namespace
 {
 
-/// Global discriminator order of the `Geometry` Variant: alternatives are sorted alphabetically by type name.
+/// Global discriminators of the `Geometry` Variant. The order is fixed and new geo types are appended.
 namespace GeoDisc
 {
     constexpr UInt8 LineString = 0;
@@ -56,6 +56,7 @@ namespace GeoDisc
     constexpr UInt8 Point = 3;
     constexpr UInt8 Polygon = 4;
     constexpr UInt8 Ring = 5;
+    constexpr UInt8 MultiPoint = 6;
 }
 
 /// Mapbox Vector Tile feature geometry types.
@@ -210,7 +211,7 @@ private:
             {
                 /// Opt-in fallback: render the value's text form (e.g. big integers, UUID, Decimal) as a string_value.
                 WriteBufferFromOwnString buf;
-                property.serialization->serializeText(column, row, buf, FormatSettings{});
+                property.serialization->serializeText(column, row, buf, getDefaultFormatSettings());
                 MVT::writeLengthDelimitedField(out, 1, buf.str());
                 return;
             }
@@ -262,12 +263,12 @@ private:
         return points;
     }
 
-    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, so each delta must fit in `Int32`
-    /// (the zig-zag of any `Int32` fits in `uint32`). Two individually in-range vertices can still differ by more than
-    /// `Int32` can hold, so validate the delta before encoding it.
+    /// MVT geometry parameters are zig-zagged deltas packed into a `uint32` field, and the specification supports
+    /// magnitudes up to 2^31 - 1 (so not -2^31). Two individually in-range vertices can still differ by more than that,
+    /// so validate the delta before encoding it.
     static UInt64 zigZagDelta(Int64 delta)
     {
-        if (delta < std::numeric_limits<Int32>::min() || delta > std::numeric_limits<Int32>::max())
+        if (delta < -std::numeric_limits<Int32>::max() || delta > std::numeric_limits<Int32>::max())
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
                 "Aggregate function MVTEncode produced a geometry delta ({}) outside the range of the MVT command "
@@ -399,6 +400,23 @@ private:
                     emitLineTo(out, readPointSequence(line, getName()), cursor_x, cursor_y);
                 return MVTGeomType::LineString;
             }
+            case GeoDisc::MultiPoint:
+            {
+                /// A MULTIPOINT geometry is a single MoveTo command whose count is the number of
+                /// points, with each point encoded relative to the previous one.
+                const TilePoints points = readPointSequence(geometry, getName());
+                if (points.empty())
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "Aggregate function {} received an empty MultiPoint", getName());
+                MVT::writeVarint(out, (MVTCommand::MoveTo & 0x7) | (static_cast<UInt32>(points.size()) << 3));
+                for (const auto & [x, y] : points)
+                {
+                    MVT::writeVarint(out, zigZagDelta(x - cursor_x));
+                    MVT::writeVarint(out, zigZagDelta(y - cursor_y));
+                    cursor_x = x;
+                    cursor_y = y;
+                }
+                return MVTGeomType::Point;
+            }
             case GeoDisc::Ring:
                 emitRing(out, readPointSequence(geometry, getName()), /*exterior=*/true, cursor_x, cursor_y);
                 return MVTGeomType::Polygon;
@@ -422,7 +440,7 @@ public:
         const DataTypes & argument_types_, const Array & parameters_, String layer_name_, UInt32 extent_,
         const String & feature_id_name_, bool stringify_)
         : IAggregateFunctionDataHelper<AggregateFunctionMVTEncodeData, AggregateFunctionMVTEncode>(
-              argument_types_, parameters_, std::make_shared<DataTypeString>())
+              argument_types_, parameters_, make_intrusive<DataTypeString>())
         , layer_name(std::move(layer_name_))
         , extent(extent_)
         , has_properties(argument_types_.size() == 2)
@@ -572,7 +590,7 @@ public:
         ++state.num_features;
     }
 
-    void merge(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
     {
         const auto & rhs_state = Base::data(rhs);
         if (rhs_state.data_size == 0)
@@ -856,7 +874,10 @@ The result is the raw bytes of a single-layer tile, which can be returned direct
         {
             "Encode a clustered tile of points",
             R"(
-SELECT MVTEncode('points')(geom, tuple(cluster_count)::Tuple(cluster_count UInt64)) AS tile
+CREATE TABLE points (lon Float64, lat Float64) ENGINE = Memory;
+INSERT INTO points VALUES (13.37, 52.52), (13.38, 52.51), (13.37, 52.52);
+
+SELECT hex(MVTEncode('points')(geom, tuple(cluster_count)::Tuple(cluster_count UInt64))) AS tile
 FROM
 (
     SELECT MVTEncodeGeom((lon, lat)::Point, 10, 550, 335) AS geom, count() AS cluster_count
@@ -865,7 +886,7 @@ FROM
 )
 SETTINGS allow_suspicious_types_in_group_by = 1;
             )",
-            "",
+            "1A4278020A06706F696E7473120D180112020000220509E003EE37120D180112020001220509F801F0341A0D636C75737465725F636F756E742202280122022802288020",
         },
     };
     FunctionDocumentation::IntroducedIn introduced_in = {26, 7};

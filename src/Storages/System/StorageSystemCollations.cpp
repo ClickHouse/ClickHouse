@@ -1,4 +1,5 @@
 #include <Columns/Collator.h>
+#include <Storages/System/SystemTableSourceRegistry.h>
 #include <Columns/IColumn.h>
 #include <Storages/System/StorageSystemCollations.h>
 #include <Storages/ColumnsDescription.h>
@@ -12,8 +13,8 @@ ColumnsDescription StorageSystemCollations::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the collation."},
-        {"language", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "The language."},
+        {"name", make_intrusive<DataTypeString>(), "Name of the collation."},
+        {"language", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "The language."},
     };
 }
 
@@ -27,3 +28,6 @@ void StorageSystemCollations::fillData(MutableColumns & res_columns, ContextPtr,
 }
 
 }
+
+/// Register the source file of this system table for `system.documentation`.
+namespace DB { REGISTER_SYSTEM_TABLE_SOURCE(StorageSystemCollations) }

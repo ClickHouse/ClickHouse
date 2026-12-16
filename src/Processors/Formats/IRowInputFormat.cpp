@@ -4,6 +4,7 @@
 #include <IO/WriteHelpers.h> // toString
 #include <Processors/Formats/IRowInputFormat.h>
 #include <Formats/ParseError.h>
+#include <Common/CurrentThread.h>
 #include <Common/logger_useful.h>
 
 
@@ -65,11 +66,12 @@ Chunk IRowInputFormat::read()
     if (got_connection_exception)
         return {};
 
-    if (total_rows == 0)
+    if (everySegmentHasPrefix() ? !prefix_read : total_rows == 0)
     {
         try
         {
             readPrefix();
+            prefix_read = true;
         }
         catch (Exception & e)
         {
@@ -89,7 +91,8 @@ Chunk IRowInputFormat::read()
     size_t chunk_start_offset = getDataOffsetMaybeCompressed(getReadBuffer());
     try
     {
-        if (need_only_count && supportsCountRows())
+        /// `countRows` skips rows without parsing them, so it cannot skip bad rows as allowed by `input_format_allow_errors_*`.
+        if (need_only_count && supportsCountRows() && params.allow_errors_num == 0 && params.allow_errors_ratio == 0)
         {
             num_rows = countRows(params.max_block_size_rows);
             if (num_rows == 0)
@@ -129,6 +132,11 @@ Chunk IRowInputFormat::read()
              && continue_reading;
              ++rows)
         {
+            /// The `QueryStatus`, not `IProcessor::isCancelled`: the latter is also raised by a
+            /// `CancelReason::PartialResult` stop, which must still return its partial result.
+            if (rows != 0 && rows % CANCELLATION_CHECK_PERIOD_ROWS == 0)
+                CurrentThread::checkIfNotCancelled();
+
             if (max_block_wait_ms != 0 && num_rows > 0)
             {
                 UInt64 elapsed_ms = watch.elapsedMilliseconds();
@@ -144,13 +152,18 @@ Chunk IRowInputFormat::read()
             {
                 info.read_columns.clear();
                 continue_reading = readRow(columns, info);
+                size_t column_size = 0;
                 for (size_t column_idx = 0; column_idx < info.read_columns.size(); ++column_idx)
                 {
                     if (!info.read_columns[column_idx])
                     {
-                        size_t column_size = columns[column_idx]->size();
                         if (column_size == 0)
-                            throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
+                        {
+                            column_size = columns[column_idx]->size();
+                            if (column_size == 0)
+                                throw Exception(ErrorCodes::INCORRECT_NUMBER_OF_COLUMNS, "Unexpected empty column");
+                        }
+                        chassert(columns[column_idx]->size() == column_size);
                         block_missing_values.setBit(column_idx, column_size - 1);
                     }
                 }
@@ -184,7 +197,11 @@ Chunk IRowInputFormat::read()
 
                 /// Logic for possible skipping of errors.
 
-                if (!isParseError(e.code()))
+                /// Skip a bad row only for a genuine parse error that was not thrown from the
+                /// buffer itself. A throwing read self-cancels the buffer (ReadBuffer::next()'s
+                /// catch handler), and syncAfterError() reads from it again
+                /// (skipToNextLineOrEOF/ignore/eof -> next()), tripping chassert(!isCanceled()).
+                if (!isParseError(e.code()) || getReadBuffer().isCanceled())
                     throw;
 
                 if (params.allow_errors_num == 0 && params.allow_errors_ratio == 0)
@@ -229,16 +246,19 @@ Chunk IRowInputFormat::read()
         {
             got_connection_exception  = true;
 
-            for (size_t column_idx = 0; column_idx < num_columns; ++column_idx)
+            /// The interrupted row may be partially appended (an array offset without its elements); `popBack` cannot undo that.
+            for (auto & column : columns)
             {
-                auto & column = columns[column_idx];
                 if (column->size() > num_rows)
-                    column->popBack(column->size() - num_rows);
+                    column = IColumn::mutate(column->cut(0, num_rows));
             }
         }
         else
         {
-            if (!isParseError(e.code()))
+            /// Collect verbose diagnostics only for a genuine parse error that was not thrown
+            /// from the buffer itself. A throwing read self-cancels the buffer, and
+            /// getDiagnosticInfo() reads from it (eof() -> next()), tripping chassert(!isCanceled()).
+            if (!isParseError(e.code()) || getReadBuffer().isCanceled())
                 throw;
 
             String verbose_diagnostic;
@@ -295,6 +315,7 @@ void IRowInputFormat::resetParser()
     IInputFormat::resetParser();
     total_rows = 0;
     num_errors = 0;
+    prefix_read = false;
     got_connection_exception = false;
     block_missing_values.clear();
 }
