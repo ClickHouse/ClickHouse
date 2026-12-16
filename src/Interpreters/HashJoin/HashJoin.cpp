@@ -3275,7 +3275,11 @@ size_t HashJoin::findNewKeyRows(
 {
     /// The key search of the probe, which writes the match word of each row: 0 if the tables do not hold its key.
     JoinProbe::DisjunctState disjunct{
-        .columns = JoinOnKeyColumns(key_columns, null_map, join_mask), .key_getter = nullptr, .skip = {}, .skip_buffer = {}};
+        .columns = JoinOnKeyColumns(key_columns, null_map, join_mask),
+        .key_getter = nullptr,
+        .skip = {},
+        .skip_buffer = {},
+        .ready_keys_buffer = {}};
     const UInt8 * skip = disjunct.columns.buildRowSkipData(disjunct.skip_buffer);
     disjunct.skip = skip;
     const size_t end = join_mask.getSize();
