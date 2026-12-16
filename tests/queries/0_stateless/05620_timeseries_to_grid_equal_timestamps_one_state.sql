@@ -1,5 +1,6 @@
 -- Tests the `timeSeries*ToGrid` aggregate functions when many series with the same timestamps go into one state,
--- so the unsorted tail covers most of the bucket and the sorted prefix is short (case 1) or long (case 2).
+-- so most samples arrive out of order (the unsorted tail) after a short (case 1) or long (case 2) run of samples
+-- arriving in order (the sorted prefix).
 -- Every case puts all samples into ONE bucket and must equal the same functions over explicitly sorted input
 -- with unique timestamps (the largest real value wins at a duplicate timestamp).
 
