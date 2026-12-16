@@ -918,7 +918,9 @@ Read a Parquet group that has no `VARIANT` logical type, but has the layout of a
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "1048576"},{"label": "New setting enabling Parquet row-group pruning based on dictionary page contents (reader v3). The value is the maximum dictionary page size in bytes for which the optimization applies; 0 (the previous behavior) disables it."}]}]}/>
 
-When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable. This takes precedence over the bloom filter when both are available.
+When reading Parquet files (with reader v3), skip whole row groups based on the WHERE/PREWHERE expressions and the dictionary page contents, when all data pages of a column chunk are dictionary-encoded. The value is the maximum dictionary page size (in bytes) for which this optimization is applied; set to 0 to disable.
+
+Since version 26.10, when bloom filters are also used (see `input_format_parquet_bloom_filter_push_down`), they are checked first. The dictionary filter then runs only on the row groups that the bloom filters did not rule out.
 
 ## input_format_parquet_enable_json_parsing {#input_format_parquet_enable_json_parsing}
 
@@ -1066,6 +1068,22 @@ Minor tweak to how pages are read from parquet file when no page filtering is us
 
 Verify page checksums when reading parquet files.
 
+## input_format_pcap_max_block_size {#input_format_pcap_max_block_size}
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="65409" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "65409"},{"label": "New setting: the maximum number of packets in one block produced by the `PCAP` input format."}]}]}/>
+
+The maximum number of packets (rows) in one block produced by the `PCAP` input format.
+
+## input_format_pcap_prefer_block_bytes {#input_format_pcap_prefer_block_bytes}
+
+<SettingsInfoBlock type="UInt64" default_value="16744704" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16744704"},{"label": "New setting: the `PCAP` input format stops filling a block once the packet bytes it stores (`raw` and the copied `payload`) reach this amount."}]}]}/>
+
+The `PCAP` input format stops filling a block once the packet bytes it stores reach this amount, even if the block has fewer than `input_format_pcap_max_block_size` rows. The count includes the captured bytes of every packet when the `raw` column is read and the payload bytes copied into the `payload` column when it is read, so it bounds the string data of one block for captures with large packets. Reads of other columns only are not limited by bytes. 0 means no byte limit.
+
 ## input_format_protobuf_flatten_google_wrappers {#input_format_protobuf_flatten_google_wrappers}
 
 <SettingsInfoBlock type="Bool" default_value="0" />
@@ -1114,6 +1132,11 @@ escaped/whole-text formats are unaffected: there a large unquoted `DateTime64` n
 ## input_format_record_errors_file_path {#input_format_record_errors_file_path}
 
 Path of the file used to record errors while reading text formats (CSV, TSV).
+
+On the server, the file must be inside the `user_files` directory, and a relative path is resolved against it.
+
+Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
+(`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
 
 ## input_format_skip_duplicated_fields {#input_format_skip_duplicated_fields}
 

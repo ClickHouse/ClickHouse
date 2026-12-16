@@ -1,6 +1,8 @@
 #pragma once
 
 #include <memory>
+#include <optional>
+#include <string>
 #include <string_view>
 #include <vector>
 #include <Common/MultiVersion.h>
@@ -56,6 +58,10 @@ public:
     /// Returns the number of matched rules.
     size_t wipeSensitiveData(std::string & data) const;
     size_t wipeSensitiveDataThrow(std::string & data) const;
+
+    /// Like `wipeSensitiveDataThrow`, but `data` is not copied unless a rule matches: returns the wiped copy of `data`,
+    /// or nothing if no rule matched, which is the common case.
+    [[nodiscard]] std::optional<std::string> tryWipeSensitiveDataThrow(std::string_view data) const;
 
     /// Whether `wipeSensitiveData` would mask anything in `data`. Leaves `data` and the
     /// `QueryMaskingRulesMatch` profile event alone, since nothing is masked.

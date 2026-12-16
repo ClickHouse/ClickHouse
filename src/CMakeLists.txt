@@ -118,6 +118,7 @@ if (ENABLE_GPU)
     add_subdirectory (GPU)
 
     add_headers_and_sources(dbms GPU)
+    add_headers_and_sources(dbms GPU/QueryPlan)
 endif ()
 
 if (ENABLE_EXAMPLES)
@@ -178,6 +179,10 @@ add_library(clickhouse_compression ${clickhouse_compression_headers} ${clickhous
 
 if (TARGET ch_contrib::sz3)
     target_link_libraries (clickhouse_compression PUBLIC ch_contrib::sz3)
+endif()
+
+if (TARGET ch_contrib::misa77)
+    target_link_libraries (clickhouse_compression PRIVATE ch_contrib::misa77)
 endif()
 
 add_headers_and_sources(dbms Disks/IO)
@@ -381,6 +386,15 @@ if (SANITIZE STREQUAL "address,undefined")
         PROPERTIES COMPILE_FLAGS "-fno-sanitize=pointer-overflow")
 endif ()
 
+# The vector code compares vectors of 16 bytes, which `-maltivec` treats as AltiVec vectors: GCC semantics, without the
+# deprecated default.
+if (ARCH_PPC64LE)
+    set_source_files_properties(
+        ${CMAKE_CURRENT_SOURCE_DIR}/Common/Base64Codec.cpp
+        ${CMAKE_CURRENT_SOURCE_DIR}/Common/isValidUTF8.cpp
+        PROPERTIES COMPILE_FLAGS "-faltivec-src-compat=gcc")
+endif ()
+
 add_library (clickhouse_malloc OBJECT Common/malloc.cpp)
 set_source_files_properties(Common/malloc.cpp PROPERTIES COMPILE_FLAGS "-fno-builtin")
 if (TARGET ch_contrib::jemalloc)
@@ -409,6 +423,7 @@ endif()
 add_subdirectory(Access/Common)
 add_subdirectory(Common/ZooKeeper)
 add_subdirectory(Common/Config)
+add_subdirectory(Common/XML)
 
 macro(add_object_library name common_path)
     add_headers_and_sources(dbms ${common_path})
@@ -424,6 +439,7 @@ add_object_library(clickhouse_core Core)
 list (APPEND dbms_sources Common/ExceptionExt.cpp)
 
 add_object_library(clickhouse_core_mysql Core/MySQL)
+add_object_library(clickhouse_core_time_series Core/TimeSeries)
 add_object_library(clickhouse_querypipeline QueryPipeline)
 add_object_library(clickhouse_datatypes DataTypes)
 add_object_library(clickhouse_datatypes_serializations DataTypes/Serializations)
@@ -435,6 +451,7 @@ add_object_library(clickhouse_analyzer Analyzer)
 add_object_library(clickhouse_analyzer_passes Analyzer/Passes)
 add_object_library(clickhouse_analyzer_passes Analyzer/Resolve)
 add_object_library(clickhouse_planner Planner)
+add_object_library(clickhouse_planner_streaming Planner/Streaming)
 add_object_library(clickhouse_interpreters Interpreters)
 add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
@@ -451,6 +468,7 @@ add_object_library(clickhouse_interpreters_jit Interpreters/JIT)
 add_object_library(clickhouse_interpreters_wasm Interpreters/WebAssembly)
 add_object_library(clickhouse_interpreters_merge_tree_transaction Interpreters/MergeTreeTransaction)
 add_object_library(clickhouse_interpreters_streaming Interpreters/Streaming)
+add_object_library(clickhouse_interpreters_system_commands Interpreters/SystemCommands)
 add_object_library(clickhouse_columns Columns)
 add_object_library(clickhouse_storages Storages)
 
@@ -479,6 +497,7 @@ add_object_library(clickhouse_storages_time_series Storages/TimeSeries)
 add_object_library(clickhouse_storages_time_series_prometheus_query_to_sql Storages/TimeSeries/PrometheusQueryToSQL)
 add_object_library(clickhouse_storages_arrowflight Storages/ArrowFlight)
 add_object_library(clickhouse_client Client)
+add_object_library(clickhouse_client_line_editor Client/LineEditor)
 # Always compile this file with the highest possible level of optimizations, even in Debug builds.
 # https://github.com/ClickHouse/ClickHouse/issues/65745
 set_source_files_properties(Client/ClientApplicationBaseParser.cpp PROPERTIES COMPILE_FLAGS "-O3")
@@ -557,6 +576,7 @@ add_object_library(clickhouse_processors_merges Processors/Merges)
 add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
+add_object_library(clickhouse_processors_streaming_watermarks Processors/Streaming/Watermarks)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
 add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
@@ -569,6 +589,9 @@ add_object_library(clickhouse_processors_queryplan_profiling_capture Processors/
 add_object_library(clickhouse_processors_queryplan_streaming Processors/QueryPlan/Streaming)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades Processors/QueryPlan/Optimizations/Cascades)
 add_object_library(clickhouse_processors_queryplan_optimizations_cascades_rules Processors/QueryPlan/Optimizations/Cascades/Rules)
+if (TARGET ch_contrib::substrait)
+    add_object_library(clickhouse_processors_queryplan_substrait Processors/QueryPlan/Substrait)
+endif()
 
 # Work around LLVM x86 backend bug https://github.com/llvm/llvm-project/issues/191800
 # At -Og with AVX2+ targets, the compiler miscompiles functions that combine
@@ -841,10 +864,6 @@ if (TARGET ch_contrib::mecab)
     target_link_libraries(dbms PRIVATE ch_contrib::mecab)
 endif ()
 
-if (TARGET ch_contrib::capnp)
-    target_link_libraries(dbms PRIVATE ch_contrib::capnp)
-endif ()
-
 if (TARGET ch_contrib::parquet_format)
     target_link_libraries(dbms PRIVATE ch_contrib::parquet_format)
 endif ()
@@ -888,6 +907,10 @@ if (TARGET ch_contrib::protobuf)
     target_link_libraries(dbms PRIVATE ch_contrib::protobuf)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::protobuf)
 endif ()
+
+if (TARGET ch_contrib::substrait)
+    target_link_libraries(dbms PRIVATE ch_contrib::substrait)
+endif()
 
 if (TARGET clickhouse_grpc_protos)
     target_link_libraries(dbms PUBLIC clickhouse_grpc_protos)
@@ -980,10 +1003,6 @@ if (TARGET ch_contrib::bzip2)
     target_link_libraries (clickhouse_common_io PRIVATE ch_contrib::bzip2)
 endif()
 
-if (TARGET ch_contrib::simdutf)
-    target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::simdutf)
-endif()
-
 if (TARGET ch_contrib::libarchive)
     target_link_libraries (clickhouse_common_io PUBLIC ch_contrib::libarchive)
 endif()
@@ -1058,6 +1077,7 @@ if (ENABLE_TESTS)
 
     # attach all dbms gtest sources
     grep_gtest_sources("${ClickHouse_SOURCE_DIR}/src" dbms_gtest_sources)
+    list(FILTER dbms_gtest_sources EXCLUDE REGEX "(^|/)gtest_wyrd[^/]*\\.cpp$")
     clickhouse_add_executable(unit_tests_dbms ${dbms_gtest_sources})
     add_dependencies (unit_tests_dbms clickhouse-microbenchmarks-objects)
 
@@ -1067,6 +1087,8 @@ if (ENABLE_TESTS)
         # gtest prints pointers in its assertion messages, so the ban on printing of pointers (see the root CMakeLists.txt) is lifted for tests.
         -UFMT_DISALLOW_POINTERS
         -U_LIBCPP_DISALLOW_PRINTING_POINTERS
+        # gtest prints std::chrono values with their operator<<, which LIBCXX_NO_TRANSITIVE_FORMAT_INCLUDE leaves to <format>.
+        -U_LIBCPP_NO_TRANSITIVE_FORMAT_INCLUDE
     )
 
     target_compile_definitions(unit_tests_dbms PRIVATE
@@ -1080,7 +1102,6 @@ if (ENABLE_TESTS)
         clickhouse_aggregate_functions
         clickhouse_parsers
         clickhouse_storages_system
-        clickhouse_wyrd
         dbms
         clickhouse_common_zookeeper_base
         clickhouse_common_config
@@ -1145,17 +1166,9 @@ if (ENABLE_TESTS)
 endif ()
 
 if (ENABLE_TESTS)
-    macro (grep_wyrd_gtest_sources BASE_DIR DST_VAR)
-        file(GLOB_RECURSE "${DST_VAR}" CONFIGURE_DEPENDS RELATIVE "${BASE_DIR}" "gtest_wyrd*.cpp")
-    endmacro()
+    get_property(wyrd_tests_sources GLOBAL PROPERTY CLICKHOUSE_WYRD_TESTS_SOURCES)
+    clickhouse_add_executable(unit_tests_wyrd ${wyrd_tests_sources})
 
-    # attach all wyrd gtest sources
-    grep_wyrd_gtest_sources("${ClickHouse_SOURCE_DIR}/src" wyrd_gtest_sources)
-    clickhouse_add_executable(unit_tests_wyrd ${wyrd_gtest_sources})
-
-    # `dbms` references symbols defined in `clickhouse_functions` and `clickhouse_storages_system`
-    # (e.g. `StorageSystemNumbers`, `clearPointInPolygonCache`). Builds without function and data
-    # sections (the coverage build) cannot drop these references, so the libraries must be linked.
     target_link_libraries(unit_tests_wyrd PRIVATE
         clickhouse_wyrd_enabled
         clickhouse_functions

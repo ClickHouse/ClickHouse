@@ -1,0 +1,5 @@
+array of paths, fileCluster: BAD_ARGUMENTS
+stdout: 4242
+stderr: 2424
+negative file descriptor: BAD_ARGUMENTS
+first argument of type Float64: BAD_ARGUMENTS
