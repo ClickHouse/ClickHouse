@@ -1779,14 +1779,14 @@ DataTypePtr AvroSchemaReader::avroNodeToDataTypeImpl(const avro::NodePtr & node,
         }
         case avro::Type::AVRO_ENUM:
         {
-            if (node->names() < 128)
+            if (node->names() <= 128)
             {
                 EnumValues<Int8>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)
                     values.emplace_back(node->nameAt(i), i);
                 return make_intrusive<DataTypeEnum8>(std::move(values));
             }
-            if (node->names() < 32768)
+            if (node->names() <= 32768)
             {
                 EnumValues<Int16>::Values values;
                 for (int i = 0; i != static_cast<int>(node->names()); ++i)
