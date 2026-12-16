@@ -9932,7 +9932,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         fuzzTableName(*delete_query);
         fuzzMandatoryPredicate(delete_query->predicate, delete_query->children);
         fuzzInPartition(*delete_query, fuzz_rand);
-        fuzz(delete_query->children);
+        fuzzChildrenAndUpdatePointers(*delete_query);
         /// Occasionally rewrite into the equivalent `ALTER TABLE ... DELETE` mutation
         if (delete_query->table && delete_query->predicate && fuzz_rand() % 10 == 0)
         {
@@ -9954,7 +9954,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (update_query->assignments)
             fuzzAssignments(update_query->assignments->children);
         fuzzInPartition(*update_query, fuzz_rand);
-        fuzz(update_query->children);
+        fuzzChildrenAndUpdatePointers(*update_query);
         /// Occasionally rewrite into the equivalent `ALTER TABLE ... UPDATE` mutation
         if (update_query->table && update_query->predicate && update_query->assignments && fuzz_rand() % 10 == 0)
         {
@@ -10000,7 +10000,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         /// Replace a raw-pointer member expression (order_by/sample_by/ttl/...) that is also owned
         /// in `children`: swap the child slot and repoint the member so the two stay in sync.
-        /// The new node is fuzzed by the recursive fuzz(alter_cmd->children) at the end of this branch.
+        /// The new node is fuzzed by the recursive fuzzChildrenAndUpdatePointers(*alter_cmd) at the end of this branch.
         auto replaceCommandMember = [&](IAST *& member, ASTPtr new_node)
         {
             if (!member || !new_node)
@@ -10195,7 +10195,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             case ASTAlterCommand::MATERIALIZE_PROJECTION:
             case ASTAlterCommand::MATERIALIZE_STATISTICS:
             case ASTAlterCommand::MATERIALIZE_TTL:
-                /// IN PARTITION sub-expressions are exercised via the recursive fuzz(alter_cmd->children) below.
+                /// IN PARTITION sub-expressions are exercised via the recursive fuzzChildrenAndUpdatePointers(*alter_cmd) below.
                 if (fuzz_rand() % 20 == 0)
                     alter_cmd->if_exists = !alter_cmd->if_exists;
                 break;
@@ -10341,14 +10341,14 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                         fuzzRefreshStrategy(*strategy, false);
                 break;
             /// MODIFY_QUERY: the new SELECT body is an owned child, so the recursive
-            /// fuzz(alter_cmd->children) at the end of this branch mutates it directly.
+            /// fuzzChildrenAndUpdatePointers(*alter_cmd) at the end of this branch mutates it directly.
             /// case ASTAlterCommand::FETCH_PARTITION:
             /// Do not flip `part` here: FETCH PARTITION and FETCH PART parse different payloads
             /// (ASTPartition vs string part name), so toggling the flag breaks reparse.
             /// break;
             default: break;
         }
-        fuzz(alter_cmd->children);
+        fuzzChildrenAndUpdatePointers(*alter_cmd);
     }
     else if (auto * optimize_query = typeid_cast<ASTOptimizeQuery *>(ast.get()))
     {
@@ -10501,7 +10501,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     else if (auto * wdef = typeid_cast<ASTWindowDefinition *>(ast.get()))
     {
         fuzzWindowDefinition(*wdef);
-        fuzz(wdef->children);
+        fuzzChildrenAndUpdatePointers(*wdef);
     }
     else if (auto * with_elem = typeid_cast<ASTWithElement *>(ast.get()))
     {
@@ -11053,7 +11053,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (fuzz_rand() % 20 == 0)
             constraint->type = (constraint->type == ASTConstraintDeclaration::Type::CHECK) ? ASTConstraintDeclaration::Type::ASSUME
                                                                                            : ASTConstraintDeclaration::Type::CHECK;
-        fuzz(constraint->children);
+        fuzzChildrenAndUpdatePointers(*constraint);
     }
     else if (auto * hypo_object = typeid_cast<ASTHypotheticalObjectQuery *>(ast.get()))
     {
@@ -11192,7 +11192,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 partition->all = true;
             }
         }
-        fuzz(partition->children);
+        fuzzChildrenAndUpdatePointers(*partition);
     }
     else if (auto * dict = typeid_cast<ASTDictionary *>(ast.get()))
     {
@@ -11589,7 +11589,7 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     }
     else
     {
-        fuzz(ast->children);
+        fuzzChildrenAndUpdatePointers(*ast);
     }
 
     /// `dynamic_cast`: `ASTQueryWithOutput` is a base class. `INTO OUTFILE` is valid only on the outermost
