@@ -74,6 +74,7 @@ extern const int LOGICAL_ERROR;
 extern const int METADATA_MISMATCH;
 extern const int NOT_IMPLEMENTED;
 extern const int SUPPORT_IS_DISABLED;
+extern const int TOO_DEEP_RECURSION;
 }
 
 namespace FailPoints
@@ -695,10 +696,18 @@ std::vector<String> expandPaths(
         }
         const size_t files_before = result.size();
         RelativePathsWithMetadata children;
-        object_storage->listObjects(resolver.resolve(IcebergPathFromMetadata::deserialize(raw)), children, /* max_keys */ 0);
+        const String directory_key = resolver.resolve(IcebergPathFromMetadata::deserialize(raw));
+        object_storage->listObjects(directory_key, children, /* max_keys */ 0);
         for (const auto & child : children)
         {
-            if (!endsWithParquet(child->relative_path) || hasHiddenPathComponent(child->relative_path))
+            if (!endsWithParquet(child->relative_path))
+                continue;
+            /// Hidden files and directories are skipped below the expanded directory only: the table location, its storage
+            /// prefix and the directory itself are given, and may have a hidden component, such as `.warehouse`.
+            if (!child->relative_path.starts_with(directory_key))
+                throw Exception(ErrorCodes::LOGICAL_ERROR,
+                    "add_files: the listed object '{}' is not below the expanded directory '{}'", child->relative_path, directory_key);
+            if (hasHiddenPathComponent(child->relative_path.substr(directory_key.size())))
                 continue;
             /// Listed keys are storage paths; convert to the metadata (location-prefixed) form
             /// that native writes register in manifests.
@@ -881,7 +890,8 @@ struct ParquetSchemaInfo
     bool has_field_ids = false;
 };
 
-ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metadata, const String & registration_path)
+ParquetSchemaInfo inspectParquetSchema(
+    const Parquet::parq::FileMetaData & metadata, const String & registration_path, UInt64 max_parser_depth)
 {
     using Parquet::parq::ConvertedType;
     using Parquet::parq::FieldRepetitionType;
@@ -892,8 +902,15 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
         return info;
 
     size_t pos = 1;
-    std::function<ParquetSchemaNode()> walk = [&]() -> ParquetSchemaNode
+    /// The schema is untrusted, so its depth is bounded like in the parquet reader: the recursions over the tree built
+    /// here, and its destruction, are bounded with it.
+    std::function<ParquetSchemaNode(size_t)> walk = [&](size_t depth) -> ParquetSchemaNode
     {
+        if (max_parser_depth != 0 && depth > max_parser_depth)
+            throw Exception(ErrorCodes::TOO_DEEP_RECURSION,
+                "add_files: the parquet schema of {} is nested deeper than the limit ({}). It can be raised with the setting "
+                "'max_parser_depth', but a very deeply nested schema is rarely intentional",
+                registration_path, max_parser_depth);
         if (pos >= schema.size())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is malformed", registration_path);
         const auto & element = schema[pos++];
@@ -919,7 +936,7 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
         {
             node.children.reserve(children);
             for (Int32 i = 0; i < children; ++i)
-                node.children.push_back(walk());
+                node.children.push_back(walk(depth + 1));
             return node;
         }
         node.leaf_index = info.leaf_field_ids.size();
@@ -930,7 +947,7 @@ ParquetSchemaInfo inspectParquetSchema(const Parquet::parq::FileMetaData & metad
     const Int32 top_level_count = schema[0].__isset.num_children ? schema[0].num_children : 0;
     for (Int32 i = 0; i < top_level_count; ++i)
     {
-        info.root.children.push_back(walk());
+        info.root.children.push_back(walk(/* depth */ 1));
     }
 
     /// A reader finds a column by name, and the parquet reader names a nested column by its dotted path, so two columns
@@ -1268,7 +1285,7 @@ AnalyzedFile analyzeFile(
     /// tree below, and are registered without bounds.
     std::unordered_set<Int32> columns_with_bounds;
     const auto & leaf_columns = footer->columns();
-    const auto schema_info = inspectParquetSchema(footer->metadata(), registration_path);
+    const auto schema_info = inspectParquetSchema(footer->metadata(), registration_path, format_settings.max_parser_depth);
     if (schema_info.leaf_field_ids.size() != leaf_columns.size())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "add_files: the parquet schema of {} is inconsistent", registration_path);
     for (const auto & descriptor : leaf_columns)
@@ -1710,11 +1727,14 @@ String partitionKeyToString(const std::vector<Field> & values)
 /// Collect the paths of all data files live in the current snapshot, for duplicate detection.
 /// The storage identities of the live data files: a filesystem names `a//b` and `a/b` the same file, an object key is a
 /// byte string, which `IcebergPathResolver::storageIdentity` knows.
+/// `on_progress` is called after each read and every few thousand entries, so that a long walk over a large snapshot can
+/// keep the cleanup lease alive.
 std::unordered_set<String> listLiveDataFiles(
     Poco::JSON::Object::Ptr metadata,
     const IcebergPathResolver & resolver,
     const ObjectStoragePtr & object_storage,
-    const FormatSettings & format_settings)
+    const FormatSettings & format_settings,
+    const std::function<void()> & on_progress)
 {
     std::unordered_set<String> live_paths;
     String manifest_list = getCurrentManifestListPath(metadata);
@@ -1729,6 +1749,7 @@ std::unordered_set<String> listLiveDataFiles(
     };
 
     auto manifest_list_reader = read_avro(manifest_list);
+    on_progress();
     for (size_t i = 0; i < manifest_list_reader.rows(); ++i)
     {
         /// Only data manifests (content == 0) hold data files. The manifest list of format version 1 has no
@@ -1738,8 +1759,11 @@ std::unordered_set<String> listLiveDataFiles(
             continue;
         String manifest_path = manifest_list_reader.getValueFromRowByName(i, Iceberg::f_manifest_path).safeGet<String>();
         auto manifest_reader = read_avro(manifest_path);
+        on_progress();
         for (size_t j = 0; j < manifest_reader.rows(); ++j)
         {
+            if (j % 4096 == 4095)
+                on_progress();
             auto entry = manifest_reader.getParsedManifestFileEntry(j);
             if (entry->status != ManifestEntryStatus::DELETED)
             {
@@ -2178,7 +2202,8 @@ AddFilesResult addFiles(
     {
         if (!check_duplicate_files)
             return;
-        auto live_files = listLiveDataFiles(metadata, resolver, object_storage, format_settings);
+        /// The walk over the snapshot is inside the interval that the lease protects, and may be long on a large table.
+        auto live_files = listLiveDataFiles(metadata, resolver, object_storage, format_settings, [&] { cleanup_lease.renew(); });
         for (const auto & file : analyzed_files)
         {
             if (live_files.contains(resolver.storageIdentity(IcebergPathFromMetadata::deserialize(file.registration_path))))
@@ -2239,6 +2264,7 @@ AddFilesResult addFiles(
             /// Write one manifest per partition tuple.
             for (const auto & [key, group] : groups)
             {
+                cleanup_lease.renew();
                 Manifest manifest(
                     filename_generator.generateManifestEntryName(),
                     FileContentType::DATA,
