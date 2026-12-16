@@ -38,7 +38,6 @@
 #include <cstdint>
 #include <cstring>
 #include <memory>
-#include <base/sanitizer_defs.h>
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #define USE_MD5_AARCH64_ASIMD 1
@@ -116,7 +115,7 @@ public:
         if (!isStringOrFixedString(arguments[0]) && !isIPv6(arguments[0])) [[unlikely]]
             throw Exception(
                 ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument of function {}", arguments[0]->getName(), getName());
-        return make_intrusive<DataTypeFixedString>(MD5_DIGEST_LEN);
+        return std::make_shared<DataTypeFixedString>(MD5_DIGEST_LEN);
     }
 };
 
@@ -408,8 +407,8 @@ DECLARE_MD5_TARGET_CODE(
     /// Batch process ColumnString data using multi-buffer MD5.
     template <typename Ops>
     static void md5BatchColumnString(
-        ColumnString::CharsView data,
-        ColumnString::OffsetsView offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnFixedString::Chars & chars_to,
         size_t input_rows_count)
     {
@@ -524,9 +523,8 @@ struct ScalarMD5Ops
     };
     static constexpr size_t lanes = 2;
 
-    static inline Vec NO_SANITIZE_UNSIGNED_OVERFLOW add(Vec a, Vec b)
+    static inline Vec add(Vec a, Vec b)
     {
-        /// MD5 is defined over addition modulo 2^32.
         return {a.v[0] + b.v[0], a.v[1] + b.v[1]};
     }
     static inline Vec set1(uint32_t val)

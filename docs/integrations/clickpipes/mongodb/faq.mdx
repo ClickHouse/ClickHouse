@@ -84,7 +84,15 @@ Yes, MongoDB ClickPipe supports Amazon DocumentDB 5.0. See [Amazon DocumentDB so
 
 ### Does MongoDB ClickPipe support PrivateLink? {#privatelink-support}
 
-Yes, for MongoDB clusters hosted on AWS (MongoDB Atlas, Amazon DocumentDB, and self-hosted MongoDB on AWS). Follow the [AWS PrivateLink setup guide for MongoDB ClickPipes](/resources/support-center/knowledge-base/cloud-services/aws-privatelink-setup-for-mongodb-clickpipes) for instructions.
+We support PrivateLink for MongoDB (and DocumentDB) cluster in AWS only. 
+
+Note that unlike single-node relational database, MongoDB client requires successful replica set discovery to be able to respect the configured `ReadPreference`. This requires setting up PrivateLink with all the nodes in the cluster so the MongoDB client can successfully establish replica set connection, as well as redirect to another node when the connected node goes down.
+
+If you prefer to connect to a single node in your cluster, you can skip replica set discovery by specifying `/?directConnection=true` in the connection string during ClickPipes setup. The PrivateLink setup in this case will be similar to a single-node relational database, and is the simplest option for PrivateLink support.
+
+For replica set connection, you can set up PrivateLink for MongoDB with either VPC Resource or VPC Endpoint Service. If you go with VPC Resource, you would need to create a `GROUP` resource configuration, plus a `CHILD` resource configuration for each node in the cluster. If you go with VPC Endpoint Service, you would need to create a separate Endpoint Service (and a separate NLB) for each node in the cluster. 
+
+See the [AWS PrivateLink](/integrations/clickpipes/networking/aws-privatelink) documentation for more details. Please reach out to ClickHouse support for assistance.
 
 ### Why is the `_peerdb_raw_mirror_*` table so large, and how do I limit it? {#raw-mirror-table-retention}
 

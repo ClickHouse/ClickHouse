@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -11,7 +10,7 @@ namespace DB
 class ParserOnCluster : public IParserBase
 {
 public:
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
+    [[nodiscard]] std::map<String, Documentation> getDocumentation() const override;
 
 protected:
     [[nodiscard]] const char * getName() const override { return "ON CLUSTER clause"; }

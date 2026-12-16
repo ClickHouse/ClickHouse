@@ -4,12 +4,6 @@
 #include <Functions/GatherUtils/ArraySourceVisitor.h>
 #include <Functions/GatherUtils/ArraySinkVisitor.h>
 #include <Functions/GatherUtils/ValueSourceVisitor.h>
-#include <Common/Exception.h>
-#include <Common/typeid_cast.h>
-#include <base/defines.h>
-#include <base/demangle.h>
-
-#include <typeinfo>
 
 
 namespace DB
@@ -139,17 +133,6 @@ struct ArraySourcePairSelector
     }
 };
 
-/// The sources are not the ones of the type of the sink.
-[[noreturn]] inline NO_INLINE void throwUnexpectedSources(
-    const std::type_info & selector, const std::type_info & expected_array_source, const std::type_info & expected_value_source,
-    const IArraySource & array_source, const IValueSource & value_source)
-{
-    throw Exception(ErrorCodes::LOGICAL_ERROR,
-        "{} expected {} and {}, or the constant sources of these types, but got {} and {}",
-        demangle(selector.name()), demangle(expected_array_source.name()), demangle(expected_value_source.name()),
-        demangle(typeid(array_source).name()), demangle(typeid(value_source).name()));
-}
-
 template <typename Base>
 struct ArrayAndValueSourceSelectorBySink : public ArraySinkSelector<ArrayAndValueSourceSelectorBySink<Base>>
 {
@@ -160,29 +143,37 @@ struct ArrayAndValueSourceSelectorBySink : public ArraySinkSelector<ArrayAndValu
         using ArraySource = typename SinkType::CompatibleArraySource;
         using ValueSource = typename SinkType::CompatibleValueSource;
 
-        const bool is_array_const = array_source.isConst();
-        const bool is_value_const = value_source.isConst();
+        auto check_type = [] (auto source_ptr)
+        {
+            if (source_ptr == nullptr)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "{} expected {} or {} or {} or {} but got {}",
+                                demangle(typeid(Base).name()),
+                                demangle(typeid(typename SinkType::CompatibleArraySource).name()),
+                                demangle(typeid(ConstSource<typename SinkType::CompatibleArraySource>).name()),
+                                demangle(typeid(typename SinkType::CompatibleValueSource).name()),
+                                demangle(typeid(ConstSource<typename SinkType::CompatibleValueSource>).name()),
+                                demangle(typeid(*source_ptr).name()));
+        };
+        auto check_type_and_call_concat = [& sink, & check_type, & args ...] (auto array_source_ptr, auto value_source_ptr)
+        {
+            check_type(array_source_ptr);
+            check_type(value_source_ptr);
 
-        /// A constant source is derived from the source of a full column.
-        ArraySource * array = is_array_const
-            ? typeid_cast<ConstSource<ArraySource> *>(&array_source)
-            : typeid_cast<ArraySource *>(&array_source);
-        ValueSource * value = is_value_const
-            ? typeid_cast<ConstSource<ValueSource> *>(&value_source)
-            : typeid_cast<ValueSource *>(&value_source);
+            Base::selectArrayAndValueSourceBySink(*array_source_ptr, *value_source_ptr, sink, args ...);
+        };
 
-        if (!array || !value)
-            throwUnexpectedSources(typeid(Base), typeid(ArraySource), typeid(ValueSource), array_source, value_source);
-
-        if (is_array_const && is_value_const)
-            Base::selectArrayAndValueSourceBySink(
-                static_cast<ConstSource<ArraySource> &>(*array), static_cast<ConstSource<ValueSource> &>(*value), sink, args ...);
-        else if (is_array_const)
-            Base::selectArrayAndValueSourceBySink(static_cast<ConstSource<ArraySource> &>(*array), *value, sink, args ...);
-        else if (is_value_const)
-            Base::selectArrayAndValueSourceBySink(*array, static_cast<ConstSource<ValueSource> &>(*value), sink, args ...);
+        if (array_source.isConst() && value_source.isConst())
+            check_type_and_call_concat(typeid_cast<ConstSource<ArraySource> *>(&array_source),
+                                   typeid_cast<ConstSource<ValueSource> *>(&value_source));
+        else if (array_source.isConst())
+            check_type_and_call_concat(typeid_cast<ConstSource<ArraySource> *>(&array_source),
+                                   typeid_cast<ValueSource *>(&value_source));
+        else if (value_source.isConst())
+            check_type_and_call_concat(typeid_cast<ArraySource *>(&array_source),
+                                   typeid_cast<ConstSource<ValueSource> *>(&value_source));
         else
-            Base::selectArrayAndValueSourceBySink(*array, *value, sink, args ...);
+            check_type_and_call_concat(typeid_cast<ArraySource *>(&array_source),
+                                   typeid_cast<ValueSource *>(&value_source));
     }
 };
 

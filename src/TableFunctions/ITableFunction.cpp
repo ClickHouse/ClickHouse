@@ -3,6 +3,7 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/TableFunctionNode.h>
 #include <TableFunctions/ITableFunction.h>
+#include <Storages/StorageAlias.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageTableFunction.h>
 #include <Access/Common/AccessFlags.h>
@@ -26,6 +27,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
+    extern const int ACCESS_DENIED;
 }
 
 const char * ITableFunction::getNonClusteredStorageEngineName() const
@@ -62,6 +64,15 @@ void ITableFunction::checkCreateTemporaryTableAccess(ContextPtr context, bool is
     auto table_function_properties = TableFunctionFactory::instance().tryGetProperties(getName());
     if (is_insert_query || !(table_function_properties && table_function_properties->allow_readonly))
         context->checkAccess(AccessType::CREATE_TEMPORARY_TABLE);
+}
+
+void ITableFunction::checkSourceStorageAccess(
+    const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const
+{
+    if (const auto * alias = storage ? storage->as<StorageAlias>() : nullptr;
+        alias && !alias->isTargetTableGranted(context, access_type, {}))
+        throw Exception(
+            ErrorCodes::ACCESS_DENIED, "Not enough privileges to access the table that {} points to", table_id.getNameForLogs());
 }
 
 void ITableFunction::checkEngineAccess(ContextPtr context) const
@@ -111,11 +122,11 @@ StoragePtr ITableFunction::execute(const ASTPtr & ast_function, ContextPtr conte
     auto context_to_use = use_global_context ? context->getGlobalContext() : context;
 
     StoragePtr storage;
-    if (!isTableDefinition(cached_columns))
+    if (cached_columns.empty())
     {
         storage = executeImpl(ast_function, context, table_name, std::move(cached_columns), is_insert_query);
     }
-    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context_to_use, is_insert_query))
+    else if (hasStaticStructure() && cached_columns == getActualTableStructure(context, is_insert_query))
     {
         storage = executeImpl(ast_function, context_to_use, table_name, std::move(cached_columns), is_insert_query);
     }
@@ -262,15 +273,6 @@ std::pair<String, String> getSourceAccessSubjects(AccessTypeObjects::Source sour
         return {uri, escapeGlobCharacters(uri)};
     }
 
-    /// An Arrow Flight endpoint is the gRPC target `host:port`, used as written. gRPC decodes `%` escapes and ends the host at
-    /// `?`, so only the characters of a host name, an IP address and a port give a subject.
-    if (source == AccessTypeObjects::Source::ARROW_FLIGHT)
-    {
-        if (!std::ranges::all_of(uri, [](char c) { return isAlphaNumericASCII(c) || std::string_view("-._:[]").contains(c); }))
-            return {};
-        return {uri, uri};
-    }
-
     /// A fragment is never part of the accessed location.
     if (uri.contains('#'))
         return {};
@@ -352,9 +354,8 @@ void ITableFunction::appendNamedArgumentIndexes(
         if (is_wrapper(arguments[i]->as<FunctionNode>()))
             result.push_back(i);
 
-    for (size_t i = arguments.size(); i > 0;)
+    for (size_t i = arguments.size(); i-- > 0;)
     {
-        --i;
         const auto * function_node = arguments[i]->as<FunctionNode>();
         if (!function_node)
             break;

@@ -16,8 +16,6 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
-#include <WindowFunctions/WindowFunctionFactory.h>
-
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/HashUtils.h>
@@ -73,7 +71,7 @@ std::optional<FilterAnalysisResult> analyzeFilter(
     const QueryTreeNodePtr & filter_expression_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     FilterAnalysisResult result;
@@ -126,7 +124,7 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
         }
         else if (function_node)
         {
-            if (!function_node->isOrdinaryCall())
+            if (!function_node->isOrdinaryFunction())
             {
                 /// Non-ordinary functions (window, aggregate, lambda) cannot be server constants,
                 /// so it is safe to remove them from GROUP BY. We cannot call getFunctionOrThrow()
@@ -142,6 +140,8 @@ bool canRemoveConstantFromGroupByKey(const ConstantNode & root)
             for (const auto & child : function_node->getArguments())
                 nodes.push(child.get());
         }
+        // else
+        //     return false;
     }
 
     return true;
@@ -154,7 +154,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
     const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto & query_node = query_tree->as<QueryNode &>();
@@ -315,7 +315,7 @@ std::optional<AggregationAnalysisResult> analyzeAggregation(
       * With set number, which is used as an additional key at the stage of merging aggregating data.
       */
     if (query_node.isGroupByWithRollup() || query_node.isGroupByWithCube() || query_node.isGroupByWithGroupingSets())
-        available_columns_after_aggregation.emplace_back(nullptr, make_intrusive<DataTypeUInt64>(), "__grouping_set");
+        available_columns_after_aggregation.emplace_back(nullptr, std::make_shared<DataTypeUInt64>(), "__grouping_set");
 
     /// Only aggregation keys and aggregates are available for next steps after GROUP BY step
     auto aggregate_step = std::make_unique<ActionsChainStep>(before_aggregation_actions,
@@ -340,7 +340,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
     const QueryTreeNodePtr & query_tree,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto window_function_nodes = collectWindowFunctionNodes(query_tree);
@@ -432,29 +432,18 @@ std::optional<WindowAnalysisResult> analyzeWindow(
                 }
             }
 
-            if (!types_changed)
-                continue;
-
-            if (window_function.general_function)
-            {
-                window_function.general_function = WindowFunctionFactory::instance().get(
-                    window_function.getFunctionName(),
-                    NullsAction::EMPTY,
-                    actual_argument_types,
-                    window_function.function_parameters);
-            }
-            else
+            if (types_changed)
             {
                 AggregateFunctionProperties properties;
-                window_function.aggregate_function = AggregateFunctionFactory::instance().get(
-                    window_function.getFunctionName(),
+                auto new_function = AggregateFunctionFactory::instance().get(
+                    window_function.aggregate_function->getName(),
                     NullsAction::EMPTY,
                     actual_argument_types,
                     window_function.function_parameters,
                     properties);
+                window_function.aggregate_function = std::move(new_function);
+                window_function.argument_types = std::move(actual_argument_types);
             }
-
-            window_function.argument_types = std::move(actual_argument_types);
         }
     }
 
@@ -462,7 +451,7 @@ std::optional<WindowAnalysisResult> analyzeWindow(
 
     for (auto & window_description : window_descriptions)
         for (auto & window_function : window_description.window_functions)
-            window_functions_additional_columns.emplace_back(nullptr, window_function.getResultType(), window_function.column_name);
+            window_functions_additional_columns.emplace_back(nullptr, window_function.aggregate_function->getResultType(), window_function.column_name);
 
     auto before_window_step = std::make_unique<ActionsChainStep>(before_window_actions,
         true /*use_actions_nodes_as_output_columns*/,
@@ -484,7 +473,7 @@ ProjectionAnalysisResult analyzeProjection(
     const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto [projection_actions_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
@@ -545,7 +534,7 @@ SortAnalysisResult analyzeSort(
     const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto before_sort_actions = std::make_shared<ActionsAndProjectInputsFlag>();
@@ -666,7 +655,7 @@ LimitByAnalysisResult analyzeLimitBy(const QueryNode & query_node,
     const ColumnsWithTypeAndName & input_columns,
     const PlannerContextPtr & planner_context,
     const NameSet & required_output_nodes_names,
-    const ColumnNodePtrWithLocalHashSet & correlated_columns_set,
+    const ColumnNodePtrWithHashSet & correlated_columns_set,
     ActionsChain & actions_chain)
 {
     auto [before_limit_by_actions_dag, correlated_subtrees] = buildActionsDAGFromExpressionNode(
