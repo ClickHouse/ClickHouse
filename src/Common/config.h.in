@@ -4,7 +4,6 @@
 
 #cmakedefine01 USE_ARROWFLIGHT
 #cmakedefine01 CLICKHOUSE_CLOUD
-#cmakedefine01 USE_SIMDUTF
 #cmakedefine01 USE_GPU
 #cmakedefine01 USE_SSL
 #cmakedefine01 USE_OPENSSL_FIPS
@@ -28,9 +27,7 @@
 #cmakedefine01 USE_JEMALLOC
 #cmakedefine01 USE_H3
 #cmakedefine01 USE_S2_GEOMETRY
-#cmakedefine01 USE_WAGYU
 #cmakedefine01 USE_FASTOPS
-#cmakedefine01 USE_SQIDS
 #cmakedefine01 USE_BECH32
 #cmakedefine01 USE_IDNA
 #cmakedefine01 USE_NLP
@@ -41,11 +38,11 @@
 #cmakedefine01 USE_LIBURING
 #cmakedefine01 USE_SILK
 #cmakedefine01 USE_AVRO
-#cmakedefine01 USE_CAPNP
 #cmakedefine01 USE_PARQUET
 #cmakedefine01 USE_ORC
 #cmakedefine01 USE_ARROW
 #cmakedefine01 USE_PROTOBUF
+#cmakedefine01 USE_SUBSTRAIT
 #cmakedefine01 USE_MSGPACK
 #cmakedefine01 USE_ICU
 #cmakedefine01 USE_MYSQL

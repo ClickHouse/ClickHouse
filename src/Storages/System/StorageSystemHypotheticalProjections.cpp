@@ -19,7 +19,7 @@ namespace DB
 
 ColumnsDescription StorageSystemHypotheticalProjections::getColumnsDescription()
 {
-    auto projection_type_datatype = std::make_shared<DataTypeEnum8>(
+    auto projection_type_datatype = make_intrusive<DataTypeEnum8>(
         DataTypeEnum8::Values
         {
             {"Normal",    static_cast<UInt8>(ProjectionDescription::Type::Normal)},
@@ -28,14 +28,14 @@ ColumnsDescription StorageSystemHypotheticalProjections::getColumnsDescription()
 
     return ColumnsDescription
     {
-        {"database", std::make_shared<DataTypeString>(), "Database name"},
-        {"table",    std::make_shared<DataTypeString>(), "Table name"},
-        {"name",     std::make_shared<DataTypeString>(), "Projection name"},
+        {"database", make_intrusive<DataTypeString>(), "Database name"},
+        {"table",    make_intrusive<DataTypeString>(), "Table name"},
+        {"name",     make_intrusive<DataTypeString>(), "Projection name"},
         {"type",     std::move(projection_type_datatype), "Projection type"},
-        {"sorting_key", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "Projection sorting key"},
-        {"query",    std::make_shared<DataTypeString>(), "Projection SELECT query, empty for the INDEX ... TYPE ... form"},
-        {"definition", std::make_shared<DataTypeString>(), "Full projection declaration as written"},
-        {"settings", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()),
+        {"sorting_key", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Projection sorting key"},
+        {"query",    make_intrusive<DataTypeString>(), "Projection SELECT query, empty for the INDEX ... TYPE ... form"},
+        {"definition", make_intrusive<DataTypeString>(), "Full projection declaration as written"},
+        {"settings", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()),
                      "Projection settings from WITH SETTINGS"},
     };
 }

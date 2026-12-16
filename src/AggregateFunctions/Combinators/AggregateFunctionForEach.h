@@ -155,7 +155,7 @@ public:
 
     static DataTypePtr createResultType(AggregateFunctionPtr nested_)
     {
-        return std::make_shared<DataTypeArray>(nested_->getResultType());
+        return make_intrusive<DataTypeArray>(nested_->getResultType());
     }
 
     bool isVersioned() const override
