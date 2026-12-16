@@ -1519,7 +1519,6 @@ namespace
             struct stat file_stat{};
             for (const auto & path : paths_)
             {
-                /// In `break` mode the lookup stops, and the schema is read from a file as if nothing was cached.
                 if (query_status && !query_status->checkTimeLimit())
                     return std::nullopt;
 
