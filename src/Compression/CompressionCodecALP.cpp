@@ -1468,6 +1468,26 @@ private:
     }
 };
 
+template <FLOAT T>
+UInt32 compressDataForType(CompressionCodecALP::Variant variant, const char * source, UInt32 source_size, char * dest, bool & is_rd)
+{
+    using Variant = CompressionCodecALP::Variant;
+
+    if (variant == Variant::STD)
+        return ALPCodecEncoder<T>().encode(source, source_size, dest);
+
+    if (variant == Variant::DEFAULT || variant == Variant::AUTO)
+    {
+        if (UInt32 dest_size = 0; ALPCodecEncoder<T>().tryEncodeWithAuto(source, source_size, dest, dest_size))
+            return dest_size;
+    }
+    else if (variant != Variant::RD)
+        throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported variant {}", variant);
+
+    is_rd = true;
+    return ALPRDCodecEncoder<T>().encode(source, source_size, dest);
+}
+
 }
 
 CompressionCodecALP::CompressionCodecALP(UInt8 float_width_, Variant variant_)
@@ -1527,42 +1547,12 @@ UInt32 CompressionCodecALP::doCompressData(const char * source, UInt32 source_si
     dest += sizeof(UInt16);
 
     UInt32 dest_size = 0;
-    bool is_rd = variant == Variant::RD;
+    bool is_rd = false;
 
     if (float_width == sizeof(Float32))
-    {
-        if (variant == Variant::DEFAULT || variant == Variant::AUTO)
-        {
-            if (const bool encoded = ALPCodecEncoder<Float32>().tryEncodeWithAuto(source, source_size, dest, dest_size); !encoded)
-            {
-                dest_size = ALPRDCodecEncoder<Float32>().encode(source, source_size, dest);
-                is_rd = true;
-            }
-        }
-        else if (variant == Variant::STD)
-            dest_size = ALPCodecEncoder<Float32>().encode(source, source_size, dest);
-        else if (variant == Variant::RD)
-            dest_size = ALPRDCodecEncoder<Float32>().encode(source, source_size, dest);
-        else
-            throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported variant {}", variant);
-    }
+        dest_size = compressDataForType<Float32>(variant, source, source_size, dest, is_rd);
     else if (float_width == sizeof(Float64))
-    {
-        if (variant == Variant::DEFAULT || variant == Variant::AUTO)
-        {
-            if (const bool encoded = ALPCodecEncoder<Float64>().tryEncodeWithAuto(source, source_size, dest, dest_size); !encoded)
-            {
-                dest_size = ALPRDCodecEncoder<Float64>().encode(source, source_size, dest);
-                is_rd = true;
-            }
-        }
-        else if (variant == Variant::STD)
-            dest_size = ALPCodecEncoder<Float64>().encode(source, source_size, dest);
-        else if (variant == Variant::RD)
-            dest_size = ALPRDCodecEncoder<Float64>().encode(source, source_size, dest);
-        else
-            throw Exception(ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported variant {}", variant);
-    }
+        dest_size = compressDataForType<Float64>(variant, source, source_size, dest, is_rd);
     else
         throw Exception(
             ErrorCodes::CANNOT_COMPRESS, "Cannot compress with codec ALP, unsupported float width {}", static_cast<size_t>(float_width));
