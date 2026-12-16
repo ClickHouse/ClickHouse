@@ -303,6 +303,10 @@ public:
     /// only when `canPreserveLeftBlockOrder` is true.
     virtual void keepLeftPipelineInOrder() {}
 
+    /// Lets `joinBlock` emit left-block rows out of order. Called while the pipeline is built, for a join that
+    /// `keepLeftPipelineInOrder` did not pin.
+    virtual void allowLeftRowsReordering() { }
+
     /// Called after all build streams finish adding the right blocks. When `JoinBuildCoordinatorTransform` runs the build
     /// steps (see `hasBuildSteps`), it is called after the last one. A join can finish its build here: a join with build
     /// steps and one build stream runs its steps itself, and `GraceHashJoin` builds the bucket that it keeps in memory.

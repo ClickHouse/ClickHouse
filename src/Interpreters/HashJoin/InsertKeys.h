@@ -268,6 +268,8 @@ BuildResult HashJoinTable::insert(
     absl::FunctionRef<void(size_t, bool)> add_bytes,
     absl::FunctionRef<bool(size_t)> reserve_arena)
 {
+    /// Rehashing a bucket invalidates the cell pointers cached by `freezeForProbing`.
+    chassert(amac_support == AmacSupport::Unsupported, "insert must not run after freezeForProbing");
     return dispatchType([&]<Type TYPE>() { return insertTyped<TYPE, Maps>(settings, rows, arena(stream), add_bytes, reserve_arena); });
 }
 

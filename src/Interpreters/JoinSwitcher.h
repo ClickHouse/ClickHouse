@@ -89,6 +89,7 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
+    void allowLeftRowsReordering() override { join->allowLeftRowsReordering(); }
 
     /// Finishes the build of the join, then switches to `MergeJoin` if the built `HashJoin` is over the limits.
     void onBuildPhaseFinish() override;
