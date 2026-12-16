@@ -1,3 +1,4 @@
+#include <base/clickhouseGetEnv.h>
 #include <base/safeExit.h>
 #include <base/pathToString.h>
 #include <Client.h>
@@ -263,7 +264,7 @@ void Client::initialize(Poco::Util::Application & self)
     /// (see getUserHomePath), and without it the default config lookup below never fires there.
     home_path = pathFromString(getUserHomePath());
 
-    const char * env_host = getenv("CLICKHOUSE_HOST"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_host = clickhouseGetEnv("CLICKHOUSE_HOST");
 
     std::optional<std::string> config_path;
     if (config().has("config-file"))
@@ -359,11 +360,11 @@ void Client::initialize(Poco::Util::Application & self)
       * may be statically allocated, and can be modified by a subsequent call to getenv(), putenv(3), setenv(3), or unsetenv(3).
       */
 
-    const char * env_user = getenv("CLICKHOUSE_USER"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_user = clickhouseGetEnv("CLICKHOUSE_USER");
     if (env_user && !config().has("user"))
         config().setString("user", env_user);
 
-    const char * env_password = getenv("CLICKHOUSE_PASSWORD"); // NOLINT(concurrency-mt-unsafe)
+    const char * env_password = clickhouseGetEnv("CLICKHOUSE_PASSWORD");
     if (env_password && !config().has("password"))
         config().setString("password", env_password);
 

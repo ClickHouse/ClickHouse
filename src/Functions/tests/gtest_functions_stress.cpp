@@ -2411,7 +2411,7 @@ TEST(FunctionsStress, stress)
 
     /// Set up console logging so that LOG_ERROR output is visible in the test log.
     /// Without this, the root logger has a nullptr channel and all messages are silently discarded.
-    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+    Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
     Poco::Logger::root().setChannel(channel);
     Poco::Logger::root().setLevel("information");
 
