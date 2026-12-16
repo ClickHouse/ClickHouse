@@ -47,7 +47,6 @@
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
-#include <Storages/StorageDummy.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageValues.h>
@@ -242,16 +241,18 @@ struct DestinationExpressions
 };
 
 DestinationExpressions buildDestinationExpressions(
-    const ASTPtr & expression_list, const StorageSnapshotPtr & destination_snapshot, const ContextPtr & context)
+    const ASTPtr & expression_list,
+    const StoragePtr & destination,
+    const TableLockHolder & destination_lock,
+    const StorageSnapshotPtr & destination_snapshot,
+    const ContextPtr & context)
 {
     auto execution_context = Context::createCopy(context);
     /// Column defaults are stored SQL: read table names in them as written.
     execution_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(expression_list, execution_context);
 
-    auto storage = std::make_shared<StorageDummy>(
-        destination_snapshot->storage.getStorageID(), destination_snapshot->metadata->getColumns(), destination_snapshot);
-    auto table = std::make_shared<TableNode>(storage, execution_context);
+    auto table = std::make_shared<TableNode>(destination, destination_lock, destination_snapshot);
     QueryAnalyzer(false).resolve(expression, table, execution_context);
 
     auto global_planner_context = std::make_shared<GlobalPlannerContext>(nullptr, nullptr, nullptr, FiltersForTableExpressionMap{});
@@ -674,7 +675,7 @@ void StorageBuffer::read(
             std::optional<DestinationExpressions> served;
             if (!served_names.empty())
             {
-                served = buildDestinationExpressions(served_expressions, destination_snapshot, local_context);
+                served = buildDestinationExpressions(served_expressions, destination, destination_lock, destination_snapshot, local_context);
                 columns_to_keep.insert(columns_to_keep.end(), served_names.begin(), served_names.end());
                 for (const auto & input : served->inputs)
                     if (std::ranges::find(columns_intersection, input.name) == columns_intersection.end())

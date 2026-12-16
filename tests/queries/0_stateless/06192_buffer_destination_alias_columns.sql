@@ -56,3 +56,10 @@ CREATE TABLE buf_dotted (a Int32, `n.null` UInt8) ENGINE = Buffer(currentDatabas
 INSERT INTO dst_dotted VALUES (1), (3);
 SELECT a, `n.null` FROM buf_dotted ORDER BY a;
 SELECT `n.null` FROM buf_dotted ORDER BY `n.null`;
+
+-- A destination table that cannot read subcolumns.
+CREATE TABLE dst_stripe (arr Array(Int32), b UInt64 ALIAS arr.size0) ENGINE = StripeLog;
+CREATE TABLE buf_stripe (arr Array(Int32), b UInt64) ENGINE = Buffer(currentDatabase(), dst_stripe, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO dst_stripe VALUES ([1, 2]);
+SELECT arr, b FROM buf_stripe;
+SELECT b FROM buf_stripe;
