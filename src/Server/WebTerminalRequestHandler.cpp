@@ -102,7 +102,7 @@ String computeWebSocketAccept(const String & key)
 }
 
 /// Validate that Sec-WebSocket-Key is a base64-encoded 16-byte nonce per RFC 6455.
-/// `base64Decode` (via `Poco::Base64Decoder`) throws `DataFormatException` on
+/// `base64Decode` throws `DataFormatException` on
 /// malformed input, so swallow exceptions here and treat any decode failure
 /// as an invalid key. Otherwise a crafted header would escape as a `500`
 /// instead of the deterministic `400` handshake rejection the caller expects.
