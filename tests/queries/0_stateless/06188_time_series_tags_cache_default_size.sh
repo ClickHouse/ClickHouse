@@ -89,6 +89,11 @@ run_local multi_table 1073741824 "
     DROP TABLE t1;
     INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:05', 3), 6.)]);
     SELECT 'after_drop_t1', count() FROM timeSeriesTags(t2);
+
+    CREATE TABLE unrelated_uuid UUID '11111111-2222-3333-4444-555555555555' (x UInt8) ENGINE = Memory;
+    DROP TABLE unrelated_uuid;
+    INSERT INTO t2 (metric_name, tags, samples) VALUES ('m_shared', {'k': '1'}, [(toDateTime64('2026-01-01 00:00:06', 3), 7.)]);
+    SELECT 'after_unrelated_uuid_ddl', count() FROM timeSeriesTags(t2);
 "
 
 echo "--- behavioral deduplication, disable, eviction, explicit 5 GiB, and reset ---"

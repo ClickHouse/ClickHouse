@@ -20,6 +20,7 @@ after_clear_t1	2	1
 after_truncate_t1	1	1
 after_alter_t1	2	1
 after_drop_t1	1
+after_unrelated_uuid_ddl	1
 shared_init=107374182
 shared_attach=107374182
 shared_attach=107374182

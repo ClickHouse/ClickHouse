@@ -5659,20 +5659,6 @@ TimeSeriesTagsDeduplicationCachePtr Context::getOrCreateTimeSeriesTagsDeduplicat
     return shared->time_series_tags_deduplication_cache;
 }
 
-void Context::clearTimeSeriesTagsDeduplicationCache() const
-{
-    TimeSeriesTagsDeduplicationCachePtr cache;
-    {
-        SharedLockGuard lock(shared->mutex);
-        cache = shared->time_series_tags_deduplication_cache;
-    }
-
-    if (cache)
-        cache->clear();
-
-    JemallocCacheArena::purge();
-}
-
 void Context::setUniqueKeyIndexCache(
     [[maybe_unused]] const String & cache_policy,
     [[maybe_unused]] size_t max_cache_size_in_bytes,
@@ -6758,9 +6744,9 @@ void Context::clearCaches() const
     if (shared->delete_bitmap_cache)
         shared->delete_bitmap_cache->clear();
 
-    if (shared->time_series_tags_deduplication_cache)
-        shared->time_series_tags_deduplication_cache->clear();
-
+    /// Intentionally not clearing `time_series_tags_deduplication_cache`: each table handle scopes its keys
+    /// with a fresh monotonic id, so recreated tables never collide with dropped ones and unrelated DDL must
+    /// not invalidate other tables' entries.
     /// Intentionally not clearing the query result cache which is transactionally inconsistent by design.
 }
 

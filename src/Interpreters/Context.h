@@ -1861,7 +1861,6 @@ public:
     ThreadPool & getLoadMarksThreadpool() const;
 
     TimeSeriesTagsDeduplicationCachePtr getOrCreateTimeSeriesTagsDeduplicationCache() const;
-    void clearTimeSeriesTagsDeduplicationCache() const;
 
     /// UNIQUE KEY index cache: ClickHouse-side `CacheBase` adapter
     /// over the RocksDB block cache used by SST-backed UNIQUE KEY indexes.
