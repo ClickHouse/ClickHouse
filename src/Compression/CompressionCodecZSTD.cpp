@@ -26,7 +26,6 @@
 #include <atomic>
 #include <memory>
 #include <mutex>
-#include <utility>
 #include <vector>
 
 namespace CurrentMetrics
@@ -158,32 +157,6 @@ DecompressionContextSlots & decompressionContextSlots()
     return pools[static_cast<size_t>(PerCPU::getCurrentCPU()) % num_pools];
 }
 
-/// The caller blocks the query memory tracker (contexts are not charged to queries) and `MEMORY_LIMIT_EXCEEDED` of the global one.
-ZSTD_DCtx * takeDecompressionContext(DecompressionContextSlots & pool)
-{
-    for (auto & slot : pool.slots)
-    {
-        if (ZSTD_DCtx * ctx = slot.exchange(nullptr, std::memory_order_acquire))
-            return ctx;
-    }
-
-    ZSTD_DCtx * ctx = ZSTD_createDCtx();
-    if (!ctx)
-        throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: failed to create decompression context");
-    return ctx;
-}
-
-void returnDecompressionContext(DecompressionContextSlots & pool, ZSTD_DCtx * ctx)
-{
-    for (auto & slot : pool.slots)
-    {
-        ZSTD_DCtx * expected = nullptr;
-        if (slot.compare_exchange_strong(expected, ctx, std::memory_order_release, std::memory_order_relaxed))
-            return;
-    }
-    ZSTD_freeDCtx(ctx);
-}
-
 constexpr size_t max_frames_to_decompress_at_once = 64;
 
 }
@@ -237,9 +210,34 @@ UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source
     ServerOwnedMemoryScope blocker;
     LockMemoryExceptionInThread lock(VariableContext::Global);
     auto & pool = decompressionContextSlots();
-    ZSTD_DCtx * ctx = takeDecompressionContext(pool);
+
+    ZSTD_DCtx * ctx = nullptr;
+    for (auto & slot : pool.slots)
+    {
+        ctx = slot.exchange(nullptr, std::memory_order_acquire);
+        if (ctx)
+            break;
+    }
+    if (!ctx)
+    {
+        ctx = ZSTD_createDCtx();
+        if (!ctx)
+            throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: failed to create decompression context");
+    }
+
     size_t res = ZSTD_decompressDCtx(ctx, dest, uncompressed_size, source, source_size);
-    returnDecompressionContext(pool, ctx);
+
+    for (auto & slot : pool.slots)
+    {
+        ZSTD_DCtx * expected = nullptr;
+        if (slot.compare_exchange_strong(expected, ctx, std::memory_order_release, std::memory_order_relaxed))
+        {
+            ctx = nullptr;
+            break;
+        }
+    }
+    if (ctx)
+        ZSTD_freeDCtx(ctx);
 
     if (ZSTD_isError(res))
         throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ZSTD-encoded data: {}", std::string(ZSTD_getErrorName(res)));
@@ -249,6 +247,7 @@ UInt32 CompressionCodecZSTD::doDecompressData(const char * source, UInt32 source
 struct ZstdIncrementalDecompressor::Impl
 {
     ZSTD_DCtx * context = nullptr;
+    bool in_progress = false;
     const char * source = nullptr;
     size_t source_size = 0;
     size_t source_pos = 0;
@@ -265,10 +264,11 @@ ZstdIncrementalDecompressor::ZstdIncrementalDecompressor() = default;
 
 ZstdIncrementalDecompressor::~ZstdIncrementalDecompressor()
 {
-    reset();
+    if (impl)
+        ZSTD_freeDCtx(impl->context);
 }
 
-bool ZstdIncrementalDecompressor::inProgress() const { return impl && impl->context; }
+bool ZstdIncrementalDecompressor::inProgress() const { return impl && impl->in_progress; }
 size_t ZstdIncrementalDecompressor::decompressedBytes() const { return impl ? impl->decompressed : 0; }
 const char * ZstdIncrementalDecompressor::remainingSource() const { return impl->source + impl->source_pos; }
 size_t ZstdIncrementalDecompressor::remainingSourceSize() const { return impl->source_size - impl->source_pos; }
@@ -288,9 +288,7 @@ void ZstdIncrementalDecompressor::reset()
     if (impl->decompressed && impl->decompressed < impl->dest_size)
         impl->next_frames_to_decompress_at_once = 1;
 
-    ServerOwnedMemoryScope blocker;
-    LockMemoryExceptionInThread lock(VariableContext::Global);
-    returnDecompressionContext(decompressionContextSlots(), std::exchange(impl->context, nullptr));
+    impl->in_progress = false;
 }
 
 bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size, char * dest, size_t dest_size)
@@ -312,12 +310,14 @@ bool ZstdIncrementalDecompressor::start(const char * source, size_t source_size,
 
     if (!impl)
         impl = std::make_unique<Impl>();
+    if (!impl->context)
     {
-        ServerOwnedMemoryScope blocker;
-        LockMemoryExceptionInThread lock(VariableContext::Global);
-        impl->context = takeDecompressionContext(decompressionContextSlots());
+        impl->context = ZSTD_createDCtx();
+        if (!impl->context)
+            return false;
     }
 
+    impl->in_progress = true;
     impl->source = source;
     impl->source_size = source_size;
     impl->source_pos = 0;

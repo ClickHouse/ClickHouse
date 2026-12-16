@@ -8,7 +8,7 @@ namespace DB
 {
 
 /// Decompresses one ZSTD frame block by block into a contiguous destination, so that a reader that needs only the beginning
-/// of a large compressed block does not decompress the rest. A frame in progress holds a context from the pool of `CompressionCodecZSTD`.
+/// of a large compressed block does not decompress the rest. It creates its own context at the first frame and keeps it for the next ones.
 class ZstdIncrementalDecompressor
 {
 public:
