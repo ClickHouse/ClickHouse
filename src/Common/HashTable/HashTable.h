@@ -1485,7 +1485,7 @@ protected:
         {
             try
             {
-                resize();
+                it = growAndInsertAbsentKey(keyHolderGetKey(key_holder), hash_value);
             }
             catch (...)
             {
@@ -1493,9 +1493,11 @@ protected:
                 keyHolderDiscardKey(key_holder);
                 throw;
             }
-            place_value = placeForAbsentKey(hash_value);
+            inserted = true;
+            return;
         }
-        else if constexpr (robin_hood)
+
+        if constexpr (robin_hood)
         {
             /// The elements that are farther from their optimal positions go first.
             if (!buf[place_value].isZero(*this))
@@ -1507,6 +1509,17 @@ protected:
         inserted = true;
         ++m_size;
         it = &buf[place_value];
+    }
+
+    /// Out of line, so that the probing loops that inline `emplaceAbsentKeyWithImplicitZero` keep the table in a register.
+    Cell * NO_INLINE growAndInsertAbsentKey(Key key, size_t hash_value)
+    {
+        resize();
+        const size_t place_value = placeForAbsentKey(hash_value);
+        new (&buf[place_value]) Cell(key, *this);
+        buf[place_value].setHash(hash_value);
+        ++m_size;
+        return &buf[place_value];
     }
 
     template <typename KeyHolder>
