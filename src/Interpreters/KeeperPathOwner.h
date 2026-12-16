@@ -57,7 +57,8 @@ namespace DB
 /// - by a user who has the `ALTER` grant on an object that uses the path.
 /// A path inside the path of another object is refused, and so is a path that has something else inside.
 /// A path whose nodes this server may not read, because another identity of Keeper has created them,
-/// is a path that an object with an unknown name uses: the `ALTER` grant on everything is required for it.
+/// is a path that an unknown object uses, or a path inside the path of an unknown object: the `ALTER TABLE` and
+/// `ALTER DATABASE` grants on everything are required for it, whatever kind of object it is asked for.
 ///
 /// The check is done before anything is read from the path or written to it, and once more by the object itself,
 /// if it finds out when it creates its nodes that the object already exists: another query could create it in between.

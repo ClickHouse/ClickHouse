@@ -863,16 +863,26 @@ KeeperPathConditions checkAccessToKeeperPath(
 
     const auto access = context->getAccess();
 
+    /// Nothing is known about a path that cannot be read: neither what uses it, nor whether it is inside the path
+    /// of another object, nor of what kind that object is. So it is not refused for being inside another object
+    /// or for being the path of another kind, as a path that can be read is, and the grants on every object
+    /// of both kinds are required instead.
+    if (state.is_unreadable)
+    {
+        if (access->isGranted(AccessType::ALTER_TABLE) && access->isGranted(AccessType::ALTER_DATABASE))
+            return conditions;
+
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "Cannot use the path {} in Keeper for {}: the nodes of this path or above it cannot be read with the identity "
+            "that this server has in Keeper, so what uses the path, or the path of which object it is inside, is not known. "
+            "So the grants ALTER TABLE ON *.* and ALTER DATABASE ON *.* are required",
+            path, object);
+    }
+
     if (owners.empty())
     {
         if (is_database ? access->isGranted(AccessType::ALTER_DATABASE) : access->isGranted(AccessType::ALTER_TABLE))
             return conditions;
-
-        if (state.is_unreadable)
-            throw Exception(ErrorCodes::ACCESS_DENIED,
-                "Cannot use the path {} in Keeper for {}: the nodes of this path cannot be read with the identity "
-                "that this server has in Keeper, so what uses the path is not known. So the grant {} ON *.* is required",
-                path, object, is_database ? "ALTER DATABASE" : "ALTER TABLE");
 
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot use the path {} in Keeper for {}: an object uses this path, and its name is not recorded there: "

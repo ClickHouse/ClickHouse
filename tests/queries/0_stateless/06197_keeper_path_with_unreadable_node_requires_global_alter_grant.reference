@@ -4,6 +4,8 @@
 (ACCESS_DENIED)
 --- the node of the path cannot be read
 (ACCESS_DENIED)
---- with the grant at the global level the path is not refused, and Keeper refuses to create the table there
+--- the grant ALTER TABLE at the global level is not enough: the node that cannot be read can be the path of a database
+(ACCESS_DENIED)
+--- with the grants of both kinds at the global level the path is not refused, and Keeper refuses to create the table there
 (KEEPER_EXCEPTION)
 0
