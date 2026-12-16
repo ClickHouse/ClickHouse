@@ -49,7 +49,10 @@ namespace
 
 void collectFromDAG(const ActionsDAG & actions_dag, UnstableFunctions & res);
 
-void collectFromFunction(const IFunctionBase & function, const ColumnsWithTypeAndName & arguments, UnstableFunctions & res)
+/// `arguments_are_known` tells that `arguments` are the actual arguments of the call. Otherwise (the captured columns
+/// of a `ColumnFunction`) the call has more arguments, which are not known here.
+void collectFromFunction(
+    const IFunctionBase & function, const ColumnsWithTypeAndName & arguments, bool arguments_are_known, UnstableFunctions & res)
 {
     /// For a lambda, name the functions of its body instead of the lambda.
     if (const auto * capture = typeid_cast<const FunctionCapture *>(&function))
@@ -64,7 +67,14 @@ void collectFromFunction(const IFunctionBase & function, const ColumnsWithTypeAn
         return;
     }
 
-    const auto stability = function.getStability(arguments);
+    auto stability = function.getStability(arguments);
+
+    /// `getStability` with empty `arguments` answers for the least stable case of unknown arguments, e.g. a time zone
+    /// dependency for the text of an argument of `concat`. A call that actually has no arguments has no argument that
+    /// could carry a time zone, e.g. `concat()` is always an empty string.
+    if (arguments_are_known && arguments.empty())
+        stability = withoutTimeZoneDependencies(stability);
+
     if (stability == FunctionStability::Stable)
         return;
 
@@ -85,7 +95,7 @@ void collectFromColumn(const IColumn & column, UnstableFunctions & res)
     if (!column_function)
         return;
 
-    collectFromFunction(*column_function->getFunction(), column_function->getCapturedColumns(), res);
+    collectFromFunction(*column_function->getFunction(), column_function->getCapturedColumns(), /*arguments_are_known=*/ false, res);
 
     for (const auto & captured : column_function->getCapturedColumns())
         if (captured.column)
@@ -103,7 +113,7 @@ void collectFromDAG(const ActionsDAG & actions_dag, UnstableFunctions & res)
             for (const auto * child : node.children)
                 arguments.emplace_back(child->column, child->result_type, child->result_name);
 
-            collectFromFunction(*node.function_base, arguments, res);
+            collectFromFunction(*node.function_base, arguments, /*arguments_are_known=*/ true, res);
         }
         else if (node.type == ActionsDAG::ActionType::COLUMN && node.column)
         {
