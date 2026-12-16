@@ -3054,8 +3054,6 @@ static std::optional<MutationCommand> tryCreateFreezeColumnDefaultCommand(
         }
     }
 
-    const auto & settings = context->getSettingsRef();
-
     auto column_declaration = make_intrusive<ASTColumnDeclaration>();
     column_declaration->name = column_before.name;
 
@@ -3081,8 +3079,10 @@ static std::optional<MutationCommand> tryCreateFreezeColumnDefaultCommand(
     command.data_type = column_before.type;
     command.default_expression = std::move(default_before);
     command.ast_text = ast->formatWithSecretsOneLine();
-    command.max_parser_depth = settings[Setting::max_parser_depth];
-    command.max_parser_backtracks = settings[Setting::max_parser_backtracks];
+    /// The text is parsed again with the built-in parser limits, which were checked above, and not with the limits of
+    /// the session: lower limits of the session must not refuse the default that passed the check.
+    command.max_parser_depth = DBMS_DEFAULT_MAX_PARSER_DEPTH;
+    command.max_parser_backtracks = DBMS_DEFAULT_MAX_PARSER_BACKTRACKS;
     return command;
 }
 
