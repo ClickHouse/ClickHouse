@@ -15,6 +15,7 @@
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
 #include <Common/CurrentThread.h>
+#include <Common/ThreadGroupSwitcher.h>
 #include <Common/ThreadStatus.h>
 #include <Common/Exception.h>
 #include <Common/isValidUTF8.h>
@@ -58,6 +59,7 @@ struct ObjectStorageContext
     DB::ReadSettings read_settings;
     DB::FileCachePtr cache;
     std::shared_ptr<DB::FilesystemCacheLog> cache_log;
+    DB::ThreadGroupPtr thread_group;
 
     [[nodiscard]] std::unique_ptr<DB::ReadBufferFromFileBase> open(const std::string & key, const DB::ObjectMetadata & metadata) const
     {
@@ -173,7 +175,12 @@ void runCallback(void * context, ::EngineExecResult<T> * out, F && f)
 {
     try
     {
-        T result = f(*static_cast<const ObjectStorageContext *>(context));
+        const auto & storage = *static_cast<const ObjectStorageContext *>(context);
+        std::optional<DB::ThreadStatus> thread_status;
+        if (!DB::hasThreadStatus())
+            thread_status.emplace();
+        DB::ThreadGroupSwitcher switcher(storage.thread_group, DB::ThreadName::UNKNOWN, /* allow_existing_group */ true);
+        T result = f(storage);
         out->tag = ::EngineExecResult<T>::Tag::Success;
         out->success._0 = result;
     }
@@ -318,6 +325,7 @@ void freeContext(void * context)
         .read_settings = std::move(read_settings),
         .cache = {},
         .cache_log = {},
+        .thread_group = DB::CurrentThread::getGroup(),
     });
     const size_t common_suffix = commonSuffixOfSegments(context->table_path, context->table_key);
     context->root_path = context->table_path.substr(0, context->table_path.size() - common_suffix);
