@@ -64,6 +64,11 @@ MetadataStorageType MetadataStorageFromCacheObjectStorage::getType() const
     return underlying->getType();
 }
 
+void MetadataStorageFromCacheObjectStorage::syncMetadataFile(const std::string & path)
+{
+    underlying->syncMetadataFile(path);
+}
+
 std::string MetadataStorageFromCacheObjectStorage::getZooKeeperName() const
 {
     return underlying->getZooKeeperName();
@@ -463,6 +468,11 @@ void MetadataStorageFromCacheObjectStorageTransaction::submitRemovedBlobsAfterCo
             tryLogCurrentException(getLogger("MetadataStorageFromCacheObjectStorage"), "Cannot wake up the blob killer");
         }
     }
+}
+
+void MetadataStorageFromCacheObjectStorageTransaction::setSyncMetadata(bool sync)
+{
+    underlying->setSyncMetadata(sync);
 }
 
 void MetadataStorageFromCacheObjectStorageTransaction::writeStringToFile(const std::string & path, const std::string & data)
