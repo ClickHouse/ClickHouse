@@ -1453,6 +1453,51 @@ try
 
     const auto & insert_query = assert_cast<const ASTInsertQuery &>(*key.query);
 
+    /// Whether an insert keeps the client identity is decided when it is queued (see `InsertQuery::kept_client_identity`),
+    /// but a storage that uses it (e.g. a materialized view with `SQL SECURITY DEFINER`) can be created before the batch
+    /// is flushed. Then the entries of clients with different identities are flushed separately, each with its own
+    /// identity, as if they were queued after the storage was created.
+    if (!key.kept_client_identity && insert_query.table_id && data->entries.size() > 1)
+    {
+        const QuotaClientIdentity & first_identity = data->entries.front()->client_identity;
+        const bool identities_differ = std::ranges::any_of(
+            data->entries, [&](const auto & entry) { return !(entry->client_identity == first_identity); });
+
+        if (identities_differ)
+        {
+            auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, global_context);
+            if (table && insertUsesClientIdentity(table, global_context))
+            {
+                LOG_DEBUG(log, "Flushing the asynchronous inserts of clients with different identities separately, "
+                    "because the insert now reaches a storage that uses the client identity");
+
+                /// The entries that are moved to a group are accounted (`PendingAsyncInsert`) and finished by the flush
+                /// of the group; the ones left in `data` on an exception, by this call.
+                while (!data->entries.empty())
+                {
+                    InsertQuery group_key(key);
+                    group_key.kept_client_identity = data->entries.front()->client_identity;
+                    auto group = std::make_unique<InsertData>(data->timeout_ms);
+
+                    for (auto it = data->entries.begin(); it != data->entries.end();)
+                    {
+                        auto next = std::next(it);
+                        if ((*it)->client_identity == *group_key.kept_client_identity)
+                        {
+                            group->size_in_bytes += (*it)->chunk.byteSize();
+                            group->entries.splice(group->entries.end(), data->entries, it);
+                        }
+                        it = next;
+                    }
+                    data->size_in_bytes -= std::min(data->size_in_bytes, group->size_in_bytes);
+
+                    processData(group_key, std::move(group), global_context, current_query_thread_group, queue_shard_flush_time_history);
+                }
+                return;
+            }
+        }
+    }
+
     bool internal = true;
     bool async_insert = true;
 
@@ -1534,8 +1579,8 @@ try
     /// What the entries have in common of the identity of their clients is still restored for the storages that charge
     /// a quota of their own by it (the remote servers the flush writes to, a `Buffer`, a materialized view that runs
     /// as its definer): all of it for an insert that reaches such a storage, whose entries all have the same identity
-    /// (see `InsertQuery::kept_client_identity`), and what happens to be the same for any other insert (e.g. such a
-    /// view was created after its entries were queued). The normalized query hash is restored below.
+    /// (see `InsertQuery::kept_client_identity`, and above for such a storage created after the entries were queued),
+    /// and what happens to be the same for any other insert. The normalized query hash is restored below.
     const QuotaClientIdentity * common_client_identity = data->entries.empty() ? nullptr : &data->entries.front()->client_identity;
     auto all_entries_have = [&](auto field)
     {
@@ -1784,7 +1829,15 @@ try
         /// so count their failure now, before the snapshot of the profile events charged to the quotas.
         countFailureOfUnfinishedEntries(*data);
         logExceptionBeforeStart(query_for_logging, normalized_query_hash, insert_context, key.query, query_span, start_watch.elapsedMilliseconds(), internal, /*log_as_internal=*/ internal);
-        chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ true);
+        /// A failure to charge the quotas must not replace the exception of the flush, which is reported to the clients.
+        try
+        {
+            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ true);
+        }
+        catch (...)
+        {
+            tryLogCurrentException(log, fmt::format("Cannot charge the quotas for the failed asynchronous insert query id {}", insert_query_id));
+        }
 
         if (async_insert_log)
         {
@@ -1892,7 +1945,17 @@ try
         bool log_error = true;
         logQueryException(query_log_elem, insert_context, start_watch, key.query, query_span, internal, /*log_as_internal=*/ internal, log_error);
         if (!flush_charged_to_quotas)
-            chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ false);
+        {
+            /// See above: the exception of the flush is reported to the clients, and not a failure to charge the quotas.
+            try
+            {
+                chargeFlushToQuotas(*data, per_entry_progress_results, insert_context->getProcessListElementSafe(), *shared_buckets, /*failed_before_start=*/ false);
+            }
+            catch (...)
+            {
+                tryLogCurrentException(log, fmt::format("Cannot charge the quotas for the failed asynchronous insert query id {}", insert_query_id));
+            }
+        }
         if (!log_elements.empty())
         {
             auto exception = getCurrentExceptionMessage(false);
