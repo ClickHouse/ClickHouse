@@ -15,7 +15,7 @@ CLICKHOUSE_PORT = int(os.environ.get("CLICKHOUSE_PORT_TCP", "9000"))
 CLICKHOUSE_DATABASE = os.environ.get("CLICKHOUSE_DATABASE", "default")
 CLIENT_NAME = "formatted data encoding check"
 
-REVISION = 54503  # DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA
+REVISION = 54510  # DBMS_MIN_PROTOCOL_VERSION_WITH_FORMATTED_DATA
 
 NATIVE = 0
 FORMATTED = 1
@@ -126,12 +126,17 @@ def connect():
         readStringBinary(s)  # value
     readVarUInt(s)  # query plan serialization version
     readVarUInt(s)  # cluster function protocol version
+    readVarUInt(s)  # query plan serialization min version
+    readVarUInt(s)  # query plan serialization formats
 
     ba = bytearray()
     writeStringBinary("", ba)  # quota key
     writeStringBinary("notchunked", ba)  # proto_send chunked
     writeStringBinary("notchunked", ba)  # proto_recv chunked
     writeVarUInt(0, ba)  # parallel replicas protocol version
+    writeVarUInt(0, ba)  # query plan serialization min version
+    writeVarUInt(0, ba)  # query plan serialization max version
+    writeVarUInt(0, ba)  # query plan serialization formats
     s.sendall(ba)
     return s
 
