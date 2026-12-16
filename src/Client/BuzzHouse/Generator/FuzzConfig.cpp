@@ -1486,6 +1486,10 @@ void FuzzConfig::validateClickHouseHealth()
     /// is built by the merges, which fail on every retry when its expression divides by a value of the part,
     /// e.g. `modulo(365, c1)` over a row with `c1 = 0`
     static const String data_conversion_errors = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)";
+    /// A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    /// replica has the merged part, forever when it is the only one. The last occurrence of a setting wins
+    static const String always_fetch_merged_part_table
+        = R"(("database", "table") IN (SELECT "database", "name" FROM "system"."tables" WHERE arrayElement(extractAll("engine_full", 'always_fetch_merged_part = [^ ,]+'), -1) IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')))";
     /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
     /// from `memory_tracker_fault_probability`, which the task retries
@@ -1499,13 +1503,15 @@ void FuzzConfig::validateClickHouseHealth()
         + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
         /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
         + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
-          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))";
+          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))"
+        + R"( AND NOT ("type" = 'MERGE_PARTS' AND startsWith("last_exception", 'Code: 234.') AND )" + always_fetch_merged_part_table + ")";
     /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
     /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
-        + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
+        + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
+        + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_table + ")";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected
     static const String not_restore_database_replica_error = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'";
 

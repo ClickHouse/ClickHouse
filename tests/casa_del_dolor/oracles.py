@@ -244,6 +244,13 @@ class ElOraculoDeTablas:
     DATA_CONVERSION_ERRORS = (
         "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
     )
+    # A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    # replica has the merged part, forever when it is the only one. The last occurrence of a setting wins
+    ALWAYS_FETCH_MERGED_PART_TABLE = (
+        "(database, table) IN (SELECT database, name FROM system.tables WHERE "
+        "arrayElement(extractAll(engine_full, 'always_fetch_merged_part = [^ ,]+'), -1) IN "
+        "('always_fetch_merged_part = 1', 'always_fetch_merged_part = true'))"
+    )
     # The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
     # `fault injected` from `memory_tracker_fault_probability`, which the task retries
@@ -257,6 +264,7 @@ class ElOraculoDeTablas:
         # A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
         " AND NOT (startsWith(last_exception, 'Code: 999.') AND "
         "match(last_exception, 'Coordination error: (Connection loss|Session expired|Operation timeout)'))"
+        f" AND NOT (type = 'MERGE_PARTS' AND startsWith(last_exception, 'Code: 234.') AND {ALWAYS_FETCH_MERGED_PART_TABLE})"
     )
     # Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
     # A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
@@ -264,7 +272,8 @@ class ElOraculoDeTablas:
         f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
-        "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
+        "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%') "
+        f"AND NOT (error = 234 AND event_type = 'MergeParts' AND {ALWAYS_FETCH_MERGED_PART_TABLE})"
     )
 
     HEALTH_CHECKS = [
