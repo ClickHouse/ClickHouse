@@ -139,7 +139,8 @@ TEST(QueryPlanSerializationCapabilities, CachedChoice)
 TEST(QueryPlanSerializationCapabilities, ComponentVersions)
 {
     EXPECT_FALSE(QueryPlanSerializationVersion(21).actionsDAGVersion().isVersioned());
-    EXPECT_EQ(QueryPlanSerializationVersion(22).actionsDAGVersion().get(), 1u);
+    EXPECT_FALSE(QueryPlanSerializationVersion(22).actionsDAGVersion().isVersioned());
+    EXPECT_EQ(QueryPlanSerializationVersion(23).actionsDAGVersion().get(), 1u);
     EXPECT_EQ(QueryPlanSerializationVersion(21).dataTypeEncodingVersion().get(), 0u);
     EXPECT_EQ(QueryPlanSerializationVersion().dataTypeEncodingVersion().get(), DataTypeBinaryEncodingVersion::max);
 }
@@ -173,7 +174,7 @@ TEST(QueryPlanSerializationCapabilities, PlanHeaderOfEachSupportedVersion)
         out.finalize();
         const auto data = out.str();
 
-        /// The version, then from version 22 the format `Binary`, then `max_threads` (0).
+        /// The version, then from version 23 the format `Binary`, then `max_threads` (0).
         ASSERT_GE(data.size(), 3u);
         EXPECT_EQ(static_cast<UInt8>(data[0]), version);
         EXPECT_EQ(data[1], 0);

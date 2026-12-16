@@ -34,8 +34,8 @@ REVISION = 54482
 # Plan serialization version gates for header fields (see Core/ProtocolDefines.h).
 WITH_EXECUTION_LIMITS = 11  # max_threads + concurrency_control
 WITH_STEP_VERSIONS = 19     # per-step version
-WITH_FORMAT = 22            # plan format after the version
-WITH_ACTIONS_DAG_VERSION = 22  # version at the start of a top-level ActionsDAG
+WITH_FORMAT = 23            # plan format after the version
+WITH_ACTIONS_DAG_VERSION = 23  # version at the start of a top-level ActionsDAG
 
 # ActionsDAG::ActionType (Interpreters/ActionsDAG.h)
 ACTION_COLUMN = 1
