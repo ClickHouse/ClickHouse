@@ -107,8 +107,6 @@ void validate(ElasticsearchConfiguration & configuration, const ContextPtr & con
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch index must not be empty");
     if (std::ranges::any_of(index, isWhitespaceASCII))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch index '{}' must not contain whitespace", index);
-    if (index.contains('?') || index.contains('#'))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch index '{}' must not contain '?' or '#'", index);
     if (index.starts_with('_') && index != "_all")
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Elasticsearch index '{}' must not start with '_'", index);
 
