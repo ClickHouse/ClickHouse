@@ -72,6 +72,8 @@ Out of range
 [9007199254740993]	Array(Variant(Array(Time), UInt64))
 [[\'00:00:42\']]	Array(Variant(Array(Time), UInt64))
 [[\'1700000000\']]	Array(Variant(Array(String), Float64))
+(\'[3599999]\',9007199254740993)	Tuple(Variant(String, Tuple(Time, UInt8)), UInt64)
+(\'[3600000]\',9007199254740993)	Tuple(Variant(String, Tuple(Time, UInt8)), UInt64)
 [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\'999:59:59\']]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
 1700000000	String
 -999:59:59	Time

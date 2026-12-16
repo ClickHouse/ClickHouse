@@ -26,8 +26,8 @@ extern const int NOT_IMPLEMENTED;
 namespace
 {
 
-/// An integer token is a number of ticks; an out-of-range value saturates to the `Time64` range
-/// or, when `settings` disable FormatSettings::saturate_time_on_overflow, fails.
+/// An integer token is a number of ticks; out-of-range values saturate to the `Time64` range,
+/// which is reported through FormatSettings::time_overflow_saturated.
 template <typename ReturnType>
 ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, const FormatSettings * settings = nullptr)
 {
@@ -37,15 +37,8 @@ ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, cons
     else if (!readIntText128Saturating<bool>(ticks, istr))
         return false;
     const Int128 max_ticks = maxTicksForTime64(DecimalUtils::scaleMultiplier<Time64::NativeType>(scale));
-    if constexpr (!std::is_same_v<ReturnType, void>)
-    {
-        if (settings && !settings->saturate_time_on_overflow && (ticks < -max_ticks || ticks > max_ticks))
-        {
-            if (settings->time_overflow_refused)
-                *settings->time_overflow_refused = true;
-            return false;
-        }
-    }
+    if (settings && settings->time_overflow_saturated && (ticks < -max_ticks || ticks > max_ticks))
+        *settings->time_overflow_saturated = true;
     x = static_cast<Int64>(std::clamp(ticks, -max_ticks, max_ticks));
     return ReturnType(true);
 }

@@ -171,14 +171,7 @@ public:
     static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextOrder(const DataTypes & variant_types);
 
 private:
-    struct DeserializeTextAttempt
-    {
-        size_t global_discr;
-        bool saturate_time_on_overflow;
-        size_t depth;
-    };
-
-    static VectorWithMemoryTracking<DeserializeTextAttempt> getVariantsDeserializeTextAttempts(const DataTypes & variant_types, bool saturate_time_on_overflow);
+    static VectorWithMemoryTracking<size_t> getVariantsDeserializeTextDepths(const DataTypes & variant_types, const VectorWithMemoryTracking<size_t> & order);
 
     friend SerializationVariantElement;
     friend SerializationVariantElementNullMap;
@@ -280,12 +273,9 @@ private:
     VariantTypes variant_types;
     VariantSerializations variant_serializations;
     std::vector<String> variant_names;
-    /// The variants in the order of getVariantsDeserializeTextOrder, each with the value of FormatSettings::saturate_time_on_overflow
-    /// to try it with: within one nesting depth, variants holding `Time` or `Time64` take an out-of-range integer only if no variant
-    /// of that depth accepts it.
-    VectorWithMemoryTracking<DeserializeTextAttempt> deserialize_text_attempts;
-    /// The attempts when the caller does not allow saturation: each variant once, as a retry would repeat its first attempt.
-    VectorWithMemoryTracking<DeserializeTextAttempt> deserialize_text_attempts_without_saturation;
+    VectorWithMemoryTracking<size_t> deserialize_text_order;
+    /// The nesting depth of each variant of deserialize_text_order.
+    VectorWithMemoryTracking<size_t> deserialize_text_depths;
     /// Name of Variant data type for better exception messages.
     String variant_name;
 };

@@ -26,25 +26,18 @@ namespace
 /// 999:59:59, the largest `Time` value.
 constexpr Int128 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
 
-/// An integer token is a number of seconds; an out-of-range value saturates to the `Time` range
-/// or, when `settings` disable FormatSettings::saturate_time_on_overflow, fails.
+/// An integer token is a number of seconds; out-of-range values saturate to the `Time` range,
+/// which is reported through FormatSettings::time_overflow_saturated.
 template <typename ReturnType>
 ReturnType readTimeSecondsText(time_t & x, ReadBuffer & istr, const FormatSettings * settings = nullptr)
 {
     Int128 seconds = 0;
     if constexpr (std::is_same_v<ReturnType, void>)
         readIntText128Saturating(seconds, istr);
-    else
-    {
-        if (!readIntText128Saturating<bool>(seconds, istr))
-            return false;
-        if (settings && !settings->saturate_time_on_overflow && (seconds < -max_time_seconds || seconds > max_time_seconds))
-        {
-            if (settings->time_overflow_refused)
-                *settings->time_overflow_refused = true;
-            return false;
-        }
-    }
+    else if (!readIntText128Saturating<bool>(seconds, istr))
+        return false;
+    if (settings && settings->time_overflow_saturated && (seconds < -max_time_seconds || seconds > max_time_seconds))
+        *settings->time_overflow_saturated = true;
     x = static_cast<time_t>(std::clamp(seconds, -max_time_seconds, max_time_seconds));
     return ReturnType(true);
 }

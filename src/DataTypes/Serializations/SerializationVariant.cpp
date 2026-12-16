@@ -14,7 +14,6 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/NullableUtils.h>
-#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnVariant.h>
 
 #include <IO/ReadBuffer.h>
@@ -110,8 +109,8 @@ SerializationVariant::SerializationVariant(
     : variant_types(variant_types_.begin(), variant_types_.end())
     , variant_serializations(variant_serializations_)
     , variant_names(variant_names_)
-    , deserialize_text_attempts(getVariantsDeserializeTextAttempts(variant_types_, true))
-    , deserialize_text_attempts_without_saturation(getVariantsDeserializeTextAttempts(variant_types_, false))
+    , deserialize_text_order(getVariantsDeserializeTextOrder(variant_types_))
+    , deserialize_text_depths(getVariantsDeserializeTextDepths(variant_types_, deserialize_text_order))
     , variant_name(variant_name_)
 {
 }
@@ -1096,11 +1095,6 @@ std::tuple<size_t, size_t, size_t> getTypeTextDeserializePriority(const DataType
     return {nested_depth, it == priority_map.end() ? 0 : it->second, simple_nested_depth};
 }
 
-bool hasTimeType(const IDataType & type)
-{
-    return anyInTypeTree(type, [](const IDataType & t) { return WhichDataType(t).isTimeOrTime64(); });
-}
-
 }
 
 VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextOrder(const DB::DataTypes & variant_types)
@@ -1120,35 +1114,14 @@ VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTex
     return order;
 }
 
-VectorWithMemoryTracking<SerializationVariant::DeserializeTextAttempt> SerializationVariant::getVariantsDeserializeTextAttempts(const DataTypes & variant_types, bool saturate_time_on_overflow)
+VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextDepths(const DataTypes & variant_types, const VectorWithMemoryTracking<size_t> & order)
 {
-    VectorWithMemoryTracking<DeserializeTextAttempt> attempts;
-    VectorWithMemoryTracking<size_t> time_variants;
-    size_t depth = 0;
-    auto retry_time_variants = [&]
-    {
-        for (size_t global_discr : time_variants)
-            attempts.push_back({global_discr, true, depth});
-        time_variants.clear();
-    };
-
+    VectorWithMemoryTracking<size_t> depths;
+    depths.reserve(order.size());
     const auto & priority_map = getTypesTextDeserializePriorityMap();
-    for (size_t global_discr : getVariantsDeserializeTextOrder(variant_types))
-    {
-        size_t variant_depth = std::get<0>(getTypeTextDeserializePriority(variant_types[global_discr], 0, 0, priority_map));
-        if (variant_depth != depth)
-        {
-            retry_time_variants();
-            depth = variant_depth;
-        }
-
-        bool has_time = hasTimeType(*variant_types[global_discr]);
-        attempts.push_back({global_discr, saturate_time_on_overflow && !has_time, depth});
-        if (has_time && saturate_time_on_overflow)
-            time_variants.push_back(global_discr);
-    }
-    retry_time_variants();
-    return attempts;
+    for (size_t global_discr : order)
+        depths.push_back(std::get<0>(getTypeTextDeserializePriority(variant_types[global_discr], 0, 0, priority_map)));
+    return depths;
 }
 
 
@@ -1161,25 +1134,45 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     auto & column_variant = assert_cast<ColumnVariant &>(column);
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
-    const auto & attempts = settings.saturate_time_on_overflow ? deserialize_text_attempts : deserialize_text_attempts_without_saturation;
-    bool time_overflow_refused = false;
-    modified_settings.time_overflow_refused = settings.saturate_time_on_overflow ? nullptr : &time_overflow_refused;
-    for (size_t i = 0; i != attempts.size(); ++i)
+    bool time_overflow_saturated = false;
+    modified_settings.time_overflow_saturated = &time_overflow_saturated;
+    auto insert_discriminator = [&](size_t global_discr, size_t offset)
     {
-        const auto & [global_discr, saturate_time_on_overflow, depth] = attempts[i];
-        /// Once an out-of-range value was refused, the shallower variants are left to the caller's saturating retry,
-        /// so that the caller's other variants go first.
-        if (time_overflow_refused && depth != attempts[i - 1].depth)
+        column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global_discr)));
+        column_variant.getOffsets().push_back(offset);
+    };
+
+    /// A variant that takes the value only by saturating an out-of-range `Time` or `Time64` value
+    /// is chosen only if no other variant of the same depth takes it as is.
+    std::optional<size_t> saturated_discr;
+    size_t saturated_offset = 0;
+    for (size_t i = 0; i != deserialize_text_order.size(); ++i)
+    {
+        if (saturated_discr && deserialize_text_depths[i] != deserialize_text_depths[i - 1])
             break;
-        modified_settings.saturate_time_on_overflow = saturate_time_on_overflow;
+        size_t global_discr = deserialize_text_order[i];
+        time_overflow_saturated = false;
         ReadBufferFromString variant_buf(field);
         auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
         size_t prev_size = variant_column.size();
         if (try_deserialize_nested(variant_column, variant_serializations[global_discr], variant_buf, modified_settings) && variant_buf.eof())
         {
-            column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global_discr)));
-            column_variant.getOffsets().push_back(prev_size);
-            return true;
+            if (!time_overflow_saturated)
+            {
+                if (saturated_discr)
+                {
+                    auto & saturated_column = column_variant.getVariantByGlobalDiscriminator(*saturated_discr);
+                    saturated_column.popBack(saturated_column.size() - saturated_offset);
+                }
+                insert_discriminator(global_discr, prev_size);
+                return true;
+            }
+            if (!saturated_discr)
+            {
+                saturated_discr = global_discr;
+                saturated_offset = prev_size;
+                continue;
+            }
         }
         if (variant_column.size() > prev_size)
         {
@@ -1187,9 +1180,12 @@ bool SerializationVariant::tryDeserializeVariantFromField(
         }
     }
 
-    if (time_overflow_refused && settings.time_overflow_refused)
-        *settings.time_overflow_refused = true;
-    return false;
+    if (!saturated_discr)
+        return false;
+    insert_discriminator(*saturated_discr, saturated_offset);
+    if (settings.time_overflow_saturated)
+        *settings.time_overflow_saturated = true;
+    return true;
 }
 
 bool SerializationVariant::tryDeserializeImpl(
@@ -1551,8 +1547,8 @@ size_t SerializationVariant::allocatedBytes() const
     for (const auto & name : variant_names)
         bytes += name.capacity();
     bytes += variant_types.capacity() * sizeof(DataTypePtr);
-    bytes += deserialize_text_attempts.capacity() * sizeof(DeserializeTextAttempt);
-    bytes += deserialize_text_attempts_without_saturation.capacity() * sizeof(DeserializeTextAttempt);
+    bytes += deserialize_text_order.capacity() * sizeof(size_t);
+    bytes += deserialize_text_depths.capacity() * sizeof(size_t);
     bytes += variant_name.capacity();
     return bytes;
 }
