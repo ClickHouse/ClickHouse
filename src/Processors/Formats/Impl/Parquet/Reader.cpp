@@ -1292,10 +1292,11 @@ void Reader::prefilterAndInitRowGroups(const RowGroupSelection & row_group_selec
     {
         column_info.only_for_prewhere = column_info.idx_in_output_block >= sample_block->columns();
 
-        /// The statistics of a column with an unknown column order must be ignored (parquet.thrift). Unlike in
+        /// The statistics of a column with an unknown or missing column order must be ignored (parquet.thrift). Unlike in
         /// `readMinMaxFromStatistics`, a file without `column_orders` keeps them: older writers do not write it.
-        if (file_metadata().__isset.column_orders && column_info.column_idx < file_metadata().column_orders.size()
-            && !file_metadata().column_orders[column_info.column_idx].__isset.TYPE_ORDER)
+        if (file_metadata().__isset.column_orders
+            && (column_info.column_idx >= file_metadata().column_orders.size()
+                || !file_metadata().column_orders[column_info.column_idx].__isset.TYPE_ORDER))
             column_info.decoder.allow_stats = false;
     }
     total_primitive_columns_in_file = schemer.primitive_column_idx;
