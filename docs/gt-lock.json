@@ -7,42 +7,42 @@
       "versionId": "2451d786d09d5a3e9c72dfd0ad749662dacf8618c750eeed3c4c6bdea1347e23",
       "translations": {
         "zh": {
-          "updatedAt": "2026-12-16T21:29:11.426Z",
+          "updatedAt": "2026-12-16T21:31:57.127Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "fr": {
-          "updatedAt": "2026-12-16T21:29:11.632Z",
+          "updatedAt": "2026-12-16T21:31:57.340Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "es": {
-          "updatedAt": "2026-12-16T21:29:10.880Z",
+          "updatedAt": "2026-12-16T21:31:56.568Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ja": {
-          "updatedAt": "2026-12-16T21:29:10.999Z",
+          "updatedAt": "2026-12-16T21:31:56.701Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-16T21:29:11.213Z",
+          "updatedAt": "2026-12-16T21:31:56.917Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ru": {
-          "updatedAt": "2026-12-16T21:29:11.316Z",
+          "updatedAt": "2026-12-16T21:31:57.023Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ko": {
-          "updatedAt": "2026-12-16T21:29:11.103Z",
+          "updatedAt": "2026-12-16T21:31:56.814Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         },
         "ar": {
-          "updatedAt": "2026-12-16T21:29:11.529Z",
+          "updatedAt": "2026-12-16T21:31:57.234Z",
           "fileName": "docs.json",
           "postProcessHash": "26bffd751ee85631350690fd3be2dbc2a54633f1dc62dc77e059b1d6c39010ca"
         }
@@ -158811,47 +158811,47 @@
     },
     {
       "fileId": "0b0caec9d24edda849f6e59b08815fcc3efbc7dca58274b0636f2217d24e8c41",
-      "versionId": "cc3d60b20088d3c0107736bc9d3f2a7e287e661ade48176173e71a12f10ee310",
+      "versionId": "8320cd1369c57ab5c65a27be221ca1cb5b663b7d9fdabc9069aa4424dab932aa",
       "translations": {
-        "pt-BR": {
-          "updatedAt": "2026-12-06T20:53:57.850Z",
-          "fileName": "pt-BR/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "7611866a55105733823dc0204c504d4c3bcc016237367beff7f8d891d48e97c3"
-        },
-        "ru": {
-          "updatedAt": "2026-12-06T20:53:57.851Z",
-          "fileName": "ru/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "a6233dc234f4c6b8d927443764a5819b996826b7becc367035e894358492102a"
-        },
         "zh": {
-          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "updatedAt": "2026-12-16T21:32:04.494Z",
           "fileName": "zh/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "6eaa2e6ad9ab4b8e08443228764e9fb6175deb767615ea384c652e95ef31708a"
+          "postProcessHash": "52f8d4a771d2fa465f008508e5f70935334a2d0442c874802533c5694c32f75e"
         },
         "ar": {
-          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "updatedAt": "2026-12-16T21:32:04.495Z",
           "fileName": "ar/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "08c9e89e608ec8b7f408ccfc8c3cfa6f46a0c1bb9feba8ead13b0d6484caad66"
-        },
-        "fr": {
-          "updatedAt": "2026-12-06T20:53:57.853Z",
-          "fileName": "fr/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "00d57a7a0790ae47897dbc3860c752153c53d519e46bb39bb5339241d8c5a1b4"
+          "postProcessHash": "a4aa7d6c33276e09e22481beb7a6545a17cd870f494ae8394e74ff3d32ab44fe"
         },
         "es": {
-          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "updatedAt": "2026-12-16T21:32:04.495Z",
           "fileName": "es/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "b489de0a15bc96ad0ed9d3e3bcc02cfb2373dd5143f5eb565bd1ca2f9e13382d"
+          "postProcessHash": "2480f9ac6a6106bc0383931b53184b9c2106b0a53e0a3204213e9fafbf08e9b3"
         },
-        "ja": {
-          "updatedAt": "2026-12-06T20:53:57.853Z",
-          "fileName": "ja/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "ee50372f1d717535eab611b2089f83dc97439494af360cc0ac8a4961e52045f0"
+        "pt-BR": {
+          "updatedAt": "2026-12-16T21:32:04.497Z",
+          "fileName": "pt-BR/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "17e109492a176e56bdea3f58bf8607d657bc73525432e327adeff3b3395a18c4"
+        },
+        "fr": {
+          "updatedAt": "2026-12-16T21:32:04.498Z",
+          "fileName": "fr/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "f144cb9e15b894ba938c50b8ea9f0e49bc8e1e0dea46db3e7646df03d56881ca"
         },
         "ko": {
-          "updatedAt": "2026-12-06T20:53:57.853Z",
+          "updatedAt": "2026-12-16T21:32:04.499Z",
           "fileName": "ko/concepts/features/security/secret-masking.mdx",
-          "postProcessHash": "ff0465c698ea9c5e07a9557f62ed050e1a9190a5706e7275bd66a8499f14dc31"
+          "postProcessHash": "21bcdf49b59b763d06b1e90259df28b1634d742e1b6d015d5bc7bbf54e100896"
+        },
+        "ja": {
+          "updatedAt": "2026-12-16T21:32:04.499Z",
+          "fileName": "ja/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "7949a576a1f17499d6736493c9f21206d714658ee42cd6977c66bdd3a408a147"
+        },
+        "ru": {
+          "updatedAt": "2026-12-16T21:32:04.499Z",
+          "fileName": "ru/concepts/features/security/secret-masking.mdx",
+          "postProcessHash": "34b5de538939629cc36a3a414198c70096a37f36d0043f59abef44b4f2197ed1"
         }
       },
       "fileName": "concepts/features/security/secret-masking.mdx"
