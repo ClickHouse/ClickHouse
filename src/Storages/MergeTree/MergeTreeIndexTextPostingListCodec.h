@@ -179,9 +179,9 @@ private:
     /// Decodes one compressed block of `out.size()` row ids into `out` and reconstructs absolute row ids.
     ///
     /// - Delegates the block payload to `block_codec` (bitpacking reads a bits-width byte), which restores the row ids
-    ///   from the stored deltas, starting from `prev_row_id`
+    ///   from the stored deltas, starting from `prev_row_id`, and throws CORRUPTED_DATA if they do not strictly increase
     /// - Updates prev_row_id to the last decoded row id
-    void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out);
+    void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out, bool is_first_block);
 
     /// Reads a segment header and returns it together with the segment payload.
     /// Throws CORRUPTED_DATA if the header claims more than `max_cardinality` row ids or more payload bytes than they can take.

@@ -29,11 +29,35 @@ inline size_t encodeBlocks(std::span<const T> in, Delta mode, uint8_t * out) noe
 }
 
 /// Inverse of encodeBlocks; returns bytes consumed. Pass `end` to decode fail-closed (reads bounded, returns 0 on corrupt input); nullptr keeps the unchecked fast path.
-/// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it.
+/// With a delta mode, `prev` is the value before the stream: the first residual is a delta from it. The values must keep
+/// `order` from `prev`, or the decode returns 0, with or without `end`: `prev < out[0] < out[1] < ...` in
+/// `Order::strict`, or `prev <= out[0] < out[1] < ...` in `Order::strict_first_block` in mode `d0`.
 template <typename T>
-inline size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0) noexcept
+inline ALWAYS_INLINE size_t decodeBlocks(const uint8_t * in, size_t count, Delta mode, T * out, const uint8_t * end = nullptr, T prev = 0, Order order = Order::monotonic) noexcept
 {
-    return detail::bulkDecode<T>(in, count, mode, out, end, prev);
+    /// The mode and the order are template parameters of the decode, so that a caller with constant ones compiles only its
+    /// own one: always inlined, as the switch is too large for the compiler to inline it on its own, which would cost a
+    /// call and the dispatch per block. The order matters only in mode `d0`: `none` has no order, and `d1` is strictly
+    /// increasing anyway.
+    switch (mode)
+    {
+        case Delta::none:
+            return detail::bulkDecode<T, Delta::none, Order::monotonic>(in, count, out, end, prev);
+        case Delta::d0:
+            switch (order)
+            {
+                case Order::monotonic:
+                    return detail::bulkDecode<T, Delta::d0, Order::monotonic>(in, count, out, end, prev);
+                case Order::strict:
+                    return detail::bulkDecode<T, Delta::d0, Order::strict>(in, count, out, end, prev);
+                case Order::strict_first_block:
+                    return detail::bulkDecode<T, Delta::d0, Order::strict_first_block>(in, count, out, end, prev);
+            }
+            return 0;
+        case Delta::d1:
+            return detail::bulkDecode<T, Delta::d1, Order::monotonic>(in, count, out, end, prev);
+    }
+    return 0;
 }
 
 /// Header of a block of zeros.

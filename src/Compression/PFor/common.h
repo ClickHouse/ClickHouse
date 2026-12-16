@@ -14,6 +14,21 @@ namespace DB::PFor
 /// Delta mode applied before block encoding: none = as-is, d0 = gaps v[i]-v[i-1] (non-decreasing), d1 = gaps-1 (strictly increasing).
 enum class Delta : uint8_t { none = 0, d0 = 1, d1 = 2 };
 
+/// The order of the decoded values that the decoder checks, besides well-formed bytes: a corrupted stream out of order is
+/// rejected instead of being decoded. The prefix sum of the deltas restores the values, and it breaks the order if it
+/// overflows T, or if a delta is zero in a strictly increasing stream.
+enum class Order : uint8_t
+{
+    /// The order of the delta mode: non-decreasing values in `d0`, strictly increasing in `d1`, no order in `none`.
+    /// Costs a bound on the sum of the deltas from the block header and a comparison of the last value per block.
+    monotonic,
+    /// Strictly increasing values in `d0` too, which also costs a vector minimum of the deltas.
+    strict,
+    /// `strict` for the first block of a stream decoded block by block: in mode `d0`, its first value may equal
+    /// `prev`, which suits a stream with a leading zero delta. In `d1`, a zero delta is an overflow and stays rejected.
+    strict_first_block,
+};
+
 namespace detail
 {
 
