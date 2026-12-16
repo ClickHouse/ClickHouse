@@ -683,6 +683,11 @@ struct FormatSettings : FormatSettingsEnums
 
     struct
     {
+        bool ignore_order = false;
+    } hash{};
+
+    struct
+    {
         UnsupportedGeometryHandling unsupported_geometry_handling = UnsupportedGeometryHandling::Throw;
         bool validate_geometry = true;
     } geojson{};

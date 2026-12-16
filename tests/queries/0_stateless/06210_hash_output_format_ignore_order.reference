@@ -1,0 +1,20 @@
+same rows: ascending, descending, shuffled, in blocks of 7 (all equal)
+91f40a24a0344fd3cbe54a10e2769ddf
+91f40a24a0344fd3cbe54a10e2769ddf
+91f40a24a0344fd3cbe54a10e2769ddf
+91f40a24a0344fd3cbe54a10e2769ddf
+a row more, or a row twice: different
+7f620ad14a9c846621cb8079e5f20e2b
+4ac2213d75c10c8cf8dc9f995d743140
+a row twice does not cancel out: different from empty
+be5d84e1cd36011cbeed5bdd4d9cfad0
+00000000000000000000000000000000
+values split across columns differently: different
+93249cfea461b05ee7cca907829bd47f
+676ab0d6807261eb007eef25e7f3491c
+parallel reading in any order: equal across runs
+6d5273e5bcbe6b36b377d60eb4b6bcaf
+6d5273e5bcbe6b36b377d60eb4b6bcaf
+default stays order-dependent
+71431a6d25513b2dd5e1c5b80cd44f9d
+fadc6770f6f03e7ae9f345dadf37e50a

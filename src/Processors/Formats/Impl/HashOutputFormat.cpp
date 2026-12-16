@@ -11,8 +11,9 @@
 namespace DB
 {
 
-HashOutputFormat::HashOutputFormat(WriteBuffer & out_, SharedHeader header_)
+HashOutputFormat::HashOutputFormat(WriteBuffer & out_, SharedHeader header_, bool ignore_order_)
     : IOutputFormat(header_, out_)
+    , ignore_order(ignore_order_)
 {
 }
 
@@ -23,14 +24,28 @@ String HashOutputFormat::getName() const
 
 void HashOutputFormat::consume(Chunk chunk)
 {
+    const auto & columns = chunk.getColumns();
+    if (!ignore_order)
+    {
+        for (size_t i = 0, rows = chunk.getNumRows(); i < rows; ++i)
+            for (const auto & column : columns)
+                column->updateHashWithValue(i, hash);
+        return;
+    }
+
     for (size_t i = 0, rows = chunk.getNumRows(); i < rows; ++i)
-        for (const auto & column : chunk.getColumns())
-            column->updateHashWithValue(i, hash);
+    {
+        SipHash row_hash;
+        for (const auto & column : columns)
+            column->updateHashWithValue(i, row_hash);
+        /// Addition is commutative, so the order of rows does not matter. Unlike XOR, equal rows do not cancel out.
+        sum_of_row_hashes += row_hash.get128();
+    }
 }
 
 void HashOutputFormat::finalizeImpl()
 {
-    std::string hash_string = getSipHash128AsHexString(hash);
+    std::string hash_string = ignore_order ? getSipHash128AsHexString(sum_of_row_hashes) : getSipHash128AsHexString(hash);
     out.write(hash_string.data(), hash_string.size());
     out.write("\n", 1);
     out.next();
@@ -40,9 +55,9 @@ void registerOutputFormatHash(FormatFactory & factory);
 void registerOutputFormatHash(FormatFactory & factory)
 {
     factory.registerOutputFormat("Hash",
-        [](WriteBuffer & buf, const Block & header, const FormatSettings &, FormatFilterInfoPtr /*format_filter_info*/)
+        [](WriteBuffer & buf, const Block & header, const FormatSettings & settings, FormatFilterInfoPtr /*format_filter_info*/)
         {
-            return std::make_shared<HashOutputFormat>(buf, std::make_shared<const Block>(header));
+            return std::make_shared<HashOutputFormat>(buf, std::make_shared<const Block>(header), settings.hash.ignore_order);
         });
 
     factory.setDocumentation("Hash", Documentation{
@@ -100,7 +115,22 @@ df2ec2f0669b000edff6adee264e7d68
 1 rows in set. Elapsed: 0.154 sec.
 ```
 
+The hash depends on the order of rows. To compare the results of queries whose row order is not defined
+(for example, without `ORDER BY`, or with parallel reading), enable `output_format_hash_ignore_order`:
+each row is then hashed on its own and the row hashes are added up, so the same rows in any order give the same hash.
+
+```sql
+SELECT number FROM numbers(3) ORDER BY number ASC FORMAT Hash SETTINGS output_format_hash_ignore_order = 1;
+SELECT number FROM numbers(3) ORDER BY number DESC FORMAT Hash SETTINGS output_format_hash_ignore_order = 1;
+```
+
+Both queries return the same hash.
+
 ## Format settings {#format-settings}
+
+| Setting | Description | Default |
+|---------|-------------|---------|
+| [`output_format_hash_ignore_order`](/operations/settings/formats#output_format_hash_ignore_order) | Calculate a hash that does not depend on the order of rows. | `false` |
 )DOCS_MD"});
 }
 

@@ -1959,6 +1959,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"output_format_csv_serialize_tuple_into_separate_columns", trueOrFalseSettingNoOracle},
     {"output_format_decimal_trailing_zeros", trueOrFalseSettingNoOracle},
     {"output_format_enable_streaming", trueOrFalseSettingNoOracle},
+    {"output_format_hash_ignore_order", trueOrFalseSettingNoOracle},
     {"output_format_json_array_of_rows", trueOrFalseSettingNoOracle},
     {"output_format_json_escape_forward_slashes", trueOrFalseSettingNoOracle},
     {"output_format_json_named_tuples_as_objects", trueOrFalseSettingNoOracle},

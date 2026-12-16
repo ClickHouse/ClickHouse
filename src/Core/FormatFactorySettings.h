@@ -791,6 +791,17 @@ Possible values:
 + 0 — Disable.
 + 1 — Enable.
 )", 0) \
+    DECLARE(Bool, output_format_hash_ignore_order, false, R"(
+When enabled, the [Hash](/reference/formats/Hash) output format calculates a hash that does not depend on the order of rows: each row is hashed on its own and the row hashes are added up (modulo 2^128). The same rows in any order give the same hash, and the number of times each row occurs still matters.
+
+Use it to compare the results of queries whose row order is not defined, for example without `ORDER BY` or with parallel reading.
+
+Possible values:
+
+- 0 — The hash depends on the order of rows.
+- 1 — The hash does not depend on the order of rows.
+)", 0, \
+        {"27.1", false, false, "New setting to calculate an order-independent hash in the Hash output format."}) \
     DECLARE(Bool, input_format_protobuf_flatten_google_wrappers, false, R"(
 Enable Google wrappers for regular non-nested columns, e.g. google.protobuf.StringValue 'str' for String column 'str'. For Nullable columns empty wrappers are recognized as defaults, and missing as nulls
 )", 0) \
