@@ -535,9 +535,19 @@ public:
     virtual void serializeForHashCalculation(const IColumn & column, size_t row_num, WriteBuffer & ostr) const;
 
     /// `serializeForHashCalculation` of the rows from `begin` to `end`, stopping after the row that takes `ostr.count` to
-    /// `max_bytes` or past. Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
+    /// `max_bytes` or past. Before each row, writes zero bytes until `ostr.count` is a multiple of `row_alignment`.
+    /// Appends `ostr.count` after each row to `row_ends` and returns the row after the last one written.
     [[nodiscard]] virtual size_t serializeRangeForHashCalculation(
-        const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const;
+        const IColumn & column,
+        size_t begin,
+        size_t end,
+        WriteBuffer & ostr,
+        size_t max_bytes,
+        size_t row_alignment,
+        PaddedPODArray<UInt64> & row_ends) const;
+
+    /// Writes zero bytes until `ostr.count` is a multiple of `row_alignment`, a power of two of at most 8.
+    static void alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment);
 
     /** Text serialization with escaping but without quoting.
       */

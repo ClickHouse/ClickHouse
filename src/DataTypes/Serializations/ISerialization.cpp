@@ -17,6 +17,7 @@
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 #include <absl/strings/str_split.h>
+#include <bit>
 #include <base/EnumReflection.h>
 #include <base/demangle.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
@@ -729,12 +730,28 @@ void ISerialization::serializeForHashCalculation(const IColumn & column, size_t 
     serializeBinary(column, row_num, ostr, getDefaultFormatSettings());
 }
 
+void ISerialization::alignRowForHashCalculation(WriteBuffer & ostr, size_t row_alignment)
+{
+    static constexpr char padding[8] = {};
+    chassert(row_alignment >= 1 && row_alignment <= sizeof(padding) && std::has_single_bit(row_alignment));
+    if (const size_t padding_size = (0 - ostr.count()) & (row_alignment - 1))
+        ostr.write(padding, padding_size);
+}
+
 size_t ISerialization::serializeRangeForHashCalculation(
-    const IColumn & column, size_t begin, size_t end, WriteBuffer & ostr, size_t max_bytes, PaddedPODArray<UInt64> & row_ends) const
+    const IColumn & column,
+    size_t begin,
+    size_t end,
+    WriteBuffer & ostr,
+    size_t max_bytes,
+    size_t row_alignment,
+    PaddedPODArray<UInt64> & row_ends) const
 {
     size_t row = begin;
     for (; row < end && ostr.count() < max_bytes; ++row)
     {
+        if (row_alignment != 1)
+            alignRowForHashCalculation(ostr, row_alignment);
         serializeForHashCalculation(column, row, ostr);
         row_ends.push_back(ostr.count());
     }
