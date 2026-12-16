@@ -10,7 +10,7 @@ namespace DB
 {
 
 WindowNode::WindowNode(WindowFrame window_frame_)
-    : IQueryTreeNode(children_size)
+    : IQueryTreeNode(QueryTreeNodeType::WINDOW, children_size)
     , window_frame(std::move(window_frame_))
 {
     children[partition_by_child_index] = std::make_shared<ListNode>();

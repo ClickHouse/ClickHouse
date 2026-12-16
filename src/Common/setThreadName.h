@@ -23,6 +23,7 @@ namespace DB
     M(ASYNC_METRICS, "AsyncMetrics") \
     M(ASYNC_TABLE_LOADER, "AsyncTblLoader") \
     M(ASYNC_TEXT_LOG, "AsyncTextLog") \
+    M(AUTOCOMPLETE, "Autocomplete") \
     M(AZURE_BACKUP_READER, "BackupRDAzure") \
     M(AZURE_BACKUP_WRITER, "BackupWRAzure") \
     M(AZURE_COPY_POOL, "AzureObjCopy") \
@@ -43,6 +44,7 @@ namespace DB
     M(CGROUP_MEMORY_OBSERVER, "CgrpMemUsgObsr") \
     M(CLICKHOUSE_WATCH, "ClickHouseWatch") \
     M(CLUSTER_DISCOVERY, "ClusterDiscover") \
+    M(CODE_READAHEAD, "CodeReadahead") \
     M(COMPLETED_PIPELINE_EXECUTOR, "QueryCompPipeEx") \
     M(CONFIG_RELOADER, "ConfigReloader") \
     M(CREATE_TABLES, "CreateTables") \
@@ -167,6 +169,7 @@ namespace DB
     M(SIGNAL_LISTENER, "SignalListnr") \
     M(SNAPSHOT_ASYNC, "SnapshotAsync") \
     M(SSH_HANDLER, "SSHHandler") \
+    M(STATELESS_WORKER_QUERY_EXPIRY, "SWQueryExpiry") \
     M(SUGGEST, "Suggest") \
     M(SYSTEM_LOG_FLUSH, "SystemLogFlush") \
     M(SYSTEM_REPLICAS, "SysReplicas") \

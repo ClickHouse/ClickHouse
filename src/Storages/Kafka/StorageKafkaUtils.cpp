@@ -13,6 +13,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Formats/FormatFactory.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/evaluateConstantExpression.h>
@@ -108,6 +109,36 @@ namespace ErrorCodes
 /// A single consumer can read any number of partitions, so no realistic setup ever needs this many.
 static constexpr UInt64 MAX_KAFKA_NUM_CONSUMERS = 10000;
 
+namespace
+{
+
+SecretArgumentsSpec kafkaSecretArguments()
+{
+    return {
+        /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
+        /// secret and makes the collection name optional, so a named argument can be the first one.
+        .secret_settings = Kafka::settingsToHide(),
+        .settings_as_arguments = true,
+        .custom = [](FunctionSecretArgumentsFinder & finder)
+        {
+            for (size_t i = 0; i < finder.function->arguments->size(); ++i)
+            {
+                const auto arg = finder.function->arguments->at(i)->getFunction();
+                if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
+                    continue;
+
+                String key;
+                if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
+                    && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
+                    finder.markSecretArgument(i, /* argument_is_named= */ true);
+            }
+        },
+        .destination_keys = {"kafka_broker_list", "kafka.sasl.oauthbearer.token.endpoint.url"},
+    };
+}
+
+}
+
 void registerStorageKafka(StorageFactory & factory);
 void registerStorageKafka(StorageFactory & factory)
 {
@@ -123,6 +154,7 @@ void registerStorageKafka(StorageFactory & factory)
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            kafkaSecretArguments(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
@@ -426,26 +458,7 @@ void registerStorageKafka(StorageFactory & factory)
     factory.registerStorage(
         "Kafka",
         creator_fn,
-        SecretArgumentsSpec{
-            /// Kafka(named_collection, kafka_sasl_password = '...'); the legacy positional form carries no
-            /// secret and makes the collection name optional, so a named argument can be the first one.
-            .secret_settings = Kafka::settingsToHide(),
-            .settings_as_arguments = true,
-            .custom = [](FunctionSecretArgumentsFinder & finder)
-            {
-                for (size_t i = 0; i < finder.function->arguments->size(); ++i)
-                {
-                    const auto arg = finder.function->arguments->at(i)->getFunction();
-                    if (!arg || arg->name() != "equals" || !arg->arguments || arg->arguments->size() != 2)
-                        continue;
-
-                    String key;
-                    if (FunctionSecretArgumentsFinder::tryGetStringFromArgument(*arg->arguments->at(0), &key)
-                        && KafkaConfigLoader::isSensitiveNamedCollectionKey(key))
-                        finder.markSecretArgument(i, /* argument_is_named= */ true);
-                }
-            },
-        },
+        kafkaSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .supports_sql_security = true,
@@ -1184,6 +1197,12 @@ String validateBrokerList(const String & broker_list, const ContextPtr & context
     }
 
     return boost::algorithm::join(canonical_brokers, ",");
+}
+
+void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const String & host, UInt16 port)
+{
+    /// The name of a host has no colon, so a host with a colon is an IPv6 address.
+    remote_host_filter.checkHostAndPort(host.contains(':') ? "[" + host + "]" : host, toString(port));
 }
 
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name)

@@ -19,6 +19,7 @@ namespace DB
     ONCE(ldap_access_storage_fail_role_reconciliation) \
     ONCE(nats_fail_resubscribe_within_query) \
     ONCE(reverse_index_build_index_throw) \
+    ONCE(parquet_read_manager_throw_after_row_group_read) \
     ONCE(reattach_tables_throw_after_detach) \
     REGULAR(replicated_queue_unfail_entries) \
     REGULAR(ldap_access_storage_fail_role_reconciliation_after_first_user) \
@@ -27,6 +28,7 @@ namespace DB
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
+    PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
@@ -436,6 +438,7 @@ namespace DB
     REGULAR(rmt_merge_selecting_task_no_free_threads) \
     REGULAR(rmt_merge_selecting_task_max_part_size) \
     REGULAR(merge_tree_load_statistics_throw) \
+    REGULAR(text_index_preprocessor_analysis_throw) \
     REGULAR(merge_tree_load_outdated_parts_retryable_error) \
     REGULAR(merge_tree_load_outdated_parts_schedule_error) \
     PAUSEABLE(merge_tree_load_outdated_parts_pause) \
@@ -503,6 +506,7 @@ namespace DB
     REGULAR(transaction_hold_unknown_state) \
     PAUSEABLE_ONCE(unique_key_delete_pause_before_commit) \
     PAUSEABLE_ONCE(unique_key_insert_pause_before_commit) \
+    PAUSEABLE_ONCE(unique_key_merge_pause_before_commit) \
     ONCE(attach_to_group_failure) \
     ONCE(thread_group_switcher_post_attach_failure) \
     REGULAR(tx_log_abort_cleanup_multi) \
@@ -527,7 +531,6 @@ namespace DB
     PAUSEABLE_ONCE(datalake_background_pause_before_loading_metadata) \
     PAUSEABLE_ONCE(datalake_shutdown_pause_between_drains) \
     REGULAR(tcp_handler_fail_connection_setup) \
-    REGULAR(distributed_plan_status_check_reenqueue_fault) \
     PAUSEABLE(keeper_changelog_read_plan_resolved) \
     PAUSEABLE(keeper_changelog_removed_from_disk_set) \
     PAUSEABLE(keeper_changelog_readahead_fill_wedge) \
@@ -544,8 +547,16 @@ namespace DB
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
+    ONCE(distributed_plan_local_start_stage_fails_after_first_task) \
     ONCE(distributed_plan_delay_root_cause_report) \
     ONCE(distributed_plan_delay_failed_task_release) \
+    PAUSEABLE(stateless_worker_pause_before_start_task) \
+    ONCE(stateless_worker_open_query_reply_lost) \
+    ONCE(stateless_worker_status_reply_lost) \
+    ONCE(stateless_worker_failing_status_reply_lost) \
+    ONCE(stateless_worker_task_schedule_fault) \
+    REGULAR(stateless_worker_status_poll_fails) \
+    ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \
     REGULAR(distributed_plan_runtime_filter_merge_fails_before_finalize) \

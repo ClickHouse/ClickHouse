@@ -64,6 +64,8 @@ public:
       */
     virtual VectorWithMemoryTracking<size_t> skipAnalysisForArguments(const QueryTreeNodePtr & /*query_node_table_function*/, ContextPtr /*context*/) const { return {}; }
 
+    /// Evaluates the arguments, with the context of the query that names the function. `executeImpl` may get the
+    /// global context instead, which has no user (`CREATE TABLE ... AS f(...)`, see `execute`).
     virtual void parseArguments(const ASTPtr & /*ast_function*/, ContextPtr /*context*/) {}
 
     /// Set before `parseArguments` when the arguments come from a table definition the server stored
@@ -218,12 +220,6 @@ protected:
 
     /// Check `access_type` on the name the function was given, before that name is resolved.
     void checkSourceTableAccess(const ContextPtr & context, const StorageID & table_id, AccessType access_type) const;
-
-    /// Metadata of an `Alias` is its target's, so reading it also needs `access_type` on the target,
-    /// the way `DESCRIBE` of that name does. Takes the resolved storage so the check binds to the
-    /// object whose metadata is consumed.
-    void checkSourceStorageAccess(
-        const ContextPtr & context, const StoragePtr & storage, const StorageID & table_id, AccessType access_type) const;
 
 private:
     virtual StoragePtr executeImpl(

@@ -137,7 +137,8 @@ void registerDictionarySourceMongoDB(DictionarySourceFactory & factory)
     factory.registerSource("mongodb", create_dictionary_source,
         SecretArgumentsSpec{
             .secret_keys = {"password"},
-            .partial = {{"uri", maskQuotedMongoDBConnectionString}, {"options", maskQuotedMongoDBConnectionString}}},
+            .partial = {{"uri", maskQuotedMongoDBConnectionString}, {"options", maskQuotedMongoDBConnectionString}},
+            .destination_keys = {"uri", "host", "port"}},
         Documentation{
         .description = R"DOCS_MD(
 # MongoDB dictionary source
