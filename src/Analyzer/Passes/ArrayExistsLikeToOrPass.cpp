@@ -1,6 +1,7 @@
 #include <Analyzer/Passes/ArrayExistsLikeToOrPass.h>
 
 
+#include <Common/likePatternToRegexp.h>
 #include <Common/logger_useful.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/ConstantNode.h>
@@ -139,7 +140,7 @@ public:
 
         for (const auto & pattern : patterns)
         {
-            if (pattern.getType() != Field::Types::String)
+            if (pattern.getType() != Field::Types::String || likePatternHasTrailingEscape(pattern.safeGet<String>()))
                 return;
         }
 

@@ -602,4 +602,14 @@ bool likePatternHasUnknownBackslashEscape(std::string_view pattern)
     return false;
 }
 
+bool likePatternHasTrailingEscape(std::string_view pattern)
+{
+    /// `likePatternToRegexp` consumes `\\` as a pair, and an unknown escape consumes only the backslash,
+    /// so the escape is unterminated exactly when the pattern ends with an odd number of backslashes.
+    size_t trailing_backslashes = 0;
+    for (auto it = pattern.rbegin(); it != pattern.rend() && *it == '\\'; ++it)
+        ++trailing_backslashes;
+    return trailing_backslashes % 2 == 1;
+}
+
 }
