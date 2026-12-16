@@ -124,6 +124,8 @@ public:
 
     /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
     /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
+    /// If `access_control_improvements.inherit_table_secrets_requires_grant` is on, it requires instead
+    /// `INHERIT TABLE SECRETS` on the source, unless the user can see the secrets (see `canDisplaySecrets`).
     static void checkAccessToCopyMaskedDefinition(
         const ContextPtr & query_context, const String & database, const String & table,
         const std::vector<StoragePtr> & storages_read_through_source = {});
@@ -132,9 +134,9 @@ public:
 
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
 
-    /// The grants that the stated `SQL SECURITY` of a view requires, checked where the query is not executed by the user
-    /// (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
-    /// `created_without_user`: the hosts create the view without a user, as for `RESTORE ... ON CLUSTER`.
+    /// The grants that the stated `SQL SECURITY` of a view, or of a table of a streaming engine, requires, checked where the
+    /// query is not executed by the user (`ON CLUSTER`, `RESTORE ... ON CLUSTER`). `processSQLSecurityOption` checks them where it is.
+    /// `created_without_user`: the hosts create the object without a user, as for `RESTORE ... ON CLUSTER`.
     static AccessRightsElements getSQLSecurityAccess(const ASTCreateQuery & create, const ContextPtr & context_, bool created_without_user = false);
 
     /// Check access right, validate definer statement and replace `CURRENT USER` with actual name.
