@@ -274,9 +274,13 @@ bool isRestrictedForRowPolicySubquery(const Context & context);
 /// `_row_policy` if `isRestrictedForRowPolicySubquery`, otherwise empty: the scalars of a row policy are not shared with the query.
 String scalarSubqueryKeySuffix(const Context & context);
 
+/// True if an `ALIAS` column of `columns` that `expression` uses, directly or through other `ALIAS` columns, may read a table
+/// (see `rowPolicyMayReadTables`). An asterisk or a columns matcher in an expression uses every `ALIAS` column.
+bool referencedAliasColumnsMayReadTables(const ASTPtr & expression, const ColumnsDescription & columns);
+
 /// False only if the row policy `filter_expression` over a table with `columns` cannot read a table: no subquery, no `IN` with a
 /// set that is not written in the expression, no unknown function (a SQL UDF, an executable UDF or a table function), in the
-/// expression or in an `ALIAS` column. The result is a superset of the policies whose evaluation reads a table.
+/// expression or in an `ALIAS` column the expression uses. The result is a superset of the policies whose evaluation reads a table.
 bool rowPolicyMayReadTables(const ASTPtr & filter_expression, const ColumnsDescription & columns);
 
 /** Build query to read specified columns from table expression.

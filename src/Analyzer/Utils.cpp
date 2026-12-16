@@ -6,6 +6,9 @@
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTAsterisk.h>
+#include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTStreamSettings.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTFunction.h>
@@ -1474,6 +1477,53 @@ bool expressionMayReadTables(const IAST & ast)
     return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return expressionMayReadTables(*child); });
 }
 
+bool holdsColumnsMatcher(const IAST & ast)
+{
+    if (ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>() || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()
+        || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>())
+        return true;
+
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return holdsColumnsMatcher(*child); });
+}
+
+void collectIdentifiedAliasColumns(const IAST & ast, const ColumnsDescription & columns, Names & aliases)
+{
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+    {
+        /// `a.b.c` may be the column `a.b.c`, a subcolumn of `a.b` or of `a`, or any of them qualified by a table or a database.
+        const auto & parts = identifier->name_parts;
+        for (size_t begin = 0; begin < parts.size(); ++begin)
+        {
+            String name;
+            for (size_t end = begin; end < parts.size(); ++end)
+            {
+                if (!name.empty())
+                    name += '.';
+                name += parts[end];
+                if (columns.hasAlias(name))
+                    aliases.push_back(name);
+            }
+        }
+        return;
+    }
+
+    for (const auto & child : ast.children)
+        collectIdentifiedAliasColumns(*child, columns, aliases);
+}
+
+void collectReferencedAliasColumns(const IAST & ast, const ColumnsDescription & columns, Names & aliases)
+{
+    if (holdsColumnsMatcher(ast))
+    {
+        for (const auto & column : columns)
+            if (column.default_desc.kind == ColumnDefaultKind::Alias)
+                aliases.push_back(column.name);
+        return;
+    }
+
+    collectIdentifiedAliasColumns(ast, columns, aliases);
+}
+
 }
 
 void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context)
@@ -1523,16 +1573,33 @@ String scalarSubqueryKeySuffix(const Context & context)
     return isRestrictedForRowPolicySubquery(context) ? "_row_policy" : "";
 }
 
+bool referencedAliasColumnsMayReadTables(const ASTPtr & expression, const ColumnsDescription & columns)
+{
+    Names to_check;
+    collectReferencedAliasColumns(*expression, columns, to_check);
+
+    NameSet visited;
+    while (!to_check.empty())
+    {
+        String name = std::move(to_check.back());
+        to_check.pop_back();
+        if (!visited.insert(name).second)
+            continue;
+
+        const auto & alias_expression = columns.get(name).default_desc.expression;
+        if (!alias_expression)
+            continue;
+        if (expressionMayReadTables(*alias_expression))
+            return true;
+        collectReferencedAliasColumns(*alias_expression, columns, to_check);
+    }
+
+    return false;
+}
+
 bool rowPolicyMayReadTables(const ASTPtr & filter_expression, const ColumnsDescription & columns)
 {
-    if (expressionMayReadTables(*filter_expression))
-        return true;
-
-    return std::ranges::any_of(columns, [](const ColumnDescription & column)
-    {
-        return column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression
-            && expressionMayReadTables(*column.default_desc.expression);
-    });
+    return expressionMayReadTables(*filter_expression) || referencedAliasColumnsMayReadTables(filter_expression, columns);
 }
 
 TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAndTypes & columns,

@@ -20,11 +20,14 @@
 [1,6,7]
 [1,6,7]
 [1,6,7]
+[1,6,7]
 -- the set of NOT IN
 -- operators in the subquery
 -- a read limit
 -- parallel replicas reading a slice of the table
+1
 [1,6,7]
+1
 [1,6,7]
 -- a set shared with additional_table_filters
 -- the reader still gets partial results where no policy is involved

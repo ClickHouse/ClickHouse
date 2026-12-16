@@ -7,6 +7,7 @@
 -- block every case would pass without the fix.
 
 DROP TABLE IF EXISTS rp_alias;
+DROP TABLE IF EXISTS rp_alias_qualified;
 DROP TABLE IF EXISTS rp_denied;
 DROP TABLE IF EXISTS rp_denied2;
 DROP TABLE IF EXISTS rp_allowed;
@@ -88,6 +89,7 @@ CREATE TABLE rp_view_scalar_inv AS rp_plain;
 CREATE TABLE rp_view_scalar_def AS rp_plain;
 CREATE TABLE rp_in_table AS rp_plain;
 CREATE TABLE rp_alias (id UInt64, payload String, hidden UInt8 ALIAS id IN rp_denied) ENGINE = Memory;
+CREATE TABLE rp_alias_qualified AS rp_alias;
 INSERT INTO rp_set SELECT * FROM rp_plain;
 INSERT INTO rp_distinct SELECT * FROM rp_plain;
 INSERT INTO rp_group SELECT * FROM rp_plain;
@@ -109,6 +111,7 @@ INSERT INTO rp_view_scalar_inv SELECT * FROM rp_plain;
 INSERT INTO rp_view_scalar_def SELECT * FROM rp_plain;
 INSERT INTO rp_in_table SELECT * FROM rp_plain;
 INSERT INTO rp_alias (id, payload) SELECT * FROM rp_plain;
+INSERT INTO rp_alias_qualified (id, payload) SELECT * FROM rp_plain;
 
 CREATE TABLE rp_proj (id UInt64, payload String, PROJECTION by_payload (SELECT id, payload ORDER BY payload)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE rp_proj_scalar (id UInt64, payload String, PROJECTION by_payload (SELECT id, payload ORDER BY payload)) ENGINE = MergeTree ORDER BY id;
@@ -129,7 +132,7 @@ CREATE VIEW rp_dv_invoker SQL SECURITY INVOKER
 -- Row policies are keyed on {name, database, table}, so DROP TABLE does not remove them.
 DROP ROW POLICY IF EXISTS rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
     rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
-    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias;
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified;
 
 CREATE ROW POLICY rp_p ON rp_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
 CREATE ROW POLICY rp_p ON rp_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
@@ -156,6 +159,7 @@ CREATE ROW POLICY rp_p ON rp_proj USING id NOT IN (SELECT id FROM rp_denied) TO 
 CREATE ROW POLICY rp_p ON rp_proj_scalar USING NOT has((SELECT groupArray(id) FROM (SELECT DISTINCT id FROM rp_denied)), id) TO ALL;
 CREATE ROW POLICY rp_p ON rp_in_table USING id NOT IN rp_denied TO ALL;
 CREATE ROW POLICY rp_p ON rp_alias USING NOT hidden TO ALL;
+CREATE ROW POLICY rp_p ON rp_alias_qualified USING NOT rp_alias_qualified.hidden TO ALL;
 
 SELECT '-- the policies are in effect';
 SELECT groupArray(id) FROM (SELECT id FROM rp_set ORDER BY id);
@@ -179,12 +183,14 @@ SELECT groupArray(id) FROM (SELECT id FROM rp_proj ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_proj_scalar ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_in_table ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_alias ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_alias_qualified ORDER BY id);
 
 SELECT '-- the set of NOT IN';
 SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_bytes_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_in_table ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_alias ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_alias_qualified ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 SELECT '-- operators in the subquery';
 SELECT id FROM rp_distinct ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
@@ -199,8 +205,13 @@ SELECT '-- a read limit';
 SELECT id FROM rp_read ORDER BY id SETTINGS max_threads = 1, max_block_size = 1, max_rows_to_read = 2, read_overflow_mode = 'break'; -- { serverError TOO_MANY_ROWS }
 
 SELECT '-- parallel replicas reading a slice of the table';
+-- Without a policy the same settings read only a slice of `rp_denied_mt`.
+SELECT length(groupArray(id)) < 4 FROM rp_denied_mt
+    SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_mode = 'sampling_key', parallel_replicas_count = 2, parallel_replica_offset = 1;
 SELECT groupArray(id) FROM (SELECT id FROM rp_pr ORDER BY id)
     SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_mode = 'sampling_key', parallel_replicas_count = 2, parallel_replica_offset = 1;
+SELECT length(groupArray(id)) < 4 FROM (SELECT id FROM rp_denied_mt SETTINGS enable_parallel_replicas = 1)
+    SETTINGS max_parallel_replicas = 2, parallel_replicas_mode = 'sampling_key', parallel_replicas_count = 2, parallel_replica_offset = 1;
 SELECT groupArray(id) FROM (SELECT id FROM rp_pr_nested ORDER BY id)
     SETTINGS max_parallel_replicas = 2, parallel_replicas_mode = 'sampling_key', parallel_replicas_count = 2, parallel_replica_offset = 1;
 
@@ -265,7 +276,7 @@ SELECT groupArray(id) FROM (SELECT id FROM mergeTreeProjection(currentDatabase()
 
 DROP ROW POLICY rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
     rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
-    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias;
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified;
 
 DROP VIEW rp_view_set;
 DROP VIEW rp_view_distinct;
@@ -274,6 +285,7 @@ DROP VIEW rp_dv_invoker;
 DROP TABLE rp_merge_set;
 DROP TABLE rp_merge_distinct;
 DROP TABLE rp_alias;
+DROP TABLE rp_alias_qualified;
 DROP TABLE rp_denied;
 DROP TABLE rp_denied2;
 DROP TABLE rp_allowed;
