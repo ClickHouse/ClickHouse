@@ -1190,6 +1190,9 @@ void TCPHandler::runImpl()
             /// The query is rejected before its input format is created, so the client is not asked for the data.
             QueryFlags query_flags;
             query_flags.reject_insert_returning = query_state->data_encoding == Protocol::DataEncoding::Formatted;
+            /// The client sends the data that follows the inline data of an `INSERT` only when the query asks for it, so a query
+            /// run in the background, which cannot read it, does not know whether it has all the data and is rejected.
+            query_flags.data_may_follow_query_text = query_state->data_encoding == Protocol::DataEncoding::Formatted;
 
             /// Processing Query
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(

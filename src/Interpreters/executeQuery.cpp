@@ -3298,11 +3298,15 @@ static BlockIO executeQueryImpl(
                         QueryProcessingStage::toString(stage));
 
                 const auto * insert_query = out_ast->as<ASTInsertQuery>();
+                if (flags.reject_insert_returning && insert_query && insert_query->returning)
+                    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "INSERT ... RETURNING is not supported with the formatted data encoding");
+
                 ASTPtr input_function;
                 if (insert_query)
                     insert_query->tryFindInputFunction(input_function);
-                if ((istr && !istr->eof())
-                    || (insert_query && !insert_query->hasInlinedData() && (!insert_query->select || input_function)))
+                const bool data_may_stream = insert_query && (!insert_query->select || input_function)
+                    && (!insert_query->hasInlinedData() || flags.data_may_follow_query_text);
+                if ((istr && !istr->eof()) || data_may_stream)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "A query whose data streams over the connection cannot be run in the background");
 

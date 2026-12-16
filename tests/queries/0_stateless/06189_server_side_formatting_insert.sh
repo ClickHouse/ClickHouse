@@ -57,6 +57,9 @@ printf '1\n' | $CLIENT --query "SELECT * FROM input('x UInt64') FORMAT CSV" 2>&1
 $CLIENT --query "INSERT INTO t FROM INFILE '/dev/null' FORMAT CSV" 2>&1 | grep -o "BAD_ARGUMENTS" | head -1
 $CLIENT --query "INSERT INTO t FORMAT CSV" < /dev/null 2>&1 | grep -o "NO_DATA_TO_INSERT" | head -1
 printf '1,a\n' | $CLIENT --run_query_in_background 1 --query "INSERT INTO t (x, s) FORMAT CSV" 2>&1 | grep -o "BAD_ARGUMENTS" | head -1
+# The server does not know whether the client has more data after the inline data, so the query is not run in the background.
+printf '2,stdin\n' | $CLIENT --run_query_in_background 1 --query $'INSERT INTO t (x, s) FORMAT CSV\n1,inline\n' 2>&1 | grep -o "BAD_ARGUMENTS" | head -1
+$CLIENT --run_query_in_background 1 --query $'INSERT INTO t (x, s) RETURNING (SELECT x) FORMAT CSV\n1,inline\n' < /dev/null 2>&1 | grep -o "NOT_IMPLEMENTED" | head -1
 printf '1,a\n' | $CLIENT --query "INSERT INTO no_such_table FORMAT CSV" 2>&1 | grep -o "UNKNOWN_TABLE" | head -1
 # A query that does not read data does not get the data from stdin.
 echo 'not the data of the query' | $CLIENT --query "SELECT 'stdin is ignored'"

@@ -483,7 +483,7 @@ sequenceDiagram
 
 A `FormattedData` packet from the client before the `FormattedDataRequest` or after the empty one, and a `Data` packet between them, is a [protocol violation](#protocol-violations).
 
-`INSERT ... RETURNING` is not supported with `data_encoding = 1`: such a query fails with an `Exception` (`NOT_IMPLEMENTED`) before it reads its data. The `input` table function reads the data of the query only in the `SELECT` of an `INSERT ... SELECT`, as with HTTP; elsewhere the query fails with `INVALID_USAGE_OF_INPUT`. A query with `run_query_in_background = 1` cannot read data from the connection, so an `INSERT` without inline data fails with `BAD_ARGUMENTS`.
+`INSERT ... RETURNING` is not supported with `data_encoding = 1`: such a query fails with an `Exception` (`NOT_IMPLEMENTED`) before it reads its data. The `input` table function reads the data of the query only in the `SELECT` of an `INSERT ... SELECT`, as with HTTP; elsewhere the query fails with `INVALID_USAGE_OF_INPUT`. A query with `run_query_in_background = 1` cannot read data from the connection, and the server does not know whether more data follows the inline data, so an `INSERT` that reads its data (other than an `INSERT ... SELECT` without the `input` table function) fails with `BAD_ARGUMENTS`, with inline data too.
 
 ### INSERT phase {#insert-phase}
 
