@@ -1019,8 +1019,9 @@ private:
 
     static DataTypes extractSortDescriptionTypesFromHeader(const Block & header, const SortDescription & sort_description);
 
-    /// Every queue here is one more instantiation of everything that merges sorted data, and `MergingSortedAlgorithm.cpp`
-    /// is close to the limit on the size of an object file (see `utils/check-large-objects.sh`). So the 512-bit types
+    /// Every queue here is one more instantiation of everything that merges sorted data, in the object files of
+    /// `MergingSortedAlgorithmDefaultQueue.cpp` and `MergingSortedAlgorithmBatchQueue.cpp`, whose size is limited
+    /// (see `utils/check-large-objects.sh`). So the 512-bit types
     /// (`Int512`, `UInt512`, `Decimal512`), which are rare, have no queues of their own: a single column of such a type
     /// is merged with `SimpleSortCursor`, as the columns of all the types that are not here.
     template <SortingQueueStrategy strategy>
