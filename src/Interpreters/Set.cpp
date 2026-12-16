@@ -781,11 +781,14 @@ static void markArrayElementSizeMismatches(const ColumnArray & column, const Dat
     markFixedArraySizeMismatches(data, nested_type, nested_mismatch);
 
     const auto & offsets = column.getOffsets();
+    ColumnArray::Offset prev_offset = 0;
     for (size_t row = 0; row < offsets.size(); ++row)
     {
+        const ColumnArray::Offset begin = prev_offset;
+        prev_offset = offsets[row];
         if (mismatch[row])
             continue;
-        for (size_t i = offsets[row - 1]; i < offsets[row]; ++i)
+        for (size_t i = begin; i < offsets[row]; ++i)
         {
             if (nested_mismatch[i])
             {
