@@ -57,9 +57,15 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t * data, size_t size)
             String proto_send_chunked = "notchunked";
             String proto_recv_chunked = "notchunked";
             UInt32 parallel_replicas_protocol_version = 0;
+            QueryPlanSerializationCapabilities query_plan_serialization_capabilities;
             NativeProtocolHandshake::readClientAddendumQuotaKey(in, client_tcp_protocol_version, quota_key);
             NativeProtocolHandshake::readClientAddendumAfterQuotaKey(
-                in, client_tcp_protocol_version, proto_send_chunked, proto_recv_chunked, parallel_replicas_protocol_version);
+                in,
+                client_tcp_protocol_version,
+                proto_send_chunked,
+                proto_recv_chunked,
+                parallel_replicas_protocol_version,
+                query_plan_serialization_capabilities);
         }
     }
     catch (const Exception &) // NOLINT(bugprone-empty-catch) Ok: a malformed packet is rejected.
