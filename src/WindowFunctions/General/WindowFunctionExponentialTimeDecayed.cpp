@@ -93,7 +93,7 @@ public:
             ticks_per_second = DecimalUtils::scaleMultiplier<DateTime64>(assert_cast<const DataTypeDateTime64 &>(*argument_types[argument]).getScale());
     }
 
-    Time at(const WindowArguments & arguments, Int64 row) const
+    [[nodiscard]] Time at(const WindowArguments & arguments, Int64 row) const
     {
         const ArgumentValue value = arguments.at(argument, row);
         if (ticks_per_second == 0)
@@ -102,11 +102,11 @@ public:
     }
 
     /// In seconds.
-    Float64 difference(const Time & time, const Time & back_time) const
+    [[nodiscard]] Float64 difference(const Time & time, const Time & back_time) const
     {
         if (ticks_per_second == 0)
             return time.seconds - back_time.seconds;
-        Int64 ticks;
+        Int64 ticks = 0;
         if (common::subOverflow(time.ticks, back_time.ticks, ticks)) [[unlikely]]
             return static_cast<Float64>(static_cast<Int128>(time.ticks) - back_time.ticks) / static_cast<Float64>(ticks_per_second);
         return static_cast<Float64>(ticks) / static_cast<Float64>(ticks_per_second);
