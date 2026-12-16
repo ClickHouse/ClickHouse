@@ -247,14 +247,14 @@ void InternalProfileTracesQueue::cancel()
 Block InternalProfileTracesQueue::getSampleBlock()
 {
     return {
-        {std::make_shared<DataTypeString>(), "host_name"},
-        {std::make_shared<DataTypeString>(), "query_id"},
-        {std::make_shared<DataTypeString>(), "trace_type"},
-        {std::make_shared<DataTypeUInt64>(), "thread_id"},
-        {std::make_shared<DataTypeUInt64>(), "event_time_microseconds"},
-        {std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>()), "trace"},
-        {std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "symbols"},
-        {std::make_shared<DataTypeInt64>(), "size"},
+        {make_intrusive<DataTypeString>(), "host_name"},
+        {make_intrusive<DataTypeString>(), "query_id"},
+        {make_intrusive<DataTypeString>(), "trace_type"},
+        {make_intrusive<DataTypeUInt64>(), "thread_id"},
+        {make_intrusive<DataTypeUInt64>(), "event_time_microseconds"},
+        {make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>()), "trace"},
+        {make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "symbols"},
+        {make_intrusive<DataTypeInt64>(), "size"},
     };
 }
 
