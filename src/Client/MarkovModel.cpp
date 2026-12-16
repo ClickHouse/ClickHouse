@@ -66,32 +66,32 @@
 
 // UnigramMapWithStats
 
-long double NGram::UnigramsWithStats::getWeightedTypesCount() const
+double NGram::UnigramsWithStats::getWeightedTypesCount() const
 {
     return stats.weighted_types_count;
 }
 
-long double NGram::UnigramsWithStats::getWeightedCount() const
+double NGram::UnigramsWithStats::getWeightedCount() const
 {
     return stats.weighted_count;
 }
 
-long double NGram::UnigramsWithStats::getWeightedWordCount(const std::string & word) const
+double NGram::UnigramsWithStats::getWeightedWordCount(const std::string & word) const
 {
     if (unigram_map.contains(word))
     {
-        return static_cast<long double>(unigram_map.at(word).cnt) * std::sqrt(static_cast<long double>(unigram_map.at(word).last_timestamp));
+        return static_cast<double>(unigram_map.at(word).cnt) * std::sqrt(static_cast<double>(unigram_map.at(word).last_timestamp));
     }
-    return 0.0L;
+    return 0.0;
 }
 
-long double NGram::UnigramsWithStats::getWeightedWordTypesCount(const std::string & word) const
+double NGram::UnigramsWithStats::getWeightedWordTypesCount(const std::string & word) const
 {
     if (unigram_map.contains(word))
     {
-        return 1 * std::sqrt(static_cast<long double>(unigram_map.at(word).last_timestamp));
+        return 1 * std::sqrt(static_cast<double>(unigram_map.at(word).last_timestamp));
     }
-    return 0.0L;
+    return 0.0;
 }
 
 //
@@ -215,9 +215,9 @@ void NGram::updateLastWords(NGram::UnigramsWithStats & last_words, const std::st
 // KneserNey class
 
 // WordWithCount
-long double KneserNey::WordWithCount::getWeightedScore() const
+double KneserNey::WordWithCount::getWeightedScore() const
 {
-    return static_cast<long double>(cnt) * std::sqrt(static_cast<long double>(last_timestamp));
+    return static_cast<double>(cnt) * std::sqrt(static_cast<double>(last_timestamp));
 }
 
 bool KneserNey::WordWithCount::operator==(const WordWithCount & other) const
@@ -227,8 +227,8 @@ bool KneserNey::WordWithCount::operator==(const WordWithCount & other) const
 
 bool KneserNey::WordWithCount::operator>(const WordWithCount & other) const
 {
-    long double this_weighted_score = getWeightedScore();
-    long double other_weighted_score = other.getWeightedScore();
+    double this_weighted_score = getWeightedScore();
+    double other_weighted_score = other.getWeightedScore();
 
     if (this_weighted_score != other_weighted_score)
     {
@@ -273,10 +273,10 @@ bool KneserNey::isContextNew(std::span<const std::string> context) const
     return !ngrams[context_size - 1].contains(context);
 }
 
-std::pair<long double, long double> KneserNey::continuationCounts(const std::string & word, std::span<const std::string> context) const
+std::pair<double, double> KneserNey::continuationCounts(const std::string & word, std::span<const std::string> context) const
 {
-    long double higher_order_ngrams_with_word_count = 0;
-    long double total = 0;
+    double higher_order_ngrams_with_word_count = 0;
+    double total = 0;
 
     size_t context_size = context.size();
 
@@ -296,11 +296,11 @@ std::pair<long double, long double> KneserNey::continuationCounts(const std::str
     return {higher_order_ngrams_with_word_count, total};
 }
 
-std::pair<long double, long double> KneserNey::calcAlphaGamma(const std::string & word, std::span<const std::string> context) const
+std::pair<double, double> KneserNey::calcAlphaGamma(const std::string & word, std::span<const std::string> context) const
 {
-    long double word_continuation_count = 0;
-    long double total_count = 0;
-    long double gamma = -1;
+    double word_continuation_count = 0;
+    double total_count = 0;
+    double gamma = -1;
     if (context.size() + 1 == order)
     {
         const auto & highest_order_map = ngrams[context.size() - 1];
@@ -320,8 +320,8 @@ std::pair<long double, long double> KneserNey::calcAlphaGamma(const std::string 
     /// the words of the context is exactly what is given to the shorter context, so the scores of
     /// all the words sum to one, and a score is an estimate of a probability.
     const auto & words_after_context = ngrams[context.size() - 1].at(context);
-    long double alpha
-        = std::max(word_continuation_count - discount * words_after_context.getWeightedWordTypesCount(word), 0.0l) / total_count;
+    double alpha
+        = std::max(word_continuation_count - discount * words_after_context.getWeightedWordTypesCount(word), 0.0) / total_count;
     gamma = discount * words_after_context.getWeightedTypesCount() / total_count;
     return {alpha, gamma};
 }
@@ -349,13 +349,13 @@ void KneserNey::updateUnigrams(NGram::UnigramsWithStats & unigrams_to_update, co
     unigrams_to_update.stats.weighted_types_count += unigrams_to_update.getWeightedWordTypesCount(word);
 }
 
-long double KneserNey::unigramScore(const std::string & word) const
+double KneserNey::unigramScore(const std::string & word) const
 {
     auto [word_continuation_count, total_count] = continuationCounts(word, {});
-    return static_cast<long double>(word_continuation_count) / static_cast<long double>(total_count);
+    return word_continuation_count / total_count;
 }
 
-long double KneserNey::score(std::string word, std::span<const std::string> context) const
+double KneserNey::score(std::string word, std::span<const std::string> context) const
 {
     if (context.size() + 1 > order)
     {
@@ -366,8 +366,8 @@ long double KneserNey::score(std::string word, std::span<const std::string> cont
         auto res = unigramScore(word);
         return res;
     }
-    long double alpha = -1;
-    long double gamma = -1;
+    double alpha = -1;
+    double gamma = -1;
     if (isContextNew(context))
     {
         alpha = 0;
@@ -386,7 +386,7 @@ long double KneserNey::score(std::string word, std::span<const std::string> cont
 std::vector<KneserNey::Prediction> KneserNey::predictNext(
     std::span<const std::string> context, size_t n_words_to_predict, const std::function<bool(const std::string &)> & filter) const
 {
-    using WordScorePair = std::pair<long double, const std::string *>;
+    using WordScorePair = std::pair<double, const std::string *>;
 
     /// The word that is the smaller of two with equal scores is the better one, to have a
     /// result that does not depend on the order of the iteration.
@@ -415,7 +415,7 @@ std::vector<KneserNey::Prediction> KneserNey::predictNext(
             break;
         count++;
 
-        long double word_score = score(word_with_count.word, context);
+        double word_score = score(word_with_count.word, context);
         /// A context that the model has no statistics for at any order.
         if (!std::isfinite(word_score))
             continue;

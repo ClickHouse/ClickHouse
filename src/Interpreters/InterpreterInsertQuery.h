@@ -134,6 +134,8 @@ private:
     /// See `SelectQueryOptions::positional_arguments_already_resolved`, applies to `query.select`.
     const bool positional_arguments_already_resolved;
     bool select_query_sorted = false;
+    bool select_ignores_quota = false;
+    bool returning_ignores_quota = false;
     bool skip_target_insert_access_check = false;
 
     size_t max_threads = 0;

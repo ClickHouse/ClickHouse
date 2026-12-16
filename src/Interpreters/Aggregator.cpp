@@ -3,7 +3,6 @@
 #include <unordered_map>
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/ListWithMemoryTracking.h>
-#include <Core/Settings.h>
 #include <IO/NullWriteBuffer.h>
 #include <Poco/Util/Application.h>
 
@@ -39,9 +38,9 @@
 #include <Interpreters/AdaptiveAggregation/AdaptiveAggregationImpl.h>
 #include <Interpreters/AdaptiveAggregation/Combining/AdaptiveRowSelection.h>
 #include <Interpreters/Aggregator.h>
-#include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Interpreters/JIT/CompiledExpressionCache.h>
 #include <Interpreters/JIT/compileFunction.h>
+#include <Interpreters/KeyRunsWindow.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Common/ThreadPool.h>
 #include <Common/CacheLine.h>
@@ -52,7 +51,6 @@
 #include <Common/ColumnsHashing/LookAheadKeys.h>
 #include <Common/HashTable/HashTableKeyHolder.h>
 #include <Common/HashTable/Prefetching.h>
-#include <Common/JSONBuilder.h>
 #include <Common/MemoryTracker.h>
 #include <Common/MemoryTrackerSwitcher.h>
 #include <Common/MemoryTrackerUtils.h>
@@ -66,6 +64,7 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/typeid_cast.h>
 
+#include <base/simd.h>
 #include <base/types.h>
 #include <base/wide_integer_to_string.h>
 #include <fmt/ranges.h>
@@ -632,84 +631,6 @@ static Aggregator::AggregateColumnsConstData makeAggregateColumnsData(const Colu
     for (size_t i = 0; i < aggregates_size; ++i)
         aggregate_columns.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[keys_size + i]).getData());
     return aggregate_columns;
-}
-
-void Aggregator::Params::explain(ExplainFormatSettings & settings) const
-{
-    const String & prefix = settings.detail_prefix;
-    auto & out = settings.out;
-
-    out << prefix << "Keys:";
-    bool first = true;
-    for (const auto & key : keys)
-    {
-        out << (first ? " " : ", ");
-        first = false;
-        out << (settings.pretty ? QueryPlanFormat::formatColumnPretty(key, settings.pretty_names) : key);
-    }
-    out << '\n';
-
-    if (!aggregates.empty())
-    {
-        if (settings.pretty)
-        {
-            out << prefix << "Aggregates:";
-            first = true;
-            for (const auto & aggregate : aggregates)
-            {
-                out << (first ? " " : ", ");
-                first = false;
-                aggregate.explainPretty(settings);
-            }
-            out << '\n';
-        }
-        else
-        {
-            out << prefix << "Aggregates:\n";
-            for (const auto & aggregate : aggregates)
-                aggregate.explain(out, prefix, 4);
-        }
-    }
-
-    if (top_k)
-        out << fmt::format(
-            "{}Top-K: limit={}, columns={}, directions=[{}]\n", prefix, top_k->k, top_k->key_columns, fmt::join(top_k->directions, ","));
-}
-
-void Aggregator::Params::explain(JSONBuilder::JSONMap & map) const
-{
-    auto keys_array = std::make_unique<JSONBuilder::JSONArray>();
-
-    for (const auto & key : keys)
-        keys_array->add(key);
-
-    map.add("Keys", std::move(keys_array));
-
-    if (!aggregates.empty())
-    {
-        auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
-
-        for (const auto & aggregate : aggregates)
-        {
-            auto aggregate_map = std::make_unique<JSONBuilder::JSONMap>();
-            aggregate.explain(*aggregate_map);
-            aggregates_array->add(std::move(aggregate_map));
-        }
-
-        map.add("Aggregates", std::move(aggregates_array));
-    }
-
-    if (top_k)
-    {
-        auto top_k_map = std::make_unique<JSONBuilder::JSONMap>();
-        top_k_map->add("Limit", top_k->k);
-        top_k_map->add("Columns", top_k->key_columns);
-        auto directions = std::make_unique<JSONBuilder::JSONArray>();
-        for (int direction : top_k->directions)
-            directions->add(direction);
-        top_k_map->add("Directions", std::move(directions));
-        map.add("Top-K", std::move(top_k_map));
-    }
 }
 
 #if USE_EMBEDDED_COMPILER
@@ -1902,39 +1823,12 @@ void NO_INLINE Aggregator::executeImplBatch(
 namespace
 {
 
-/// `runEndsInWindow` marks the run ends of a window in a `UInt64`, one bit per row, so a window has 64 rows.
-constexpr size_t key_runs_window_rows = 64;
-
 /// A window of at most `max_runs_to_count` runs is counted run by run: finding the runs and one lookup per
 /// run cost less than a lookup per row. Near that limit both cost about the same, and measurements showed
 /// that switching between them costs more, so a window of more than `max_runs_to_continue` runs ends the run
 /// path for the rest of the range.
 constexpr size_t max_runs_to_count = 48;
 constexpr size_t max_runs_to_continue = 40;
-
-/// Sets bit `i` when the keys of rows `i` and `i + 1` of a window differ, and always the bit of its last row.
-/// The caller guarantees that `keys` holds 65 keys: the window's rows and the row after it. A `bool` vector's
-/// lanes are its bits in lane order only on little-endian targets, as in `bytes64MaskToBits64Mask`.
-template <typename Key>
-ALWAYS_INLINE UInt64 runEndsInWindow(const Key * keys)
-{
-    static constexpr size_t lanes = 32 / sizeof(Key);
-    using Keys = Key __attribute__((ext_vector_type(lanes)));
-    using Lanes = bool __attribute__((ext_vector_type(lanes)));
-    static_assert(sizeof(Lanes) == 1 && std::endian::native == std::endian::little);
-
-    UInt64 run_ends = 0;
-    for (size_t i = 0; i < key_runs_window_rows; i += lanes)
-    {
-        Keys current;
-        Keys next;
-        memcpy(&current, keys + i, sizeof(current));
-        memcpy(&next, keys + i + 1, sizeof(next));
-        const Lanes differs = __builtin_convertvector(current ^ next, Lanes);
-        run_ends |= static_cast<UInt64>(std::bit_cast<UInt8>(differs) & ((1U << lanes) - 1)) << i;
-    }
-    return run_ends | (1ULL << (key_runs_window_rows - 1));
-}
 
 /// Whether `countRowsByRunsOfEqualKeys` counts correctly for `Method` with `State`:
 /// - It compares the bits of the keys in the array of `getKeyData`, which must be the keys of the rows as the
@@ -2218,6 +2112,70 @@ void Aggregator::executeImplBatchCountPositions(
     }
 }
 
+#if USE_EMBEDDED_COMPILER
+namespace
+{
+
+/** Whether a block with an 8-bit key is aggregated faster by the compiled aggregate functions than in the lookup tables
+  * of the functions (see `IAggregateFunctionDataHelperWithLookupTable8`).
+  *
+  * The lookup tables take a pass over the block for every function. The compiled functions find the states of the rows
+  * once and add a row to the states of all the functions at once, so they win when there are several functions.
+  * But if a key repeats in consecutive rows, a compiled function has to wait until the previous row updates the same
+  * state, and the lookup tables do not: the block is split into ranges, and a row of every range is added in turn.
+  *
+  * Measured on 20 million rows, in nanoseconds of CPU time per row, in the lookup tables and by the compiled functions.
+  * Random keys: `sum` 0.8 and 1.2; `count, sum` 1.4 and 1.4; `sum, max` 2.2 and 1.5; `count, sum, max` 2.9 and 1.8;
+  * four `sum` 3.1 and 2.2; `count, sum, min, max, avg` 5.2 and 2.5.
+  * Runs of 1000 rows with equal keys: `count, sum` 1.5 and 2.7; three `sum` 2.6 and 2.8; four `sum` 3.1 and 2.9;
+  * `count, sum, min, max, avg` 5.2 and 3.5.
+  * Two functions are not slower when compiled while the runs are shorter than 8 rows on average, three functions
+  * while the runs are shorter than 64 rows, and four functions on any runs.
+  */
+bool compiledFunctionsAreFasterThanLookupTables8(size_t num_compiled_functions, const UInt8 * key, size_t row_begin, size_t row_end)
+{
+    /// One function in a lookup table has no states of the rows to find.
+    if (num_compiled_functions < 2)
+        return false;
+
+    if (num_compiled_functions >= 4)
+        return true;
+
+    const size_t max_average_run_length = num_compiled_functions == 2 ? 8 : 64;
+
+    /// The length of the runs is estimated on a sample, 256 rows out of every 4096: the estimation must cost nothing
+    /// next to the aggregation. The pieces of the sample are few and long, because every piece is a jump in the memory
+    /// that is otherwise read sequentially.
+    static constexpr size_t vector_size = 64;
+    static constexpr size_t piece = 256;
+    static constexpr size_t step = 4096;
+    using Vector = UInt8VectorType<vector_size>;
+
+    size_t num_sampled_rows = 0;
+    size_t num_changes = 0;
+    for (size_t piece_begin = row_begin + 1; piece_begin + piece <= row_end; piece_begin += step)
+    {
+        for (size_t i = piece_begin; i < piece_begin + piece; i += vector_size)
+        {
+            Vector current;
+            Vector previous;
+            SIMD::load(current, key + i);
+            SIMD::load(previous, key + i - 1);
+            num_changes += __builtin_reduce_add(__builtin_convertvector(SIMD::notEqual(current, previous), Vector));
+        }
+        num_sampled_rows += piece;
+    }
+
+    /// A block that is shorter than a piece of the sample is not worth the temporary tables of states.
+    if (!num_sampled_rows)
+        return true;
+
+    return num_sampled_rows < (num_changes + 1) * max_average_run_length;
+}
+
+}
+#endif
+
 template <bool prefetch, bool top_k, typename Method, typename State>
 requires MapAggregationState<State>
 void NO_INLINE Aggregator::executeImplBatch(
@@ -2284,7 +2242,19 @@ void NO_INLINE Aggregator::executeImplBatch(
                         }
                     }
 
-                    if (!has_arrays && !hasSparseArguments(aggregate_instructions))
+                    bool use_lookup_tables = !has_arrays && !hasSparseArguments(aggregate_instructions);
+
+#if USE_EMBEDDED_COMPILER
+                    /// The functions that add to the lookup tables are not compiled, so the code below never calls
+                    /// the compiled ones. The block goes the common way if they are faster.
+                    if (use_lookup_tables && use_compiled_functions
+                        && compiledFunctionsAreFasterThanLookupTables8(
+                            compiled_aggregate_functions_holder->compiled_aggregate_functions.functions_count,
+                            state.getKeyData(), row_begin, row_end))
+                        use_lookup_tables = false;
+#endif
+
+                    if (use_lookup_tables)
                     {
                         /// The hash table is a lookup table of the pointers to the states.
                         AggregateDataPtr * map = reinterpret_cast<AggregateDataPtr *>(method.data.data());

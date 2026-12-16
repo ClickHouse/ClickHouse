@@ -22,7 +22,8 @@
   *
   * The target 0 walks the message generically, descending into every length-delimited field that parses as a message,
   * then writes the fields it read with `ProtobufWireWriter`, and checks that reading them again gives the same fields.
-  * The serializable ORC messages are checked to serialize to the same bytes after a second parse.
+  * The serializable ORC messages are checked to serialize to the same bytes after a second parse,
+  * except a string upper bound, which may only grow.
   */
 
 using namespace DB;
@@ -146,16 +147,32 @@ void checkRoundTrip(std::string_view message)
 }
 
 template <typename Message>
-void checkSerializationIsStable(std::string_view data)
+void checkSerializationIsStable(std::string_view data, void (*restore)(const Message & first, Message & second) = nullptr)
 {
     Message first;
     first.parse(data);
     const std::string serialized = first.serialize();
     Message second;
     second.parse(serialized);
+    if (restore)
+        restore(first, second);
     if (second.serialize() != serialized)
         abort();
 }
+
+#if USE_ORC
+/// The ORC reader increments a string upper bound without its last character on every parse, also a bound it wrote itself.
+void restoreStringUpperBound(const ORC::Proto::ColumnStatistics & first, ORC::Proto::ColumnStatistics & second)
+{
+    if (!first.string_statistics || !first.string_statistics->upper_bound || !second.string_statistics)
+        return;
+    auto & bound = second.string_statistics->upper_bound;
+    /// A tighter bound could exclude values from the file. A looser one, or none, is still a bound.
+    if (bound && *bound < *first.string_statistics->upper_bound)
+        abort();
+    bound = first.string_statistics->upper_bound;
+}
+#endif
 
 using Target = std::function<void(std::string_view)>;
 
@@ -184,7 +201,7 @@ VectorWithMemoryTracking<Target> makeTargets()
         targets.emplace_back([](std::string_view message) { Metadata metadata; metadata.parse(message, ORC_MAX_STRIPES, ORC_MAX_COLUMNS); });
         targets.emplace_back([](std::string_view message) { RowIndex index; index.parse(message, ORC_MAX_ENTRIES); });
         targets.emplace_back([](std::string_view message) { BloomFilterIndex index; index.parse(message, ORC_MAX_ENTRIES); });
-        targets.emplace_back([](std::string_view message) { checkSerializationIsStable<ColumnStatistics>(message); });
+        targets.emplace_back([](std::string_view message) { checkSerializationIsStable<ColumnStatistics>(message, restoreStringUpperBound); });
     }
 #endif
 

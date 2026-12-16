@@ -56,6 +56,7 @@ constexpr UInt64 default_max_size_to_drop = 0lu;
 constexpr UInt64 default_distributed_cache_connect_max_tries = DistributedCache::DEFAULT_CONNECT_MAX_TRIES;
 constexpr UInt64 default_distributed_cache_read_request_max_tries = DistributedCache::DEFAULT_READ_REQUEST_MAX_TRIES;
 constexpr UInt64 default_distributed_cache_write_request_max_tries = DistributedCache::DEFAULT_WRITE_REQUEST_MAX_TRIES;
+constexpr UInt64 default_distributed_cache_retry_range = DistributedCache::DEFAULT_WRITE_RETRY_RANGE;
 constexpr UInt64 default_distributed_cache_credentials_refresh_period_seconds = DistributedCache::DEFAULT_CREDENTIALS_REFRESH_PERIOD_SECONDS;
 constexpr UInt64 default_distributed_cache_connect_backoff_min_ms = DistributedCache::DEFAULT_CONNECT_BACKOFF_MIN_MS;
 constexpr UInt64 default_distributed_cache_connect_backoff_max_ms = DistributedCache::DEFAULT_CONNECT_BACKOFF_MAX_MS;
@@ -70,6 +71,7 @@ constexpr UInt64 default_distributed_cache_data_packet_ack_window = DistributedC
 constexpr UInt64 default_distributed_cache_connect_max_tries = 5lu;
 constexpr UInt64 default_distributed_cache_read_request_max_tries = 10lu;
 constexpr UInt64 default_distributed_cache_write_request_max_tries = 10lu;
+constexpr UInt64 default_distributed_cache_retry_range = 16lu * 1024 * 1024;
 constexpr UInt64 default_distributed_cache_credentials_refresh_period_seconds = 5;
 constexpr UInt64 default_distributed_cache_connect_backoff_min_ms = 0;
 constexpr UInt64 default_distributed_cache_connect_backoff_max_ms = 50;
@@ -1382,7 +1384,7 @@ Possible values:
 Cloud default value: `0`.
 
 <Note>
-`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables.
+`alter_sync` applies to `ALTER` queries on `MergeTree`-family tables. Values `2` and `3` wait for replicas only on `ReplicatedMergeTree` and `SharedMergeTree` tables. On `SharedMergeTree`, `REPLACE PARTITION`, `ATTACH PARTITION ... FROM` and `MOVE PARTITION ... TO TABLE` don't wait for other replicas at any value. See [`ALTER` and mutation visibility](/products/cloud/features/infrastructure/shared-merge-tree#alter-and-mutation-visibility).
 </Note>
 )", 0, replication_alter_partitions_sync) \
     DECLARE(Int64, replication_wait_for_inactive_replica_timeout, 120, R"(
@@ -1582,6 +1584,10 @@ Since version 26.12, also reject a TTL with a part that has the name of a stored
 In CREATE TABLE statement allows specifying Variant type with similar variant types (for example, with different numeric or date types). Enabling this setting may introduce some ambiguity when working with values with similar types.
 )", FEATURE_GATE, \
         {"24.2", true, false, "Don't allow creating Variant type with suspicious variants by default"}) \
+    DECLARE(Bool, allow_suspicious_aggregate_function_version_0, false, R"(
+Allows declaring an `AggregateFunction` type with an explicit state version 0 of an aggregate function whose default state version is not 0 (for example `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`) in `CREATE TABLE`, `ALTER TABLE ... ADD/MODIFY COLUMN`, `CAST` and the structure argument of table functions. The type name does not keep such a version: it is printed without it and reads back as the default version, so the type does not survive a round trip through its name, for example inside a `Variant`.
+)", FEATURE_GATE, \
+        {"27.1", true, false, "New setting. An explicit state version 0 of an aggregate function whose default state version is not 0 is refused by default, because the type name does not keep it."}) \
     DECLARE(Bool, allow_suspicious_primary_key, false, R"(
 Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFunction).
 )", FEATURE_GATE, \
@@ -5052,7 +5058,7 @@ Memory consumption is also restricted by the parameters [`max_memory_usage_for_u
 and [`max_server_memory_usage`](/reference/settings/server-settings/settings/max-server-memory-usage#max_server_memory_usage).
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the global level.
+It represents the soft memory limit when the hard limit is reached on the user level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
@@ -5078,7 +5084,7 @@ SELECT getSetting('max_memory_usage_for_user');
 ```
 )", 0) \
     DECLARE(UInt64, memory_overcommit_ratio_denominator_for_user, 1_GiB, R"(
-It represents the soft memory limit when the hard limit is reached on the user level.
+It represents the soft memory limit when the hard limit is reached on the global level.
 This value is used to compute the overcommit ratio for the query.
 Zero means skip the query.
 Read more about [memory overcommit](/concepts/features/configuration/settings/memory-overcommit).
@@ -5633,7 +5639,7 @@ Use buffering before merging while reading in order of primary key. It increases
 )", 0, \
         {"24.7", false, true, "Use buffering before merging while reading in order of primary key"}) \
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
-Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, there is no limit by bytes, and every stream reads ahead only a couple of blocks.
+Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(
@@ -5683,6 +5689,8 @@ Allow functions that use Hyperscan library. Disable to avoid potentially long co
     DECLARE(UInt64, max_hyperscan_regexp_length, 0, R"(
 Defines the maximum length for each regular expression in the [hyperscan multi-match functions](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
 
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
+
 Possible values:
 
 - Positive integer.
@@ -5722,6 +5730,8 @@ Exception: Regexp length too large.
 )", 0) \
     DECLARE(UInt64, max_hyperscan_regexp_total_length, 0, R"(
 Sets the maximum length total of all regular expressions in each [hyperscan multi-match function](/reference/functions/regular-functions/string-search-functions#multiMatchAny).
+
+The limit also applies to the patterns of a `regexp_tree` dictionary that are compiled with Vectorscan (see `regexp_dict_allow_hyperscan`), with the settings of the dictionary loading context, which include the `SETTINGS` clause of the dictionary.
 
 Possible values:
 
@@ -7004,6 +7014,26 @@ Pair this with an explicit `max_insert_threads` setting: the optimization caps t
 `max_insert_threads` reading threads, which changes how many blocks the `SELECT` produces.
 )", 0, \
         {"24.7", true, false, "The optimization does not make sense in many cases."}) \
+    DECLARE(Bool, optimize_insert_select_in_order, true, R"(
+Reads the rows of `INSERT ... SELECT` in the order of the sorting key of the destination [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) table, if the `SELECT` can return them in this order without sorting. For example, in `INSERT INTO dst SELECT * FROM src`, where both tables have the same `ORDER BY`.
+
+The blocks of the `SELECT` then arrive already sorted, so they are not sorted before they are written, and the created parts do not overlap by the sorting key, which makes merging them cheaper.
+
+The optimization is applied when all of the following holds:
+- The `SELECT` can read from its table in the order of the sorting key of that table, in the same way as [optimize_read_in_order](#optimize_read_in_order) does for `ORDER BY`, and this order covers the whole sorting key of the destination table. It requires `optimize_read_in_order` to be enabled.
+- The `SELECT` returns columns of the table as they are, possibly renamed, reordered, through subqueries, and filtered in `PREWHERE` (a condition of `WHERE` is usually moved there). Functions of columns, a filter that stays in `WHERE`, `ARRAY JOIN`, `JOIN`, `GROUP BY`, `ORDER BY`, `LIMIT` and `UNION` disable the optimization: the streams that are read in order are merged into one, which would make the calculations of the query single-threaded.
+- The columns of the sorting key of the destination table are in the list of inserted columns, and the `SELECT` returns them with the same data types as in the table.
+- The destination table has no partition key, or its partition key consists of monotonic functions of the first expression of the sorting key, like in `PARTITION BY toYYYYMM(time) ORDER BY (time, id)`.
+- The rows are written by a single thread: [max_insert_threads](#max_insert_threads) is 1, or its automatic value is 1 (it is limited by the number of CPU cores and by the amount of free memory). With several insert threads the streams of the `SELECT` are not merged into one, so that the rows are read, sorted and written in parallel.
+- Neither the destination table nor the target of any materialized view over it depends on the order of inserted rows with equal sorting keys, like `ReplacingMergeTree` and `CollapsingMergeTree` do.
+- The `SELECT` does not use parallel replicas.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to read the rows of INSERT SELECT in the order of the sorting key of the destination table."}) \
     DECLARE(Bool, allow_non_metadata_alters, true, R"(
 Allows `ALTER` statements that modify data on disk, not only table metadata.
 
@@ -7562,6 +7592,14 @@ The setting has no effect on tables in a catalog that writes the metadata files 
     DECLARE(UInt64, iceberg_data_file_size_lower_threshold_compaction, 384_MiB, R"(
 Data files smaller than this are selected for compaction.
 
+More precisely, it applies to sorted runs: the files written by the pieces of one compaction merge, which cover
+consecutive ranges of the sort key. A file not written by compaction is a run of one file. The runs of a partition smaller
+than this are merged with each other within the limits of a merge (`iceberg_compaction_max_bytes_to_merge`,
+`iceberg_compaction_max_rows_to_merge` and `iceberg_max_number_datafiles_to_compact`). The bigger runs of a table with a
+sort order are merged with each other by the merge selector of `MergeTree`, which merges the runs of similar size, so that
+the number of runs grows logarithmically with the amount of data. In a table without a sort order the bigger runs are not
+merged.
+
 The default is `0.75` of the documented default of the Iceberg table property `write.target-file-size-bytes`
 (512 MiB), which is how the `rewrite_data_files` procedure derives its `min-file-size-bytes` option,
 see https://iceberg.apache.org/docs/1.5.2/configuration/.
@@ -7580,6 +7618,9 @@ The same as `max_bytes_to_merge_at_max_space_in_pool` for `MergeTree`: when the 
 `number_of_free_entries_in_pool_to_lower_max_size_of_merge`, the limit is lowered down to `max_bytes_to_merge_at_min_space_in_pool`
 (both from the `merge_tree` section of the config).
 The files of a partition that do not fit are merged by the next merges. Does not apply to a merge that applies position delete files.
+In a table with a sort order, it also limits the total size of the sorted runs merged together; such a merge is split into pieces by
+ranges of the sort key, of about twice `iceberg_data_file_size_lower_threshold_compaction` each, which write one file each, run in
+parallel and commit independently.
 )", 0, \
         {"26.11", 150_GiB, 150_GiB, "New setting. Limits the total size of the files of a compaction merge, the same way as `max_bytes_to_merge_at_max_space_in_pool` does for `MergeTree`."}) \
     DECLARE(UInt64, iceberg_compaction_max_rows_to_merge, std::numeric_limits<UInt64>::max(), R"(
@@ -8841,6 +8882,27 @@ Maximum number of rows in an `IN`-clause set for which the projection matcher co
 Used by the aggregate projection matcher (and any future projection matcher that needs to compare `IN`-clause sets). Computing the content hash is `O(N log N)` in the number of set elements; this setting bounds the cost paid during planning when many `IN`-clauses appear in the query or the projection.
 )", 0, \
         {"26.6", 0, 10000, "Added new setting that bounds the cost of content-hashing IN-clause sets in the projection matcher (today: aggregate projection). Sets larger than the limit are treated as non-matching. Zero disables content-hash comparison entirely (compatibility value: projection match never succeeds for nodes with IN-sets)."}) \
+    DECLARE(HashJoinAmacMode, enable_amac_in_hash_join, HashJoinAmacMode::AUTO, R"(
+Controls asynchronous memory access chaining (AMAC) for hash join lookups. AMAC keeps several left-row lookups in flight and prefetches each lookup's next hash table cell to hide memory latency.
+
+Possible values:
+
+- `auto` uses AMAC when the hash table exceeds the L2 cache size.
+- `on` uses AMAC at any table size.
+- `off` uses ordinary lookup.
+
+Does not apply to:
+
+- a single 1- or 2-byte numeric key;
+- flat-array tables (`enable_join_fixed_hash_table_conversion`);
+- a single `LowCardinality(String)` or `LowCardinality(FixedString)` key in the `serial` layout;
+- `Join`-engine tables and `joinGet`;
+- joins with several `ON` disjuncts.
+
+AMAC prefetches hash table cells regardless of `enable_software_prefetch_in_join`.
+For `INNER ANY JOIN` with an additional `ON` filter, `enable_software_prefetch_in_join` still controls whether to prefetch match flags after filtering.
+)", 0, \
+        {"27.1", "off", "auto", "New setting to control AMAC for hash join lookups."}) \
     DECLARE(Bool, enable_software_prefetch_in_join, true, R"(
 Enable use of software prefetch in hash join probe phase to hide memory access latency for large hash tables.
 )", 0, \
@@ -9376,6 +9438,11 @@ When `readBigAt` populates the userspace page cache, consecutive cache misses ar
 A higher value reduces the number of HTTP requests for cold scans on object storage; a lower value reduces peak transient memory.
 )", 0, \
         {"26.5", 16777216, 16777216, "New setting to bound the size of a single coalesced read used to populate the userspace page cache on cache miss."}) \
+    DECLARE(UInt64, page_cache_max_blocks_per_read, 256, R"(
+The maximum number of consecutive userspace page cache blocks that one read or prefetch loads when a file is read sequentially. A read right after a seek loads one block, and each following sequential read loads twice as many, up to this number and up to the size of the read buffer. With 0 or 1 every read or prefetch loads one block.
+)", 0, \
+        {"27.1", 256, 256, "The change was backported to 26.12 and is recorded there."}, \
+        {"26.12", 1, 256, "New setting. A sequential read through the userspace page cache loads several blocks with one read or prefetch."}) \
     \
     DECLARE(Bool, load_marks_asynchronously, true, R"(
 Load MergeTree marks asynchronously in a background thread pool (see the server setting `load_marks_threadpool_pool_size`), so that the marks of all streams are loaded in parallel. Otherwise, marks are loaded synchronously, one stream after another, which is slow on remote disks for columns with many substreams, such as `JSON`.
@@ -9706,10 +9773,16 @@ Only has an effect in ClickHouse Cloud. Number of tries to do distributed cache 
 )", 0, \
         {"25.8", 20, 10, "Changed setting value"}, \
         {"25.4", 20, 20, "New setting"}) \
-    DECLARE(UInt64, distributed_cache_write_request_max_tries, default_distributed_cache_write_request_max_tries, R"(
-Only has an effect in ClickHouse Cloud. Number of tries to do distributed cache write request if unsuccessful
+    DECLARE(NonZeroUInt64, distributed_cache_write_request_max_tries, default_distributed_cache_write_request_max_tries, R"(
+Only has an effect in ClickHouse Cloud. Maximum number of attempts for a write request to the distributed cache. Minimum: 1 (a single attempt, no retries).
 )", 0, \
+        {"26.12", 10, 10, "The setting now counts the tries themselves (the initial attempt included) instead of the retries after it, and 0 is no longer a valid value"}, \
         {"26.4", 10, 10, "New setting"}) \
+    DECLARE(UInt64, distributed_cache_retry_range, default_distributed_cache_retry_range, R"(
+Only has an effect in ClickHouse Cloud. When a write to the distributed cache fails on the client side, or the limit of background cache writes (`distributed_cache_write_pool_size`) is reached, suspend the caching of the file and resume it with the first chunk at or after the next offset that is a multiple of this value (in bytes). The value is rounded up to a multiple of the offset alignment of the distributed cache (16 MiB by default) and can be at most 1 TiB. 0 disables such retries: the rest of the file is left uncached.
+)", 0, \
+        {"27.1", 16777216, 16777216, "The change was backported to 26.12 and is recorded there."}, \
+        {"26.12", 16777216, 16777216, "New setting to resume write-through caching of a file from the next offset aligned to this value after a failed write on the client side or a reached limit of background cache writes, instead of leaving the rest of the file uncached"}) \
     DECLARE(UInt64, distributed_cache_receive_response_wait_milliseconds, 60000, R"(
 Only has an effect in ClickHouse Cloud. Wait time in milliseconds to receive data for request from distributed cache
 )", 0, \
@@ -10254,6 +10327,20 @@ Allows to set a default value for SQL SECURITY option when creating a materializ
 The default value is `DEFINER`.
 )", 0, \
         {"24.2", "DEFINER", "DEFINER", "Allows to set a default value for SQL SECURITY option when creating a materialized view"}) \
+    DECLARE(SQLSecurityType, default_streaming_table_sql_security, SQLSecurityType::DEFINER, R"(
+The default SQL SECURITY of a new table of a streaming engine (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`), which parses the data it consumes in the background with the rights of its definer. It applies only if the [`apply_default_sql_security_to_streaming_tables`](/reference/settings/server-settings/settings/other#apply_default_sql_security_to_streaming_tables) server setting is enabled; otherwise a table created without the clause behaves as with `INVOKER`. [More about SQL security](/reference/statements/create/view#sql_security).
+
+A table can't have a definer if it takes the source of the data or the format from a [named collection](/reference/statements/create/named-collection). With the default `DEFINER`, `CREATE TABLE` of such a table fails; set this setting to `INVOKER` to create it, or set the source and the format in the table definition instead of the named collection.
+
+Possible values:
+
+- `DEFINER` — the table gets `DEFINER = CURRENT_USER SQL SECURITY DEFINER`.
+- `INVOKER` — the table gets `SQL SECURITY INVOKER` and parses the data without a user, because nobody invokes the background consumption.
+- `NONE` — the table gets no `SQL SECURITY` clause. It parses the data as with `INVOKER`, as tables created before the clause existed, and servers of older versions can load it. The `SQL SECURITY NONE` clause itself is not supported by these engines.
+
+With `ON CLUSTER`, every host checks that the definer of the new table exists, so the query fails with `UNKNOWN_USER` on a host that doesn't have that user. This happens, for example, when the user is defined only in the `users.xml` of the host that runs the query. To avoid it, keep the users in replicated access storage or define them on every host, specify a `DEFINER` that exists on every host, or set the setting to `INVOKER` or `NONE`.
+)", 0, \
+        {"27.1", "DEFINER", "DEFINER", "New setting."}) \
     DECLARE(String, default_view_definer, "CURRENT_USER", R"(
 Allows to set default `DEFINER` option while creating a view. [More about SQL security](/reference/statements/create/view#sql_security).
 
@@ -10745,7 +10832,7 @@ Enable distributed index analysis even for non SharedMergeTree (cloud only engin
 )", 0, \
         {"26.1", false, false, "New setting"}) \
     DECLARE(Bool, distributed_index_analysis_on_stateless_workers, false, R"(
-Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the tables on object storage of a shared table. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
+Runs distributed index analysis on stateless workers in an initial query that runs as a distributed plan (`make_distributed_plan`) and holds or can lease workers, independently of `distributed_index_analysis`. The workers analyze the reads of tables on object storage of a shared table whose primary key condition or a skip index can prune, except reads with `FINAL`, `SAMPLE`, a `_part_offset` condition, vector search, top-k or an `IN` set that cannot be shipped. The workers neither fold the partition values into the condition (`use_constant_folding_in_index_analysis`) nor bound key columns by the partition minmax index, so they can select more granules than the local analysis. For now enabling this setting turns off index analysis on the replicas (`distributed_index_analysis`), so the reads the workers do not take, and the reads of other queries, are analyzed locally. The workers need streaming exchanges: with `Persisted` ones (`distributed_plan_force_exchange_kind`, or no streaming listener configured) the reads are analyzed locally. The MergeTree settings `distributed_index_analysis_min_parts_to_activate` and `distributed_index_analysis_min_indexes_bytes_to_activate` apply.
 )", EXPERIMENTAL, \
         {"26.12", false, false, "New setting"}) \
     DECLARE_WITH_ALIAS(Bool, allow_database_iceberg, true, R"(
@@ -11074,7 +11161,7 @@ predicate for the target side.
         {"26.1", false, true, "Enabled this optimization."}, \
         {"25.10", false, false, "New setting."}) \
     DECLARE(Bool, shared_merge_tree_sync_parts_on_partition_operations, true, R"(
-Automatically synchronize set of data parts after MOVE|REPLACE|ATTACH partition operations in SMT tables. Cloud only
+After `MOVE`, `REPLACE` or `ATTACH` partition operations on `SharedMergeTree` tables, makes the replica that ran the operation reload its set of data parts from ClickHouse Keeper. Other replicas still pick up the change asynchronously. Only available in ClickHouse Cloud.
 )", 0, \
         {"24.12", 1, 1, "New setting. By default parts are always synchronized"}) \
     DECLARE(String, implicit_table_at_top_level, "", R"(
@@ -11108,6 +11195,8 @@ This setting defines the granularity of work distribution across the cluster:
 
 Choosing finer granularity (like `bucket`) can improve parallelism when working with a small number of large files.
 For instance, if a Parquet file contains multiple row groups, enabling `bucket` granularity allows each group to be processed independently by different workers.
+
+A distributed plan (`make_distributed_plan`) also splits files into buckets with `bucket` granularity, but only when the table metadata records the file size and the row group offsets (`split_offsets` in Iceberg), so that every worker cuts the file into the same byte ranges without reading it. A file is cut into at most one range per reader bucket (`distributed_plan_default_reader_bucket_count`) and per row group, with the same number of row groups in each range, and into fewer ranges if `cluster_table_function_buckets_batch_size` is set and the file is small. Other files are read whole, and so are all files if a worker of the query does not support the split.
 
 The default is `bucket` since version 27.1. Earlier versions use `file`.
 )", 0, \
@@ -11564,6 +11653,22 @@ Max backoff in milliseconds for parts update when using `select_sequential_consi
 Max retries for parts update when using `select_sequential_consistency` with `SharedMergeTree`. Only available in ClickHouse Cloud.
 )", 0, \
         {"26.5", 10, 10, "New setting to reduce sporadic UNFINISHED errors in queries with sequential consistency for SharedMergeTree."}) \
+    DECLARE(UInt64, shared_merge_tree_max_replica_delay_for_sequential_consistency, 0, R"(
+Forces sequential consistency (as if `select_sequential_consistency` were enabled) for `SELECT` queries executed on a replica whose replication lag is greater than or equal to this value, in seconds.
+
+This allows keeping `select_sequential_consistency` disabled to avoid the synchronous ZooKeeper request on up-to-date replicas, while still getting consistent reads on replicas that fell behind.
+
+Possible values:
+
+- Positive integer - a replica lagging by at least this many seconds reads with sequential consistency.
+- 0 - Replica lag is not checked.
+
+See also:
+
+- [select_sequential_consistency](#select_sequential_consistency)
+)", 0, \
+        {"27.1", 0, 0, "The change was backported to 26.12 and is recorded there."}, \
+        {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
 If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
 )", 0, \
@@ -11840,6 +11945,10 @@ Enables the `ZXC` compression codec.
 )", BETA, \
         {"26.11", false, false, "The `ZXC` compression codec was moved to Beta."}, \
         {"26.8", false, false, "New setting to enable the experimental `ZXC` compression codec individually, without the `allow_experimental_codecs`."}) \
+    DECLARE(Bool, allow_experimental_codecs_in_received_data, false, R"(
+Accept compressed blocks of the experimental and beta compression codecs (the ones enabled by an `enable_<codec>_codec` setting, and the `byte_mask` and `bit_mask` variants of `T64`) in compressed data received from a client or another server: `Data` packets of the native protocol, an HTTP request body with `decompress=1`, and the results of queries to other servers. The decoders of such codecs are not ready for data from untrusted sources. A block of such a codec, also nested in `Multiple`, is refused with an exception when the setting is disabled. ClickHouse itself sends only the `NONE`, `LZ4`, `LZ4HC` and `ZSTD` codecs over the network (see `network_compression_method`). Data parts, replication, backups and the `CODEC` clause of table definitions are not affected.
+)", EXPERIMENTAL, \
+        {"27.1", true, false, "New setting to refuse experimental and beta compression codecs in compressed data received from a client or another server. Keep the default regardless of `compatibility`.", CompatibilitySetting::Ignore}) \
     DECLARE(Bool, throw_on_unsupported_query_inside_transaction, true, R"(
 Throw exception if unsupported query is used inside transaction
 )", EXPERIMENTAL) \
@@ -12017,16 +12126,6 @@ Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
     \
-    DECLARE(Bool, enable_database_overlay, false, R"(
-Allow to create databases with `Engine = Overlay(...)`.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
-    \
-    DECLARE(Bool, enable_database_cluster, false, R"(
-Allow to create databases with `Engine = Cluster(...)`.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
-    \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
 
@@ -12159,7 +12258,7 @@ except those that branches and tags reference, the same way as `expire_snapshots
 the files that no other snapshot references. It also drops the metadata files replaced as long ago from the metadata log and deletes
 them, unless a transactional catalog writes the metadata of the table. The snapshots that a query on any replica is reading stay
 until a later run. Does nothing for a table of the format version 1.
-)", EXPERIMENTAL, allow_experimental_cleanup_old_data_files_compaction, \
+)", EXPERIMENTAL | FEATURE_GATE, allow_experimental_cleanup_old_data_files_compaction, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_cleanup_old_data_files_compaction`."}, \
         {"26.5", false, false, "New setting"}) \
     DECLARE(Bool, allow_experimental_iceberg_compaction, false, R"(
@@ -12215,12 +12314,12 @@ Enabling it automatically adjusts settings that control features not supported b
 - `correlated_subqueries_use_in_memory_buffer = 0`;
 - `compile_expressions = 0`;
 - `query_plan_direct_read_from_text_index = 0`.
-)", PRIVATE_PREVIEW, \
+)", BETA, \
         {"25.5", 0, 0, "New experimental setting."}) \
     DECLARE(Bool, distributed_plan_fallback_to_local_execution, true, R"(
 When a query plan contains a step that does not support distributed execution, log the reason and execute the query on the initiator instead of throwing an exception. Disable to get an exception instead.
 
-Only takes effect when `make_distributed_plan` (private preview) is enabled.
+Only takes effect when `make_distributed_plan` (beta) is enabled.
 )", 0, \
         {"26.9", false, true, "New setting to fall back to local execution when a plan cannot be distributed (only takes effect under `make_distributed_plan`)."}) \
     DECLARE(Bool, distributed_plan_execute_locally, false, R"(
@@ -12252,11 +12351,11 @@ Removes unnecessary exchanges in distributed query plan. Disable it for debuggin
         {"25.5", true, true, "New experimental setting."}) \
     DECLARE(UInt64, distributed_plan_workers_num, 0, R"(
 How many stateless workers will be used to execute this query. Zero disables stateless-worker leasing for distributed plans.
-)", PRIVATE_PREVIEW, \
+)", BETA, \
         {"26.6", 0, 0, "New experimental setting for how many stateless workers to lease for a distributed query. Zero disables leasing."}) \
     DECLARE(UInt64, distributed_plan_workers_provisioning_timeout_ms, 10000, R"(
 Total wall-clock time, in milliseconds, a query may spend provisioning stateless workers before execution: leasing them from the discovery service and verifying they are reachable. The query blocks up to this budget for the leased workers to become ready; when it elapses the query proceeds with the workers verified so far, or fails if none became available. Zero waits only for the initial lease-and-verify pass (no retries).
-)", PRIVATE_PREVIEW, \
+)", BETA, \
         {"26.8", 0, 10000, "New setting bounding how long a query waits for leased stateless workers to become reachable before execution; `compatibility` below 26.8 restores the previous no-wait behavior."}) \
     DECLARE(String, distributed_plan_force_exchange_kind, "", R"(
 Force specified kind of Exchange operators between distributed query stages.
@@ -12288,6 +12387,12 @@ Possible values:
 - Integer from 1 to 22. Higher levels compress better and slower.
 )", EXPERIMENTAL, \
         {"26.11", 1, 1, "New setting for the level of ZSTD compression of the streaming exchange of a distributed query plan."}) \
+    DECLARE(NonZeroUInt64, distributed_plan_exchange_max_packet_bytes, 256_MiB, R"(
+The largest body of one packet of the streaming exchange between the tasks of a distributed query plan, in bytes after compression. A sender sends a large chunk as several packets, each with a range of its rows. A row that does not fit in one packet makes the query fail, except for a runtime filter, which is then not used. A receiver rejects a packet that states a larger size.
+
+Versions without this setting accept at most the default, so use a larger value only when all servers that run the tasks of the query have this setting.
+)", EXPERIMENTAL, \
+        {"27.1", 268435456, 268435456, "New setting for the largest packet of the streaming exchange of a distributed query plan; it was a fixed limit before."}) \
     DECLARE(UInt64, distributed_plan_exchange_max_held_state_packet_bytes, 65536, R"(
 The streaming exchange of a distributed query plan keeps the small packets of the buckets of aggregation states and sends them together, so one write to the socket can send many packets. A stream sends its kept packets when they reach this many bytes or when its input ends; the packet that reaches the limit is included. A packet that alone has this many bytes is not kept: the stream sends it on its own, after the kept packets.
 
@@ -12322,11 +12427,11 @@ order. Only shapes where no exchange survives between the read and the sort are 
         {"26.9", false, false, "New setting to allow the read-in-order optimization for `ORDER BY` in a distributed query plan, so a sorted read of the table's sorting key can skip the sort and stop early. Off by default: only shapes where no exchange survives between the read and the sort are safe today."}) \
     DECLARE(Bool, distributed_plan_prefer_replicas_over_workers, false, R"(
 Serialize the distributed query plan for execution at replicas.
-)", PRIVATE_PREVIEW, \
+)", BETA, \
         {"26.4", false, false, "New setting to serialize distributed plan for replicas"}) \
     DECLARE(String, distributed_plan_worker_cluster, "", R"(
 Name (or configured alias) of the stateless-worker cluster to execute this query's distributed plan on. The empty default selects the pre-configured default cluster; other clusters are configured under `stateless_worker_client.clusters`.
-)", PRIVATE_PREVIEW, \
+)", BETA, \
         {"26.11", "", "", "New setting to select the stateless worker cluster for distributed plan execution."}) \
     DECLARE(Bool, distributed_plan_join_runtime_filters, false, R"(
 With `make_distributed_plan`, send join runtime filters built in one stage to the stages that read the probe side, so those stages filter rows before sending them. If a filter does not arrive, rows pass unfiltered. Requires `enable_join_runtime_filters`.
@@ -12558,7 +12663,7 @@ Fuel limit per WebAssembly UDF instance execution. Each WebAssembly instruction 
 )", EXPERIMENTAL, \
         {"26.3", 100'000, 100'000, "New setting to limit CPU instructions (fuel) per WebAssembly UDF instance execution."}) \
     DECLARE(UInt64, webassembly_udf_max_memory, 128_MiB, R"(
-Memory limit in bytes per WebAssembly UDF instance.
+Memory limit in bytes per WebAssembly UDF instance. It bounds each linear memory and, since version 26.12, each table of the instance.
 )", EXPERIMENTAL, \
         {"26.3", 128_MiB, 128_MiB, "New setting to limit memory per WebAssembly UDF instance."}) \
     DECLARE(UInt64, webassembly_udf_max_input_block_size, 0, R"(
@@ -12588,6 +12693,10 @@ Enable table function `eval`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_eval_table_function, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_eval_table_function`."}, \
         {"26.7", false, false, "New setting to enable the experimental table function `eval`."}) \
+    DECLARE(Bool, enable_substrait, false, R"(
+Enable the experimental `EXPLAIN SUBSTRAIT` statement that serializes the query plan to the Substrait format.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New setting to enable the experimental `EXPLAIN SUBSTRAIT` statement."}) \
     DECLARE(Bool, allow_experimental_gpu_aggregation, false, R"(
 Compute a `GROUP BY` over a `MergeTree` table on a CUDA GPU: the compressed blocks of the columns are sent to the device,
 which decompresses them, evaluates the `PREWHERE`, computes the aggregated expressions and groups the rows, and only the
