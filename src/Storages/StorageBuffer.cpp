@@ -231,9 +231,7 @@ void restoreWriteIdentity(const ContextMutablePtr & insert_context, const Buffer
         insert_context->setNormalizedQueryHash(identity.normalized_query_hash);
 }
 
-/// Actions that calculate `expression_list` as a query reading it from the destination does: its identifiers are the
-/// destination's columns, so an `ALIAS` column, also one read through a subcolumn, is calculated from its expression.
-/// The inputs are the destination columns the expressions read.
+/// Actions calculating `expression_list` from the destination's columns, `ALIAS` columns from their expressions.
 struct DestinationExpressions
 {
     ActionsDAG actions;
