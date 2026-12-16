@@ -15,6 +15,9 @@ DB::NamedCollectionPtr getStorageCredentialsCollection(const String & collection
 
 void checkS3StorageType(const String & collection_name, DB::DatabaseDataLakeStorageType type);
 
+/// An unknown destination cannot be assumed to match a locked `url` when creating a remote table.
+void checkS3CollectionURL(const DB::NamedCollection & collection, std::string_view destination, const DB::ContextPtr & ddl_context = {});
+
 /// Check the destination and extract the keys from the same snapshot. Only DDL checks the user's privileges.
 S3Credentials getS3CredentialsFromNamedCollection(
     const DB::NamedCollection & collection, std::string_view storage_endpoint, const DB::ContextPtr & ddl_context = {});

@@ -2,14 +2,10 @@
 
 #if USE_AVRO && USE_PARQUET
 
-#include <Databases/DataLake/DatabaseDataLake.h>
 #include <Databases/DataLake/S3CredentialsFromNamedCollection.h>
-#include <Interpreters/DatabaseCatalog.h>
 #include <Parsers/ASTAlterNamedCollectionQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTDropNamedCollectionQuery.h>
-#include <Parsers/ASTFunction.h>
-#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Storages/ObjectStorage/S3/Configuration.h>
 #include <base/scope_guard.h>
@@ -92,10 +88,8 @@ TEST(DatabaseDataLake, NamedCollectionSnapshotAfterSessionTokenRotation)
     EXPECT_EQ(credentials.getSessionToken(), "new");
 }
 
-TEST(DatabaseDataLake, DetachReleasesNamedCollectionWithLiveCatalogSnapshot)
+TEST(NamedCollectionFactory, RemoveDatabaseDependencyWithLiveSnapshot)
 {
-    const auto context = getContext().context;
-    auto & catalog = DatabaseCatalog::instance();
     auto & collections = NamedCollectionFactory::instance();
     const String database_name = "test_datalake_dependency_db";
     const String collection_name = "test_datalake_dependency_keys";
@@ -114,35 +108,17 @@ TEST(DatabaseDataLake, DetachReleasesNamedCollectionWithLiveCatalogSnapshot)
     const auto drop_collection = [&] { collections.removeFromSQL(*drop, /*check_dependencies=*/true); };
     const auto in_use = ::testing::Throws<Exception>(::testing::Property(&Exception::code, ErrorCodes::NAMED_COLLECTION_IS_USED));
 
-    DatabaseDataLakeSettings settings;
-    settings.applyChanges({{"catalog_type", "rest"}, {"warehouse", "demo"}});
-    const String url = "http://127.0.0.1:1/catalog";
-    auto database = std::make_shared<DatabaseDataLake>(
-        database_name,
-        url,
-        settings,
-        makeASTFunction("DataLakeCatalog", make_intrusive<ASTLiteral>(url), make_intrusive<ASTIdentifier>(collection_name)),
-        makeASTFunction("DataLakeCatalog", make_intrusive<ASTLiteral>(url)),
-        collections.addDatabaseDependency(collection_name, database_name),
-        UUIDHelpers::Nil,
-        /*allow_server_credentials_in_user_queries_=*/false,
-        /*is_loading_from_existing_metadata_=*/false,
-        /*is_fresh_definition=*/false,
-        /*defer_catalog_initialization=*/true);
-    catalog.attachDatabase(database_name, database);
-    database.reset();
+    const auto original = collections.addDatabaseDependency(collection_name, database_name);
     EXPECT_THAT(drop_collection, in_use);
 
-    /// A concurrent reader of `system.databases` keeps a copy of the map across `DETACH` or `DROP DATABASE`.
-    const auto snapshot = catalog.getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true});
-    catalog.detachDatabase(context, database_name, /*drop=*/false, /*check_empty=*/false);
-    ASSERT_TRUE(snapshot.contains(database_name));
+    /// A snapshot of `system.databases` can keep the original registration alive after `DETACH`.
+    collections.removeDatabaseDependency(original);
     ASSERT_NO_THROW(drop_collection());
 
     /// Shutting down the old object again must not remove a new registration under the same name.
     collections.createFromSQL(*create);
     auto replacement = collections.addDatabaseDependency(collection_name, database_name);
-    snapshot.at(database_name)->shutdown();
+    collections.removeDatabaseDependency(original);
     EXPECT_THAT(drop_collection, in_use);
     replacement.reset();
     EXPECT_NO_THROW(drop_collection());

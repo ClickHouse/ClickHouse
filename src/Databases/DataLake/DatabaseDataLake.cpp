@@ -1243,16 +1243,17 @@ static std::optional<String> chooseTableEngineName(DataLake::DataLakeTableFormat
     return std::nullopt;
 }
 
-void DatabaseDataLake::checkNewTableCredentials(
-    const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const
+NamedCollectionPtr
+DatabaseDataLake::checkNewTableCredentials(const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const
 {
     if (!storage_credentials_collection)
-        return;
+        return {};
 
     if (type)
         DataLake::checkS3StorageType(storage_credentials_collection->collection_name, *type);
     const auto collection = DataLake::getStorageCredentialsCollection(storage_credentials_collection->collection_name);
     std::ignore = DataLake::getS3CredentialsFromNamedCollection(*collection, settings[DatabaseDataLakeSetting::storage_endpoint].value);
+    return collection;
 }
 
 String DatabaseDataLake::getDefaultTableEngineName(const String & name) const
@@ -1414,14 +1415,16 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
 
     /// The catalog creates the table before the first load. Reject an incompatible engine or a collection
     /// invalidated by `ALTER` before making any changes in the catalog.
-    checkNewTableCredentials(settings, *engine_storage_type);
+    const auto collection = checkNewTableCredentials(settings, *engine_storage_type);
 
     /// For an S3 collection prefer the namespace location to a catalog-wide default, just as on read.
     auto storage_type = catalog->getStorageType();
-    if (storage_credentials_collection || !storage_type)
+    if (collection || !storage_type)
     {
+        const bool check_location
+            = collection && settings[DatabaseDataLakeSetting::storage_endpoint].value.empty() && collection->has("url");
         auto table_metadata = tryGetNewTableMetadata(settings, *catalog, name);
-        if (!table_metadata && !storage_type && catalog->assignsLocationToNewNamespaces())
+        if (!table_metadata && (!storage_type || check_location) && catalog->assignsLocationToNewNamespaces())
         {
             /// The namespace location appears only once the namespace exists.
             catalog->createNamespaceIfNotExists(namespace_name);
@@ -1430,6 +1433,11 @@ StoragePtr DatabaseDataLake::maybeCreateTableInExternalCatalog(ContextPtr contex
 
         if (table_metadata)
             storage_type = table_metadata->getStorageType();
+
+        /// The first `LoadTable` is too late to reject the destination. Without an explicit endpoint
+        /// the namespace supplies the prospective location. An unknown location needs an overridable URL.
+        if (check_location)
+            DataLake::checkS3CollectionURL(*collection, table_metadata ? table_metadata->getLocation() : String{});
     }
     if (storage_type)
         checkStorageTypeMatchesEngine(name, *engine_storage_type, *storage_type);
@@ -2935,6 +2943,8 @@ The collection supplies `access_key_id`, `secret_access_key` and the optional `s
 ClickHouse checks the collection's `url` on every table load, including after `ALTER NAMED COLLECTION`.
 If the database's `storage_endpoint` differs from `url`, the collection must allow `url` overrides.
 Without `storage_endpoint`, ClickHouse checks the endpoint supplied by the catalog or, if absent, the table location.
+For `CREATE TABLE` without a path or `storage_endpoint`, ClickHouse checks the location derived from the namespace before asking the catalog to create the table.
+Set `storage_endpoint` explicitly if the collection locks `url` to an endpoint that the catalog returns only after creation.
 The `disk` setting is incompatible with an S3 named collection because a disk supplies its own credentials.
 The keys of other kinds of authentication (`role_arn`, `no_sign_request`, `use_environment_credentials` and similar) are not supported and cause an exception.
 The credentials are used for the tables stored on S3, and replace the credentials vended by the catalog. A table on another storage cannot be read with them and causes an exception.

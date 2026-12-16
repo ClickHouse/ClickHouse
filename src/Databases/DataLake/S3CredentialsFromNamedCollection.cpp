@@ -63,18 +63,24 @@ void checkS3StorageType(const String & collection_name, DB::DatabaseDataLakeStor
             collection_name);
 }
 
-S3Credentials getS3CredentialsFromNamedCollection(
-    const DB::NamedCollection & collection, std::string_view storage_endpoint, const DB::ContextPtr & ddl_context)
+void checkS3CollectionURL(const DB::NamedCollection & collection, std::string_view destination, const DB::ContextPtr & ddl_context)
 {
     /// An `ALTER NAMED COLLECTION` can lock or change the URL without changing the keys.
-    if (!storage_endpoint.empty() && collection.has("url")
-        && trimTrailingSlashes(collection.get<String>("url")) != trimTrailingSlashes(storage_endpoint))
+    if (collection.has("url")
+        && (destination.empty() || trimTrailingSlashes(collection.get<String>("url")) != trimTrailingSlashes(destination)))
     {
         if (ddl_context)
             DB::checkNamedCollectionOverride(collection, "url", ddl_context, DB::s3DatabaseSecretArguments());
         else
             DB::checkNamedCollectionOverrideLock(collection, "url");
     }
+}
+
+S3Credentials getS3CredentialsFromNamedCollection(
+    const DB::NamedCollection & collection, std::string_view storage_endpoint, const DB::ContextPtr & ddl_context)
+{
+    if (!storage_endpoint.empty())
+        checkS3CollectionURL(collection, storage_endpoint, ddl_context);
 
     for (const auto * key : UNSUPPORTED_S3_COLLECTION_KEYS)
     {

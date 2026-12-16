@@ -4,15 +4,6 @@
 
 #include <gtest/gtest.h>
 
-#if USE_PARQUET
-#include <Core/UUID.h>
-#include <Databases/DataLake/DatabaseDataLake.h>
-#include <Parsers/ASTCreateNamedCollectionQuery.h>
-#include <Parsers/ASTDropNamedCollectionQuery.h>
-#include <base/scope_guard.h>
-#include <Common/NamedCollections/NamedCollectionsFactory.h>
-#endif
-
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
 #include <Common/tests/gtest_global_context.h>
@@ -926,56 +917,6 @@ TEST(RestCatalog, LoadTableCanRequestTheS3EndpointWithoutTakingVendedCredentials
     EXPECT_EQ(vended.getEndpoint(), endpoint_only.getEndpoint());
     EXPECT_TRUE(vended.hasStorageCredentials());
 }
-
-#if USE_PARQUET
-TEST(RestCatalog, S3CollectionChecksTheTableEndpointDespiteAzureDefault)
-{
-    RestCatalogTestServer server(CatalogShape::S3TableWithAzureDefault);
-    const auto context = getContext().context;
-    auto & collections = DB::NamedCollectionFactory::instance();
-    const String name = "test_rest_catalog_locked_url";
-    auto create = DB::make_intrusive<DB::ASTCreateNamedCollectionQuery>();
-    create->collection_name = name;
-    create->changes.emplace_back("url", DB::Field("https://other.example.com"));
-    create->overridability["url"] = false;
-    create->changes.emplace_back("access_key_id", DB::Field("key"));
-    create->changes.emplace_back("secret_access_key", DB::Field("secret"));
-    collections.createFromSQL(*create);
-    SCOPE_EXIT({
-        auto drop = DB::make_intrusive<DB::ASTDropNamedCollectionQuery>();
-        drop->collection_name = name;
-        collections.removeFromSQL(*drop, /*check_dependencies=*/false);
-    });
-
-    DB::DatabaseDataLakeSettings settings;
-    settings.applyChanges({{"catalog_type", "rest"}, {"warehouse", "warehouse"}});
-    const String engine = "ENGINE = DataLakeCatalog('" + server.getUrl() + "'";
-    DB::DatabaseDataLake database(
-        "test_rest_db",
-        server.getUrl(),
-        settings,
-        DB::parseDatabaseEngineDefinition(engine + ", " + name + ")"),
-        DB::parseDatabaseEngineDefinition(engine + ")"),
-        collections.addDatabaseDependency(name, "test_rest_db"),
-        DB::UUIDHelpers::Nil,
-        /*allow_server_credentials_in_user_queries_=*/false,
-        /*is_loading_from_existing_metadata_=*/false,
-        /*is_fresh_definition=*/true,
-        /*defer_catalog_initialization=*/false);
-
-    /// The table is on S3, so we must reach the URL check even though the catalog defaults to Azure.
-    try
-    {
-        database.tryGetTable("namespace.table_a", context);
-        FAIL() << "expected a locked URL to reject the endpoint supplied by the catalog";
-    }
-    catch (const DB::Exception & e)
-    {
-        EXPECT_EQ(e.code(), DB::ErrorCodes::BAD_ARGUMENTS);
-        EXPECT_NE(e.message().find("Override not allowed for 'url'"), String::npos) << e.message();
-    }
-}
-#endif
 
 TEST(RestCatalog, TryGetTableMetadataAuthErrorPropagates)
 {

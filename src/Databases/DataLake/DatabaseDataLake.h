@@ -183,7 +183,8 @@ private:
     static std::string
     getStorageEndpointForTable(const DatabaseDataLakeSettings & settings, const DataLake::TableMetadata & table_metadata);
 
-    void checkNewTableCredentials(const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const;
+    NamedCollectionPtr
+    checkNewTableCredentials(const DatabaseDataLakeSettings & settings, std::optional<DatabaseDataLakeStorageType> type) const;
 
     struct TableEngineArgs
     {
