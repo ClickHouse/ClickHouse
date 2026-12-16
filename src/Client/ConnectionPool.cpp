@@ -1,5 +1,4 @@
 #include <Client/ConnectionPool.h>
-#include <Common/Exception.h>
 #include <Core/Settings.h>
 #include <IO/WriteHelpers.h>
 
@@ -13,41 +12,9 @@ namespace Setting
     extern const SettingsMilliseconds connection_pool_max_wait_ms;
 }
 
-namespace ErrorCodes
-{
-    extern const int BAD_ARGUMENTS;
-}
-
 IConnectionPool::IConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_)
     : host(host_), port(port_), address(host + ":" + toString(port_)), default_database(std::move(default_database_)), config_priority(config_priority_)
 {
-}
-
-ForbiddenConnectionPool::ForbiddenConnectionPool(
-    String host_, UInt16 port_, String default_database_, Priority config_priority_, String reason_)
-    : IConnectionPool(std::move(host_), port_, std::move(default_database_), config_priority_)
-    , reason(std::move(reason_))
-{
-}
-
-IConnectionPool::Entry ForbiddenConnectionPool::get(const ConnectionTimeouts &)
-{
-    throwForbidden();
-}
-
-IConnectionPool::Entry ForbiddenConnectionPool::get(const ConnectionTimeouts &, const Settings &)
-{
-    throwForbidden();
-}
-
-IConnectionPool::Entry ForbiddenConnectionPool::getUnchecked(const ConnectionTimeouts &, const Settings &)
-{
-    throwForbidden();
-}
-
-void ForbiddenConnectionPool::throwForbidden() const
-{
-    throw Exception::createRuntime(ErrorCodes::BAD_ARGUMENTS, reason);
 }
 
 Poco::Timespan::TimeDiff connectionPoolMaxWaitMilliseconds(const Settings & settings)

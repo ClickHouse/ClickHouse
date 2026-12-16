@@ -4,6 +4,7 @@
 #include <DataTypes/DataTypeString.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <deque>
 #include <tuple>
@@ -61,6 +62,7 @@
 #include <Common/QueryScope.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
+#include <Common/Hex.h>
 #include <Common/Macros.h>
 #include <Common/OpenTelemetryTraceContext.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
@@ -72,9 +74,11 @@
 #include <Common/ZooKeeper/ZooKeeper.h>
 #include <Common/ZooKeeper/ZooKeeperPathUtils.h>
 #include <Common/scope_guard_safe.h>
+#include <Common/SecretString.h>
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/thread_local_rng.h>
 #include <base/arithmeticOverflow.h>
+#include <Poco/RandomStream.h>
 
 
 namespace DB
@@ -475,15 +479,6 @@ ClusterPtr DatabaseReplicated::updateCluster(bool all_groups, bool force_overwri
         cluster_name,
         cluster_auth_info.cluster_secret};
 
-    /// The secret is not loaded. Without it a remote query would run as `cluster_username`, so forbid connections.
-    String forbid_connections_reason;
-    if (!is_cluster_secret_trusted)
-        forbid_connections_reason = fmt::format(
-            "Cannot use the cluster of the database {}: its named collection `{}` sets `cluster_secret`, "
-            "but it is not defined in the server config. "
-            "To fix it, drop this named collection, define it with the same name in the server config, and restart the server",
-            backQuoteIfNeed(database_name), db_settings[DatabaseReplicatedSetting::collection_name].value);
-
     /// The shard-scope identity (see `Cluster::getShardScopeIdentity`) is keyed by the Keeper name and
     /// path rather than by `cluster_name`: `<db>` and `all_groups.<db>` are two spellings of this one
     /// database, and while both see the same ordered shards a `_shard_num` produced through either denotes
@@ -497,8 +492,7 @@ ClusterPtr DatabaseReplicated::updateCluster(bool all_groups, bool force_overwri
         shards,
         params,
         db_settings[DatabaseReplicatedSetting::internal_replication],
-        /* shard_scope_key = */ Cluster::makeKeeperScopeKey(zookeeper_name, zookeeper_path),
-        forbid_connections_reason);
+        /* shard_scope_key = */ Cluster::makeKeeperScopeKey(zookeeper_name, zookeeper_path));
 
     if (all_groups)
     {
@@ -781,6 +775,19 @@ std::vector<ReplicasInfo> DatabaseReplicated::tryGetReplicasInfoBatch(std::span<
     return result;
 }
 
+/// Makes a secret that no other server knows.
+static SecretString generateRandomClusterSecret()
+{
+    static constexpr size_t num_random_bytes = 32;
+
+    /// Gets bytes from operating system generator.
+    Poco::RandomInputStream random;
+    std::array<char, num_random_bytes * 2> hex;
+    for (size_t i = 0; i < num_random_bytes; ++i)
+        writeHexByteLowercase(static_cast<UInt8>(random.get()), &hex[i * 2]);
+    return SecretString(std::string_view(hex.data(), hex.size()));
+}
+
 void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, const ContextPtr & local_context, bool loading_from_existing_metadata)
 {
     /// The administrator chooses the default of the server configuration, so it is read with the global context, not with the grants of the user.
@@ -800,18 +807,19 @@ void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, con
                 collection_name);
 
         /// Stored metadata must still load.
-        is_cluster_secret_trusted = false;
+        /// A random secret keeps interserver mode, so a remote query never runs as `cluster_username`.
+        /// Other replicas do not know this secret, so they reject queries of this cluster.
         LOG_WARNING(log,
             "Named collection `{}` sets `cluster_secret`, but it is not defined in the server config. "
-            "The database ignores this `cluster_secret`, and connections to other replicas of the cluster `{}` will fail. "
+            "The database ignores this `cluster_secret`, and queries to other replicas of the cluster `{}` will fail with an authentication error. "
             "To fix it, drop this named collection, define it with the same name in the server config, and restart the server",
             collection_name, getDatabaseName());
+        cluster_secret = generateRandomClusterSecret();
     }
 
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
-    if (is_cluster_secret_trusted)
-        cluster_auth_info.cluster_secret = std::move(cluster_secret);
+    cluster_auth_info.cluster_secret = std::move(cluster_secret);
     cluster_auth_info.cluster_secure_connection = collection->getOrDefault<bool>("cluster_secure_connection", false);
 }
 

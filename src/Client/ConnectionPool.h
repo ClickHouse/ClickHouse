@@ -179,22 +179,6 @@ private:
 
 using ConnectionPool = ConnectionPoolImpl<std::mutex, std::condition_variable>;
 
-/// A pool that gives no connections. Every call throws the given reason.
-class ForbiddenConnectionPool final : public IConnectionPool
-{
-public:
-    ForbiddenConnectionPool(String host_, UInt16 port_, String default_database_, Priority config_priority_, String reason_);
-
-    Entry get(const ConnectionTimeouts & timeouts) override;
-    Entry get(const ConnectionTimeouts & timeouts, const Settings & settings) override; /// NOLINT
-    Entry getUnchecked(const ConnectionTimeouts & timeouts, const Settings & settings) override;
-
-private:
-    [[noreturn]] void throwForbidden() const;
-
-    const String reason;
-};
-
 /**
  * Connection pool factory. Responsible for creating new connection pools and reuse existing ones.
  */

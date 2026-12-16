@@ -194,31 +194,6 @@ Cluster::Address::Address(
 }
 
 
-ConnectionPoolPtr Cluster::Address::createConnectionPool(const Settings & settings, const String & client_name, const String & database) const
-{
-    if (!forbid_connections_reason.empty())
-        return std::make_shared<ForbiddenConnectionPool>(host_name, port, database, priority, forbid_connections_reason);
-
-    return ConnectionPoolFactory::instance().get(
-        static_cast<unsigned>(settings[Setting::distributed_connections_pool_size]),
-        host_name,
-        port,
-        database,
-        user,
-        password,
-        proto_send_chunked,
-        proto_recv_chunked,
-        quota_key,
-        cluster,
-        cluster_secret,
-        client_name,
-        compression,
-        secure,
-        bind_host,
-        priority);
-}
-
-
 String Cluster::Address::toString() const
 {
     return toString(host_name, port);
@@ -503,7 +478,23 @@ Cluster::Cluster(const Poco::Util::AbstractConfiguration & config,
             if (address.is_local)
                 info.local_addresses.push_back(address);
 
-            auto pool = address.createConnectionPool(settings, "server", address.default_database);
+            auto pool = ConnectionPoolFactory::instance().get(
+                static_cast<unsigned>(settings[Setting::distributed_connections_pool_size]),
+                address.host_name,
+                address.port,
+                address.default_database,
+                address.user,
+                address.password,
+                address.proto_send_chunked,
+                address.proto_recv_chunked,
+                address.quota_key,
+                address.cluster,
+                address.cluster_secret,
+                "server",
+                address.compression,
+                address.secure,
+                address.bind_host,
+                address.priority);
 
             info.pool = std::make_shared<ConnectionPoolWithFailover>(ConnectionPoolPtrs{pool}, settings[Setting::load_balancing]);
             info.per_replica_pools = {std::move(pool)};
@@ -675,8 +666,7 @@ Cluster::Cluster(
     const std::vector<std::vector<DatabaseReplicaInfo>> & infos,
     const ClusterConnectionParameters & params,
     bool internal_replication,
-    const String & shard_scope_key,
-    const String & forbid_connections_reason)
+    const String & shard_scope_key)
     : shard_scope_identity(makeShardScopeIdentity(
           REPLICAS_BY_SHARD_SCOPE,
           shard_scope_key.empty() ? params.cluster_name : shard_scope_key,
@@ -692,14 +682,11 @@ Cluster::Cluster(
     {
         Addresses current;
         for (const auto & replica : shard)
-        {
-            auto & address = current.emplace_back(
+            current.emplace_back(
                 replica,
                 params,
                 current_shard_num,
                 current.size() + 1);
-            address.forbid_connections_reason = forbid_connections_reason;
-        }
 
         addresses_with_failover.emplace_back(current);
 
@@ -732,7 +719,23 @@ void Cluster::addShard(
 
     for (const auto & replica : addresses)
     {
-        auto replica_pool = replica.createConnectionPool(settings, "server", replica.default_database);
+        auto replica_pool = ConnectionPoolFactory::instance().get(
+            static_cast<unsigned>(settings[Setting::distributed_connections_pool_size]),
+            replica.host_name,
+            replica.port,
+            replica.default_database,
+            replica.user,
+            replica.password,
+            replica.proto_send_chunked,
+            replica.proto_recv_chunked,
+            replica.quota_key,
+            replica.cluster,
+            replica.cluster_secret,
+            "server",
+            replica.compression,
+            replica.secure,
+            replica.bind_host,
+            replica.priority);
 
         all_replicas_pools.emplace_back(replica_pool);
         if (replica.is_local && !treat_local_as_remote)
@@ -897,7 +900,23 @@ Cluster::Cluster(Cluster::ReplicasAsShardsTag, const Cluster & from, const Setti
                 if (address.is_local)
                     info.local_addresses.push_back(address);
 
-                auto pool = address.createConnectionPool(settings, "server", address.default_database);
+                auto pool = ConnectionPoolFactory::instance().get(
+                    static_cast<unsigned>(settings[Setting::distributed_connections_pool_size]),
+                    address.host_name,
+                    address.port,
+                    address.default_database,
+                    address.user,
+                    address.password,
+                    address.proto_send_chunked,
+                    address.proto_recv_chunked,
+                    address.quota_key,
+                    address.cluster,
+                    address.cluster_secret,
+                    "server",
+                    address.compression,
+                    address.secure,
+                    address.bind_host,
+                    address.priority);
 
                 info.pool = std::make_shared<ConnectionPoolWithFailover>(ConnectionPoolPtrs{pool}, settings[Setting::load_balancing]);
                 info.per_replica_pools = {std::move(pool)};

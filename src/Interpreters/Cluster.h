@@ -123,15 +123,12 @@ public:
     /// same shard through either. Such a caller passes a spelling-independent key - the database's
     /// Keeper name and path (see `makeKeeperScopeKey`). A caller without one leaves it empty and
     /// `params.cluster_name` is used.
-    ///
-    /// If `forbid_connections_reason` is not empty, every connection to the cluster throws this reason.
     Cluster(
         const Settings & settings,
         const std::vector<std::vector<DatabaseReplicaInfo>> & infos,
         const ClusterConnectionParameters & params,
         bool internal_replication = false,
-        const String & shard_scope_key = {},
-        const String & forbid_connections_reason = {});
+        const String & shard_scope_key = {});
 
     /// The scope key of a cluster whose shards live in Keeper, for `ClusterDiscovery` and a `Replicated`
     /// database: the Keeper name together with the path. A path is unique only inside one Keeper - two
@@ -189,9 +186,6 @@ public:
         String cluster;
         SecretString cluster_secret;
 
-        /// If not empty, the pool from `createConnectionPool` throws this reason instead of connecting.
-        String forbid_connections_reason;
-
         UInt32 shard_index{}; /// shard serial number in configuration file, starting from 1.
         UInt32 replica_index{}; /// replica serial number in this shard, starting from 1; zero means no replicas.
 
@@ -248,10 +242,6 @@ public:
 
         /// Returns resolved address if it does resolve.
         [[nodiscard]] std::optional<Poco::Net::SocketAddress> getResolvedAddress() const;
-
-        /// Creates the pool of connections to this replica.
-        /// If `forbid_connections_reason` is set, the pool throws it instead of connecting.
-        [[nodiscard]] ConnectionPoolPtr createConnectionPool(const Settings & settings, const String & client_name, const String & database) const;
 
         [[nodiscard]] auto tuple() const { return std::tie(host_name, port, secure, user, password, default_database, bind_host); }
         bool operator==(const Address & other) const { return tuple() == other.tuple(); }

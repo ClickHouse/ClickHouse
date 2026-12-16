@@ -61,6 +61,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsUInt64 distributed_connections_pool_size;
     extern const SettingsURI format_avro_schema_registry_url;
     extern const SettingsLoadBalancing load_balancing;
     extern const SettingsString log_comment;
@@ -545,8 +546,23 @@ private:
         ConnectionPoolPtrs replica_pools;
         replica_pools.reserve(addresses.size());
         for (const auto & address : addresses)
-            replica_pools.push_back(address.createConnectionPool(
-                settings, String(client_name), database.empty() ? address.default_database : database));
+            replica_pools.push_back(ConnectionPoolFactory::instance().get(
+                static_cast<unsigned>(settings[Setting::distributed_connections_pool_size]),
+                address.host_name,
+                address.port,
+                database.empty() ? address.default_database : database,
+                address.user,
+                address.password,
+                address.proto_send_chunked,
+                address.proto_recv_chunked,
+                address.quota_key,
+                address.cluster,
+                address.cluster_secret,
+                String(client_name),
+                address.compression,
+                address.secure,
+                address.bind_host,
+                address.priority));
 
         const auto connection_pool = std::make_shared<ConnectionPoolWithFailover>(std::move(replica_pools), settings[Setting::load_balancing]);
         pools.emplace(std::pair{shard_num, database}, connection_pool);

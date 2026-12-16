@@ -317,11 +317,6 @@ ConnectionPoolWithFailoverPtr DistributedAsyncInsertDirectoryQueue::createPool(c
             }
         }
 
-        /// The cluster can change between `parseAddresses` and this lookup, so the address may not be found above.
-        if (!address.forbid_connections_reason.empty())
-            return std::make_shared<ForbiddenConnectionPool>(
-                address.host_name, address.port, address.default_database, address.priority, address.forbid_connections_reason);
-
         return std::make_shared<ConnectionPool>(
             1, /* max_connections */
             address.host_name,
