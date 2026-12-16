@@ -102,7 +102,7 @@ def kafka_delete_topics(
             logging.debug(f"Requested deletion of topics {topics}")
             break
         except kafka.errors.KafkaError as e:
-            if not e.retriable:
+            if not (e.retriable or isinstance(e, kafka.errors.UnknownError)):
                 raise
             if retries + 1 >= max_retries:
                 if isinstance(e, kafka.errors.UnknownTopicOrPartitionError):
