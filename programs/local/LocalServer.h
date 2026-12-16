@@ -17,13 +17,12 @@
 #include <optional>
 
 
-namespace Poco { class ThreadPool; }
-
 namespace DB
 {
 
 class AsynchronousMetrics;
 class ServerType;
+class TCPServerThreadPool;
 
 /// Lightweight Application for clickhouse-local.
 /// No networking by default; TCP/HTTP listeners can be started explicitly via `SYSTEM START LISTEN`.
@@ -126,6 +125,17 @@ private:
     /// against the config's own directory.
     String loaded_config_path;
 
+    /// Whether the storage path was given with the `--path` command-line option. It takes precedence
+    /// over `--tmp`, while a `path` from a config file does not: `--tmp` has to restore the per-process
+    /// temporary directory regardless of the config files found in the home or current directory.
+    bool path_from_command_line = false;
+
+    /// Whether `tryInitPath` chose a unique temporary directory (`--tmp`) rather than a durable one
+    /// (`--path`, `path` from a config file, or the default designated directory in the home).
+    /// A `path` from a config file stays in the configuration in this mode, so the code after
+    /// `tryInitPath` must check this flag instead of the presence of `path` in the configuration.
+    bool use_temporary_path = false;
+
     std::optional<StatusFile> status;
     std::optional<std::filesystem::path> temporary_directory_to_delete;
 
@@ -138,7 +148,7 @@ private:
     std::atomic<bool> is_cancelled{false};
     std::vector<ProtocolServerAdapter> servers;
     std::mutex servers_lock;
-    std::unique_ptr<Poco::ThreadPool> server_pool;
+    std::unique_ptr<TCPServerThreadPool> server_pool;
     std::unique_ptr<AsynchronousMetrics> async_metrics;
 };
 

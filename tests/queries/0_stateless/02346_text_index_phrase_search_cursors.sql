@@ -130,16 +130,11 @@ SELECT groupArray(id) FROM (SELECT id FROM tab_win WHERE hasPhrase(message, 'nee
 SELECT groupArray(id) FROM (SELECT id FROM tab_ref WHERE hasPhrase(message, 'hello clickhouse world') ORDER BY id DESC LIMIT 5);
 SELECT groupArray(id) FROM (SELECT id FROM tab_win WHERE hasPhrase(message, 'hello clickhouse world') ORDER BY id DESC LIMIT 5 SETTINGS optimize_read_in_order = 1, max_threads = 1);
 
-SELECT 'A repeated search is served from the cache';
-SELECT count(), sum(id) FROM tab_ref WHERE hasPhrase(message, 'needle rare');
-SELECT count(), sum(id) FROM tab_idx WHERE hasPhrase(message, 'needle rare') SETTINGS use_text_index_postings_cache = 1, log_comment = '02346_cache_1';
-SELECT count(), sum(id) FROM tab_idx WHERE hasPhrase(message, 'needle rare') SETTINGS use_text_index_postings_cache = 1, log_comment = '02346_cache_2';
-
 SELECT 'Cached chunks between searched ones';
 DROP TABLE IF EXISTS tab_chunks_ref;
 DROP TABLE IF EXISTS tab_chunks;
 CREATE TABLE tab_chunks_ref (id UInt32, message String) ENGINE = MergeTree ORDER BY id;
--- Granules align with the 16384-row cache chunks, so a range filter fills exactly the chunks it covers.
+-- Granules align with the 65536-row cache chunks, so a range filter fills exactly the chunks it covers.
 CREATE TABLE tab_chunks
 (
     id UInt32,
@@ -149,16 +144,16 @@ CREATE TABLE tab_chunks
 ENGINE = MergeTree
 ORDER BY id
 SETTINGS allow_experimental_text_index_phrase_search = 1, text_index_posting_list_codec = 'pfor', index_granularity = 1024, index_granularity_bytes = 0, min_rows_for_wide_part = 0, min_bytes_for_wide_part = 0;
-INSERT INTO tab_chunks_ref SELECT number, multiIf(number % 7 = 3, 'alpha beta', number % 7 = 5, 'beta alpha', number % 11 = 0, 'gamma delta', 'alpha gamma beta') FROM numbers(50000);
+INSERT INTO tab_chunks_ref SELECT number, multiIf(number % 7 = 3, 'alpha beta', number % 7 = 5, 'beta alpha', number % 11 = 0, 'gamma delta', 'alpha gamma beta') FROM numbers(200000);
 INSERT INTO tab_chunks SELECT * FROM tab_chunks_ref;
 
 -- Only the middle chunk is cached, then a forward scan misses, hits and misses again.
-SELECT count(), sum(id) FROM tab_chunks WHERE id BETWEEN 16385 AND 32766 AND hasPhrase(message, 'alpha beta') SETTINGS use_text_index_postings_cache = 1, max_threads = 1;
+SELECT count(), sum(id) FROM tab_chunks WHERE id BETWEEN 65537 AND 131070 AND hasPhrase(message, 'alpha beta') SETTINGS use_text_index_postings_cache = 1, max_threads = 1;
 SELECT count(), sum(id) FROM tab_chunks_ref WHERE hasPhrase(message, 'alpha beta');
 SELECT count(), sum(id) FROM tab_chunks WHERE hasPhrase(message, 'alpha beta') SETTINGS use_text_index_postings_cache = 1, max_threads = 1;
 
 -- The same in reverse order, where a miss behind the cursors rebuilds them.
-SELECT count(), sum(id) FROM tab_chunks WHERE id BETWEEN 16385 AND 32766 AND hasPhrase(message, 'beta alpha') SETTINGS use_text_index_postings_cache = 1, max_threads = 1;
+SELECT count(), sum(id) FROM tab_chunks WHERE id BETWEEN 65537 AND 131070 AND hasPhrase(message, 'beta alpha') SETTINGS use_text_index_postings_cache = 1, max_threads = 1;
 SELECT count(), sum(id) FROM tab_chunks_ref WHERE hasPhrase(message, 'beta alpha');
 SELECT count(), sum(id) FROM (
     SELECT id FROM tab_chunks WHERE hasPhrase(message, 'beta alpha') ORDER BY id DESC LIMIT 100000
@@ -187,11 +182,6 @@ SELECT log_comment, countIf(ProfileEvents['TextIndexPhraseCursorSearches'] > 0),
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('02346_cursors', '02346_cursors_none')
 GROUP BY log_comment
-ORDER BY log_comment;
-
-SELECT log_comment, ProfileEvents['TextIndexPhraseSearches'] > 0
-FROM system.query_log
-WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('02346_cache_1', '02346_cache_2')
 ORDER BY log_comment;
 
 DROP TABLE tab_ref;

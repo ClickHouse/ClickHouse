@@ -11,25 +11,56 @@ namespace DB
 {
 struct Settings;
 
+namespace ErrorCodes
+{
+    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
 
 /** Not an aggregate function, but an adapter of aggregate functions,
   * Aggregate functions with the `Merge` suffix accept `DataTypeAggregateFunction` as an argument
   * (state of the aggregate function obtained earlier using the aggregate function with the `State` suffix)
   * and combine them with aggregation.
+  *
+  * It also implements the aggregate function `merge`, which takes the nested function from the type of its argument
+  * instead of its own name: `merge(state)` is `sumMerge(state)` for a state of type `AggregateFunction(sum, UInt64)`.
   */
 
 class AggregateFunctionMerge final : public IAggregateFunctionHelper<AggregateFunctionMerge>
 {
+public:
+    /// How the function is named, and so how it is created again from its name and the types of its arguments
+    /// (see `DataTypeAggregateFunction`, which is the type of the intermediate states of this function).
+    enum class Kind : uint8_t
+    {
+        /// `sumMerge`: the name of the nested function with the `Merge` suffix.
+        Combinator,
+        /// `merge`: the nested function is the function of the argument type.
+        Function,
+    };
+
 private:
     AggregateFunctionPtr nested_func;
-    AggregateFunctionPtr argument_func;
-    bool merge_state_from_different_variant = false;
+    Kind kind;
 
 public:
-    AggregateFunctionMerge(const AggregateFunctionPtr & nested_, const DataTypePtr & argument, const Array & params_);
+    AggregateFunctionMerge(
+        const AggregateFunctionPtr & nested_, const DataTypePtr & argument, const Array & params_, Kind kind_ = Kind::Combinator)
+        : IAggregateFunctionHelper<AggregateFunctionMerge>({argument}, params_, createResultType(nested_))
+        , nested_func(nested_)
+        , kind(kind_)
+    {
+        const DataTypeAggregateFunction * data_type = typeid_cast<const DataTypeAggregateFunction *>(argument.get());
+
+        if (!data_type || !nested_func->haveSameStateRepresentation(*data_type->getFunction()))
+            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}, "
+                            "expected {} or equivalent type", argument->getName(), getName(), getStateType()->getName());
+    }
 
     String getName() const override
     {
+        if (kind == Kind::Function)
+            return "merge";
         return nested_func->getName() + "Merge";
     }
 
@@ -41,6 +72,20 @@ public:
     const IAggregateFunction & getBaseAggregateFunctionWithSameStateRepresentation() const override
     {
         return nested_func->getBaseAggregateFunctionWithSameStateRepresentation();
+    }
+
+    /// Merging states only combines what the states already hold, it does not do what the settings may forbid
+    /// (e.g. `estimateCompressionRatioMerge` only adds byte counters and never runs the codec).
+    void checkAllowedBySettings(const Settings & /*settings*/) const override
+    {
+    }
+
+    /// The state is the state of the nested function.
+    [[nodiscard]] bool canIntersect() const override { return nested_func->canIntersect(); }
+
+    bool intersect(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena * arena) const override
+    {
+        return nested_func->intersect(place, rhs, arena);
     }
 
     bool isVersioned() const override
@@ -113,6 +158,12 @@ public:
 
     bool isAbleToParallelizeMerge() const override { return nested_func->isAbleToParallelizeMerge(); }
     bool isParallelizeMergePrepareNeeded() const override { return nested_func->isParallelizeMergePrepareNeeded(); }
+    size_t getEstimatedMergeWork(ConstAggregateDataPtr place) const override { return nested_func->getEstimatedMergeWork(place); }
+
+    bool isLargeMergePair(ConstAggregateDataPtr __restrict place, ConstAggregateDataPtr __restrict rhs) const override
+    {
+        return nested_func->isLargeMergePair(place, rhs);
+    }
     bool canOptimizeEqualKeysRanges() const override { return nested_func->canOptimizeEqualKeysRanges(); }
 
     void parallelizeMergePrepare(AggregateDataPtrs & places, ThreadPool & thread_pool, std::atomic<bool> & is_cancelled) const override
