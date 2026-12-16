@@ -55,8 +55,8 @@ namespace DB
             const ColVecArg * col_end   = checkAndGetColumn<ColVecArg>(arguments[1].column.get());
             if (!col_begin || !col_end)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Constant columns are not supported at the moment");
-            const typename ColVecArg::Container & vec_begin = col_begin->getData();
-            const typename ColVecArg::Container & vec_end   = col_end->getData();
+            typename ColVecArg::ContainerView vec_begin = col_begin->getData();
+            typename ColVecArg::ContainerView vec_end   = col_end->getData();
 
             using ColVecConc = ColumnVector<UInt32>;
             typename ColVecConc::MutablePtr col_concurrency = ColVecConc::create(input_rows_count);
@@ -253,7 +253,7 @@ If events from different data blocks overlap then they can not be processed corr
 </Tip>
 
 <Warning title="Deprecated">
-It is advised to use [window functions](/reference/functions/window-functions) instead.
+It is advised to use [window functions](/reference/functions/window-functions/index) instead.
 </Warning>
 )";
         FunctionDocumentation::Syntax syntax = "runningConcurrency(start, end)";

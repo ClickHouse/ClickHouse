@@ -9,6 +9,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <IO/parseURI.h>
 #include <IO/WriteHelpers.h>
 #include <DataTypes/Serializations/ISerialization.h>
 #include <Common/DateLUTImpl.h>
@@ -46,13 +47,13 @@ namespace
 
         /// The type and its serialization do not depend on the value, and every query parses the settings
         /// it was sent, so building them per call showed up in profiles.
-        static const DataTypeMap type_map(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>());
+        static const DataTypeMap type_map(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>());
         static const auto serialization = type_map.getDefaultSerialization();
 
         auto column = type_map.createColumn();
 
         ReadBufferFromString buf(str);
-        serialization->deserializeTextEscaped(*column, buf, {});
+        serialization->deserializeTextEscaped(*column, buf, getDefaultFormatSettings());
         return (*column)[0].safeGet<Map>();
     }
 
@@ -359,6 +360,18 @@ void SettingFieldString::readBinary(ReadBuffer & in)
     *this = std::move(str);
 }
 
+void SettingFieldSecretString::writeBinary(WriteBuffer & out) const
+{
+    writeStringBinary(value, out);
+}
+
+void SettingFieldSecretString::readBinary(ReadBuffer & in)
+{
+    String str;
+    readStringBinary(str, in);
+    *this = str;
+}
+
 SettingFieldMap::SettingFieldMap(const Field & f) : value(fieldToMap(f)) {}
 
 String SettingFieldMap::toString() const
@@ -396,6 +409,18 @@ SettingFieldMap & SettingFieldMap::operator =(const Field & f)
 void SettingFieldMap::parseFromString(const String & str)
 {
     *this = stringToMap(str);
+}
+
+void SettingFieldMap::writeBinary(WriteBuffer & out) const
+{
+    writeStringBinary(toString(), out);
+}
+
+void SettingFieldMap::readBinary(ReadBuffer & in)
+{
+    String str;
+    readStringBinaryGrowing(str, in);
+    parseFromString(str);
 }
 
 namespace
@@ -457,14 +482,7 @@ void SettingFieldURI::readBinary(ReadBuffer & in)
 
 Poco::URI SettingFieldURI::parseURI(const String & str)
 {
-    try
-    {
-        return Poco::URI{str};
-    }
-    catch (const Poco::SyntaxException & e)
-    {
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot parse URI: {}", e.displayText());
-    }
+    return DB::parseURI(str);
 }
 
 
@@ -657,6 +675,48 @@ void SettingFieldNonZeroUInt32::checkValueNonZero() const
 {
     if (value == 0)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "A setting's value has to be greater than 0");
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo::SettingFieldUInt64ZeroOrAtLeastTwo(UInt64 x) : SettingFieldUInt64(x)
+{
+    checkValue();
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo::SettingFieldUInt64ZeroOrAtLeastTwo(const DB::Field & f) : SettingFieldUInt64(f)
+{
+    checkValue();
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo & SettingFieldUInt64ZeroOrAtLeastTwo::operator=(UInt64 x)
+{
+    SettingFieldUInt64::operator=(x);
+    checkValue();
+    return *this;
+}
+
+SettingFieldUInt64ZeroOrAtLeastTwo & SettingFieldUInt64ZeroOrAtLeastTwo::operator=(const DB::Field & f)
+{
+    SettingFieldUInt64::operator=(f);
+    checkValue();
+    return *this;
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::parseFromString(const String & str)
+{
+    SettingFieldUInt64::parseFromString(str);
+    checkValue();
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::readBinary(ReadBuffer & in)
+{
+    SettingFieldUInt64::readBinary(in);
+    checkValue();
+}
+
+void SettingFieldUInt64ZeroOrAtLeastTwo::checkValue() const
+{
+    if (value == 1)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "A setting's value has to be 0 or at least 2");
 }
 
 }

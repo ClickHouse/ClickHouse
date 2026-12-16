@@ -2,9 +2,9 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <fmt/ranges.h>
 #include <algorithm>
-#include <numeric>
 
 namespace DB
 {
@@ -25,7 +25,7 @@ void ExpressionProperties::setDisjointStreams(DistributionColumns columns)
         std::sort(sort_keys[i].begin(), sort_keys[i].end());
     }
     VectorWithMemoryTracking<size_t> order(columns.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     std::sort(order.begin(), order.end(),
         [&](size_t left, size_t right) { return sort_keys[left] < sort_keys[right]; });
 
@@ -92,6 +92,9 @@ bool ExpressionProperties::isDistributionSatisfiedBy(const DistributionDescripti
     if (required.is_replicated != existing.is_replicated)
         return false;
 
+    if (required.without_enforcer && !existing.without_enforcer)
+        return false;
+
     /// Empty required columns means "any distribution is fine" - just match node_count
     /// and replication. Data shuffled by specific columns still satisfies a requirement
     /// that doesn't care about column distribution.
@@ -139,6 +142,8 @@ void  ExpressionProperties::dump(WriteBuffer & out) const
     out << dumpSortDescription(sorting);
     out << "], {";
     out << fmt::format("{} nodes, {}, {}", distribution.node_count, distribution.is_replicated ? "replicated" : "not replicated", fmt::join(distribution.columns, ","));
+    if (distribution.without_enforcer)
+        out << ", without enforcer";
     if (stream_layout == StreamLayout::Single)
         out << ", single stream";
     else if (stream_layout == StreamLayout::Disjoint)

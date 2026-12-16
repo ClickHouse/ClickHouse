@@ -55,6 +55,11 @@ public:
         return delegate->tryCommit(options);
     }
 
+    void setSyncMetadata(bool sync) override
+    {
+        delegate->setSyncMetadata(sync);
+    }
+
     void writeStringToFile(const std::string & path, const std::string & data) override
     {
         delegate->writeStringToFile(wrappedPath(path), data);
@@ -78,13 +83,6 @@ public:
     void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) override
     {
         delegate->setLastModified(wrappedPath(path), timestamp);
-    }
-
-    [[nodiscard]] bool supportsChmod() const override { return delegate->supportsChmod(); }
-
-    void chmod(const String & path, mode_t mode) override
-    {
-        delegate->chmod(wrappedPath(path), mode);
     }
 
     void setReadOnly(const std::string & path) override
@@ -191,6 +189,8 @@ public:
 
     [[nodiscard]] MetadataStorageType getType() const override { return delegate->getType(); }
 
+    void syncMetadataFile(const std::string & path) override { delegate->syncMetadataFile(wrappedPath(path)); }
+
     /// Metadata on disk for an empty file can store empty list of blobs and size=0
     [[nodiscard]] bool supportsEmptyFilesWithoutBlobs() const override { return delegate->supportsEmptyFilesWithoutBlobs(); }
 
@@ -232,8 +232,6 @@ public:
     {
         return delegate->getLastChanged(wrappedPath(path));
     }
-
-    [[nodiscard]] bool supportsChmod() const override { return delegate->supportsChmod(); }
 
     [[nodiscard]] bool supportsStat() const override { return delegate->supportsStat(); }
 
@@ -309,14 +307,19 @@ public:
         return delegate->getBlobsToRemove(cluster, max_count);
     }
 
+    BatchesToRemove getBatchesToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override
+    {
+        return delegate->getBatchesToRemove(cluster, max_count);
+    }
+
     int64_t recordAsRemoved(const StoredObjects & blobs) override
     {
         return delegate->recordAsRemoved(blobs);
     }
 
-    [[nodiscard]] bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override
+    int64_t recordBatchesAsRemoved(const BatchesToRemove & batches) override
     {
-        return delegate->hasPendingRemovalBlobs(blobs);
+        return delegate->recordBatchesAsRemoved(batches);
     }
 
     [[nodiscard]] bool hasDeadBlobsQueue() const override

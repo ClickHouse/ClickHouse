@@ -1,6 +1,7 @@
 #include <Columns/ColumnSparse.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Columns/IColumn.h>
+#include <Columns/replaceNegativeZeros.h>
 #include <Core/Block.h>
 #include <Core/SortCursor.h>
 #include <DataTypes/IDataType.h>
@@ -258,17 +259,21 @@ void NegativeLimitByTransform::consume(Chunk chunk)
         key_columns.push_back(normalized_cols.back().get());
     }
 
+    /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
+    replaceNegativeZeros(key_columns, normalized_cols);
+
+    /// The table is of the method that `chooseMethod` returned and stays of it: single-level and not of
+    /// `Aggregator::mergeBlocks`, so the row loop is not compiled for the other variants.
     switch (data.type)
     {
-#define M(NAME, IS_TWO_LEVEL) \
+#define M(NAME) \
     case AggregatedDataVariants::Type::NAME: \
         consumeImpl(*data.NAME, key_columns, columns_ptr, num_rows); \
         break;
-        APPLY_FOR_AGGREGATED_VARIANTS(M)
+        APPLY_FOR_VARIANTS_SINGLE_LEVEL_AGGREGATING_ROWS(M)
 #undef M
 
-        case AggregatedDataVariants::Type::EMPTY:
-        case AggregatedDataVariants::Type::without_key:
+        default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected AggregatedDataVariants type in NegativeLimitByTransform::consume");
     }
 }
@@ -442,7 +447,8 @@ void NegativeLimitBySortedStreamTransform::dropOffsetRows(GroupWindow & window) 
     }
 }
 
-void NegativeLimitBySortedStreamTransform::appendToPending(const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
+void NegativeLimitBySortedStreamTransform::appendToPending(
+    DequeWithMemoryTracking<ChunkSlice> & pending, const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
 {
     if (!pending.empty())
     {
@@ -462,7 +468,7 @@ void NegativeLimitBySortedStreamTransform::finalizeWindow(GroupWindow & window)
     for (const auto & slice : window.slices)
     {
         chassert(slice.length > 0);
-        appendToPending(slice.columns, slice.start, slice.length);
+        appendToPending(pending, slice.columns, slice.start, slice.length);
     }
     window = {};
 }
@@ -511,7 +517,7 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
             const UInt64 kept = std::min(run_end - run_start, group_window_size);
             const UInt64 dropped = std::min(group_offset, kept);
             if (kept > dropped)
-                appendToPending(columns_ptr, run_end - kept, kept - dropped);
+                appendToPending(pending, columns_ptr, run_end - kept, kept - dropped);
         }
         else
         {
