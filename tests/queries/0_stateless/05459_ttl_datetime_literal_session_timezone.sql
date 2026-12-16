@@ -140,10 +140,12 @@ CREATE TABLE t_lambda_modify (event DateTime, tags Array(String)) ENGINE = Merge
 ALTER TABLE t_lambda_modify MODIFY TTL event + INTERVAL 1 SECOND DELETE WHERE arrayExists(event -> event = 'keep', tags) AND event = '2020-01-01 00:00:00';
 SELECT 'MODIFY TTL lambda', extract(engine_full, 'WHERE .*\\)') FROM system.tables WHERE database = currentDatabase() AND name = 't_lambda_modify';
 
--- An element of a lambda parameter is not the column with the same compound name either.
-CREATE TABLE t_lambda_element (`n.event` DateTime, arr Array(Tuple(event String))) ENGINE = MergeTree ORDER BY tuple()
-TTL `n.event` + INTERVAL 1 SECOND DELETE WHERE arrayExists(n -> n.event = 'keep', arr);
-SELECT 'lambda element', extract(engine_full, 'WHERE .*\\)') FROM system.tables WHERE database = currentDatabase() AND name = 't_lambda_element';
+-- An element of a lambda parameter is not the column with the same compound name either. A `TTL` does not accept such an
+-- element, so a mutation shows it.
+CREATE TABLE t_lambda_element (`n.event` DateTime, arr Array(Tuple(event String))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_lambda_element VALUES ('2020-01-01 00:00:00', [tuple('keep')]), ('2020-01-01 00:00:00', [tuple('other')]);
+ALTER TABLE t_lambda_element DELETE WHERE arrayExists(n -> n.event = 'keep', arr) SETTINGS mutations_sync = 2;
+SELECT 'lambda element', arr FROM t_lambda_element;
 
 -- The mutations share the rewrite.
 INSERT INTO t_lambda_modify SETTINGS session_timezone = '' VALUES ('2100-01-01 00:00:00', ['keep']), ('2100-01-01 00:00:00', ['other']);
