@@ -13,6 +13,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 #   in the reader of rows. The batches between such values, ten rows apart, read too little to pay for an exception,
 #   so most of the rows are read one by one, and most of the exceptions are thrown once.
 # - `date_rare`: such values are far apart, and the rows between them are read in batches.
+#
+# The files are small, and the whole test throws a few hundred exceptions. With AddressSanitizer, a thread that has caught
+# tens of thousands of exceptions runs everything several times slower afterwards (the frames that an exception unwinds
+# stay in the fake stack of the thread), and a flaky check runs a test many times on one server.
 
 NAME="${CLICKHOUSE_DATABASE}_06251"
 QUERY_ID="${CLICKHOUSE_TEST_UNIQUE_NAME}_${RANDOM}${RANDOM}"
@@ -29,20 +33,20 @@ do
     do
         case "$case" in
             number)
-                type="UInt64"; every=50
+                type="UInt64"; rows=2000; every=50
                 value="toString(number * 3)"; malformed="concat('x', toString(number))"; result="sum(v)" ;;
             date_frequent)
-                type="Date"; every=10
+                type="Date"; rows=600; every=10
                 value="toString(toDate('2020-01-01') + number % 1000)"; malformed="'xx'"; result="sum(toUInt16(v))" ;;
             date_rare)
-                type="Date"; every=2000
+                type="Date"; rows=3000; every=500
                 value="toString(toDate('2020-01-01') + number % 1000)"; malformed="'xx'"; result="sum(toUInt16(v))" ;;
         esac
 
         file="${NAME}_${case}.${format}"
         ${CLICKHOUSE_CLIENT} --query "
             INSERT INTO FUNCTION file('${file}', TSVRaw, 'line String')
-            SELECT concat(toString(number), '${delimiter}', if(number % ${every} = 7, ${malformed}, ${value})) FROM numbers(20000)
+            SELECT concat(toString(number), '${delimiter}', if(number % ${every} = 7, ${malformed}, ${value})) FROM numbers(${rows})
             SETTINGS engine_file_truncate_on_insert = 1"
 
         echo "${format} ${case}"
@@ -60,10 +64,15 @@ rm -f "${CLICKHOUSE_USER_FILES:?}/${NAME}"_*
 ${CLICKHOUSE_CLIENT} --query "
     SYSTEM FLUSH LOGS query_log;
 
+    -- The rows that were read are the rows without errors.
     WITH ProfileEvents['TextFormatRowsParsedInBatches'] AS rows_in_batches
     SELECT
         replaceOne(query_id, '${QUERY_ID}_', '') AS query,
-        multiIf(rows_in_batches = 0, 'no rows in batches', rows_in_batches < 2000, 'few rows in batches', rows_in_batches > 15000, 'most rows in batches', toString(rows_in_batches))
+        multiIf(
+            rows_in_batches = 0, 'no rows in batches',
+            rows_in_batches < 0.3 * read_rows, 'few rows in batches',
+            rows_in_batches > 0.75 * read_rows, 'most rows in batches',
+            concat(toString(rows_in_batches), ' of ', toString(read_rows)))
     FROM system.query_log
     WHERE current_database = currentDatabase() AND event_date >= yesterday() AND type = 'QueryFinish' AND query_id LIKE '${QUERY_ID}\\_%'
     ORDER BY query;
