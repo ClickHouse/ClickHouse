@@ -32,7 +32,7 @@ ${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_h
 ${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_headers = \$\${'X-A':'1','X-B':'2'}\$\$" | grep -i -c -E '^X-(A|B):'
 
 echo "It does not allow the headers that control the framing or the connection:"
-for header in "'Content-Length':'0'" "'Transfer-Encoding':'identity'" "'Connection':'close'" "'Keep-Alive':'timeout=1'" "'Upgrade':'h2c'" "'Trailer':'X-T'" "'content-length':'0'" "'TRANSFER-ENCODING':'identity'"; do
+for header in "'Content-Length':'0'" "'Transfer-Encoding':'identity'" "'Connection':'close'" "'Keep-Alive':'timeout=1'" "'Upgrade':'h2c'" "'Trailer':'X-T'" "'TE':'trailers'" "'Proxy-Connection':'keep-alive'" "'content-length':'0'" "'TRANSFER-ENCODING':'identity'"; do
     ${CLICKHOUSE_CURL} -sS --max-time 10 "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_headers = \$\${${header}}\$\$" | grep -o -F 'BAD_ARGUMENTS'
 done
 ${CLICKHOUSE_CURL} -sS --max-time 10 -G "${CLICKHOUSE_URL}" --data-urlencode "http_response_headers={'Content-Length':'0'}" --data-urlencode "query=SELECT 1" | grep -o -F 'BAD_ARGUMENTS'

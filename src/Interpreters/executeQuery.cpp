@@ -2695,7 +2695,7 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
     };
 
     static const std::set<std::string_view, HTTPFieldLess> framing_or_connection_headers
-        = {"Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive", "Upgrade", "Trailer"};
+        = {"Content-Length", "Transfer-Encoding", "TE", "Trailer", "Connection", "Keep-Alive", "Proxy-Connection", "Upgrade"};
     std::set<String, HTTPFieldLess> names;
 
     for (const auto & key_value : additional_http_headers)
@@ -2718,7 +2718,8 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
 
         if (framing_or_connection_headers.contains(key))
             return error("The keys of the `http_response_headers` setting cannot be headers that control the framing of the response "
-                         "or the connection: `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade` or `Trailer`");
+                         "or the connection: `Content-Length`, `Transfer-Encoding`, `TE`, `Trailer`, `Connection`, `Keep-Alive`, "
+                         "`Proxy-Connection` or `Upgrade`");
 
         if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
             return error("The values of the `http_response_headers` setting cannot contain ASCII control characters");
