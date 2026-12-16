@@ -5,6 +5,7 @@
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTColumnDeclaration.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDeleteQuery.h>
@@ -28,9 +29,16 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
     if (!ast)
         return;
 
+    const String * function_name = nullptr;
     if (const auto * function = ast->as<ASTFunction>())
+        function_name = &function->name;
+    /// Check the function of `APPLY(f)` too: its name is not a node of the tree.
+    else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
+        function_name = &apply->func_name;
+
+    if (function_name)
     {
-        if (auto resolver = FunctionFactory::instance().tryGet(function->name, context))
+        if (auto resolver = FunctionFactory::instance().tryGet(*function_name, context))
             resolver->checkAccessOnBuild();
     }
 
