@@ -1036,6 +1036,27 @@ def test_timeseries_inner_column_uuid_validation(started_cluster):
         == "0"
     )
 
+    # A derived identity of a flattened Nested inner column must be checked before any inner table exists.
+    derived_table_uuid = "cccccccc-cccc-cccc-cccc-cccccccccccc"
+    parent_uuid = "11111111-1111-1111-1111-111111111111"
+    derived_uuid = "b0923ec0-03ad-4a53-a612-9fb14a29d937"
+    node_1.query("DROP TABLE IF EXISTS uuid_ts_inner_derived")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"CREATE TABLE uuid_ts_inner_derived UUID '{derived_table_uuid}' ENGINE = TimeSeries "
+            f"TAGS INNER COLUMNS (n Nested(a UInt8) COLUMN_UUID '{parent_uuid}', "
+            f"extra UInt8 COLUMN_UUID '{derived_uuid}')",
+            settings={"enable_time_series_table": 1},
+        )
+    assert "Column UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            f"SELECT count() FROM system.tables WHERE database = currentDatabase() "
+            f"AND (name = 'uuid_ts_inner_derived' OR name LIKE '.inner_id.%{derived_table_uuid}')"
+        ).strip()
+        == "0"
+    )
+
 
 def test_timeseries_columns_have_uuids(started_cluster):
     """
@@ -1158,6 +1179,13 @@ def test_create_as_table_after_disabling(started_cluster):
         source_uuid = column_uuid(node_1, "uuid_source", "x")
         assert source_uuid != "00000000-0000-0000-0000-000000000000"
 
+        node_1.query("DROP TABLE IF EXISTS uuid_timeseries_source")
+        node_1.query(
+            "CREATE TABLE uuid_timeseries_source ENGINE = TimeSeries "
+            "TAGS INNER COLUMNS (custom UInt8 COLUMN_UUID '11111111-1111-1111-1111-111111111111')",
+            settings={"enable_time_series_table": 1},
+        )
+
         node_1.exec_in_container(
             ["bash", "-c", f"sed -i 's|true|false|' {config}"]
         )
@@ -1181,6 +1209,19 @@ def test_create_as_table_after_disabling(started_cluster):
             == "1"
         )
 
+        node_1.query("DROP TABLE IF EXISTS uuid_timeseries_copy")
+        node_1.query(
+            "CREATE TABLE uuid_timeseries_copy AS uuid_timeseries_source",
+            settings={"enable_time_series_table": 1},
+        )
+        assert (
+            node_1.query(
+                "SELECT create_table_query NOT LIKE '%COLUMN_UUID%' FROM system.tables "
+                "WHERE database = currentDatabase() AND table = 'uuid_timeseries_copy'"
+            ).strip()
+            == "1"
+        )
+
     finally:
         node_1.exec_in_container(
             ["bash", "-c", f"sed -i 's|false|true|' {config}"]
@@ -1191,3 +1232,11 @@ def test_create_as_table_after_disabling(started_cluster):
     # re-enabling the feature its columns still have the nil UUID. The source keeps its identities.
     assert column_uuid(node_1, "uuid_source", "x") == source_uuid
     zero_uuids(node_1.query("SELECT uuid FROM system.columns WHERE table = 'uuid_copy'"))
+    copy_table_uuid = node_1.query(
+        "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries_copy'"
+    ).strip()
+    assert copy_table_uuid
+    zero_uuids(node_1.query(
+        f"SELECT uuid FROM system.columns WHERE database = currentDatabase() "
+        f"AND (table = 'uuid_timeseries_copy' OR table LIKE '%{copy_table_uuid}')"
+    ))
