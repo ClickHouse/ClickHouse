@@ -7,7 +7,7 @@
 /// request/response round trip on the caller's thread. Depth-1 pipelining for
 /// prefetch is the designed v1.x extension.
 
-#include <Storages/Kafka/Clients/Config.h>
+#include <Storages/Kafka/Clients/ClientConfig.h>
 #include <Storages/Kafka/Clients/Net/Transport.h>
 #include <Storages/Kafka/Clients/Protocol/APIKey.h>
 #include <Storages/Kafka/Clients/Protocol/RequestHeader.h>

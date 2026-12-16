@@ -56,11 +56,15 @@ public:
 
     void setJoinRuntimeFilters(std::shared_ptr<const RuntimeFilterPruningPredicate> predicate) override;
 
+    void setTopKFilter(std::shared_ptr<const FormatTopKFilterInfo> top_k_filter) override;
+
     ~IcebergIterator() override;
 
 private:
     void ensureDeletesReady();
     Iceberg::ProcessedManifestFileEntryPtr nextDataFileEntry();
+    /// With a TopN filter: the data files in the order of their bound of the sort column.
+    Iceberg::ProcessedManifestFileEntryPtr nextDataFileEntryInTopKOrder();
     Iceberg::ManifestIteratorPtr createManifestIterator(
         const ManifestFileCacheKey & manifest_list_entry, const Iceberg::ManifestFileCacheableInfo & manifest_file) const;
     void checkDeletionVectorBlob(
@@ -76,7 +80,16 @@ private:
     Iceberg::PersistentTableComponents persistent_components;
     /// Shared read-only by the threads parsing data and delete manifests concurrently.
     std::shared_ptr<const ActionsDAG> manifest_filter_dag;
+    /// One pruner per partition spec and schema identity across this iterator's manifest walk.
+    std::shared_ptr<Iceberg::SharedManifestFilesPruners> shared_file_pruners;
     IDataLakeMetadata::FileProgressCallback callback;
+
+    /// Data manifests left after the manifest list is pruned, and the live files and all entries of the first one.
+    size_t data_manifests_count = 0;
+    Int64 single_data_manifest_files = 0;
+    Int64 single_data_manifest_entries = -1;
+    struct TopKFileOrder;
+    std::unique_ptr<TopKFileOrder> top_k_file_order;
 
     /// Filled under `deletes_mutex` and never mutated after `deletes_ready`, so `next` may read them
     /// unguarded once it has gone through `ensureDeletesReady`.
