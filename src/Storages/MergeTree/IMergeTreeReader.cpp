@@ -42,6 +42,8 @@ namespace DB
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool enable_block_number_column;
+    extern const MergeTreeSettingsBool enable_block_offset_column;
     extern const MergeTreeSettingsBool share_nested_offsets;
 }
 
@@ -459,11 +461,31 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             for (const auto & column : additional_columns)
                 if (column.column && !unconverted_names.contains(column.name))
                     parents.insert(column);
+            /// With lightweight updates, patch parts are matched by sorting keys that `MergeTreeReadersChain::executeSortingKeyExpressions`
+            /// evaluates before conversions, without extracted subcolumns, so sorting-key defaults get none here either.
+            NameSet key_default_inputs;
+            if ((*storage_settings)[MergeTreeSetting::enable_block_number_column]
+                && (*storage_settings)[MergeTreeSetting::enable_block_offset_column])
+            {
+                NamesAndTypesList missing_key_columns;
+                const auto key_columns = storage_snapshot->metadata->getColumnsRequiredForSortingKey();
+                for (const auto & column : full_requested_columns)
+                    if (!additional_columns.has(column.name) && std::ranges::find(key_columns, column.name) != key_columns.end())
+                        missing_key_columns.push_back(column);
+                if (!missing_key_columns.empty())
+                {
+                    auto key_dag = DB::evaluateMissingDefaults(
+                        additional_columns, missing_key_columns, combined_columns, context_copy, /*save_unneeded_columns=*/ false);
+                    if (key_dag)
+                        for (const auto & name : key_dag->getRequiredColumnsNames())
+                            key_default_inputs.insert(name);
+                }
+            }
             Names missing_inputs;
             for (const auto & name : dag->getRequiredColumnsNames())
             {
                 const auto * column = additional_columns.findByName(name);
-                if (!column || !column->column)
+                if ((!column || !column->column) && !key_default_inputs.contains(name))
                     missing_inputs.push_back(name);
             }
             auto extracting_subcolumns_dag

@@ -71,8 +71,6 @@ public:
     /// per-part type record certifies the type, never the values or the column identity, so these are
     /// not exempt from index invalidation even when the recorded type matches.
     [[nodiscard]] const NameSet & getValueUpdatedColumns() const { return value_updated_columns; }
-    /// Columns whose type a pending ALTER MODIFY COLUMN changes.
-    [[nodiscard]] const NameSet & getColumnsModifiedByAlterMutations() const { return columns_modified_by_alter_mutations; }
 
     [[nodiscard]] bool hasPatches() const { return !patch_parts.empty(); }
     [[nodiscard]] bool hasMutations() const { return !mutation_commands.empty(); }
@@ -154,8 +152,6 @@ private:
 
     /// Not a subset of all_updated_columns: also holds columns dropped or renamed by a pending mutation.
     NameSet value_updated_columns;
-
-    NameSet columns_modified_by_alter_mutations;
 
     /// Patches required to be applied for a part.
     PatchPartsForReader patch_parts;

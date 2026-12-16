@@ -822,45 +822,14 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (has_missing_key_columns)
         {
-            /// Runs from `readPatches`, before `executeActionsBeforePrewhere` converts the read columns. The columns it skips
-            /// stay unconverted here. A patch written before a pending ALTER stores a key computed without its conversions,
-            /// so then the columns pending ALTERs change stay unconverted too.
-            auto & first_reader = range_readers.front();
-            const auto * first_step = first_reader.getPrewhereInfo();
-            const auto alter_conversions = first_reader.getReader()->data_part_info_for_read->getAlterConversions();
-            bool has_patch_before_alter = std::ranges::any_of(
-                patch_readers, [](const auto & patch_reader) { return !patch_reader->getPatchPart().perform_alter_conversions; });
+            /// Nothing is converted yet: `readPatches` runs before `executeActionsBeforePrewhere`.
+            NameSet unconverted_columns;
+            for (const auto & column : range_readers.front().getReader()->getColumns())
+                unconverted_columns.insert(column.getNameInStorage());
 
             auto columns_with_defaults = read_result.columns;
-            Columns saved(columns_with_defaults.size());
-            NameSet unconverted_columns;
-            size_t column_pos = 0;
-            for (const auto & column : first_reader.getReader()->getColumns())
-            {
-                const auto name_in_storage = column.getNameInStorage();
-                bool skipped_by_step = first_step && !first_step->perform_alter_conversions
-                    && first_step->columns_overwritten_by_chain.contains(name_in_storage)
-                    && !columns_consumed_by_chain_actions.contains(name_in_storage);
-                bool changed_after_patch = has_patch_before_alter
-                    && (!alter_conversions || alter_conversions->getColumnsModifiedByAlterMutations().contains(name_in_storage));
-                if (skipped_by_step || changed_after_patch)
-                {
-                    unconverted_columns.insert(name_in_storage);
-                    saved[column_pos] = columns_with_defaults[column_pos];
-                    columns_with_defaults[column_pos] = nullptr;
-                }
-                ++column_pos;
-            }
-
-            first_reader.getReader()->performRequiredConversions(columns_with_defaults);
-            for (size_t saved_pos = 0; saved_pos < saved.size(); ++saved_pos)
-            {
-                if (saved[saved_pos])
-                    columns_with_defaults[saved_pos] = std::move(saved[saved_pos]);
-            }
-
             evaluateMissingDefaults(
-                first_reader, read_result, /*previous_header=*/ {}, columns_with_defaults, unconverted_columns);
+                range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults, unconverted_columns);
 
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
