@@ -672,10 +672,16 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 validation_context->setAnalyzingBackgroundExpressions(true);
                 {
                     /// A queued mutation executes later with other settings, so it is validated under the strictest ones.
+                    /// Its partitions are resolved to ids with the session's settings when it is queued.
+                    MutationCommands validation_commands = *mutation_commands;
                     std::optional<TypeMismatchStrictnessOverride> background_strictness;
                     if (mutationRunsInBackground(table) && !isSecondaryDDLReplay(context))
+                    {
+                        if (auto merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load))
+                            merge_tree->resolvePartitionIdsOfScopedCommands(validation_commands, validation_context);
                         background_strictness.emplace(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
-                    MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                    }
+                    MutationsInterpreter(table, metadata_snapshot, std::move(validation_commands), validation_context, mutation_settings).validate();
                 }
                 context->onQueryExecutionStarted();
                 table->mutate(*mutation_commands, context);

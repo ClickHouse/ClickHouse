@@ -43,6 +43,18 @@ INSERT INTO t_mut_variant_mem (c0) VALUES ('::1'::IPv6);
 ALTER TABLE t_mut_variant_mem_alias UPDATE c1 = hasPhrase(c0, 'want came sound', 'unicodeWord') WHERE 1 SETTINGS mutations_sync = 2;
 SELECT count(), countIf(c1 IS NULL) FROM t_mut_variant_mem;
 
+-- The partitions of a mutation are resolved with the session's setting when it is submitted, so they are accepted.
+CREATE TABLE t_mut_variant_parts (v Variant(UInt64, String)) ENGINE = Memory;
+INSERT INTO t_mut_variant_parts VALUES (1), ('2026-12-16');
+CREATE TABLE t_mut_variant_p (p UInt64) ENGINE = MergeTree PARTITION BY p ORDER BY tuple();
+INSERT INTO t_mut_variant_p VALUES (10), (20);
+ALTER TABLE t_mut_variant_p DELETE IN PARTITION tuple((SELECT max(length(v)) FROM t_mut_variant_parts)) WHERE 1 SETTINGS mutations_sync = 2;
+SELECT p FROM t_mut_variant_p;
+CREATE TABLE t_mut_variant_p_r (p UInt64) ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_mut_variant_p_r', 'r1') PARTITION BY p ORDER BY tuple();
+INSERT INTO t_mut_variant_p_r VALUES (10), (20);
+ALTER TABLE t_mut_variant_p_r DELETE IN PARTITION tuple((SELECT max(length(v)) FROM t_mut_variant_parts)) WHERE 1 SETTINGS mutations_sync = 2;
+SELECT p FROM t_mut_variant_p_r;
+
 DROP TABLE t_mut_variant_alias;
 DROP TABLE t_mut_variant_mem_alias;
 DROP TABLE t_mut_variant;
@@ -50,3 +62,6 @@ DROP TABLE t_mut_variant_r;
 DROP TABLE t_mut_variant_mv;
 DROP TABLE t_mut_variant_src;
 DROP TABLE t_mut_variant_mem;
+DROP TABLE t_mut_variant_p;
+DROP TABLE t_mut_variant_p_r;
+DROP TABLE t_mut_variant_parts;
