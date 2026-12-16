@@ -5,12 +5,12 @@ ACCESS_DENIED INSERT ON db.target
 ACCESS_DENIED INSERT ON db.target
 --- checked before the commands are validated against the target
 ACCESS_DENIED INSERT ON db.target
-ACCESS_DENIED ALTER ON db.target
+ACCESS_DENIED ALTER TABLE ON db.target
 4	40
 --- unchanged
 ACCESS_DENIED INSERT ON db.target
 ACCESS_DENIED INSERT ON db.target
-ACCESS_DENIED ALTER ON db.target
+ACCESS_DENIED ALTER TABLE ON db.target
 OK
 --- with INSERT on the target
 OK
