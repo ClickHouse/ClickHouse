@@ -29,13 +29,13 @@ set optimize_skip_unused_shards=1;
 select * from dist_01247;
 
 select 'GROUP BY number';
-select count(), * from dist_01247 group by number;
+select count(), * from dist_01247 group by number order by number;
 select 'GROUP BY number distributed_group_by_no_merge';
-select count(), * from dist_01247 group by number settings distributed_group_by_no_merge=1;
+select count(), * from dist_01247 group by number order by number settings distributed_group_by_no_merge=1;
 
 -- dumb, but should work, since "GROUP BY 1" optimized out
 select 'GROUP BY number, 1';
-select count(), * from dist_01247 group by number, 1;
+select count(), * from dist_01247 group by number, 1 order by number;
 select 'GROUP BY 1';
 select count(), min(number) from dist_01247 group by 1;
 
@@ -43,7 +43,7 @@ select 'GROUP BY number ORDER BY number DESC';
 select count(), * from dist_01247 group by number order by number desc;
 
 select 'GROUP BY toString(number)';
-select count(), any(number) from dist_01247 group by toString(number);
+select count(), any(number) from dist_01247 group by toString(number) order by toString(number);
 
 select 'GROUP BY number%2';
 select count(), any(number) from dist_01247 group by number%2;
@@ -61,12 +61,12 @@ select 'HAVING';
 select count() cnt, * from dist_01247 group by number having cnt == 2;
 
 select 'HAVING LIMIT';
-select count() cnt, * from dist_01247 group by number having cnt == 1 limit 1;
+select count() cnt, * from dist_01247 group by number having cnt == 1 order by number limit 1;
 
 select 'LIMIT';
-select count(), * from dist_01247 group by number limit 1;
+select count(), * from dist_01247 group by number order by number limit 1;
 select 'LIMIT OFFSET';
-select count(), * from dist_01247 group by number limit 1 offset 1;
+select count(), * from dist_01247 group by number order by number limit 1 offset 1;
 select 'OFFSET distributed_push_down_limit=0';
 select count(), * from dist_01247 group by number order by count(), number offset 1 settings distributed_push_down_limit=0;
 select 'OFFSET distributed_push_down_limit=1';
@@ -84,17 +84,17 @@ select 'GROUP BY (Distributed-over-Distributed) distributed_group_by_no_merge';
 select count(), * from cluster(test_cluster_two_shards, currentDatabase(), dist_01247) group by number order by number settings distributed_group_by_no_merge=1;
 
 select 'GROUP BY (extemes)';
-select count(), * from dist_01247 group by number settings extremes=1;
+select count(), * from dist_01247 group by number order by number settings extremes=1;
 
 select 'LIMIT (extemes)';
-select count(), * from dist_01247 group by number limit 1 settings extremes=1;
+select count(), * from dist_01247 group by number order by number limit 1 settings extremes=1;
 
 select 'GROUP BY WITH TOTALS';
-select count(), * from dist_01247 group by number with totals;
+select count(), * from dist_01247 group by number with totals order by number desc;
 select 'GROUP BY WITH ROLLUP';
-select count(), * from dist_01247 group by number with rollup;
+select count(), * from dist_01247 group by number with rollup order by count(), number;
 select 'GROUP BY WITH CUBE';
-select count(), * from dist_01247 group by number with cube;
+select count(), * from dist_01247 group by number with cube order by count(), number;
 
 select 'GROUP BY WITH TOTALS ORDER BY';
 select count(), * from dist_01247 group by number with totals order by number;
@@ -103,7 +103,7 @@ select 'GROUP BY WITH TOTALS ORDER BY LIMIT';
 select count(), * from dist_01247 group by number with totals order by number limit 1;
 
 select 'GROUP BY WITH TOTALS LIMIT';
-select count(), * from dist_01247 group by number with totals limit 1;
+select count(), * from dist_01247 group by number with totals order by number desc limit 1;
 
 -- GROUP BY (compound)
 select 'GROUP BY (compound)';
@@ -125,7 +125,7 @@ select distinct on (k1) k2 from remote('127.{1,2}', view(select 1 k1, 2 k2, 3 v)
 
 -- window functions
 select 'window functions';
-select key, sum(sum(value)) over (rows unbounded preceding) from dist_01247 group by key;
+select key, sum(sum(value)) over (rows unbounded preceding) from dist_01247 group by key order by key;
 
 drop table dist_01247;
 drop table data_01247;

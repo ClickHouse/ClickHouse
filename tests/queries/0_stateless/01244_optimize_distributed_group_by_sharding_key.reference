@@ -10,8 +10,8 @@ optimize_skip_unused_shards
 1
 GROUP BY number
 1	0
-1	1
 1	0
+1	1
 1	1
 GROUP BY number distributed_group_by_no_merge
 1	0
@@ -20,8 +20,8 @@ GROUP BY number distributed_group_by_no_merge
 1	1
 GROUP BY number, 1
 1	0
-1	1
 1	0
+1	1
 1	1
 GROUP BY 1
 4	0
@@ -32,8 +32,8 @@ GROUP BY number ORDER BY number DESC
 1	0
 GROUP BY toString(number)
 1	0
-1	1
 1	0
+1	1
 1	1
 GROUP BY number%2
 2	0
@@ -56,7 +56,7 @@ HAVING LIMIT
 LIMIT
 1	0
 LIMIT OFFSET
-1	1
+1	0
 OFFSET distributed_push_down_limit=0
 1	0
 1	1
@@ -96,8 +96,8 @@ LIMIT (extemes)
 2	0
 2	0
 GROUP BY WITH TOTALS
-2	0
 2	1
+2	0
 
 4	0
 GROUP BY WITH ROLLUP
@@ -118,7 +118,7 @@ GROUP BY WITH TOTALS ORDER BY LIMIT
 
 4	0
 GROUP BY WITH TOTALS LIMIT
-2	0
+2	1
 
 4	0
 GROUP BY (compound)
