@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_dp_glm_default;
 DROP TABLE IF EXISTS t_dp_glm_default_dep;
 DROP TABLE IF EXISTS t_dp_glm_mutation;
 DROP TABLE IF EXISTS t_dp_glm_conversion;
+DROP TABLE IF EXISTS t_dp_glm_clear;
 DROP TABLE IF EXISTS t_dp_glm_other;
 
 CREATE TABLE t_dp_glm (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
@@ -155,6 +156,15 @@ FROM (EXPLAIN actions = 1 SELECT id, payload FROM t_dp_glm_conversion PREWHERE i
     SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0);
 SELECT 'distributed conversion', id, payload FROM t_dp_glm_conversion PREWHERE id % 2 = 0 ORDER BY k LIMIT 1
 SETTINGS make_distributed_plan = 1, apply_mutations_on_fly = 0;
+-- A pending `CLEAR COLUMN` fills the column from its default in a part that has it, which can throw for a row the filters
+-- drop: the query evaluates them again.
+CREATE TABLE t_dp_glm_clear (id UInt64, k UInt64, p UInt64 DEFAULT intDiv(1, id)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_dp_glm_clear (id, k, p) VALUES (0, 0, 9), (1, 1, 9), (2, 2, 9);
+SYSTEM STOP MERGES t_dp_glm_clear;
+ALTER TABLE t_dp_glm_clear CLEAR COLUMN p SETTINGS alter_sync = 0, mutations_sync = 0;
+SELECT countIf(explain LIKE '%Rows of the global lazy materialization%') > 0, countIf(explain LIKE '%Prewhere filter column%')
+FROM (EXPLAIN actions = 1 SELECT id, p FROM t_dp_glm_clear PREWHERE id > 0 ORDER BY k LIMIT 1 SETTINGS make_distributed_plan = 1);
+SELECT 'distributed clear column', id, p FROM t_dp_glm_clear PREWHERE id > 0 ORDER BY k LIMIT 1 SETTINGS make_distributed_plan = 1;
 -- `LIMIT` and `OFFSET` that overflow their sum are above the limit for lazy materialization.
 SELECT countIf(explain LIKE '%Rows of the global lazy materialization%')
 FROM (EXPLAIN SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 18446744073709551615 OFFSET 1 SETTINGS make_distributed_plan = 1);
@@ -295,4 +305,5 @@ DROP TABLE t_dp_glm_default;
 DROP TABLE t_dp_glm_default_dep;
 DROP TABLE t_dp_glm_mutation;
 DROP TABLE t_dp_glm_conversion;
+DROP TABLE t_dp_glm_clear;
 DROP TABLE t_dp_glm_other;

@@ -35,6 +35,8 @@ distributed on the fly	100
 1
 1	2
 distributed conversion	0	7
+1	2
+distributed clear column	1	1
 0
 -- join limits
 1

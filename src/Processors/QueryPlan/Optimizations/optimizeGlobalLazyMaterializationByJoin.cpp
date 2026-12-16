@@ -153,8 +153,10 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
 
     /// Without the filters, the query would compute for the rows they drop what the read with them does not: the default of
     /// a column a part lacks, the conversion of one it has with another type, a mutation applied on the fly. Each can throw.
+    /// A pending metadata mutation, such as `CLEAR COLUMN`, fills a column from its default even in a part that has it.
     const auto & columns = read->getStorageMetadata()->getColumns();
-    if (const auto mutations = read->getMutationsSnapshot(); mutations && (mutations->hasDataMutations() || mutations->hasAlterMutations()))
+    if (const auto mutations = read->getMutationsSnapshot();
+        mutations && (mutations->hasDataMutations() || mutations->hasAlterMutations() || mutations->hasMetadataMutations()))
         chain.keep_filters = true;
     for (const auto & name : read->getAllColumnNames())
     {
