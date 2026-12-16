@@ -782,7 +782,7 @@ static SecretString generateRandomClusterSecret()
 
     /// Gets bytes from operating system generator.
     Poco::RandomInputStream random;
-    std::array<char, num_random_bytes * 2> hex;
+    std::array<char, num_random_bytes * 2> hex{};
     for (size_t i = 0; i < num_random_bytes; ++i)
         writeHexByteLowercase(static_cast<UInt8>(random.get()), &hex[i * 2]);
     return SecretString(std::string_view(hex.data(), hex.size()));
