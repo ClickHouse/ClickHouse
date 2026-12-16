@@ -8,8 +8,7 @@
 #include <Parsers/Access/parseAccessRightsElements.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/parseDatabaseAndTableName.h>
-#include <Parsers/StatementFactory.h>
-#include <Parsers/registerStatements.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -61,7 +60,7 @@ namespace
         return IParserBase::wrapParseImpl(pos, [&]
         {
             ParserRolesOrUsersSet roles_p;
-            roles_p.allowRoles().useIDMode(id_mode);
+            roles_p.allowRoles().useIDMode(id_mode).allowQueryParameters();
             if (is_revoke)
                 roles_p.allowAll();
 
@@ -84,7 +83,7 @@ namespace
 
             ASTPtr ast;
             ParserRolesOrUsersSet roles_p;
-            roles_p.allowRoles().allowUsers().allowCurrentUser().allowAll(is_revoke);
+            roles_p.allowRoles().allowUsers().allowCurrentUser().allowAll(is_revoke).allowQueryParameters();
             if (!roles_p.parse(pos, ast, expected))
                 return false;
 
@@ -129,6 +128,7 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
 
     AccessRightsElements elements;
+    Strings unknown_access_types;
     boost::intrusive_ptr<ASTRolesOrUsersSet> roles;
 
     bool current_grants = false;
@@ -140,7 +140,9 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     }
     else
     {
-        if (!parseAccessRightsElementsWithoutOptions(pos, expected, elements) && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
+        bool parsed_elements = attach_mode ? parseStoredAccessRightsElements(pos, expected, is_revoke, elements, unknown_access_types)
+                                           : parseAccessRightsElementsWithoutOptions(pos, expected, elements);
+        if (!parsed_elements && !parseRoles(pos, expected, is_revoke, attach_mode, roles))
             return false;
     }
 
@@ -201,30 +203,35 @@ bool ParserGrantQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     query->cluster = std::move(cluster);
     query->access_rights_elements = std::move(elements);
     query->roles = std::move(roles);
+    if (query->roles && query->roles->hasQueryParameters())
+        query->children.push_back(query->roles);
     query->grantees = std::move(grantees);
+    if (query->grantees && query->grantees->hasQueryParameters())
+        query->children.push_back(query->grantees);
     query->admin_option = admin_option;
     query->replace_access = replace_access;
     query->replace_granted_roles = replace_role;
     query->current_grants = current_grants;
+    query->unknown_access_types = std::move(unknown_access_types);
 
     return true;
 }
-}
 
-namespace DB
+MapWithMemoryTracking<String, Documentation> ParserGrantQuery::getDocumentation() const
 {
+    MapWithMemoryTracking<String, Documentation> documentation;
 
-void registerStatementGrant(StatementFactory & factory)
-{
-    factory.registerStatement("GRANT",
+    documentation["GRANT"] =
     {
         .description = R"DOCS_MD(
-import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
-
 - Grants [privileges](#privileges) to ClickHouse user accounts or roles.
 - Assigns roles to user accounts or to the other roles.
 
 To revoke privileges, use the [REVOKE](/reference/statements/revoke) statement. Also you can list granted privileges with the [SHOW GRANTS](/reference/statements/show#show-grants) statement.
+
+<Note>
+ClickHouse Cloud does not support `GRANT ALL` or `GRANT TABLE ENGINE`. See [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud) for other ways to grant broad access to a service or a database.
+</Note>
 
 ## Granting Privilege Syntax {#granting-privilege-syntax}
 
@@ -286,11 +293,23 @@ Also `john` has the `GRANT OPTION` privilege, so it can grant other users with p
 Access to the `system` database is always allowed (since this database is used for processing queries).
 
 <Note>
-While there are many system tables which new users can access by default, they  may not be able to access every system table by default without grants.
-Additionally, access to certain system tables such as `system.zookeeper` is restricted for Cloud users for security reasons.
+While there are many system tables which new users can access by default, they may not be able to access every system table by default without grants. Some system tables are restricted in ClickHouse Cloud; see [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 You can grant multiple privileges to multiple accounts in one query. The query `GRANT SELECT, INSERT ON *.* TO john, robin` allows accounts `john` and `robin` to execute the `INSERT` and `SELECT` queries over all the tables in all the databases on the server.
+
+## GRANT in ClickHouse Cloud {#grant-in-clickhouse-cloud}
+
+Everything else on this page applies to both ClickHouse Cloud and self-managed ClickHouse. The [differences in ClickHouse Cloud](/products/cloud/guides/cloud-compatibility) that affect `GRANT` are:
+
+- The [`ALL`](#all) and [`TABLE ENGINE`](#table-engine) privileges are not supported. `GRANT ALL` and `GRANT TABLE ENGINE` fail for every user, including `default`.
+- Access to certain system tables, such as `system.zookeeper`, is restricted for security reasons.
+
+Instead of `GRANT ALL`:
+
+- To give a user full administrative access to the service, grant `default_role`. See [Manage database users](/products/cloud/guides/security/cloud-access-management/manage-database-users#database-permissions).
+- To give a role every privilege you can grant on one database, use `GRANT CURRENT GRANTS ON db.* TO role`. It copies your privileges at the time you run it. See [How to create a user and role with full access to a single database in ClickHouse Cloud](/resources/support-center/knowledge-base/security/cloud-user-and-role-with-full-access-to-one-database).
+- For narrower access, create a role with [`CREATE ROLE`](/reference/statements/create/role) and grant it only the [privileges](#privileges) it needs. In the Cloud console, you can also manage database access with [custom roles](/products/cloud/guides/security/cloud-access-management/manage-custom-roles#manage-database-roles).
 
 ## Wildcard grants {#wildcard-grants}
 
@@ -374,6 +393,15 @@ The hierarchy of privileges in ClickHouse is shown below:
       - `SHOW ROW POLICIES`
       - `SHOW SETTINGS PROFILES`
       - `SHOW USERS`
+  - [`AI FUNCTIONS`](#ai-functions)
+    - `aiClassify`
+    - `aiEmbed`
+    - `aiExtract`
+    - `aiFilter`
+    - `aiGenerate`
+    - `aiRedact`
+    - `aiSimilarity`
+    - `aiTranslate`
   - [`ALTER`](#alter)
     - `ALTER DATABASE`
       - `ALTER DATABASE SETTINGS`
@@ -425,20 +453,32 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE DATABASE`
     - `CREATE DICTIONARY`
     - `CREATE FUNCTION`
-    - `CREATE RESOURCE`
     - `CREATE TABLE`
     - `CREATE VIEW`
-    - `CREATE WORKLOAD`
+  - `CREATE RESOURCE`
+  - `CREATE WORKLOAD`
   - [`dictGet`](#dictget)
   - [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect)
   - [`DROP`](#drop)
     - `DROP DATABASE`
     - `DROP DICTIONARY`
     - `DROP FUNCTION`
-    - `DROP RESOURCE`
     - `DROP TABLE`
     - `DROP VIEW`
-    - `DROP WORKLOAD`
+  - `DROP RESOURCE`
+  - `DROP WORKLOAD`
+  - `HANDLER ADMIN`
+    - `ALTER HANDLER`
+    - `CREATE HANDLER`
+    - `DROP HANDLER`
+    - `SHOW HANDLERS`
+  - `ICEBERG WAREHOUSE ADMIN`
+    - `ALTER ICEBERG WAREHOUSE`
+    - `CREATE ICEBERG WAREHOUSE`
+    - `DROP ICEBERG WAREHOUSE`
+    - `SHOW ICEBERG WAREHOUSES`
+  - [`IMPERSONATE`](#impersonate)
+  - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
     - `addressToLine`
@@ -474,9 +514,11 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `JDBC`
     - `KAFKA`
     - `MONGO`
+    - `MSSQL`
     - `MYSQL`
     - `NATS`
     - `ODBC`
+    - `ORACLE`
     - `POSTGRES`
     - `RABBITMQ`
     - `REDIS`
@@ -503,6 +545,7 @@ The hierarchy of privileges in ClickHouse is shown below:
       - `SYSTEM DROP QUERY CACHE`
       - `SYSTEM DROP S3 CLIENT CACHE`
       - `SYSTEM DROP SCHEMA CACHE`
+      - `SYSTEM DROP TIME SERIES CACHES`
       - `SYSTEM DROP UNCOMPRESSED CACHE`
     - `SYSTEM DROP REPLICA`
     - `SYSTEM FAILPOINT`
@@ -520,6 +563,7 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `SYSTEM REPLICATION QUEUES`
     - `SYSTEM REPLICA READINESS`
     - `SYSTEM RESET DDL WORKER`
+    - `SYSTEM RESET FILELOG`
     - `SYSTEM RESTART DISK`
     - `SYSTEM RESTART REPLICA`
     - `SYSTEM RESTORE REPLICA`
@@ -821,7 +865,7 @@ Allows a user to execute [SYSTEM](/reference/statements/system) queries accordin
   - `SYSTEM RESTART REPLICA`. Level: `TABLE`. Aliases: `RESTART REPLICA`
   - `SYSTEM BACKGROUND`. Level: `GROUP`
     - `SYSTEM STREAMING ENGINES`. Level: `TABLE`
-    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`
+    - `SYSTEM VIEWS`. Level: `VIEW`. Aliases: `SYSTEM REFRESH VIEW`, `SYSTEM START VIEWS`, `SYSTEM STOP VIEWS`, `SYSTEM START VIEW`, `SYSTEM STOP VIEW`, `SYSTEM PAUSE VIEWS`, `SYSTEM PAUSE VIEW`, `SYSTEM CANCEL VIEW`, `SYSTEM WAIT VIEW`, `SYSTEM START REPLICATED VIEW`, `SYSTEM STOP REPLICATED VIEW`, `SYSTEM TEST VIEW`, `REFRESH VIEW`, `START VIEWS`, `STOP VIEWS`, `START VIEW`, `STOP VIEW`, `PAUSE VIEWS`, `PAUSE VIEW`, `CANCEL VIEW`, `WAIT VIEW`, `START REPLICATED VIEW`, `STOP REPLICATED VIEW`, `TEST VIEW`
   - `SYSTEM FLUSH`. Level: `GROUP`
     - `SYSTEM FLUSH DISTRIBUTED`. Level: `TABLE`. Aliases: `FLUSH DISTRIBUTED`
     - `SYSTEM FLUSH LOGS`. Level: `GLOBAL`. Aliases: `FLUSH LOGS`
@@ -840,9 +884,28 @@ Allows using [introspection](/concepts/features/performance/troubleshoot/samplin
   - `addressToSymbol`. Level: `GLOBAL`
   - `demangle`. Level: `GLOBAL`
 
+### AI FUNCTIONS {#ai-functions}
+
+Allows using [AI functions](/reference/functions/regular-functions/ai-functions). Calling an AI function also requires the `NAMED COLLECTION` privilege on the selected credentials.
+
+- `AI FUNCTIONS`. Level: `GROUP`
+  - `aiClassify`. Level: `GLOBAL`
+  - `aiEmbed`. Level: `GLOBAL`
+  - `aiExtract`. Level: `GLOBAL`
+  - `aiFilter`. Level: `GLOBAL`
+  - `aiGenerate`. Level: `GLOBAL`
+  - `aiRedact`. Level: `GLOBAL`
+  - `aiSimilarity`. Level: `GLOBAL`
+  - `aiTranslate`. Level: `GLOBAL`
+
+Examples:
+
+- `GRANT AI FUNCTIONS ON *.* TO john`
+- `GRANT aiGenerate, aiClassify ON *.* TO john`
+
 ### SOURCES {#sources}
 
-Allows using external data sources. Applies to [table engines](/reference/engines/table-engines/index) and [table functions](/reference/functions/table-functions/index).
+Allows using external data sources. Applies to source-backed [database engines](/reference/engines/database-engines/index), [table engines](/reference/engines/table-engines/index), and [table functions](/reference/functions/table-functions/index).
 Also required for backup locations: `BACKUP`/`RESTORE` and `ENGINE = Backup` authorize their location against these grants.
 
 - `READ`. Level: `GLOBAL_WITH_PARAMETER`
@@ -852,15 +915,18 @@ Possible parameters:
 - `AZURE`
 - `BIGQUERY`
 - `DISK`
+- `ELASTICSEARCH`
 - `FILE`
 - `HDFS`
 - `HIVE`
 - `JDBC`
 - `KAFKA`
 - `MONGO`
+- `MSSQL`
 - `MYSQL`
 - `NATS`
 - `ODBC`
+- `ORACLE`
 - `POSTGRES`
 - `RABBITMQ`
 - `REDIS`
@@ -941,8 +1007,19 @@ GRANT READ ON S3('s3://foo/.*') TO john WITH GRANT OPTION
 GRANT CURRENT GRANTS(READ ON S3) TO alice
 ```
 
+**Revoking:**
+
+```sql
+-- Revokes only this filter, other filters on S3 are kept
+REVOKE READ ON S3('s3://foo/.*') FROM john
+
+-- Revokes READ on S3, including all filters
+REVOKE READ ON S3 FROM john
+```
+
 **Important limitations:**
 
+- **Filters are compared as strings:** `REVOKE` removes only the filter that is exactly the same as the granted one. Revoking `S3('s3://foo/bar/.*')` throws an exception instead of narrowing a grant on `S3('s3://foo/.*')`.
 - **Partial revokes are not allowed:** You cannot revoke a subset of a granted filter pattern. You must revoke the entire grant and re-grant with new patterns if needed.
 - **Wildcard grants are not allowed:** You cannot use `GRANT READ ON *('regexp')` or similar wildcard-only patterns. Specific source must be provided.
 
@@ -967,6 +1044,42 @@ and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
 
+### IMPERSONATE {#impersonate}
+
+Allows a user to execute queries on behalf of another user with [`EXECUTE AS`](/reference/statements/execute_as).
+A user who acts as another user gets everything that user has, including the access to its data.
+So the privilege is not a part of [`ACCESS MANAGEMENT`](#access-management), and it has to be granted on its own.
+A user of the configuration file (`users.xml`) has it if `access_management` is set for the user, or if it is granted in the `grants` of the user.
+`EXECUTE AS` is not allowed in the `readonly` mode.
+
+- `IMPERSONATE`. Level: `USER_NAME`. Aliases: `EXECUTE AS`
+
+**Examples**
+
+- `GRANT IMPERSONATE ON user1 TO john`
+- `GRANT IMPERSONATE ON * TO john`
+
+### INHERIT TABLE SECRETS {#inherit-table-secrets}
+
+Allows a user to execute `CREATE TABLE ... AS source_table` when the definition of `source_table` has secrets,
+for example a password in the arguments or in the settings of its engine, or a key in an expression.
+`SHOW CREATE TABLE` shows such secrets as `[HIDDEN]`. The new table uses them, though the user cannot see them.
+The new table reads and writes everything these secrets give access to,
+whatever privileges and row policies the user has on `source_table`.
+
+The privilege is granted on the source table. A user who can see the secrets does not need it:
+such a user has the [`displaySecretsInShowAndSelect`](#displaysecretsinshowandselect) privilege, and both the
+[`display_secrets_in_show_and_select` server setting](/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
+and the
+[`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
+are turned on for the query.
+
+The privilege is checked only if the
+[`inherit_table_secrets_requires_grant`](/reference/settings/server-settings/settings/access-control#access_control_improvements)
+server setting is turned on. Otherwise such a query requires `SELECT` on the source table and no row policies on it.
+
+- `GRANT INHERIT TABLE SECRETS ON db.source_table TO john`
+
 ### NAMED COLLECTION ADMIN {#named-collection-admin}
 
 Allows a certain operation on a specified named collection. Before version 23.7 it was called NAMED COLLECTION CONTROL, and after 23.7 NAMED COLLECTION ADMIN was added and NAMED COLLECTION CONTROL is preserved as an alias.
@@ -989,6 +1102,8 @@ Assuming a named collection is called abc, we grant privilege CREATE NAMED COLLE
 ### TABLE ENGINE {#table-engine}
 
 <CloudNotSupportedBadge/>
+
+`GRANT TABLE ENGINE` is not supported in ClickHouse Cloud. See [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud) for other Cloud differences.
 
 Allows using a specified table engine when creating a table. Applies to [table engines](/reference/engines/table-engines/index).
 
@@ -1016,8 +1131,7 @@ For example, for the AzureBlobStorage table engine, following grant may be requi
 Grants all the privileges on regulated entity to a user account or a role.
 
 <Note>
-The privilege `ALL` is not supported in ClickHouse Cloud, where the `default` user has limited permissions. Users can grant the maximum permissions to a user by granting the `default_role`. See [here](/products/cloud/guides/security/cloud-access-management/manage-cloud-users) for further details.
-Users can also use the `GRANT CURRENT GRANTS` as the default user to achieve similar effects to `ALL`.
+`GRANT ALL` is not supported in ClickHouse Cloud. For alternatives, see [GRANT in ClickHouse Cloud](#grant-in-clickhouse-cloud).
 </Note>
 
 ### NONE {#none}
@@ -1033,22 +1147,22 @@ GRANT [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.ta
 GRANT [ON CLUSTER cluster_name] role [,...] TO {user | another_role | CURRENT_USER} [,...] [WITH ADMIN OPTION] [WITH REPLACE OPTION]
 )",
         .related = {"REVOKE", "CHECK GRANT", "CREATE USER", "CREATE ROLE", "SET ROLE", "SHOW"},
-    });
+    };
 
-    factory.registerStatement("REVOKE",
+    documentation["REVOKE"] =
     {
         .description = R"DOCS_MD(
 Revokes privileges from users or roles.
 
 ## Syntax {#syntax}
 
-**Revoking privileges from users**
+**Revoking privileges**
 
 ```sql
-REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | CURRENT_USER} [,...]
+REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | role | CURRENT_USER} [,...]
 ```
 
-**Revoking roles from users**
+**Revoking roles**
 
 ```sql
 REVOKE [ON CLUSTER cluster_name] [ADMIN OPTION FOR] role [,...] FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user_name | role_name | CURRENT_USER} [,...]
@@ -1081,11 +1195,13 @@ REVOKE SELECT(wage) ON accounts.staff FROM mira;
 [Original article](/reference/settings/session-settings)
 )DOCS_MD",
         .syntax = R"(
-REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | CURRENT_USER} [,...]
+REVOKE [ON CLUSTER cluster_name] privilege[(column_name [,...])] [,...] ON {db.table|db.*|*.*|table|*} FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user | role | CURRENT_USER} [,...]
 REVOKE [ON CLUSTER cluster_name] [ADMIN OPTION FOR] role [,...] FROM {user | role | CURRENT_USER} [,...] | ALL | ALL EXCEPT {user_name | role_name | CURRENT_USER} [,...]
 )",
         .related = {"GRANT", "CHECK GRANT", "SHOW"},
-    });
+    };
+
+    return documentation;
 }
 
 }

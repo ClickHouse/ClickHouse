@@ -239,53 +239,53 @@ ColumnsDescription StorageSystemUsers::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "User name."},
-        {"id", std::make_shared<DataTypeUUID>(), "User ID."},
-        {"storage", std::make_shared<DataTypeString>(), "Path to the storage of users. Configured in the access_control_path parameter."},
-        {"auth_type", std::make_shared<DataTypeArray>(std::make_shared<DataTypeEnum8>(getAuthenticationTypeEnumValues())),
+        {"name", make_intrusive<DataTypeString>(), "User name."},
+        {"id", make_intrusive<DataTypeUUID>(), "User ID."},
+        {"storage", make_intrusive<DataTypeString>(), "Path to the storage of users. Configured in the access_control_path parameter."},
+        {"auth_type", make_intrusive<DataTypeArray>(make_intrusive<DataTypeEnum8>(getAuthenticationTypeEnumValues())),
             "Shows the authentication types. "
             "There are multiple ways of user identification: "
             "with no password, with plain text password, with SHA256-encoded password, "
             "with double SHA-1-encoded password or with bcrypt-encoded password."
         },
-        {"auth_params", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"auth_params", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Authentication parameters in the JSON format depending on the auth_type."
         },
-        {"valid_until", std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime64>(0)),
+        {"valid_until", make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(0)),
             "The expiration date and time for user credentials, one per authentication method. "
             "The stored value is an absolute instant rendered in the server or session time zone; "
             "the stored value `0` (the Unix epoch, rendered as `1970-01-01 00:00:00` on a server in `UTC`) "
             "is the sentinel meaning the credentials never expire."
         },
-        {"auth_grants", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"auth_grants", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "For each authentication method: the limit of the access rights specified in the `GRANTS` clause, "
             "or an empty string if the access rights are not limited."
         },
-        {"host_ip", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"host_ip", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "IP addresses of hosts that are allowed to connect to the ClickHouse server."
         },
-        {"host_names", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"host_names", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Names of hosts that are allowed to connect to the ClickHouse server."
         },
-        {"host_names_regexp", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"host_names_regexp", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Regular expression for host names that are allowed to connect to the ClickHouse server."
         },
-        {"host_names_like", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"host_names_like", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "Names of hosts that are allowed to connect to the ClickHouse server, set using the LIKE predicate."
         },
-        {"default_roles_all", std::make_shared<DataTypeUInt8>(),
+        {"default_roles_all", make_intrusive<DataTypeUInt8>(),
             "Shows that all granted roles set for user by default."
         },
-        {"default_roles_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"default_roles_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "List of granted roles provided by default."
         },
-        {"default_roles_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()),
+        {"default_roles_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()),
             "All the granted roles set as default excepting of the listed ones."
         },
-        {"grantees_any", std::make_shared<DataTypeUInt8>(), "The flag that indicates whether a user with any grant option can grant it to anyone."},
-        {"grantees_list", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The list of users or roles to which this user is allowed to grant options to."},
-        {"grantees_except", std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>()), "The list of users or roles to which this user is forbidden from grant options to."},
-        {"default_database", std::make_shared<DataTypeString>(), "The name of the default database for this user."},
+        {"grantees_any", make_intrusive<DataTypeUInt8>(), "The flag that indicates whether a user with any grant option can grant it to anyone."},
+        {"grantees_list", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of users or roles to which this user is allowed to grant options to."},
+        {"grantees_except", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "The list of users or roles to which this user is forbidden from grant options to."},
+        {"default_database", make_intrusive<DataTypeString>(), "The name of the default database for this user."},
     };
 }
 
@@ -461,20 +461,24 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
 
         auto default_roles_ast = default_roles.toASTWithNames(access_control);
         column_default_roles_all.push_back(default_roles_ast->all);
-        for (const auto & role_name : default_roles_ast->names)
-            column_default_roles_list.insertData(role_name.data(), role_name.length());
+        if (default_roles_ast->names)
+            for (const auto & role_name : default_roles_ast->names->toStrings())
+                column_default_roles_list.insertData(role_name.data(), role_name.length());
         column_default_roles_list_offsets.push_back(column_default_roles_list.size());
-        for (const auto & except_name : default_roles_ast->except_names)
-            column_default_roles_except.insertData(except_name.data(), except_name.length());
+        if (default_roles_ast->except_names)
+            for (const auto & except_name : default_roles_ast->except_names->toStrings())
+                column_default_roles_except.insertData(except_name.data(), except_name.length());
         column_default_roles_except_offsets.push_back(column_default_roles_except.size());
 
         auto grantees_ast = grantees.toASTWithNames(access_control);
         column_grantees_any.push_back(grantees_ast->all);
-        for (const auto & grantee_name : grantees_ast->names)
-            column_grantees_list.insertData(grantee_name.data(), grantee_name.length());
+        if (grantees_ast->names)
+            for (const auto & grantee_name : grantees_ast->names->toStrings())
+                column_grantees_list.insertData(grantee_name.data(), grantee_name.length());
         column_grantees_list_offsets.push_back(column_grantees_list.size());
-        for (const auto & except_name : grantees_ast->except_names)
-            column_grantees_except.insertData(except_name.data(), except_name.length());
+        if (grantees_ast->except_names)
+            for (const auto & except_name : grantees_ast->except_names->toStrings())
+                column_grantees_except.insertData(except_name.data(), except_name.length());
         column_grantees_except_offsets.push_back(column_grantees_except.size());
 
         column_default_database.insertData(default_database.data(), default_database.length());
@@ -541,7 +545,7 @@ void StorageSystemUsers::fillData(MutableColumns & res_columns, ContextPtr conte
 Block StorageSystemUsers::getFilterSampleBlock() const
 {
     return {
-        { {}, std::make_shared<DataTypeString>(), "name" },
+        { {}, make_intrusive<DataTypeString>(), "name" },
     };
 }
 

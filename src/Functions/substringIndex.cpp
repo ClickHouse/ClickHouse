@@ -35,34 +35,33 @@ namespace
             return std::make_shared<FunctionSubstringIndex>(name, is_utf8);
         }
 
-        String getName() const override { return function_name; }
+        [[nodiscard]] String getName() const override { return function_name; }
 
-        size_t getNumberOfArguments() const override { return 3; }
+        [[nodiscard]] size_t getNumberOfArguments() const override { return 3; }
 
-        bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+        [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-        bool useDefaultImplementationForConstants() const override { return true; }
-        ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+        [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+        [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
 
-        DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+        /// A row whose result is NULL, or an unused dictionary entry of a `LowCardinality` argument, may hold a UInt64 that
+        /// does not fit Int64, and `executeImpl` would throw for it
+        [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
         {
-            FunctionArgumentDescriptors mandatory_args{
-                {"s", &isString, nullptr, "String"},
-                {"delim", &isString, nullptr, "String"},
-                {"count", &isNativeInteger, nullptr, "UInt or Int"}
-            };
-
-            validateFunctionArguments(*this, arguments, mandatory_args);
-
-            return std::make_shared<DataTypeString>();
+            return !uint64ArgumentMayHoldUnusedValues(arguments);
         }
 
-        DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+        [[nodiscard]] String getSignatureString() const override
         {
-            return std::make_shared<DataTypeString>();
+            return "(String, const String, NativeInteger) -> String";
         }
 
-        ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+        [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+        {
+            return make_intrusive<DataTypeString>();
+        }
+
+        [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
         {
             ColumnPtr column_string = arguments[0].column;
             ColumnPtr column_delim = arguments[1].column;
@@ -83,6 +82,10 @@ namespace
                 if (UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(delim.data()), delim.size()) != 1)
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Second argument to {} must be a single UTF-8 character", getName());
             }
+
+            /// The count is read with IColumn::getInt() below, so a UInt64 value that does not fit
+            /// Int64 must be rejected here rather than read as a negative count.
+            checkIntegerArgumentFitsInt64(*column_count, getName(), "count");
 
             auto column_res = ColumnString::create();
             ColumnString::Chars & vec_res = column_res->getChars();

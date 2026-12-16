@@ -24,12 +24,16 @@
 #include <IO/WriteBuffer.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/WriteHelpers.h>
+#include <Access/AccessRights.h>
+#include <Access/ContextAccess.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/StorageID.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Parsers/ASTCodecDeclaration.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -46,6 +50,9 @@
 #include <Storages/IStorage.h>
 #include <Storages/StorageDummy.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
+#include <Common/checkStackSize.h>
+#include <Common/quoteString.h>
 #include <Common/randomSeed.h>
 #include <Common/typeid_cast.h>
 #include <Analyzer/AggregationUtils.h>
@@ -68,12 +75,12 @@ namespace DB
 
 namespace Setting
 {
-    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace ErrorCodes
 {
     extern const int NO_SUCH_COLUMN_IN_TABLE;
+    extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int ILLEGAL_COLUMN;
     extern const int CANNOT_PARSE_TEXT;
     extern const int THERE_IS_NO_DEFAULT_VALUE;
@@ -107,6 +114,7 @@ ColumnDescription & ColumnDescription::operator=(const ColumnDescription & other
     default_desc = other.default_desc;
     comment = other.comment;
     codec = other.codec ? other.codec->clone() : nullptr;
+    subcolumn_codecs = other.subcolumn_codecs;
     settings = other.settings;
     ttl = other.ttl ? other.ttl->clone() : nullptr;
     statistics = other.statistics;
@@ -127,6 +135,8 @@ ColumnDescription & ColumnDescription::operator=(ColumnDescription && other) ///
     codec = other.codec ? other.codec->clone() : nullptr;
     other.codec.reset();
 
+    subcolumn_codecs = std::move(other.subcolumn_codecs);
+
     settings = std::move(other.settings);
 
     ttl = other.ttl ? other.ttl->clone() : nullptr;
@@ -146,6 +156,7 @@ bool ColumnDescription::operator==(const ColumnDescription & other) const
         && default_desc == other.default_desc
         && statistics == other.statistics
         && ast_to_str(codec) == ast_to_str(other.codec)
+        && subcolumn_codecs == other.subcolumn_codecs
         && settings == other.settings
         && ast_to_str(ttl) == ast_to_str(other.ttl);
 }
@@ -162,7 +173,7 @@ static String formatASTStateAware(IAST & ast, IAST::FormatState & state)
     return buf.str();
 }
 
-void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment) const
+void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, bool include_comment, bool include_codec) const
 {
     /// NOTE: Serialization format is insane.
 
@@ -186,7 +197,7 @@ void ColumnDescription::writeText(WriteBuffer & buf, IAST::FormatState & state, 
         writeEscapedString(formatASTStateAware(ast, state), buf);
     }
 
-    if (codec)
+    if (codec && include_codec)
     {
         writeChar('\t', buf);
         writeEscapedString(formatASTStateAware(*codec, state), buf);
@@ -338,7 +349,7 @@ void ColumnsDescription::setAliases(NamesAndAliases aliases)
 {
     for (auto & alias : aliases)
     {
-        ColumnDescription description(std::move(alias.name), std::move(alias.type));
+        ColumnDescription description(std::move(alias.name), std::move(alias.type), std::move(alias.comment));
         description.default_desc.kind = ColumnDefaultKind::Alias;
 
         const char * alias_expression_pos = alias.expression.data();
@@ -356,16 +367,16 @@ void ColumnsDescription::setAliases(NamesAndAliases aliases)
 /// names are considered the same if they completely match or `name_without_dot` matches the part of the name to the point
 static auto getNameRange(const ColumnsDescription::ColumnsContainer & columns, const String & name_without_dot)
 {
-    String name_with_dot = name_without_dot + ".";
-
     /// First we need to check if we have column with name name_without_dot
     /// and if not - check if we have names that start with name_with_dot
-    for (auto it = columns.begin(); it != columns.end(); ++it)
+    const auto & columns_by_name = columns.get<1>();
+    if (auto it = columns_by_name.find(name_without_dot); it != columns_by_name.end())
     {
-        if (it->name == name_without_dot)
-            return std::make_pair(it, std::next(it));
+        auto sequenced_it = columns.project<0>(it);
+        return std::make_pair(sequenced_it, std::next(sequenced_it));
     }
 
+    String name_with_dot = name_without_dot + ".";
     auto begin = std::find_if(columns.begin(), columns.end(), [&](const auto & column){ return startsWith(column.name, name_with_dot); });
 
     if (begin == columns.end())
@@ -381,12 +392,6 @@ static auto getNameRange(const ColumnsDescription::ColumnsContainer & columns, c
     return std::make_pair(begin, end);
 }
 
-namespace
-{
-
-/// If the column carries a `Quantized(...)` codec, attach the serialization that writes the quantized companion stream
-/// and exposes the `<column>.quantized` subcolumn. The customization is attached to this column's own (freshly parsed,
-/// non-shared) type instance, so it does not affect any other column of the same type.
 void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 {
     auto params = tryExtractQuantizedCodecParams(column.codec);
@@ -395,20 +400,26 @@ void attachQuantizeSerializationIfNeeded(ColumnDescription & column)
 
     /// Idempotent: do not wrap twice if the column is re-added (e.g. when copying a ColumnsDescription).
     const auto * existing = column.type->getCustomSerialization();
-    if (existing && typeid(*existing) == typeid(SerializationQuantizedVector))
+    if (existing && typeidEquals(typeid(*existing), typeid(SerializationQuantizedVector)))
         return;
 
     const auto * array_type = typeid_cast<const DataTypeArray *>(column.type.get());
     WhichDataType nested = array_type ? WhichDataType(array_type->getNestedType()) : WhichDataType(column.type);
-    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16()))
+    const bool is_byte_vector = nested.isInt8() || (nested.isUInt8() && array_type && !isBool(array_type->getNestedType()));
+    if (!array_type || !(nested.isFloat32() || nested.isFloat64() || nested.isBFloat16() || is_byte_vector))
         throw Exception(ErrorCodes::ILLEGAL_COLUMN,
-            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64) or "
-            "Array(BFloat16) columns, but its type is {}", column.name, column.type->getName());
+            "Column {} has a Quantized codec, which is only supported for Array(Float32), Array(Float64), "
+            "Array(BFloat16), Array(Int8) or Array(UInt8) columns, but its type is {}", column.name, column.type->getName());
+
+    /// Quantizing one-byte elements to one-byte `Int8` codes saves nothing.
+    if (is_byte_vector && (params->method == "int8" || params->method == "prefix_int8"))
+        throw Exception(ErrorCodes::ILLEGAL_COLUMN,
+            "Column {} of type {} has a Quantized codec with method '{}', which is not supported for Array(Int8) and "
+            "Array(UInt8) columns", column.name, column.type->getName(),
+            params->method == "int8" ? "int8" : "prefix' with format 'int8");
 
     auto custom_serialization = std::make_shared<SerializationQuantizedVector>(column.type->getDefaultSerialization(), *params);
     column.type->setCustomization(std::make_unique<DataTypeCustomDesc>(nullptr, std::move(custom_serialization)));
-}
-
 }
 
 void attachQuantizeSerializations(NamesAndTypesList & columns, const ColumnsDescription & metadata)
@@ -492,10 +503,17 @@ void ColumnsDescription::rename(const String & column_from, const String & colum
                         column_from, getHintsMessage(column_from));
     }
 
-    columns.get<1>().modify_key(it, [&column_to] (String & old_name)
+    /// Before `modify_key`: `column_from` may refer to the name of the renamed column itself.
+    const bool has_subcolumns = subcolumns.get<1>().find(column_from) != subcolumns.get<1>().end();
+    removeSubcolumns(column_from);
+
+    bool renamed = columns.get<1>().modify_key(it, [&column_to] (String & old_name)
     {
         old_name = column_to;
     });
+
+    if (renamed && has_subcolumns)
+        addSubcolumns(column_to, it->type);
     invalidateGetCache();
 }
 
@@ -578,7 +596,7 @@ void ColumnsDescription::flattenNested()
             auto nested_column = column;
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
-            nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
+            nested_column.type = make_intrusive<DataTypeArray>(elements[i]);
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -754,6 +772,13 @@ NamesAndTypesList ColumnsDescription::get(const GetColumnsOptions & options) con
             res = getAllPhysical();
             break;
         }
+        case GetColumnsOptions::AllPhysicalAndEphemeral:
+        {
+            res = getAllPhysical();
+            auto ephemeral = getEphemeral();
+            res.insert(res.end(), ephemeral.begin(), ephemeral.end());
+            break;
+        }
         case GetColumnsOptions::OrdinaryAndAliases:
         {
             res = getOrdinary();
@@ -866,6 +891,74 @@ Names ColumnsDescription::getNamesOfPhysical() const
     return ret;
 }
 
+Names ColumnsDescription::getColumnNamesForSelectAccessCheck(
+    const Names & column_names, const ContextPtr & context, const StorageID & table_id) const
+{
+    Names result;
+    result.reserve(column_names.size());
+    NameSet seen;
+    std::shared_ptr<const AccessRights> access_rights;
+    String database;
+    for (const auto & name : column_names)
+    {
+        /// Map `name` to the storage column that identifier resolution actually reads from, so the
+        /// access check authorizes that column and nothing else. `tryGetColumnOrSubcolumn` enables
+        /// dynamic subcolumns (via `GetColumnsOptions::withSubcolumns`), so besides regular
+        /// subcolumns it also resolves `Dynamic` / `JSON` / dynamic `Map` paths (e.g. `json.a.b` or
+        /// `d.\`Tuple(a UInt64)\`.a`): they are resolved by the same type-aware, first-matching-prefix
+        /// logic as `ColumnsDescription::tryGetDynamicSubcolumn` and the analyzer's
+        /// `TableExpressionData::tryGetSubcolumnInfo`, and `getNameInStorage` returns their parent
+        /// column. A real column (including one whose name legitimately contains a dot) resolves to
+        /// itself.
+        ///
+        /// We must NOT fall back to the longest *existing* dotted prefix here: it is not type-aware
+        /// and can disagree with identifier resolution. When a shorter dynamic column and a longer
+        /// dotted real column coexist (e.g. `json JSON` and `\`json.a\` JSON`), `json.a.b` resolves
+        /// through `json`, so authorizing `json.a` instead would let a grant on `json.a` alone read
+        /// `json`. Names that resolve to nothing (virtual or unknown columns) are left unchanged,
+        /// which fails closed for the access check.
+        String name_to_check = name;
+        if (auto column = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name); column && column->isSubcolumn())
+        {
+            /// A subcolumn inherits the grants of its column, like a column inherits the grants of its table. A grant or
+            /// revoke that names the subcolumn itself (e.g. ``GRANT SELECT(`json.a`)`` or ``REVOKE SELECT(`t.a`)``) takes
+            /// precedence, so the subcolumn name is checked as is when such an entry changes what the name inherits.
+            if (!access_rights)
+            {
+                access_rights = context->getAccess()->getAccessRightsWithImplicit();
+                database = table_id.hasDatabase() ? table_id.getDatabaseName() : context->getCurrentDatabase();
+            }
+            const auto & table = table_id.getTableName();
+            const bool has_explicit_entry = access_rights->isGranted(AccessType::SELECT, database, table, name)
+                != access_rights->isGrantedInherited(AccessType::SELECT, database, table, name);
+            if (!has_explicit_entry)
+                name_to_check = column->getNameInStorage();
+        }
+
+        if (seen.insert(name_to_check).second)
+            result.push_back(std::move(name_to_check));
+    }
+
+    return result;
+}
+
+Names ColumnsDescription::getSubcolumnsWithExplicitGrant(
+    const AccessRights & access_rights,
+    const AccessFlags & flags,
+    const String & database,
+    const String & table,
+    const String & column_name) const
+{
+    Names result;
+    for (auto & name : access_rights.getColumnsWithExplicitGrantAndPrefix(flags, database, table, column_name + '.'))
+    {
+        auto subcolumn = tryGetColumnOrSubcolumn(GetColumnsOptions::All, name);
+        if (subcolumn && subcolumn->isSubcolumn() && subcolumn->getNameInStorage() == column_name)
+            result.push_back(std::move(name));
+    }
+    return result;
+}
+
 std::optional<NameAndTypePair> ColumnsDescription::tryGetColumn(const GetColumnsOptions & options, const String & column_name) const
 {
     auto it = columns.get<1>().find(column_name);
@@ -904,6 +997,23 @@ std::optional<NameAndTypePair> ColumnsDescription::tryGetColumnOrSubcolumn(GetCo
     return tryGetColumn(GetColumnsOptions(kind).withSubcolumns(), column_name);
 }
 
+ColumnWithTypeAndName ColumnsDescription::getSubcolumnFromBlock(const Block & block, const String & subcolumn_name) const
+{
+    auto column_in_table = tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, subcolumn_name);
+    if (!column_in_table || !column_in_table->isSubcolumn())
+        return block.getSubcolumnByName(subcolumn_name);
+
+    const auto & column = block.getByName(column_in_table->getNameInStorage());
+    auto subcolumn_type = column.type->tryGetSubcolumnType(column_in_table->getSubcolumnName());
+    auto subcolumn = column.type->tryGetSubcolumn(column_in_table->getSubcolumnName(), column.column);
+    if (!subcolumn_type || !subcolumn)
+        throw Exception(ErrorCodes::NOT_FOUND_COLUMN_IN_BLOCK,
+            "Not found subcolumn {} of column {} in block. There are only columns: {}",
+            column_in_table->getSubcolumnName(), column_in_table->getNameInStorage(), block.dumpNames());
+
+    return ColumnWithTypeAndName(subcolumn, subcolumn_type, subcolumn_name);
+}
+
 std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescription(const GetColumnsOptions & options, const String & column_name) const
 {
     auto it = columns.get<1>().find(column_name);
@@ -917,6 +1027,14 @@ std::optional<const ColumnDescription> ColumnsDescription::tryGetColumnDescripti
             return ColumnDescription{jt->name, jt->type};
     }
 
+    return {};
+}
+
+std::optional<NameAndTypePair> ColumnsDescription::tryGetSubcolumn(const String & subcolumn_name) const
+{
+    auto column = tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withRegularSubcolumns(), subcolumn_name);
+    if (column && column->isSubcolumn())
+        return column;
     return {};
 }
 
@@ -1031,7 +1149,7 @@ bool ColumnsDescription::hasCompressionCodec(const String & column_name) const
 {
     const auto it = columns.get<1>().find(column_name);
 
-    return it != columns.get<1>().end() && it->codec != nullptr;
+    return it != columns.get<1>().end() && (it->codec != nullptr || !it->subcolumn_codecs.empty());
 }
 
 bool ColumnsDescription::hasExplicitDefaultCompressionCodec(const String & column_name) const
@@ -1053,7 +1171,7 @@ bool ColumnsDescription::hasExplicitDefaultCompressionCodec(const String & colum
     for (const auto & stage : codec_func->arguments->children)
     {
         const auto * identifier = stage->as<ASTIdentifier>();
-        if (identifier && identifier->name() == DEFAULT_CODEC_NAME)
+        if (identifier && equalsCaseInsensitive(identifier->name(), DEFAULT_CODEC_NAME))
             return true;
     }
 
@@ -1067,6 +1185,16 @@ ColumnsDescription::ColumnTTLs ColumnsDescription::getColumnTTLs() const
         if (column.ttl)
             ret.emplace(column.name, column.ttl);
     return ret;
+}
+
+void ColumnsDescription::clearColumnTTLs()
+{
+    /// Deliberately not through `ColumnsDescription::modify`: that also rebuilds the column's
+    /// subcolumns, which `add` does not register for an ALIAS column.
+    for (auto it = columns.begin(); it != columns.end(); ++it)
+        if (it->ttl)
+            columns.modify(it, [](ColumnDescription & column) { column.ttl.reset(); });
+    invalidateGetCache();
 }
 
 void ColumnsDescription::resetColumnTTLs()
@@ -1086,7 +1214,7 @@ void ColumnsDescription::resetColumnTTLs()
 }
 
 
-String ColumnsDescription::toString(bool include_comments) const
+String ColumnsDescription::toString(bool include_comments, bool include_codecs) const
 {
     WriteBufferFromOwnString buf;
     IAST::FormatState ast_format_state;
@@ -1096,7 +1224,22 @@ String ColumnsDescription::toString(bool include_comments) const
     writeCString(" columns:\n", buf);
 
     for (const ColumnDescription & column : columns)
-        column.writeText(buf, ast_format_state, include_comments);
+        column.writeText(buf, ast_format_state, include_comments, include_codecs);
+
+    if (!include_codecs)
+        return buf.str();
+
+    /// Subcolumn codecs are written after the columns, in the form of `CREATE TABLE`.
+    for (const ColumnDescription & column : columns)
+    {
+        for (const auto & [subcolumn_name, codec] : column.subcolumn_codecs)
+        {
+            ASTCodecDeclaration declaration(column.name + "." + subcolumn_name, codec);
+            writeCString("CODEC ", buf);
+            writeEscapedString(formatASTStateAware(declaration, ast_format_state), buf);
+            writeChar('\n', buf);
+        }
+    }
 
     return buf.str();
 }
@@ -1119,7 +1262,31 @@ ColumnsDescription ColumnsDescription::parse(const String & str)
         result.add(column);
     }
 
-    assertEOF(buf);
+    while (!buf.eof())
+    {
+        String line;
+        readEscapedStringUntilEOL(line, buf);
+        buf.ignore(1); /// ignore new line
+
+        ParserCodecDeclaration parser;
+        ASTPtr ast = parseQuery(
+            parser, line, "codec declaration parser", /* max_query_size = */ 0,
+            DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        const auto & declaration = ast->as<ASTCodecDeclaration &>();
+
+        auto subcolumn = result.tryGetSubcolumn(declaration.name);
+        if (!subcolumn)
+            throw Exception(ErrorCodes::CANNOT_PARSE_TEXT,
+                "Cannot parse codec declaration: {} is not a subcolumn", backQuote(declaration.name));
+
+        auto codec = CompressionCodecFactory::instance().validateCodecAndGetPreprocessedAST(
+            declaration.getCodec(), subcolumn->type, CodecValidationSettings::trusted());
+        result.modify(subcolumn->getNameInStorage(), [&](ColumnDescription & column)
+        {
+            column.subcolumn_codecs.set(subcolumn->getSubcolumnName(), codec);
+        });
+    }
+
     return result;
 }
 
@@ -1190,8 +1357,15 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
         info.insert_time_default_columns.insert(col_decl.name);
 
     /** For columns with explicitly-specified type create two expressions:
-    * 1. default_expression aliased as column name with _tmp suffix
-    * 2. conversion of expression (1) to explicitly-specified type alias as column name
+    * 1. conversion of the default expression to the explicitly-specified type, aliased as the column name
+    * 2. the default expression itself, aliased as the column name with a _tmp suffix, so that the block
+    *    also carries the type the expression has before the conversion
+    *
+    * Expression (1) holds its own copy of the default expression rather than referring to the alias of
+    * expression (2). Referring to it made every error inside the default expression surface as a failure
+    * to resolve that alias: `DEFAULT nosuch` reported `Unknown expression or function identifier
+    * 'b_tmp_alter15627740530694008313'` - a name the user has never seen - and even offered it as the
+    * hint for itself. The two expressions are only analysed, never executed, so the copy costs nothing.
     */
     if (col_decl.getType())
     {
@@ -1200,7 +1374,7 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
         const auto * data_type_ptr = data_type.get();
 
         info.expr_list->children.emplace_back(setAlias(
-            addTypeConversionToAST(make_intrusive<ASTIdentifier>(tmp_column_name), data_type_ptr->getName()), final_column_name));
+            addTypeConversionToAST(col_default_expression->clone(), data_type_ptr->getName()), final_column_name));
 
         info.expr_list->children.emplace_back(setAlias(col_default_expression->clone(), tmp_column_name));
     }
@@ -1220,6 +1394,8 @@ namespace
 /// that the previous shallow check on direct children would miss.
 bool hasSubqueryInTree(const ASTPtr & ast)
 {
+    checkStackSize();
+
     if (!ast)
         return false;
     if (ast->as<ASTSelectQuery>() || ast->as<ASTSelectWithUnionQuery>() || ast->as<ASTSubquery>())
@@ -1232,6 +1408,8 @@ bool hasSubqueryInTree(const ASTPtr & ast)
 
 void assertNoMatcherNodes(const QueryTreeNodePtr & node, const String & context_description)
 {
+    checkStackSize();
+
     if (node->getNodeType() == QueryTreeNodeType::MATCHER)
     {
         throw Exception(
@@ -1338,6 +1516,8 @@ void detectRecursiveDefaultCycles(
 
     std::function<void(const String &)> dfs = [&](const String & vertex)
     {
+        checkStackSize();
+
         auto & color = colors[vertex];
         if (color == Color::Black)
             return;
@@ -1441,6 +1621,8 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     }
 
     auto execution_context = Context::createCopy(context);
+    /// Column defaults are stored SQL: read table names in them as written.
+    execution_context->setAllowCompoundTableIdentifierQualification(false);
 
     NameSet table_column_names;
     table_column_names.reserve(all_columns.size());
@@ -1503,7 +1685,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     auto [actions, _] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},
@@ -1548,21 +1730,7 @@ std::optional<Block> validateColumnsDefaultsAndGetSampleBlockImpl(ASTPtr default
 
     try
     {
-        if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
-            return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns);
-        else
-        {
-            auto syntax_analyzer_result = TreeRewriter(context).analyze(default_expr_list, all_columns, {}, {}, false, /* allow_self_aliases = */ false);
-            const auto actions = ExpressionAnalyzer(default_expr_list, syntax_analyzer_result, context).getActions(true);
-            for (const auto & action : actions->getActions())
-                if (action.node->type == ActionsDAG::ActionType::ARRAY_JOIN)
-                    throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
-
-            if (!get_sample_block)
-                return {};
-
-            return actions->getSampleBlock();
-        }
+        return validateDefaultsWithAnalyzer(default_expr_list, all_columns, context, get_sample_block, insert_time_default_columns);
     }
     catch (Exception & ex)
     {
@@ -1596,6 +1764,24 @@ bool prewhereSupportedColumnsContain(
 
     auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
     return column && column->isSubcolumn() && supported_columns.contains(column->getNameInStorage());
+}
+
+bool canPushDownRowPolicyFilter(const IStorage & storage, const ColumnsDescription & columns, const Names & required_columns)
+{
+    if (!storage.supportsPrewhere() || storage.isRemote())
+        return false;
+
+    if (const auto supported_prewhere_columns = storage.supportedPrewhereColumns())
+    {
+        const bool include_subcolumns = storage.supportedPrewhereColumnsIncludeSubcolumns();
+        for (const auto & column_name : required_columns)
+        {
+            if (!prewhereSupportedColumnsContain(*supported_prewhere_columns, include_subcolumns, columns, column_name))
+                return false;
+        }
+    }
+
+    return true;
 }
 
 }

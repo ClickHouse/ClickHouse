@@ -23,7 +23,7 @@ Example: The table contains discounts for each advertiser in the format:
 └───────────────┴─────────────────────┴───────────────────┴────────┘
 ```
 
-To use a sample for date ranges, define the `range_min` and `range_max` elements in the [structure](/reference/statements/create/dictionary/attributes#composite-key). These elements must contain elements `name` and `type` (if `type` is not specified, the default type will be used - Date). `type` can be any numeric type (Date / DateTime / UInt64 / Int32 / others).
+To use a sample for date ranges, define the `range_min` and `range_max` elements in the [structure](/reference/statements/create/dictionary/attributes#composite-key). These elements must contain elements `name` and `type` (if `type` is not specified, the default type will be used - Date). `type` can be any numeric type (Date / DateTime / UInt64 / Int32 / others), except the 512-bit types (`Int512`, `UInt512`, `Decimal512`).
 
 <Note>
 Values of `range_min` and `range_max` should fit in `Int64` type.
@@ -71,6 +71,7 @@ RANGE(MIN discount_start_date MAX discount_end_date)
         <type>Date</type>
     </range_max>
     ...
+</structure>
 ```
 
 </Tab>
