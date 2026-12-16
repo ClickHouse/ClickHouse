@@ -2040,8 +2040,10 @@ void MergeTask::ExecuteAndFinalizeHorizontalPart::prepareProjectionsToMergeAndRe
                     if (part->tryGetColumnForTable(column.name, parent_table_columns)
                         || !parent_table_columns.hasColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name))
                     {
+                        /// Not `break`: a frozen default of another column must still be checked, as it rebuilds the
+                        /// projection also in the `ignore` mode, which skips the rebuild for a missing column.
                         projection_part_misses_column = true;
-                        break;
+                        continue;
                     }
 
                     /// The frozen defaults are recorded under the name the part knows the column by.
