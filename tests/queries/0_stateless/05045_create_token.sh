@@ -87,7 +87,7 @@ login "$limited_token" "SELECT x FROM t1"
 login_expect_error "$limited_token" "ACCESS_DENIED" "SELECT x FROM t2"
 
 echo "-- The VALID UNTIL clause is stored with the authentication method and is reported back"
-dated=$(create_token "CREATE TOKEN VALID UNTIL '2077-01-01 00:00:00' GRANTS (SELECT ON ${CLICKHOUSE_DATABASE}.t2) ${no_ttl}")
+dated=$(create_token "CREATE TOKEN VALID UNTIL '2099-01-01 00:00:00' GRANTS (SELECT ON ${CLICKHOUSE_DATABASE}.t2) ${no_ttl}")
 dated_token=$(echo "$dated" | cut -f1)
 echo "$dated" | cut -f2
 login "$dated_token" "SELECT x FROM t2"
@@ -96,16 +96,17 @@ echo "-- The generated secrets are stored hashed and are not shown by SHOW CREAT
 admin "SHOW CREATE USER ${user}" | sed "s/${user}/user/g; s/${CLICKHOUSE_DATABASE}/db/g"
 
 echo "-- Without a clause the token lives for create_token_default_ttl_seconds, 30 minutes by default"
-default_valid_until=$(create_token "CREATE TOKEN" | cut -f2)
-admin "SELECT dateDiff('second', now(), toDateTime64('${default_valid_until}', 0)) BETWEEN 1700 AND 1800"
+# A deadline compared with now() is read back as a Unix timestamp: a local time is ambiguous in the hour repeated when DST ends.
+default_valid_until=$(create_token "CREATE TOKEN SETTINGS date_time_output_format = 'unix_timestamp'" | cut -f2)
+admin "SELECT dateDiff('second', now(), toDateTime64(${default_valid_until}, 0)) BETWEEN 1700 AND 1800"
 
 echo "-- The reported deadline is the one stored on the authentication method"
-admin "SELECT countEqual(valid_until, toDateTime64('${default_valid_until}', 0)) FROM system.users WHERE name = '${user}'"
+admin "SELECT countEqual(valid_until, toDateTime64(${default_valid_until}, 0)) FROM system.users WHERE name = '${user}'"
 
 echo "-- The setting is honoured, and an explicit clause wins over it"
-short_valid_until=$(create_token "CREATE TOKEN SETTINGS create_token_default_ttl_seconds = 60" | cut -f2)
-admin "SELECT dateDiff('second', now(), toDateTime64('${short_valid_until}', 0)) BETWEEN 1 AND 60"
-explicit_valid_until=$(create_token "CREATE TOKEN VALID UNTIL '2077-01-01 00:00:00' SETTINGS create_token_default_ttl_seconds = 60" | cut -f2)
+short_valid_until=$(create_token "CREATE TOKEN SETTINGS create_token_default_ttl_seconds = 60, date_time_output_format = 'unix_timestamp'" | cut -f2)
+admin "SELECT dateDiff('second', now(), toDateTime64(${short_valid_until}, 0)) BETWEEN 1 AND 60"
+explicit_valid_until=$(create_token "CREATE TOKEN VALID UNTIL '2099-01-01 00:00:00' SETTINGS create_token_default_ttl_seconds = 60" | cut -f2)
 echo "$explicit_valid_until"
 
 echo "-- A zero setting, and VALID UNTIL 'infinity', create a token which never expires (reported as 0)"
@@ -134,7 +135,7 @@ echo "-- but it does not authorize any other change of the account"
 login_expect_error "human_password" "ACCESS_DENIED" "ALTER USER ${user} RENAME TO ${user}_renamed"
 login_expect_error "human_password" "ACCESS_DENIED" "ALTER USER ${user} DEFAULT DATABASE ${CLICKHOUSE_DATABASE}"
 login_expect_error "human_password" "ACCESS_DENIED" "ALTER USER ${user} ADD IDENTIFIED WITH plaintext_password BY 'x' HOST ANY"
-login_expect_error "human_password" "ACCESS_DENIED" "ALTER USER ${user} VALID UNTIL '2077-01-01' ADD IDENTIFIED WITH plaintext_password BY 'x'"
+login_expect_error "human_password" "ACCESS_DENIED" "ALTER USER ${user} VALID UNTIL '2099-01-01' ADD IDENTIFIED WITH plaintext_password BY 'x'"
 login_expect_error "human_password" "ACCESS_DENIED" "ALTER USER ${user} IDENTIFIED WITH plaintext_password BY 'replaced'"
 login_expect_error "human_password" "ACCESS_DENIED" "ALTER USER ${user} RESET AUTHENTICATION METHODS TO NEW"
 
