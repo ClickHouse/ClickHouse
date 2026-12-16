@@ -28,3 +28,9 @@ FROM (SELECT arrayJoin(['a/b/c', '/', 'abc', '']) AS s)
 SETTINGS compile_regular_expressions = 1, min_count_to_compile_regular_expression = 0;
 
 SELECT replaceRegexpAll(toLowCardinality(materialize('a/b/c')), '/', '<\\0>');
+
+-- An escaped backslash followed by a digit is a literal backslash and digit, not a substitution.
+SELECT
+    replaceRegexpAll('a/b', '/', '\\\\1'),
+    replaceRegexpAll(materialize('a/b'), '/', '\\\\1'),
+    replaceRegexpOne(materialize('a/b'), '(/)', '\\\\2\\1');

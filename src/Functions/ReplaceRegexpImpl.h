@@ -109,6 +109,7 @@ struct ReplaceRegexpImpl
                     if (substitution_num >= num_captures)
                         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Substitution '\\{}' in replacement argument is invalid, regexp has only {} capturing groups", substitution_num, num_captures - 1);
                 }
+                ++i; /// The escaped character, as in `createInstructions`.
             }
         }
     }
