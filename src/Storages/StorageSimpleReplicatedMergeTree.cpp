@@ -1239,6 +1239,8 @@ void StorageSimpleReplicatedMergeTree::restoreDataFromBackup(
 
     if (!restorer.isNonEmptyTableAllowed())
     {
+        auto component_guard = Coordination::setCurrentComponent("StorageSimpleReplicatedMergeTree::restoreDataFromBackup");
+
         /// The emptiness is decided by the current common set of parts in Keeper, not by a view of a replica that can lag behind.
         assertNotReadonly();
         {
@@ -1247,12 +1249,13 @@ void StorageSimpleReplicatedMergeTree::restoreDataFromBackup(
         }
         syncWithKeeper(getZooKeeper());
 
-        bool is_empty = !getTotalActiveSizeInBytes();
-        if (is_empty)
+        bool is_empty;
         {
             /// The parts of the common set that this replica does not have yet are the data of the table as well.
+            /// Both are checked under `state_mutex`: `finishPartTask` removes a part from `missing_parts` under it only after
+            /// the part has become active, so a part that is fetched concurrently is seen either as missing or as active.
             std::lock_guard lock(state_mutex);
-            is_empty = missing_parts.empty();
+            is_empty = missing_parts.empty() && !getTotalActiveSizeInBytes();
         }
 
         if (!is_empty && restorer.getBackup()->hasFiles(data_path_in_backup))
