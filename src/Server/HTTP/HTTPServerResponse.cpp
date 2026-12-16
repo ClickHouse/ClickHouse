@@ -2,19 +2,25 @@
 
 #include <IO/AutoFinalizedWriteBuffer.h>
 #include <IO/WriteBuffer.h>
+#include <IO/WriteHelpers.h>
 #include <Server/HTTP/HTTPServerRequest.h>
 #include <Poco/DateTimeFormat.h>
 #include <Poco/DateTimeFormatter.h>
-#include <Poco/Net/HTTPChunkedStream.h>
-#include <Poco/Net/HTTPFixedLengthStream.h>
-#include <Poco/Net/HTTPHeaderStream.h>
 #include <Poco/Net/HTTPResponse.h>
-#include <Poco/Net/HTTPStream.h>
 #include <IO/NullWriteBuffer.h>
 
 
 namespace DB
 {
+
+namespace
+{
+
+/// The status line and the headers of a response are small, so they go to the socket through a buffer of this size
+/// and normally leave in one piece.
+constexpr size_t HEADER_BUFFER_SIZE = 8192;
+
+}
 
 HTTPServerResponse::HTTPServerResponse(Poco::Net::HTTPServerSession & session_, const ProfileEvents::Event & write_event_)
     : session(session_)
@@ -24,8 +30,10 @@ HTTPServerResponse::HTTPServerResponse(Poco::Net::HTTPServerSession & session_, 
 
 void HTTPServerResponse::sendContinue()
 {
-    Poco::Net::HTTPHeaderOutputStream hs(session);
-    hs << getVersion() << " 100 Continue\r\n\r\n";
+    WriteBufferFromPocoSocket out(session.socket(), write_event, HEADER_BUFFER_SIZE);
+    writeString(getVersion(), out);
+    writeCString(" 100 Continue\r\n\r\n", out);
+    out.finalize();
 }
 
 std::shared_ptr<WriteBuffer> HTTPServerResponse::send()
@@ -67,35 +75,39 @@ std::shared_ptr<WriteBuffer> HTTPServerResponse::send()
         stream = std::make_shared<AutoFinalizedWriteBuffer<WriteBufferFromPocoSocket>>(session.socket(), write_event);
     }
 
-    Poco::Net::HTTPHeaderOutputStream hs(session);
-    writeStatusAndHeaders(hs);
+    sendStatusAndHeaders();
 
     return stream;
 }
 
-/// Only this method is called inside WriteBufferFromHTTPServerResponse
-void HTTPServerResponse::writeStatus(std::ostream & ostr)
+void HTTPServerResponse::writeStatus(WriteBuffer & out)
 {
-    ostr << getVersion() << " " << static_cast<int>(getStatus()) << " " << getReason() << "\r\n";
-    ostr.flush();
+    writeString(getVersion(), out);
+    writeChar(' ', out);
+    writeIntText(static_cast<int>(getStatus()), out);
+    writeChar(' ', out);
+    writeString(getReason(), out);
+    writeCString("\r\n", out);
 }
 
-/// Only this method is called inside WriteBufferFromHTTPServerResponse
-void HTTPServerResponse::writeHeaders(std::ostream & ostr)
+void HTTPServerResponse::writeHeaders(WriteBuffer & out)
 {
     allowKeepAliveIFFRequestIsFullyRead();
 
-    Poco::Net::HTTPMessage::write(ostr); // NOLINT (bugprone-parent-virtual-call)
-    ostr << "\r\n";
-    ostr.flush();
+    std::string headers;
+    Poco::Net::MessageHeader::write(headers);
+    writeString(headers, out);
+    writeCString("\r\n", out);
 
     send_started = true;
 }
 
-void HTTPServerResponse::writeStatusAndHeaders(std::ostream & ostr)
+void HTTPServerResponse::sendStatusAndHeaders()
 {
-    writeStatus(ostr);
-    writeHeaders(ostr);
+    WriteBufferFromPocoSocket out(session.socket(), write_event, HEADER_BUFFER_SIZE);
+    writeStatus(out);
+    writeHeaders(out);
+    out.finalize();
 }
 
 void HTTPServerResponse::sendBuffer(const void * buffer, std::size_t length)
@@ -103,9 +115,7 @@ void HTTPServerResponse::sendBuffer(const void * buffer, std::size_t length)
     setContentLength(static_cast<int>(length));
     setChunkedTransferEncoding(false);
 
-    // Send header
-    Poco::Net::HTTPHeaderOutputStream hs(session);
-    writeStatusAndHeaders(hs);
+    sendStatusAndHeaders();
 
     if (request && request->getMethod() != HTTPRequest::HTTP_HEAD)
     {
@@ -136,9 +146,7 @@ void HTTPServerResponse::redirect(const std::string & uri, HTTPStatus status)
     setStatusAndReason(status);
     set("Location", uri);
 
-    // Send header
-    Poco::Net::HTTPHeaderOutputStream hs(session);
-    writeStatusAndHeaders(hs);
+    sendStatusAndHeaders();
 }
 
 void HTTPServerResponse::allowKeepAliveIFFRequestIsFullyRead()

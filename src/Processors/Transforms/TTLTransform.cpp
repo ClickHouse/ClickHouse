@@ -72,7 +72,7 @@ static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
 
     /// The analyzer resolves the expression against a table of the header's columns, which cannot be empty.
     if (header.columns() == 0)
-        header.insert({ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), name_outside_columns("_dummy")});
+        header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), name_outside_columns("_dummy")});
 
     auto context = Context::createCopy(storage_context);
     enableAllExperimentalSettings(context);
@@ -461,7 +461,7 @@ void TTLTransform::consume(Chunk chunk)
     {
         auto positions = ColumnUInt32::create(num_input_rows);
         iota(positions->getData().data(), num_input_rows, UInt32(0));
-        block.insert(ColumnWithTypeAndName(std::move(positions), std::make_shared<DataTypeUInt32>(), ttl_row_position_column_name));
+        block.insert(ColumnWithTypeAndName(std::move(positions), make_intrusive<DataTypeUInt32>(), ttl_row_position_column_name));
     }
 
     executeAlgorithms(block);
