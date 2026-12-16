@@ -19,6 +19,10 @@
 #include <Processors/Formats/Impl/Vortex/VortexFFIHelpers.h>
 #include <Processors/Formats/Impl/Vortex/VortexScanPlanner.h>
 #include <Processors/Port.h>
+#include <Processors/TopKThresholdTracker.h>
+#include <IO/ReadHelpers.h>
+#include <IO/VarInt.h>
+#include <IO/WriteHelpers.h>
 #include <base/scope_guard.h>
 #include <base/unit.h>
 #include <Common/CurrentThread.h>
@@ -33,7 +37,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <functional>
+#include <iterator>
 #include <limits>
+#include <ranges>
 #include <shared_mutex>
 
 #include <vortex_ffi.h>
@@ -45,6 +52,7 @@ extern const Event VortexScanEmptySplits;
 extern const Event VortexConvertMicroseconds;
 extern const Event VortexReadWaitMicroseconds;
 extern const Event VortexReadMinMaxFromStatistics;
+extern const Event VortexScanSkippedBuckets;
 }
 
 namespace DB
@@ -111,10 +119,10 @@ extern "C" void vortexFFINotifyCallback(void * context, FFI_VortexTaskQueue queu
     static_cast<VortexBlockInputFormat *>(context)->onNotify(queue);
 }
 
-extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index);
-extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index)
+extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t row_begin, uint64_t row_end);
+extern "C" int32_t vortexFFIChunkCallback(void * context, FFI_VortexSplit * split, uint64_t split_index, uint64_t row_begin, uint64_t row_end)
 {
-    return static_cast<VortexBlockInputFormat *>(context)->onChunk(split, split_index);
+    return static_cast<VortexBlockInputFormat *>(context)->onChunk(split, split_index, row_begin, row_end);
 }
 
 extern "C" void vortexFFIFinishCallback(void * context, const char * error);
@@ -321,7 +329,41 @@ void VortexBlockInputFormat::exportBlock(const FFI_VortexColumnView & view, Deli
     }
 }
 
-int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_index) noexcept
+void VortexBlockInputFormat::recordRowsOfBuckets(UInt64 row_begin, UInt64 row_end, const DeliveredSplit & split)
+{
+    if (row_begin >= row_end || row_end > num_buckets * VortexFileBucketInfo::rows_per_bucket)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex scan delivered a split of the rows [{}, {}) of a file with {} buckets",
+            row_begin, row_end, num_buckets);
+
+    /// Found before the lock, so that the threads that convert the splits do not wait for each other.
+    ColumnPtr best_value;
+    const ITopKThresholdTracker * tracker = top_k_best_value_column ? format_filter_info->top_k_filter->threshold_tracker.get() : nullptr;
+    for (const auto & piece : split.pieces)
+    {
+        if (!tracker || piece.chunk.getNumRows() == 0)
+            continue;
+        const ColumnPtr column = piece.chunk.getColumns()[*top_k_best_value_column]->convertToFullColumnIfConst();
+        const size_t row = tracker->findBestRow(*column);
+        if (!best_value || tracker->compareRows(*column, row, *best_value, 0) < 0)
+            best_value = column->cut(row, 1);
+    }
+
+    /// The rows of a split can be in more than one bucket: each of them gets the split, which only makes it look closer to
+    /// the condition and to the threshold than it is.
+    std::lock_guard lock(buckets_mutex);
+    for (UInt64 bucket = row_begin / VortexFileBucketInfo::rows_per_bucket; bucket * VortexFileBucketInfo::rows_per_bucket < row_end; ++bucket)
+    {
+        matched_buckets[bucket] = 1;
+        if (best_value)
+        {
+            auto & current = top_k_best_values[bucket];
+            if (!current || tracker->compareRows(*best_value, 0, *current, 0) < 0)
+                current = best_value;
+        }
+    }
+}
+
+int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_index, UInt64 row_begin, UInt64 row_end) noexcept
 {
     try
     {
@@ -339,6 +381,9 @@ int32_t VortexBlockInputFormat::onChunk(FFI_VortexSplit * source, UInt64 split_i
             const size_t max_rows = one_block_per_split ? std::numeric_limits<size_t>::max() : format_settings.vortex.max_block_size;
             while (!last)
                 exportBlock(vortex_ffi_split_next(source, max_rows, &last), split);
+
+            if (scan_has_buckets && std::ranges::any_of(split.pieces, [](const auto & piece) { return piece.chunk.getNumRows() > 0; }))
+                recordRowsOfBuckets(row_begin, row_end, split);
         }
         else
         {
@@ -511,15 +556,75 @@ void VortexBlockInputFormat::prepareReader()
         one_block_per_split |= anyInTypeTree(*column.type, is_raw_byte_type);
 
     const VortexScanPlan plan = planVortexScan(getPort().getHeader(), *file_schema, format_filter_info.get(), format_settings, log);
+    top_k_threshold_pushed = plan.has_top_k_threshold;
+
+    const UInt64 num_rows = vortex_ffi_reader_row_count(reader);
+    num_buckets = (num_rows + VortexFileBucketInfo::rows_per_bucket - 1) / VortexFileBucketInfo::rows_per_bucket;
+    /// A row selection returns only the rows it names, so with it a bucket without returned rows can still have rows of
+    /// the condition. It needs no buckets to read either: the rows it names have passed the condition, and the buckets
+    /// the query condition cache leaves out have no such rows.
+    const VortexFileBucketInfo * buckets = plan.rows_to_read ? nullptr : buckets_to_read.get();
+    if (buckets)
+    {
+        const auto & ids = buckets->bucket_ids;
+        if (ids.empty() || std::ranges::adjacent_find(ids, std::greater_equal<>()) != ids.end() || ids.back() >= num_buckets)
+            throw Exception(
+                ErrorCodes::LOGICAL_ERROR, "The buckets to read are not sorted and unique buckets of the {} buckets of the Vortex file", num_buckets);
+        ProfileEvents::increment(ProfileEvents::VortexScanSkippedBuckets, num_buckets - ids.size());
+    }
+    const FormatTopKFilterInfo * top_k_filter = format_filter_info ? format_filter_info->top_k_filter.get() : nullptr;
+    tracks_buckets = !plan.rows_to_read
+        && (buckets || (format_filter_info && format_filter_info->condition_hash) || (top_k_filter && top_k_filter->track_row_group_best_values));
+    if (tracks_buckets)
+    {
+        std::lock_guard lock(buckets_mutex);
+        matched_buckets.assign(num_buckets, 0);
+        const auto * sort_column = top_k_filter ? getPort().getHeader().findByName(top_k_filter->column_name) : nullptr;
+        if (sort_column && top_k_filter->track_row_group_best_values && sort_column->type->equals(*top_k_filter->threshold_tracker->getDataType()))
+        {
+            top_k_best_value_column = getPort().getHeader().getPositionByName(top_k_filter->column_name);
+            top_k_best_values.assign(num_buckets, ColumnPtr{});
+        }
+    }
 
     if (need_only_count || plan.column_names.empty())
     {
-        pending_rows_without_columns = plan.rows_to_read ? plan.rows_to_read->size() : vortex_ffi_reader_row_count(reader);
         /// A scanless read still owes its consumer the row numbers it asked for: `_row_number` and
         /// lazy materialization are not satisfied by a bare row count. `plan.rows_to_read` points
         /// into `format_filter_info`, which this format keeps alive.
         rows_without_columns_selection = plan.rows_to_read;
+        if (plan.rows_to_read)
+        {
+            pending_rows_without_columns = plan.rows_to_read->size();
+        }
+        else if (buckets)
+        {
+            for (const size_t bucket : buckets->bucket_ids | std::views::reverse)
+            {
+                const UInt64 begin = bucket * VortexFileBucketInfo::rows_per_bucket;
+                const UInt64 end = std::min(begin + VortexFileBucketInfo::rows_per_bucket, num_rows);
+                if (!rows_without_columns_ranges.empty() && rows_without_columns_ranges.back().first == end)
+                    rows_without_columns_ranges.back().first = begin;
+                else
+                    rows_without_columns_ranges.emplace_back(begin, end);
+                pending_rows_without_columns += end - begin;
+            }
+        }
+        else if (num_rows)
+        {
+            rows_without_columns_ranges.emplace_back(0, num_rows);
+            pending_rows_without_columns = num_rows;
+        }
         row_index_column = format_filter_info && format_filter_info->need_row_numbers;
+
+        /// Every row of the buckets is returned.
+        if (tracks_buckets)
+        {
+            std::lock_guard lock(buckets_mutex);
+            for (const auto & [begin, end] : rows_without_columns_ranges)
+                for (UInt64 bucket = begin / VortexFileBucketInfo::rows_per_bucket; bucket * VortexFileBucketInfo::rows_per_bucket < end; ++bucket)
+                    matched_buckets[bucket] = 1;
+        }
         return;
     }
 
@@ -548,6 +653,26 @@ void VortexBlockInputFormat::prepareReader()
 
     row_index_column = format_filter_info && format_filter_info->need_row_numbers;
     options.row_index_column = row_index_column;
+
+    /// Only read while the scan is created.
+    VectorWithMemoryTracking<UInt64> bucket_ids;
+    if (tracks_buckets && !plan.filter && !buckets && !top_k_best_value_column)
+    {
+        /// Without a filter the scan returns every row, so it does not have to tell the buckets of its splits.
+        std::lock_guard lock(buckets_mutex);
+        std::fill(matched_buckets.begin(), matched_buckets.end(), 1);
+    }
+    else if (tracks_buckets)
+    {
+        scan_has_buckets = true;
+        options.bucket_rows = VortexFileBucketInfo::rows_per_bucket;
+        if (buckets)
+        {
+            bucket_ids.assign(buckets->bucket_ids.begin(), buckets->bucket_ids.end());
+            options.buckets = bucket_ids.data();
+            options.num_buckets = bucket_ids.size();
+        }
+    }
 
     /// Splits allowed in flight at once: being read, decoded, or queued for `read`. Two per
     /// decoding thread leaves each thread something to decode while the next split is still being
@@ -587,7 +712,7 @@ void VortexBlockInputFormat::prepareReader()
     scan_schema = std::move(new_scan_schema);
 
     /// The statistics describe the whole file, not a selection of its rows or their numbers.
-    if (format_filter_info && format_filter_info->min_max_from_statistics && !plan.rows_to_read && !row_index_column)
+    if (format_filter_info && format_filter_info->min_max_from_statistics && !plan.rows_to_read && !buckets && !row_index_column)
     {
         if (auto piece = readMinMaxFromStatistics(column_name_pointers))
         {
@@ -692,19 +817,6 @@ VortexBlockInputFormat::readMinMaxFromStatistics(const VectorWithMemoryTracking<
     return piece;
 }
 
-std::shared_ptr<ChunkInfoRowNumbers> VortexBlockInputFormat::rowNumbersWithoutColumns(UInt64 first_delivered, size_t num_rows) const
-{
-    /// No scan means no filter and no reordering: without a row selection the rows are the whole
-    /// file in its own order, so their numbers are consecutive.
-    if (!rows_without_columns_selection)
-        return std::make_shared<ChunkInfoRowNumbers>(first_delivered);
-
-    if (num_rows == 0)
-        return std::make_shared<ChunkInfoRowNumbers>(0);
-
-    return makeRowNumbers(rows_without_columns_selection->data() + first_delivered, num_rows);
-}
-
 Chunk VortexBlockInputFormat::takePendingPiece()
 {
     auto & split = *pending_split;
@@ -735,12 +847,31 @@ Chunk VortexBlockInputFormat::readWithoutColumns()
         return {};
 
     size_t num_rows = std::min<UInt64>(pending_rows_without_columns, format_settings.vortex.max_block_size);
-    /// Selected rows that are too far apart to share a chunk go to the next one.
-    if (row_index_column && rows_without_columns_selection)
-        num_rows = rowNumbersPieceLength(rows_without_columns_selection->data() + rows_without_columns_delivered, num_rows);
+    std::shared_ptr<ChunkInfoRowNumbers> row_numbers;
+    if (rows_without_columns_selection)
+    {
+        const UInt64 * selected = rows_without_columns_selection->data() + rows_without_columns_delivered;
+        /// Selected rows that are too far apart to share a chunk go to the next one.
+        if (row_index_column)
+        {
+            num_rows = rowNumbersPieceLength(selected, num_rows);
+            row_numbers = makeRowNumbers(selected, num_rows);
+        }
+        rows_without_columns_delivered += num_rows;
+    }
+    else
+    {
+        /// No scan means no filter and no reordering: the rows are the ranges in their own order, and a
+        /// chunk does not go past the end of a range, so that its row numbers are consecutive.
+        auto & range = rows_without_columns_ranges.back();
+        num_rows = std::min<UInt64>(num_rows, range.second - range.first);
+        if (row_index_column)
+            row_numbers = std::make_shared<ChunkInfoRowNumbers>(range.first);
+        range.first += num_rows;
+        if (range.first == range.second)
+            rows_without_columns_ranges.pop_back();
+    }
     pending_rows_without_columns -= num_rows;
-    const UInt64 first_delivered = rows_without_columns_delivered;
-    rows_without_columns_delivered += num_rows;
 
     /// No column is read from the file: every column of the header is filled with defaults.
     BlockMissingValues * block_missing_values_ptr = format_settings.defaults_for_omitted_fields ? &block_missing_values : nullptr;
@@ -748,8 +879,8 @@ Chunk VortexBlockInputFormat::readWithoutColumns()
     auto chunk = ArrowIPC::buildChunk(
         getPort().getHeader(), no_columns, num_rows, format_settings, /* allow_missing_columns */ true, geo_columns, block_missing_values_ptr);
 
-    if (row_index_column)
-        chunk.getChunkInfos().add(rowNumbersWithoutColumns(first_delivered, num_rows));
+    if (row_numbers)
+        chunk.getChunkInfos().add(std::move(row_numbers));
 
     return chunk;
 }
@@ -767,7 +898,8 @@ Chunk VortexBlockInputFormat::read()
         if (count_returned)
             return {};
         count_returned = true;
-        return getChunkForCount(vortex_ffi_reader_row_count(reader));
+        /// The rows of the buckets to read, or of the whole file.
+        return getChunkForCount(rows_without_columns_selection ? vortex_ffi_reader_row_count(reader) : pending_rows_without_columns);
     }
 
     block_missing_values.clear();
@@ -904,10 +1036,22 @@ void VortexBlockInputFormat::resetParser()
     IInputFormat::resetParser();
 
     pending_rows_without_columns = 0;
-    rows_without_columns_delivered = 0;
     rows_without_columns_selection = nullptr;
+    rows_without_columns_delivered = 0;
+    rows_without_columns_ranges.clear();
     count_returned = false;
     min_max_from_statistics = false;
+    buckets_to_read.reset();
+    tracks_buckets = false;
+    scan_has_buckets = false;
+    num_buckets = 0;
+    top_k_best_value_column.reset();
+    top_k_threshold_pushed = false;
+    {
+        std::lock_guard lock(buckets_mutex);
+        matched_buckets.clear();
+        top_k_best_values.clear();
+    }
     block_missing_values.clear();
     approx_bytes_read_for_chunk = 0;
     previous_approx_bytes_read = 0;
@@ -923,6 +1067,85 @@ void VortexBlockInputFormat::resetReadBuffer()
 const BlockMissingValues * VortexBlockInputFormat::getMissingValues() const
 {
     return &block_missing_values;
+}
+
+void VortexBlockInputFormat::setBucketsToRead(const FileBucketInfoPtr & buckets_to_read_)
+{
+    if (reader)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Vortex reader already initialized");
+    buckets_to_read = std::dynamic_pointer_cast<const VortexFileBucketInfo>(buckets_to_read_);
+    if (buckets_to_read_ && !buckets_to_read)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "The buckets to read of a Vortex file are buckets of format {}", buckets_to_read_->getFormatName());
+}
+
+std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> VortexBlockInputFormat::getMatchedBuckets() const
+{
+    if (!tracks_buckets || min_max_from_statistics)
+        return std::nullopt;
+    /// Without `filter_rows` the threshold is only to skip whole row groups by their statistics, and the storage writes the
+    /// buckets under the key of the condition alone, while the scan drops every row beyond the threshold. The scan takes no
+    /// threshold of a type of variable size, which is the only kind without `filter_rows`.
+    if (top_k_threshold_pushed && !format_filter_info->top_k_filter->filter_rows)
+        return std::nullopt;
+
+    VectorWithMemoryTracking<size_t> matched;
+    std::lock_guard lock(buckets_mutex);
+    for (size_t bucket = 0; bucket < matched_buckets.size(); ++bucket)
+        if (matched_buckets[bucket])
+            matched.push_back(bucket);
+    return std::make_pair(std::move(matched), num_buckets);
+}
+
+VectorWithMemoryTracking<std::pair<size_t, Field>> VortexBlockInputFormat::getTopKBestValuesOfBuckets() const
+{
+    VectorWithMemoryTracking<std::pair<size_t, Field>> result;
+    std::lock_guard lock(buckets_mutex);
+    for (size_t bucket = 0; bucket < top_k_best_values.size(); ++bucket)
+        if (top_k_best_values[bucket])
+            result.emplace_back(bucket, (*top_k_best_values[bucket])[0]);
+    return result;
+}
+
+bool VortexBlockInputFormat::isTopKFilterApplied() const
+{
+    return top_k_threshold_pushed && format_filter_info->top_k_filter->filter_rows;
+}
+
+void VortexFileBucketInfo::serialize(WriteBuffer & buffer, size_t /*protocol_version*/) const
+{
+    writeVarUInt(bucket_ids.size(), buffer);
+    for (const size_t bucket : bucket_ids)
+        writeVarUInt(bucket, buffer);
+}
+
+void VortexFileBucketInfo::deserialize(ReadBuffer & buffer, size_t /*protocol_version*/)
+{
+    size_t size = 0;
+    readVarUInt(size, buffer);
+    bucket_ids.resize(size);
+    for (auto & bucket : bucket_ids)
+        readVarUInt(bucket, buffer);
+}
+
+String VortexFileBucketInfo::getIdentifier() const
+{
+    String result;
+    for (const size_t bucket : bucket_ids)
+        result += "_" + std::to_string(bucket);
+    return result;
+}
+
+std::shared_ptr<FileBucketInfo> VortexFileBucketInfo::filterByMatchingRowGroups(const RowGroupIndices & matching_row_groups) const
+{
+    if (matching_row_groups.empty())
+        return nullptr;
+    if (bucket_ids.empty())
+        return std::make_shared<VortexFileBucketInfo>(matching_row_groups);
+    RowGroupIndices filtered;
+    std::ranges::set_intersection(bucket_ids, matching_row_groups, std::back_inserter(filtered));
+    if (filtered.empty())
+        return nullptr;
+    return std::make_shared<VortexFileBucketInfo>(std::move(filtered));
 }
 
 VortexSchemaReader::VortexSchemaReader(ReadBuffer & in_, const FormatSettings & format_settings_)
@@ -1011,6 +1234,7 @@ void registerInputFormatVortex(FormatFactory & factory)
                 is_remote_fs);
         }, /*supports_reset_parser=*/ true);
     factory.markFormatSupportsSubsetOfColumns("Vortex");
+    factory.registerFileBucketInfo("Vortex", [] { return std::make_shared<VortexFileBucketInfo>(); });
 
     factory.setDocumentation("Vortex", Documentation{.description = R"DOCS_MD(
 | Input | Output | Alias |
@@ -1122,6 +1346,10 @@ ready, so the row order is not guaranteed unless `input_format_vortex_preserve_o
 reads of segments that are close in the file are merged into one request (up to 4 MiB for local
 files and 16 MiB for remote storage). Filter pushdown reduces the amount of data read and decoded
 by selective queries.
+
+A query with a `WHERE` condition records which ranges of 65536 rows of a file returned no rows, so that with
+the [query condition cache](/concepts/features/performance/caches/query-condition-cache) a later query with the
+same condition does not read them.
 
 A file is written on the thread of the query pipeline, and with
 `output_format_vortex_parallel_encoding` (the default) up to `max_threads - 1` threads of the same pool
