@@ -544,6 +544,8 @@ void rewriteDateTimeLiteralsInTTL(
         commands, [](const AlterCommand & command) { return command.type == AlterCommand::MODIFY_TTL && command.ttl; }).begin();
 
     StorageInMemoryMetadata working_metadata = metadata;
+    /// As the storages do before `apply`: an explicit `ADD STATISTICS` replaces an implicit one.
+    removeImplicitStatistics(working_metadata.columns);
     for (auto it = commands.begin(); it != std::next(last_ttl_command); ++it)
     {
         auto & command = *it;

@@ -4,3 +4,4 @@ d + toIntervalDay(1) WHERE d = toDateTime(\'2000-01-01 00:00:00\', \'America/Her
 d
 id
 x
+d + toIntervalDay(1) WHERE d = toDateTime(\'2000-01-01 00:00:00\', \'America/Hermosillo\')	STATISTICS(basic)

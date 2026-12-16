@@ -36,7 +36,18 @@ CREATE TABLE t_drop_constraint (id UInt64, c UInt64, d DateTime, CONSTRAINT chk 
 ALTER TABLE t_drop_constraint DROP CONSTRAINT chk, RENAME COLUMN c TO x, MODIFY TTL d + INTERVAL 1 DAY;
 SELECT name FROM system.columns WHERE database = currentDatabase() AND table = 't_drop_constraint' ORDER BY name;
 
+-- An explicit `ADD STATISTICS` of statistics that the table has implicitly is applied as by the storage: it replaces them.
+SET allow_statistics = 1;
+CREATE TABLE t_implicit_statistics (id UInt64, c UInt64, d DateTime) ENGINE = MergeTree ORDER BY id
+    SETTINGS auto_statistics_types = 'basic';
+ALTER TABLE t_implicit_statistics
+    (ADD STATISTICS c TYPE basic),
+    (MODIFY TTL d + INTERVAL 1 DAY DELETE WHERE d = '2000-01-01 00:00:00');
+SELECT extract(create_table_query, 'TTL (.*) SETTINGS'), extract(create_table_query, '`c` UInt64 (STATISTICS\\([a-z]+\\))')
+FROM system.tables WHERE database = currentDatabase() AND name = 't_implicit_statistics';
+
 DROP TABLE t_rename_after;
 DROP TABLE t_rename_before;
 DROP TABLE t_drop_index;
 DROP TABLE t_drop_constraint;
+DROP TABLE t_implicit_statistics;
