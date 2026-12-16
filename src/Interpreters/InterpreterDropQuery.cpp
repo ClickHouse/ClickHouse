@@ -58,6 +58,7 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int SYNTAX_ERROR;
+    extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
     extern const int INCORRECT_QUERY;
@@ -543,13 +544,21 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     auto ddl_guard = DatabaseCatalog::instance().getDDLGuard(database_name, "", nullptr);
 
     database = tryGetDatabase(database_name, query.if_exists);
+    /// Only the server sets the UUID, to drop exactly that database and not a later one with the same name.
+    if (database && query.uuid != UUIDHelpers::Nil && database->getUUID() != query.uuid)
+    {
+        if (!query.if_exists)
+            throw Exception(ErrorCodes::UNKNOWN_DATABASE, "Database {} with UUID {} does not exist", backQuoteIfNeed(database_name), query.uuid);
+        database = nullptr;
+    }
     if (!database)
         return {};
 
     bool drop = query.kind == ASTDropQuery::Kind::Drop;
     bool truncate = query.kind == ASTDropQuery::Kind::Truncate;
 
-    getContext()->checkAccess(AccessType::DROP_DATABASE, database_name);
+    if (!query.no_access_check)
+        getContext()->checkAccess(AccessType::DROP_DATABASE, database_name);
 
     auto * const db_replicated = dynamic_cast<DatabaseReplicated *>(database.get());
     if (truncate && db_replicated)
