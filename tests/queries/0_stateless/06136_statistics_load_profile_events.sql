@@ -17,6 +17,7 @@ SET optimize_move_to_prewhere = 1, query_plan_optimize_prewhere = 1;
 SET query_plan_optimize_join_order_limit = 10;
 -- The parts are small, so load their statistics regardless of the size of the read.
 SET min_marks_per_part_to_load_statistics = 0;
+SET allow_reorder_prewhere_conditions = 1;
 
 DROP TABLE IF EXISTS tab;
 DROP TABLE IF EXISTS tab_dim;
