@@ -1,5 +1,6 @@
 -- { echo }
 -- A DEFAULT expression reads a subcolumn that the column's type in an old part does not have.
+-- Random settings limits: force_primary_key_reverse_order=(0, 0)
 
 DROP TABLE IF EXISTS t_pending_compact;
 DROP TABLE IF EXISTS t_pending_wide;
@@ -9,6 +10,7 @@ DROP TABLE IF EXISTS t_variant;
 DROP TABLE IF EXISTS t_marker;
 DROP TABLE IF EXISTS t_on_fly;
 DROP TABLE IF EXISTS t_on_fly_rename;
+DROP TABLE IF EXISTS t_patch_key;
 -- A Tuple element added by a MODIFY COLUMN whose mutation has not run yet.
 CREATE TABLE t_pending_compact (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 10000000000;
 CREATE TABLE t_pending_wide (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -145,6 +147,20 @@ SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND 
 SELECT id, x, d FROM t_on_fly_rename ORDER BY id SETTINGS apply_mutations_on_fly = 1; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
 SELECT id, x, d FROM t_on_fly_rename ORDER BY id SETTINGS apply_mutations_on_fly = 0;
 1	(1)	11
+-- A sorting-key column that the part does not hold, evaluated for the patch part of a lightweight update.
+CREATE TABLE t_patch_key (id UInt64, tp Tuple(p UInt64), v String) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+INSERT INTO t_patch_key VALUES (1, (4), 'foo'), (2, (5), 'foo');
+SYSTEM STOP MERGES t_patch_key;
+ALTER TABLE t_patch_key MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_patch_key ADD COLUMN e UInt64, MODIFY ORDER BY (id, e);
+ALTER TABLE t_patch_key MODIFY COLUMN e UInt64 DEFAULT tp.r + 10;
+UPDATE t_patch_key SET v = 'bar' WHERE id = 1 SETTINGS enable_lightweight_update = 1;
+SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_patch_key' AND active AND name LIKE 'patch-%';
+1
+SELECT id, e, v FROM t_patch_key ORDER BY id SETTINGS apply_patch_parts = 1;
+1	10	bar
+2	10	foo
 DROP TABLE t_pending_compact;
 DROP TABLE t_pending_wide;
 DROP TABLE t_metadata_only;
@@ -153,6 +169,7 @@ DROP TABLE t_variant;
 DROP TABLE t_marker;
 DROP TABLE t_on_fly;
 DROP TABLE t_on_fly_rename;
+DROP TABLE t_patch_key;
 -- A part whose `a.x` lacks `y`, next to a `JSON` column `a` with the typed path `x.y` (the full `ATTACH` emulates an older version).
 SET allow_deprecated_database_ordinary = 1;
 SET send_logs_level = 'error'; -- The full `ATTACH` logs a warning

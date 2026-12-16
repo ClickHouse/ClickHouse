@@ -822,14 +822,28 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (has_missing_key_columns)
         {
-            /// Nothing is converted yet: `readPatches` runs before `executeActionsBeforePrewhere`.
-            NameSet unconverted_columns;
-            for (const auto & column : range_readers.front().getReader()->getColumns())
-                unconverted_columns.insert(column.getNameInStorage());
+            /// `readPatches` runs before `executeActionsBeforePrewhere`, so the defaults are evaluated over a converted copy.
+            /// It is not converted when the first step skips conversions or a patch is applied before them.
+            auto & first_reader = range_readers.front();
+            const auto * first_step = first_reader.getPrewhereInfo();
+            bool convert = (!first_step || first_step->perform_alter_conversions)
+                && std::ranges::none_of(
+                    patch_readers, [](const auto & patch_reader) { return !patch_reader->getPatchPart().perform_alter_conversions; });
 
             auto columns_with_defaults = read_result.columns;
+            NameSet unconverted_columns;
+            if (convert)
+            {
+                first_reader.getReader()->performRequiredConversions(columns_with_defaults);
+            }
+            else
+            {
+                for (const auto & column : first_reader.getReader()->getColumns())
+                    unconverted_columns.insert(column.getNameInStorage());
+            }
+
             evaluateMissingDefaults(
-                range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults, unconverted_columns);
+                first_reader, read_result, /*previous_header=*/ {}, columns_with_defaults, unconverted_columns);
 
             for (size_t pos = 0; pos < num_columns; ++pos)
             {
