@@ -19,7 +19,6 @@ namespace DB
 {
 
 struct Settings;
-class SettingsChanges;
 
 class QueryResultCacheWriter;
 class QueryResultCacheReader;
@@ -39,12 +38,12 @@ bool canWriteToQueryResultCacheOnDisk(ContextPtr context, QueryResultCacheOnDisk
 bool hasQueryResultCacheWriteBackend(ContextPtr context, QueryResultCacheOnDiskPtr on_disk_cache);
 
 /// A source can stop at a limit without signalling an error to the cache writer.
-/// Check the query's settings, any limits inherited from enclosing queries, and the `SETTINGS` clauses of nested queries.
+/// Check the query's settings, any limits inherited from enclosing queries, and the effective settings of nested queries.
 void checkQueryResultCacheOverflowModes(
     const ContextPtr & context,
     const QueryResultCacheOnDiskPtr & on_disk_cache,
     const StorageLimitsList & storage_limits = {},
-    const std::vector<const SettingsChanges *> & descendant_settings_changes = {});
+    const std::vector<ContextPtr> & nested_query_contexts = {});
 
 /// Checks that query cache can be used for query.
 /// Only use the query cache if the query does not contain non-deterministic functions or system tables (which are typically non-deterministic)

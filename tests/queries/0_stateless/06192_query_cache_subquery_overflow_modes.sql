@@ -61,3 +61,12 @@ SELECT * FROM
 -- A remote leaf can stop at `max_execution_time_leaf` and return a partial result.
 SELECT * FROM (SELECT 1 FROM numbers(1) SETTINGS use_query_cache = 1, timeout_overflow_mode_leaf = 'break'); -- { serverError QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE }
 SELECT 1 SETTINGS use_query_cache = 1, timeout_overflow_mode_leaf = 'break'; -- { serverError QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE }
+
+-- The top-level cache must check nested queries too: a nested read limit can count the progress of an input that a later run reads from the cache.
+SELECT sum(s) FROM
+(
+    SELECT sum(number) AS s
+    FROM (SELECT number FROM numbers(10000) SETTINGS max_rows_to_read = 1000, read_overflow_mode = 'break')
+) AS a
+CROSS JOIN (SELECT sum(number) AS t FROM numbers(2000)) AS b
+SETTINGS use_query_cache = 1; -- { serverError QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE }

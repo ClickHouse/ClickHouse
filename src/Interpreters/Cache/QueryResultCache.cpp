@@ -373,7 +373,7 @@ void checkQueryResultCacheOverflowModes(
     const ContextPtr & context,
     const QueryResultCacheOnDiskPtr & on_disk_cache,
     const StorageLimitsList & storage_limits,
-    const std::vector<const SettingsChanges *> & descendant_settings_changes)
+    const std::vector<ContextPtr> & nested_query_contexts)
 {
     if (!hasQueryResultCacheWriteBackend(context, on_disk_cache))
         return;
@@ -384,14 +384,10 @@ void checkQueryResultCacheOverflowModes(
 
     /// A nested `SETTINGS` clause can switch a part of the cached query to a non-throwing mode. Its limits can count the progress
     /// of the whole query, including parts outside the cached subquery, so the same cache key could store a partial result.
-    for (const auto * changes : descendant_settings_changes)
-    {
-        Settings descendant_settings = settings;
-        descendant_settings.applyChanges(*changes);
-        if (hasNonThrowOverflowMode(descendant_settings))
+    for (const auto & nested_query_context : nested_query_contexts)
+        if (hasNonThrowOverflowMode(nested_query_context->getSettingsRef()))
             throw Exception(ErrorCodes::QUERY_CACHE_USED_WITH_NON_THROW_OVERFLOW_MODE,
-                "Cannot cache a subquery when a nested query uses overflow_mode != 'throw'");
-    }
+                "Cannot cache a query when a nested query uses overflow_mode != 'throw'");
 
     /// An inner `SETTINGS` clause can override the mode and limit, but sources also enforce the outer
     /// limits. These do not appear in the inner cache key, so a partial result could be reused without them.
