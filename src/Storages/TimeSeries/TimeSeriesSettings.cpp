@@ -235,10 +235,25 @@ void checkTimeSeriesSettings(const TimeSeriesSettings & settings)
         /// the samples table. So that both give the same answer, the samples table must not reduce a sample that the recent
         /// samples table still holds. A sample stays there less than the retention plus the bucket step and is reduced at least
         /// the first offset after its timestamp, so the first offset must be at least this sum.
-        UInt64 min_offset_seconds = 0;
-        if (settings.isRecentSamplesTargetEnabled())
-            min_offset_seconds = settings[TimeSeriesSetting::recent_samples_ttl_seconds] + settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
-        TimeSeriesDownsamplingPeriods::parse(periods_text).validateForTable(settings[TimeSeriesSetting::samples_bucket_step_seconds], min_offset_seconds);
+        const auto periods = TimeSeriesDownsamplingPeriods::parse(periods_text);
+        if (!periods.levels.empty() && settings.isRecentSamplesTargetEnabled())
+        {
+            const UInt64 min_offset_seconds = settings[TimeSeriesSetting::recent_samples_ttl_seconds] + settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
+            if (periods.levels.front().offset_seconds < min_offset_seconds)
+                throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                    "The first offset in `samples_downsampling_periods` must be at least {}s, "
+                    "`recent_samples_ttl_seconds` plus `recent_samples_bucket_step_seconds`, got {}s",
+                    min_offset_seconds, periods.levels.front().offset_seconds);
+        }
+
+        const UInt64 bucket_step_seconds = settings[TimeSeriesSetting::samples_bucket_step_seconds];
+        for (const auto & level : periods.levels)
+        {
+            if (bucket_step_seconds % level.interval_seconds != 0)
+                throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
+                    "Interval {}s in `samples_downsampling_periods` must divide `samples_bucket_step_seconds` ({}s)",
+                    level.interval_seconds, bucket_step_seconds);
+        }
     }
 
     if (settings.hasMinTimeAndMaxTimeInTagsTable())

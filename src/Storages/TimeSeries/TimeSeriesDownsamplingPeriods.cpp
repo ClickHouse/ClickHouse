@@ -68,7 +68,7 @@ TimeSeriesDownsamplingPeriods TimeSeriesDownsamplingPeriods::parse(std::string_v
             throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
                 "Level '{}' of `samples_downsampling_periods` must have the form offset:interval", level_text);
 
-        TimeSeriesDownsamplingLevel level;
+        Level level;
         level.offset_seconds = parseDurationSeconds(level_text.substr(0, colon), level_text);
         level.interval_seconds = parseDurationSeconds(level_text.substr(colon + 1), level_text);
 
@@ -89,25 +89,6 @@ TimeSeriesDownsamplingPeriods TimeSeriesDownsamplingPeriods::parse(std::string_v
     }
 
     return result;
-}
-
-void TimeSeriesDownsamplingPeriods::validateForTable(UInt64 bucket_step_seconds, UInt64 min_offset_seconds) const
-{
-    if (levels.empty())
-        return;
-
-    if (levels.front().offset_seconds < min_offset_seconds)
-        throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-            "The first offset in `samples_downsampling_periods` must be at least {}s, the retention plus the bucket step of the recent samples table, got {}s",
-            min_offset_seconds, levels.front().offset_seconds);
-
-    for (const auto & level : levels)
-    {
-        if (bucket_step_seconds % level.interval_seconds != 0)
-            throw Exception(ErrorCodes::INVALID_SETTING_VALUE,
-                "Interval {}s in `samples_downsampling_periods` must divide `samples_bucket_step_seconds` ({}s)",
-                level.interval_seconds, bucket_step_seconds);
-    }
 }
 
 }
