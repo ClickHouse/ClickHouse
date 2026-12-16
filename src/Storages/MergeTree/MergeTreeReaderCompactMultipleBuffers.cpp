@@ -231,7 +231,7 @@ size_t MergeTreeReaderCompactMultipleBuffers::getRightMarkToRead(size_t mark)
 
     /// The streams only move forward within a task, and a bound only grows (see `adjustRightMark`), so every stripe
     /// is read with a separate request that ends at the end of the data of the column in the stripe.
-    auto & stream = assert_cast<MergeTreeReaderStreamMultipleColumns &>(*streams_by_position.begin()->second.stream);
+    auto & stream = assert_cast<MergeTreeReaderStreamOneOfMultipleColumns &>(*streams_by_position.begin()->second.stream);
     return std::min(last_mark_to_read, stream.getFirstMarkOfNextStripe(mark));
 }
 
@@ -383,6 +383,7 @@ std::optional<size_t> MergeTreeReaderCompactMultipleBuffers::getFirstPositionToR
 void MergeTreeReaderCompactMultipleBuffers::updateAllMarkRanges(const MarkRanges & ranges)
 try
 {
+    const size_t previous_last_mark_to_read = last_mark_to_read;
     MergeTreeReaderCompact::updateAllMarkRanges(ranges);
 
     /// The streams were created for the mark ranges of a previous task. If the choice between one buffer for all
@@ -391,7 +392,13 @@ try
     if (!initialized || (!shared_stream && streams_by_position.empty()))
         return;
 
-    if (shared_stream.has_value() == shouldUseSharedStream())
+    /// The right bound of a stream only grows (see `adjustRightMark`). The per-column streams are bounded at the end
+    /// of the stripe, so if the new task starts before the end of the previous one (e.g. a read in reverse order),
+    /// the bounds of the previous task would stay, and the streams would read through the data of the other columns
+    /// between the stripes of their columns. Such a task seeks backward anyway, so the streams are created again.
+    bool goes_backward = !shared_stream
+        && std::ranges::any_of(ranges, [&](const MarkRange & range) { return range.begin < previous_last_mark_to_read; });
+    if (!goes_backward && shared_stream.has_value() == shouldUseSharedStream())
         return;
 
     initialized = false;

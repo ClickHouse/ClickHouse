@@ -8,7 +8,7 @@
 DROP TABLE IF EXISTS t_compact_stripes_subset_s3;
 
 CREATE TABLE t_compact_stripes_subset_s3 (c1 UInt32 CODEC(LZ4), c2 UInt32 CODEC(LZ4), c3 UInt32 CODEC(LZ4), c4 UInt32 CODEC(LZ4), c5 UInt32 CODEC(LZ4))
-ENGINE = MergeTree ORDER BY tuple()
+ENGINE = MergeTree ORDER BY c1
 SETTINGS storage_policy = 's3_no_cache', index_granularity = 512, min_bytes_for_wide_part = '10Gi', min_rows_for_wide_part = 1000000000,
     compact_parts_max_granules_to_buffer = 128, compact_parts_max_bytes_to_buffer = '128Mi', min_bytes_for_full_part_storage = 0,
     auto_statistics_types = '', enable_adaptive_codec_selection = 0;
@@ -23,14 +23,22 @@ SELECT count() FROM t_compact_stripes_subset_s3 WHERE NOT ignore(c2, c4) SETTING
 SELECT count() FROM t_compact_stripes_subset_s3 WHERE NOT ignore(c2, c4) SETTINGS remote_filesystem_read_method = 'threadpool', log_comment = '06210_two_threadpool';
 SELECT count() FROM t_compact_stripes_subset_s3 WHERE NOT ignore(*) SETTINGS remote_filesystem_read_method = 'read', log_comment = '06210_all_read';
 
+-- A read in reverse order reuses the readers for the earlier ranges of the part: the bounds of the streams of the
+-- later ranges must not stay.
+SELECT sum(c2), sum(c4) FROM (SELECT c2, c4 FROM t_compact_stripes_subset_s3 ORDER BY c1 DESC LIMIT 600000)
+SETTINGS remote_filesystem_read_method = 'read', max_block_size = 262144, optimize_read_in_order = 1,
+    query_plan_optimize_lazy_materialization = 0, optimize_move_to_prewhere = 0, optimize_use_implicit_projections = 0,
+    log_comment = '06210_two_reverse';
+
 SYSTEM FLUSH LOGS query_log;
 
 -- Two of five columns read about 2/5 of the part, all columns read the part once (the rest is the marks).
-SELECT log_comment, ProfileEvents['ReadBufferFromS3Bytes'] < (if(log_comment LIKE '%two%', 0.6, 1.2) * (
+-- A read in reverse order reads some granules again at the boundaries of the tasks.
+SELECT log_comment, ProfileEvents['ReadBufferFromS3Bytes'] < (multiIf(log_comment = '06210_two_reverse', 0.9, log_comment LIKE '%two%', 0.6, 1.2) * (
     SELECT sum(bytes_on_disk) FROM system.parts WHERE database = currentDatabase() AND table = 't_compact_stripes_subset_s3' AND active))
 FROM system.query_log
 WHERE event_date >= yesterday() AND event_time >= now() - 600 AND type = 'QueryFinish'
-    AND current_database = currentDatabase() AND log_comment LIKE '06210_%'
+    AND current_database = currentDatabase() AND log_comment IN ('06210_two_read', '06210_two_threadpool', '06210_all_read', '06210_two_reverse')
 ORDER BY log_comment;
 
 DROP TABLE t_compact_stripes_subset_s3;
