@@ -1860,15 +1860,13 @@ TEST(Statistics, EstimatorAllDistinctAssumption)
         for (const String & column_name : {"lcf64", "u64"})
             EXPECT_EQ(ndvOf(estimator, column_name), 100u) << column_name;
 
-        /// An assumed distinct count is a heuristic, like the placeholder of `u64`, so it gives no guarantee.
-        const auto profile = estimator->estimateRelationProfile(/*metadata=*/nullptr);
-        for (const String & column_name : {"f64", "u64"})
-        {
-            const auto & column_stats = profile.column_stats.at(column_name);
-            EXPECT_EQ(column_stats.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback) << column_name;
-            EXPECT_FALSE(column_stats.distinctCount(DistinctCountGuarantee::Exact).has_value()) << column_name;
-            EXPECT_FALSE(column_stats.distinctCount(DistinctCountGuarantee::UpperBound).has_value()) << column_name;
-        }
+        const auto f64_profile = estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("f64");
+        EXPECT_EQ(f64_profile.ndv_provenance.origin, ColumnStatsOrigin::AssumedDistinct);
+        EXPECT_EQ(f64_profile.distinctCount(DistinctCountGuarantee::UpperBound), std::optional<UInt64>(1000));
+        EXPECT_FALSE(f64_profile.distinctCount(DistinctCountGuarantee::Exact).has_value());
+        const auto placeholder_profile = estimator->estimateRelationProfile(/*metadata=*/nullptr).column_stats.at("u64");
+        EXPECT_EQ(placeholder_profile.ndv_provenance.origin, ColumnStatsOrigin::SyntheticFallback);
+        EXPECT_FALSE(placeholder_profile.distinctCount(DistinctCountGuarantee::UpperBound).has_value());
 
         NamesAndTypesList names_and_types{{"f64", DB::make_intrusive<DataTypeFloat64>()}, {"u64", DB::make_intrusive<DataTypeUInt64>()}};
         EXPECT_EQ(estimateRowsFor(estimator, "f64 = 10", names_and_types), 1u);
