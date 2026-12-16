@@ -96,7 +96,7 @@ for _ in {1..240}; do
     logged=$($CLICKHOUSE_CLIENT --query "
         SYSTEM FLUSH LOGS text_log;
         SELECT count() FROM system.text_log
-        WHERE event_date >= yesterday() AND query_id = '$optimize_id'
+        WHERE event_date >= yesterday() AND event_time >= now() - 600 AND query_id = '$optimize_id'
             AND startsWith(message, 'Waiting for currently running merges')")
     if [[ "$logged" -gt 0 ]]; then
         optimize_waited=1
