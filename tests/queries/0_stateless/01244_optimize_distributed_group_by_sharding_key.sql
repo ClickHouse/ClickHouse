@@ -29,13 +29,13 @@ set optimize_skip_unused_shards=1;
 select * from dist_01247;
 
 select 'GROUP BY number';
-select count(), * from dist_01247 group by number order by number;
+select * from (select count(), * from dist_01247 group by number) order by all;
 select 'GROUP BY number distributed_group_by_no_merge';
-select count(), * from dist_01247 group by number order by number settings distributed_group_by_no_merge=1;
+select * from (select count(), * from dist_01247 group by number) order by all settings distributed_group_by_no_merge=1;
 
 -- dumb, but should work, since "GROUP BY 1" optimized out
 select 'GROUP BY number, 1';
-select count(), * from dist_01247 group by number, 1 order by number;
+select * from (select count(), * from dist_01247 group by number, 1) order by all;
 select 'GROUP BY 1';
 select count(), min(number) from dist_01247 group by 1;
 
@@ -43,7 +43,7 @@ select 'GROUP BY number ORDER BY number DESC';
 select count(), * from dist_01247 group by number order by number desc;
 
 select 'GROUP BY toString(number)';
-select count(), any(number) from dist_01247 group by toString(number) order by toString(number);
+select * from (select count(), any(number) from dist_01247 group by toString(number)) order by all;
 
 select 'GROUP BY number%2';
 select count(), any(number) from dist_01247 group by number%2;

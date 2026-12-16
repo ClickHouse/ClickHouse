@@ -15,8 +15,8 @@ GROUP BY number
 1	1
 GROUP BY number distributed_group_by_no_merge
 1	0
-1	1
 1	0
+1	1
 1	1
 GROUP BY number, 1
 1	0
