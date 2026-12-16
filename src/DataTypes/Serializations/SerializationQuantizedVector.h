@@ -82,7 +82,4 @@ private:
     std::vector<float> trainCodebook(const IColumn & column, size_t offset, size_t count) const;
 };
 
-/// Whether the type, or a type nested in it, has the serialization of a `Quantized` codec.
-bool hasQuantizedCodec(const IDataType & type);
-
 }

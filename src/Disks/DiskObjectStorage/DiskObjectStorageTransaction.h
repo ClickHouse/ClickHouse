@@ -22,13 +22,17 @@ namespace DB
 /// 2. Commit metadata transaction.
 struct DiskObjectStorageTransaction : public IDiskTransaction, public std::enable_shared_from_this<DiskObjectStorageTransaction>
 {
+    void waitBlobRemoval(const StoredObjects & blobs) const;
+
 protected:
     const ClusterConfigurationPtr cluster;
     const MetadataStoragePtr metadata_storage;
     const ObjectStorageRouterPtr object_storages;
+    const BlobKillerThreadPtr blob_killer;
     /// Thread pool used by `copyFile` to dispatch `copyObjectToAnotherObjectStorage`
     /// calls in parallel. Owned by `DiskObjectStorage` and shared across transactions.
     const std::shared_ptr<ThreadPool> copy_object_pool;
+    const bool wait_blob_removal;
 
     MetadataTransactionPtr metadata_transaction;
     std::vector<std::function<void(MetadataTransactionPtr tx)>> operations_to_execute;
@@ -52,7 +56,9 @@ public:
         ClusterConfigurationPtr cluster_,
         MetadataStoragePtr metadata_storage_,
         ObjectStorageRouterPtr object_storages_,
-        std::shared_ptr<ThreadPool> copy_object_pool_);
+        BlobKillerThreadPtr blob_killer_,
+        std::shared_ptr<ThreadPool> copy_object_pool_,
+        bool wait_blob_removal_);
 
     void commit() override;
     TransactionCommitOutcomeVariant tryCommit(const TransactionCommitOptionsVariant & options) override;
@@ -107,6 +113,7 @@ public:
     void removeSharedFiles(const RemoveBatchRequest & files, bool keep_all_batch_data, const NameSet & file_names_remove_metadata_only) override;
 
     void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) override;
+    void chmod(const String & path, mode_t mode) override;
     void setReadOnly(const std::string & path) override;
     void createHardLink(const std::string & src_path, const std::string & dst_path) override;
 

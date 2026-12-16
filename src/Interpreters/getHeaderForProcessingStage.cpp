@@ -19,6 +19,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool allow_experimental_analyzer;
 }
 
 namespace ErrorCodes
@@ -113,10 +114,10 @@ bool removeJoin(ASTSelectQuery & select, TreeRewriterResult & rewriter_result, C
     /// traverses it independently of ORDER BY, so if it were kept, it could still reference columns
     /// of the removed joined table.
     select.setExpression(ASTSelectQuery::Expression::INTERPOLATE, {});
-    /// LIMIT BY expressions are analyzed unconditionally as well (appendLimitBy), so they must
-    /// not keep references to columns of the removed joined table either. WINDOW and QUALIFY are
-    /// cleared for the same reason (and QUALIFY, like HAVING, is a filter that cannot affect the
-    /// header anyway).
+    /// WINDOW definitions and LIMIT BY expressions are analyzed unconditionally as well
+    /// (ExpressionAnalyzer::makeWindowDescriptions and appendLimitBy), so they must not keep
+    /// references to columns of the removed joined table either. QUALIFY is cleared for the same
+    /// reason (and, like HAVING, it is a filter that cannot affect the header anyway).
     select.setExpression(ASTSelectQuery::Expression::WINDOW, {});
     select.setExpression(ASTSelectQuery::Expression::QUALIFY, {});
     select.setExpression(ASTSelectQuery::Expression::LIMIT_BY, {});
@@ -191,25 +192,34 @@ SharedHeader getHeaderForProcessingStage(
 
             SharedHeader result;
 
-            auto storage = std::make_shared<StorageDummy>(storage_snapshot->storage.getStorageID(),
-                                                          storage_snapshot->getAllColumnsDescription(),
-                                                          storage_snapshot);
-            /// Reuse the already-analyzed query tree (the query-tree ctor applies no passes) instead of
-            /// re-analyzing the reconstructed AST. Re-analysis re-runs the query-tree optimizer, which is
-            /// not idempotent here and can drop a column, yielding a header inconsistent with the one the
-            /// initiator computed from the same tree.
-            if (query_info.query_tree && !query_rewritten_for_join)
+            if (context->getSettingsRef()[Setting::allow_experimental_analyzer])
             {
-                /// replaceStorageInQueryTree does a cloneAndReplace, so the original tree is untouched.
-                QueryTreeNodePtr query_tree = query_info.query_tree;
-                replaceStorageInQueryTree(query_tree, context, storage);
-                result = InterpreterSelectQueryAnalyzer::getSampleBlock(
-                    query_tree, context, SelectQueryOptions(processed_stage).analyze());
+                auto storage = std::make_shared<StorageDummy>(storage_snapshot->storage.getStorageID(),
+                                                                                        storage_snapshot->getAllColumnsDescription(),
+                                                                                        storage_snapshot);
+                /// Reuse the already-analyzed query tree (the query-tree ctor applies no passes) instead of
+                /// re-analyzing the reconstructed AST. Re-analysis re-runs the query-tree optimizer, which is
+                /// not idempotent here and can drop a column, yielding a header inconsistent with the one the
+                /// initiator computed from the same tree.
+                if (query_info.query_tree && !query_rewritten_for_join)
+                {
+                    /// replaceStorageInQueryTree does a cloneAndReplace, so the original tree is untouched.
+                    QueryTreeNodePtr query_tree = query_info.query_tree;
+                    replaceStorageInQueryTree(query_tree, context, storage);
+                    result = InterpreterSelectQueryAnalyzer::getSampleBlock(
+                        query_tree, context, SelectQueryOptions(processed_stage).analyze());
+                }
+                else
+                {
+                    InterpreterSelectQueryAnalyzer interpreter(query, context, SelectQueryOptions(processed_stage).analyze(), storage);
+                    result = interpreter.getSampleBlock();
+                }
             }
             else
             {
-                InterpreterSelectQueryAnalyzer interpreter(query, context, SelectQueryOptions(processed_stage).analyze(), storage);
-                result = interpreter.getSampleBlock();
+                auto pipe = Pipe(std::make_shared<SourceFromSingleChunk>(
+                        std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names))));
+                result = InterpreterSelectQuery(query, context, std::move(pipe), SelectQueryOptions(processed_stage).analyze()).getSampleBlock();
             }
 
             return result;
