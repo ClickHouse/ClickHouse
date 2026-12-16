@@ -132,22 +132,26 @@ ColumnsCache makeSLRUCache(size_t max_size_in_bytes)
 
 /// Lowers the hard limit of `total_memory_tracker` to 1 byte, so that every tracked allocation exceeds it,
 /// and restores it on destruction. For a thread without a `ThreadStatus`, whose every allocation goes to
-/// `total_memory_tracker` at once.
+/// `total_memory_tracker` at once. What the tracker holds is taken off it for the time of the limit, so that
+/// an amount below zero does not leave room under the limit, and given back on destruction: the memory that
+/// is still allocated stays accounted for the tests that follow. The other limits are not touched.
 struct GlobalMemoryLimitOfOneByte
 {
     const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
     const UInt64 saved_min_allocation_to_throw = CurrentMemoryTracker::getMinAllocationSizeBytesToThrow();
+    const Int64 saved_amount = total_memory_tracker.get();
 
     GlobalMemoryLimitOfOneByte()
     {
         CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
-        total_memory_tracker.resetCounters();
+        total_memory_tracker.adjustWithUntrackedMemory(-saved_amount);
         total_memory_tracker.setHardLimit(1);
     }
 
     ~GlobalMemoryLimitOfOneByte()
     {
         total_memory_tracker.setHardLimit(saved_hard_limit);
+        total_memory_tracker.adjustWithUntrackedMemory(saved_amount);
         CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(saved_min_allocation_to_throw);
     }
 
