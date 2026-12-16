@@ -76,7 +76,7 @@ bool keyArgumentTypesAreAllowed(const ColumnsWithTypeAndName & columns, bool all
 
 }
 
-bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & keys)
+bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNodePtrWithHashSet & keys)
 {
     auto * function = node->as<FunctionNode>();
     if (!function || function->getArguments().getNodes().empty())
@@ -150,7 +150,7 @@ bool isExpressionFunctionOfKeys(const QueryTreeNodePtr & node, const QueryTreeNo
 
 void removeKeysThatAreFunctionsOfOtherKeys(QueryTreeNodes & keys)
 {
-    QueryTreeNodePtrWithLocalHashSet key_set(keys.begin(), keys.end());
+    QueryTreeNodePtrWithHashSet key_set(keys.begin(), keys.end());
 
     QueryTreeNodes new_keys;
     new_keys.reserve(keys.size());
@@ -164,7 +164,7 @@ void removeKeysThatAreFunctionsOfOtherKeys(QueryTreeNodes & keys)
 }
 
 QueryTreeNodes unwrapInjectiveFunctionsInKeys(
-    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithLocalHashIgnoreAliasesSet * keys_to_keep)
+    const QueryTreeNodes & keys, bool allow_suspicious_types, const QueryTreeNodePtrWithHashIgnoreAliasesSet * keys_to_keep)
 {
     QueryTreeNodes new_keys;
     new_keys.reserve(keys.size());
@@ -253,7 +253,6 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
 
     /// compare slots, not nodes: two clauses can share a node
     const std::array clauses_before_aggregation{&query_node.getJoinTreeNode(), &query_node.getPrewhere(), &query_node.getWhere()};
-    const UnorderedSetWithMemoryTracking<QueryTreeNodePtrWithLocalHashIgnoreAliases> function_key_set(function_keys.begin(), function_keys.end());
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, size_t> sizes;
     UnorderedSetWithMemoryTracking<size_t> key_sizes;
     UnorderedMapWithMemoryTracking<const IQueryTreeNode *, bool> key_matches;
@@ -262,7 +261,7 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
         key_sizes.insert(subtreeSize(*key, sizes));
         key_matches.emplace(key.get(), true);
     }
-    /// the hash reads the whole subtree, so hash only nodes of a key's size and only once, or deep expressions get quadratic
+    /// the comparison reads the whole subtree, so compare only nodes of a key's size and only once, or deep expressions get quadratic
     const auto is_key = [&](const QueryTreeNodePtr & node)
     {
         const auto * function = node->as<FunctionNode>();
@@ -272,7 +271,7 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
             return false;
         auto [it, inserted] = key_matches.try_emplace(node.get());
         if (inserted)
-            it->second = function_key_set.contains(node);
+            it->second = std::ranges::any_of(function_keys, [&](const auto & key) { return compareGroupByKeys(node, key); });
         return it->second;
     };
 
@@ -288,7 +287,7 @@ std::unordered_set<QueryTreeNodePtr> collectGroupByKeyReaders(QueryNode & query_
                 continue;
 
             const auto * function = child->as<FunctionNode>();
-            if (function && function->isAggregationCall())
+            if (function && function->isAggregateFunction() && !function->hasWindow())
                 continue;
 
             if (function && std::ranges::any_of(function->getArguments().getNodes(), is_key))

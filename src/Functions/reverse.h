@@ -73,15 +73,9 @@ struct ReverseImpl
             reverseBytes8(src, dst + size - sizeof(UInt64));
     }
 
-    /// The two views are taken by reference, although a view is normally passed by value.
-    /// The loop below has many short blocks with branches, and on x86-64 its speed depends on where the blocks are
-    /// relative to the 64-byte lines of code: `reverse` of strings of two bytes was one fifth slower when the loop
-    /// started 32 bytes further from the start of the function, with the same instructions. Views passed by value
-    /// take four registers instead of two, the code before the loop changes, and the loop moves. With references
-    /// the code of this function is the same as when it took references to the arrays.
     static void vector(
-        const ColumnString::CharsView & data,
-        const ColumnString::OffsetsView & offsets,
+        const ColumnString::Chars & data,
+        const ColumnString::Offsets & offsets,
         ColumnString::Chars & res_data,
         ColumnString::Offsets & res_offsets,
         size_t input_rows_count)
@@ -119,7 +113,7 @@ struct ReverseImpl
         }
     }
 
-    static void vectorFixed(ColumnString::CharsView data, size_t n, ColumnString::Chars & res_data, size_t input_rows_count)
+    static void vectorFixed(const ColumnString::Chars & data, size_t n, ColumnString::Chars & res_data, size_t input_rows_count)
     {
         res_data.resize_exact(input_rows_count * n);
 
