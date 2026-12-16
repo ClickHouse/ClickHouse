@@ -30,6 +30,7 @@
 #include <Parsers/ASTBackupQuery.h>
 #include <Parsers/ASTSystemQuery.h>
 #include <Parsers/ASTFunction.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/DateLUT.h>
 #include <Common/Exception.h>
 #include <Common/Macros.h>
@@ -1054,6 +1055,12 @@ void BackupsWorker::writeBackupEntries(
     {
         if (failed)
             break;
+
+        /// The runner keeps every task until the end, and `operator new` allocations are counted by the memory tracker
+        /// but not refused at the memory limit.
+        static constexpr size_t check_memory_limit_interval = 1000;
+        if (i % check_memory_limit_interval == 0)
+            CurrentMemoryTracker::check();
 
         size_t index = !writing_order.empty() ? writing_order[i] : i;
 

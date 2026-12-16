@@ -12,6 +12,7 @@
 #include <IO/PackedFilesReader.h>
 #include <IO/PackedFilesIO.h>
 #include <fmt/format.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
 #include <Common/ProfileEvents.h>
 #include <Common/FailPoint.h>
@@ -1081,6 +1082,12 @@ void BackupImpl::readBackupMetadata()
             ++num_entries;
             size_of_entries += info.size - info.base_size;
         }
+
+        /// The per-file state is allocated with `operator new`, which the memory tracker counts but does not refuse at the memory
+        /// limit. UNLOCK keeps no state per data part (see below) and releases the locks of a snapshot, so it is not refused either.
+        static constexpr size_t check_memory_limit_interval = 1000;
+        if (open_mode != OpenMode::UNLOCK && num_files % check_memory_limit_interval == 0)
+            CurrentMemoryTracker::check();
 
         if (!info.object_key.empty())
         {

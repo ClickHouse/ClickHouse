@@ -176,6 +176,7 @@
 #include <Storages/StorageReplicatedMergeTree.h>
 #include <Storages/VirtualColumnUtils.h>
 #include <Common/Config/ConfigHelper.h>
+#include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
@@ -11704,6 +11705,10 @@ MergeTreeData::PartsBackupEntries MergeTreeData::backupParts(
 
     for (const auto & part : data_parts)
     {
+        /// The backup entries are allocated with `operator new`, which the memory tracker counts but does not refuse at the
+        /// memory limit, so the limit is checked explicitly: otherwise a table with millions of files can grow past it.
+        CurrentMemoryTracker::check();
+
         /// Hard links is the default way to ensure that we'll be keeping access to the files of parts.
         bool make_temporary_hard_links = true;
         bool hold_storage_and_part_ptrs = false;

@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+
+CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+# shellcheck source=../shell_config.sh
+. "$CUR_DIR"/../shell_config.sh
+
+# A BACKUP of a table with many files must fail at the memory limit of the query instead of growing past it.
+# Its per-file state is allocated with `operator new`, which the memory tracker counts but does not refuse at the
+# limit, so without explicit checks such a backup completes with several times the limit in use.
+# 100 wide parts of 51 columns make about 11 thousand files, about 10 MiB of backup entries.
+
+columns=$(seq 1 50 | sed 's/.*/c& UInt64/' | paste -sd, -)
+values=$(seq 1 50 | sed 's/.*/number/' | paste -sd, -)
+
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE t (k UInt64, $columns) ENGINE = MergeTree ORDER BY k
+    SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+        max_bytes_to_merge_at_max_space_in_pool = 1"
+
+$CLICKHOUSE_CLIENT -q "
+    INSERT INTO t SELECT number, $values FROM numbers(100)
+    SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, max_insert_block_size = 1"
+
+$CLICKHOUSE_CLIENT -q "SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't' AND active"
+
+backup_id="${CLICKHOUSE_TEST_UNIQUE_NAME}"
+$CLICKHOUSE_CLIENT --max_memory_usage 5M -q "BACKUP TABLE t TO Null SETTINGS id = '$backup_id'" >/dev/null 2>&1
+
+$CLICKHOUSE_CLIENT -q "SELECT status, error LIKE '%MEMORY_LIMIT_EXCEEDED%' FROM system.backups WHERE id = '$backup_id'"
+
+$CLICKHOUSE_CLIENT -q "DROP TABLE t"
