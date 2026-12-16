@@ -9,6 +9,8 @@ namespace DB
 struct ColumnDescription;
 class ColumnsDescription;
 struct CodecValidationSettings;
+class ICompressionCodec;
+using CompressionCodecPtr = std::shared_ptr<ICompressionCodec>;
 
 /// Validates the column codec and the subcolumn codecs of one column against its type and stores their
 /// normalized forms. An ALIAS column has no codecs. A column has either a column codec or subcolumn codecs;
@@ -26,7 +28,9 @@ void validateColumnCodecs(ColumnsDescription & columns, const CodecValidationSet
 /// enumerate it.
 ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substream_path, const ColumnDescription & column);
 
-/// Whether the codecs of `column` encrypt any of its streams, each resolved as `MergeTree` writes it.
-bool hasEncryptingCodec(const ColumnDescription & column);
+/// Whether the codecs of `column` encrypt any of its streams, each resolved as `MergeTree` writes it, with `Default` standing
+/// for `current_default` (nullptr: the default codec). The streams of a `Dynamic` or `JSON` value get their data type only at
+/// write time, so for them any alternative of a `FirstApplicable` counts.
+bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default);
 
 }

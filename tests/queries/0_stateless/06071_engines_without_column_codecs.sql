@@ -19,6 +19,8 @@ CREATE TABLE t_keepermap (k UInt64, s String CODEC(ZSTD)) ENGINE = KeeperMap('/0
 CREATE TABLE t_file_function (k UInt64, s String CODEC(LZ4)) AS file(currentDatabase() || '_06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_file (k UInt64, s String CODEC(LZ4)) ENGINE = URL('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_function (k UInt64, s String CODEC(LZ4)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_file_function_structure (s String) AS file(currentDatabase() || '_06071_structure.tsv', 'TSV', 's String CODEC(AES_128_GCM_SIV)'); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_file_function_structure (s String) AS file(currentDatabase() || '_06071_structure.tsv', 'TSV', 's String');
 SET enable_subcolumn_codecs = 1;
 CREATE TABLE t_file_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (ZSTD)) AS file(currentDatabase() || '_06071.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_url_function_subcolumn (k UInt64, p Tuple(a String), CODEC p.a (ZSTD)) AS url('file://' || currentDatabase() || '_06071_url.tsv', 'TSV'); -- { serverError ILLEGAL_COLUMN }
@@ -33,10 +35,14 @@ CREATE TABLE t_as_copied_engine AS t_as_stripelog;
 CREATE TABLE t_as_s3 AS t_mt_zstd ENGINE = S3('http://localhost:11111/test/06071_as.tsv', NOSIGN, 'TSV');
 CREATE TABLE t_as_kafka AS t_mt_zstd ENGINE = Kafka SETTINGS kafka_broker_list = 'localhost:10000', kafka_topic_list = 'test', kafka_group_name = 'test', kafka_format = 'JSONEachRow';
 CREATE TABLE t_as_sub AS t_mt_sub ENGINE = StripeLog;
+CREATE TABLE t_mt_dynamic (x Dynamic CODEC(FirstApplicable(T64, ZSTD))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_mt_default (x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_as_dynamic AS t_mt_dynamic ENGINE = File(JSONEachRow);
+CREATE TABLE t_as_default AS t_mt_default ENGINE = StripeLog;
 INSERT INTO t_as_stripelog VALUES (1, 'a', 2);
 SELECT * FROM t_as_stripelog;
 SELECT name, create_table_query LIKE '%CODEC%' FROM system.tables
-WHERE database = currentDatabase() AND name IN ('t_as_stripelog', 't_as_copied_engine', 't_as_s3', 't_as_kafka', 't_as_sub')
+WHERE database = currentDatabase() AND name IN ('t_as_stripelog', 't_as_copied_engine', 't_as_s3', 't_as_kafka', 't_as_sub', 't_as_dynamic', 't_as_default')
 ORDER BY name;
 CREATE TABLE t_mt_first_aes (s String CODEC(FirstApplicable(T64, AES_128_GCM_SIV))) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE t_mt_sub_aes (k UInt64, p Tuple(a String, b String), CODEC p.a (AES_128_GCM_SIV)) ENGINE = MergeTree ORDER BY k;
@@ -44,6 +50,25 @@ CREATE TABLE t_as AS t_mt ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as AS t_mt ENGINE = S3('http://localhost:11111/test/06071_as.tsv', NOSIGN, 'TSV'); -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as AS t_mt_first_aes ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
 CREATE TABLE t_as AS t_mt_sub_aes ENGINE = StripeLog; -- { serverError ILLEGAL_COLUMN }
+-- `FirstApplicable` selects for the streams of a `Dynamic` or `JSON` value at write time, and `Default` stands for a default
+-- codec of the source table.
+CREATE TABLE t_mt_dynamic_aes (x Dynamic CODEC(FirstApplicable(Multiple(T64, AES_128_GCM_SIV), ZSTD))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_mt_json_aes (j JSON CODEC(FirstApplicable(Multiple(T64, AES_128_GCM_SIV), ZSTD))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_mt_default_aes (x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS default_compression_codec = 'LZ4, AES_128_GCM_SIV';
+CREATE TABLE t_mt_recompress_aes (d Date, x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple()
+    TTL d + INTERVAL 1 DAY RECOMPRESS CODEC(AES_128_GCM_SIV);
+CREATE TABLE t_as AS t_mt_dynamic_aes ENGINE = File(JSONEachRow); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as AS t_mt_json_aes ENGINE = File(JSONEachRow); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as AS t_mt_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_as AS t_mt_recompress_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE TABLE t_alias_default_aes ENGINE = Alias('t_mt_default_aes');
+CREATE TABLE t_as AS t_alias_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE MATERIALIZED VIEW t_mv_default_aes (x UInt64 CODEC(Delta, Default)) ENGINE = MergeTree ORDER BY tuple()
+    SETTINGS default_compression_codec = 'LZ4, AES_128_GCM_SIV' AS SELECT x FROM t_mt_default_aes;
+CREATE TABLE t_as AS t_mv_default_aes ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
+CREATE MATERIALIZED VIEW t_mv_to_alias TO t_alias_default_aes (x UInt64 CODEC(Delta, Default)) AS SELECT x FROM t_mt_default_aes;
+CREATE TABLE t_as AS t_mv_to_alias ENGINE = File(TSV); -- { serverError ILLEGAL_COLUMN }
 
 -- A TimeSeries table generates no codecs for an inner table of these engines, and refuses a declared one.
 SET allow_experimental_time_series_table = 1;
@@ -83,8 +108,19 @@ SELECT count() FROM t_distributed;
 SELECT count() FROM t_merge;
 SELECT create_table_query LIKE '%CODEC(AES_128_GCM_SIV)%' FROM system.tables WHERE database = currentDatabase() AND name = 't_memory';
 
+DROP TABLE t_mv_to_alias;
+DROP TABLE t_mv_default_aes;
+DROP TABLE t_alias_default_aes;
+DROP TABLE t_mt_recompress_aes;
+DROP TABLE t_mt_default_aes;
+DROP TABLE t_mt_json_aes;
+DROP TABLE t_mt_dynamic_aes;
 DROP TABLE t_mt_sub_aes;
 DROP TABLE t_mt_first_aes;
+DROP TABLE t_as_default;
+DROP TABLE t_as_dynamic;
+DROP TABLE t_mt_default;
+DROP TABLE t_mt_dynamic;
 DROP TABLE t_as_sub;
 DROP TABLE t_as_kafka;
 DROP TABLE t_as_s3;
@@ -104,4 +140,5 @@ DROP TABLE t_tinylog;
 DROP TABLE t_log;
 DROP TABLE t_ephemeral;
 DROP TABLE t_stripelog;
+DROP TABLE t_file_function_structure;
 DROP TABLE t_mt;

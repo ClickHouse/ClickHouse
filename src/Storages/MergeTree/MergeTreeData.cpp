@@ -136,6 +136,7 @@
 #include <Processors/Transforms/SquashingTransform.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Storages/AlterCommands.h>
+#include <Storages/CompressionCodecSelector.h>
 #include <Storages/Freeze.h>
 #include <Storages/MergeTree/ActiveDataPartSet.h>
 #include <Storages/MergeTree/Compaction/CompactionStatistics.h>
@@ -13880,6 +13881,26 @@ MergeTreeData::PartCompressionCodec MergeTreeData::getCompressionCodecForPart(
         : 0.0;
 
     return {.codec = getContext()->chooseCompressionCodec(part_size_compressed, part_size_ratio)};
+}
+
+std::vector<CompressionCodecPtr> MergeTreeData::getPossibleCompressionCodecsForParts(const StorageMetadataPtr & metadata_snapshot) const
+{
+    const auto & factory = CompressionCodecFactory::instance();
+    std::vector<CompressionCodecPtr> codecs;
+    for (const auto & ttl_entry : metadata_snapshot->getRecompressionTTLs())
+        codecs.push_back(factory.get(ttl_entry.recompression_codec, {}));
+
+    if (const auto & codec_setting = (*getSettings())[MergeTreeSetting::default_compression_codec].value; !codec_setting.empty())
+    {
+        codecs.push_back(factory.get(codec_setting));
+        return codecs;
+    }
+
+    /// The selector of `Context::chooseCompressionCodec`, for parts of any size.
+    const auto & config = getContext()->getConfigRef();
+    const auto selector = config.has("compression") ? CompressionCodecSelector(config, "compression") : CompressionCodecSelector();
+    std::ranges::move(selector.getAllCodecs(), std::back_inserter(codecs));
+    return codecs;
 }
 
 MergeTreeData::DataParts MergeTreeData::getDataParts(const DataPartStates & affordable_states, const DataPartsKinds & affordable_kinds) const

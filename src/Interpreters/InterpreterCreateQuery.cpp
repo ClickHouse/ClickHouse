@@ -67,6 +67,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/StorageProxy.h>
@@ -1571,12 +1572,34 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         /// is refused rather than the column stored in plaintext.
         if (create.storage && create.storage->engine && StorageFactory::instance().refusesColumnCodecs(create.storage->engine->name))
         {
+            /// `Default` in a copied codec stands for a default codec of the table that stores the data, which an `Alias` or
+            /// a materialized view forwards to.
+            StoragePtr source_storage = as_storage;
+            std::unordered_set<const IStorage *> visited_storages;
+            while (source_storage && visited_storages.insert(source_storage.get()).second)
+            {
+                if (const auto alias = castStorage<StorageAlias>(source_storage, DeferredTable::Load))
+                    source_storage = alias->tryGetTargetTable();
+                else if (const auto view = castStorage<StorageMaterializedView>(source_storage, DeferredTable::Load))
+                    source_storage = view->tryGetTargetTable();
+                else
+                    break;
+            }
+            std::vector<CompressionCodecPtr> source_default_codecs{nullptr};
+            if (const auto * merge_tree_data = source_storage ? castStorage<MergeTreeData>(source_storage, DeferredTable::Load).get() : nullptr)
+            {
+                const auto source_metadata = merge_tree_data->getInMemoryMetadataPtr(getContext(), false);
+                source_default_codecs = merge_tree_data->getPossibleCompressionCodecsForParts(source_metadata);
+            }
+
             for (const auto & column : as_storage_metadata->getColumns())
             {
                 /// A `Quantized` codec also lives in the serialization of the type, see `attachQuantizeSerializationIfNeeded`,
                 /// and an `ALIAS` or `MATERIALIZED` column without a codec inherits it from its expression.
                 const bool has_quantized_serialization = hasQuantizedCodec(*column.type);
-                if ((column.codec || !column.subcolumn_codecs.empty() || has_quantized_serialization) && !hasEncryptingCodec(column))
+                const bool encrypts = std::ranges::any_of(
+                    source_default_codecs, [&](const CompressionCodecPtr & codec) { return hasEncryptingCodec(column, codec); });
+                if ((column.codec || !column.subcolumn_codecs.empty() || has_quantized_serialization) && !encrypts)
                     properties.columns.modify(column.name, [&](ColumnDescription & copied)
                     {
                         copied.codec.reset();
@@ -3575,7 +3598,17 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         throwIfTableFunctionCannotBeUsedToCreateTable(table_function_ast, *table_function, getContext());
 
         if (const String engine = table_function->getEngineNameForAccessCheck(); !engine.empty())
-            StorageFactory::instance().checkColumnCodecsAreApplied(engine, properties.columns, mode, create, getContext());
+        {
+            const auto & storage_factory = StorageFactory::instance();
+            storage_factory.checkColumnCodecsAreApplied(engine, properties.columns, mode, create, getContext());
+            /// The structure given to the function is checked too, also when an explicit column list takes its place.
+            /// A static structure is parsed from the arguments, without reading the source.
+            if (table_function->hasStaticStructure() && storage_factory.refusesColumnCodecs(engine)
+                && !isReplayedTableDefinition(mode, create, getContext()))
+                storage_factory.checkColumnCodecsAreApplied(
+                    engine, table_function->getActualTableStructure(getContext(), /*is_insert_query=*/ true), mode, create,
+                    getContext());
+        }
 
         /// Classify the table function before executing it: with a static structure it returns the final storage
         /// directly, which may not have enough information to decide (e.g. `url` with a relative URL resolved

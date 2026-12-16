@@ -1,14 +1,20 @@
 #include <Storages/SubcolumnCodecs.h>
 
+#include <Compression/CompressionCodecFirstApplicable.h>
 #include <Compression/CompressionFactory.h>
 #include <Compression/ICompressionCodec.h>
 #include <Core/Names.h>
 #include <DataTypes/IDataType.h>
 #include <DataTypes/Serializations/SerializationMap.h>
+#include <Parsers/ASTFunction.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/ColumnsDescription.h>
 #include <Common/Exception.h>
+#include <Common/StringUtils.h>
 #include <Common/quoteString.h>
+
+#include <algorithm>
+#include <functional>
 
 
 namespace DB
@@ -234,11 +240,34 @@ ASTPtr getSubstreamCodecDescription(const ISerialization::SubstreamPath & substr
     return nullptr;
 }
 
-bool hasEncryptingCodec(const ColumnDescription & column)
+namespace
+{
+
+/// Whether the codec chain `codec` encrypts with some data type: any alternative of a `FirstApplicable` can be selected.
+bool canEncryptWithSomeType(const ASTPtr & codec, const CompressionCodecPtr & current_default)
+{
+    const auto & factory = CompressionCodecFactory::instance();
+    std::function<bool(const ASTPtr &)> element_can_encrypt = [&](const ASTPtr & element)
+    {
+        const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
+        if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
+            return canEncryptWithSomeType(current_default->getFullCodecDescription(), factory.getDefaultCodec());
+        if (CompressionCodecFirstApplicable::isFirstApplicable(element) || equalsCaseInsensitive(name, "Multiple"))
+            return std::ranges::any_of(arguments->children, element_can_encrypt);
+        return factory.get(makeASTFunction("CODEC", element), nullptr, current_default, /*only_generic=*/ true)->isEncryption();
+    };
+    return std::ranges::any_of(codec->as<const ASTFunction &>().arguments->children, element_can_encrypt);
+}
+
+}
+
+bool hasEncryptingCodec(const ColumnDescription & column, const CompressionCodecPtr & current_default)
 {
     if (!column.codec && column.subcolumn_codecs.empty())
         return false;
 
+    const auto & factory = CompressionCodecFactory::instance();
+    const CompressionCodecPtr default_codec = current_default ? current_default : factory.getDefaultCodec();
     bool result = false;
     ISerialization::StreamCallback callback = [&](const ISerialization::SubstreamPath & substream_path)
     {
@@ -247,10 +276,17 @@ bool hasEncryptingCodec(const ColumnDescription & column)
         auto codec = getSubstreamCodecDescription(substream_path, column);
         if (!codec)
             return;
+        /// The streams below the structure of a `Dynamic` or `JSON` value are not enumerated without data.
+        const auto stream = substream_path.back().type;
+        if (stream == ISerialization::Substream::DynamicStructure || stream == ISerialization::Substream::ObjectStructure)
+        {
+            result = canEncryptWithSomeType(codec, default_codec);
+            return;
+        }
         /// A structural stream keeps only the generic and encryption codecs, see `MergeTreeDataPartWriterOnDisk::getSubstreamCodec`.
         const bool is_data_substream = ISerialization::isSpecialCompressionAllowed(substream_path);
-        result = CompressionCodecFactory::instance().get(
-            codec, is_data_substream ? substream_path.back().data.type.get() : nullptr, /*current_default=*/ nullptr,
+        result = factory.get(
+            codec, is_data_substream ? substream_path.back().data.type.get() : nullptr, default_codec,
             /*only_generic=*/ !is_data_substream)->isEncryption();
     };
     column.type->getDefaultSerialization()->enumerateStreams(callback, column.type);
