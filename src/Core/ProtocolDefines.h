@@ -179,6 +179,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
 /// Version 23 adds the `enable_amac_in_hash_join` plan setting. Older plans use ordinary hash join lookups.
+/// Version 23 also registers the `join_runtime_bloom_filter_split_block` plan setting, written only for a runtime filter
+/// that is sent between servers. It is declared `IMPORTANT`, so a peer that does not know the name rejects the plan.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.

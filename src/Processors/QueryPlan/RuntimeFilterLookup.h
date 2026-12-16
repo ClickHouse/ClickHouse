@@ -262,7 +262,7 @@ class ApproximateSetRuntimeFilter
 public:
     static constexpr bool is_prebuilt = false;
 
-    /// `Classic` is the layout of `BloomFilter`, the only one in the serialized state.
+    /// `Classic` is the layout of `BloomFilter` (state version 1), `SplitBlock` of state version 2.
     enum class Layout : UInt8
     {
         SplitBlock,
@@ -287,7 +287,7 @@ public:
 
     /// Reads the state written by `serialize`. The parameters found in the data are validated
     /// against the plan's geometry: every node of one filter exchange must allocate the same bits.
-    static ApproximateSetRuntimeFilter deserialize(ReadBuffer & in, const RuntimeFilterGeometry & geometry);
+    static ApproximateSetRuntimeFilter deserialize(ReadBuffer & in, const RuntimeFilterGeometry & geometry, Layout layout);
 
 private:
     void insertIntoBloomFilter(const ColumnPtr & values, size_t first_row);
@@ -347,11 +347,10 @@ public:
     void enableKeyRangeTracking() { key_range.enable(); }
 
     /// Makes a transported partial bound its exact set by the bytes of the stored keys, and switch to an
-    /// approximate set of the `Classic` layout instead of a dense bitset or a split block bloom filter, which the
-    /// serialized state cannot carry. Transport raises
+    /// approximate set of `layout` instead of a dense bitset, which the serialized state cannot carry. Transport raises
     /// `exact_bytes_limit` to the estimated keys times the key width, and the hash table buffer would
     /// reach that bound long before the keys do. A local filter keeps the buffer bound. Call before inserts.
-    void boundExactSetByKeyBytes();
+    void boundExactSetByKeyBytes(ApproximateSetRuntimeFilter::Layout layout = ApproximateSetRuntimeFilter::Layout::Classic);
     /// Empty if tracking is off or the range is not known.
     [[nodiscard]] std::optional<Range> getKeyRange() const { return key_range.getRange(); }
 

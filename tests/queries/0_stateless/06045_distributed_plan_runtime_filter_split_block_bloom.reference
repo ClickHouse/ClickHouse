@@ -1,0 +1,5 @@
+-- identical results with transported filters off and on
+20000
+20000
+-- the largest state a build task sent
+65543
