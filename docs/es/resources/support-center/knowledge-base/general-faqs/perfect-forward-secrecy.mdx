@@ -1,0 +1,201 @@
+---
+title: '¿ClickHouse admite el secreto perfecto hacia adelante (perfect forward secrecy)?'
+sidebarTitle: 'Secreto perfecto hacia adelante'
+slug: /resources/support-center/knowledge-base/general-faqs/perfect-forward-secrecy
+description: 'Todas las conexiones TLS 1.3 y todas las sesiones SSH de ClickHouse ofrecen secreto hacia adelante: una clave privada robada mañana no permite descifrar el tráfico grabado hoy. Esta página cuenta la historia del secreto hacia adelante y de los incidentes en los que faltaba, y enumera lo que ClickHouse garantiza.'
+doc_type: 'reference'
+date: 2026-12-02
+tags: ['Security and Authentication', 'Concepts', 'Server Admin']
+keywords: ['forward secrecy', 'perfect forward secrecy', 'PFS', 'TLS', 'TLS 1.3', 'ECDHE', 'Diffie-Hellman', 'key exchange', 'Heartbleed', 'Lavabit']
+---
+
+Sí. El secreto hacia adelante significa que las claves que cifran una conexión no pueden recuperarse más adelante, ni siquiera si alguien obtiene la clave privada a largo plazo del servidor. Quien grabe hoy su tráfico cifrado y robe la clave del servidor el año que viene seguirá sin poder leer lo que grabó.
+
+En ClickHouse:
+
+* **Todas las conexiones TLS 1.3 ofrecen secreto hacia adelante.** Es lo que ClickHouse negocia de forma predeterminada, tanto en el papel de servidor como en el de cliente, y ningún parámetro de configuración de ClickHouse permite desactivar esta propiedad.
+* **Todas las sesiones SSH ofrecen secreto hacia adelante.**
+* **Las conexiones TLS 1.2 ofrecen secreto hacia adelante con los clientes actuales**, y [una sola línea de configuración](#make-it-unconditional) lo hace incondicional.
+* **Las claves de sesión nunca salen del proceso.** No se escriben en disco, y la función de registro de claves de OpenSSL se excluye en tiempo de compilación.
+
+El resto de esta página explica el concepto, relata lo que ocurrió cuando faltaba el secreto hacia adelante y, a continuación, enumera en detalle las [garantías](#what-clickhouse-guarantees), junto con los comandos para comprobarlas.
+
+## La idea {#the-idea}
+
+Un cliente y un servidor pueden acordar las claves de una sesión cifrada de dos maneras.
+
+En la primera, el cliente elige un secreto aleatorio, lo cifra con la clave pública del certificado del servidor y se lo envía. Solo el servidor puede descifrarlo, y ambas partes derivan de él las claves de sesión. Este es el intercambio de claves RSA, que durante muchos años protegió la mayor parte del tráfico cifrado de Internet. Es simple y rápido, pero tiene una propiedad que es fácil pasar por alto: la misma clave privada desbloquea todas las sesiones que el servidor haya tenido jamás. Quien grabe el tráfico y más adelante obtenga esa única clave, ya sea por robo, por un error de software o por una orden judicial, podrá descifrarlo todo, hasta el día en que se creó la clave.
+
+En la segunda, ambas partes generan un par de claves nuevo exclusivamente para esa conexión, intercambian las mitades públicas y calculan un secreto compartido mediante el algoritmo Diffie-Hellman. Una vez completado el handshake, las claves privadas temporales se destruyen. A la clave de larga duración del servidor solo le queda una tarea: firmar el handshake para demostrar que el cliente se está comunicando con el servidor correcto. No cifra nada. Cuando la conexión termina, nadie puede volver a derivar sus claves: ni el servidor, ni el cliente, ni un atacante que disponga de la clave privada del certificado y de una grabación completa del tráfico.
+
+El segundo diseño ofrece secreto hacia adelante (forward secrecy). La confidencialidad de una conversación ya finalizada no depende de ningún secreto que siga existiendo.
+
+## Una breve historia {#a-short-history}
+
+El mecanismo es tan antiguo como la criptografía de clave pública. Whitfield Diffie y Martin Hellman publicaron el acuerdo de claves que lleva sus nombres [en 1976](https://doi.org/10.1109/TIT.1976.1055638). El nombre de la propiedad llegó más tarde: Christoph Günther introdujo el término «secreto perfecto hacia adelante» en 1989, y en 1992 Diffie, Paul van Oorschot y Michael Wiener formularon [la definición](https://people.scs.carleton.ca/~paulv/papers/sts-final.pdf) que todavía se cita:
+
+> Un protocolo de intercambio de claves autenticado proporciona secreto perfecto hacia adelante (secreto perfecto hacia adelante) si la divulgación del material de claves secreto de larga duración no compromete el secreto de las claves intercambiadas en ejecuciones anteriores.
+
+La palabra «perfecto» es un vestigio histórico y hoy en día suele omitirse.
+
+SSL 3.0 ya ofrecía en 1996 conjuntos de algoritmos de cifrado con Diffie-Hellman efímero, pero casi nadie los usaba. El cálculo adicional resultaba costoso para los servidores de la época, y el riesgo parecía teórico: ¿quién iba a grabar tráfico cifrado durante años con la esperanza de obtener una clave?
+
+Hicieron falta quince años y varios incidentes para responder a esa pregunta:
+
+* **2011.** Google [habilitó el secreto hacia adelante](https://security.googleblog.com/2011/11/protecting-data-for-long-term-with.html) para Gmail y sus demás servicios HTTPS el 2011-11-22, con el argumento de que el tráfico grabado hoy no debería volverse legible si en el futuro se compromete una clave.
+* **2013.** Los documentos revelados por Edward Snowden demostraron que la grabación de tráfico cifrado a gran escala no era una hipótesis: las normas de la NSA [permitían a la agencia almacenar](https://www.propublica.org/article/the-nsas-secret-campaign-to-crack-undermine-internet-encryption) cualquier comunicación cifrada que recopilara. En octubre de ese año, [SSL Pulse](https://www.ssllabs.com/ssl-pulse/) constató que el 54% de los sitios HTTPS más populares no admitía secreto hacia adelante con ningún navegador. Twitter la habilitó en noviembre, y otros siguieron su ejemplo.
+* **2018.** TLS 1.3 zanjó la cuestión en el propio protocolo. [RFC 8446](https://www.rfc-editor.org/rfc/rfc8446) la incluye entre las principales diferencias con respecto a TLS 1.2: «Se han eliminado los conjuntos de algoritmos de cifrado RSA estático y Diffie-Hellman estático; todos los mecanismos de intercambio de claves basados en clave pública proporcionan ahora secreto hacia adelante». Ese mismo año, la proporción de sitios sin secreto hacia adelante en SSL Pulse era del 4.5%, y en 2025, del 0.2%.
+
+La eliminación fue deliberada y suscitó polémica. Mientras se diseñaba TLS 1.3, una asociación de entidades financieras [pidió al IETF](https://mailarchive.ietf.org/arch/msg/tls/KQIyNhPk8K6jOoe2ScdPZ8E08RE/) que frenara el estándar, porque sus herramientas de monitorización descifraban el tráfico interno con las claves privadas de los servidores. El IETF no cedió. Más tarde, otro organismo de normalización, ETSI, publicó una variante del protocolo con una clave de larga duración bajo el nombre ETS, que recibió un identificador de vulnerabilidad precisamente por esta propiedad: [CVE-2019-9191](https://www.cve.org/CVERecord?id=CVE-2019-9191), «does not provide per-session secreto hacia adelante». ClickHouse no la implementa.
+
+## Cuando estaba ausente {#when-it-was-missing}
+
+### Una clave para un mes de mensajes: Enigma, 1941 {#enigma}
+
+Mucho antes de que existiera el término, la Marina alemana distribuía la configuración de sus máquinas Enigma en listas de claves impresas que abarcaban un mes entero. En 1941, la Royal Navy capturó dos buques meteorológicos que llevaban a bordo esas listas: el München el 1941-05-07 y el Lauenburg el 1941-06-28. Gracias a las claves capturadas, Bletchley Park [pudo leer sin demora el tráfico naval de junio y julio de 1941](https://uboat.net/technical/enigma_breaking.htm), algo que hasta entonces no había logrado. Un secreto de larga duración que permite descifrar todo lo que se envía con él es justo lo contrario del secreto hacia adelante (forward secrecy).
+
+### Interceptados en la década de 1940, descifrados hasta 1980: Venona {#venona}
+
+El 1943-02-01, el Ejército de los EE. UU. puso en marcha un proyecto para descifrar telegramas diplomáticos soviéticos cifrados. El cifrado era una libreta de un solo uso (one-time pad), indescifrable si se usa correctamente, pero el fabricante de las libretas había duplicado algunas de las páginas. Ese fallo bastó para que los analistas fueran descifrando el archivo, poco a poco, durante décadas. [El proyecto se prolongó hasta el 1980-10-01](https://www.nsa.gov/portals/75/documents/about/cryptologic-heritage/historical-figures-publications/publications/coldwar/venona_story.pdf) y, al final, había logrado leer, al menos en parte, unos 3,000 telegramas enviados entre 1940 y 1948.
+
+Venona es la prueba clásica de que un adversario paciente almacena el texto cifrado, y de que «nadie puede leerlo ahora» no es lo mismo que «nadie lo leerá jamás».
+
+### Una sola orden judicial para 400,000 buzones: Lavabit, 2013 {#lavabit}
+
+Lavabit era un proveedor de correo electrónico con más de 400,000 usuarios. En el verano de 2013, el gobierno de EE. UU., en el marco de una investigación sobre uno de ellos, que según numerosas informaciones era Edward Snowden, obtuvo una orden judicial que le exigía la clave TLS privada del servicio. Su fundador, Ladar Levison, entregó primero la clave impresa en once páginas con tipografía de 4 puntos. [El tribunal le impuso una multa](https://www.ca4.uscourts.gov/Opinions/Published/134625.P.pdf) de 5,000 dólares diarios hasta que la entregara en un formato utilizable, cosa que hizo dos días después, y acto seguido cerró el servicio.
+
+La clave no era la de un solo buzón. Protegía las conexiones de todos los usuarios. Y además alcanzaba al pasado: como [señaló](https://web.archive.org/web/20250823203237/https://www.dailydot.com/unclick/moxie-marlinspike-critique-lavabit/) Moxie Marlinspike unos meses después, «como Lavabit no daba preferencia a los conjuntos de algoritmos de cifrado SSL con PFS, el gobierno habría podido volver atrás y descifrar el tráfico anterior con la clave SSL de Lavabit».
+
+### El error que filtró claves privadas: Heartbleed, 2014 {#heartbleed}
+
+El 2014-04-07 se hizo público un error en OpenSSL que permitía a cualquiera en Internet leer fragmentos de la memoria de un servidor vulnerable. Cuatro días después, en un [desafío organizado por Cloudflare](https://blog.cloudflare.com/the-results-of-the-cloudflare-challenge/), dos personas lograron, de forma independiente, extraer así la clave privada de un servidor.
+
+Para los servidores que usaban el intercambio de claves RSA, esto supuso un desastre por partida doble: la clave robada permitía suplantar al servidor en el futuro y descifrar todo lo que se hubiera grabado en el pasado. Reemplazar el certificado solo resolvía lo primero. En palabras del [anuncio](https://heartbleed.com/), esto «will still leave any traffic intercepted by the attacker in the past still vulnerable to decryption» (seguirá dejando expuesto al descifrado cualquier tráfico que el atacante haya interceptado en el pasado). La misma página señalaba la solución:
+
+> El uso de secreto perfecto hacia adelante (PFS), que lamentablemente es poco común pero eficaz, debería proteger las comunicaciones pasadas frente al descifrado retrospectivo.
+
+Los servidores que usaban intercambios de claves con secreto hacia adelante también tuvieron que reemplazar sus certificados, pero su tráfico pasado siguió sellado. Heartbleed hizo que el secreto hacia adelante pasara de ser una recomendación a un requisito.
+
+### Claves robadas en masa: el robo de las tarjetas SIM, 2015 {#sim-card-heist}
+
+En febrero de 2015, The Intercept [informó](https://theintercept.com/2015/02/19/great-sim-heist/), a partir de documentos filtrados, de que la agencia británica GCHQ, con el apoyo de la NSA, se había infiltrado en la red de Gemalto, el mayor fabricante de tarjetas SIM, para copiar las claves que se almacenan en las tarjetas y se comparten con los operadores móviles. Gemalto reconoció que probablemente se había producido una intrusión, pero negó que se hubieran robado claves a gran escala.
+
+El cifrado entre un teléfono y la red móvil se deriva de esa única clave de larga duración, y el reportaje explica claramente las consecuencias:
+
+> Como las comunicaciones de telefonía móvil no utilizan PFS, si una agencia de inteligencia ha estado interceptando «pasivamente» las comunicaciones de alguien durante un año y más tarde obtiene la clave de cifrado permanente, puede volver atrás y descifrar todas esas comunicaciones.
+
+### Secreto hacia adelante con atajo: Logjam, 2015 {#logjam}
+
+Las claves efímeras por sí solas no bastan si todos realizan el intercambio en el mismo grupo débil. El artículo de [Logjam](https://weakdh.org/), titulado &quot;Imperfect Forward Secrecy&quot;, demostró en mayo de 2015 que servidores de todo Internet compartían un puñado de primos Diffie-Hellman de 1024 bits, y que un atacante con los recursos de un Estado-nación podía realizar la parte costosa del cálculo una sola vez por primo y, a partir de ahí, romper conexiones individuales con poco esfuerzo. Romper el primo más común permitiría espiar pasivamente el 18 % del millón de sitios HTTPS más visitados, y romper un segundo primo, el 66 % de los servidores VPN y el 26 % de los servidores SSH.
+
+El secreto hacia adelante requiere parámetros robustos tanto como claves temporales; por eso los protocolos modernos utilizan curvas elípticas y grupos estandarizados de al menos 2048 bits.
+
+### Otros lugares donde falta {#other-places}
+
+* **El correo electrónico cifrado** con PGP o S/MIME no ofrece secreto hacia adelante: cada mensaje se cifra con la clave a largo plazo del destinatario. La mensajería instantánea tomó el camino contrario: Off-the-Record Messaging convirtió el secreto hacia adelante en un objetivo de diseño [en 2004](https://otr.cypherpunks.ca/otr-wpes.pdf), y el protocolo Signal siguió esa línea.
+* **El Wi-Fi con contraseña compartida** (WPA2-Personal) tampoco ofrece secreto hacia adelante: cualquiera que conozca la contraseña y haya capturado el handshake de un dispositivo puede descifrar su tráfico. WPA3 sustituyó ese handshake por uno con secreto hacia adelante.
+* **El intercambio de claves RSA no dejaba de romperse.** [ROBOT](https://robotattack.org/), en diciembre de 2017, resucitó un ataque de 1998 contra el cifrado RSA en TLS, y funcionó contra los servidores de Facebook, entre otros. En el caso de un servidor que solo admitía el intercambio de claves RSA, escribieron los autores, «un atacante puede grabar el tráfico de forma pasiva y descifrarlo más tarde».
+* **Las herramientas de depuración** lo dejan claro. Wireshark [puede descifrar](https://wiki.wireshark.org/TLS) una sesión TLS grabada si se le proporciona la clave privada del servidor, pero solo si la sesión no utilizó un intercambio de claves efímero, y nunca con TLS 1.3.
+
+## Qué garantiza ClickHouse {#what-clickhouse-guarantees}
+
+### TLS 1.3: siempre {#tls-13-always}
+
+ClickHouse negocia TLS 1.3 con todos los interlocutores que lo admiten. En TLS 1.3 no existe intercambio de claves sin claves efímeras, por lo que esta propiedad no depende de la configuración, del conjunto de algoritmos de cifrado ni del tipo de certificado:
+
+* **Todo intercambio de claves es efímero.** De forma predeterminada se usa el híbrido `X25519MLKEM768`, o bien X25519 o una curva NIST si el cliente no admite el híbrido.
+* **La clave privada del certificado solo firma el handshake.** Robarla permite suplantar al servidor hasta que se reemplace el certificado, pero no permite descifrar nada.
+* **Las sesiones reanudadas realizan un nuevo intercambio de claves.** TLS 1.3 tiene un modo que reanuda una sesión sin intercambio de claves. ClickHouse no lo ofrece como cliente ni lo utiliza como servidor, aunque el cliente lo solicite.
+* **Los datos tempranos (0-RTT) están deshabilitados.** Es la parte de TLS 1.3 que no ofrece secreto hacia adelante (forward secrecy), y ClickHouse no la acepta.
+
+Ningún parámetro de configuración de ClickHouse modifica nada de esto. La única forma de eludirlo es deliberada y ajena a la configuración de ClickHouse: un archivo de configuración de OpenSSL, indicado en la variable de entorno `OPENSSL_CONF`, que habilite la reanudación sin intercambio de claves con `Options = AllowNoDHEKEX,PreferNoDHEKEX`. No lo haga.
+
+El intercambio de claves híbrido extiende la garantía hacia el futuro. Un ordenador cuántico aún podría romper un intercambio clásico con secreto hacia adelante a partir de una grabación, sin necesidad de robar ninguna clave. `X25519MLKEM768` también protege frente a eso: consulte [¿Utiliza ClickHouse criptografía poscuántica?](/es/resources/support-center/knowledge-base/general-faqs/post-quantum-cryptography)
+
+### Todas las interfaces, en ambas direcciones {#all-interfaces-both-directions}
+
+Lo mismo ocurre con todos los puertos TLS del servidor: la interfaz HTTPS, el protocolo nativo, el puerto entre servidores que utiliza la replicación, los protocolos de comunicación de MySQL y PostgreSQL, gRPC y los puertos de cliente y de Raft de ClickHouse Keeper.
+
+También ocurre cuando ClickHouse actúa como cliente: en `clickhouse-client`, en las conexiones entre servidores durante las consultas distribuidas y la replicación, y en las conexiones HTTPS salientes hacia el almacenamiento de objetos y otras fuentes externas.
+
+### SSH: siempre {#ssh-always}
+
+La [interfaz SSH](/es/concepts/features/connect-to-clickhouse/protocols/ssh) ofrece secreto perfecto hacia adelante (forward secrecy) en todas las sesiones. Todos los métodos de intercambio de claves que ofrece el servidor son efímeros, y la clave del host solo se utiliza para firmar.
+
+### Las claves de sesión permanecen en memoria {#session-keys-stay-in-memory}
+
+* Las claves efímeras y las claves de sesión existen únicamente en la memoria del proceso y se descartan al cerrarse la conexión.
+* ClickHouse nunca las escribe en disco ni en los logs. La funcionalidad `SSLKEYLOGFILE` de OpenSSL, que otros programas respetan para exportar las claves de sesión con fines de depuración, se excluye al compilar ClickHouse, por lo que definir la variable no tiene ningún efecto.
+
+### TLS 1.2: con clientes actuales {#tls-12}
+
+TLS 1.2 se sigue aceptando de forma predeterminada, por compatibilidad con clientes antiguos. TLS 1.0 y TLS 1.1 se rechazan.
+
+En TLS 1.2, el intercambio de claves forma parte del conjunto de algoritmos de cifrado. Con la configuración predeterminada, el servidor elige el conjunto de algoritmos de cifrado más robusto que admiten ambas partes y, entre los de igual robustez, un conjunto de algoritmos de cifrado con intercambio de claves efímero de curva elíptica (ECDHE). Las bibliotecas TLS, los controladores y los navegadores actuales ofrecen ECDHE con sus cifrados más robustos, por lo que sus conexiones tienen secreto perfecto hacia adelante (forward secrecy). El servidor no acepta los conjuntos de algoritmos de cifrado Diffie-Hellman de campo finito, que fueron los que atacó Logjam.
+
+Dos aspectos del protocolo anterior son más débiles que en TLS 1.3:
+
+* **El intercambio de claves RSA sigue siendo posible.** Si el servidor tiene un certificado con una clave RSA y el conjunto de algoritmos de cifrado más robusto que ofrece un cliente usa el intercambio de claves RSA, la conexión se establece sin secreto hacia adelante. Para ello hace falta un cliente que solo ofrezca el intercambio de claves RSA, o que ofrezca ECDHE únicamente con cifrados más débiles. Como cliente, ClickHouse ofrece ECDHE en primer lugar y acepta el intercambio de claves RSA si el servidor lo selecciona.
+* **La reanudación de sesión reutiliza claves.** Una sesión TLS 1.2 puede reanudarse desde la caché de sesiones del servidor o mediante un ticket de sesión, sin un nuevo intercambio de claves. Ambos existen solo en la memoria del servidor: la caché y la clave que cifra los tickets.
+
+Nada de esto se aplica a TLS 1.3.
+
+Que el servidor sea quien elige se debe a `preferServerCiphers`, que está establecido en el archivo de configuración predeterminado. Sin este ajuste, el servidor sigue el orden de preferencia del cliente.
+
+### Hacerlo incondicional {#make-it-unconditional}
+
+Para garantizar el secreto hacia adelante (*forward secrecy*) en cada conexión, independientemente de lo que ofrezcan los clientes, acepte únicamente TLS 1.3. En la configuración del servidor:
+
+```xml
+<clickhouse>
+    <openSSL>
+        <server>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </server>
+        <client>
+            <disableProtocols>sslv2,sslv3,tlsv1,tlsv1_1,tlsv1_2</disableProtocols>
+        </client>
+    </openSSL>
+</clickhouse>
+```
+
+La parte `server` abarca las conexiones que acepta el servidor, y la parte `client`, las conexiones que este inicia. La parte `client` tiene el mismo significado en la configuración de `clickhouse-client`. El puerto gRPC no lee este parámetro de configuración, ni lo necesita: solo acepta conjuntos de algoritmos de cifrado con confidencialidad directa (forward secrecy).
+
+Si necesita mantener TLS 1.2 para clientes antiguos, excluya en su lugar el intercambio de claves RSA. Basta con cualquiera de estas opciones:
+
+* Restrinja los conjuntos de algoritmos de cifrado de TLS 1.2 a los efímeros con `<cipherList>ECDHE+AESGCM:ECDHE+CHACHA20</cipherList>`, en el mismo lugar que `disableProtocols` en el ejemplo anterior.
+* Utilice un certificado con una clave ECDSA. El intercambio de claves RSA requiere una clave RSA y no es posible sin ella.
+
+## Lo que el secreto hacia adelante no cubre {#what-forward-secrecy-does-not-cover}
+
+* **Datos en reposo.** Los datos almacenados deben seguir siendo legibles, así que su clave tiene que conservarse. Se protegen mediante la propia clave y su rotación: un [disco cifrado](/es/concepts/features/configuration/server-config/storing-data#encrypted-virtual-file-system) admite varias claves y escribe los datos nuevos con la clave actual.
+* **Un endpoint comprometido.** Un atacante que controle el servidor o el cliente durante una sesión puede leer los datos en texto sin cifrar. El secreto hacia adelante protege el pasado, no el presente.
+* **Suplantación de identidad.** Con una clave privada robada, un atacante puede seguir haciéndose pasar por el servidor en nuevas conexiones hasta que el certificado se revoque y se reemplace.
+* **Otros saltos.** Si un proxy o un balanceador de carga termina la conexión TLS delante de ClickHouse, el intercambio de claves en ese salto es el que esté configurado allí.
+
+## Cómo comprobarlo {#how-to-check}
+
+Conéctese con `openssl s_client` y fíjese en el protocolo y en el intercambio de claves:
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -brief </dev/null
+```
+
+```text
+CONNECTION ESTABLISHED
+Protocol version: TLSv1.3
+Ciphersuite: TLS_AES_256_GCM_SHA384
+Peer certificate: CN=clickhouse.example.com
+Hash used: SHA256
+Signature type: rsa_pss_rsae_sha256
+Verification: OK
+Negotiated TLS1.3 group: X25519MLKEM768
+```
+
+`Protocol version: TLSv1.3` es suficiente: la conexión tiene secreto hacia adelante (secreto hacia adelante). Con TLS 1.2, lo indica el conjunto de algoritmos de cifrado: los nombres que empiezan por `ECDHE` ofrecen secreto hacia adelante.
+
+Para comprobar que el servidor rechaza el intercambio de claves RSA una vez que haya [hecho incondicional el secreto hacia adelante](#make-it-unconditional), solicítelo explícitamente. El handshake debe fallar:
+
+```bash
+openssl s_client -connect clickhouse.example.com:9440 -tls1_2 -cipher AES256-GCM-SHA384 </dev/null
+```
