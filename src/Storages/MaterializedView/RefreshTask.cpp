@@ -1687,6 +1687,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     boost::intrusive_ptr<ASTInsertQuery> refresh_query;
     String query_for_logging;
     UInt64 normalized_query_hash = 0;
+    bool normalize_queries_in_logs = false;
     std::shared_ptr<OpenTelemetry::SpanHolder> query_span = std::make_shared<OpenTelemetry::SpanHolder>("query");
     Stopwatch stopwatch;
 
@@ -1740,9 +1741,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             new_table_id = refresh_query->table_id;
 
             /// Add the query to system.processes and allow it to be killed with KILL QUERY.
-            query_for_logging = refresh_query->formatForLogging(
-                refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length]);
-            normalized_query_hash = normalizedQueryHash(query_for_logging, false);
+            normalize_queries_in_logs = refresh_context->shouldNormalizeQueriesInLogs();
+            auto prepared_query_for_logging = prepareQueryTextForLogging(
+                refresh_query->formatForLogging(), refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs);
+            query_for_logging = std::move(prepared_query_for_logging.text);
+            normalized_query_hash = prepared_query_for_logging.normalized_query_hash;
 
             process_list_entry = refresh_context->getProcessList().insert(
                 query_for_logging, normalized_query_hash, refresh_query.get(), refresh_context, Stopwatch{CLOCK_MONOTONIC}.getStart(), internal);
@@ -1788,7 +1791,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.
             query_log_elem = logQueryStart(
-                currentTime(), refresh_context, query_for_logging, normalized_query_hash, refresh_query, pipeline,
+                currentTime(), refresh_context, query_for_logging, normalized_query_hash, normalize_queries_in_logs, refresh_query, pipeline,
                 &interpreter, /*internal*/ internal, /*log_as_internal*/ internal, view_storage_id.database_name,
                 view_storage_id.table_name, /*async_insert*/ false);
 
@@ -1884,7 +1887,7 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
         else
         {
             /// Failed when creating new table or when swapping tables.
-            logExceptionBeforeStart(query_for_logging, normalized_query_hash, refresh_context,
+            logExceptionBeforeStart(query_for_logging, normalized_query_hash, normalize_queries_in_logs, refresh_context,
                                     /*ast*/ nullptr, query_span, stopwatch.elapsedMilliseconds(), /*internal*/ internal, /*log_as_internal*/ internal);
         }
 

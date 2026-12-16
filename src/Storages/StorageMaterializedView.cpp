@@ -1027,9 +1027,12 @@ void StorageMaterializedView::dropTempTable(StorageID table_id, ContextMutablePt
     }
     catch (...)
     {
-        auto query_for_logging = drop_query->formatForLogging(refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length]);
-        UInt64 normalized_query_hash = normalizedQueryHash(query_for_logging, false);
-        logExceptionBeforeStart(query_for_logging, normalized_query_hash, refresh_context, drop_query, nullptr, stopwatch.elapsedMilliseconds(), /*internal*/ true, /*log_as_internal*/ true);
+        const bool normalize_queries_in_logs = refresh_context->shouldNormalizeQueriesInLogs();
+        auto query_for_logging = prepareQueryTextForLogging(
+            drop_query->formatForLogging(), refresh_context->getSettingsRef()[Setting::log_queries_cut_to_length], normalize_queries_in_logs);
+        logExceptionBeforeStart(
+            query_for_logging.text, query_for_logging.normalized_query_hash, normalize_queries_in_logs, refresh_context, drop_query, nullptr,
+            stopwatch.elapsedMilliseconds(), /*internal*/ true, /*log_as_internal*/ true);
         LOG_ERROR(getLogger("StorageMaterializedView"),
             "{}: Failed to drop temporary table after refresh. Table {} is left behind and requires manual cleanup.",
             getStorageID().getFullTableName(), table_id.getFullTableName());

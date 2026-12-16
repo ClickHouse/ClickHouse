@@ -1312,6 +1312,25 @@ Possible values:
 - `0` — Disabled.
 - `1` — Enabled.
 )", 0) \
+    DECLARE(NormalizeQueriesInLogsMode, normalize_queries_in_logs_mode, NormalizeQueriesInLogsMode::Disabled, R"(
+Whether the literals in the text of queries written to the logs are replaced with `?`, as the setting [`normalize_queries_in_logs`](/reference/settings/session-settings/other#normalize_queries_in_logs) describes.
+
+Possible values:
+
+- `false` - The texts are not normalized, and the setting `normalize_queries_in_logs` is ignored.
+- `per_query` - The setting `normalize_queries_in_logs` decides for each query.
+- `true` - The texts of all queries are normalized, including internal queries.
+
+It is read at server start. With `per_query`, a `const` [constraint](/concepts/features/configuration/settings/constraints-on-settings) in a settings profile keeps users from changing `normalize_queries_in_logs`.
+
+Available since version 27.1.
+
+**Example**
+
+```xml
+<normalize_queries_in_logs_mode>per_query</normalize_queries_in_logs_mode>
+```
+)", 0) \
     DECLARE(Seconds, keep_alive_timeout, DEFAULT_HTTP_KEEP_ALIVE_TIMEOUT, R"(
 The number of seconds that ClickHouse waits for incoming requests for HTTP protocol before closing the connection.
 

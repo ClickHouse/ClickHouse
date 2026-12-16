@@ -2854,6 +2854,37 @@ Possible values:
 - 0 — Formatted queries are not logged in the system table.
 - 1 — Formatted queries are logged in the system table.
 )", 0) \
+    DECLARE(Bool, normalize_queries_in_logs, false, R"(
+Replaces the literals in the text of a query written to the logs with `?`, as the [`normalizeQueryKeepNames`](/reference/functions/regular-functions/other-functions#normalizeQueryKeepNames) function does. The values written in a query and the values of its query parameters are then not stored.
+
+It takes effect when the server setting [`normalize_queries_in_logs_mode`](/reference/settings/server-settings/settings/other#normalize_queries_in_logs_mode) is `per_query`. With `true`, the texts of all queries are normalized. With `false`, the default, this setting is ignored.
+
+It applies to:
+
+- the `query` and `formatted_query` columns of [`system.query_log`](/reference/system-tables/query_log);
+- the `query` column of [`system.processes`](/reference/system-tables/processes) and [`system.query_thread_log`](/reference/system-tables/query_thread_log);
+- the text of a query in the server log when the query starts or fails.
+
+Identifiers are kept, also the names that query parameters of type `Identifier` substitute. The literals inside a quoted identifier are replaced too, as in the names that the analyzer gives to the expressions of a remote query. Comments are removed. The value of `normalized_query_hash` does not change.
+
+A query that fails before its text is ready, for example with a syntax error or an unknown query parameter, is logged with an empty text. So is a query in a [`dialect`](#dialect) other than `clickhouse`, and a remote query that a server receives as a serialized query plan ([`serialize_query_plan`](/reference/settings/session-settings/serialize#serialize_query_plan)).
+
+The value is the one the query starts with on the server: set it with `SET`, in a settings profile, or as a setting of the request, such as an HTTP URL parameter. A `SETTINGS` clause that the server applies, as over the HTTP interface, does not change it for the texts of that query on that server. `clickhouse-client` applies the `SETTINGS` clause itself and sends it with the query, so there the clause takes effect.
+
+The remote queries of a distributed query follow the settings they run with, after their own `SETTINGS` clause: a remote query is sent with the value of the query or subquery that sends it. The row of the body of a view with `SQL SECURITY DEFINER` or `NONE` follows the settings the body starts with. For `DEFINER`, these are the definer's settings and the invoker's changed settings, within the definer's settings constraints. As for a query, a `SETTINGS` clause of the body itself does not change its row. Each server applies the setting to its own logs, within the settings constraints of the user that the query runs as there.
+
+To enable it for all queries of a user, set it in the user's settings profile. A `const` [constraint](/concepts/features/configuration/settings/constraints-on-settings) keeps the user from changing it. Background queries, such as the refreshes of materialized views, take it from the settings they run with.
+
+Error messages and other messages of the server log can still contain the values.
+
+Available since version 27.1.
+
+Possible values:
+
+- 0 - The text of a query is logged as it is.
+- 1 - The literals in the text of a query are replaced with `?`.
+)", 0, \
+        {"27.1", false, false, "New setting."}) \
     DECLARE(LogQueriesType, log_queries_min_type, QueryLogElementType::QUERY_START, R"(
 `query_log` minimal type to log.
 

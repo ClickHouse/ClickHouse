@@ -1496,8 +1496,13 @@ try
     LOG_TRACE(log, "Processing batch insert of {} async inserts with {} bytes of data", data->entries.size(), data->size_in_bytes);
     LOG_TEST(log, "Processing batch insert for the async inserts '{}'", fmt::join(getInsertQueryIds(*data), ", "));
 
-    String query_for_logging = serializeQuery(*key.query, insert_context->getSettingsRef()[Setting::log_queries_cut_to_length]);
-    UInt64 normalized_query_hash = normalizedQueryHash(query_for_logging, false);
+    const bool normalize_queries_in_logs = insert_context->shouldNormalizeQueriesInLogs();
+    auto prepared_query_for_logging = prepareQueryTextForLogging(
+        serializeQuery(*key.query, /*max_length=*/ 0),
+        insert_context->getSettingsRef()[Setting::log_queries_cut_to_length],
+        normalize_queries_in_logs);
+    String query_for_logging = std::move(prepared_query_for_logging.text);
+    UInt64 normalized_query_hash = prepared_query_for_logging.normalized_query_hash;
 
     /// Make the hash available to the parts of the insert that account `NORMALIZED_QUERY_HASH` quotas
     /// but do not otherwise have it: the `WRITTEN_ROWS`/`WRITTEN_BYTES` pre-check in `InterpreterInsertQuery`
@@ -1632,6 +1637,7 @@ try
             insert_context,
             query_for_logging,
             normalized_query_hash,
+            normalize_queries_in_logs,
             key.query,
             pipeline,
             interpreter.get(),
@@ -1646,7 +1652,9 @@ try
         /// The entries are finished with the exception only later, in `finishWithException`,
         /// so count their failure now, before the snapshot of the profile events charged to the quotas.
         countFailureOfUnfinishedEntries(*data);
-        logExceptionBeforeStart(query_for_logging, normalized_query_hash, insert_context, key.query, query_span, start_watch.elapsedMilliseconds(), internal, /*log_as_internal=*/ internal);
+        logExceptionBeforeStart(
+            query_for_logging, normalized_query_hash, normalize_queries_in_logs, insert_context, key.query, query_span,
+            start_watch.elapsedMilliseconds(), internal, /*log_as_internal=*/ internal);
 
         if (async_insert_log)
         {

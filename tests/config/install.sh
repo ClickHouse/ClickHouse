@@ -305,6 +305,11 @@ ln -sf $SRC_PATH/config.d/transactions.xml $DEST_SERVER_PATH/config.d/
 if check_clickhouse_version 26.9; then
     ln -sf $SRC_PATH/config.d/silk.xml $DEST_SERVER_PATH/config.d/
 fi
+# `normalize_queries_in_logs_mode` first exists in 27.1, and an older server refuses to start on an unknown config
+# element: keep the previous-release server of the upgrade check bootable.
+if check_clickhouse_version 27.1; then
+    ln -sf $SRC_PATH/config.d/normalize_queries_in_logs.xml $DEST_SERVER_PATH/config.d/
+fi
 
 ln -sf $SRC_PATH/config.d/encryption.xml $DEST_SERVER_PATH/config.d/
 ln -sf $SRC_PATH/config.d/zookeeper_log.xml $DEST_SERVER_PATH/config.d/

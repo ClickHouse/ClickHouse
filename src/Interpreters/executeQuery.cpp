@@ -224,6 +224,7 @@ namespace Setting
     extern const SettingsUInt64 max_parser_backtracks;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
+    extern const SettingsBool normalize_queries_in_logs;
     extern const SettingsUInt64 output_format_compression_level;
     extern const SettingsMaxThreads max_generic_compression_threads;
     extern const SettingsSnappyMode snappy_mode;
@@ -609,16 +610,39 @@ static String hideSecretsInQueryThatIsNotParsed(
 }
 
 /// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
-/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
-static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`). Not cut.
+static String formatASTForQueryLog(const IAST & ast)
 {
     String text = ast.formatForLogging();
     maskCredentialsInText(text);
-    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+    return text;
 }
 
-String formatQueryForLogging(const String & query, const Settings & settings)
+QueryTextForLogging prepareQueryTextForLogging(String text, size_t max_length, bool normalize, bool is_clickhouse_sql)
 {
+    QueryTextForLogging res;
+    if (!normalize)
+    {
+        res.text = wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+        res.normalized_query_hash = normalizedQueryHash(res.text, false);
+        return res;
+    }
+
+    res.normalized_query_hash = normalizedQueryHash(wipeSensitiveDataAndCutToLength(text, max_length, false), false);
+    if (is_clickhouse_sql)
+    {
+        /// Before the cut: a heredoc cut before its closing tag is not lexed as a literal.
+        PaddedPODArray<UInt8> normalized;
+        normalizeQueryToPODArray(text.data(), text.data() + text.size(), normalized, /*keep_names=*/ true, /*normalize_quoted_identifiers=*/ true);
+        res.text = wipeSensitiveDataAndCutToLength(
+            String(reinterpret_cast<const char *>(normalized.data()), normalized.size()), max_length, false);
+    }
+    return res;
+}
+
+String formatQueryForLogging(const String & query, const ContextPtr & context)
+{
+    const Settings & settings = context->getSettingsRef();
     const char * pos = query.data();
     const char * end = pos + query.size();
     ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
@@ -635,7 +659,10 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
+    if (!ast)
+        return "";
+    return prepareQueryTextForLogging(
+        formatASTForQueryLog(*ast), settings[Setting::log_queries_cut_to_length], context->shouldNormalizeQueriesInLogs()).text;
 }
 
 QueryLogElement logQueryStart(
@@ -643,6 +670,7 @@ QueryLogElement logQueryStart(
     const ContextMutablePtr & context,
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     const ASTPtr & query_ast,
     const QueryPipeline & pipeline,
     const IInterpreter * interpreter,
@@ -665,7 +693,7 @@ QueryLogElement logQueryStart(
     elem.current_database = context->getCurrentDatabase();
     elem.query = query_for_logging;
     if (query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = formatASTForQueryLog(*query_ast);
+        elem.formatted_query = prepareQueryTextForLogging(formatASTForQueryLog(*query_ast), /*max_length=*/ 0, normalize_queries_in_logs).text;
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -971,13 +999,13 @@ static void excludeFromOuterQueryQuota(const ASTPtr & query_ast, const QueryStat
 }
 
 
-/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
-/// cut, which could leave a partial credential that is no longer recognized.
-static String maskQueryTextForLogging(const String & query, size_t max_length)
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`. Not cut: it must be masked
+/// before it is cut (`prepareQueryTextForLogging`), which could leave a partial credential that is no longer recognized.
+static String maskQueryTextForLogging(const String & query)
 {
     String text = wipeSensitiveDataAndCutToLength(query, 0, true);
     maskCredentialsInText(text);
-    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+    return text;
 }
 
 /// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
@@ -1091,8 +1119,9 @@ static void logSQLSecurityOverriddenBodies(
         row.exception = elem.exception;
 
         row.current_database = body->current_database;
-        row.query = formatASTForQueryLog(*body->query, max_query_length);
-        row.normalized_query_hash = normalizedQueryHash(row.query, false);
+        auto prepared = prepareQueryTextForLogging(formatASTForQueryLog(*body->query), max_query_length, body->normalize_queries_in_logs);
+        row.query = std::move(prepared.text);
+        row.normalized_query_hash = prepared.normalized_query_hash;
         row.query_kind = body->query->getQueryKind();
 
         row.client_info = elem.client_info;
@@ -1396,6 +1425,7 @@ void logQueryException(
 void logExceptionBeforeStart(
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     ContextPtr context,
     ASTPtr ast,
     const std::shared_ptr<OpenTelemetry::SpanHolder> & query_span,
@@ -1436,7 +1466,7 @@ void logExceptionBeforeStart(
     {
         elem.query_kind = ast->getQueryKind();
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = formatASTForQueryLog(*ast);
+            elem.formatted_query = prepareQueryTextForLogging(formatASTForQueryLog(*ast), /*max_length=*/ 0, normalize_queries_in_logs).text;
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -2887,7 +2917,8 @@ static BlockIO executeQueryImpl(
     String query_for_logging;
     UInt64 normalized_query_hash = 0;
     size_t log_queries_cut_to_length = settings[Setting::log_queries_cut_to_length];
-
+    /// The value the query starts with on the server, before its own `SETTINGS` clause: all its texts follow it.
+    const bool normalize_queries_in_logs = context->shouldNormalizeQueriesInLogs();
     /// Whether the text of the query is ClickHouse SQL, read by `ParserQuery`, rather than a text in another dialect.
     bool is_clickhouse_sql = false;
 
@@ -3196,11 +3227,13 @@ static BlockIO executeQueryImpl(
         /// DDL parts (database, table, columns, storage, targets) while preserving placeholders
         /// in the SELECT body, which form the view's parameterizable interface.
         bool probably_has_params = find_first_symbols<'{'>(begin, end) != end;
+        bool replaced_query_parameters = false;
         if (out_ast && probably_has_params)
         {
             ReplaceQueryParameterVisitor visitor(context->getQueryParameters());
             visitor.visit(out_ast);
-            if (visitor.getNumberOfReplacedParameters())
+            replaced_query_parameters = visitor.getNumberOfReplacedParameters() != 0;
+            if (replaced_query_parameters)
                 query = out_ast->formatWithSecretsOneLine();
             else
                 query.assign(begin, query_end);
@@ -3217,6 +3250,9 @@ static BlockIO executeQueryImpl(
         /// parameters), to keep query as-is in query_log and server log.
         /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
         /// before the text is cut, which could leave a partial credential it no longer recognizes.
+        String whole_query_for_logging;
+        /// The text is ClickHouse SQL when it is formatted from the AST or when the parser accepted it.
+        bool text_is_clickhouse_sql = replaced_query_parameters || is_clickhouse_sql;
         if (out_ast && out_ast->hasSecretParts())
         {
             /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
@@ -3224,14 +3260,18 @@ static BlockIO executeQueryImpl(
             /// stop the comparison.
             CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
 
-            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+            whole_query_for_logging = formatASTForQueryLog(*out_ast);
+            text_is_clickhouse_sql = true;
         }
         else
         {
-            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
+            whole_query_for_logging = maskQueryTextForLogging(query);
         }
 
-        normalized_query_hash = normalizedQueryHash(query_for_logging, false);
+        auto prepared = prepareQueryTextForLogging(
+            std::move(whole_query_for_logging), log_queries_cut_to_length, normalize_queries_in_logs, text_is_clickhouse_sql);
+        query_for_logging = std::move(prepared.text);
+        normalized_query_hash = prepared.normalized_query_hash;
         /// Make the hash available to the parts of execution that account `NORMALIZED_QUERY_HASH`
         /// quotas but do not otherwise have it (e.g. the insert path).
         context->setNormalizedQueryHash(normalized_query_hash);
@@ -3244,13 +3284,14 @@ static BlockIO executeQueryImpl(
 
         /// The secrets are hidden in the logged text of a query that has failed here
         /// the same way as in the text of a query that goes on, as far as it is possible.
+        String whole_query_for_logging;
         if (out_ast)
         {
             /// The query is parsed, and it has failed after that (e.g. a query parameter is not set).
             if (out_ast->hasSecretParts())
-                query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+                whole_query_for_logging = formatASTForQueryLog(*out_ast);
             else
-                query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
+                whole_query_for_logging = maskQueryTextForLogging(query);
         }
         else
         {
@@ -3258,7 +3299,7 @@ static BlockIO executeQueryImpl(
             /// `query_masking_rules` are applied first, to the text as it is written: the rules are written for it,
             /// and a rule can stop matching a text where the secrets are hidden already. The order of the rest is
             /// as in `maskQueryTextForLogging`.
-            String text = hideSecretsInQueryThatIsNotParsed(
+            whole_query_for_logging = hideSecretsInQueryThatIsNotParsed(
                 wipeSensitiveDataAndCutToLength(query, 0, true),
                 is_clickhouse_sql && getCurrentExceptionCode() == ErrorCodes::SYNTAX_ERROR,
                 /// The dialects other than SQL quote string literals with double quotes and backticks as well.
@@ -3266,14 +3307,19 @@ static BlockIO executeQueryImpl(
                 settings,
                 max_parser_depth_for_query_text,
                 max_parser_backtracks_for_query_text);
-            maskCredentialsInText(text);
-            query_for_logging = wipeSensitiveDataAndCutToLength(std::move(text), log_queries_cut_to_length, false);
+            maskCredentialsInText(whole_query_for_logging);
         }
 
+        /// The text may not be parsed, or may include the inline data of an `INSERT`.
+        auto prepared = prepareQueryTextForLogging(
+            std::move(whole_query_for_logging), log_queries_cut_to_length, normalize_queries_in_logs, /*is_clickhouse_sql=*/ false);
+        query_for_logging = std::move(prepared.text);
+        normalized_query_hash = prepared.normalized_query_hash;
         logQuery(query_for_logging, context, internal, stage);
 
-        normalized_query_hash = normalizedQueryHash(query_for_logging, false);
-        logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal);
+        logExceptionBeforeStart(
+            query_for_logging, normalized_query_hash, normalize_queries_in_logs, context, out_ast, query_span, start_watch.elapsedMilliseconds(),
+            internal, log_as_internal);
         throw;
     }
 
@@ -4104,6 +4150,7 @@ static BlockIO executeQueryImpl(
                 context,
                 query_for_logging,
                 normalized_query_hash,
+                normalize_queries_in_logs,
                 out_ast,
                 pipeline,
                 interpreter.get(),
@@ -4214,7 +4261,9 @@ static BlockIO executeQueryImpl(
         }
 
         if (!background_query_dispatched)
-            logExceptionBeforeStart(query_for_logging, normalized_query_hash, context, out_ast, query_span, start_watch.elapsedMilliseconds(), internal, log_as_internal, /* charge_quota = */ !quota_ignored);
+            logExceptionBeforeStart(
+                query_for_logging, normalized_query_hash, normalize_queries_in_logs, context, out_ast, query_span,
+                start_watch.elapsedMilliseconds(), internal, log_as_internal, /* charge_quota = */ !quota_ignored);
 
         throw;
     }

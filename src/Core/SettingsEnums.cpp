@@ -445,6 +445,13 @@ IMPLEMENT_SETTING_ENUM(
      {"enforce", FilesystemIsolationMode::Enforce}})
 
 IMPLEMENT_SETTING_ENUM(
+    NormalizeQueriesInLogsMode,
+    ErrorCodes::BAD_ARGUMENTS,
+    {{"false", NormalizeQueriesInLogsMode::Disabled},
+     {"per_query", NormalizeQueriesInLogsMode::PerQuery},
+     {"true", NormalizeQueriesInLogsMode::All}})
+
+IMPLEMENT_SETTING_ENUM(
     IdentifierQuotingStyle,
     ErrorCodes::BAD_ARGUMENTS,
     {{"Backticks", IdentifierQuotingStyle::Backticks},

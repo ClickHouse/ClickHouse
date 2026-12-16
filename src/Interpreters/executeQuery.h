@@ -153,7 +153,20 @@ void finishExecutedQuery(BlockIO & io, const QueryFinishCallback & query_finish_
 void normalizeAnalyzerSettings(ASTPtr ast);
 
 /// Parses the query only to produce text with secrets hidden; returns an empty string if the query does not parse.
-String formatQueryForLogging(const String & query, const Settings & settings);
+String formatQueryForLogging(const String & query, const ContextPtr & context);
+
+/// The text of a query for the logs (`system.query_log`, `system.processes`, the server log) and its `normalized_query_hash`.
+struct QueryTextForLogging
+{
+    String text;
+    UInt64 normalized_query_hash = 0;
+};
+
+/// `text` is the whole text of a query, its secrets hidden. It is cut to `max_length` (`0`: not cut). With `normalize`,
+/// its literals are replaced by `?` as `normalizeQueryKeepNames` does, before it is cut, and a text that is not
+/// ClickHouse SQL accepted by the parser (`is_clickhouse_sql = false`) is not written, since its literals cannot be
+/// told apart. The hash does not depend on `normalize`.
+QueryTextForLogging prepareQueryTextForLogging(String text, size_t max_length, bool normalize, bool is_clickhouse_sql = true);
 
 /// Prepares a QueryLogElement and, if enabled, logs it to system.query_log
 QueryLogElement logQueryStart(
@@ -161,6 +174,7 @@ QueryLogElement logQueryStart(
     const ContextMutablePtr & context,
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     const ASTPtr & query_ast,
     const QueryPipeline & pipeline,
     const IInterpreter * interpreter,
@@ -195,6 +209,7 @@ void logQueryException(
 void logExceptionBeforeStart(
     const String & query_for_logging,
     UInt64 normalized_query_hash,
+    bool normalize_queries_in_logs,
     ContextPtr context,
     ASTPtr ast,
     const std::shared_ptr<OpenTelemetry::SpanHolder> & query_span,

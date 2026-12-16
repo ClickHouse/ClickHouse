@@ -356,7 +356,7 @@ public:
     void attachInternalProfileEventsQueue(const InternalProfileEventsQueuePtr & profile_queue);
     InternalProfileEventsQueuePtr getInternalProfileEventsQueue() const;
 
-    void attachQueryForLog(const String & query_);
+    void attachQueryForLog(const String & query_, UInt64 normalized_hash);
     const String & getQueryForLog() const;
 
     /// Adds to the values that the messages of the query hide; see `SharedData::query_secrets`.

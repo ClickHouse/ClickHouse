@@ -1,0 +1,72 @@
+1
+0
+1
+1
+1
+1
+1
+1
+0
+1
+1
+0
+1
+-- 1
+1	1
+0	0	SELECT ? AS a, ? AS b, ? AS c FORMAT `Null`
+1
+1	0	0
+1
+1	0
+-- 3
+0	0
+1	0
+1	1
+0	0
+ExceptionBeforeStart	1	0
+QueryFinish	1
+ExceptionBeforeStart	1
+ExceptionBeforeStart	
+-- 4
+1	1
+0
+SELECT concat(toString(`__table1`.`dummy`), ?) AS `concat(toString(dummy), ?)` FROM `system`.`one` AS `__table1` WHERE toString(`__table1`.`dummy`) != ?
+1	0
+1
+0
+1
+-- 5
+1
+	1
+-- 6
+ExceptionBeforeStart	1
+ExceptionBeforeStart		1
+-- 7
+1	1
+0	1
+-- 8
+1	1
+1	0
+-- 9
+c9a	1	0
+c9b_on	1	1
+c9b_const	1	0
+c9c	1	0
+c9d	1	1
+c9e	1	1
+c9f	1	0
+c9g	1	0
+-- 11
+1
+SELECT ? AS `quoted ?..` FORMAT Null
+SELECT ? AS `unicode ?` FORMAT Null
+QueryFinish
+QueryFinish	SELECT ? AS `\\`?\\`` FORMAT Null
+-- 10
+1
+1
+0
+1
+0
+-- normalizeQueryKeepNames
+SELECT ? AS `f(\'abc\', 12345)`, "x \'y\'" FROM t

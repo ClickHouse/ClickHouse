@@ -1033,6 +1033,12 @@ bool tryReadBackQuotedString(String & s, ReadBuffer & buf)
     return readAnyQuotedStringInto<'`', false, String, bool>(s, buf);
 }
 
+bool tryReadBackQuotedStringWithSQLStyle(String & s, ReadBuffer & buf)
+{
+    s.clear();
+    return readAnyQuotedStringInto<'`', true, String, bool>(s, buf);
+}
+
 void readBackQuotedStringWithSQLStyle(String & s, ReadBuffer & buf)
 {
     s.clear();

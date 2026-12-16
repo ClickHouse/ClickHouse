@@ -395,6 +395,7 @@ namespace Setting
     extern const SettingsUInt64 max_remote_write_network_bandwidth;
     extern const SettingsUInt64 min_bytes_to_use_direct_io;
     extern const SettingsUInt64 min_bytes_to_use_mmap_io;
+    extern const SettingsBool normalize_queries_in_logs;
     extern const SettingsBool page_cache_inject_eviction;
     extern const SettingsParallelReplicasMode parallel_replicas_mode;
     extern const SettingsString parallel_replicas_custom_key;
@@ -469,6 +470,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 background_streaming_schedule_pool_size;
     extern const ServerSettingsBool disable_insertion_and_mutation;
     extern const ServerSettingsBool display_secrets_in_show_and_select;
+    extern const ServerSettingsNormalizeQueriesInLogsMode normalize_queries_in_logs_mode;
     extern const ServerSettingsUInt64 max_backup_bandwidth_for_server;
     extern const ServerSettingsUInt64 max_build_vector_similarity_index_thread_pool_size;
     extern const ServerSettingsUInt64 max_local_read_bandwidth_for_server;
@@ -3523,20 +3525,29 @@ void Context::addSQLSecurityOverriddenBody(const StorageID & view_id, const Cont
     auto user = body_context->getUserName();
     auto current_database = body_context->getCurrentDatabase();
     auto body_query_context = body_context->getQueryContext();
+    const bool normalize_queries_in_logs = body_context->shouldNormalizeQueriesInLogs();
 
     std::lock_guard lock(query_access_info->mutex);
     auto & bodies = query_access_info->sql_security_overridden_bodies;
-    for (const auto & body : bodies)
+    for (size_t i = 0; i < bodies.size(); ++i)
     {
-        if (body->query_hash == query_hash && body->user == user && StorageID::DatabaseAndTableNameEqual{}(body->view, view_id))
+        if (bodies[i]->query_hash == query_hash && bodies[i]->user == user && StorageID::DatabaseAndTableNameEqual{}(bodies[i]->view, view_id))
         {
-            body_query_context->setQueryAccessInfo(body->access_info);
+            /// A body read several times has one row: it is normalized if one of the reads is.
+            if (normalize_queries_in_logs && !bodies[i]->normalize_queries_in_logs)
+            {
+                auto normalized_body = *bodies[i];
+                normalized_body.normalize_queries_in_logs = true;
+                bodies[i] = std::make_shared<const SQLSecurityOverriddenBody>(std::move(normalized_body));
+            }
+            body_query_context->setQueryAccessInfo(bodies[i]->access_info);
             return;
         }
     }
     bodies.push_back(std::make_shared<const SQLSecurityOverriddenBody>(SQLSecurityOverriddenBody{
         .view = view_id, .query_hash = query_hash, .user = std::move(user), .current_database = std::move(current_database),
-        .query = body_query, .access_info = body_query_context->getQueryAccessInfoPtr()}));
+        .query = body_query, .access_info = body_query_context->getQueryAccessInfoPtr(),
+        .normalize_queries_in_logs = normalize_queries_in_logs}));
 }
 
 void Context::addUsedRowPolicy(const String & policy_name)
@@ -4043,6 +4054,19 @@ void Context::clearViewSource()
 bool Context::displaySecretsInShowAndSelect() const
 {
     return shared->server_settings[ServerSetting::display_secrets_in_show_and_select];
+}
+
+bool Context::shouldNormalizeQueriesInLogs() const
+{
+    switch (shared->server_settings[ServerSetting::normalize_queries_in_logs_mode].value)
+    {
+        case NormalizeQueriesInLogsMode::Disabled:
+            return false;
+        case NormalizeQueriesInLogsMode::PerQuery:
+            return getSettingsRef()[Setting::normalize_queries_in_logs];
+        case NormalizeQueriesInLogsMode::All:
+            return true;
+    }
 }
 
 Settings Context::getSettingsCopy() const
