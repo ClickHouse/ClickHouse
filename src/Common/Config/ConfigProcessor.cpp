@@ -286,6 +286,9 @@ Poco::XML::XMLString ConfigProcessor::decryptValue(std::string_view codec_name, 
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, check for valid characters [0-9a-fA-F] and length");
     }
 
+    if (encrypted_value.size() < ICompressionCodec::getHeaderSize())
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot read encrypted text, it is shorter than the header of the codec");
+
     Poco::XML::XMLString decrypted_value;
     decrypted_value.resize(codec.readDecompressedBlockSize(encrypted_value.data()));
     codec.decompress(encrypted_value.data(), static_cast<UInt32>(encrypted_value.size()), decrypted_value.data());
