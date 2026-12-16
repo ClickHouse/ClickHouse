@@ -11,8 +11,14 @@
 -- compression frames fall and with which tasks reached the log, neither of which is the codec.
 
 DROP TABLE IF EXISTS t_exchange_codec;
+DROP TABLE IF EXISTS t_exchange_codec_start;
 CREATE TABLE t_exchange_codec (k String, v UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO t_exchange_codec SELECT concat('key ', toString(number % 1000), ' with some repeated words'), number FROM numbers(100000);
+
+-- The log scans below start at this time: in a busy test run the logs hold millions of rows per minute, and a wider
+-- scan would hit the read limit of the test profile.
+CREATE TABLE t_exchange_codec_start (ts DateTime) ENGINE = Memory;
+INSERT INTO t_exchange_codec_start SELECT now();
 
 SET make_distributed_plan = 1, enable_parallel_replicas = 0, max_rows_to_group_by = 0;
 SET distributed_plan_default_reader_bucket_count = 2, distributed_plan_default_shuffle_join_bucket_count = 2;
@@ -45,8 +51,6 @@ SET make_distributed_plan = 0;
 
 SYSTEM FLUSH LOGS processors_profile_log, query_log;
 
--- The scan of the processor log starts at the first of the queries above: in a busy test run the log
--- holds millions of rows per minute, and a wider scan would hit the read limit of the test profile.
 CREATE VIEW v_exchange_codec AS
 SELECT roots.log_comment AS run, profiles.query_id AS task,
     countIf(name = 'StreamingExchangeSerializingTransform') AS serializers,
@@ -55,15 +59,10 @@ SELECT roots.log_comment AS run, profiles.query_id AS task,
 FROM system.processors_profile_log AS profiles
 INNER JOIN (
     SELECT query_id, log_comment FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
+    WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM t_exchange_codec_start) AND current_database = currentDatabase()
       AND log_comment IN ('05218_codec_none', '05218_codec_lz4', '05218_codec_zstd', '05218_codec_sink_none', '05218_codec_sink_lz4', '05218_codec_sink_zstd3', '05218_codec_sink_zstd19')
       AND type = 'QueryFinish') AS roots ON profiles.initial_query_id = roots.query_id
-WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE
-  AND event_time >= (
-    SELECT min(query_start_time) FROM system.query_log
-    WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND current_database = currentDatabase()
-      AND log_comment IN ('05218_codec_none', '05218_codec_lz4', '05218_codec_zstd', '05218_codec_sink_none', '05218_codec_sink_lz4', '05218_codec_sink_zstd3', '05218_codec_sink_zstd19')
-      AND type = 'QueryFinish')
+WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM t_exchange_codec_start)
 GROUP BY run, task;
 
 -- The compression of every run, from the two counters of the exchange: the Native bytes before compression
@@ -75,7 +74,7 @@ SELECT tasks.run AS run,
     sum(task_log.ProfileEvents['StreamingExchangeSendBytes']) AS sent_bytes
 FROM system.query_log AS task_log
 INNER JOIN v_exchange_codec AS tasks ON task_log.query_id = tasks.task
-WHERE task_log.event_date >= yesterday() AND task_log.event_time >= now() - INTERVAL 10 MINUTE
+WHERE task_log.event_date >= yesterday() AND task_log.event_time >= (SELECT ts FROM t_exchange_codec_start)
   AND task_log.type = 'QueryFinish'
 GROUP BY run;
 
@@ -94,9 +93,9 @@ SELECT 'sorted gather: every task with a sink has a serializer, NONE does not sh
 -- task: level 19 packs the same packets tighter than level 3.
 SELECT 'zstd level: the tasks run with the level of the initiator, both levels shrink the packets, and level 19 packs tighter than level 3:',
     (SELECT countIf(Settings['distributed_plan_exchange_zstd_compression_level'] != '3') FROM system.query_log AS task_log INNER JOIN v_exchange_codec AS tasks ON task_log.query_id = tasks.task
-     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type = 'QueryFinish' AND tasks.run = '05218_codec_sink_zstd3') = 0,
+     WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM t_exchange_codec_start) AND type = 'QueryFinish' AND tasks.run = '05218_codec_sink_zstd3') = 0,
     (SELECT countIf(Settings['distributed_plan_exchange_zstd_compression_level'] != '19') FROM system.query_log AS task_log INNER JOIN v_exchange_codec AS tasks ON task_log.query_id = tasks.task
-     WHERE event_date >= yesterday() AND event_time >= now() - INTERVAL 10 MINUTE AND type = 'QueryFinish' AND tasks.run = '05218_codec_sink_zstd19') = 0,
+     WHERE event_date >= yesterday() AND event_time >= (SELECT ts FROM t_exchange_codec_start) AND type = 'QueryFinish' AND tasks.run = '05218_codec_sink_zstd19') = 0,
     (SELECT count() FROM v_exchange_codec WHERE run = '05218_codec_sink_zstd19') > 0,
     (SELECT countIf(sent_bytes < serialized_bytes) FROM v_exchange_codec_bytes
        WHERE run IN ('05218_codec_sink_zstd3', '05218_codec_sink_zstd19')) = 2,
@@ -119,3 +118,4 @@ ORDER BY run;
 DROP VIEW v_exchange_codec_bytes;
 DROP VIEW v_exchange_codec;
 DROP TABLE t_exchange_codec;
+DROP TABLE t_exchange_codec_start;

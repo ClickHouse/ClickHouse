@@ -1,0 +1,91 @@
+---
+title: 'ClickHouse のシステムテーブルを読み取るダッシュボードを使う場合、Grafana ユーザーにはどの権限が必要ですか？'
+sidebarTitle: 'Grafana 監視ダッシュボード用の権限'
+slug: /resources/support-center/knowledge-base/security/grafana-dashboard-grants
+description: 'Grafana 監視ダッシュボード用のロールを作成します。パネルが読み取るシステムテーブルに対する SELECT 権限に加え、それらのテーブルが空の結果を返さないよう SHOW 権限も付与します。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Security and Authentication', 'System Tables', 'Tools and Utilities']
+keywords: ['Grafana', 'ダッシュボード', 'システムテーブル', 'GRANT', '監視ユーザー']
+---
+
+ClickHouse を監視する Grafana ダッシュボードは、`system` データベースのテーブルに対してクエリを実行します。`default` ユーザーを使う必要はありません。パネルが読み取るシステムテーブルに対する `SELECT` 権限を持つロールを作成し、それらのテーブルの行を参照できるようにする `SHOW` 権限を追加したうえで、そのロールを専用ユーザーに付与してください。
+
+## ロールとユーザーを作成する {#create-the-role-and-the-user}
+
+以下のロールは、[Grafana 用 ClickHouse データソースプラグイン](https://github.com/grafana/clickhouse-datasource/tree/main/src/dashboards)に同梱されている `ClickHouse - Cluster Analysis`、`ClickHouse - Data Analysis`、`ClickHouse - Query Analysis` の各ダッシュボードが参照するシステムテーブルを対象としています。
+
+```sql
+CREATE ROLE grafana_monitoring;
+
+GRANT SELECT ON system.clusters TO grafana_monitoring;
+GRANT SELECT ON system.databases TO grafana_monitoring;
+GRANT SELECT ON system.tables TO grafana_monitoring;
+GRANT SELECT ON system.columns TO grafana_monitoring;
+GRANT SELECT ON system.parts TO grafana_monitoring;
+GRANT SELECT ON system.detached_parts TO grafana_monitoring;
+GRANT SELECT ON system.merges TO grafana_monitoring;
+GRANT SELECT ON system.mutations TO grafana_monitoring;
+GRANT SELECT ON system.replicas TO grafana_monitoring;
+GRANT SELECT ON system.dictionaries TO grafana_monitoring;
+GRANT SELECT ON system.disks TO grafana_monitoring;
+GRANT SELECT ON system.query_log TO grafana_monitoring;
+
+GRANT SHOW ON *.* TO grafana_monitoring;
+
+CREATE USER grafana IDENTIFIED WITH sha256_password BY '<password>';
+
+GRANT grafana_monitoring TO grafana;
+```
+
+[データソースの設定](/ja/integrations/connectors/data-visualization/grafana)では `grafana` ユーザーを使用します。
+
+このリストを各自のダッシュボードに合わせて調整するには、各パネルの SQL 内で `system.` を検索し、見つかったすべてのテーブルに対して `SELECT` 権限を付与してください。パネルが `ACCESS_DENIED` エラーで失敗した場合は、エラーメッセージに不足している権限が表示されます。例:
+
+```text
+Code: 497. DB::Exception: grafana: Not enough privileges. To execute this query, it's necessary to have the grant SELECT ON system.merges. (ACCESS_DENIED)
+```
+
+このプラグインには `Advanced ClickHouse Monitoring Dashboard` も同梱されています。このダッシュボードのパネルは [`merge`](/ja/reference/functions/table-functions/merge) テーブル関数を介してメトリクスのログテーブルを読み取り、`Cloud overview` パネルは `clusterAllReplicas` を使用してすべてのレプリカにクエリを実行します。このダッシュボードを使用するには、以下を追加してください。
+
+```sql
+GRANT SELECT ON system.metric_log* TO grafana_monitoring;
+GRANT SELECT ON system.asynchronous_metric_log* TO grafana_monitoring;
+GRANT REMOTE ON *.* TO grafana_monitoring;
+```
+
+`cluster` または `clusterAllReplicas` テーブル関数を使用するパネルには、すべて `REMOTE` 権限が必要です。ClickHouse に組み込まれたダッシュボードに適用する同様の権限については、[組み込みの高度なダッシュボードを使用するには、ユーザーにどの権限が必要ですか？](/ja/resources/support-center/knowledge-base/security/grants-for-advanced-dashboard) を参照してください。
+
+`system.query_log` には、全ユーザーのクエリのテキストが含まれています。ダッシュボードの利用者にこれらを閲覧させてはならない場合は、このテーブルをロールに含めないでください。
+
+## `SHOW` 権限が必要な理由 {#why-the-show-privileges-are-needed}
+
+データベース、テーブル、カラム、辞書の情報を保持するシステムテーブルでは、`SELECT` 権限だけでは不十分です。これらのテーブルは、ユーザーが参照を許可されているオブジェクトに関する行しか返さないため、`SHOW` 権限がないとパネルは空のまま表示され、エラーも報告されません。上記のロールでは、次のテーブルが該当します。
+
+| システムテーブル                                                                                                         | 行の参照に必要な権限          |
+| ---------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `system.databases`                                                                                               | `SHOW DATABASES`    |
+| `system.tables`, `system.parts`, `system.detached_parts`, `system.merges`, `system.mutations`, `system.replicas` | `SHOW TABLES`       |
+| `system.columns`                                                                                                 | `SHOW COLUMNS`      |
+| `system.dictionaries`                                                                                            | `SHOW DICTIONARIES` |
+
+`GRANT SHOW ON *.*` は、すべてのデータベースに対してこれら 4 つの権限を付与します。公開されるのはオブジェクトの名前と構造のみで、データそのものは公開されません。このロールでは、`system` データベース以外のテーブルに対する `SELECT` は引き続き拒否されます。ダッシュボードに表示される範囲を制限するには、特定のデータベースに対してのみ `SHOW` を付与します (例: `GRANT SHOW ON db1.* TO grafana_monitoring`) 。
+
+`system.clusters`、`system.disks`、`system.query_log` は、このようなフィルタリングの対象外です。詳細と、フィルタリングされるその他のテーブルの一覧については、[`SELECT` 権限を持つユーザーに対して `system.parts` が空になるのはなぜですか？](/ja/resources/support-center/knowledge-base/security/system-tables-empty-after-grant-select) を参照してください。
+
+## プラグインが変更する設定 {#settings-that-the-plugin-changes}
+
+このロールは権限によってユーザーを読み取り専用にしますが、そのようなユーザーでもクエリ設定は変更できます。[Grafana インテグレーションガイド](/ja/integrations/connectors/data-visualization/grafana#2-making-a-read-only-user)で説明されているとおり、ユーザーは `max_execution_time` 設定を変更できる必要があるため、これは重要な点です。
+
+さらに `readonly = 1` でユーザーを制限すると設定を一切変更できなくなるため、この設定は明示的に許可してください：
+
+```sql
+ALTER USER grafana SETTINGS readonly = 1, max_execution_time CHANGEABLE_IN_READONLY;
+```
+
+## 関連ドキュメント {#related-documentation}
+
+* [Grafana 用 ClickHouse データソースプラグイン](/ja/integrations/connectors/data-visualization/grafana)
+* [`GRANT`: `SHOW` 権限](/ja/reference/statements/grant#show)
+* [設定に対する制約](/ja/concepts/features/configuration/settings/constraints-on-settings)
+* [読み取り専用ユーザーまたはロールを作成するには？](/ja/resources/support-center/knowledge-base/security/create-read-only-user)
