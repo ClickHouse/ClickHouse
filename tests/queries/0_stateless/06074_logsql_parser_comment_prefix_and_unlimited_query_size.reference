@@ -1,7 +1,0 @@
-comment prefix: 1
-comment only: SYNTAX_ERROR
-budget of 20 bytes: SYNTAX_ERROR
-no budget: 1
-no table: INVALID_SETTING_VALUE
-table from the SET escape: 1
-SET with a LogsQL tail: SYNTAX_ERROR

@@ -1,9 +1,5 @@
 #include <Storages/MergeTree/MergeTreeReadPoolParallelReplicasInOrder.h>
 
-#include <Core/Settings.h>
-#include <Interpreters/Context.h>
-#include <base/arithmeticOverflow.h>
-
 namespace ProfileEvents
 {
 extern const Event ParallelReplicasReadMarks;
@@ -11,11 +7,6 @@ extern const Event ParallelReplicasReadMarks;
 
 namespace DB
 {
-
-namespace Setting
-{
-extern const SettingsNonZeroUInt64 merge_tree_min_read_task_size;
-}
 
 namespace ErrorCodes
 {
@@ -68,20 +59,7 @@ MergeTreeReadPoolParallelReplicasInOrder::MergeTreeReadPoolParallelReplicasInOrd
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Chosen number of marks to read is zero (likely because of weird interference of settings)");
 
-    if (common::mulOverflow(min_marks_per_task, pool_settings.threads, min_marks_per_request))
-        min_marks_per_request = std::numeric_limits<size_t>::max();
-
-    /// A request takes that many marks from every part of the pool at once, so the parts share the bound of a request.
-    if (pool_settings.max_min_marks_per_task && !per_part_infos.empty())
-    {
-        const size_t min_read_task_size = context_->getSettingsRef()[Setting::merge_tree_min_read_task_size];
-        size_t max_marks_per_request = 0;
-        if (common::mulOverflow(pool_settings.max_min_marks_per_task, pool_settings.threads, max_marks_per_request))
-            max_marks_per_request = std::numeric_limits<size_t>::max();
-        const size_t max_marks_per_part = std::max(max_marks_per_request / per_part_infos.size(), min_read_task_size);
-        min_marks_per_request = std::min(min_marks_per_request, max_marks_per_part);
-        min_marks_per_task = std::min(min_marks_per_task, max_marks_per_part);
-    }
+    min_marks_per_request = min_marks_per_task * pool_settings.threads;
 
     for (const auto & part : parts_ranges)
     {
@@ -96,7 +74,6 @@ MergeTreeReadPoolParallelReplicasInOrder::MergeTreeReadPoolParallelReplicasInOrd
     }
 
     per_part_marks_in_range.resize(per_part_infos.size(), 1);
-    per_part_read_request_maps.resize(per_part_infos.size());
 }
 
 MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicasInOrder::getTask(size_t task_idx, MergeTreeReadTask * previous_task)
@@ -105,8 +82,7 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicasInOrder::getTask(size_t ta
     while (true)
     {
         size_t marks_in_range_before_cut = 0;
-        MarkRangesPtr read_request_map;
-        auto mark_ranges = cutRangesToRead(task_idx, previous_task, marks_in_range_before_cut, read_request_map);
+        auto mark_ranges = cutRangesToRead(task_idx, previous_task, marks_in_range_before_cut);
         if (!mark_ranges)
             return nullptr;
 
@@ -126,12 +102,12 @@ MergeTreeReadTaskPtr MergeTreeReadPoolParallelReplicasInOrder::getTask(size_t ta
 
         /// Count only the marks that reach a reader: the ones dropped by the refiner are not read.
         ProfileEvents::increment(ProfileEvents::ParallelReplicasReadMarks, refined.getNumberOfMarks());
-        return createTask(per_part_infos[task_idx], std::move(refined), previous_task, /*updater=*/ nullptr, read_request_map);
+        return createTask(per_part_infos[task_idx], std::move(refined), previous_task);
     }
 }
 
 std::optional<MarkRanges> MergeTreeReadPoolParallelReplicasInOrder::cutRangesToRead(
-    size_t task_idx, MergeTreeReadTask * previous_task, size_t & marks_in_range_before_cut, MarkRangesPtr & read_request_map)
+    size_t task_idx, MergeTreeReadTask * previous_task, size_t & marks_in_range_before_cut)
 {
     std::lock_guard lock(mutex);
 
@@ -158,10 +134,6 @@ std::optional<MarkRanges> MergeTreeReadPoolParallelReplicasInOrder::cutRangesToR
         {
             if (desc.info == part_info && desc.projection_name == projection_name && !desc.ranges.empty())
             {
-                if (!per_part_read_request_maps[task_idx] && per_part_infos[task_idx]->read_request_map)
-                    per_part_read_request_maps[task_idx] = std::make_shared<const MarkRanges>(desc.ranges);
-                read_request_map = per_part_read_request_maps[task_idx];
-
                 if (mode == CoordinationMode::WithOrder)
                 {
                     /// Past warmup: return all remaining ranges as one task.
@@ -254,7 +226,6 @@ std::optional<MarkRanges> MergeTreeReadPoolParallelReplicasInOrder::cutRangesToR
         if (response)
         {
             LOG_DEBUG(log, "Got response: {}", response->describe());
-            LOG_TEST(log, "Response ranges: {}", response->description.describe());
             if (response->description.empty() || response->finish)
                 no_more_tasks = true;
         }
@@ -293,9 +264,6 @@ std::optional<MarkRanges> MergeTreeReadPoolParallelReplicasInOrder::cutRangesToR
             it->ranges.insert(it->ranges.end(), std::make_move_iterator(received_part.ranges.begin()), std::make_move_iterator(received_part.ranges.end()));
         else
             it->ranges.insert(it->ranges.begin(), std::make_move_iterator(received_part.ranges.begin()), std::make_move_iterator(received_part.ranges.end()));
-
-        /// `buffered_tasks` follows the order of `per_part_infos`.
-        per_part_read_request_maps[std::distance(buffered_tasks.begin(), it)] = nullptr;
     }
 
     if (auto result = get_from_buffer())
