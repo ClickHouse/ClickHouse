@@ -52,6 +52,8 @@ namespace DB
         NameSet map_columns_read_by_values;
         /// Hive partition columns read by a `DEFAULT` of `columns_description`, given to `AddingDefaultsTransform`. Not serialized.
         NamesAndTypesList hive_partition_columns_read_by_defaults;
+        /// Inputs of a `DEFAULT` of `columns_description` that are columns the format does not read. Not serialized.
+        NameSet unread_inputs_of_defaults;
 
         /// The serialization version of the enclosing step (`ctx.step_version`) since which `columns_added_after_format`
         /// is written. The step that serializes this structure (`ReadFromObjectStorage`) has to register this version in

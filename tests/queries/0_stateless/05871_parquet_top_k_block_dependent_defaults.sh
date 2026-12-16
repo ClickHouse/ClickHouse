@@ -52,6 +52,18 @@ for schema in "${schemas[@]}"; do
         && echo "OK"
 done
 
+# Without defaults for omitted fields `x` is not read, and the dictionary `d` named by an identifier is not a column.
+echo "k UInt64, v UInt64 DEFAULT x, g UInt64 DEFAULT dictGet(d, 'v', k) + rowNumberInBlock(), x UInt64"
+CREATE="CREATE TABLE d_src (id UInt64, v UInt64) ENGINE = Memory AS SELECT 0, 100;
+    CREATE DICTIONARY d (id UInt64, v UInt64) PRIMARY KEY id SOURCE(CLICKHOUSE(TABLE 'd_src')) LAYOUT(FLAT()) LIFETIME(0);
+    CREATE TABLE t (k UInt64, v UInt64 DEFAULT x, g UInt64 DEFAULT dictGet(d, 'v', k) + rowNumberInBlock(), x UInt64)
+    ENGINE = File(Parquet, '${DIR}/t.parquet') SETTINGS input_format_defaults_for_omitted_fields = 0;"
+${CLICKHOUSE_LOCAL} --format JSON --query "${CREATE} ${ROWS_READ_QUERY}" | skipped
+diff \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${ON}")") \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${OFF}")") \
+    && echo "OK"
+
 echo "-- s3"
 S3_PATH="${CLICKHOUSE_DATABASE}/05871_top_k_block_dependent_defaults.parquet"
 ${CLICKHOUSE_CLIENT} --query "

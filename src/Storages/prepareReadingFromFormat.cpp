@@ -296,7 +296,10 @@ ReadFromFormatInfo prepareReadingFromFormat(
                 continue;
             auto it = hive_parameters.hive_partition_columns_to_read_from_file_path_map.find(name);
             if (it == hive_parameters.hive_partition_columns_to_read_from_file_path_map.end())
+            {
                 unread_columns_read_by_defaults.insert(name);
+                info.unread_inputs_of_defaults.insert(input);
+            }
             else if (!info.hive_partition_columns_read_by_defaults.contains(name))
                 info.hive_partition_columns_read_by_defaults.emplace_back(name, it->second);
         }
@@ -523,6 +526,7 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     /// to the chunk and selecting a hive column while filtering a real one fails.
     new_info.hive_partition_columns_to_read_from_file_path = info.hive_partition_columns_to_read_from_file_path;
     new_info.hive_partition_columns_read_by_defaults = info.hive_partition_columns_read_by_defaults;
+    new_info.unread_inputs_of_defaults = info.unread_inputs_of_defaults;
     for (const auto & column_from_file_path : new_info.hive_partition_columns_to_read_from_file_path)
         new_info.source_header.insert({column_from_file_path.type->createColumn(), column_from_file_path.type, column_from_file_path.name});
 
@@ -626,6 +630,16 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
     {
         if (!column.default_desc.expression)
             continue;
+
+        /// A default over an unread column cannot be computed from the block.
+        if (!unread_inputs_of_defaults.empty())
+        {
+            RequiredSourceColumnsVisitor::Data columns_context;
+            auto expression = column.default_desc.expression->clone();
+            RequiredSourceColumnsVisitor(columns_context).visit(expression);
+            if (std::ranges::any_of(columns_context.requiredColumns(), [&](const String & input) { return unread_inputs_of_defaults.contains(input); }))
+                continue;
+        }
 
         Block available;
         for (const auto & physical_column : physical_columns)
