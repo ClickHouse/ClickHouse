@@ -28,7 +28,7 @@ AnthropicProvider::AnthropicProvider(const String & endpoint_, const String & ap
     /// Currently support only a single API version
     if (api_version != DEFAULT_ANTHROPIC_API_VERSION)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
-            "Unsupported Anthropic API version '{}'. Supported: '{}'", api_version, DEFAULT_ANTHROPIC_API_VERSION);
+            "Unsupported Anthropic API version. Supported: '{}'", DEFAULT_ANTHROPIC_API_VERSION);
 }
 
 HTTPHeaderEntries AnthropicProvider::getHeaders() const
