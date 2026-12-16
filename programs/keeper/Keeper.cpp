@@ -27,6 +27,7 @@
 #include <base/Numa.h>
 #include <Poco/Net/NetException.h>
 #include <Poco/Net/TCPServerParams.h>
+#include <Poco/Net/TCPServer.h>
 #include <Poco/Util/HelpFormatter.h>
 #include <Poco/Environment.h>
 #include <sys/stat.h>
@@ -422,7 +423,7 @@ try
     /// Don't want to use DNS cache
     DNSResolver::instance().setDisableCacheFlag();
 
-    TCPServerThreadPool server_pool(config().getUInt("max_connections", 1024));
+    Poco::ThreadPool server_pool(3, config().getUInt("max_connections", 1024));
     std::mutex servers_lock;
     auto servers = std::make_shared<std::vector<ProtocolServerAdapter>>();
 
@@ -498,7 +499,6 @@ try
 
             Poco::Net::TCPServerParams::Ptr tcp_params = new Poco::Net::TCPServerParams;
             tcp_params->setNoDelay(tcp_nodelay);
-            tcp_params->setMaxQueued(config().getUInt("listen_backlog", 64));
 
             servers->emplace_back(
                 listen_host,
@@ -522,7 +522,6 @@ try
 
             Poco::Net::TCPServerParams::Ptr tcp_params = new Poco::Net::TCPServerParams;
             tcp_params->setNoDelay(tcp_nodelay);
-            tcp_params->setMaxQueued(config().getUInt("listen_backlog", 64));
 
             servers->emplace_back(
                 listen_host,
@@ -545,7 +544,6 @@ try
         Poco::Net::HTTPServerParams::Ptr http_params = new Poco::Net::HTTPServerParams;
         http_params->setTimeout(http_context->getReceiveTimeout());
         http_params->setKeepAliveTimeout(keep_alive_timeout);
-        http_params->setMaxQueued(config.getUInt("listen_backlog", 64));
 
         /// Prometheus (if defined and not setup yet with http_port)
         port_name = "prometheus.port";
@@ -638,6 +636,14 @@ try
             });
         }
     }
+
+    for (auto & server : *servers)
+    {
+        server.start();
+        LOG_INFO(log, "Listening for {}", server.getDescription());
+    }
+
+    async_metrics.start();
 
     Coordination::EventPtr unused_event = std::make_shared<Poco::Event>();
 
@@ -741,7 +747,7 @@ try
         global_context->shutdownKeeperDispatcherAfterConnectionsFinish(keeper_tcp_connections == 0);
 
         /// Wait server pool to avoid use-after-free of destroyed context in the handlers
-        server_pool.wait();
+        server_pool.joinAll();
 
         LOG_DEBUG(log, "Destroyed global context.");
 
@@ -752,18 +758,8 @@ try
         }
     });
 
-    for (auto & server : *servers)
-    {
-        server.start();
-        LOG_INFO(log, "Listening for {}", server.getDescription());
-    }
 
     buildLoggers(config(), logger());
-
-    /// Start the metrics only after the loggers are rebuilt: `buildLoggers` replaces the log channel and registers its
-    /// queues, and the metrics read them.
-    async_metrics.start();
-
     main_config_reloader->start();
 
     std::optional<CgroupsMemoryUsageObserver> cgroups_memory_usage_observer;

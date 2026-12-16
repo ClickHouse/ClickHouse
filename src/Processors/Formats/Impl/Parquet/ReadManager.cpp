@@ -4,7 +4,6 @@
 #include <Common/Logger.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <Common/ProfileEvents.h>
-#include <Common/UniqueLock.h>
 #include <Columns/ColumnsCommon.h>
 #include <Formats/FormatFilterInfo.h>
 #include <Formats/FormatParserSharedResources.h>
@@ -116,29 +115,26 @@ void ReadManager::init(
         stages[i].schedulable_row_groups.resize(num_row_groups);
         stages[i].row_group_tasks_to_schedule.resize(num_row_groups);
     }
-    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or read the data of
-    /// no column (all columns are in the columns cache or skipped with PREWHERE), so it is off if every row group is such
-    /// or no column is read. It is also off for page cache reads: the cells they read are not counted by the read-ahead bound.
+    /// Read-ahead starts nothing for row groups that are not processed, have an offset-index column or have all columns in
+    /// the columns cache, so it is off if every row group is such or no column is read. It is also off for page cache
+    /// reads: the cells they read are not counted by the read-ahead bound.
     column_data_read_ahead = reader.options.is_remote_fs && reader.prefetcher.readsInBackground()
         && !reader.prefetcher.readsThroughPageCache() && !reader.primitive_columns.empty()
-        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [&](const RowGroup & row_group)
+        && std::any_of(reader.row_groups.begin(), reader.row_groups.end(), [](const RowGroup & row_group)
             {
-                if (!row_group.need_to_process
-                    || std::any_of(row_group.columns.begin(), row_group.columns.end(),
-                        [](const ColumnChunk & column) { return column.offset_index_prefetch || !column.offset_index.page_locations.empty(); }))
-                    return false;
-                for (size_t i = 0; i < row_group.columns.size(); ++i)
-                    if (!row_group.columns[i].served_from_cache && !reader.isSkippedWithFilter(row_group, i))
-                        return true;
-                return false;
+                return row_group.need_to_process
+                    && std::none_of(row_group.columns.begin(), row_group.columns.end(),
+                        [](const ColumnChunk & column) { return static_cast<bool>(column.offset_index_prefetch); })
+                    && std::any_of(row_group.columns.begin(), row_group.columns.end(),
+                        [](const ColumnChunk & column) { return !column.served_from_cache; });
             });
     column_data_read_ahead_row_groups.resize(num_row_groups);
     column_data_read_ahead_run_slots.assign(num_row_groups, 0);
 
     /// Distribute memory budget among stages.
     /// The distribution is static to make sure no stage gets starved if others eat all the memory.
-    /// E.g. if the budget was shared among all stages, the stages before ColumnData could run far ahead and eat
-    /// all memory, and ColumnData would only make progress through the privileged row group (see is_privileged_task).
+    /// E.g. if the budget was shared among all stages, maybe PrewhereData could run far ahead and
+    /// The distribution is static to make sure no stage gets starved if others eat all the memory.
     double sum = 0;
     stages[size_t(ReadStage::NotStarted)].memory_target_fraction = 0;
     stages[size_t(ReadStage::Deliver)].memory_target_fraction = 0;
@@ -518,12 +514,9 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
             /// Formed from the columns cache instead, see `Reader::getOrFormOutputColumn`.
             if (c.served_from_cache)
                 continue;
-            /// Its step is not run in this row group, see `RowGroup::filter_passes_all_rows`.
-            if (reader.isSkippedWithFilter(row_group, i))
-                continue;
             if (is_offset_index)
             {
-                if ((c.offset_index_prefetch || c.locate_pages_from_headers) && c.offset_index.page_locations.empty())
+                if (c.offset_index_prefetch && c.offset_index.page_locations.empty())
                 {
                     LOG_TEST(getLog(), "addTasksToReadColumns: added OffsetIndex: i={} step_idx={} row_group_idx={} row_subgroup_idx={}", i, step_idx, row_group_idx, row_subgroup_idx);
 
@@ -562,27 +555,6 @@ void ReadManager::addTasksToReadColumns(size_t row_group_idx, size_t row_subgrou
                     .row_group_idx = row_group_idx,
                     .row_subgroup_idx = row_subgroup_idx,
                     .column_idx = i});
-            }
-        }
-
-        /// A column served from the columns cache has nothing to decode, but the rows of the subgroup are copied
-        /// out of the cached chunk unless the subgroup is the whole chunk, see `Reader::getOrFormOutputColumn`.
-        /// In the main step each such column gets a task, so the copies are made by the parsing threads, like the
-        /// decoding of the columns read from the file. Otherwise they are made on delivery, by the one thread that
-        /// reads from the format: a file of many columns that is wholly in the cache was read by one thread, and
-        /// took longer than decoding it by all of them. By the main step every filter is applied, so the tasks copy
-        /// the same rows as the delivery would.
-        if (!is_offset_index && step_idx == 0)
-        {
-            for (size_t idx = 0; idx < reader.sample_block->columns(); ++idx)
-            {
-                if (reader.copiesOutputColumnFromColumnsCache(row_group, row_subgroup, idx))
-                    add_tasks.push_back(Task {
-                        .stage = ReadStage::ColumnData,
-                        .step_idx = step_idx,
-                        .row_group_idx = row_group_idx,
-                        .row_subgroup_idx = row_subgroup_idx,
-                        .cached_idx_in_output_block = idx});
             }
         }
 
@@ -870,11 +842,6 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
         size_t i = first_incomplete_row_group.load();
         if (row_group_idx != i)
             return false;
-        /// Stages before `ColumnData` handle the whole row group at once. The first incomplete row group
-        /// must be able to pass them even when a later row group holds the stage's memory, otherwise
-        /// it waits for that memory while the later row group waits for it to be delivered.
-        if (stage_idx < ReadStage::ColumnData)
-            return true;
         const RowGroup & row_group = reader.row_groups[row_group_idx];
         /// Must check stage first so that read_ptr is meaningful (we start advancing it in finishRowSubgroupStage).
         /// Using acquire ordering to synchronize with the release (seq_cst) store in `finishRowGroupStage`.
@@ -940,8 +907,7 @@ void ReadManager::scheduleTasksIfNeeded(ReadStage stage_idx)
                   magic_enum::enum_name(stage_idx), tasks.size(), std::min(tasks.size(), limits.parsing_threads) + 1);
 
         /// Group tiny tasks into batches to reduce scheduling overhead.
-        /// Batching also caps the number of jobs per stage and sets the ColumnData read-ahead depth.
-        /// Removing it was faster on big local reads but slower with many tiny tasks and on object storage.
+        /// TODO [parquet]: Try removing this (along with cost_estimate_bytes field).
         VectorWithMemoryTracking<std::function<void()>> funcs;
         funcs.reserve(std::min(tasks.size(), limits.parsing_threads) + 1);
         size_t bytes_per_batch = size_t(diff.by_stage[size_t(stage_idx)]) / limits.parsing_threads;
@@ -1002,9 +968,7 @@ void ReadManager::readAheadColumnData()
     size_t depth = parser_shared_resources->getIOThreadsPerReader();
     Stage & stage = stages[size_t(ReadStage::ColumnData)];
     auto limits = SharedResourcesExt::getLimitsPerReader(*parser_shared_resources, stage.memory_target_fraction);
-    /// When decoding uses up the share, keep one more row group ahead if its read is small and admission would not merge it with others.
-    bool only_small_reads = depth <= limits.parsing_threads;
-    if (only_small_reads && parser_shared_resources->max_io_threads <= 1)
+    if (depth <= limits.parsing_threads)
         return;
 
     size_t budget = limits.memory_high_watermark;
@@ -1021,8 +985,6 @@ void ReadManager::readAheadColumnData()
     auto depth_is_full = [&]
     {
         size_t read_ahead_slots = column_data_read_ahead_count.load(std::memory_order_acquire);
-        if (only_small_reads)
-            return read_ahead_slots >= 1;
         return stage.batches_in_progress.load(std::memory_order_relaxed) + read_ahead_slots >= depth;
     };
 
@@ -1044,13 +1006,8 @@ void ReadManager::readAheadColumnData()
         size_t memory_usage = used_memory();
         if (memory_usage >= budget)
             return false;
-        if (only_small_reads && !reader.prefetcher.readsSeparately(run_prefetches))
-            return false;
 
-        size_t limit = budget - memory_usage;
-        if (only_small_reads)
-            limit = std::min(limit, reader.options.min_bytes_for_seek);
-        auto charged = reader.prefetcher.startPrefetchWithinLimit(run_prefetches, &diff, limit, &created_tasks);
+        auto charged = reader.prefetcher.startPrefetchWithinLimit(run_prefetches, &diff, budget - memory_usage, &created_tasks);
         if (!charged)
             return false;
         if (*charged == 0)
@@ -1119,7 +1076,7 @@ void ReadManager::readAheadColumnData()
         }
 
         auto ranges = reader.prefetcher.getAdjacentRanges(prefetches);
-        if (ranges && (only_small_reads || ranges->end - ranges->begin >= small_row_group_bytes))
+        if (ranges && ranges->end - ranges->begin >= small_row_group_bytes)
             ranges.reset();
         if (!run.empty() && !(ranges && run_ranges && reader.prefetcher.extendsAdjacentRanges(*run_ranges, *ranges) && ranges->end - run_begin <= run_limit)
             && !start_run())
@@ -1188,11 +1145,7 @@ void ReadManager::addColumnDataPrefetches(const Task & task, VectorWithMemoryTra
 MemoryUsageToken ReadManager::reserveOutputColumnMemory(size_t column_idx, const RowGroup & row_group, const RowSubgroup & row_subgroup, MemoryUsageDiff & diff)
 {
     double bytes_per_row = reader.estimateColumnMemoryBytesPerRow(row_group.columns.at(column_idx), row_group, reader.primitive_columns.at(column_idx));
-    return reserveEstimatedMemory(bytes_per_row * static_cast<double>(row_subgroup.filter.rows_pass), diff);
-}
-
-MemoryUsageToken ReadManager::reserveEstimatedMemory(double estimate, MemoryUsageDiff & diff) const
-{
+    double estimate = bytes_per_row * static_cast<double>(row_subgroup.filter.rows_pass);
     /// Keeps this batch's signed sum representable whatever the estimate.
     ssize_t headroom = std::max<ssize_t>(0, std::numeric_limits<ssize_t>::max() / 2 - diff.by_stage.at(size_t(diff.cur_stage)));
     size_t max_charge = std::min(reader.memoryEstimateLimit(), size_t(headroom));
@@ -1202,7 +1155,7 @@ MemoryUsageToken ReadManager::reserveEstimatedMemory(double estimate, MemoryUsag
 
 void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDiff & diff, VectorWithMemoryTracking<Task> & out_tasks)
 {
-    LOG_TEST(getLog(), "scheduleTask: schedule task.row_group_idx={}, task.row_subgroup_idx={}, task.stage={}, task.column_idx={}, task.cached_idx_in_output_block={}, task.step_idx={}", task.row_group_idx, task.row_subgroup_idx, static_cast<Int32>(task.stage), task.column_idx, task.cached_idx_in_output_block, task.step_idx);
+    LOG_TEST(getLog(), "scheduleTask: schedule task.row_group_idx={}, task.row_subgroup_idx={}, task.stage={}, task.column_idx={}, task.step_idx={}", task.row_group_idx, task.row_subgroup_idx, static_cast<Int32>(task.stage), task.column_idx, task.step_idx);
 
     /// Kick off prefetches and count estimated memory usage.
     VectorWithMemoryTracking<PrefetchHandle *> prefetches;
@@ -1263,31 +1216,20 @@ void ReadManager::scheduleTask(Task task, bool is_first_in_group, MemoryUsageDif
         if (!row_subgroup.filter.memory)
             row_subgroup.filter.memory = MemoryUsageToken(row_subgroup.filter.rows_total, &diff);
 
-        /// The columns of this step served from the columns cache are not decoded, but forming them
+        /// The columns of this step served from the columns cache have no task, but forming them
         /// can copy their rows (see `Reader::getOrFormOutputColumn`), and the copies are kept until
-        /// the subgroup is delivered. Account for them as for the columns that are decoded, but by the
-        /// size of the rows in the cached chunk instead of the metadata of the file. The metadata can
-        /// tell far too little (dictionary-encoded strings without size statistics: the dictionary of
-        /// a cached column is not read), and the copies of the main step are made by tasks, ahead of
-        /// the delivery: this memory is what bounds how many subgroups are copied in advance.
+        /// the subgroup is delivered. Account for them as for the columns that are decoded.
         if (!row_group.cached_columns.empty() && row_subgroup.filter.rows_pass > 0)
         {
-            for (size_t idx = 0; idx < row_group.cached_columns.size(); ++idx)
+            for (size_t i = 0; i < reader.primitive_columns.size(); ++i)
             {
-                if (row_group.cached_columns[idx].empty())
+                const ColumnChunk & column = row_group.columns.at(i);
+                if (!column.served_from_cache || reader.primitive_columns[i].first_step_to_calculate != task.step_idx)
                     continue;
-                /// The whole column is accounted on its first primitive column that this step reads.
-                const auto & info = reader.output_columns.at(reader.sample_block_to_output_columns_idx.at(idx).value());
-                for (size_t i = info.primitive_start; i < info.primitive_end; ++i)
-                {
-                    if (reader.primitive_columns[i].first_step_to_calculate != task.step_idx)
-                        continue;
-                    ColumnSubchunk & subchunk = row_subgroup.columns.at(i);
-                    if (!subchunk.column_and_offsets_memory)
-                        subchunk.column_and_offsets_memory = reserveEstimatedMemory(
-                            reader.estimateCachedColumnMemoryBytes(row_group, row_subgroup, idx), diff);
-                    break;
-                }
+                ColumnSubchunk & subchunk = row_subgroup.columns.at(i);
+                if (subchunk.column_and_offsets_memory)
+                    continue;
+                subchunk.column_and_offsets_memory = reserveOutputColumnMemory(i, row_group, row_subgroup, diff);
             }
         }
     }
@@ -1309,7 +1251,6 @@ void ReadManager::runBatchOfTasks(const VectorWithMemoryTracking<Task> & tasks) 
 {
     ReadStage stage = tasks.at(0).stage;
     size_t column_idx = UINT64_MAX;
-    size_t cached_idx_in_output_block = UINT64_MAX;
 
     std::exception_ptr exc;
     try
@@ -1319,7 +1260,6 @@ void ReadManager::runBatchOfTasks(const VectorWithMemoryTracking<Task> & tasks) 
         {
             chassert(tasks[i].stage == stage);
             column_idx = tasks[i].column_idx;
-            cached_idx_in_output_block = tasks[i].cached_idx_in_output_block;
 
             runTask(tasks[i], i + 1 == tasks.size(), diff);
         }
@@ -1330,8 +1270,6 @@ void ReadManager::runBatchOfTasks(const VectorWithMemoryTracking<Task> & tasks) 
         e.addMessage("read stage: {}", magic_enum::enum_name(stage));
         if (column_idx != UINT64_MAX)
             e.addMessage("column: {}", reader.primitive_columns[column_idx].name);
-        else if (cached_idx_in_output_block != UINT64_MAX)
-            e.addMessage("column: {}", reader.sample_block->getByPosition(cached_idx_in_output_block).name);
         exc = std::current_exception();
     }
     catch (...)
@@ -1383,25 +1321,14 @@ PruningMemoryReservation ReadManager::pruningMemoryReservation(const MemoryUsage
 void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
 {
     RowGroup & row_group = reader.row_groups.at(task.row_group_idx);
-    if (task.cached_idx_in_output_block != UINT64_MAX)
-    {
-        /// The column is kept in the subgroup, and `Reader::formChunk` takes it from there.
-        /// Not copied for a row group that the delivery is going to skip by the threshold of TopN dynamic
-        /// filtering, see `read`. If the delivery does not skip it after all, `Reader::formChunk` makes the copy.
-        RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
-        const bool skipped_by_top_k = reader.format_filter_info && reader.format_filter_info->top_k_filter
-            && reader.topKShouldSkipRowGroup(row_group);
-        if (row_subgroup.filter.rows_pass > 0 && !skipped_by_top_k)
-            reader.getOrFormOutputColumn(row_group, row_subgroup, task.cached_idx_in_output_block);
-    }
-    else if (task.column_idx != UINT64_MAX)
+    if (task.column_idx != UINT64_MAX)
     {
         ColumnChunk & column = row_group.columns.at(task.column_idx);
         const PrimitiveColumnInfo & column_info = reader.primitive_columns.at(task.column_idx);
 
         switch (task.stage)
         {
-            case ReadStage::BloomFilterHeader:
+            case ReadStage::BloomFilterHeader: /// TODO [parquet]: do all columns in one task
                 reader.processBloomFilterHeader(column, column_info);
                 column.bloom_filter_header_prefetch.reset(&diff);
                 break;
@@ -1433,19 +1360,14 @@ void ReadManager::runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff)
                 }
                 break;
             case ReadStage::ColumnIndexAndOffsetIndex:
-                if (column.offset_index_prefetch)
-                    reader.decodeOffsetIndex(column, column_info, row_group);
+                reader.decodeOffsetIndex(column, row_group);
                 column.offset_index_prefetch.reset(&diff);
                 if (column.use_column_index)
                     reader.applyColumnIndex(column, column_info, row_group);
                 column.column_index_prefetch.reset(&diff);
                 break;
             case ReadStage::OffsetIndex:
-                if (column.offset_index_prefetch)
-                    reader.decodeOffsetIndex(column, column_info, row_group);
-                /// Not for a row subgroup whose rows were all filtered out: a later one may need the pages.
-                else if (row_group.subgroups.at(task.row_subgroup_idx).filter.rows_pass > 0)
-                    reader.locatePagesFromHeaders(column, row_group, column_info);
+                reader.decodeOffsetIndex(column, row_group);
                 column.offset_index_prefetch.reset(&diff);
                 break;
             case ReadStage::ColumnData:
@@ -1538,9 +1460,9 @@ void ReadManager::clearColumnChunk(ColumnChunk & column, MemoryUsageDiff & diff)
 void ReadManager::clearRowSubgroup(RowSubgroup & row_subgroup, MemoryUsageDiff & diff)
 {
     row_subgroup.filter.clear(&diff);
+    row_subgroup.output.clear();
     for (ColumnSubchunk & col : row_subgroup.columns)
         col.column_and_offsets_memory.reset(&diff);
-    row_subgroup.freeStorage();
 }
 
 std::string ReadManager::collectDeadlockDiagnostics()
@@ -1615,7 +1537,7 @@ ReadManager::ReadResult ReadManager::read()
     while (true)
     {
         {
-            UniqueLock lock(delivery_mutex);
+            std::unique_lock lock(delivery_mutex);
 
             while (true)
             {
@@ -1702,7 +1624,7 @@ ReadManager::ReadResult ReadManager::read()
                 else
                 {
                     /// Wait for progress. Re-check parsing_runner.isIdle() every few seconds.
-                    delivery_cv.wait_for(lock.getUnderlyingLock(), std::chrono::seconds(10));
+                    delivery_cv.wait_for(lock, std::chrono::seconds(10));
                 }
             }
         }
@@ -1726,7 +1648,13 @@ ReadManager::ReadResult ReadManager::read()
     RowGroup & row_group = reader.row_groups.at(task.row_group_idx);
     RowSubgroup & row_subgroup = row_group.subgroups.at(task.row_subgroup_idx);
     chassert(row_subgroup.stage == ReadStage::Deliver);
-    Chunk chunk = reader.formChunk(row_group, row_subgroup);
+    Columns output_columns(reader.sample_block->columns());
+    for (size_t i = 0; i < output_columns.size(); ++i)
+    {
+        output_columns[i] = std::move(reader.getOrFormOutputColumn(row_group, row_subgroup, i));
+        output_columns[i] = output_columns[i]->convertToFullColumnIfReplicated();
+    }
+    Chunk chunk(std::move(output_columns), row_subgroup.filter.rows_pass);
     if (reader.top_k_best_value_column_pos)
         reader.updateTopKBestValue(row_group, *chunk.getColumns()[*reader.top_k_best_value_column_pos]);
     BlockMissingValues block_missing_values = std::move(row_subgroup.block_missing_values);
@@ -1764,7 +1692,14 @@ ReadManager::ReadResult ReadManager::read()
     ///       ISource::progress()/addTotalRowsApprox instead.
     ///       For (4) and (5), either add things to struct Progress or make progress bar use
     ///       ProfileEvents instead of Progress.
-    size_t virtual_bytes_read = reader.approxBytesRead(row_group, row_subgroup.filter.rows_total);
+    /// Sum compressed sizes of the column chunks that the query reads. Using
+    /// `row_group.meta->total_compressed_size` here would inflate `read_bytes` by
+    /// `total_columns / selected_columns`.
+    size_t selected_columns_compressed_bytes = 0;
+    for (const auto & primitive_column : reader.primitive_columns)
+        selected_columns_compressed_bytes += size_t(
+            reader.getColumnChunk(row_group.row_group_idx, primitive_column.column_idx).meta_data.total_compressed_size);
+    size_t virtual_bytes_read = selected_columns_compressed_bytes * row_subgroup.filter.rows_total / std::max(size_t(1), size_t(row_group.meta->num_rows));
 
     /// This updates `memory_usage` of previous stages, which may allow more tasks to be scheduled.
     MemoryUsageDiff diff(ReadStage::Deliver);

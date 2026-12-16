@@ -4,8 +4,6 @@
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/SharedMutex.h>
 
-#include <queue>
-
 namespace DB::Parquet
 {
 
@@ -95,9 +93,6 @@ private:
         size_t row_subgroup_idx = UINT64_MAX;
         size_t column_idx = UINT64_MAX;
         size_t cost_estimate_bytes = 0;
-        /// For a task that forms a column served from the columns cache, see `addTasksToReadColumns`: the index
-        /// of the column in the output block. Such a task has no `column_idx`.
-        size_t cached_idx_in_output_block = UINT64_MAX;
 
         struct Comparator
         {
@@ -108,15 +103,6 @@ private:
         };
     };
 
-    /// A stage schedules its tasks in two steps:
-    ///  1. When a row group or row subgroup reaches the stage, `setTasksToSchedule` stores its tasks in
-    ///     `row_group_tasks_to_schedule`. Nothing is prefetched or charged for them yet, except by `readAheadColumnData`.
-    ///  2. `scheduleTasksIfNeeded` takes stored tasks in row group order while the stage is within its share of the
-    ///     reader's limits (see `is_privileged_task` for the exception). It starts their prefetches, charges the
-    ///     prefetched bytes (and the estimated output of `ColumnData`) to `memory_usage`, and queues the tasks in the
-    ///     thread pool. Below the low watermark it does so even when all the stage's threads are busy.
-    /// So with background reads (`Prefetcher::readsInBackground`), data is read ahead of decoding as far as the stage's
-    /// memory share allows, instead of when a thread picks the task up. The shares are per stage, see `MemoryUsageDiff`.
     struct Stage
     {
         std::atomic<size_t> memory_usage {0};
@@ -143,9 +129,9 @@ private:
     std::atomic<size_t> first_incomplete_row_group {0};
 
     std::mutex delivery_mutex;
-    std::priority_queue<Task, VectorWithMemoryTracking<Task>, Task::Comparator> delivery_queue TSA_GUARDED_BY(delivery_mutex);
+    std::priority_queue<Task, VectorWithMemoryTracking<Task>, Task::Comparator> delivery_queue;
     std::condition_variable delivery_cv;
-    std::exception_ptr exception TSA_GUARDED_BY(delivery_mutex);
+    std::exception_ptr exception;
     RowGroupSelection row_groups_to_read;
 
     /// Used when `reader.row_groups_ordered_by_top_k`, see admitTopKRowGroups.
@@ -153,10 +139,10 @@ private:
     {
         size_t min_outstanding = 1;
         std::mutex mutex;
-        size_t next_row_group TSA_GUARDED_BY(mutex) = 0;
+        size_t next_row_group = 0;
         /// Admitted row groups that are not fully read yet.
-        size_t outstanding TSA_GUARDED_BY(mutex) = 0;
-        size_t admitted TSA_GUARDED_BY(mutex) = 0;
+        size_t outstanding = 0;
+        size_t admitted = 0;
     };
     TopKAdmission top_k_admission;
 
@@ -175,8 +161,6 @@ private:
     void scheduleTask(Task task, bool is_first_in_group, MemoryUsageDiff & diff, VectorWithMemoryTracking<Task> & out_tasks);
     /// The estimated memory of the output of the primitive column `column_idx` in the row subgroup.
     MemoryUsageToken reserveOutputColumnMemory(size_t column_idx, const RowGroup & row_group, const RowSubgroup & row_subgroup, MemoryUsageDiff & diff);
-    /// Charges an estimate of memory to the stage of `diff`, bounded by `Reader::memoryEstimateLimit`.
-    MemoryUsageToken reserveEstimatedMemory(double estimate, MemoryUsageDiff & diff) const;
     void runTask(Task task, bool last_in_batch, MemoryUsageDiff & diff);
     /// A live reservation handle on the memory the dictionary-filter pruning path may still use: the
     /// reader's memory high watermark minus what the `Dictionary` stage already holds (the decoded
