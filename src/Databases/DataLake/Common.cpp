@@ -14,8 +14,12 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 
+#include <IO/CompressionMethod.h>
+#include <Parsers/ASTLiteral.h>
+
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/SchemaProcessor.h>
+#include <Storages/ObjectStorage/S3/S3PositionalArguments.h>
 
 #include <Common/checkStackSize.h>
 
@@ -244,6 +248,31 @@ std::pair<std::string, std::string> parseTableName(const std::string & name)
     if (!result)
         throw DB::Exception(DB::ErrorCodes::BAD_ARGUMENTS, "Table cannot have empty namespace: {}", name);
     return *result;
+}
+
+void rewriteS3CredentialArguments(DB::ASTs & engine_args)
+{
+    if (engine_args.size() != 3)
+        return;
+    const auto * user = engine_args[1]->as<DB::ASTLiteral>();
+    const auto * password = engine_args[2]->as<DB::ASTLiteral>();
+    if (!user || !password || user->value.getType() != DB::Field::Types::String || password->value.getType() != DB::Field::Types::String)
+        return;
+    String access_key_id = user->value.safeGet<String>();
+    String secret_access_key = password->value.safeGet<String>();
+
+    /// The S3 arguments read `'NOSIGN', format` and `format, compression_method` as such, and these keep working.
+    /// Anything else after `NOSIGN` or a format was meant as the password, which the short form would show.
+    bool keeps_its_meaning;
+    if (DB::isS3NoSignArgument(access_key_id))
+        keeps_its_meaning = DB::isS3FormatArgument(secret_access_key);
+    else
+        keeps_its_meaning = !DB::isS3FormatArgument(access_key_id) || DB::isKnownCompressionMethodHint(secret_access_key);
+    if (keeps_its_meaning)
+        return;
+
+    engine_args.resize(1);
+    DB::addS3CredentialArguments(engine_args, access_key_id, secret_access_key, /* session_token= */ "", /* with_structure= */ false);
 }
 
 }

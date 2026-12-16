@@ -2,6 +2,7 @@
 
 #include <Core/NamesAndTypes.h>
 #include <Core/Types.h>
+#include <Parsers/IAST_fwd.h>
 #include <Poco/Dynamic/Var.h>
 
 #include <optional>
@@ -27,5 +28,8 @@ String icebergTypeToGlueType(const Poco::Dynamic::Var & type);
 std::pair<std::string, std::string> parseTableName(const std::string & name);
 
 std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name);
+
+/// Rewrites the table arguments `url, user, password` of a database with `DB::addS3CredentialArguments` when the short form misreads them.
+void rewriteS3CredentialArguments(DB::ASTs & engine_args);
 
 }

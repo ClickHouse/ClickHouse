@@ -1,0 +1,19 @@
+-- a format name as the user
+ENGINE = Iceberg('http://127.0.0.1:<port>/bucket/ns/t/', 'Parquet', '[HIDDEN]', '[HIDDEN]', 'auto', 'auto')
+secret shown: 0
+access key ids: Parquet 
+-- an ordinary user
+ENGINE = Iceberg('http://127.0.0.1:<port>/bucket/ns/t/', 'key_id', '[HIDDEN]')
+secret shown: 0
+access key ids: key_id 
+-- an unsigned format, which is not a credential
+ENGINE = Iceberg('http://127.0.0.1:<port>/bucket/ns/t/', 'NOSIGN', 'Parquet')
+secret shown: 0
+access key ids: <unsigned> 
+-- a format name in the settings
+ENGINE = Iceberg('http://127.0.0.1:<port>/bucket/ns/t/')
+secret shown: 0
+access key ids: Parquet 
+-- an S3 database with a format name as the user
+secret shown: 0
+access key ids: Parquet 

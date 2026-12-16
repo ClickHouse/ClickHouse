@@ -971,6 +971,7 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     ASTStorage * storage = table_engine_definition_ast->as<ASTStorage>();
     if (storage->engine->arguments)
         result.args = storage->engine->arguments->children;
+    DataLake::rewriteS3CredentialArguments(result.args);
 
     if (table_metadata.hasLocation())
     {
@@ -2252,6 +2253,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
             storage_engine_arguments->children.emplace_back();
 
         storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
+        DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
     }
     else
     {
@@ -2398,6 +2400,10 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         {
             engine_func->arguments = make_intrusive<ASTExpressionList>();
         }
+        /// The tables read the evaluated arguments, so that a credential cannot read differently in a later query.
+        engine_func->arguments->children.clear();
+        for (const auto & engine_arg : engine_args)
+            engine_func->arguments->children.push_back(engine_arg->clone());
 
         switch (catalog_type)
         {
