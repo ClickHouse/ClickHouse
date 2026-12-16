@@ -4,6 +4,7 @@
 
 #include <Common/CurrentMemoryTracker.h>
 #include <Common/CurrentThread.h>
+#include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/FiberLocal.h>
 #include <Common/MemoryTrackerSwitcher.h>
@@ -22,6 +23,11 @@
 #include <functional>
 #include <memory>
 #include <utility>
+
+namespace DB::ErrorCodes
+{
+extern const int SYSTEM_ERROR;
+}
 
 namespace Silk
 {
@@ -128,7 +134,8 @@ void initialize(uint32_t fiber_stack_size, int log_level)
         .accountMemoryMapped = &onMemoryMapped,
         .accountMemoryUnmapped = &onMemoryUnmapped,
     };
-    silk::FiberScheduler::initialize(&options);
+    if (const int r = silk::FiberScheduler::initialize(&options))
+        DB::ErrnoException::throwWithErrno(DB::ErrorCodes::SYSTEM_ERROR, r, "Cannot initialize the silk fiber scheduler");
 
     fiber_scheduler_initialized.store(true, std::memory_order_release);
 }

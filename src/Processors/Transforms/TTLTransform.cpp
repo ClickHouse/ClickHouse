@@ -72,7 +72,7 @@ static std::pair<ExpressionActionsPtr, String> buildDefaultExpression(
 
     /// The analyzer resolves the expression against a table of the header's columns, which cannot be empty.
     if (header.columns() == 0)
-        header.insert({ColumnUInt8::create(), std::make_shared<DataTypeUInt8>(), name_outside_columns("_dummy")});
+        header.insert({ColumnUInt8::create(), make_intrusive<DataTypeUInt8>(), name_outside_columns("_dummy")});
 
     auto context = Context::createCopy(storage_context);
     enableAllExperimentalSettings(context);
@@ -154,6 +154,12 @@ VectorWithMemoryTracking<VectorWithMemoryTracking<TTLTransform::DependentMateria
     /// reading it get the value they already have, and dropping it here does not make them stale.
     NameSet unrecomputable_columns = columns_to_leave_alone;
     unrecomputable_columns.merge(metadata_snapshot->getStorageColumnsRequiredForKeys());
+
+    /// The arrays of a `Nested` column share their sizes, which recomputing one of them could change.
+    if ((*storage.getSettings())[MergeTreeSetting::share_nested_offsets])
+        for (const auto & column : storage_columns)
+            if (isArray(column.type) && !Nested::splitName(column.name).second.empty())
+                unrecomputable_columns.insert(column.name);
 
     VectorWithMemoryTracking<VectorWithMemoryTracking<DependentMaterializedColumn>> levels(number_of_levels);
     for (const auto & column : storage_columns)
@@ -455,7 +461,7 @@ void TTLTransform::consume(Chunk chunk)
     {
         auto positions = ColumnUInt32::create(num_input_rows);
         iota(positions->getData().data(), num_input_rows, UInt32(0));
-        block.insert(ColumnWithTypeAndName(std::move(positions), std::make_shared<DataTypeUInt32>(), ttl_row_position_column_name));
+        block.insert(ColumnWithTypeAndName(std::move(positions), make_intrusive<DataTypeUInt32>(), ttl_row_position_column_name));
     }
 
     executeAlgorithms(block);

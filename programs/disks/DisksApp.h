@@ -64,7 +64,7 @@ private:
     std::vector<String> getEmptyCompletion(String command_name) const;
 
     void runInteractive();
-    void runInteractiveReplxx();
+    void runInteractiveLineReader();
     void runInteractiveTestMode();
 
     String getDefaultConfigFileName();
