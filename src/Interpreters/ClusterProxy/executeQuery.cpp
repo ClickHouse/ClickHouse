@@ -1258,7 +1258,7 @@ void executeQueryWithParallelReplicas(
             /// A null plan means the coordinated read could not be marked in it, or that it cannot be shipped; fall back
             /// to sending the query text, which every replica plans for itself (see `createRemotePlanForParallelReplicas`).
             if (remote_query_plan)
-                remote_query_plan->ensureSerialized(DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+                remote_query_plan->ensureSerialized();
         }
 
         /// The subquery carries its own SETTINGS (shipped to remote replicas via the AST). Pass its
