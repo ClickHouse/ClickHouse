@@ -1,17 +1,13 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <DataTypes/Serializations/SerializationString.h>
 #include <Formats/FormatSettings.h>
-#include <Columns/ColumnString.h>
 #include <Columns/ColumnsNumber.h>
 #include <IO/WriteBufferFromString.h>
 #include <Common/UTF8Helpers.h>
 #include <Common/assert_cast.h>
-#include <Common/typeid_cast.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
-#include <base/defines.h>
 
 
 namespace DB
@@ -30,7 +26,7 @@ namespace ErrorCodes
   * In fact it calculate the number of Unicode code points.
   * It does not support zero width and full width characters, combining characters, etc.
   */
-class FunctionVisibleWidth final : public IFunction
+class FunctionVisibleWidth : public IFunction
 {
 private:
     UInt64 behavior;
@@ -44,93 +40,62 @@ public:
 
     explicit FunctionVisibleWidth(ContextPtr context) { behavior = context->getSettingsRef()[Setting::function_visible_width_behavior]; }
 
-    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
-    [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
+    bool useDefaultImplementationForNulls() const override { return false; }
+    ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t /*number_of_arguments*/) const override { return {0}; }
 
-    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
     /// Get the name of the function.
-    [[nodiscard]] String getName() const override
+    String getName() const override
     {
         return name;
     }
 
-    /// The setting decides the width for the same arguments, see `IFunctionBase::updateHash`.
-    void updateHash(SipHash & hash) const override { hash.update(behavior); }
-
-    [[nodiscard]] size_t getNumberOfArguments() const override
+    size_t getNumberOfArguments() const override
     {
         return 1;
     }
 
-    [[nodiscard]] String getSignatureString() const override
+    DataTypePtr getReturnTypeImpl(const DataTypes & /*arguments*/) const override
     {
-        return "(Any) -> UInt64";
+        return std::make_shared<DataTypeUInt64>();
     }
 
-    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
+    bool useDefaultImplementationForConstants() const override { return true; }
 
     /// Execute the function on the columns.
-    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto & src = arguments[0];
-        auto serialization = src.type->getDefaultSerialization();
-
-        /// The text form of a `String` is the value itself.
-        if (const auto * col_string = typeid_cast<const ColumnString *>(src.column.get());
-            col_string && typeid_cast<const SerializationString *>(serialization.get()))
-        {
-            if (behavior == 0)
-                return executeString<false>(*col_string, input_rows_count);
-            if (behavior == 1)
-                return executeString<true>(*col_string, input_rows_count);
-        }
 
         auto res_col = ColumnUInt64::create(input_rows_count);
         auto & res_data = assert_cast<ColumnUInt64 &>(*res_col).getData();
 
         /// For simplicity reasons, the function is implemented by serializing into temporary buffer.
 
-        WriteBufferFromOwnString out;
+        String tmp;
         FormatSettings format_settings;
+        auto serialization = src.type->getDefaultSerialization();
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            out.restart();
-            serialization->serializeText(*src.column, i, out, format_settings);
-            const std::string_view text = out.stringView();
+            {
+                WriteBufferFromString out(tmp);
+                serialization->serializeText(*src.column, i, out, format_settings);
+            }
 
             switch (behavior)
             {
                 case 0:
-                    res_data[i] = UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(text.data()), text.size());
+                    res_data[i] = UTF8::countCodePoints(reinterpret_cast<const UInt8 *>(tmp.data()), tmp.size());
                     break;
                 case 1:
-                    res_data[i] = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(text.data()), text.size());
+                    res_data[i] = UTF8::computeWidth(reinterpret_cast<const UInt8 *>(tmp.data()), tmp.size());
                     break;
                 default:
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported value {} of the `function_visible_width_behavior` setting", behavior);
             }
         }
-        out.finalize();
 
-        return res_col;
-    }
-
-private:
-    template <bool compute_width>
-    [[nodiscard]] static NO_INLINE ColumnPtr executeString(const ColumnString & column, size_t input_rows_count)
-    {
-        auto res_col = ColumnUInt64::create(input_rows_count);
-        auto & res_data = res_col->getData();
-        for (size_t i = 0; i < input_rows_count; ++i)
-        {
-            std::string_view value = column.getDataAt(i);
-            const auto * data = reinterpret_cast<const UInt8 *>(value.data());
-            if constexpr (compute_width)
-                res_data[i] = UTF8::computeWidth(data, value.size());
-            else
-                res_data[i] = UTF8::countCodePoints(data, value.size());
-        }
         return res_col;
     }
 };

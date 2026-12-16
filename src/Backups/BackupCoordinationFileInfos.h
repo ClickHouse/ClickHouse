@@ -3,7 +3,6 @@
 #include <Backups/BackupDataFileNameGeneratorType.h>
 #include <Backups/BackupFileInfo.h>
 
-#include <functional>
 #include <map>
 #include <memory>
 #include <unordered_map>
@@ -27,11 +26,6 @@ public:
         bool plain_backup;
         BackupDataFileNameGeneratorType data_file_name_generator;
         size_t data_file_name_prefix_length;
-
-        /// See BackupSettings::backup_use_packed_format.
-        bool use_packed_format = false;
-        UInt64 pack_size = 0;      /// Size a pack object is filled up to, its front index included; a lone file can exceed it by one index header and entry.
-        UInt64 pack_min_size = 0;  /// Data files with a physical size below this get packed; others stay their own object.
     };
 
     explicit BackupCoordinationFileInfos(const Config & config_)
@@ -43,30 +37,22 @@ public:
     void addFileInfos(BackupFileInfos && file_infos, const String & host_id);
 
     /// Returns file infos for the specified host after preparation.
-    /// Returned by reference; the referenced storage is immutable after prepare() (see addFileInfos()).
-    const BackupFileInfos & getFileInfos(const String & host_id) const;
+    BackupFileInfos getFileInfos(const String & host_id) const;
 
-    /// Iterates the file infos of all hosts in place, without copying them into a vector.
-    void forEachFileInfoForAllHosts(const std::function<void(const BackupFileInfo &)> & callback) const;
+    /// Returns file infos for all hosts after preparation.
+    BackupFileInfos getFileInfosForAllHosts() const;
 
-    /// Returns the number of data files written to the backup, see `IBackup::getNumEntries`.
-    /// For a normal backup that's one data file per distinct size and checksum, excluding empty files and files
-    /// taken from the base backup as a whole. For a plain backup every file is written as is, so that's the number
-    /// of all files, including empty files and the copies written for references.
-    /// A pack counts as one data file and its members as none, see `assignPacks`.
-    size_t getNumEntries() const;
+    /// Returns a file info by data file index (see BackupFileInfo::data_file_index).
+    BackupFileInfo getFileInfoByDataFileIndex(size_t data_file_index) const;
 
-    /// Returns the total size of the data files counted by `getNumEntries`, without the parts taken from
-    /// the base backup, see `IBackup::getSizeOfEntries`.
-    UInt64 getSizeOfEntries() const;
+    /// Returns the number of files after deduplication and excluding empty files.
+    size_t getNumFiles() const;
+
+    /// Returns the total size of files after deduplication and excluding empty files.
+    size_t getTotalSizeOfFiles() const;
 
 private:
     void prepare() const;
-
-    /// Bin-packs representative data files smaller than config.pack_min_size into packs filled up to config.pack_size
-    /// and sets BackupFileInfo::pack_id of them and their duplicates. Runs after dedup and reference resolution.
-    /// Counts each pack as one entry sized as the whole object, in place of its members.
-    void assignPacks() const;
 
     /// before preparation
     const Config config;
@@ -76,8 +62,8 @@ private:
     /// after preparation
     mutable bool prepared = false;
     mutable std::vector<BackupFileInfo *> file_infos_for_all_hosts;
-    mutable size_t num_entries{};
-    mutable UInt64 size_of_entries{};
+    mutable size_t num_files;
+    mutable size_t total_size_of_files;
 };
 
 }
