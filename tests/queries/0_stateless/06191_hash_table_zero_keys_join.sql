@@ -1,5 +1,5 @@
--- The hash tables of hash joins keep the zero key in their buffer like any other key, because a zero mapped value
--- marks their empty cells. Every key below includes 0 (or '').
+-- The hash tables of hash joins keep the zero key in their buffer like any other key and remember its position.
+-- Every key below includes 0 (or ''). The `amac` queries take the AMAC lookup at any table size.
 
 SET join_use_nulls = 0;
 SET query_plan_join_swap_table = 'false';
@@ -55,6 +55,12 @@ SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4
 SELECT 'FULL ALL', 'full_sorting_merge', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k
 SETTINGS join_algorithm = 'full_sorting_merge';
+SELECT 'FULL ALL', 'serial amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', enable_amac_in_hash_join = 'on';
+SELECT 'FULL ALL', 'parallel amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4, enable_amac_in_hash_join = 'on';
 SELECT 'LEFT ANY', 'serial', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l LEFT ANY JOIN r_one_zero_keys AS r ON l.k = r.k
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial';
@@ -64,6 +70,12 @@ SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4
 SELECT 'LEFT ANY', 'full_sorting_merge', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l LEFT ANY JOIN r_one_zero_keys AS r ON l.k = r.k
 SETTINGS join_algorithm = 'full_sorting_merge';
+SELECT 'LEFT ANY', 'serial amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l LEFT ANY JOIN r_one_zero_keys AS r ON l.k = r.k
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', enable_amac_in_hash_join = 'on';
+SELECT 'LEFT ANY', 'parallel amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l LEFT ANY JOIN r_one_zero_keys AS r ON l.k = r.k
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4, enable_amac_in_hash_join = 'on';
 SELECT 'INNER ANY', 'serial', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l INNER ANY JOIN r_one_zero_keys AS r ON l.k = r.k
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial';
@@ -126,6 +138,12 @@ SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial';
 SELECT 'FULL ALL', 'parallel', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND intDiv(l.k, 1000) = intDiv(r.k, 1000)
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4;
+SELECT 'FULL ALL', 'serial amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND intDiv(l.k, 1000) = intDiv(r.k, 1000)
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', enable_amac_in_hash_join = 'on';
+SELECT 'FULL ALL', 'parallel amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND intDiv(l.k, 1000) = intDiv(r.k, 1000)
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4, enable_amac_in_hash_join = 'on';
 SELECT '-- JOIN, String';
 SELECT 'INNER ALL', 'serial', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l INNER ALL JOIN r_all_zero_keys AS r ON if(l.k = 0, '', toString(l.k)) = if(r.k = 0, '', toString(r.k))
@@ -145,6 +163,12 @@ SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial';
 SELECT 'FULL ALL', 'parallel', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON if(l.k = 0, '', toString(l.k)) = if(r.k = 0, '', toString(r.k))
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4;
+SELECT 'FULL ALL', 'serial amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON if(l.k = 0, '', toString(l.k)) = if(r.k = 0, '', toString(r.k))
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', enable_amac_in_hash_join = 'on';
+SELECT 'FULL ALL', 'parallel amac', count(), sum(intDiv(l.k, 1000)), sum(r.v)
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON if(l.k = 0, '', toString(l.k)) = if(r.k = 0, '', toString(r.k))
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4, enable_amac_in_hash_join = 'on';
 
 DROP TABLE IF EXISTS ra_zero_keys;
 DROP TABLE IF EXISTS la_zero_keys;

@@ -1,5 +1,5 @@
 -- External aggregation spills the hash tables of `GROUP BY`, which keep the zero key in their buffer like any other
--- key (a zero mapped value marks their empty cells), and merges the spilled blocks. Every key below includes 0 (or '').
+-- key at a remembered position, and merges the spilled blocks. Every key below includes 0 (or '').
 
 SET group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 1, max_threads = 4, max_block_size = 100000,
     max_bytes_before_external_group_by = 1, max_bytes_ratio_before_external_group_by = 0, enable_adaptive_aggregator = 0;

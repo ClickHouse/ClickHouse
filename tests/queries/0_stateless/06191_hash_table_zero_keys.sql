@@ -1,5 +1,5 @@
--- The hash tables of `GROUP BY` keep the zero key in their buffer like any other key, because a zero mapped value
--- marks their empty cells. Every key below includes 0 (or '').
+-- The hash tables of `GROUP BY` keep the zero key in their buffer like any other key and remember its position.
+-- Every key below includes 0 (or '').
 
 SET group_by_two_level_threshold = 0, group_by_two_level_threshold_bytes = 0, max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0, enable_adaptive_aggregator = 0;
 SELECT '-- GROUP BY, single-level';
