@@ -22,8 +22,8 @@ INSERT INTO t_plan_based SELECT number, number * 7 FROM numbers(100000);
 INSERT INTO t_hash_left SELECT number FROM numbers(600000);
 INSERT INTO t_hash_right SELECT number, number * 7 FROM numbers(600000);
 
--- Ignoring the thresholds would apply the plan with parallel replicas, whose lambda is not compiled with plan-based parallel replicas.
-SET enable_parallel_replicas = 1, max_parallel_replicas = 3, automatic_parallel_replicas_ignore_thresholds = 0,
+-- Plan-based parallel replicas do not compile the body of a lambda.
+SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_plan_based = 0,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1,
     automatic_parallel_replicas_min_bytes_per_replica = 1, max_threads = 16, use_query_condition_cache = 0,
@@ -51,12 +51,13 @@ SELECT k % 10 AS g, count() FROM t_folded WHERE arrayExists(x -> (x * 3 + 5) % 1
 FORMAT Null SETTINGS automatic_parallel_replicas_mode = 1, compile_expressions = 0, log_comment = '05999_key_folded_interpreted';
 
 -- Plan-based parallel replicas keep the lambda uncompiled only in the plan with parallel replicas, so the two plans must match on the body as built.
+-- Once they match, the plan with parallel replicas runs, so the lambda is interpreted.
 SELECT k % 10 AS g, count() FROM t_plan_based WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v]) GROUP BY g
-FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_mode = 2, compile_expressions = 0, log_comment = '05999_key_plan_based_collect';
+FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_ignore_thresholds = 1, automatic_parallel_replicas_mode = 2, compile_expressions = 0, log_comment = '05999_key_plan_based_collect';
 SELECT k % 10 AS g, count() FROM t_plan_based WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v]) GROUP BY g
-FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_mode = 1, compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05999_key_plan_based_compiled';
+FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_ignore_thresholds = 1, automatic_parallel_replicas_mode = 1, compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05999_key_plan_based_compiled';
 SELECT k % 10 AS g, count() FROM t_plan_based WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v]) GROUP BY g
-FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_mode = 1, compile_expressions = 0, log_comment = '05999_key_plan_based_interpreted';
+FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_ignore_thresholds = 1, automatic_parallel_replicas_mode = 1, compile_expressions = 0, log_comment = '05999_key_plan_based_interpreted';
 
 -- The same keys size the hash tables of the aggregation and of the join build side. The pins keep both built on this node
 -- from these statistics only: other values skip them, or preallocate in a run without statistics.
