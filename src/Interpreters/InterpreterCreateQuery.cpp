@@ -67,6 +67,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDictionary.h>
 #include <Storages/StorageFactory.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/SubcolumnCodecs.h>
 #include <Storages/StorageProxy.h>
@@ -166,6 +167,7 @@ namespace Setting
     extern const SettingsBool database_replicated_allow_only_replicated_engine;
     extern const SettingsBool data_type_default_nullable;
     extern const SettingsSQLSecurityType default_materialized_view_sql_security;
+    extern const SettingsSQLSecurityType default_streaming_table_sql_security;
     extern const SettingsSQLSecurityType default_normal_view_sql_security;
     extern const SettingsDefaultTableEngine default_table_engine;
     extern const SettingsDefaultTableEngine default_temporary_table_engine;
@@ -195,6 +197,7 @@ namespace MergeTreeSetting
 namespace ServerSetting
 {
     extern const ServerSettingsBool ignore_empty_sql_security_in_create_view_query;
+    extern const ServerSettingsBool apply_default_sql_security_to_streaming_tables;
 }
 
 namespace FailPoints
@@ -1143,6 +1146,16 @@ void throwIfTableFunctionCannotBeUsedToCreateTable(const ASTPtr & table_function
     throwIfNestedTableFunctionDependsOnCurrentUserGrants(table_function_ast, context);
 }
 
+/// Like its column types, the table function structure and the index expressions of an attached table may keep a state version 0.
+ContextPtr getAttachContext(const ASTCreateQuery & create, const ContextPtr & context)
+{
+    if (!create.attach)
+        return context;
+    auto attach_context = Context::createCopy(context);
+    attach_context->setSetting("allow_suspicious_aggregate_function_version_0", 1);
+    return attach_context;
+}
+
 /// Whether `database_replicated_allow_only_replicated_engine` restricts the table being defined.
 bool isOnlyReplicatedEngineAllowed(LoadingStrictnessLevel mode, const DatabasePtr & database, const ContextPtr & context)
 {
@@ -1411,7 +1424,9 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// A table function inherited by `CREATE TABLE copy AS src` from `src`.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(), isReplayedTableDefinition(mode, create, getContext())))
+                create.as_table_function->ptr(),
+                getAttachContext(create, getContext()),
+                isReplayedTableDefinition(mode, create, getContext())))
             getContext()->checkAccess(*access);
 
     /// If this is a TimeSeries table then we need to normalize list of columns (add missing columns and reorder), and also set inner table engines.
@@ -1463,12 +1478,13 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         if (create.columns_list->indices)
         {
+            auto index_context = getAttachContext(create, getContext());
             for (const auto & index : create.columns_list->indices->children)
             {
                 constexpr bool is_implicitly_created = false;
                 constexpr bool escape_index_filenames = true; /// We don't care about this value because it won't be used
                 IndexDescription index_desc = IndexDescription::getIndexFromAST(
-                    index->clone(), properties.columns, is_implicitly_created, escape_index_filenames, getContext(),
+                    index->clone(), properties.columns, is_implicitly_created, escape_index_filenames, index_context,
                     /* validate_expressions = */ is_fresh_definition);
                 if (properties.indices.has(index_desc.name))
                     throw Exception(ErrorCodes::ILLEGAL_INDEX, "Duplicated index name {} is not allowed. Please use a different index name", backQuoteIfNeed(index_desc.name));
@@ -1929,11 +1945,23 @@ void InterpreterCreateQuery::validateTableStructure(const ASTCreateQuery & creat
     if (isFreshDefinition(mode) && !create.isView())
     {
         DataTypeValidationSettings validation_settings(settings);
+        /// `ATTACH` and a DDL worker pin version 0 on unversioned state type names.
+        if (create.attach || getContext()->isDDLOrOnClusterInternal())
+            validation_settings.allow_suspicious_aggregate_function_version_0 = true;
         for (const auto & name_and_type_pair : properties.columns.getAllPhysical())
         {
             validateDataType(name_and_type_pair.type, validation_settings);
             validateAggregateFunctionTypes(name_and_type_pair.type, settings);
         }
+
+        /// `ALIAS` and `EPHEMERAL` columns are persisted by their type name too.
+        DataTypeValidationSettings version_0_settings;
+        version_0_settings.allow_suspicious_aggregate_function_version_0 = validation_settings.allow_suspicious_aggregate_function_version_0;
+        version_0_settings.validate_nested_types = validation_settings.validate_nested_types;
+        for (const auto & name_and_type_pair : properties.columns.getAliases())
+            validateDataType(name_and_type_pair.type, version_0_settings);
+        for (const auto & name_and_type_pair : properties.columns.getEphemeral())
+            validateDataType(name_and_type_pair.type, version_0_settings);
     }
 }
 
@@ -2742,7 +2770,13 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     if (create.sql_security)
     {
-        processSQLSecurityOption(getContext(), create.sql_security->as<ASTSQLSecurity &>(), create.is_materialized_view, mode);
+        auto & sql_security = create.sql_security->as<ASTSQLSecurity &>();
+        /// Before the query is sent to the replicas of a `Replicated` database, and before `processSQLSecurityOption`
+        /// checks the grants of `NONE` and stores an ephemeral definer. A clause can't be combined with `AS`, so the
+        /// engine is already known.
+        if (StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create))
+            StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, create.storage->engine->name);
+        processSQLSecurityOption(getContext(), sql_security, create.is_materialized_view, mode);
         sql_security_processed = true;
     }
 
@@ -2970,6 +3004,30 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
 
     /// Set and retrieve list of columns, indices and constraints. Set table engine if needed. Rewrite query in canonical way.
     TableProperties properties = getTablePropertiesAndNormalizeCreateQuery(create, mode);
+
+    /// Only here is an engine inherited through `AS` known. A table of a streaming engine defined by a user, with `CREATE`
+    /// or with a full `ATTACH`, and without the clause, gets `default_streaming_table_sql_security` only with
+    /// `apply_default_sql_security_to_streaming_tables`, because a server of version 26.11 or older can't load a table
+    /// with the clause. Otherwise it is stored without the clause and parses the data it consumes without a user.
+    /// The clause is added before the query is sent to the other hosts of `ON CLUSTER` or of a `Replicated` database.
+    /// A stored table without the clause, created before it existed, is loaded as is and keeps parsing without a user. So do
+    /// a definition without a user, which only a server of an older version sends, and a restored one.
+    /// Parsing without a user needs no grant: only literals are accepted where the format would evaluate an expression.
+    if (isFreshDefinition(mode) && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(create) && !create.sql_security
+        && mode != LoadingStrictnessLevel::RESTORE && !getContext()->getUserName().empty()
+        && getContext()->getServerSettings()[ServerSetting::apply_default_sql_security_to_streaming_tables])
+    {
+        /// `NONE` stores no clause, so that a server of an older version can load the table.
+        const SQLSecurityType default_security = getContext()->getSettingsRef()[Setting::default_streaming_table_sql_security];
+        if (default_security != SQLSecurityType::NONE)
+        {
+            auto sql_security = make_intrusive<ASTSQLSecurity>();
+            sql_security->type = default_security;
+            sql_security->is_definer_current_user = default_security == SQLSecurityType::DEFINER;
+            processSQLSecurityOption(getContext(), *sql_security, /*is_materialized_view=*/ false, mode);
+            create.set(create.sql_security, sql_security);
+        }
+    }
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
     /// A replay of a stored definition was checked when it was created.
@@ -3586,8 +3644,9 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "SQL SECURITY is not supported for tables created from a table function");
 
         auto table_function_ast = create.as_table_function->ptr();
+        auto table_function_context = getAttachContext(create, getContext());
         auto table_function = TableFunctionFactory::instance().get(
-            table_function_ast, getContext(), isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
+            table_function_ast, table_function_context, isReplayedTableDefinition(mode, create, getContext()), /* creates_table = */ true);
 
         /// Already checked in `getTablePropertiesAndNormalizeCreateQuery` when the structure was inferred
         /// from the function; a definition with an explicit column list skips that inference and is
@@ -3603,7 +3662,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         /// In case of CREATE AS table_function() query we should use global context
         /// in storage creation because there will be no query context on server startup
         /// and because storage lifetime is bigger than query context lifetime.
-        res = table_function->execute(table_function_ast, getContext(), create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
+        res = table_function->execute(table_function_ast, table_function_context, create.getTable(), properties.columns, /*use_global_context=*/true, /*is_insert_query=*/true);
         res->renameInMemory({create.getDatabase(), create.getTable(), create.uuid});
 
         /// A table engine picks the comment up from the arguments the storage factory passes to it,
@@ -4884,7 +4943,7 @@ AccessRightsElements InterpreterCreateQuery::getRequiredAccess() const
     /// Required here, not where the table is built: `ON CLUSTER` and `Replicated` databases build it with full access.
     if (create.as_table_function)
         if (auto access = getRequiredAccessOfTableFunction(
-                create.as_table_function->ptr(), getContext(),
+                create.as_table_function->ptr(), getAttachContext(create, getContext()),
                 isReplayedTableDefinition(getTableLoadingStrictnessLevel(create), create, getContext())))
             required_access.push_back(std::move(*access));
 
