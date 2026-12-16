@@ -16,28 +16,6 @@ namespace ErrorCodes
     extern const int RECEIVED_ERROR_FROM_REMOTE_IO_SERVER;
 }
 
-namespace
-{
-
-String firstFailureReason(const Poco::JSON::Object & shards)
-{
-    auto failures = shards.getArray("failures");
-    if (!failures || failures->size() == 0)
-        return {};
-
-    auto failure = failures->getObject(0);
-    if (!failure)
-        return {};
-
-    auto reason = failure->getObject("reason");
-    if (!reason)
-        return {};
-
-    return reason->optValue<String>("reason", "");
-}
-
-}
-
 Poco::JSON::Object::Ptr parseElasticsearchJSONObject(const String & data)
 {
     try
@@ -66,8 +44,16 @@ void validateElasticsearchShards(const Poco::JSON::Object::Ptr & shards)
     if (failed == 0)
         return;
 
+    String reason;
+    if (auto failures = shards->getArray("failures"); failures && failures->size() > 0)
+    {
+        auto failure = failures->getObject(0);
+        if (auto inner = failure->getObject("reason"))
+            reason = inner->optValue<String>("reason", "");
+    }
+
     throw Exception(ErrorCodes::RECEIVED_ERROR_FROM_REMOTE_IO_SERVER,
-        "Elasticsearch operation failed on {} of {} shards, first failure: {}", failed, total, firstFailureReason(*shards));
+        "Elasticsearch operation failed on {} of {} shards, first failure: {}", failed, total, reason);
 }
 
 ElasticsearchSearchResponse::ElasticsearchSearchResponse(
@@ -155,7 +141,7 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
         JSONUtils::skipComma(*in);
 
     last_sort.clear();
-    hit_id.clear();
+    String hit_id;
     bool has_source = false;
     bool has_id = false;
     bool has_index = false;
@@ -173,7 +159,7 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
         if (name == "_index" && hit_columns.index_pos)
         {
             if (has_index)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit {} has more than one '_index' field", hitName());
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has more than one '_index' field", hits_read);
 
             String index_name;
             readJSONString(index_name, *in, format_settings.json);
@@ -183,7 +169,7 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
         else if (name == "_id")
         {
             if (has_id)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit {} has more than one '_id' field", hitName());
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has more than one '_id' field", hits_read);
 
             readJSONString(hit_id, *in, format_settings.json);
             if (hit_columns.id_pos)
@@ -193,15 +179,23 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
         else if (name == "_source" && hit_columns.source_pos)
         {
             if (has_source)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit {} has more than one '_source' field", hitName());
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has more than one '_source' field", hits_read);
 
-            readSource(*columns[*hit_columns.source_pos]);
+            try
+            {
+                hit_columns.source_serialization->deserializeTextJSON(*columns[*hit_columns.source_pos], *in, format_settings);
+            }
+            catch (Exception & e)
+            {
+                e.addMessage("while reading the '_source' of the document with _id '{}'", hit_id);
+                throw;
+            }
             has_source = true;
         }
         else if (name == "sort")
         {
             if (has_sort)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit {} has more than one 'sort' field", hitName());
+                throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has more than one 'sort' field", hits_read);
 
             readJSONArrayInto(last_sort, *in);
             has_sort = true;
@@ -213,38 +207,18 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
     }
 
     if (hit_columns.index_pos && !has_index)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Hit {} has no '_index'", hitName());
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has no '_index'", hits_read);
 
     if (hit_columns.id_pos && !has_id)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Hit {} has no '_id'", hitName());
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Hit #{} has no '_id'", hits_read);
 
     if (hit_columns.source_pos && !has_source)
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Hit {} has no '_source'. You can read only the virtual columns '_id' and '_index'",
-            hitName());
+            "Hit #{} has no '_source'. You can read only the virtual columns '_id' and '_index'",
+            hits_read);
 
     ++hits_read;
     return true;
-}
-
-void ElasticsearchSearchResponse::readSource(IColumn & column)
-{
-    try
-    {
-        hit_columns.source_serialization->deserializeTextJSON(column, *in, format_settings);
-    }
-    catch (Exception & e)
-    {
-        e.addMessage("while reading the '_source' of hit {}", hitName());
-        throw;
-    }
-}
-
-String ElasticsearchSearchResponse::hitName() const
-{
-    if (hit_id.empty())
-        return fmt::format("#{}", hits_read);
-    return fmt::format("with _id '{}'", hit_id);
 }
 
 void ElasticsearchSearchResponse::readTail()

@@ -70,7 +70,6 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BAD_ARGUMENTS;
-    extern const int NETWORK_ERROR;
     extern const int SUPPORT_IS_DISABLED;
 }
 
@@ -185,10 +184,15 @@ private:
         if (!has_data)
             return {};
 
-        ++page;
         MutableColumns columns = getPort().getHeader().cloneEmptyColumns();
 
-        size_t num_rows = readPage(columns);
+        auto response = client->searchIndex(hit_columns);
+        while (response->readHit(columns))
+        {
+        }
+        client->finishPage(*response);
+
+        size_t num_rows = response->hitsRead();
         if (num_rows < client->pageSize())
             has_data = false;
 
@@ -198,30 +202,7 @@ private:
         return Chunk(std::move(columns), num_rows);
     }
 
-    size_t readPage(MutableColumns & columns)
-    {
-        try
-        {
-            auto response = client->searchIndex(hit_columns);
-            while (response->readHit(columns))
-            {
-            }
-            client->finishPage(*response);
-            return response->hitsRead();
-        }
-        catch (Exception & e)
-        {
-            e.addMessage("while reading page {} from Elasticsearch", page);
-            throw;
-        }
-        catch (const Poco::Exception & e)
-        {
-            throw Exception(ErrorCodes::NETWORK_ERROR, "Cannot read page {} from Elasticsearch: {}", page, e.displayText());
-        }
-    }
-
     bool has_data = true;
-    size_t page = 0;
     ElasticsearchHitColumns hit_columns;
     std::shared_ptr<ElasticsearchClient> client;
 };

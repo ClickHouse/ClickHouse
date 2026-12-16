@@ -39,8 +39,6 @@ private:
     void readHeader();
     void readTail();
     void readRootField(const String & name);
-    void readSource(IColumn & column);
-    String hitName() const;
 
     std::unique_ptr<ReadBuffer> in;
     const ElasticsearchHitColumns & hit_columns;
@@ -50,7 +48,6 @@ private:
     bool finished = false;
     String pit_id;
     String last_sort;
-    String hit_id;
 };
 
 }
