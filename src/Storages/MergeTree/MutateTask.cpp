@@ -3908,18 +3908,21 @@ static void addSubcolumnsRefreshFromParentsTransform(QueryPipelineBuilder & buil
     for (const auto & column : header)
     {
         /// A physical column named like a subcolumn (`a.size0` next to `a`) is a column of its own, not a subcolumn.
-        if (ctx->metadata_snapshot->getColumns().hasPhysical(column.name))
+        const auto & columns = ctx->metadata_snapshot->getColumns();
+        if (columns.hasPhysical(column.name))
             continue;
 
-        for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column.name))
-        {
-            const auto * parent = header.findByName(column_name);
-            if (parent && parent->type->tryGetSubcolumnType(subcolumn_name))
-            {
-                stale.emplace(column.name, std::make_pair(String(column_name), String(subcolumn_name)));
-                break;
-            }
-        }
+        /// Resolve the name the way the storage does: a column with a dotted name (`a.x`) shadows the same path in
+        /// a column that is a prefix of it (`a`), so `a.x.y` is the subcolumn `y` of `a.x`, not the path `x.y` of `a`.
+        const auto column_in_storage = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column.name);
+        if (!column_in_storage || !column_in_storage->isSubcolumn())
+            continue;
+
+        const String column_name = column_in_storage->getNameInStorage();
+        const String subcolumn_name = column_in_storage->getSubcolumnName();
+        const auto * parent = header.findByName(column_name);
+        if (parent && parent->type->tryGetSubcolumnType(subcolumn_name))
+            stale.emplace(column.name, std::make_pair(column_name, subcolumn_name));
     }
 
     if (stale.empty())
