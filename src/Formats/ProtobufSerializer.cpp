@@ -2781,8 +2781,10 @@ namespace
             auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
 
             size_t old_size = column_tuple.size();
-            if (row_num >= old_size)
+            /// The row may have been created by another serializer, e.g. for an empty wrapper message.
+            if (row_num >= old_size || row_num != current_row_num)
                 current_element_index = 0;
+            current_row_num = row_num;
 
             insertDefaults(row_num);
 
@@ -2863,6 +2865,7 @@ namespace
         const VectorWithMemoryTracking<std::unique_ptr<ProtobufSerializer>> element_serializers;
         ColumnPtr column;
         size_t current_element_index = 0;
+        size_t current_row_num = 0;
     };
 
 
