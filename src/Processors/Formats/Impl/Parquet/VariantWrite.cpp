@@ -656,6 +656,44 @@ bool variantObjectFastPathMatchesTypedValue(
     return source_type && source_type->equals(*nested_type);
 }
 
+/// The direct path copies a typed `String` or `FixedString` path into a `STRING` `typed_value` as is, but the
+/// `VARIANT` encoding requires strings to be valid UTF-8. When some value is not, the generic row-wise transform
+/// is used instead: it keeps such a value in the residual `value` as a binary (see `tryConvertVariantScalarToShreddedField`).
+bool variantObjectFastPathStringsAreValidUTF8(
+    const ColumnObject & object_column,
+    const DataTypePtr & typed_value_type,
+    std::string_view path)
+{
+    DataTypePtr nested_type = removeNullableForVariantWrite(typed_value_type);
+    if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(nested_type.get()))
+    {
+        for (size_t i = 0; i < tuple_type->getElements().size(); ++i)
+        {
+            auto layout = tryGetVariantWrapperLayout(tuple_type->getElement(i));
+            chassert(layout && layout->typed_value_pos.has_value());
+            String child_path = appendVariantJSONPath(path, tuple_type->getNameByPosition(i + 1));
+            if (!variantObjectFastPathStringsAreValidUTF8(object_column, layout->typed_value_type, child_path))
+                return false;
+        }
+        return true;
+    }
+
+    if (!isStringOrFixedString(nested_type))
+        return true;
+
+    auto it = object_column.getTypedPaths().find(path);
+    if (it == object_column.getTypedPaths().end())
+        return true;
+
+    ColumnPtr column = it->second->convertToFullColumnIfLowCardinality();
+    for (size_t row = 0; row < column->size(); ++row)
+    {
+        if (!isValidVariantUTF8String(column->getDataAt(row)))
+            return false;
+    }
+    return true;
+}
+
 VariantEncodingContext buildVariantEncodingContext(const UnorderedSetWithMemoryTracking<String> & unique_keys);
 
 std::optional<PreparedVariantColumns> tryPrepareObjectVariantColumnsFast(
@@ -676,6 +714,9 @@ std::optional<PreparedVariantColumns> tryPrepareObjectVariantColumnsFast(
         return std::nullopt;
 
     if (!variantObjectFastPathMatchesTypedValue(*object_type, shredded_type, std::string_view{}))
+        return std::nullopt;
+
+    if (!variantObjectFastPathStringsAreValidUTF8(*object_column, shredded_type, std::string_view{}))
         return std::nullopt;
 
     UnorderedSetWithMemoryTracking<String> unique_keys;
@@ -1160,6 +1201,13 @@ bool isParquetVariantWrapperFieldName(std::string_view name)
     return name == "value" || name == "typed_value";
 }
 
+/// The shredded object is a named `Tuple`, which reserves the element name `null` (see `DataTypeTuple`).
+/// A field with this name is not shredded and stays in the residual `value` of the object.
+bool isReservedVariantShreddedFieldName(std::string_view name)
+{
+    return name == "null";
+}
+
 void collectShreddedPathCandidates(
     const VariantWriteAnalysisNode & node,
     std::string_view current_path,
@@ -1179,7 +1227,7 @@ void collectShreddedPathCandidates(
         case VariantAnalyzeCandidate::Object:
             for (const auto & [name, child_node] : node.object_fields)
             {
-                if (isParquetVariantWrapperFieldName(name))
+                if (isParquetVariantWrapperFieldName(name) || isReservedVariantShreddedFieldName(name))
                     continue;
 
                 String child_path = appendVariantJSONPath(current_path, name);
@@ -1268,7 +1316,7 @@ DataTypePtr constructShreddedType(
             {
                 /// A field with an empty key is not shredded: the shredded object is a named `Tuple`,
                 /// whose element names cannot be empty. It stays in the residual `value` of the object.
-                if (name.empty() || isParquetVariantWrapperFieldName(name))
+                if (name.empty() || isParquetVariantWrapperFieldName(name) || isReservedVariantShreddedFieldName(name))
                     continue;
 
                 String child_path = appendVariantJSONPath(current_path, name);
@@ -1732,9 +1780,7 @@ bool tryEncodeVariantScalarFromColumnUsingTypeHint(
             else
                 return false;
 
-            if (!std::isfinite(value))
-                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode non-finite `Parquet` `VARIANT` `FLOAT`");
-
+            /// Non-finite values are written as their IEEE representation, as the plain `VariantValueEncoder` does.
             sink.writePrimitiveHeader(VariantPrimitiveType::Float);
             sink.writePOD(static_cast<Float32>(value));
             return true;
@@ -1859,9 +1905,7 @@ void encodeVariantScalarFromColumn(
             Float64 source = value_type.getTypeId() == TypeIndex::Float32
                 ? static_cast<Float64>(assert_cast<const ColumnVector<Float32> &>(column).getData()[row])
                 : assert_cast<const ColumnVector<Float64> &>(column).getData()[row];
-            if (!std::isfinite(source))
-                throw Exception(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Cannot encode non-finite `Parquet` `VARIANT` `DOUBLE`");
-
+            /// Non-finite values are written as their IEEE representation, as the plain `VariantValueEncoder` does.
             sink.writePrimitiveHeader(VariantPrimitiveType::Double);
             sink.writePOD(source);
             return;
@@ -2664,8 +2708,21 @@ bool emitVariantColumnarNamedTupleChildren(
     return true;
 }
 
-/// Iterates the entries of a `Map(String, T)` source column for one row, invoking `add_child` per entry.
-/// Throws for a non-`String`-keyed map and for a duplicate key within the row.
+/// Returns the key column of a `Map` written as a `Parquet` `VARIANT` object. Like the plain `VariantValueEncoder`,
+/// accepts `String` and `FixedString` keys, including their `LowCardinality` forms; the keys are read with `getDataAt`.
+/// The check is on the declared key type, so that a column of another type is never read as a string.
+const IColumn & getVariantMapKeysColumn(const ColumnMap & map_column, const DataTypeMap & map_type)
+{
+    if (!isStringOrFixedString(removeLowCardinality(map_type.getKeyType())))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Only a `Map` with `String` or `FixedString` keys can be written as `Parquet` `VARIANT`, got {}",
+            map_type.getName());
+    return map_column.getNestedData().getColumn(0);
+}
+
+/// Iterates the entries of a `Map` with string keys for one row, invoking `add_child` per entry.
+/// Throws for a map with other keys and for a duplicate key within the row.
 template <typename AddChild>
 bool emitVariantColumnarMapChildren(
     const ColumnMap & map_column,
@@ -2678,19 +2735,15 @@ bool emitVariantColumnarMapChildren(
     size_t begin = row == 0 ? 0 : offsets[row - 1];
     size_t end = offsets[row];
     const auto & nested_data = map_column.getNestedData();
-    const auto & keys_column = nested_data.getColumn(0);
+    const IColumn & keys_column = getVariantMapKeysColumn(map_column, map_type);
     const auto & values_column = nested_data.getColumn(1);
     const DataTypePtr & value_type = map_type.getValueType();
-
-    const auto * keys_string = typeid_cast<const ColumnString *>(&keys_column);
-    if (!keys_string)
-        throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only `Map(String, T)` can be written as `Parquet` `VARIANT`");
 
     UnorderedSetWithMemoryTracking<std::string_view> seen_keys;
     seen_keys.reserve(end - begin);
     for (size_t i = begin; i != end; ++i)
     {
-        std::string_view key_view = keys_string->getDataAt(i);
+        std::string_view key_view = keys_column.getDataAt(i);
         if (!seen_keys.emplace(key_view).second)
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS,
@@ -3068,14 +3121,12 @@ bool collectVariantShreddedSourceLeaves(
         size_t begin = resolved_row == 0 ? 0 : offsets[resolved_row - 1];
         size_t end = offsets[resolved_row];
         const auto & nested_data = map_column.getNestedData();
-        const auto * keys_string = typeid_cast<const ColumnString *>(&nested_data.getColumn(0));
-        if (!keys_string)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only `Map(String, T)` can be written as `Parquet` `VARIANT`");
+        const IColumn & keys_column = getVariantMapKeysColumn(map_column, *map_type);
         const auto & values_column = nested_data.getColumnPtr(1);
         UnorderedSetWithMemoryTracking<std::string_view> seen;
         for (size_t i = begin; i != end; ++i)
         {
-            std::string_view key_view = keys_string->getDataAt(i);
+            std::string_view key_view = keys_column.getDataAt(i);
             if (!seen.emplace(key_view).second)
                 throw Exception(
                     ErrorCodes::BAD_ARGUMENTS,
@@ -3758,12 +3809,8 @@ void analyzeVariantColumnarValue(
         size_t end = moffsets[resolved_row];
         const auto & nested_data = map_column.getNestedData();
         /// The analysis pass runs before the encoder, so it must reject unsupported key types itself
-        /// instead of relying on the `emitVariantColumnarMapChildren` guard: in release builds
-        /// `assert_cast` degrades to `static_cast` and would reinterpret e.g. a `ColumnUInt64` as a
-        /// `ColumnString`.
-        const auto * keys_column = typeid_cast<const ColumnString *>(&nested_data.getColumn(0));
-        if (!keys_column)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Only `Map(String, T)` can be written as `Parquet` `VARIANT`");
+        /// instead of relying on the `emitVariantColumnarMapChildren` guard.
+        const IColumn & keys_column = getVariantMapKeysColumn(map_column, *map_type);
         const auto & values_column = nested_data.getColumn(1);
         if (node)
         {
@@ -3772,7 +3819,7 @@ void analyzeVariantColumnarValue(
         }
         for (size_t i = begin; i != end; ++i)
             analyzeVariantColumnarObjectChild(
-                String(keys_column->getDataAt(i)), values_column, map_type->getValueType(), i,
+                String(keys_column.getDataAt(i)), values_column, map_type->getValueType(), i,
                 resolved_from_dynamic, context, depth, node, keys);
         return;
     }
