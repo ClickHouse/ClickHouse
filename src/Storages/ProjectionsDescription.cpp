@@ -7,6 +7,7 @@
 #include <Columns/ColumnsNumber.h>
 #include <Columns/FilterDescription.h>
 #include <Common/iota.h>
+#include <Common/quoteString.h>
 #include <Core/Defines.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -302,6 +303,10 @@ ProjectionDescription ProjectionDescription::getProjectionFromAST(
     /// so a '/' in it would address files outside of the part and outside of the data directory.
     if (projection_definition->name.contains('/'))
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name ({}) cannot contain '/'", projection_definition->name);
+
+    /// The local disk passes paths to C APIs, which truncate them at the first NUL, so `..\0` would act as `..`.
+    if (projection_definition->name.contains('\0'))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Projection name {} cannot contain a NUL byte", backQuote(projection_definition->name));
 
     ProjectionDescription result;
     result.definition_ast = projection_definition->clone();
@@ -774,7 +779,7 @@ Block ProjectionDescription::calculateByQuery(
     {
         chassert(sample_block.has("_parent_part_offset"));
         chassert(!source_block.has("_part_offset"));
-        auto uint64 = std::make_shared<DataTypeUInt64>();
+        auto uint64 = make_intrusive<DataTypeUInt64>();
         auto column = uint64->createColumn();
         auto & offset = assert_cast<ColumnUInt64 &>(*column).getData();
         offset.resize_exact(block.rows());

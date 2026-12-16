@@ -28,6 +28,10 @@ new_node = cluster.add_instance(
     external_dirs=["/backups/"],
     macros={"replica": "new_node", "shard": "shard1"},
     with_zookeeper=True,
+    # `test_different_versions` requires that `system.errors` of this node is empty. The export of
+    # the system logs to the CI Logs cluster (see helpers/ci_logs_export.py) counts there the errors
+    # that its senders receive from that cluster, so the node is not exported.
+    with_ci_logs_export=False,
 )
 
 old_node = cluster.add_instance(

@@ -595,7 +595,7 @@ void ColumnsDescription::flattenNested()
             auto nested_column = column;
             /// TODO: what to do with default expressions?
             nested_column.name = Nested::concatenateName(column.name, names[i]);
-            nested_column.type = std::make_shared<DataTypeArray>(elements[i]);
+            nested_column.type = make_intrusive<DataTypeArray>(elements[i]);
             /// The declared statistics were built from the unflattened `Nested(...)` type, while the
             /// physical subcolumn is an `Array(...)` of one element. Retarget them at the type they
             /// will actually be built for, otherwise `checkColumnTypeMatchesStatistics` reports a
@@ -1660,7 +1660,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(ASTPtr default_expr_list, cons
     collectSourceColumns(expression_list, planner_context, false);
     collectSets(expression_list, *planner_context);
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     auto [actions, _] = buildActionsDAGFromExpressionNode(
         expression_list,
         {},

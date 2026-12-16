@@ -1022,7 +1022,7 @@ public:
 
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeNumber<typename Impl::ReturnType>>();
+        return make_intrusive<DataTypeNumber<typename Impl::ReturnType>>();
     }
 
     bool useDefaultImplementationForConstants() const override { return true; }
@@ -1864,7 +1864,12 @@ private:
             bool is_first = first;
             executeForArgument(key_cols, nested_type, &nested_col, vec_to, is_first);
 
-            if (combineManyNulls<first>(col_from->getNullMapData(), original_vec_to, null_hash, vec_to))
+            /// A column without a null map has no NULLs.
+            auto null_map = col_from->tryGetNullMapData();
+            if (!null_map)
+                return;
+
+            if (combineManyNulls<first>(*null_map, original_vec_to, null_hash, vec_to))
                 return;
             for (size_t i = 0; i < vec_to.size(); ++i)
             {
@@ -2084,10 +2089,10 @@ public:
         /// backward-compatible
         if constexpr (std::is_same_v<ToType, UInt128> && !Impl::return_bigint_instead_of_fixedstring)
         {
-            return std::make_shared<DataTypeFixedString>(sizeof(UInt128));
+            return make_intrusive<DataTypeFixedString>(sizeof(UInt128));
         }
         else
-            return std::make_shared<DataTypeNumber<ToType>>();
+            return make_intrusive<DataTypeNumber<ToType>>();
     }
 
     DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
@@ -2095,10 +2100,10 @@ public:
         /// backward-compatible
         if constexpr (std::is_same_v<ToType, UInt128> && !Impl::return_bigint_instead_of_fixedstring)
         {
-            return std::make_shared<DataTypeFixedString>(sizeof(UInt128));
+            return make_intrusive<DataTypeFixedString>(sizeof(UInt128));
         }
         else
-            return std::make_shared<DataTypeNumber<ToType>>();
+            return make_intrusive<DataTypeNumber<ToType>>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -2383,7 +2388,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }

@@ -27,11 +27,17 @@ struct SkipIndexReadInput;
 
 /// The readers of the skip indexes evaluated at read time over one part, by index name, kept by a thread that reads tasks
 /// of the part one after another and evaluates the indexes for each, so that a task does not open the index streams again.
+/// A struct, not an alias of the map, so that `MergeTreeReadTask.h` can declare it without including the map.
 struct SkipIndexReadersOfPart
 {
     /// A null reader: the part has no file of the index (e.g. added by `ALTER TABLE ... ADD INDEX` and not materialized),
     /// later tasks skip it without looking for the file again.
     UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> readers;
+    /// The same for the skip indexes of JOIN runtime filters, apart: an index can be both useful and one of them, and each
+    /// use reads its own granules.
+    UnorderedMapWithMemoryTracking<String, std::unique_ptr<MergeTreeIndexReader>> runtime_filter_readers;
+    /// The reader of the `minmax` index of top-K pruning.
+    std::unique_ptr<MergeTreeIndexReader> top_k_reader;
 };
 
 struct SkipIndexReadResult
@@ -72,6 +78,9 @@ public:
     /// Whether a dynamic skip index should be applied at read time.
     using DynamicSkipIndexFilter = std::function<bool(const IMergeTreeIndex &)>;
 
+    /// Whether all JOIN runtime filters of the read are built, so a predicate built from them does not change anymore.
+    using RuntimeFiltersReady = std::function<bool()>;
+
     MergeTreeSkipIndexReader(
         UsefulSkipIndexes skip_indexes_,
         IndexReadTasks index_read_tasks_,
@@ -103,8 +112,9 @@ public:
     bool hasRuntimeFilters() const;
 
     /// The largest `GRANULARITY` of the skip indexes `read` evaluates: the useful ones, the `minmax` index of top-K pruning
-    /// and those of JOIN runtime filters; 0 without any. `read` looks at each mark of its input on its own, so a result
-    /// over some ranges of a part can be built again for other ranges of it.
+    /// and those of JOIN runtime filters; 0 without any, or if it also prunes by a text index, which is evaluated per
+    /// part. `read` decides each mark of its input by the index granules of that mark alone, so each task of a part can
+    /// call it over its own ranges.
     size_t getMaxGranularityOfSkipIndexes() const;
 
     /// Lets `canSkipMark` skip granules by the primary key against a top-K threshold that becomes known
@@ -114,6 +124,10 @@ public:
 
     /// Prunes by the global row index `_part_starting_offset + _part_offset` with the predicate the builder makes on it.
     void setGlobalRowIndexPruning(DynamicPredicateBuilder predicate_builder);
+
+    /// Once `ready` is true, the conditions built from the JOIN runtime filters are kept for the next calls of `read`,
+    /// instead of being built again for every part or task.
+    void setRuntimeFiltersReady(RuntimeFiltersReady ready) { runtime_filters_ready = std::move(ready); }
 
     void cancel() noexcept { is_cancelled = true; }
 
@@ -141,6 +155,18 @@ private:
     TopKThresholdTrackerPtr top_k_threshold_tracker;
     ContextPtr context;
     LoggerPtr log;
+
+    /// The predicates of the JOIN runtime filters and the conditions on the primary key, the global row index and the
+    /// skip indexes made from them, which do not depend on the part.
+    struct RuntimeFilterConditions;
+    std::shared_ptr<const RuntimeFilterConditions> buildRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot) const;
+    std::shared_ptr<const RuntimeFilterConditions> getRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot);
+
+    RuntimeFiltersReady runtime_filters_ready;
+    std::mutex runtime_filter_conditions_mutex;
+    /// Built once the runtime filters were ready, for `runtime_filter_conditions_metadata`.
+    std::shared_ptr<const RuntimeFilterConditions> runtime_filter_conditions TSA_GUARDED_BY(runtime_filter_conditions_mutex);
+    StorageMetadataPtr runtime_filter_conditions_metadata TSA_GUARDED_BY(runtime_filter_conditions_mutex);
 
     std::atomic_bool is_cancelled = false;
 };

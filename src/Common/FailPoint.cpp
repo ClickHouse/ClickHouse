@@ -27,6 +27,7 @@ namespace DB
     ONCE(transaction_mutation_csn_store_fail) \
     REGULAR(executing_graph_build_fail) \
     PAUSEABLE_ONCE(polling_queue_before_try_poll) \
+    PAUSEABLE(replicated_queue_pause_before_selecting_entry) \
     PAUSEABLE_ONCE(reattach_tables_pause_before_detach) \
     ONCE(transaction_mutation_csn_store_fail_after_write) \
     ONCE(local_directory_sync_fail) \
@@ -276,6 +277,7 @@ namespace DB
     ONCE(aggregator_convert_insert_results_throw) \
     REGULAR(adaptive_aggregation_spill_no_room_to_append) \
     REGULAR(keepermap_fail_drop_data) \
+    REGULAR(storage_buffer_fail_capturing_flush_identity) \
     PAUSEABLE_ONCE(keepermap_create_pause_before_drop_lock_version) \
     REGULAR(keeper_fault_on_watch_request) \
     REGULAR(keeper_shutdown_delay_before_queue_check) \
@@ -525,7 +527,6 @@ namespace DB
     PAUSEABLE_ONCE(datalake_background_pause_before_loading_metadata) \
     PAUSEABLE_ONCE(datalake_shutdown_pause_between_drains) \
     REGULAR(tcp_handler_fail_connection_setup) \
-    REGULAR(distributed_plan_status_check_reenqueue_fault) \
     PAUSEABLE(keeper_changelog_read_plan_resolved) \
     PAUSEABLE(keeper_changelog_removed_from_disk_set) \
     PAUSEABLE(keeper_changelog_readahead_fill_wedge) \
@@ -542,8 +543,16 @@ namespace DB
     ONCE(keeper_changelog_preallocate_no_space) \
     PAUSEABLE(keeper_changelog_write_thread_before_append) \
     ONCE(distributed_plan_record_failure_while_starting_tasks) \
+    ONCE(distributed_plan_local_start_stage_fails_after_first_task) \
     ONCE(distributed_plan_delay_root_cause_report) \
     ONCE(distributed_plan_delay_failed_task_release) \
+    PAUSEABLE(stateless_worker_pause_before_start_task) \
+    ONCE(stateless_worker_open_query_reply_lost) \
+    ONCE(stateless_worker_status_reply_lost) \
+    ONCE(stateless_worker_failing_status_reply_lost) \
+    ONCE(stateless_worker_task_schedule_fault) \
+    REGULAR(stateless_worker_status_poll_fails) \
+    ONCE(distributed_plan_cancel_query_lost) \
     REGULAR(distributed_plan_runtime_filter_receive_branch_fails_before_connect) \
     PAUSEABLE_ONCE(distributed_plan_runtime_filter_merge_pause_before_finalize) \
     REGULAR(distributed_plan_runtime_filter_merge_fails_before_finalize) \

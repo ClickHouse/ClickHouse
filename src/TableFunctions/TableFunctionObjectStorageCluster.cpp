@@ -39,6 +39,8 @@ StoragePtr TableFunctionObjectStorageCluster<Definition, Configuration, is_data_
     const std::string & table_name, ColumnsDescription cached_columns, bool is_insert_query) const
 {
     auto configuration = Base::getConfiguration(context);
+    if (!Base::isTableDefinition(cached_columns))
+        Base::checkPathsIfSourceGrantFiltered(context, is_insert_query);
 
     ColumnsDescription columns;
     if (configuration->structure != "auto")
@@ -217,7 +219,7 @@ For details on optimizing the performance of the s3 function see [our detailed g
 - [s3 table function](/reference/functions/table-functions/s3)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         s3TableFunctionSecretArguments(true),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -304,7 +306,7 @@ See [azureBlobStorage](/reference/functions/table-functions/azureBlobStorage#usi
 - [azureBlobStorage table function](/reference/functions/table-functions/azureBlobStorage)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         azureTableFunctionSecretArguments(true),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -366,8 +368,8 @@ If your listing of files contains number ranges with leading zeros, use the cons
 - [HDFS engine](/reference/engines/table-engines/integrations/hdfs)
 - [HDFS table function](/reference/functions/table-functions/hdfs)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
-        SecretArgumentsSpec{},
-        {.allow_readonly = false}
+        hdfsSecretArguments(),
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -388,7 +390,7 @@ void registerTableFunctionIcebergCluster(TableFunctionFactory & factory)
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(SecretArgumentsSpec{}),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 
 #if USE_AWS_S3
@@ -441,7 +443,7 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
 - [Iceberg table function](/reference/functions/table-functions/iceberg)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 
     factory.registerFunction<TableFunctionIcebergS3Cluster>(
@@ -451,7 +453,7 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -463,7 +465,7 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(azureTableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -474,8 +476,8 @@ SELECT * FROM icebergS3Cluster('cluster_simple', 'http://test.s3.amazonaws.com/c
             .syntax = "icebergHDFSCluster(cluster, uri, [format], [structure], [compression_method])",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
-        {.allow_readonly = false}
+        DataLake::withSecretSettings(hdfsSecretArguments()),
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 }
@@ -527,7 +529,7 @@ A table with the specified structure for reading data from cluster in the specif
 - [Paimon table function](/reference/functions/table-functions/paimon)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 
     factory.registerFunction<TableFunctionPaimonS3Cluster>(
@@ -537,7 +539,7 @@ A table with the specified structure for reading data from cluster in the specif
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -549,7 +551,7 @@ A table with the specified structure for reading data from cluster in the specif
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(azureTableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -560,8 +562,8 @@ A table with the specified structure for reading data from cluster in the specif
             .syntax = "paimonHDFSCluster(cluster, uri, [format], [structure], [compression_method])",
             .category = FunctionDocumentation::Category::TableFunction
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
-        {.allow_readonly = false}
+        DataLake::withSecretSettings(hdfsSecretArguments()),
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 }
@@ -620,7 +622,7 @@ A table with the specified structure for reading data from cluster in the specif
 - [deltaLake table function](/reference/functions/table-functions/deltalake)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
     factory.registerFunction<TableFunctionDeltaLakeS3Cluster>(
         {
@@ -629,7 +631,7 @@ A table with the specified structure for reading data from cluster in the specif
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 
@@ -642,7 +644,7 @@ A table with the specified structure for reading data from cluster in the specif
             .category = FunctionDocumentation::Category::TableFunction
         },
         DataLake::withSecretSettings(azureTableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 #endif
 }
@@ -694,7 +696,7 @@ A table with the specified structure for reading data from cluster in the specif
 - [Hudi table function](/reference/functions/table-functions/hudi)
 )DOCS_MD", .category = FunctionDocumentation::Category::TableFunction},
         DataLake::withSecretSettings(s3TableFunctionSecretArguments(true)),
-        {.allow_readonly = false}
+        {.allow_readonly = false, .named_collection_argument = 1}
     );
 }
 #endif

@@ -1152,6 +1152,12 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
             return;
         }
 
+        /// The vector can already have other values, as the characters of a `ColumnString` do:
+        /// the trailing whitespace is trimmed only from what is appended here.
+        [[maybe_unused]] size_t size_before = 0;
+        if constexpr (WithResize<Vector>)
+            size_before = s.size();
+
         /// Unquoted case. Look for delimiter or \r (followed by '\n') or \n.
         while (!buf.eof())
         {
@@ -1222,7 +1228,7 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                     * But in this case, it will be difficult to do this, so remove the trailing whitespace by ourself.
                     */
                     size_t size = s.size();
-                    while (size > 0 && (s[size - 1] == ' ' || s[size - 1] == '\t'))
+                    while (size > size_before && (s[size - 1] == ' ' || s[size - 1] == '\t'))
                         --size;
 
                     s.resize(size);

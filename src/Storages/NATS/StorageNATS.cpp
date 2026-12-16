@@ -325,19 +325,19 @@ StorageNATS::~StorageNATS() = default;
 VirtualColumnsDescription StorageNATS::createVirtuals(StreamingHandleErrorMode handle_error_mode)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_subject", std::make_shared<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_subject", make_intrusive<DataTypeString>(), "", VirtualsMaterializationPlace::Reader);
     desc.addEphemeral(
-        "_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+        "_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     if (handle_error_mode == StreamingHandleErrorMode::STREAM)
     {
         desc.addEphemeral(
             "_raw_message",
-            std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()),
+            make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()),
             "",
             VirtualsMaterializationPlace::Reader);
         desc.addEphemeral(
-            "_error", std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+            "_error", make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
     }
 
     return desc;
@@ -1365,6 +1365,17 @@ bool resolveCredentialSource(
     return authentication_in_collection || authentication_assigned_by_query;
 }
 
+SecretArgumentsSpec natsSecretArguments()
+{
+    return {
+        /// NATS(named_collection, nats_password = 'password', nats_credentials = '...', ...)
+        .secret_settings = NATS::settingsToHide(),
+        .settings_as_arguments = true,
+        .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
+        .destination_keys = {"nats_url", "nats_server_list"},
+    };
+}
+
 }
 
 void registerStorageNATS(StorageFactory & factory);
@@ -1388,6 +1399,7 @@ void registerStorageNATS(StorageFactory & factory)
         auto named_collection = tryGetNamedCollectionWithOverrides(
             args.engine_args,
             args.getLocalContext(),
+            natsSecretArguments(),
             /*throw_unknown_collection=*/ true,
             /*complex_args=*/ nullptr,
             &args.table_id,
@@ -1523,15 +1535,11 @@ void registerStorageNATS(StorageFactory & factory)
     factory.registerStorage(
         "NATS",
         creator_fn,
-        SecretArgumentsSpec{
-            /// NATS(named_collection, nats_password = 'password', nats_credentials = '...', ...)
-            .secret_settings = NATS::settingsToHide(),
-            .settings_as_arguments = true,
-            .custom = [](FunctionSecretArgumentsFinder & finder) { finder.maskPositionalsAfterCollectionName(); },
-        },
+        natsSecretArguments(),
         StorageFactory::StorageFeatures{
             .supports_settings = true,
             .source_access_type = AccessTypeObjects::Source::NATS,
+            .named_collection_argument = true,
             .has_builtin_setting_fn = NATSSettings::hasBuiltin,
         },
         Documentation{

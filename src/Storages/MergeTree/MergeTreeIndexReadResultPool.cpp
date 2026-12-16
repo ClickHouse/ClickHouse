@@ -30,6 +30,7 @@ namespace ProfileEvents
     extern const Event FilteringMarksWithSecondaryKeysMicroseconds;
     extern const Event SelectedMarks;
     extern const Event SkipIndexesOnDataReadEvaluatedMarks;
+    extern const Event SkipIndexesOnDataReadEvaluatedMarksPerTask;
     extern const Event SelectedRanges;
     extern const Event RuntimeFilterGranulesConsidered;
     extern const Event RuntimeFilterGranulesDropped;
@@ -125,7 +126,7 @@ void MergeTreeSkipIndexReader::setGlobalRowIndexPruning(DynamicPredicateBuilder 
 
     /// An atom of the predicate is recognized as an atom on this key by the name of its argument, so the expression
     /// must be built exactly as `convertRuntimeFilterToKeyConditionDAG` builds it.
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
     ActionsDAG key_dag;
     const auto & part_offset = key_dag.addInput("_part_offset", uint64_type);
     const auto & part_starting_offset = key_dag.addInput("_part_starting_offset", uint64_type);
@@ -143,7 +144,14 @@ size_t MergeTreeSkipIndexReader::getMaxGranularityOfSkipIndexes() const
 {
     size_t max_granularity = 0;
     for (const auto & index : skip_indexes.useful_indices)
+    {
+        /// An evaluation of a text index costs about the same over any ranges: it looks the tokens up in the dictionary
+        /// of the whole part and may scan the dictionary for patterns. It skips that scan when the scan costs more than
+        /// reading the rows of its ranges, which it usually does over the ranges of one task, losing the pruning.
+        if (index.index->isTextIndex())
+            return 0;
         max_granularity = std::max<size_t>(max_granularity, index.index->index.granularity);
+    }
     if (skip_indexes.skip_index_for_top_k_filtering)
         max_granularity = std::max<size_t>(max_granularity, skip_indexes.skip_index_for_top_k_filtering->index.granularity);
     if (dynamic_predicate_builder)
@@ -159,6 +167,94 @@ bool MergeTreeSkipIndexReader::hasRuntimeFilters() const
     return (dynamic_predicate_builder && (prune_primary_key || !dynamic_skip_indexes.empty())) || global_row_index_predicate_builder;
 }
 
+struct MergeTreeSkipIndexReader::RuntimeFilterConditions
+{
+    /// The conditions below refer to the nodes of the DAGs.
+    ActionsDAG predicate_dag;
+    ActionsDAG global_row_index_predicate_dag;
+    /// The predicate on the keys of the runtime filters; nullptr if none is built yet.
+    const ActionsDAG::Node * predicate = nullptr;
+    std::optional<ActionsDAGWithInversionPushDown> filter_dag;
+    std::optional<ActionsDAGWithInversionPushDown> global_row_index_filter_dag;
+    std::optional<ActionsDAGWithInversionPushDown> no_predicate;
+    /// On the primary key: from `predicate` with `prune_primary_key`, otherwise always unknown. Set if the primary key or
+    /// the global row index prunes.
+    std::optional<KeyCondition> key_condition;
+    /// On the global row index, if it prunes.
+    std::optional<KeyCondition> total_offset_condition;
+    /// Of the skip indexes on the keys of the runtime filters that can prune.
+    std::vector<std::pair<MergeTreeIndexPtr, MergeTreeIndexConditionPtr>> skip_index_conditions;
+};
+
+std::shared_ptr<const MergeTreeSkipIndexReader::RuntimeFilterConditions>
+MergeTreeSkipIndexReader::buildRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot) const
+{
+    auto res = std::make_shared<RuntimeFilterConditions>();
+    if (dynamic_predicate_builder)
+        res->predicate = dynamic_predicate_builder(res->predicate_dag);
+    const ActionsDAG::Node * global_row_index_predicate
+        = global_row_index_predicate_builder ? global_row_index_predicate_builder(res->global_row_index_predicate_dag) : nullptr;
+    if (!res->predicate && !global_row_index_predicate)
+        return res;
+
+    res->filter_dag.emplace(res->predicate, context, /*boolean_context=*/true);
+
+    if ((prune_primary_key && res->predicate) || global_row_index_predicate)
+    {
+        res->no_predicate.emplace(nullptr, context, /*boolean_context=*/true);
+        res->key_condition.emplace(prune_primary_key ? *res->filter_dag : *res->no_predicate, context, metadata_snapshot->getPrimaryKey());
+    }
+
+    /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`).
+    if (global_row_index_predicate)
+    {
+        res->global_row_index_filter_dag.emplace(global_row_index_predicate, context, /*boolean_context=*/true);
+        res->total_offset_condition.emplace(
+            *res->global_row_index_filter_dag,
+            context,
+            Names{String(runtime_filter_global_row_index_node_name)},
+            global_row_index_key_expression);
+    }
+
+    if (res->predicate)
+    {
+        for (const auto & index_helper : dynamic_skip_indexes)
+        {
+            if (dynamic_skip_index_filter && !dynamic_skip_index_filter(*index_helper))
+                continue;
+            auto condition = index_helper->createIndexCondition(res->filter_dag->predicate, context);
+            if (!condition || condition->alwaysUnknownOrTrue())
+                continue;
+            res->skip_index_conditions.emplace_back(index_helper, std::move(condition));
+        }
+    }
+    return res;
+}
+
+std::shared_ptr<const MergeTreeSkipIndexReader::RuntimeFilterConditions>
+MergeTreeSkipIndexReader::getRuntimeFilterConditions(const StorageMetadataPtr & metadata_snapshot)
+{
+    {
+        std::lock_guard lock(runtime_filter_conditions_mutex);
+        if (runtime_filter_conditions && runtime_filter_conditions_metadata == metadata_snapshot)
+            return runtime_filter_conditions;
+    }
+
+    /// Checked before the build: a filter that becomes ready during it may be missing from what is built.
+    const bool ready = runtime_filters_ready && runtime_filters_ready();
+    auto res = buildRuntimeFilterConditions(metadata_snapshot);
+    if (ready)
+    {
+        std::lock_guard lock(runtime_filter_conditions_mutex);
+        if (!runtime_filter_conditions)
+        {
+            runtime_filter_conditions = res;
+            runtime_filter_conditions_metadata = metadata_snapshot;
+        }
+    }
+    return res;
+}
+
 SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     const MergeTreeDataPartInfoForReaderPtr & part_info,
     const SkipIndexReadInput & input,
@@ -172,6 +268,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
     auto ranges = input.ranges;
     size_t total_granules = ranges.getNumberOfMarks();
     ProfileEvents::increment(ProfileEvents::SkipIndexesOnDataReadEvaluatedMarks, total_granules);
+    if (readers_of_part)
+        ProfileEvents::increment(ProfileEvents::SkipIndexesOnDataReadEvaluatedMarksPerTask, total_granules);
 
     /// index analysis lists only the indexes that it applies itself
     auto add_used_index = [&](const String & index_name)
@@ -223,7 +321,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
         if (readers_of_part)
         {
             auto [reader_it, first_task] = readers_of_part->readers.try_emplace(index_and_condition.index->index.name);
-            /// The first task found no file of the index.
+            /// Empty on the first task: `filterMarksUsingIndex` creates the reader in it, or leaves it empty if the part
+            /// has no file of the index, which tells the later tasks to skip the index.
             if (!first_task && !reader_it->second)
                 continue;
             kept_reader = &reader_it->second;
@@ -296,45 +395,27 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                 "Read-time dynamic predicate pruning is not supported for part {}, which has no concrete data part",
                 part_info->getPartName());
 
-        ActionsDAG predicate_dag;
-        const ActionsDAG::Node * predicate = dynamic_predicate_builder ? dynamic_predicate_builder(predicate_dag) : nullptr;
-        ActionsDAG global_row_index_predicate_dag;
-        const ActionsDAG::Node * global_row_index_predicate
-            = use_global_row_index ? global_row_index_predicate_builder(global_row_index_predicate_dag) : nullptr;
+        const auto conditions = getRuntimeFilterConditions(metadata_snapshot);
+        const bool prune_by_global_row_index = use_global_row_index && conditions->total_offset_condition;
 
-        if (predicate || global_row_index_predicate)
+        if (conditions->predicate || prune_by_global_row_index)
         {
             const size_t granules_before = ranges.getNumberOfMarks();
-            ActionsDAGWithInversionPushDown filter_dag(predicate, context, /*boolean_context=*/true);
-            ActionsDAGWithInversionPushDown global_row_index_filter_dag(global_row_index_predicate, context, /*boolean_context=*/true);
 
-            if ((prune_primary_key && predicate) || global_row_index_predicate)
+            if ((prune_primary_key && conditions->predicate) || prune_by_global_row_index)
             {
                 /// Both conditions are checked in one pass over the ranges. Without its own predicate, the primary key
-                /// condition is always unknown and keeps every granule.
-                const ActionsDAGWithInversionPushDown no_predicate(nullptr, context, /*boolean_context=*/true);
-                const auto & primary_key = metadata_snapshot->getPrimaryKey();
-                KeyCondition dynamic_key_condition(prune_primary_key ? filter_dag : no_predicate, context, primary_key);
-
-                /// The condition has a single key: the global row index (see `setGlobalRowIndexPruning`). It is passed as
-                /// the total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes
-                /// of each granule.
-                std::optional<KeyCondition> total_offset_condition;
-                if (global_row_index_predicate)
-                    total_offset_condition.emplace(
-                        global_row_index_filter_dag,
-                        context,
-                        Names{String(runtime_filter_global_row_index_node_name)},
-                        global_row_index_key_expression);
-
+                /// condition is always unknown and keeps every granule. The global row index condition is passed as the
+                /// total offset condition: `markRangesFromPKRange` checks it against the range of global row indexes of
+                /// each granule.
                 ranges = intersectWithInput(MergeTreeDataSelectExecutor::markRangesFromPKRange(
                     data_part,
                     ranges,
                     input.part_starting_offset_in_query,
                     metadata_snapshot,
-                    dynamic_key_condition,
+                    *conditions->key_condition,
                     /*part_offset_condition=*/nullptr,
-                    total_offset_condition ? &*total_offset_condition : nullptr,
+                    prune_by_global_row_index ? &*conditions->total_offset_condition : nullptr,
                     /*exact_ranges=*/nullptr,
                     /*pk_to_minmax_slot=*/nullptr,
                     context->getSettingsRef(),
@@ -343,18 +424,22 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             }
 
             MergeTreeDataSelectExecutor::PartialDisjunctionResult no_disjunctions;
-            for (const auto & index_helper : dynamic_skip_indexes)
+            for (const auto & [index_helper, condition] : conditions->skip_index_conditions)
             {
-                if (!predicate || ranges.empty())
+                if (ranges.empty())
                     break;
-                if (dynamic_skip_index_filter && !dynamic_skip_index_filter(*index_helper))
-                    continue;
                 if (auto can_use = MergeTreeDataSelectExecutor::canUseIndex(index_helper, metadata_snapshot, all_updated_columns, value_updated_columns, context, &part_info->getSecondaryIndexColumnTypes()); !can_use)
                     continue;
 
-                auto condition = index_helper->createIndexCondition(filter_dag.predicate, context);
-                if (!condition || condition->alwaysUnknownOrTrue())
-                    continue;
+                std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr;
+                if (readers_of_part)
+                {
+                    auto [reader_it, first_task] = readers_of_part->runtime_filter_readers.try_emplace(index_helper->index.name);
+                    /// Empty on the first task, or if the part has no file of the index (see `readers` above).
+                    if (!first_task && !reader_it->second)
+                        continue;
+                    kept_reader = &reader_it->second;
+                }
 
                 auto [filtered_ranges, filtered_hints] = MergeTreeDataSelectExecutor::filterMarksUsingIndex(
                     index_helper,
@@ -371,7 +456,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     /*use_skip_indexes_for_disjunctions=*/false,
                     no_disjunctions,
                     context->getProcessListElementSafe(),
-                    log);
+                    log,
+                    kept_reader);
                 ranges = intersectWithInput(filtered_ranges, ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
                     add_used_index(index_helper->index.name);
@@ -381,8 +467,10 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             const size_t granules_after = ranges.getNumberOfMarks();
             ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesConsidered, granules_before);
             ProfileEvents::increment(ProfileEvents::RuntimeFilterGranulesDropped, granules_before - granules_after);
-            LOG_DEBUG(log, "Dynamic read-time predicate dropped {}/{} granules in part {}",
-                granules_before - granules_after, granules_before, part_info->getPartName());
+            /// One line per task would flood the log.
+            if (!readers_of_part)
+                LOG_DEBUG(log, "Dynamic read-time predicate dropped {}/{} granules in part {}",
+                    granules_before - granules_after, granules_before, part_info->getPartName());
         }
     }
 
@@ -424,7 +512,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
             reader_settings,
             mark_cache.get(),
             uncompressed_cache.get(),
-            vector_similarity_index_cache.get());
+            vector_similarity_index_cache.get(),
+            readers_of_part ? &readers_of_part->top_k_reader : nullptr);
 
         res->threshold_tracker = skip_indexes.threshold_tracker;
         if (res->min_max_index_for_top_k && !ranges.empty())
@@ -1033,7 +1122,8 @@ bool MergeTreeIndexReadResult::canSkipMark(size_t mark, const MergeTreeIndexGran
             if (skip_result.for_task)
                 throw Exception(ErrorCodes::LOGICAL_ERROR, "Mark {} is outside the marks [{}, {}) the skip indexes of a task were evaluated over",
                     mark, skip_result.first_mark, skip_result.first_mark + skip_result.granules_selected.size());
-            /// A mark outside the ranges of a part was not selected, as one within them.
+            /// The result of a part covers only the span of its ranges: a mark outside it is not in the ranges at all
+            /// (the primary key dropped it), so it is skipped, like a mark the indexes did not select.
             return true;
         }
 

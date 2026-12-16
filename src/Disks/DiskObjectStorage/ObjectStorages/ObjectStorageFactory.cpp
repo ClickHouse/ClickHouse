@@ -268,7 +268,10 @@ static void registerHDFSObjectStorage(ObjectStorageFactory & factory)
             std::unique_ptr<HDFSObjectStorageSettings> settings = std::make_unique<HDFSObjectStorageSettings>(
                 config.getUInt64(config_prefix + ".min_bytes_for_seek", 1024 * 1024), context->getSettingsRef()[Setting::hdfs_replication]);
 
-            return std::make_shared<HDFSObjectStorage>(uri, std::move(settings), config, /* lazy_initialize */false, name);
+            /// The datanodes, which the namenode returns, are checked for a disk whose endpoint is checked, while the list allows it.
+            const auto datanode_check = remote_host_filter_check == RemoteHostFilterCheck::None
+                ? HDFSDatanodeCheck::Never : HDFSDatanodeCheck::WhileEndpointIsAllowed;
+            return std::make_shared<HDFSObjectStorage>(uri, std::move(settings), config, /* lazy_initialize */false, name, datanode_check);
         });
 }
 #endif

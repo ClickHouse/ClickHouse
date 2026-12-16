@@ -128,7 +128,7 @@ public:
         validateFunctionArguments(*this, arguments, mandatory_args, optional_args);
 
         /// Always Nullable. The score is NULL when an operand is NULL/empty, or its embedding could not be computed.
-        return makeNullable(std::make_shared<DataTypeFloat32>());
+        return makeNullable(make_intrusive<DataTypeFloat32>());
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
@@ -149,7 +149,7 @@ public:
             getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
         if (!provider->supportsEmbeddings())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "AI provider '{}' does not support embeddings", params.collection.provider);
+                "AI provider of named collection '{}' does not support embeddings", params.collection.collection_name);
 
         if (input_rows_count == 0)
             return result_type->createColumn();

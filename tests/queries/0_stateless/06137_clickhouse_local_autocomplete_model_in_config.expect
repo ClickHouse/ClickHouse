@@ -1,0 +1,60 @@
+#!/usr/bin/expect -f
+
+# The predictive autocomplete model can be turned on in the configuration file as well as with the option
+# `--autocomplete_model`: the default value of the option does not replace the value of the configuration.
+
+set basedir [file dirname $argv0]
+set basename [file tail $argv0]
+if {[info exists env(CLICKHOUSE_TMP)]} {
+    set CLICKHOUSE_TMP $env(CLICKHOUSE_TMP)
+} else {
+    set CLICKHOUSE_TMP "."
+}
+exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
+set history_file $CLICKHOUSE_TMP/$basename.history
+set config_file $CLICKHOUSE_TMP/$basename.config.xml
+
+log_user 0
+set timeout 60
+match_max 100000
+expect_after {
+    # Do not ignore eof from expect
+    -i $any_spawn_id eof { exp_continue }
+    # A default timeout action is to do nothing, change it to fail
+    -i $any_spawn_id timeout { exit 1 }
+}
+
+# The hints need the highlighting and the suggestions, so they are not turned off here.
+exec bash -c "rm -f $history_file"
+exec bash -c "echo '<clickhouse><autocomplete_model>true</autocomplete_model></clickhouse>' > $config_file"
+spawn bash -c "stty rows 24 columns 120 ; source $basedir/../shell_config.sh ; \$CLICKHOUSE_LOCAL --config-file=$config_file --progress-table off --progress no --history_file=$history_file"
+expect ":) "
+
+send -- "SELECT toTypeName(1) AS learned_alias\r"
+expect -re {UInt8}
+expect ":) "
+
+# The model is built in the background, and it predicts nothing before that, so the line is typed again
+# until its hint is shown: `AS` in the color of the hints, right after the cursor. Without the model there is
+# no hint after a space.
+set attempts 0
+while {1} {
+    send -- "SELECT toTypeName(2) "
+    expect {
+        -timeout 1
+        -re {\e\[0;90mAS\e} { break }
+        timeout {
+            incr attempts
+            if {$attempts > 120} { exit 1 }
+            send -- "\003"
+            expect ":) "
+        }
+    }
+}
+
+send -- "\003"
+expect ":) "
+send -- "\004"
+expect eof
+
+exec bash -c "rm -f $history_file $config_file"

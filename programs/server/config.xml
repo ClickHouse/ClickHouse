@@ -908,6 +908,15 @@
              however you can change this behaviour by setting this to true -->
         <table_engines_require_grant>false</table_engines_require_grant>
 
+        <!-- "CREATE TABLE ... AS source_table" gives the new table the secrets from the definition of the source table
+             (for example, a password of its engine), which "SHOW CREATE TABLE" does not show.
+             By default, for backward compatibility it requires SELECT on the source table and no row policies on it.
+             If this setting is true it requires the INHERIT TABLE SECRETS privilege on the source table instead.
+             A user who can see the secrets (has the displaySecretsInShowAndSelect privilege, and both
+             display_secrets_in_show_and_select and the format setting format_display_secrets_in_show_and_select
+             are true) does not need it. -->
+        <inherit_table_secrets_requires_grant>false</inherit_table_secrets_requires_grant>
+
         <!-- Whether `SET ROLE` and `SET DEFAULT ROLE` are refused when the session or the query is readonly.
              By default this setting is false. -->
         <readonly_restricts_set_role>false</readonly_restricts_set_role>
@@ -1897,11 +1906,10 @@
     <!-- Workload scheduling: throw or provide unlimited access to resource given unknown `workload` query setting -->
     <!-- <throw_on_unknown_workload>true</throw_on_unknown_workload> -->
 
-    <!-- Workload scheduling: if enabled during CPU overloaded periods, long-running queries will downscale to lower number of threads dynamically.
-         Ensures more fair CPU resource distribution. (Enabled by default)
+    <!-- Workload scheduling: during CPU overloaded periods, long-running queries downscale to lower number of threads dynamically.
+         Ensures more fair CPU resource distribution.
     -->
     <!--
-    <cpu_slot_preemption>true</cpu_slot_preemption>
     <cpu_slot_quantum_ns>10000000</cpu_slot_quantum_ns>
     <cpu_slot_preemption_timeout_ms>1000</cpu_slot_preemption_timeout_ms>
     <cpu_slot_parking>true</cpu_slot_parking>

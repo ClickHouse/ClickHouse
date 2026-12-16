@@ -188,7 +188,8 @@ public:
         const MergeTreeReaderSettings & reader_settings,
         MarkCache * mark_cache,
         UncompressedCache * uncompressed_cache,
-        VectorSimilarityIndexCache * vector_similarity_index_cache);
+        VectorSimilarityIndexCache * vector_similarity_index_cache,
+        std::unique_ptr<MergeTreeIndexReader> * kept_reader = nullptr);
 
     /// Whether evaluation of OR-connected filter conditions using skip indexes (setting `use_skip_indexes_for_disjunctions`)
     /// may be used for a filter whose RPN has `rpn_size` elements (setting `use_skip_indexes_for_disjunctions_max_rpn_elements`).
@@ -323,7 +324,8 @@ public:
     /// Parts whose statistics are in memory are always pruned. Loading statistics costs a few reads per part,
     /// so the other parts are not pruned if `key_condition` leaves fewer than `min_marks_per_part_to_load_statistics`
     /// marks to read in them per part (see `getMinMarksToLoadStatistics` and `hasFewerMarksToReadThan`).
-    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it.
+    /// If `deferred_parts` is not nullptr, the parts left unpruned for that reason are written to it,
+    /// and the columns whose statistics pruning them would load to `deferred_statistics_columns`.
     static RangesInDataParts filterPartsByStatistics(
         const RangesInDataParts & parts,
         const StorageMetadataPtr & metadata_snapshot,
@@ -334,7 +336,8 @@ public:
         const ContextPtr & context,
         LoggerPtr log,
         ReadFromMergeTree::IndexStats & index_stats,
-        RangesInDataParts * deferred_parts = nullptr);
+        RangesInDataParts * deferred_parts = nullptr,
+        NameSet * deferred_statistics_columns = nullptr);
 
     struct IndexAnalysisContext
     {

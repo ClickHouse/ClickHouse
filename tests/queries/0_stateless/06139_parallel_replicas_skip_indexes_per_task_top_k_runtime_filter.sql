@@ -5,7 +5,9 @@ SET use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, use_query_condition
 -- With `read_overflow_mode = 'throw'`, a limit on rows to read disables applying skip indexes at data read time.
 SET max_rows_to_read = 0;
 SET use_skip_indexes_for_top_k = 1, use_top_k_dynamic_filtering = 1;
-SET enable_join_runtime_filters = 1, enable_join_runtime_filters_index_analysis = 1, query_plan_join_swap_table = 0;
+-- A runtime filter needs a hash join; randomized join statistics can make the planner choose a sorting merge join.
+SET enable_join_runtime_filters = 1, enable_join_runtime_filters_index_analysis = 1, query_plan_join_swap_table = 0,
+    join_algorithm = 'hash', query_plan_optimize_join_order_randomize = 0;
 
 DROP TABLE IF EXISTS t_per_task_top_k_rf;
 DROP TABLE IF EXISTS t_per_task_top_k_rf_keys;
@@ -57,7 +59,8 @@ SET enable_parallel_replicas = 0;
 SYSTEM FLUSH LOGS query_log;
 
 -- Every mark is evaluated once, by the task that reads it, and the runtime filter is applied while reading. The
--- replicas log their own queries.
+-- replicas log their own queries. With the top-K, the initiator cancels a replica that has not finished once it has the
+-- rows of the limit, which a replica sends only after all its reads.
 SELECT
     i.log_comment,
     sum(q.ProfileEvents['SkipIndexesOnDataReadEvaluatedMarks'])
@@ -71,7 +74,7 @@ INNER JOIN
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND is_initial_query
         AND log_comment IN ('06139_top_k', '06139_runtime_filter')
 ) AS i ON q.initial_query_id = i.query_id
-WHERE q.event_date >= yesterday() AND q.type = 'QueryFinish'
+WHERE q.event_date >= yesterday() AND q.type IN ('QueryFinish', 'ExceptionWhileProcessing')
 GROUP BY i.log_comment
 ORDER BY i.log_comment;
 

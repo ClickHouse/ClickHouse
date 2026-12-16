@@ -52,7 +52,7 @@ public:
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>());
+        return make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>());
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)

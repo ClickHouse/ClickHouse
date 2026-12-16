@@ -27,6 +27,11 @@ namespace Poco {
 
 class Foundation_API FileImpl
 {
+public:
+	static void convertPath(const std::string& utf8Path, std::wstring& utf16Path);
+		/// Converts a path in UTF-8 to the path for the wide functions of the Windows API.
+		/// For the code that opens a file by itself.
+
 protected:
 	typedef UInt64 FileSizeImpl;
 
@@ -62,7 +67,6 @@ protected:
 	FileSizeImpl usableSpaceImpl() const;
 	FileSizeImpl freeSpaceImpl() const;
 	static void handleLastErrorImpl(const std::string& path);
-	static void convertPath(const std::string& utf8Path, std::wstring& utf16Path);
 
 private:
 	std::string  _path;

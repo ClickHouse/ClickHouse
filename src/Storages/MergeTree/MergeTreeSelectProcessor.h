@@ -101,28 +101,30 @@ struct MergeTreeIndexBuildContext
     /// analyzed on the initiator.
     bool needs_analyzed_ranges = false;
 
-    /// Set on a read without order, by parallel replicas or, with `use_skip_indexes_on_data_read_per_task`, local: a task
-    /// evaluates the skip indexes over its own ranges instead of waiting for one thread to evaluate them over the whole
-    /// part. The coordinator hands all threads of a replica pieces of the same part, so a build per part would run the
-    /// evaluation of the parts one after another; a local read overlaps the builds of different parts. Not with a
-    /// projection index: the projection part is sorted by its own key, so every task would read it whole. Only a task of
-    /// at least `min_marks_to_evaluate_skip_indexes_per_task` marks: a granule of an index spans several marks, and in a
-    /// smaller task most of the granules it reads would be read by other tasks too. See `PartEvaluatedPerTask` for a
-    /// smaller task.
+    /// Set on a read by parallel replicas: a task evaluates the skip indexes over its own ranges instead
+    /// of waiting for one thread to evaluate them over the whole part. The coordinator hands all threads of a replica
+    /// pieces of the same part, so a build per part would run the evaluation of the parts one after another. Not with a
+    /// projection index: the projection part is sorted by its own key, so every task would read it whole. With an index
+    /// whose granule spans several marks, only in parts whose tasks have at least
+    /// `min_marks_to_evaluate_skip_indexes_per_task` marks (see `PartEvaluatedPerTask`): in a smaller task most of the
+    /// granules it reads would be read by other tasks too.
     bool evaluate_skip_indexes_per_task = false;
     size_t min_marks_to_evaluate_skip_indexes_per_task = 0;
 
-    /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: the marks the tasks that evaluated the indexes
-    /// themselves have taken. The first smaller task of the part sets `rest` to the input over the marks of the part no
-    /// task has taken, and the result of the part is built over them, once; every later task of the part takes that
-    /// result. So no mark is evaluated twice, and a part whose first task is small is evaluated as a whole, as without
-    /// this. `rest` is shared, not copied, by the tasks: it can hold many ranges.
+    /// With `min_marks_to_evaluate_skip_indexes_per_task`, for each part: whether its tasks evaluate the indexes
+    /// themselves. Otherwise the result of the part is built once, over the whole part, and every task of the part takes
+    /// it. All tasks of a part but the last ones are about the same size, so the first task of the part decides: a
+    /// decision per task would make the last ones build the result of the part in one thread, while the others wait.
+    /// A read in order starts every part with smaller tasks, so its pool decides before the read when its later tasks
+    /// are large enough (`setPartsEvaluatedPerTask`). A smaller task of a part evaluated per task evaluates its own
+    /// ranges.
     struct PartEvaluatedPerTask
     {
-        std::mutex mutex;
-        MarkRanges taken;
-        std::shared_ptr<const SkipIndexReadInput> rest;
+        std::once_flag decided;
+        bool per_task = false;
     };
+    /// By `part_index_in_query`: one entry per part of `read_ranges`, made before the read starts, so that the tasks look
+    /// up their part without locking the map.
     UnorderedMapWithMemoryTracking<size_t, std::unique_ptr<PartEvaluatedPerTask>> parts_evaluated_per_task;
 
     /// Parts whose `read_ranges` were replaced by `addAnalyzedReadRanges`.
@@ -145,6 +147,10 @@ struct MergeTreeIndexBuildContext
         PartRemainingMarks part_remaining_marks_);
 
     [[nodiscard]] MergeTreeIndexReadResultPtr getPreparedIndexReadResult(const MergeTreeReadTask & task) const;
+
+    /// Decides before the read that the tasks of `parts` evaluate the indexes over their own ranges, for the parts in
+    /// `parts_evaluated_per_task` no task has decided for yet.
+    void setPartsEvaluatedPerTask(const RangesInDataParts & parts);
 
     /// Replaces the whole-part ranges the skip indexes of a part are evaluated over with the analyzed ones. Later calls
     /// for the same part extend them: an in-order read splits a part between streams that share this context, and each

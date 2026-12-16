@@ -172,28 +172,14 @@ void MergeTreeIndexBuildContext::addAnalyzedReadRanges(size_t part_index, const 
     part_ranges = std::move(merged);
 }
 
-/// The marks of `ranges` outside `taken`. `ranges` is sorted and does not overlap; `taken` is in any order but does not
-/// overlap either.
-static MarkRanges subtractMarkRanges(const MarkRanges & ranges, MarkRanges taken)
+void MergeTreeIndexBuildContext::setPartsEvaluatedPerTask(const RangesInDataParts & parts)
 {
-    std::ranges::sort(taken, {}, &MarkRange::begin);
-    MarkRanges res;
-    auto * taken_it = taken.begin();
-    for (const auto & range : ranges)
+    for (const auto & part : parts)
     {
-        size_t begin = range.begin;
-        while (taken_it != taken.end() && taken_it->end <= begin)
-            ++taken_it;
-        for (auto * it = taken_it; it != taken.end() && it->begin < range.end; ++it)
-        {
-            if (it->begin > begin)
-                res.emplace_back(begin, it->begin);
-            begin = std::max(begin, it->end);
-        }
-        if (begin < range.end)
-            res.emplace_back(begin, range.end);
+        auto it = parts_evaluated_per_task.find(part.part_index_in_query);
+        if (it != parts_evaluated_per_task.end())
+            std::call_once(it->second->decided, [&] { it->second->per_task = true; });
     }
-    return res;
 }
 
 MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResult(const MergeTreeReadTask & task) const
@@ -209,42 +195,26 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
             index_reader_pool->clear(part_index);
     };
 
-    /// The input of the result of the part, if it is built over the marks no task has evaluated the indexes for.
-    std::shared_ptr<const SkipIndexReadInput> rest_input;
-    if (evaluate_skip_indexes_per_task)
+    bool evaluate_for_task = evaluate_skip_indexes_per_task;
+    if (evaluate_for_task && min_marks_to_evaluate_skip_indexes_per_task)
     {
-        bool evaluate_for_task = true;
-        if (min_marks_to_evaluate_skip_indexes_per_task)
-        {
-            auto & part = *parts_evaluated_per_task.at(part_index);
-            std::lock_guard lock(part.mutex);
-            if (!part.rest && task_marks >= min_marks_to_evaluate_skip_indexes_per_task)
-            {
-                part.taken.insert(part.taken.end(), task.getMarkRanges().begin(), task.getMarkRanges().end());
-            }
-            else
-            {
-                if (!part.rest)
-                    part.rest = std::make_shared<const SkipIndexReadInput>(SkipIndexReadInput{
-                        subtractMarkRanges(skip_input.ranges, part.taken), skip_input.read_hints, skip_input.part_starting_offset_in_query});
-                rest_input = part.rest;
-                evaluate_for_task = false;
-            }
-        }
+        auto & part = *parts_evaluated_per_task.at(part_index);
+        std::call_once(part.decided, [&] { part.per_task = task_marks >= min_marks_to_evaluate_skip_indexes_per_task; });
+        evaluate_for_task = part.per_task;
+    }
 
-        if (evaluate_for_task)
-        {
-            const auto & alter_conversions = task.getInfo().alter_conversions;
-            auto result = index_reader_pool->buildSkipIndexReadResult(
-                task.getInfo().data_part_info,
-                SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
-                task.getMainReader().getStorageSnapshot()->metadata,
-                alter_conversions->getColumnsInvalidatingIndexes(),
-                alter_conversions->getValueUpdatedColumns(),
-                task.getSkipIndexReaders());
-            release_task_marks();
-            return result;
-        }
+    if (evaluate_for_task)
+    {
+        const auto & alter_conversions = task.getInfo().alter_conversions;
+        auto result = index_reader_pool->buildSkipIndexReadResult(
+            task.getInfo().data_part_info,
+            SkipIndexReadInput{task.getMarkRanges(), skip_input.read_hints, skip_input.part_starting_offset_in_query},
+            task.getMainReader().getStorageSnapshot()->metadata,
+            alter_conversions->getColumnsInvalidatingIndexes(),
+            alter_conversions->getValueUpdatedColumns(),
+            task.getSkipIndexReaders());
+        release_task_marks();
+        return result;
     }
 
     auto it = projection_read_ranges.find(part_index);
@@ -255,13 +225,7 @@ MergeTreeIndexReadResultPtr MergeTreeIndexBuildContext::getPreparedIndexReadResu
     const auto all_updated_columns = task.getInfo().alter_conversions->getColumnsInvalidatingIndexes();
     const auto & value_updated_columns = task.getInfo().alter_conversions->getValueUpdatedColumns();
     auto index_read_result = index_reader_pool->getOrBuildIndexReadResult(
-        part_index,
-        task.getInfo().data_part_info,
-        rest_input ? *rest_input : skip_input,
-        projection_parts_ranges,
-        storage_snapshot->metadata,
-        all_updated_columns,
-        value_updated_columns);
+        part_index, task.getInfo().data_part_info, skip_input, projection_parts_ranges, storage_snapshot->metadata, all_updated_columns, value_updated_columns);
 
     /// Atomically subtract the number of marks this task will read from the total remaining marks. If the
     /// remaining marks after subtraction reach zero, this is the last task for the part, and we can trigger

@@ -1,11 +1,11 @@
 #pragma once
 
 #include <Common/Geometry/Types.h>
+#include <Common/iota.h>
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
-#include <numeric>
 
 namespace DB::Geo
 {
@@ -34,7 +34,7 @@ public:
 
         /// The order of the boxes in the leaves.
         ids.resize(count);
-        std::iota(ids.begin(), ids.end(), 0);
+        iota(ids.data(), ids.size(), UInt32{0});
 
         /// A box with a NaN contains no point, so its place does not matter, but the comparison must be an ordering.
         auto key = [](Float64 doubled_center) { return std::isnan(doubled_center) ? 0.0 : doubled_center; };

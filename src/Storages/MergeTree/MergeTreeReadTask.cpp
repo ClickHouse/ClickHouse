@@ -176,16 +176,11 @@ static const IndexReadTask * getIndexReadTaskForReadStep(const IndexReadTasks & 
     if (index_for_step.empty())
         return nullptr;
 
-    /// The index may be not materialized in this part. There is no index file to read, so let
-    /// the main reader handle the step and evaluate the virtual column's default expression instead.
+    /// The index may be not materialized in this part or cannot be read in it (e.g. pending patches).
+    /// Then there is nothing for the index reader to do, so let the main reader handle the step
+    /// and evaluate the virtual column's default expression instead.
     const auto & index_task = index_read_tasks.at(index_for_step);
-    const auto & index = index_task.index.index;
-
-    if (!index->getDeserializedFormat(*part_info.getDataPart(), index->getFileName()))
-        return nullptr;
-
-    /// Or if the index cannot be read in this part (e.g. pending patches).
-    if (!canReadTextIndexInPart(part_info.isProjectionPart() ? nullptr : part_info.getAlterConversions()))
+    if (!canReadTextIndexInPart(*index_task.index.index, part_info))
         return nullptr;
 
     return &index_task;
@@ -389,6 +384,11 @@ void MergeTreeReadTask::initializeIndexReader(const MergeTreeIndexBuildContextPt
     /// Optionally initialize the index filter for the current read task. If the build context exists and contains
     /// relevant read ranges for the current part, retrieve or construct index filter for all involved skip indexes.
     /// This filter will later be used to filter granules during the first reading step.
+    /// A task of the same part inherits the readers of the previous task (`releaseReaders`), the index reader with the
+    /// result of that task among them. Evaluated per task, that result covers only the marks of the previous task, and
+    /// once the query is cancelled the evaluation returns no result to replace it, so it must not stay.
+    readers.prepared_index.reset();
+
     MergeTreeIndexReadResultPtr index_read_result;
     if (index_build_context)
     {

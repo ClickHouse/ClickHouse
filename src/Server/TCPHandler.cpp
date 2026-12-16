@@ -13,6 +13,7 @@
 #include <Compression/CompressionFactory.h>
 #include <Compression/chooseNetworkCompressionCodec.h>
 #include <Core/Block.h>
+#include <Core/NativeProtocolHandshake.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/ServerSettings.h>
 #include <Core/Settings.h>
@@ -1070,9 +1071,11 @@ void TCPHandler::runImpl()
                 sendLogs(*query_state);
                 sendEndOfStream(*query_state);
 
-                if (query_state->run_query_in_background && !query_state->read_all_data)
+                /// A detached query or an early-finished `input` (for example at `LIMIT`) leaves client `Data` packets unread.
+                if (!query_state->read_all_data
+                    && (query_state->run_query_in_background || query_state->need_receive_data_for_input))
                 {
-                    /// This is an early flush specifically for the detached-query path.
+                    /// This is an early flush specifically for the paths that drain the input.
                     /// `skipData` can block while waiting for the trailing client `Data` packet,
                     /// so `EndOfStream` must reach the client before entering it.
                     ///
@@ -1091,7 +1094,7 @@ void TCPHandler::runImpl()
                     catch (...)
                     {
                         query_state->cancelOut(out);
-                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of a detached query. Close connection.");
+                        tryLogCurrentException(log, "Can't skip excessive input packets after the end of the query. Close connection.");
                         return;
                     }
                 }
@@ -1830,7 +1833,9 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
         std::lock_guard lock(*callback_mutex);
 
-        receivePacketsExpectCancel(state);
+        /// An early-finished `input` leaves `Data` packets, which are not `Cancel`. `runImpl` reads them after `EndOfStream`.
+        if (!state.need_receive_data_for_input || state.received_all_data_for_input)
+            receivePacketsExpectCancel(state);
 
         if (!discard_query_data)
         {
@@ -2280,7 +2285,7 @@ std::unique_ptr<Session> TCPHandler::makeSession()
 /// Maximum size of a string field during the Hello handshake.
 /// Applied before authentication to prevent unauthenticated clients
 /// from consuming excessive memory. See #52501.
-static constexpr size_t MAX_HELLO_STRING_SIZE = 64 * 1024;
+static constexpr size_t MAX_HELLO_STRING_SIZE = NativeProtocolHandshake::MAX_STRING_SIZE;
 
 /** The externally granted roles are a serialized list of role names. Both the size of the list and
   * the number of names in it come from the peer, and in interserver mode they are read before the
@@ -2298,7 +2303,6 @@ void TCPHandler::receiveHello()
     UInt64 packet_type = 0;
     String user;
     String password;
-    String default_db;
 
     readVarUInt(packet_type, *in);
 
@@ -2318,16 +2322,8 @@ void TCPHandler::receiveHello()
                                "Unexpected packet from client (expected Hello, got {})", packet_type);
     }
 
-    readStringBinary(client_name, *in, MAX_HELLO_STRING_SIZE);
-    readVarUInt(client_version_major, *in);
-    readVarUInt(client_version_minor, *in);
-    // NOTE For backward compatibility of the protocol, client cannot send its version_patch.
-    readVarUInt(client_tcp_protocol_version, *in);
-    readStringBinary(default_db, *in, MAX_HELLO_STRING_SIZE);
-    if (!default_db.empty())
-        default_database = default_db;
-    readStringBinary(user, *in, MAX_HELLO_STRING_SIZE);
-    readStringBinary(password, *in, MAX_HELLO_STRING_SIZE);
+    NativeProtocolHandshake::readClientHello(
+        *in, client_name, client_version_major, client_version_minor, client_tcp_protocol_version, default_database, user, password);
 
     /// An empty user name means the default session user: the `default_session_user`
     /// server setting, possibly overridden for this listener in the `protocols` section.
@@ -2512,20 +2508,13 @@ void TCPHandler::receiveHello()
 
 void TCPHandler::receiveAddendum()
 {
-    if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_QUOTA_KEY)
-        readStringBinary(quota_key, *in, MAX_HELLO_STRING_SIZE);
+    NativeProtocolHandshake::readClientAddendumQuotaKey(*in, client_tcp_protocol_version, quota_key);
 
     if (!is_interserver_mode)
         session->setQuotaClientKey(quota_key);
 
-    if (client_tcp_protocol_version >= DBMS_MIN_PROTOCOL_VERSION_WITH_CHUNKED_PACKETS)
-    {
-        readStringBinary(proto_send_chunked_cl, *in, MAX_HELLO_STRING_SIZE);
-        readStringBinary(proto_recv_chunked_cl, *in, MAX_HELLO_STRING_SIZE);
-    }
-
-    if (client_tcp_protocol_version >= DBMS_MIN_REVISION_WITH_VERSIONED_PARALLEL_REPLICAS_PROTOCOL)
-        readVarUInt(client_parallel_replicas_protocol_version, *in);
+    NativeProtocolHandshake::readClientAddendumAfterQuotaKey(
+        *in, client_tcp_protocol_version, proto_send_chunked_cl, proto_recv_chunked_cl, client_parallel_replicas_protocol_version);
 }
 
 
@@ -2717,8 +2706,7 @@ InitialAllRangesAnnouncementResponse TCPHandler::receiveAllRangesAnnouncementRes
 
 void TCPHandler::processClusterNameAndSalt()
 {
-    readStringBinary(cluster, *in, MAX_HELLO_STRING_SIZE);
-    readStringBinary(salt, *in, 32);
+    NativeProtocolHandshake::readInterserverClusterNameAndSalt(*in, cluster, salt);
 }
 
 

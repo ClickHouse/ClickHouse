@@ -59,7 +59,7 @@ void IPolygonDictionary::convertKeyColumns(Columns & key_columns, DataTypes & ke
             "Dictionary {} key lookup structure does not match, expected two columns of coordinates with type Float64",
             getFullName());
 
-    auto float_64_type = std::make_shared<DataTypeFloat64>();
+    auto float_64_type = make_intrusive<DataTypeFloat64>();
     size_t key_types_size = key_types.size();
     for (size_t key_type_index = 0; key_type_index < key_types_size; ++key_type_index)
     {
