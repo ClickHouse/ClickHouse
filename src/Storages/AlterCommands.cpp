@@ -11,8 +11,10 @@
 #include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypeVariant.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Analyzer/QueryTreeBuilder.h>
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
@@ -58,6 +60,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 #include <Common/randomSeed.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <ranges>
 #include <vector>
@@ -83,6 +86,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_STATISTICS;
     extern const int INCORRECT_QUERY;
     extern const int BAD_ARGUMENTS;
+    extern const int CANNOT_CONVERT_TYPE;
     extern const int NOT_FOUND_COLUMN_IN_BLOCK;
     extern const int NO_SUCH_PROJECTION_IN_TABLE;
     extern const int LOGICAL_ERROR;
@@ -1725,6 +1729,145 @@ std::set<std::string_view> getLazyMetadataConversionSettings(
     return settings;
 }
 
+template <typename FromEnum, typename ToEnum>
+void checkEnumNumbersAreKept(const FromEnum & from, const ToEnum & to, const String & column_name)
+{
+    UnorderedMapWithMemoryTracking<std::string_view, Int16> to_numbers;
+    for (const auto & [name, number] : to.getValues())
+        to_numbers.emplace(name, number);
+    for (const auto & [name, number] : from.getValues())
+    {
+        auto it = to_numbers.find(name);
+        if (it != to_numbers.end() && it->second != number)
+            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                "Cannot ALTER column {}: it changes the number of Enum element '{}' from {} to {}, while the stored values keep their numbers",
+                backQuote(column_name), name, toString(number), toString(it->second));
+    }
+}
+
+/// The stored values of an `Enum` are its numbers, so an element that keeps its name must keep its number.
+/// Follows the element mapping of `CAST`.
+void checkEnumNumbersAreKept(const IDataType & from, const IDataType & to, const String & column_name)
+{
+    if (const auto * from_nullable = typeid_cast<const DataTypeNullable *>(&from))
+    {
+        checkEnumNumbersAreKept(*from_nullable->getNestedType(), to, column_name);
+        return;
+    }
+    if (const auto * to_nullable = typeid_cast<const DataTypeNullable *>(&to))
+    {
+        checkEnumNumbersAreKept(from, *to_nullable->getNestedType(), column_name);
+        return;
+    }
+
+    const auto * to_enum8 = typeid_cast<const DataTypeEnum8 *>(&to);
+    const auto * to_enum16 = typeid_cast<const DataTypeEnum16 *>(&to);
+    if (const auto * from_enum8 = typeid_cast<const DataTypeEnum8 *>(&from))
+    {
+        if (to_enum8)
+            checkEnumNumbersAreKept(*from_enum8, *to_enum8, column_name);
+        else if (to_enum16)
+            checkEnumNumbersAreKept(*from_enum8, *to_enum16, column_name);
+        return;
+    }
+    if (const auto * from_enum16 = typeid_cast<const DataTypeEnum16 *>(&from))
+    {
+        if (to_enum8)
+            checkEnumNumbersAreKept(*from_enum16, *to_enum8, column_name);
+        else if (to_enum16)
+            checkEnumNumbersAreKept(*from_enum16, *to_enum16, column_name);
+        return;
+    }
+
+    if (const auto * from_variant = typeid_cast<const DataTypeVariant *>(&from))
+    {
+        if (!typeid_cast<const DataTypeVariant *>(&to))
+        {
+            for (const auto & alternative : from_variant->getVariants())
+                checkEnumNumbersAreKept(*alternative, to, column_name);
+        }
+        return;
+    }
+
+    const auto * from_map = typeid_cast<const DataTypeMap *>(&from);
+    const auto * to_map = typeid_cast<const DataTypeMap *>(&to);
+    if (from_map && to_map)
+    {
+        checkEnumNumbersAreKept(*from_map->getKeyType(), *to_map->getKeyType(), column_name);
+        checkEnumNumbersAreKept(*from_map->getValueType(), *to_map->getValueType(), column_name);
+        return;
+    }
+    if (from_map)
+    {
+        checkEnumNumbersAreKept(*from_map->getNestedTypeWithUnnamedTuple(), to, column_name);
+        return;
+    }
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(&from);
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(&from);
+    if (to_map)
+    {
+        const IDataType * from_key = nullptr;
+        const IDataType * from_value = nullptr;
+        if (from_array)
+        {
+            const auto * pair = typeid_cast<const DataTypeTuple *>(from_array->getNestedType().get());
+            if (pair && pair->getElements().size() == 2)
+            {
+                from_key = pair->getElements()[0].get();
+                from_value = pair->getElements()[1].get();
+            }
+        }
+        else if (from_tuple && from_tuple->getElements().size() == 2)
+        {
+            const auto * keys = typeid_cast<const DataTypeArray *>(from_tuple->getElements()[0].get());
+            const auto * values = typeid_cast<const DataTypeArray *>(from_tuple->getElements()[1].get());
+            if (keys && values)
+            {
+                from_key = keys->getNestedType().get();
+                from_value = values->getNestedType().get();
+            }
+        }
+        if (from_key && from_value)
+        {
+            checkEnumNumbersAreKept(*from_key, *to_map->getKeyType(), column_name);
+            checkEnumNumbersAreKept(*from_value, *to_map->getValueType(), column_name);
+        }
+        return;
+    }
+
+    if (const auto * to_array = typeid_cast<const DataTypeArray *>(&to); from_array && to_array)
+    {
+        checkEnumNumbersAreKept(*from_array->getNestedType(), *to_array->getNestedType(), column_name);
+        return;
+    }
+
+    if (const auto * to_tuple = typeid_cast<const DataTypeTuple *>(&to); from_tuple && to_tuple)
+    {
+        auto positions = tryGetTupleCastElementPositions(*from_tuple, *to_tuple);
+        if (!positions)
+            return;
+        for (size_t i = 0; i < positions->size(); ++i)
+        {
+            if (const auto & position = (*positions)[i])
+                checkEnumNumbersAreKept(*from_tuple->getElements()[*position], *to_tuple->getElements()[i], column_name);
+        }
+        return;
+    }
+
+    const auto * from_object = typeid_cast<const DataTypeObject *>(&from);
+    const auto * to_object = typeid_cast<const DataTypeObject *>(&to);
+    if (from_object && to_object)
+    {
+        const auto & to_paths = to_object->getTypedPaths();
+        for (const auto & [path, type] : from_object->getTypedPaths())
+        {
+            if (auto it = to_paths.find(path); it != to_paths.end())
+                checkEnumNumbersAreKept(*type, *it->second, column_name);
+        }
+    }
+}
+
 }
 
 bool AlterCommand::isSettingsAlter() const
@@ -2418,6 +2561,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
     if (const auto * mv = dynamic_cast<const StorageMaterializedView *>(table.get()))
         defaults_evaluated_at_insert_time = mv->hasInnerTable();
     NameSet modified_columns;
+    NameSet type_modified_columns;
     NameSet cleared_columns;
     NameSet renamed_columns;
     const CodecValidationSettings codec_validation_settings(context->getSettingsRef());
@@ -2600,6 +2744,7 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
 
                 /// Later commands of the same ALTER, such as a codec for a subcolumn of the new type, see the new type.
                 all_columns.modify(column_name, [&](ColumnDescription & column) { column.type = command.data_type; });
+                type_modified_columns.insert(column_name);
             }
 
             if (command.isRemovingProperty())
@@ -2890,6 +3035,15 @@ void AlterCommands::validate(const StoragePtr & table, ContextPtr context) const
                     && (column_in_table.default_desc.kind == ColumnDefaultKind::Default || column_in_table.default_desc.kind == ColumnDefaultKind::Materialized))
                     insert_time_default_columns.insert(final_column_name);
             }
+        }
+    }
+
+    if (!isSecondaryDDLReplay(context))
+    {
+        for (const auto & column_name : type_modified_columns)
+        {
+            if (metadata->columns.has(column_name) && all_columns.has(column_name))
+                checkEnumNumbersAreKept(*metadata->columns.get(column_name).type, *all_columns.get(column_name).type, column_name);
         }
     }
 
