@@ -770,7 +770,10 @@ void AggregatingStep::transformPipelineImpl(QueryPipelineBuilder & pipeline, con
     /// Disabled when `sort_description_for_merging` is non-empty (in-order aggregation) or when `partial_cache_is_compatible_with_group_by_limits` is false.
     const bool partial_cache_is_compatible_with_group_by_limits
         = params.max_rows_to_group_by == 0 || params.group_by_overflow_mode == OverflowMode::THROW;
-    if (settings.use_partial_aggregate_cache && sort_description_for_merging.empty() && partial_cache_is_compatible_with_group_by_limits)
+    /// The ordered `uniqExact` never reaches `AggregatingTransform`, and the `resize(1)` below would merge its sorted
+    /// streams without the `MergingSortedTransform` it needs.
+    if (settings.use_partial_aggregate_cache && sort_description_for_merging.empty() && !use_uniq_exact_in_order
+        && partial_cache_is_compatible_with_group_by_limits)
     {
         partial_aggregate_cache_holder = Context::getGlobalContextInstance()->getPartialAggregateCache();
         if (partial_aggregate_cache_holder)
