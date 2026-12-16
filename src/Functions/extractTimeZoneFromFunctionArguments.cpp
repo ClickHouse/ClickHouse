@@ -421,13 +421,14 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
 
     /// `CAST` of a `Variant` to a `Dynamic` keeps every value in its type as well (see `FunctionCast::createVariantToDynamicWrapper`).
     /// A text is either kept as it is or parsed with the inference of its type, depending on `cast_string_to_dynamic_use_inference`
-    /// and on the settings of the inference (see `FunctionCast::createColumnToDynamicWrapper`).
+    /// and on the settings of the inference (see `FunctionCast::createColumnToDynamicWrapper`). The inference can give
+    /// a `DateTime` without a time zone, which is parsed in the default time zone.
     if (isDynamic(to))
     {
         if (from_variant)
             return FunctionStability::Stable;
         if (isStringOrFixedString(from))
-            return FunctionStability::DependsOnConfiguration;
+            return FunctionStability::DependsOnConfiguration | getStabilityOfTimeZonesInTypeTree(*to);
     }
 
     /// A value of a `Variant` is converted by the conversion for its alternative.
@@ -441,12 +442,13 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
 
     /// A value of a type that is an alternative of a `Variant` is put into it as it is, unless it is a text
     /// that is parsed with the inference of its type (see `FunctionCast::createColumnToVariantWrapper`), which depends
-    /// on `cast_string_to_variant_use_inference` and on the settings of the inference.
+    /// on `cast_string_to_variant_use_inference` and on the settings of the inference. The text is parsed by the serialization
+    /// of an alternative (see `FunctionCast::createStringToVariantWrapper`), which reads a point in time in its time zone.
     if (to_variant)
     {
         const bool is_alternative = to_variant->tryGetVariantDiscriminator(from->getName()).has_value();
         if (isStringOrFixedString(from) && (!is_alternative || to_variant->getVariants().size() > 1))
-            return FunctionStability::DependsOnConfiguration;
+            return FunctionStability::DependsOnConfiguration | getStabilityOfTimeZonesInTypeTree(*to);
         if (is_alternative)
             return FunctionStability::Stable;
 
@@ -528,6 +530,9 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
     /// A `Dynamic` cast to a type that is not handled above, such as an `Array`, a `Tuple` or a `Map`, is converted by
     /// the conversion of the type of its value (see `FunctionCast::createDynamicToColumnWrapper`): a text is parsed with
     /// the settings, and a point in time without a time zone is converted in the default time zone.
+    /// As for the cast of a `Dynamic` to `String` (see `isTextOfTypeDependentOnFormatSettings`), the text of a `DateTime64`
+    /// inside the value is not counted, so a cast of a path of a `JSON` to `Array(String)`, such as
+    /// `INDEX idx json.tags::Array(String) TYPE bloom_filter`, is accepted.
     if (isDynamic(from) && !isDynamic(to))
         return getStabilityOfConversion(make_intrusive<DataTypeString>(), to) | getStabilityOfConversion(make_intrusive<DataTypeDateTime>(), to);
 
