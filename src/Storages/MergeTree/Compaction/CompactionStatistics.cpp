@@ -888,6 +888,13 @@ size_t countPartStreamsForColumns(
 /// part does not track per-column sizes, and its single shared stream reads the whole data file anyway
 /// (dead columns are interleaved with live ones), so its total columns size - the data file itself,
 /// which likewise excludes projections - is the cap there.
+/// The per-column sizes of a wide part (MergeTreeDataPartWide::calculateEachColumnSizes) attribute a stream
+/// that several columns share - the offsets of a Nested object with share_nested_offsets, e.g. n.size0 - to
+/// the first of those columns only. After ALTER DROP COLUMN of that first sibling, an old part still charges
+/// the shared offsets to the dropped column, and the surviving siblings report none of them, although the
+/// merge reads them. So the sizes of the distinct data files the read columns open (their own files plus the
+/// shared ones, matched by their static names as in countPartStreamsForColumns) also bound the read volume
+/// from below.
 ColumnSize partReadBytes(const IMergeTreeDataPart & part, const NamesAndTypesList & read_columns, PartsColumnsIndex & parts_index)
 {
     if (part.getType() != MergeTreeDataPartType::Wide)
@@ -901,11 +908,25 @@ ColumnSize partReadBytes(const IMergeTreeDataPart & part, const NamesAndTypesLis
     const auto & part_index = parts_index.get(part);
     ColumnSize read_size;
     std::unordered_set<std::string_view> read_names;
+    NamesAndTypesList read_part_columns;
+    std::unordered_set<std::string_view> read_files;
+    ColumnSize read_files_size;
+    const auto add_read_file = [&](std::string_view file_name, const MergeTreeDataPartChecksum & checksum)
+    {
+        if (read_files.insert(file_name).second)
+        {
+            read_files_size.data_compressed += checksum.file_size;
+            read_files_size.data_uncompressed += checksum.uncompressed_size;
+        }
+    };
     for (const auto & read_column : read_columns)
     {
         const auto * column = part_index.tryGetColumn(read_column.name);
         if (!column || !read_names.insert(column->name).second)
             continue;
+        read_part_columns.push_back(*column);
+        for (const auto & [file_name, checksum] : part_index.getColumnDataFiles(column->name))
+            add_read_file(file_name, *checksum);
         ColumnSize column_size = part.getColumnSize(column->name);
         if (recover_dynamic_sizes && column->type->hasDynamicStructure())
         {
@@ -921,6 +942,14 @@ ColumnSize partReadBytes(const IMergeTreeDataPart & part, const NamesAndTypesLis
         }
         read_size.add(column_size);
     }
+
+    /// Hold the settings snapshot: `getSettings` returns a temporary `shared_ptr`.
+    const auto storage_settings_ptr = part.storage.getSettings();
+    for (const auto & file_name : collectStaticStreamFileNames(read_part_columns, ISerialization::StreamFileNameSettings(*storage_settings_ptr)))
+        if (const auto it = part_index.data_files.find(file_name); it != part_index.data_files.end())
+            add_read_file(it->first, *it->second);
+    read_size.data_compressed = std::max(read_size.data_compressed, read_files_size.data_compressed);
+    read_size.data_uncompressed = std::max(read_size.data_uncompressed, read_files_size.data_uncompressed);
     return read_size;
 }
 
@@ -3686,6 +3715,9 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                 {
                     UInt64 part_projection_bytes = 0;
                     bool part_stores_required_column = false;
+                    /// The stored columns go through partReadBytes, which also counts the offsets they share
+                    /// with a dropped Nested sibling (see partReadBytes).
+                    NamesAndTypesList part_required_columns;
                     for (const auto & required_column : required_columns)
                     {
                         const String & required_source_name = part_source_name(required_column);
@@ -3693,10 +3725,13 @@ static UInt64 estimateNeededMemoryForMergeImpl(
                         if (!part_column)
                             continue;
                         part_stores_required_column = true;
-                        part_projection_bytes += part_column->isSubcolumn()
-                            ? part->getSubcolumnSize(required_source_name).data_uncompressed
-                            : part->getColumnSize(part_column->getNameInStorage()).data_uncompressed;
+                        if (part_column->isSubcolumn())
+                            part_projection_bytes += part->getSubcolumnSize(required_source_name).data_uncompressed;
+                        else
+                            part_required_columns.emplace_back(part_column->getNameInStorage(), part_column->getTypeInStorage());
                     }
+                    if (part->getType() == MergeTreeDataPartType::Wide && !part_required_columns.empty())
+                        part_projection_bytes += partReadBytes(*part, part_required_columns, parts_index).data_uncompressed;
                     if (part_stores_required_column && part->getColumnSizes()->empty())
                         part_projection_bytes = part->getBytesUncompressedOnDisk();
                     projection_uncompressed_bytes += part_projection_bytes;
