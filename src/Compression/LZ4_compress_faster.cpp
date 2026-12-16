@@ -90,6 +90,23 @@ constexpr UInt32 SKIP_LOG = 7;
 /// In the data smaller than this, every position is looked up: there are few long matches in it.
 constexpr size_t DENSE_LIMIT = 65536;
 
+/** A match of at most `SHORT_MATCH_MAX_LENGTH` bytes that is found more than `SHORT_MATCH_MIN_DISTANCE` bytes
+  * after the end of the previous match that was found (taken or not) is not taken.
+  * Such a match saves at most two bytes (a token and an offset cost three), but it is one more sequence to decode,
+  * which costs more than copying five bytes of literals.
+  * In data that is almost incompressible (for example, hexadecimal digits of hashes: 16 values of a byte),
+  * matches of five bytes occur by chance and rarely: with them the data was only 0.47% smaller than without them,
+  * had 3.8 times more sequences than with the lz4 library, and was decoded 1.9 times slower by the library
+  * (`tests/performance/map_contains_like_subcolumn.xml` was 17% slower, and a query that read such a column
+  * was 13% slower with both decoders, measured on aarch64).
+  * In data where short matches are what there is (for example, numbers of four bytes stored in eight), they follow
+  * each other closely, and every one of them is taken: if the distance were counted from the last match that was taken,
+  * one long distance would make every next short match not taken, and such data was 7% larger.
+  * On the columns of `hits` the size did not change by more than 0.001%, and the speed did not change.
+  */
+constexpr size_t SHORT_MATCH_MAX_LENGTH = 5;
+constexpr size_t SHORT_MATCH_MIN_DISTANCE = 512;
+
 ALWAYS_INLINE UInt32 load32(const UInt8 * p) { return unalignedLoadLittleEndian<UInt32>(p); }
 ALWAYS_INLINE UInt64 load64(const UInt8 * p) { return unalignedLoadLittleEndian<UInt64>(p); }
 ALWAYS_INLINE void store16(UInt8 * p, size_t value) { unalignedStoreLittleEndian<UInt16>(p, static_cast<UInt16>(value)); }
@@ -281,6 +298,8 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
     const UInt8 * window_limit = std::min(main_limit, base + MAX_POSITION_IN_WINDOW);
     /// The start of the literals that are not written yet.
     const UInt8 * anchor = src;
+    /// The end of the last short match that was not taken.
+    const UInt8 * skipped_match_end = src;
     const UInt8 * ip = src + 1;
     UInt8 * d = dst;
     /// The offset of the last match. With zero, no value of the table is at this offset.
@@ -398,6 +417,17 @@ NO_INLINE size_t compressImpl(const UInt8 * const src, const size_t size, UInt8 
                 {
                     --start;
                     --match;
+                }
+
+                /// The match is not taken, and the search continues after it. Every position in the table is before `end`:
+                /// the positions of the step are at most three bytes after its start, which is not after `ip`,
+                /// and the match is at least four bytes long.
+                if (unlikely(static_cast<size_t>(end - start) <= SHORT_MATCH_MAX_LENGTH
+                    && static_cast<size_t>(start - std::max(anchor, skipped_match_end)) > SHORT_MATCH_MIN_DISTANCE))
+                {
+                    skipped_match_end = end;
+                    ip = end;
+                    break;
                 }
 
                 const size_t literals_size = static_cast<size_t>(start - anchor);
