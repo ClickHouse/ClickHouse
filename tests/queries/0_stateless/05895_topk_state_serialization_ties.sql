@@ -2,7 +2,6 @@
 -- Six of the seven values have the same count, so the counters of these states tie.
 
 SELECT count() FROM (SELECT topKState(3)(number % 7) FROM numbers(1000) INTERSECT DISTINCT SELECT topKState(3)(number % 7) FROM numbers(1000));
-SELECT count() FROM (SELECT topKState(3)(number % 7) FROM numbers(1000) INTERSECT DISTINCT SELECT topKState(3)(number % 7) FROM numbers(1000)) SETTINGS rewrite_intersect_except_distinct_to_join = 0;
 SELECT count() FROM (SELECT topKState(3)(number % 7) FROM numbers(1000) EXCEPT DISTINCT SELECT topKState(3)(number % 7) FROM numbers(1000));
 SELECT count() FROM (SELECT topKState(3)(number % 7) AS s FROM numbers(1000)) AS a JOIN (SELECT topKState(3)(number % 7) AS s FROM numbers(1000)) AS b ON a.s <=> b.s SETTINGS join_algorithm = 'hash';
 

@@ -2,7 +2,6 @@
 -- `INTERSECT ALL` / `EXCEPT ALL`: the set operation matches equal values stored differently in its branches.
 
 SET enable_analyzer = 1;
-SET rewrite_intersect_except_distinct_to_join = 0;
 
 DROP TABLE IF EXISTS t_dyn_l;
 DROP TABLE IF EXISTS t_dyn_r;

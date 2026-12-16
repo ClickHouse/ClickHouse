@@ -762,7 +762,6 @@ std::unordered_map<String, CHSetting> performanceSettings
        {"read_in_order_use_virtual_row_per_block", trueOrFalseSetting},
        {"rewrite_count_distinct_if_with_count_distinct_implementation", trueOrFalseSetting},
        {"rewrite_in_to_join", trueOrFalseSetting},
-       {"rewrite_intersect_except_distinct_to_join", trueOrFalseSetting},
        {"secondary_indexes_enable_bulk_filtering", trueOrFalseSetting},
        {"short_circuit_function_evaluation",
         CHSetting(
