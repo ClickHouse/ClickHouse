@@ -32,7 +32,6 @@
 #include <Columns/ColumnsCommon.h>
 #include <Common/FieldAccurateComparison.h>
 #include <Common/MapWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Core/AccurateComparison.h>
 #include <Core/DecimalComparison.h>
 #include <Common/VectorWithMemoryTracking.h>
@@ -2752,10 +2751,19 @@ private:
         IColumn::Filter undecided(rows, 1);
         bool any_group_decided = false;
 
-        /// The distinct keys present, so only groups a block really holds are built. Only a block
-        /// heterogeneous on one of the two sides reaches here: a homogeneous one was answered above.
-        UnorderedSetWithMemoryTracking<GroupKey> keys((*labels).begin(), (*labels).end());
-        keys.erase(no_group);
+        /// The rows of every group, collected in one pass: labels are dense, from 0 to the number of
+        /// groups. Only a block heterogeneous on one of the two sides reaches here: a homogeneous one
+        /// was answered above. A group is then built from its own rows, not from a filter over the block.
+        VectorWithMemoryTracking<ColumnUInt64::MutablePtr> rows_by_group;
+        for (size_t row = 0; row < rows; ++row)
+        {
+            const GroupKey group_key = (*labels)[row];
+            if (group_key == no_group)
+                continue;
+            while (rows_by_group.size() <= group_key)
+                rows_by_group.push_back(ColumnUInt64::create());
+            rows_by_group[group_key]->getData().push_back(row);
+        }
 
         /// For `has` and `indexOf`, a group is searched like a block of executeErasedEqualityEarlyExit
         /// when every subset of its rows peels the same way as the whole group (see groupPeelsAlike), on
@@ -2763,11 +2771,16 @@ private:
         /// across the group at each of them.
         constexpr bool may_search_in_windows = !ConcreteAction::resume_execution;
 
-        for (auto group_key : keys)
+        IColumn::Filter filter(rows, 0);
+        for (const auto & selector : rows_by_group)
         {
-            IColumn::Filter filter(rows, 0);
-            for (size_t row = 0; row < rows; ++row)
-                filter[row] = (*labels)[row] == group_key;
+            const auto & group_rows = selector->getData();
+            if (group_rows.empty())
+                continue;
+
+            std::fill(filter.begin(), filter.end(), 0);
+            for (auto row : group_rows)
+                filter[row] = 1;
 
             if (may_search_in_windows
                 && groupPeelsAlike(array.getData(), element_type, array.getOffsets(), filter)
@@ -2775,35 +2788,32 @@ private:
                 && searchInWindows(array, full_needle, element_type, needle_type, filter, result_data))
             {
                 any_group_decided = true;
-                for (size_t row = 0; row < rows; ++row)
-                    if (filter[row])
-                        undecided[row] = 0;
+                for (auto row : group_rows)
+                    undecided[row] = 0;
                 continue;
             }
 
             /// A search that gave up midway may have left answers for some of the rows; the evaluation
             /// below overwrites every row of the group, and the fallback every row it leaves undecided.
+            /// `index` keeps the rows in their order and reads only the elements of the group's rows.
 
-            auto group_array = array.filter(filter, -1);
+            auto group_array = array.index(*selector, 0);
             const auto & group = assert_cast<const ColumnArray &>(*group_array);
 
             auto group_matches = evaluateElementwiseEquality(
                 {group.getDataPtr(), element_type, "elements"},
-                {full_needle->filter(filter, -1)->replicate(group.getOffsets()), needle_type, "needle"});
+                {full_needle->index(*selector, 0)->replicate(group.getOffsets()), needle_type, "needle"});
             if (!group_matches)
                 continue;
 
             any_group_decided = true;
             auto group_result = foldMatchesPerRow((*group_matches)->getData(), group.getOffsets());
 
-            size_t group_row = 0;
-            for (size_t row = 0; row < rows; ++row)
+            const auto & group_result_data = group_result->getData();
+            for (size_t group_row = 0; group_row < group_rows.size(); ++group_row)
             {
-                if (!filter[row])
-                    continue;
-
-                result_data[row] = group_result->getData()[group_row++];
-                undecided[row] = 0;
+                result_data[group_rows[group_row]] = group_result_data[group_row];
+                undecided[group_rows[group_row]] = 0;
             }
         }
 
