@@ -96,6 +96,76 @@ SET NAMES 'big5';
 INSERT INTO `t` VALUES (3,'$$, unhex('A45C5A'), $$');
 $$)) ORDER BY id;
 
+-- SET CHARACTER SET, SET CHARSET and an assignment to character_set_client change the character set too.
+SELECT hex(s) FROM format(MySQLDump, 's String', concat(
+    $$SET CHARACTER SET sjis;
+INSERT INTO t VALUES ('$$, unhex('955C5A'), $$');$$));
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$SET CHARACTER SET sjis;
+INSERT INTO `t` VALUES (1,'$$, unhex('955C5A'), $$'),(2,'A\ZB');
+/*!40101 SET character_set_client = utf8mb4 */;
+INSERT INTO `t` VALUES (3,'$$, unhex('955C5A'), $$');
+SET NAMES /* encoding */ sjis;
+INSERT INTO `t` VALUES (4,'$$, unhex('955C5A'), $$');
+SET CHARSET utf8mb4;
+INSERT INTO `t` VALUES (5,'$$, unhex('955C5A'), $$');
+/*!40101 SET character_set_client = sjis */;
+INSERT INTO `t` VALUES (6,'$$, unhex('955C5A'), $$');
+SET @@session.character_set_client := 'big5';
+INSERT INTO `t` VALUES (7,'$$, unhex('A45C5A'), $$');
+SET @x = 1, SESSION character_set_client = gbk, @y = 2;
+INSERT INTO `t` VALUES (8,'$$, unhex('815C5A'), $$');
+SET GLOBAL character_set_client = utf8mb4;
+INSERT INTO `t` VALUES (9,'$$, unhex('815C5A'), $$');
+$$)) ORDER BY id;
+
+-- mysqldump writes CREATE TABLE between SET character_set_client = utf8mb4 and a restore of the saved character set.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', concat($$/*!40101 SET @OLD_CHARACTER_SET_CLIENT=@@CHARACTER_SET_CLIENT */;
+/*!50503 SET NAMES sjis */;
+/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='NO_AUTO_VALUE_ON_ZERO' */;
+/*!40101 SET @saved_cs_client     = @@character_set_client */;
+/*!50503 SET character_set_client = utf8mb4 */;
+CREATE TABLE `t` (`id` int, `s` blob);
+/*!40101 SET character_set_client = @saved_cs_client */;
+INSERT INTO `t` VALUES (1,'$$, unhex('955C5A'), $$'),(2,'A\ZB');
+/*!40101 SET CHARACTER_SET_CLIENT=@OLD_CHARACTER_SET_CLIENT */;
+INSERT INTO `t` VALUES (3,'$$, unhex('955C5A'), $$');
+$$)) ORDER BY id;
+
+-- With NO_BACKSLASH_ESCAPES in sql_mode, \Z stays two bytes, as before.
+SELECT hex(s) FROM format(MySQLDump, 's String',
+    $$SET sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$/*!40101 SET @OLD_SQL_MODE=@@SQL_MODE, SQL_MODE='ANSI,NO_BACKSLASH_ESCAPES' */;
+INSERT INTO `t` VALUES (1,'A\ZB');
+/*!40101 SET SQL_MODE=@OLD_SQL_MODE */;
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET @@sql_mode = "no_backslash_escapes";
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET sql_mode = '';
+INSERT INTO `t` VALUES (4,'A\ZB');
+$$) ORDER BY id;
+
+-- A character set or SQL mode that the reader cannot resolve keeps \Z as two bytes.
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$SET character_set_client = @never_set;
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET NAMES utf8mb4;
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET sql_mode = CONCAT(@@sql_mode, ',NO_BACKSLASH_ESCAPES');
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET NAMES DEFAULT, sql_mode = '';
+INSERT INTO `t` VALUES (4,'A\ZB');
+$$) ORDER BY id;
+
+-- The bytes that a four-byte \x escape takes are characters for MySQL too.
+SELECT hex(s) FROM format(MySQLDump, 's String', concat(
+    $$SET NAMES sjis;
+INSERT INTO t VALUES ('$$, unhex('955C7841955C5A'), $$');$$));
+
+SELECT hex(s) FROM format(MySQLDump, 's String', concat($$SET NAMES sjis;
+INSERT INTO t VALUES ('A\xG$$, unhex('955C5A'), $$');$$));
+
 SELECT hex(s) FROM format(MySQLDump, 's String', concat($$INSERT INTO `t` VALUES ('$$, unhex('955C5A'), $$');
 $$));
 

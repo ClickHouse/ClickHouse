@@ -9,7 +9,7 @@
 #include <Core/Names.h>
 #include <Processors/Formats/Impl/ValuesBlockInputFormat.h>
 #include <IO/ReadHelpers.h>
-#include <IO/ReadBufferFromString.h>
+#include <IO/ReadBufferFromMemory.h>
 #include <IO/PeekableReadBuffer.h>
 #include <DataTypes/Serializations/SerializationFixedString.h>
 #include <DataTypes/Serializations/SerializationNullable.h>
@@ -37,6 +37,7 @@
 #include <Poco/String.h>
 #include <Poco/UTF8String.h>
 #include <boost/algorithm/string.hpp>
+#include <span>
 #include <base/find_symbols.h>
 
 
@@ -100,12 +101,14 @@ static String readTableName(ReadBuffer & in)
 }
 
 
-/// Skip all data until '*/' and all data after it until '\n'
-static void skipMultilineComment(ReadBuffer & in)
+/// Skip all data until '*/' and all data after it until '\n'. The data before '*/' is appended to `text` if it is set.
+static void skipMultilineComment(ReadBuffer & in, String * text = nullptr)
 {
     while (!in.eof())
     {
         auto * pos = find_first_symbols<'*'>(in.position(), in.buffer().end());
+        if (text)
+            text->append(in.position(), pos);
         in.position() = pos;
         if (pos == in.buffer().end())
             continue;
@@ -119,6 +122,8 @@ static void skipMultilineComment(ReadBuffer & in)
             ++in.position();
             break;
         }
+        if (text)
+            text->push_back('*');
     }
 
     skipToNextLineOrEOF(in);
@@ -172,36 +177,285 @@ static void skipQuery(ReadBuffer & in)
     readUntilEndOfQuery(in);
 }
 
-/// Read the character set of `SET NAMES <charset>` after `SET`.
-static void tryReadSetNames(ReadBuffer & in, MySQLDumpCharset & charset)
+namespace
 {
-    skipWhitespaceIfAny(in);
-    if (!checkStringCaseInsensitive("names", in) || in.eof() || !isWhitespaceASCII(*in.position()))
-        return;
 
-    skipWhitespaceIfAny(in);
-    if (!in.eof() && (*in.position() == '\'' || *in.position() == '"' || *in.position() == '`'))
-        ++in.position();
-
-    String name;
-    while (!in.eof() && isWordCharASCII(*in.position()) && name.size() < 16)
+/// A token of a `SET` statement. Words and strings are in lower case.
+struct SetToken
+{
+    enum Kind : uint8_t
     {
-        name.push_back(toLowerIfAlphaASCII(*in.position()));
-        ++in.position();
+        Word,
+        Quoted,
+        Symbol,
+    };
+
+    Kind kind;
+    String text;
+
+    bool isWord(std::string_view word) const { return kind == Word && text == word; }
+    bool isSymbol(char symbol) const { return kind == Symbol && text.size() == 1 && text[0] == symbol; }
+};
+
+using SetTokens = VectorWithMemoryTracking<SetToken>;
+
+bool isSetWordChar(char c)
+{
+    return isWordCharASCII(c) || c == '$' || static_cast<UInt8>(c) >= 0x80;
+}
+
+/// Splits the text of a `SET` statement after `SET` into tokens. Comments are skipped, and the text of a versioned comment is read.
+SetTokens tokenizeSetStatement(std::string_view text)
+{
+    SetTokens tokens;
+    size_t pos = 0;
+    while (pos < text.size())
+    {
+        const char c = text[pos];
+        const std::string_view rest = text.substr(pos);
+        if (isWhitespaceASCII(c))
+            ++pos;
+        else if (rest.starts_with("/*!"))
+        {
+            pos += 3;
+            while (pos < text.size() && isNumericASCII(text[pos]))
+                ++pos;
+        }
+        else if (rest.starts_with("*/"))
+            pos += 2;
+        else if (rest.starts_with("/*"))
+        {
+            const size_t comment_end = text.find("*/", pos + 2);
+            pos = comment_end == std::string_view::npos ? text.size() : comment_end + 2;
+        }
+        else if (c == '#' || (rest.starts_with("--") && (rest.size() == 2 || isWhitespaceASCII(rest[2]))))
+            pos = std::min(text.size(), text.find('\n', pos));
+        else if (c == '\'' || c == '"' || c == '`')
+        {
+            String value;
+            for (++pos; pos < text.size() && text[pos] != c; ++pos)
+            {
+                if (text[pos] == '\\' && c != '`' && pos + 1 < text.size())
+                    ++pos;
+                value.push_back(toLowerASCII(text[pos]));
+            }
+            ++pos;
+            tokens.push_back({c == '`' ? SetToken::Word : SetToken::Quoted, std::move(value)});
+        }
+        else if (isSetWordChar(c))
+        {
+            String word;
+            for (; pos < text.size() && isSetWordChar(text[pos]); ++pos)
+                word.push_back(toLowerASCII(text[pos]));
+            tokens.push_back({SetToken::Word, std::move(word)});
+        }
+        else
+        {
+            /// `:=` is the same as `=`.
+            const bool is_assignment = rest.starts_with(":=");
+            tokens.push_back({SetToken::Symbol, String(1, is_assignment ? '=' : c)});
+            pos += is_assignment ? 2 : 1;
+        }
+    }
+    return tokens;
+}
+
+std::optional<MySQLDumpCharset> getCharsetByName(std::string_view name)
+{
+    if (name == "sjis" || name == "cp932")
+        return MySQLDumpCharset::SJIS;
+    if (name == "big5")
+        return MySQLDumpCharset::Big5;
+    if (name == "gbk" || name == "gb18030")
+        return MySQLDumpCharset::GBK;
+
+    /// The other character sets that MySQL accepts for `character_set_client`.
+    static constexpr std::string_view other_charsets[] = {
+        "armscii8", "ascii", "binary", "cp1250", "cp1251", "cp1256", "cp1257", "cp850", "cp852", "cp866", "dec8",
+        "eucjpms", "euckr", "gb2312", "geostd8", "greek", "hebrew", "hp8", "keybcs2", "koi8r", "koi8u", "latin1",
+        "latin2", "latin5", "latin7", "macce", "macroman", "swe7", "tis620", "ujis", "utf8", "utf8mb3", "utf8mb4"};
+    if (std::ranges::find(other_charsets, name) != std::end(other_charsets))
+        return MySQLDumpCharset::Other;
+    return {};
+}
+
+/// The value of a `SET` assignment, e.g. `'sjis'`, `@saved_cs_client` or `@@session.sql_mode`.
+MySQLDumpSessionState resolveSetValue(std::span<const SetToken> value, const MySQLDumpSession & session)
+{
+    if (value.size() == 1 && value[0].kind != SetToken::Symbol && !value[0].isWord("default"))
+    {
+        const auto & text = value[0].text;
+        std::optional<bool> backslash_escapes;
+        if (text.empty() || !std::ranges::all_of(text, isNumericASCII))
+            backslash_escapes = !text.contains("no_backslash_escapes");
+        return {getCharsetByName(text), backslash_escapes};
     }
 
-    if (name == "sjis" || name == "cp932")
-        charset = MySQLDumpCharset::SJIS;
-    else if (name == "big5")
-        charset = MySQLDumpCharset::Big5;
-    else if (name == "gbk" || name == "gb18030")
-        charset = MySQLDumpCharset::GBK;
-    else
-        charset = MySQLDumpCharset::Other;
+    if (value.size() == 2 && value[0].isSymbol('@') && value[1].kind != SetToken::Symbol)
+    {
+        auto it = session.variables.find(value[1].text);
+        if (it != session.variables.end())
+            return it->second;
+    }
+
+    if (value.size() >= 3 && value[0].isSymbol('@') && value[1].isSymbol('@'))
+    {
+        size_t name = 2;
+        if (value.size() == 5 && (value[2].isWord("session") || value[2].isWord("local")) && value[3].isSymbol('.'))
+            name = 4;
+        if (value.size() == name + 1 && value[name].isWord("character_set_client"))
+            return {session.state.charset, {}};
+        if (value.size() == name + 1 && value[name].isWord("sql_mode"))
+            return {{}, session.state.backslash_escapes};
+    }
+
+    return {{}, {}};
+}
+
+/// Apply the assignments of a `SET` statement to `character_set_client`, `sql_mode` and user variables. MySQL runs none of them
+/// if one does not parse, and so the values that such a statement can change become unknown.
+void applySetStatement(std::string_view text, MySQLDumpSession & session)
+{
+    const SetTokens tokens = tokenizeSetStatement(text);
+    size_t end = tokens.size();
+    if (end && tokens[end - 1].isSymbol(';'))
+        --end;
+
+    enum class Target : uint8_t
+    {
+        None,
+        Charset,
+        SQLMode,
+        Variable,
+    };
+
+    struct Assignment
+    {
+        Target target;
+        String variable;
+        MySQLDumpSessionState value;
+    };
+
+    VectorWithMemoryTracking<Assignment> assignments;
+    auto is_word = [&](size_t i, std::string_view word) { return i < end && tokens[i].isWord(word); };
+    auto is_symbol = [&](size_t i, char symbol) { return i < end && tokens[i].isSymbol(symbol); };
+    auto read_value = [&](size_t & pos)
+    {
+        const size_t begin = pos;
+        for (size_t depth = 0; pos < end && (depth > 0 || !tokens[pos].isSymbol(',')); ++pos)
+        {
+            if (tokens[pos].isSymbol('('))
+                ++depth;
+            else if (tokens[pos].isSymbol(')') && depth > 0)
+                --depth;
+        }
+        return std::span<const SetToken>(tokens.data() + begin, pos - begin);
+    };
+
+    bool parsed = true;
+    bool global = false;
+    for (size_t pos = 0; parsed;)
+    {
+        /// A modifier holds for the next assignments of the statement.
+        if (is_word(pos, "session") || is_word(pos, "local"))
+        {
+            global = false;
+            ++pos;
+        }
+        else if (is_word(pos, "global") || is_word(pos, "persist") || is_word(pos, "persist_only"))
+        {
+            global = true;
+            ++pos;
+        }
+
+        Assignment assignment{Target::None, {}, {}};
+        if (is_word(pos, "names") || is_word(pos, "charset") || (is_word(pos, "character") && is_word(pos + 1, "set")))
+        {
+            pos += is_word(pos, "character") ? 2 : 1;
+            auto value = read_value(pos);
+            if (value.size() == 3 && value[1].isWord("collate"))
+                value = value.first(1);
+            assignment = {Target::Charset, {}, resolveSetValue(value, session)};
+            parsed = !value.empty();
+        }
+        else
+        {
+            bool is_global = global;
+            bool is_user_variable = false;
+            if (is_symbol(pos, '@') && is_symbol(pos + 1, '@'))
+            {
+                pos += 2;
+                if (is_symbol(pos + 1, '.'))
+                {
+                    is_global = !is_word(pos, "session") && !is_word(pos, "local");
+                    pos += 2;
+                }
+            }
+            else if (is_symbol(pos, '@'))
+            {
+                ++pos;
+                is_user_variable = true;
+            }
+
+            if (pos >= end || tokens[pos].kind == SetToken::Symbol || !is_symbol(pos + 1, '='))
+            {
+                parsed = false;
+                break;
+            }
+            const String & name = tokens[pos].text;
+            pos += 2;
+            auto value = read_value(pos);
+            if (is_user_variable)
+                assignment = {Target::Variable, name, resolveSetValue(value, session)};
+            else if (!is_global && name == "character_set_client")
+                assignment = {Target::Charset, {}, resolveSetValue(value, session)};
+            else if (!is_global && name == "sql_mode")
+                assignment = {Target::SQLMode, {}, resolveSetValue(value, session)};
+            parsed = !value.empty();
+        }
+
+        assignments.push_back(std::move(assignment));
+        if (pos == end)
+            break;
+        parsed = parsed && is_symbol(pos++, ',');
+    }
+
+    if (!parsed)
+    {
+        for (size_t i = 0; i < tokens.size(); ++i)
+        {
+            const auto & token = tokens[i];
+            if (token.isWord("names") || token.isWord("charset") || token.isWord("character") || token.isWord("character_set_client"))
+                session.state.charset.reset();
+            else if (token.isWord("sql_mode"))
+                session.state.backslash_escapes.reset();
+            else if (token.isSymbol('@') && i + 1 < tokens.size() && tokens[i + 1].kind != SetToken::Symbol && (i == 0 || !tokens[i - 1].isSymbol('@')))
+                session.variables.erase(tokens[i + 1].text);
+        }
+        return;
+    }
+
+    for (const auto & assignment : assignments)
+    {
+        if (assignment.target == Target::Charset)
+            session.state.charset = assignment.value.charset;
+        else if (assignment.target == Target::SQLMode)
+            session.state.backslash_escapes = assignment.value.backslash_escapes;
+        else if (assignment.target == Target::Variable)
+        {
+            static constexpr size_t max_variables = 1024;
+            if (!assignment.value.charset && !assignment.value.backslash_escapes)
+                session.variables.erase(assignment.variable);
+            else if (session.variables.size() < max_variables || session.variables.contains(assignment.variable))
+                session.variables[assignment.variable] = assignment.value;
+        }
+    }
+}
+
 }
 
 static bool skipUntilRowStartedWithOneOfKeywords(
-    const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String * keyword_out = nullptr, MySQLDumpCharset * charset = nullptr)
+    const UnorderedSetWithMemoryTracking<String> & keywords, ReadBuffer & in, String * keyword_out = nullptr, MySQLDumpSession * session = nullptr)
 {
     while (true)
     {
@@ -213,13 +467,18 @@ static bool skipUntilRowStartedWithOneOfKeywords(
         if (checkString("/*", in))
         {
             /// MySQL runs the statement in a versioned comment, e.g. `/*!40101 SET NAMES utf8mb4 */`.
-            if (charset && checkChar('!', in))
+            if (session && checkChar('!', in))
             {
                 while (!in.eof() && isNumericASCII(*in.position()))
                     ++in.position();
                 skipWhitespaceIfAny(in);
-                if (checkStringCaseInsensitive("set", in))
-                    tryReadSetNames(in, *charset);
+                if (checkStringCaseInsensitive("set", in) && (in.eof() || !isSetWordChar(*in.position())))
+                {
+                    String statement;
+                    skipMultilineComment(in, &statement);
+                    applySetStatement(statement, *session);
+                    continue;
+                }
             }
             skipMultilineComment(in);
         }
@@ -238,12 +497,8 @@ static bool skipUntilRowStartedWithOneOfKeywords(
                 /// Note that position in the buffer is located after keyword.
                 return true;
             }
-            if (charset && keyword == "set")
-            {
-                String query = readUntilEndOfQuery(in);
-                ReadBufferFromString query_in(query);
-                tryReadSetNames(query_in, *charset);
-            }
+            if (session && keyword == "set")
+                applySetStatement(readUntilEndOfQuery(in), *session);
             else
                 skipQuery(in);
         }
@@ -398,7 +653,7 @@ static void tryReadColumnNames(ReadBuffer & in, Names * column_names)
 }
 
 static MySQLQueryType skipToInsertOrCreateQuery(
-    String & table_name, ReadBuffer & in, bool skip_create_query = false, MySQLDumpCharset * charset = nullptr)
+    String & table_name, ReadBuffer & in, bool skip_create_query = false, MySQLDumpSession * session = nullptr)
 {
     String current_table_name;
     String keyword;
@@ -410,7 +665,7 @@ static MySQLQueryType skipToInsertOrCreateQuery(
 
     do
     {
-        if (!skipUntilRowStartedWithOneOfKeywords(keywords, in, &keyword, charset))
+        if (!skipUntilRowStartedWithOneOfKeywords(keywords, in, &keyword, session))
             return MySQLQueryType::NONE;
 
         skipWhitespaceIfAny(in);
@@ -441,9 +696,9 @@ static MySQLQueryType skipToInsertOrCreateQuery(
     return type;
 }
 
-static bool skipToInsertQuery(String & table_name, ReadBuffer & in, MySQLDumpCharset * charset = nullptr)
+static bool skipToInsertQuery(String & table_name, ReadBuffer & in, MySQLDumpSession * session = nullptr)
 {
-    return skipToInsertOrCreateQuery(table_name, in, true, charset) != MySQLQueryType::NONE;
+    return skipToInsertOrCreateQuery(table_name, in, true, session) != MySQLQueryType::NONE;
 }
 
 static void skipToDataInInsertQuery(ReadBuffer & in, Names * column_names = nullptr)
@@ -548,10 +803,11 @@ static NextByte nextByteAfter(MySQLDumpCharset charset, NextByte next, UInt8 c)
     return c == '\\' ? NextByte::Escaped : NextByte::StartsCharacter;
 }
 
-/// Read a quoted string as raw bytes, with `\Z` for the byte 0x1A, which mysqldump writes, if MySQL reads its `\` in `charset` as
-/// the start of an escape. The other escapes are those of ClickHouse's quoted strings, except in a BIT value, where an escape is
-/// one character and an unknown one is that character, as in MySQL.
-static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value, MySQLDumpCharset charset = MySQLDumpCharset::Other)
+/// Read a quoted string as raw bytes. The escapes are those of ClickHouse's quoted strings, except `\Z` for the byte 0x1A, which
+/// mysqldump writes, where MySQL reads the `\` in `z_escape_charset` as the start of an escape, and except in a BIT value, where an
+/// escape is one character and an unknown one is that character, as in MySQL.
+static void readQuotedBytes(
+    ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value, std::optional<MySQLDumpCharset> z_escape_charset = {})
 {
     const size_t start = bytes.size();
     auto check_size = [&](size_t size)
@@ -560,13 +816,14 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
             throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
     };
 
+    const MySQLDumpCharset charset = z_escape_charset.value_or(MySQLDumpCharset::Other);
     NextByte next = NextByte::StartsCharacter;
     assertChar('\'', in);
     while (!in.eof())
     {
         char * pos = find_first_symbols<'\\', '\''>(in.position(), in.buffer().end());
         check_size(bytes.size() + (pos - in.position()));
-        if (charset != MySQLDumpCharset::Other)
+        if (z_escape_charset && (charset != MySQLDumpCharset::Other || next != NextByte::StartsCharacter))
         {
             for (const char * byte = in.position(); byte != pos; ++byte)
                 next = nextByteAfter(charset, next, static_cast<UInt8>(*byte));
@@ -595,26 +852,46 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         }
         else
         {
-            const bool is_escape = nextByteAfter(charset, next, '\\') == NextByte::Escaped;
-            const size_t escape_start = bytes.size();
-            const size_t escape_offset = in.count();
-            parseComplexEscapeSequenceInto(bytes, in);
-            next = NextByte::StartsCharacter;
-            if (is_escape)
+            const bool starts_escape = z_escape_charset && nextByteAfter(charset, next, '\\') == NextByte::Escaped;
+            next = nextByteAfter(charset, next, '\\');
+
+            /// ClickHouse's escape sequence is `\xHH` or `\` and one character. MySQL reads the bytes after `\` as characters.
+            const char * escape = in.position();
+            size_t escape_size = 2;
+            char escape_copy[4] = {'\\'};
+            std::optional<ReadBufferFromMemory> escape_copy_in;
+            if (in.buffer().end() - in.position() >= 4)
             {
-                /// ClickHouse keeps the backslash of `\Z`.
-                if (bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
+                if (escape[1] == 'x')
+                    escape_size = 4;
+            }
+            else
+            {
+                /// The sequence can end in the next buffer.
+                escape_size = 1;
+                ++in.position();
+                if (!in.eof())
                 {
-                    bytes.pop_back();
-                    bytes.back() = '\x1A';
+                    escape_copy[escape_size++] = *in.position();
+                    ++in.position();
+                    if (escape_copy[1] == 'x')
+                        escape_size += in.read(escape_copy + 2, 2);
                 }
+                escape = escape_copy;
+                escape_copy_in.emplace(escape_copy, escape_size);
             }
-            else if (in.count() - escape_offset == 2 && bytes.size() > escape_start)
+
+            ReadBuffer & escape_in = escape_copy_in ? *escape_copy_in : in;
+            if (starts_escape && escape_size == 2 && escape[1] == 'Z')
             {
-                /// For MySQL the byte after this `\` starts a character. The last byte appended is that byte or a control
-                /// character decoded from it.
-                next = nextByteAfter(charset, next, bytes.back());
+                bytes.push_back('\x1A');
+                escape_in.position() += 2;
             }
+            else
+                parseComplexEscapeSequenceInto(bytes, escape_in);
+
+            for (size_t i = 1; i < escape_size; ++i)
+                next = nextByteAfter(charset, next, static_cast<UInt8>(escape[i]));
         }
         check_size(bytes.size());
     }
@@ -623,7 +900,7 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
     throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
 }
 
-static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, MySQLDumpCharset * charset = nullptr)
+static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, MySQLDumpSession * session = nullptr)
 {
     skipWhitespaceIfAny(in);
     if (!in.eof() && *in.position() == ';')
@@ -631,12 +908,12 @@ static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, M
         /// ';' means end of INSERT query, skip until data from
         /// next INSERT query into the same table or until EOF.
         ++in.position();
-        if (skipToInsertQuery(table_name, in, charset))
+        if (skipToInsertQuery(table_name, in, session))
             skipToDataInInsertQuery(in);
     }
 }
 
-static void skipEndOfRow(ReadBuffer & in, String & table_name, MySQLDumpCharset * charset = nullptr)
+static void skipEndOfRow(ReadBuffer & in, String & table_name, MySQLDumpSession * session = nullptr)
 {
     skipWhitespaceIfAny(in);
     assertChar(')', in);
@@ -645,7 +922,7 @@ static void skipEndOfRow(ReadBuffer & in, String & table_name, MySQLDumpCharset 
     if (!in.eof() && *in.position() == ',')
         ++in.position();
 
-    skipEndOfInsertQueryIfNeeded(in, table_name, charset);
+    skipEndOfInsertQueryIfNeeded(in, table_name, session);
 }
 
 /// Poco decodes every invalid UTF-8 sequence to the same code point, so a name that is not valid UTF-8 is compared ignoring ASCII case only.
@@ -664,9 +941,9 @@ static void readFirstCreateAndInsertQueries(
     Names & column_names,
     const BlockNameMap * header_names = nullptr,
     NameSet * bit_columns = nullptr,
-    MySQLDumpCharset * charset = nullptr)
+    MySQLDumpSession * session = nullptr)
 {
-    auto type = skipToInsertOrCreateQuery(table_name, in, false, charset);
+    auto type = skipToInsertOrCreateQuery(table_name, in, false, session);
     bool insert_query_present = type == MySQLQueryType::INSERT;
     if (type == MySQLQueryType::CREATE)
     {
@@ -675,7 +952,7 @@ static void readFirstCreateAndInsertQueries(
         /// so the next query must not be skipped: it can be the first INSERT query.
         if (tryToExtractStructureFromCreateQuery(in, structure_from_create, bit_columns))
             column_names = structure_from_create.getNames();
-        insert_query_present = skipToInsertQuery(table_name, in, charset);
+        insert_query_present = skipToInsertQuery(table_name, in, session);
     }
 
     if (!insert_query_present)
@@ -711,7 +988,7 @@ void MySQLDumpRowInputFormat::readPrefix()
     NamesAndTypesList structure_from_create;
     Names column_names;
     NameSet bit_columns;
-    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names, &column_indexes_by_names, &bit_columns, &charset);
+    readFirstCreateAndInsertQueries(*in, table_name, structure_from_create, column_names, &column_indexes_by_names, &bit_columns, &session);
 
     if (!column_names.empty() && format_settings.mysql_dump.map_column_names)
         column_mapping->addColumns(column_names, column_indexes_by_names, format_settings);
@@ -748,7 +1025,7 @@ bool MySQLDumpRowInputFormat::readRow(MutableColumns & columns, RowReadExtension
         else
             skipField();
     }
-    skipEndOfRow(*in, table_name, &charset);
+    skipEndOfRow(*in, table_name, &session);
 
     column_mapping->insertDefaultsForNotSeenColumns(columns, types, ext.read_columns);
 
@@ -765,7 +1042,7 @@ size_t MySQLDumpRowInputFormat::countRows(size_t max_block_size)
     while (!in->eof() && num_rows < max_block_size)
     {
         ValuesBlockInputFormat::skipToNextRow(in, 1, 0);
-        skipEndOfInsertQueryIfNeeded(*in, table_name, &charset);
+        skipEndOfInsertQueryIfNeeded(*in, table_name, &session);
         ++num_rows;
     }
 
@@ -805,10 +1082,11 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
 
 void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_string_size)
 {
+    const auto z_escape_charset = session.state.backslash_escapes.value_or(false) ? session.state.charset : std::nullopt;
     if (auto * low_cardinality_column = typeid_cast<ColumnLowCardinality *>(&column))
     {
         PaddedPODArray<UInt8> value;
-        readQuotedBytes(*in, value, /*is_bit_value=*/ false, charset);
+        readQuotedBytes(*in, value, /*is_bit_value=*/ false, z_escape_charset);
         if (fixed_string_size)
             SerializationFixedString::alignStringLength(fixed_string_size, value, 0);
         low_cardinality_column->insertData(reinterpret_cast<const char *>(value.data()), value.size());
@@ -822,7 +1100,7 @@ void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_st
     const size_t old_size = chars.size();
     try
     {
-        readQuotedBytes(*in, chars, /*is_bit_value=*/ false, charset);
+        readQuotedBytes(*in, chars, /*is_bit_value=*/ false, z_escape_charset);
         if (fixed_string_size)
             SerializationFixedString::alignStringLength(fixed_string_size, chars, old_size);
     }
