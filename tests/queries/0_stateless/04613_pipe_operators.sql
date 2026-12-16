@@ -166,7 +166,8 @@ FROM orders |> SELECT customer, , amount; -- { clientError SYNTAX_ERROR }
 SELECT '-- A pipe operator can end with a SETTINGS clause, attached to the generated wrapper query';
 FROM orders |> WHERE amount >= 250 |> ORDER BY customer SETTINGS max_threads = 1;
 -- The settings reach execution, same as in the equivalent nested form
-FROM orders |> LIMIT 1 SETTINGS max_rows_to_read = 2; -- { serverError TOO_MANY_ROWS }
+-- The limit is above `max_rows_to_read`: with a lower one, the read can stop before the limit for rows, e.g. with a small `index_granularity`
+FROM orders |> LIMIT 3 SETTINGS max_rows_to_read = 2; -- { serverError TOO_MANY_ROWS }
 -- A SETTINGS clause in the middle of a chain stays on its stage, which becomes a subquery
 FROM orders |> ORDER BY amount DESC |> LIMIT 2 SETTINGS max_threads = 1 |> WHERE customer = 'charlie';
 -- A trailing SETTINGS works in the contexts that have no separate pass for query settings
