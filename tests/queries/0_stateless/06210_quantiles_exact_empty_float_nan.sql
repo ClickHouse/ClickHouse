@@ -1,11 +1,11 @@
 -- On an empty set of floating-point values, the multi-level quantile functions return nan for every level, as the single-level ones do.
 
-SELECT quantileExact(0.5)(x), quantilesExact(0.5, 0.9)(x), quantilesExactLow(0.5)(x), quantilesExactHigh(0.5)(x),
-    quantilesExactWeighted(0.5)(x, 1), quantilesInterpolatedWeighted(0.5)(x, 1)
+SELECT quantileExact(0.5)(x), quantilesExact(0.5, 0.9)(x), quantilesExactLow(0.5, 0.9)(x), quantilesExactHigh(0.5, 0.9)(x),
+    quantilesExactWeighted(0.5, 0.9)(x, 1), quantilesInterpolatedWeighted(0.5, 0.9)(x, 1)
 FROM (SELECT toFloat64(number) AS x FROM numbers(0));
 
-SELECT quantileExact(0.5)(x), quantilesExact(0.5, 0.9)(x), quantilesExactLow(0.5)(x), quantilesExactHigh(0.5)(x),
-    quantilesExactWeighted(0.5)(x, 1), quantilesInterpolatedWeighted(0.5)(x, 1)
+SELECT quantileExact(0.5)(x), quantilesExact(0.5, 0.9)(x), quantilesExactLow(0.5, 0.9)(x), quantilesExactHigh(0.5, 0.9)(x),
+    quantilesExactWeighted(0.5, 0.9)(x, 1), quantilesInterpolatedWeighted(0.5, 0.9)(x, 1)
 FROM (SELECT toFloat32(number) AS x FROM numbers(0));
 
 -- NaN values are skipped, so a set of only NaN values is empty.
