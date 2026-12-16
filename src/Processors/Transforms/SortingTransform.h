@@ -55,6 +55,9 @@ private:
     size_t total_merged_rows = 0;
     size_t total_input_rows = 0;
 
+    VectorWithMemoryTracking<size_t> sort_column_positions;
+    bool has_replicated_sort_column = false;
+
     SortCursorImpls cursors;
 
     /// The last row whose key decides whether the next row repeats it: the last emitted row with a group
@@ -99,6 +102,7 @@ private:
         Cursor & current, size_t first_row, size_t batch_size, size_t max_rows, MutableColumns & merged_columns);
 
     [[nodiscard]] MutableColumns createMergedColumns() const;
+    void materializeSortColumns(Chunk & chunk) const;
 
 };
 

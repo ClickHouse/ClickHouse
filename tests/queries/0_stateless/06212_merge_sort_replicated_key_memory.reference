@@ -9,3 +9,19 @@ jit_single_lazy_0	5540767060774457267
 jit_single_lazy_1	5540767060774457267
 distinct_lazy_0	14236217445209217198
 distinct_lazy_1	14236217445209217198
+agg_in_order_0	a	2
+agg_in_order_0	b	2
+agg_in_order_1	a	2
+agg_in_order_1	b	2
+limit_with_ties_0	a
+limit_with_ties_0	a
+limit_with_ties_0	b
+limit_with_ties_0	b
+limit_with_ties_1	a
+limit_with_ties_1	a
+limit_with_ties_1	b
+limit_with_ties_1	b
+frac_limit_with_ties_0	a
+frac_limit_with_ties_0	a
+frac_limit_with_ties_1	a
+frac_limit_with_ties_1	a

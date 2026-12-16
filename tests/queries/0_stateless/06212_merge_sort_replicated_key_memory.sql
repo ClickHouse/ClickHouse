@@ -93,3 +93,56 @@ SELECT 'distinct_lazy_1', cityHash64(groupArray(title)) FROM (SELECT DISTINCT l.
 
 DROP TABLE t_replicated_sort_l;
 DROP TABLE t_replicated_sort_r;
+
+-- Regression tests: downstream AggregatingInOrderTransform and LimitTransform/FractionalLimitTransform
+-- WITH TIES must receive non-replicated sort key columns across emitted chunks.
+DROP TABLE IF EXISTS t_replicated_contract_l;
+DROP TABLE IF EXISTS t_replicated_contract_r;
+
+CREATE TABLE t_replicated_contract_l (k UInt8, s String) ENGINE = Memory;
+CREATE TABLE t_replicated_contract_r (k UInt8) ENGINE = Memory;
+INSERT INTO t_replicated_contract_l VALUES (0, 'b'), (0, 'a');
+INSERT INTO t_replicated_contract_r VALUES (0), (0);
+
+SELECT 'agg_in_order_0', l.s, count()
+FROM t_replicated_contract_l AS l INNER JOIN t_replicated_contract_r AS r ON l.k = r.k
+GROUP BY l.s
+ORDER BY l.s
+SETTINGS force_aggregation_in_order = 1, enable_lazy_columns_replication = 0, join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 1, max_threads = 1, max_joined_block_size_rows = 65536, optimize_read_in_order = 0;
+
+SELECT 'agg_in_order_1', l.s, count()
+FROM t_replicated_contract_l AS l INNER JOIN t_replicated_contract_r AS r ON l.k = r.k
+GROUP BY l.s
+ORDER BY l.s
+SETTINGS force_aggregation_in_order = 1, enable_lazy_columns_replication = 1, join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 1, max_threads = 1, max_joined_block_size_rows = 65536, optimize_read_in_order = 0;
+
+SELECT 'limit_with_ties_0', s FROM (
+    SELECT l.s AS s
+    FROM t_replicated_contract_l AS l INNER JOIN t_replicated_contract_r AS r ON l.k = r.k
+    ORDER BY l.s
+    LIMIT 3 WITH TIES
+) SETTINGS enable_lazy_columns_replication = 0, join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 1, max_threads = 1, max_block_size = 3, max_joined_block_size_rows = 65536, use_top_k_dynamic_filtering = 0, optimize_read_in_order = 0;
+
+SELECT 'limit_with_ties_1', s FROM (
+    SELECT l.s AS s
+    FROM t_replicated_contract_l AS l INNER JOIN t_replicated_contract_r AS r ON l.k = r.k
+    ORDER BY l.s
+    LIMIT 3 WITH TIES
+) SETTINGS enable_lazy_columns_replication = 1, join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 1, max_threads = 1, max_block_size = 3, max_joined_block_size_rows = 65536, use_top_k_dynamic_filtering = 0, optimize_read_in_order = 0;
+
+SELECT 'frac_limit_with_ties_0', s FROM (
+    SELECT l.s AS s
+    FROM t_replicated_contract_l AS l INNER JOIN t_replicated_contract_r AS r ON l.k = r.k
+    ORDER BY l.s
+    LIMIT 0.5 WITH TIES
+) SETTINGS enable_lazy_columns_replication = 0, join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 1, max_threads = 1, max_block_size = 3, max_joined_block_size_rows = 65536, use_top_k_dynamic_filtering = 0, optimize_read_in_order = 0;
+
+SELECT 'frac_limit_with_ties_1', s FROM (
+    SELECT l.s AS s
+    FROM t_replicated_contract_l AS l INNER JOIN t_replicated_contract_r AS r ON l.k = r.k
+    ORDER BY l.s
+    LIMIT 0.5 WITH TIES
+) SETTINGS enable_lazy_columns_replication = 1, join_algorithm = 'hash', query_plan_join_swap_table = 0, query_plan_optimize_join_order_limit = 1, max_threads = 1, max_block_size = 3, max_joined_block_size_rows = 65536, use_top_k_dynamic_filtering = 0, optimize_read_in_order = 0;
+
+DROP TABLE t_replicated_contract_l;
+DROP TABLE t_replicated_contract_r;
