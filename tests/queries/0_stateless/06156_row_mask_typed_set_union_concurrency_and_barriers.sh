@@ -21,6 +21,13 @@ cleanup()
 }
 trap cleanup EXIT
 
+part_log_filter()
+{
+    # A previous run in the same database can have logged mutations under the same table name.
+    echo "database = currentDatabase() AND table = '$1' AND event_type = 'MutatePart' AND error = 0
+          AND table_uuid = (SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = '$1')"
+}
+
 wait_mutation()
 {
     local tbl=$1 commands=$2 deadline=$((SECONDS + 60)) ready
@@ -28,7 +35,7 @@ wait_mutation()
         $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS part_log" >/dev/null
         ready=$($CLICKHOUSE_CLIENT --query "
             SELECT (SELECT countIf(is_done) = ${commands} FROM system.mutations WHERE database = currentDatabase() AND table = '${tbl}')
-               AND (SELECT count() > 0 FROM system.part_log WHERE database = currentDatabase() AND table = '${tbl}' AND event_type = 'MutatePart' AND error = 0)")
+               AND (SELECT count() > 0 FROM system.part_log WHERE $(part_log_filter "$tbl"))")
         [[ "$ready" == 1 ]] && return 0
         sleep 0.1
     done
@@ -71,7 +78,7 @@ run_failpoint_case()
             = (SELECT [countIf(k IN (0, 6)), countIf(k IN (2, 3, 7))] FROM ${tbl} WHERE NOT _row_exists SETTINGS apply_deleted_mask = 0),
             (SELECT countIf(k IN (0, 2, 3) AND NOT _row_exists) = 3 AND countIf(k IN (1, 4, 5) AND _row_exists) = 3
              FROM ${tbl} SETTINGS apply_deleted_mask = 0)
-        FROM system.part_log WHERE database = currentDatabase() AND table = '${tbl}' AND event_type = 'MutatePart' AND error = 0"
+        FROM system.part_log WHERE $(part_log_filter "$tbl")"
     active_table=
 }
 
@@ -116,7 +123,7 @@ run_batch_case()
             (SELECT uniqExact(mutation_id), countIf(is_done) FROM system.mutations WHERE database = currentDatabase() AND table = '${tbl}'),
             count(), sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']),
             (SELECT groupArray((id, spare, _row_exists)) FROM (SELECT id, spare, _row_exists FROM ${tbl} ORDER BY id SETTINGS apply_deleted_mask = 0))
-        FROM system.part_log WHERE database = currentDatabase() AND table = '${tbl}' AND event_type = 'MutatePart' AND error = 0;
+        FROM system.part_log WHERE $(part_log_filter "$tbl");
         DROP TABLE ${tbl};"
 }
 
