@@ -76,6 +76,18 @@ cat > "${LAKE}/wide_decimal/_delta_log/00000000000000000000.json" <<EOF
 {"add":{"path":"part-0.parquet","partitionValues":{},"size":${WIDE_SIZE},"modificationTime":0,"dataChange":true,"stats":"{\\"numRecords\\":10,\\"minValues\\":{\\"id\\":0,\\"d\\":123456789012345678901234567890},\\"maxValues\\":{\\"id\\":9,\\"d\\":123456789012345678901234567890},\\"nullCount\\":{\\"id\\":0,\\"d\\":0}}"}}
 EOF
 
+# fractional_decimal: 1 data file of 100 rows whose `d` bounds are fractional numbers of 19 digits, with a hand-written log.
+mkdir -p "${LAKE}/fractional_decimal/_delta_log"
+${CLICKHOUSE_CLIENT} --query "
+    INSERT INTO FUNCTION file('${LAKE}/fractional_decimal/part-0.parquet', Parquet, 'id Nullable(Int64), d Nullable(Decimal(38, 4))')
+    SELECT number, toDecimal128('123456789012345.6789', 4) FROM numbers(100)"
+FRACTIONAL_SIZE=$(wc -c < "${LAKE}/fractional_decimal/part-0.parquet" | tr -d ' ')
+cat > "${LAKE}/fractional_decimal/_delta_log/00000000000000000000.json" <<EOF
+{"protocol":{"minReaderVersion":1,"minWriterVersion":2}}
+{"metaData":{"id":"7c1d2a44-3e0b-4b7e-9a55-1f6f0e8d2c3a","format":{"provider":"parquet","options":{}},"schemaString":"{\\"type\\":\\"struct\\",\\"fields\\":[{\\"name\\":\\"id\\",\\"type\\":\\"long\\",\\"nullable\\":true,\\"metadata\\":{}},{\\"name\\":\\"d\\",\\"type\\":\\"decimal(38,4)\\",\\"nullable\\":true,\\"metadata\\":{}}]}","partitionColumns":[],"configuration":{},"createdTime":0}}
+{"add":{"path":"part-0.parquet","partitionValues":{},"size":${FRACTIONAL_SIZE},"modificationTime":0,"dataChange":true,"stats":"{\\"numRecords\\":100,\\"minValues\\":{\\"id\\":0,\\"d\\":123456789012345.6789},\\"maxValues\\":{\\"id\\":99,\\"d\\":123456789012345.6789},\\"nullCount\\":{\\"id\\":0,\\"d\\":0}}"}}
+EOF
+
 # dotted: 1 data file of 100 rows with a column whose name has a dot, with a hand-written log; both columns hold only 5.
 mkdir -p "${LAKE}/dotted/_delta_log"
 ${CLICKHOUSE_CLIENT} --query "
@@ -129,6 +141,8 @@ labels "${ON}" written "t.v = 1"
 echo '--- T7: bounds of a Decimal(38, 0) wider than 64 bits keep the rows, with and without the column'
 labels "${ON}" "deltaLakeLocal('${LAKE}/wide_decimal')"
 labels "${ON}" "deltaLakeLocal('${LAKE}/wide_decimal')" "t.d IS NOT NULL"
+echo '--- T7: fractional bounds of a Decimal(38, 4) are not used, as a Float64 rounds them'
+labels "${ON} --delta_lake_enable_engine_predicate=0" "deltaLakeLocal('${LAKE}/fractional_decimal')" "t.d >= toDecimal128('123456789012345.6789', 4)"
 echo '--- T8: the change data feed gets no estimate from the snapshot, which has 10 rows'
 labels "${ON} --delta_lake_snapshot_start_version=0" "deltaLakeLocal('${LAKE}/delta332_change_data_feed_deletion_vectors')"
 echo '--- T9: a column name with a dot finds its statistics as a plain one does'

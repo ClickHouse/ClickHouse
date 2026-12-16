@@ -5,6 +5,7 @@
 #include <Common/typeid_cast.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Storages/ColumnsDescription.h>
@@ -20,6 +21,8 @@
 #endif
 #include <IO/WriteHelpers.h>
 
+#include <limits>
+
 namespace DeltaLake
 {
 
@@ -34,12 +37,9 @@ using JSONParser = DB::RapidJSONParser;
 using JSONParser = DB::DummyJSONParser;
 #endif
 
-/// The text of a number, string or boolean field of `object`; nullopt if the field is missing or of another kind.
-std::optional<String> getScalarText(const std::optional<JSONParser::Object> & object, const String & name)
+/// The text of a number, string or boolean `value`; nullopt if it is of another kind.
+std::optional<String> getScalarText(const JSONParser::Element & value)
 {
-    JSONParser::Element value;
-    if (!object || !object->find(name, value))
-        return std::nullopt;
     /// Also an integer wider than 64 bits, as a decimal bound can be.
     if (value.isString())
         return String(value.getString());
@@ -71,7 +71,13 @@ std::optional<UInt64> getCount(const std::optional<JSONParser::Object> & object,
 DB::Field getBound(
     const std::optional<JSONParser::Object> & bounds, const String & name, const DB::IDataType & type, const DB::FormatSettings & format_settings)
 {
-    const auto text = getScalarText(bounds, name);
+    JSONParser::Element value;
+    if (!bounds || !bounds->find(name, value))
+        return {};
+    /// A fractional number is parsed as `Float64`, which is exact only up to 15 digits and can round a wider decimal bound past the values.
+    if (value.isDouble() && DB::isDecimal(type) && DB::getDecimalPrecision(type) > std::numeric_limits<Float64>::digits10)
+        return {};
+    const auto text = getScalarText(value);
     if (!text)
         return {};
     /// As text, so that a number, a date and a timestamp are all parsed by the type itself.

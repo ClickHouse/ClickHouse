@@ -59,6 +59,9 @@ Join: m[1000] ⋈ t[10]
 live rows: 10
 Join: m[1000] ⋈ t[no_stats~10]
 live rows: 10
+--- T7: fractional bounds of a Decimal(38, 4) are not used, as a Float64 rounds them
+Join: m[1000] ⋈ t[no_stats~33]
+live rows: 100
 --- T8: the change data feed gets no estimate from the snapshot, which has 10 rows
 Join: m[1000] ⋈ t
 live rows: 18
