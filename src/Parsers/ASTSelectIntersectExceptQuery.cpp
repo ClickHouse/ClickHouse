@@ -220,5 +220,16 @@ void ASTSelectIntersectExceptQuery::readJSON(const Poco::JSON::Object & json)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "A set operation element cannot carry query output options during AST JSON deserialization");
     }
+
+    /// The plan of a set operation takes two inputs, so fold more operands to the left, as the parser
+    /// does for `a EXCEPT b EXCEPT c`.
+    while (children.size() > 2)
+    {
+        auto left = make_intrusive<ASTSelectIntersectExceptQuery>();
+        left->final_operator = final_operator;
+        left->children = {children[0], children[1]};
+        children.erase(children.begin());
+        children[0] = std::move(left);
+    }
 }
 }
