@@ -23,7 +23,8 @@ public:
         const Block & header_,
         const NamesAndTypesList & part_columns_,
         const MergeTreeData & storage_,
-        const StorageMetadataPtr & metadata_snapshot_);
+        const StorageMetadataPtr & metadata_snapshot_,
+        const ContextPtr & context_);
 
     void execute(Block & block) override;
     void finalize(const MutableDataPartPtr & data_part) const override;

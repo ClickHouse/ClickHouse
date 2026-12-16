@@ -1,3 +1,4 @@
+#include <Access/DefinerDependencies.h>
 #include <Databases/DatabaseReplicatedHelpers.h>
 #include <Databases/LoadingStrictnessLevel.h>
 #include <Storages/MergeTree/MergeTreeIndexMinMax.h>
@@ -30,6 +31,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSQLSecurity.h>
 #include <Parsers/ASTSetQuery.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -709,6 +711,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
     metadata.setColumns(columns);
     metadata.setComment(args.comment);
+    if (args.query.sql_security)
+    {
+        const auto & sql_security = args.query.sql_security->as<const ASTSQLSecurity &>();
+        MergeTreeData::checkSQLSecurity(sql_security, args.engine_name, args.table_id);
+        metadata.setSQLSecurity(sql_security);
+    }
 
     const bool is_fresh_definition = isFreshDefinition(args.mode);
 
@@ -1328,7 +1336,7 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             local_settings[Setting::keeper_retry_max_backoff_ms],
             args.getLocalContext()->getProcessListElementSafe()};
 
-        return std::make_shared<StorageReplicatedMergeTree>(
+        auto storage = std::make_shared<StorageReplicatedMergeTree>(
             zookeeper_info,
             args.mode,
             args.table_id,
@@ -1340,9 +1348,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
             std::move(storage_settings),
             need_check_table_structure,
             create_query_zk_retries_info);
+        if (metadata.sql_security_type == SQLSecurityType::DEFINER)
+            DefinerDependencies::instance().addDependency(*metadata.definer, args.table_id);
+        return storage;
     }
 
-    return std::make_shared<StorageMergeTree>(
+    auto storage = std::make_shared<StorageMergeTree>(
         args.table_id,
         args.relative_data_path,
         metadata,
@@ -1351,6 +1362,9 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         date_column_name,
         merging_params,
         std::move(storage_settings));
+    if (metadata.sql_security_type == SQLSecurityType::DEFINER)
+        DefinerDependencies::instance().addDependency(*metadata.definer, args.table_id);
+    return storage;
 }
 
 
@@ -1365,6 +1379,7 @@ void registerStorageMergeTree(StorageFactory & factory)
         .supports_ttl = true,
         .supports_parallel_insert = true,
         .supports_unique_key = true,
+        .supports_sql_security = true,
         .has_builtin_setting_fn = MergeTreeSettings::hasBuiltin,
         .stores_data_on_disk = true,
         .supports_temporary = true,
@@ -1417,6 +1432,7 @@ ORDER BY expr
     [WHERE conditions]
     [GROUP BY key_expr [SET v1 = aggr_func(v1) [, v2 = aggr_func(v2) ...]] ] ]
 [SETTINGS name = value, ...]
+[DEFINER = user SQL SECURITY DEFINER | SQL SECURITY NONE]
 ```
 
 For a detailed description of the parameters, see the [CREATE TABLE](/reference/statements/create/table) statement
@@ -2227,6 +2243,37 @@ ENGINE = MergeTree
 ORDER BY (k1, k2)
 TTL d + INTERVAL 1 MONTH GROUP BY k1, k2 SET x = max(x), y = min(y);
 ```
+
+### SQL security of TTL {#mergetree-ttl-sql-security}
+
+A TTL can read other tables: through a subquery in `WHERE`, `dictGet` or `joinGet`.
+Since version 26.12, `DEFINER` names the user that merges and mutations run these TTL expressions as:
+
+```sql
+CREATE TABLE events
+(
+    id UInt64,
+    d DateTime
+)
+ENGINE = MergeTree
+ORDER BY id
+TTL d + INTERVAL 1 MONTH WHERE id IN (SELECT id FROM db.expired_ids)
+DEFINER = alice SQL SECURITY DEFINER;
+```
+
+- Merges and mutations, such as `OPTIMIZE` and `MATERIALIZE TTL`, run the TTL expressions with the grants and row policies of the definer.
+- `INSERT` runs them as the inserting user, as before.
+- Without the clause, or with `SQL SECURITY NONE`, they run with full access, as before.
+- If the definer lacks access, the merge or mutation fails with `ACCESS_DENIED`. `SYSTEM STOP TTL MERGES` lets the other merges proceed. A grant or `ALTER TABLE events MODIFY SQL SECURITY NONE` lets the TTL merges run again.
+- `SQL SECURITY NONE` requires the `ALLOW SQL SECURITY NONE` privilege. Naming another user requires the `SET DEFINER` privilege.
+- Changing the TTL with `MODIFY TTL` or a column TTL requires the same privileges as setting the clause: `SET DEFINER` on the definer, or `ALLOW SQL SECURITY NONE`. They are checked against the clause on the server that runs the `ALTER`. With `ON CLUSTER`, this is the initiator, and they are not checked if it does not have the table. If the servers run `ON CLUSTER` queries as the initiator's user (`distributed_ddl_use_initial_user_and_roles` with `distributed_ddl_entry_format_version = 8`), each server also checks its own clause.
+- `SQL SECURITY INVOKER` is not supported: merges and mutations have no invoker.
+- The definer cannot be dropped while the table exists in a database whose tables have UUIDs (`Atomic`, `Replicated`). In other databases the definer is not tracked.
+- The clause is stored in the local metadata of each replica. For a `ReplicatedMergeTree` table, set it on every replica, for example with `ON CLUSTER`.
+- The TTL of a `ReplicatedMergeTree` table is shared by its replicas, but the clause is not. A TTL changed on one replica runs on every replica as the definer of that replica. So a user who can change the clause on one replica can change what the other replicas run as their definers. The tables that the new TTL reads are checked only against this user, on that replica.
+- To set the definer of an existing table, use `ALTER TABLE events MODIFY DEFINER = alice`. It cannot be combined with other commands.
+- A server older than 26.12 cannot load a table with the clause.
+- Nothing else runs as the definer.
 
 ### Removing expired data {#mergetree-removing-expired-data}
 
