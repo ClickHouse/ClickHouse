@@ -347,6 +347,15 @@ StorageType TableMetadata::getStorageType() const
     return parseStorageTypeFromLocation(location_without_path);
 }
 
+std::optional<StorageType> TableMetadata::tryGetStorageType() const
+{
+    if (!storage_type_str.empty())
+        return tryParseStorageTypeFromString(storage_type_str);
+    if (location_without_path.find("://") == std::string::npos)
+        return {};
+    return tryParseStorageTypeFromString(location_without_path);
+}
+
 bool TableMetadata::isS3Location() const
 {
     return tryParseStorageTypeFromString(storage_type_str) == StorageType::S3;

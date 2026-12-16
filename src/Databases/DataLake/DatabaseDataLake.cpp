@@ -2262,8 +2262,10 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
             storage_engine_arguments->children.emplace_back();
 
         storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
-        const auto catalog_storage_type = catalog->getStorageType();
-        if (!isNonS3StorageType(catalog_storage_type ? *catalog_storage_type : table_metadata.getStorageType()))
+        auto storage_type = catalog->getStorageType();
+        if (!storage_type)
+            storage_type = table_metadata.tryGetStorageType();
+        if (!storage_type || !isNonS3StorageType(*storage_type))
             DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
     }
     else
@@ -2410,13 +2412,6 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         if (engine_func->arguments == nullptr)
         {
             engine_func->arguments = make_intrusive<ASTExpressionList>();
-        }
-        /// The tables read the evaluated positional arguments, so that a credential cannot read differently in a later query.
-        for (size_t i = 0; i < engine_args.size() && i < engine_func->arguments->children.size(); ++i)
-        {
-            const auto * function = engine_func->arguments->children[i]->as<ASTFunction>();
-            if (!function || function->name != "equals")
-                engine_func->arguments->children[i] = engine_args[i]->clone();
         }
 
         switch (catalog_type)

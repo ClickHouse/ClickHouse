@@ -1278,12 +1278,13 @@ static void addStructureAndFormatToArgsIfNeededS3(
         /// s3(source, access_key_id, secret_access_key, session_token, format, compression_method)
         else if (count == 6)
         {
+            /// Without the structure, the fourth argument is always the session token, as `fromAST` reads it.
             auto fourth_arg = checkAndGetLiteralArgument<String>(args[3], "format/session_token");
-            if (isS3FormatArgument(fourth_arg))
+            if (with_structure && isS3FormatArgument(fourth_arg))
             {
                 if (checkAndGetLiteralArgument<String>(args[3], "format") == "auto")
                     args[3] = format_literal;
-                if (with_structure && checkAndGetLiteralArgument<String>(args[4], "structure") == "auto")
+                if (checkAndGetLiteralArgument<String>(args[4], "structure") == "auto")
                     args[4] = structure_literal;
             }
             else
