@@ -1753,7 +1753,8 @@ static bool keepsRowsOfFilteredProjection(const ProjectionDescription & projecti
         return std::ranges::all_of(clause->children, [&](const ASTPtr & item)
         {
             const auto * identifier = item->as<ASTIdentifier>();
-            return (identifier && identifier->name() == "_part_offset") || readsOnlyStoredColumns(*item, columns);
+            return (identifier && identifier->name() == "_part_offset" && identifier->tryGetAlias().empty())
+                || readsOnlyStoredColumns(*item, columns);
         });
     });
 }
