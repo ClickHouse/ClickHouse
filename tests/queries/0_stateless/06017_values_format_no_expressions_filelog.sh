@@ -5,6 +5,8 @@
 # background, to push the data to materialized views, it reads with a context that has no user, so an expression
 # in the data would run with unrestricted access on behalf of whoever wrote the data, e.g. a subquery would
 # read any table. Only literals are accepted there: a value that is not a literal is a broken record.
+# In this version, `FileLog` does not skip broken records in the default `handle_error_mode` (the stream gets
+# stuck on them), so the background streaming uses `handle_error_mode = 'stream'` and keeps the errors.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -61,16 +63,17 @@ $CLICKHOUSE_CLIENT --user "${READER}" -q "
 
 echo "--- The background streaming to a materialized view does not interpret the expressions at all"
 $CLICKHOUSE_CLIENT -q "
-    CREATE TABLE dst (k UInt64, v String) ENGINE = MergeTree ORDER BY k;
+    CREATE TABLE dst (k UInt64, v String, error String) ENGINE = MergeTree ORDER BY k;
 
     CREATE TABLE file_log_views (k UInt64, v String)
     ENGINE = FileLog('${DATA_DIR}/views/', 'Values')
-    SETTINGS poll_directory_watch_events_backoff_max = 1000;
+    SETTINGS poll_directory_watch_events_backoff_max = 1000, handle_error_mode = 'stream';
 
-    CREATE MATERIALIZED VIEW mv TO dst AS SELECT k, v FROM file_log_views;
+    CREATE MATERIALIZED VIEW mv TO dst AS
+        SELECT k, v, extract(ifNull(_error, ''), 'Only literals are accepted') AS error FROM file_log_views;
 "
 
-# The records with the expressions are skipped, so the last record tells that all of them were consumed.
+# The records with the expressions are broken ones, so the last record tells that all of them were consumed.
 for _ in $(seq 1 600); do
     [ "$($CLICKHOUSE_CLIENT -q "SELECT count() FROM dst WHERE k = 31")" -ge 1 ] && break
     sleep 0.5

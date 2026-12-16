@@ -2,6 +2,7 @@
 
 #include <cstring>
 
+#include <IO/WriteHelpers.h>
 #include <Columns/IColumn.h>
 #include <Columns/IColumnImpl.h>
 #include <Common/PODArray.h>
@@ -27,7 +28,6 @@ class ColumnString final : public COWHelper<IColumnHelper<ColumnString>, ColumnS
 public:
     using Char = UInt8;
     using Chars = PaddedPODArray<UInt8>;
-    using CharsView = PaddedSpan<const UInt8>;
 
     static constexpr size_t min_size_to_compress = 4096;
 
@@ -109,7 +109,11 @@ public:
         res = std::string_view{reinterpret_cast<const char *>(&chars[offsetAt(n)]), sizeAt(n)};
     }
 
-    void getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const override;
+    void getValueNameImpl(WriteBufferFromOwnString & name_buf, size_t n, const Options & options) const override
+    {
+        if (options.notFull(name_buf))
+            writeQuoted(std::string_view{reinterpret_cast<const char *>(&chars[offsetAt(n)]), sizeAt(n)}, name_buf);
+    }
 
     std::string_view getDataAt(size_t n) const override
     {
@@ -122,10 +126,6 @@ public:
         chassert(n < size());
         return sizeAt(n) == 0;
     }
-
-    bool hasOnlyTypeDefaults() const override;
-
-    ColumnPtr createWithOffsets(OffsetsView positions, const ColumnConst & column_with_default_value, size_t total_rows, size_t shift) const override;
 
     void insert(const Field & x) override
     {
@@ -212,16 +212,14 @@ public:
     std::string_view serializeValueIntoArena(size_t n, Arena & arena, char const *& begin, const IColumn::SerializationSettings * settings) const override;
     ALWAYS_INLINE char * serializeValueIntoMemory(size_t n, char * memory, const IColumn::SerializationSettings * settings) const override;
 
-    void batchSerializeValueIntoMemory(std::span<char *> memories, size_t start_row, const IColumn::SerializationSettings * settings) const override;
+    void batchSerializeValueIntoMemory(VectorWithMemoryTracking<char *> & memories, const IColumn::SerializationSettings * settings) const override;
 
     void serializeAsComparable(size_t n, String & out) const override;
     void batchSerializeAsComparable(size_t num_rows, VectorWithMemoryTracking<String> & out, const IColumn::Permutation * permutation, const UInt8 * null_map) const override;
 
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
 
-    void gatherRangeIntoRows(char * rows, size_t row_length, size_t field_offset, size_t start, size_t count, char *& overflow_cursor, const UInt8 * null_map) const override;
-
-    size_t rowStoreOverflowBytes(size_t start, size_t count) const override;
+    void skipSerializedInArena(ReadBuffer & in) const override;
 
     void updateHashWithValue(size_t n, SipHash & hash) const override;
     void updateHashWithValueRange(size_t begin, size_t end, SipHash & hash) const override;
@@ -236,25 +234,18 @@ public:
     void doInsertRangeFrom(const IColumn & src, size_t start, size_t length) override;
 #endif
 
-    void insertFromEither(
-        const IColumn & src_true,
-        bool src_true_is_const,
-        const IColumn & src_false,
-        bool src_false_is_const,
-        IColumn::FilterView condition) override;
+    ColumnPtr filter(const Filter & filt, ssize_t result_size_hint) const override;
 
-    ColumnPtr filter(FilterView filt, ssize_t result_size_hint) const override;
+    void filter(const Filter & filt) override;
 
-    void filter(FilterView filt) override;
+    void expand(const Filter & mask, bool inverted) override;
 
-    void expand(FilterView mask, bool inverted) override;
-
-    ColumnPtr permute(PermutationView perm, size_t limit) const override;
+    ColumnPtr permute(const Permutation & perm, size_t limit) const override;
 
     ColumnPtr index(const IColumn & indexes, size_t limit) const override;
 
     template <typename Type>
-    ColumnPtr indexImpl(PaddedSpan<const Type> indexes, size_t limit) const;
+    ColumnPtr indexImpl(const PaddedPODArray<Type> & indexes, size_t limit) const;
 
     void insertDefault() override
     {
@@ -264,9 +255,9 @@ public:
 
     void insertManyDefaults(size_t length) override
     {
-        /// Only the offsets grow: a default string appends no characters.
-        const auto last = offsets.back(); /// By value: `resize_fill` may reallocate.
-        offsets.resize_fill(offsets.size() + length, last);
+        auto last = offsets.back();
+        for (size_t i = 0; i < length; ++i)
+            offsets.push_back(last);
     }
 
 #if !defined(DEBUG_OR_SANITIZER_BUILD)
@@ -302,9 +293,9 @@ public:
     void updatePermutationWithCollation(const Collator & collator, IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
                     size_t limit, int, Permutation & res, EqualRanges & equal_ranges) const override;
 
-    size_t estimateCardinalityInPermutedRange(PermutationView permutation, const EqualRange & equal_range) const override;
+    size_t estimateCardinalityInPermutedRange(const Permutation & permutation, const EqualRange & equal_range) const override;
 
-    ColumnPtr replicate(OffsetsView replicate_offsets) const override;
+    ColumnPtr replicate(const Offsets & replicate_offsets) const override;
 
     ColumnPtr compress(bool force_compression) const override;
 
@@ -319,20 +310,19 @@ public:
 
     bool structureEquals(const IColumn & rhs) const override
     {
-        return typeidEquals(typeid(rhs), typeid(ColumnString));
+        return typeid(rhs) == typeid(ColumnString);
     }
 
     Chars & getChars() { return chars; }
-    CharsView getChars() const { return chars; }
+    const Chars & getChars() const { return chars; }
 
     Offsets & getOffsets() { return offsets; }
-    OffsetsView getOffsets() const { return offsets; }
+    const Offsets & getOffsets() const { return offsets; }
 
     // Throws an exception if offsets/chars are messed up
     void validate() const;
 
     bool isCollationSupported() const override { return true; }
-    ColumnPlanes getPlanes() const override;
 
     /// Constructs a ColumnUInt64 representing the `.size` subcolumn, derived from the string offsets.
     ColumnPtr createSizeSubcolumn() const;
