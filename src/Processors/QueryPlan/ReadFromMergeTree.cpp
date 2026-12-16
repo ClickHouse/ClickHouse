@@ -7359,7 +7359,9 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, cons
         && settings[Setting::use_partial_aggregate_cache] && reader_settings.use_partial_aggregate_cache
         && partial_cache_compatible_with_group_by_limits && !index_build_context
         && !output_each_partition_through_separate_port && !is_parallel_reading_from_replicas && !isQueryWithFinal()
-        && !result.sampling.use_sampling;
+        && !result.sampling.use_sampling
+        /// A layered read (e.g. a join by partitions) reads all the layers of `result`, also the parts served by a hit.
+        && result.split_parts.layers.empty();
 
     if (can_plan_partial_aggregate_cache_hits)
     {
