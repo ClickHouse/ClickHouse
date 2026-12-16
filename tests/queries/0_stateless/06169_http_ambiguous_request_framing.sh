@@ -22,6 +22,7 @@ SECOND = b'GET /?query=SELECT+42424242 HTTP/1.1\r\nHost: localhost\r\nConnection
 P = b'POST /?query=SELECT+40000 HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n'
 GET = b'GET /?query=SELECT+40000 HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n'
 P10 = b'POST /?query=SELECT+40000 HTTP/1.0\r\nHost: localhost\r\n'
+MULTIPART = b'--XB\r\nContent-Disposition: form-data; name="param_p"\r\nX-Note: a\r\n b\r\n\r\n1\r\n--XB--\r\n'
 
 # The query gets the body appended after a line break, so the body `+1` makes it return 40001.
 CASES = [
@@ -56,6 +57,14 @@ CASES = [
     # A proxy that parses the size with `strtoul(..., 16)` reads `0x2` as 2.
     ('junk-after-chunk-size', P + b'Transfer-Encoding: chunked\r\n\r\n0x2\r\n\r\n'),
     ('control-chunk-size-bws', P + b'Transfer-Encoding: chunked\r\n\r\n2 ;x=y\r\n+1\r\n0\r\n\r\n'),
+    ('lf-in-request-line', b'POST /?query=SELECT+40000\nHTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\nContent-Length: 2\r\n\r\n+1'),
+    ('te-http10-lowercase', b'POST /?query=SELECT+40000 http/1.0\r\nHost: localhost\r\nConnection: keep-alive\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n'),
+    ('bare-lf-before-request-line', b'\n' + P + b'Content-Length: 2\r\n\r\n+1'),
+    ('control-crlf-before-request-line', b'\r\n' + P + b'Content-Length: 2\r\n\r\n+1'),
+    ('nul-in-field-name', P + b'Content-Length\x00: 5\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n\r\n'),
+    # Folding stays valid in the headers of a multipart part.
+    ('control-multipart-folded-part-header', b'POST /?query=SELECT+40000%2B%7Bp:UInt8%7D HTTP/1.1\r\nHost: localhost\r\nConnection: keep-alive\r\n'
+        + b'Content-Type: multipart/form-data; boundary=XB\r\nContent-Length: ' + str(len(MULTIPART)).encode() + b'\r\n\r\n' + MULTIPART),
 ]
 
 

@@ -68,7 +68,7 @@ result: 40001
 second-request-served: True
 === te-http10 ===
 status: 400
-error: Transfer-Encoding is not allowed in an HTTP/1.0 request
+error: Transfer-Encoding is only allowed in an HTTP/1.1 request
 second-request-served: False
 === control-cl-http10 ===
 status: 200
@@ -107,6 +107,30 @@ status: 500
 error: Unexpected data after HTTP chunk size. (BAD_REQUEST_PARAMETER)
 second-request-served: False
 === control-chunk-size-bws ===
+status: 200
+result: 40001
+second-request-served: True
+=== lf-in-request-line ===
+status: 400
+error: HTTP request line is invalid
+second-request-served: False
+=== te-http10-lowercase ===
+status: 400
+error: Transfer-Encoding is only allowed in an HTTP/1.1 request
+second-request-served: False
+=== bare-lf-before-request-line ===
+status: 400
+error: HTTP request line is invalid
+second-request-served: False
+=== control-crlf-before-request-line ===
+status: 200
+result: 40001
+second-request-served: True
+=== nul-in-field-name ===
+status: 400
+error: Field name contains a control character
+second-request-served: False
+=== control-multipart-folded-part-header ===
 status: 200
 result: 40001
 second-request-served: True

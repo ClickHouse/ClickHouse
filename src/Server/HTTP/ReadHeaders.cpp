@@ -36,6 +36,14 @@ void assertCRLF(ReadBuffer & in)
         throw Poco::Net::MessageException("No CRLF found");
 }
 
+/// The words of the request line are separated by SP or HTAB (RFC 9112, section 3): a proxy may end the line at a CR or LF.
+void skipRequestLineSeparator(char separator, ReadBuffer & in)
+{
+    if (separator != ' ' && separator != '\t')
+        throw Poco::Net::MessageException("HTTP request line is invalid");
+    skipOptionalWhitespace(in);
+}
+
 }
 
 void readHeaders(
@@ -81,12 +89,13 @@ void readHeaders(
                 break;
             if (ch == ':')
                 throw Poco::Net::MessageException("Field name is empty");
-            throw Poco::Net::MessageException("Field line starts with whitespace");
         }
         else
         {
             if (name.size() > max_name_length)
                 throw Poco::Net::MessageException("Field name is too long");
+            if (std::any_of(name.begin(), name.end(), isControlOrDeleteASCII))
+                throw Poco::Net::MessageException("Field name contains a control character");
             if (ch != ':')
                 throw Poco::Net::MessageException(fmt::format("Field name is invalid or no colon found: \"{}\"", name));
         }
@@ -162,7 +171,12 @@ void readHTTPRequestHead(ReadBuffer & in, Poco::Net::HTTPRequest & request, cons
     if (in.eof())
         throw Poco::Net::NoMessageException();
 
-    skipWhitespaceIfAny(in);
+    /// RFC 9112, section 2.2: empty lines before the request line are ignored, but a bare CR or LF is not an empty line.
+    while (checkChar('\r', in))
+        if (!checkChar('\n', in))
+            throw Poco::Net::MessageException("No CRLF found");
+
+    skipOptionalWhitespace(in);
 
     if (in.eof())
         throw Poco::Net::MessageException("No HTTP request header");
@@ -173,7 +187,7 @@ void readHTTPRequestHead(ReadBuffer & in, Poco::Net::HTTPRequest & request, cons
     if (method.size() > max_method_length)
         throw Poco::Net::MessageException("HTTP request method invalid or too long");
 
-    skipWhitespaceIfAny(in);
+    skipRequestLineSeparator(ch, in);
 
     while (in.read(ch) && !Poco::Ascii::isSpace(ch) && uri.size() <= limits.max_uri_size)
         uri += ch;
@@ -181,7 +195,7 @@ void readHTTPRequestHead(ReadBuffer & in, Poco::Net::HTTPRequest & request, cons
     if (uri.size() > limits.max_uri_size)
         throw Poco::Net::MessageException("HTTP request URI invalid or too long");
 
-    skipWhitespaceIfAny(in);
+    skipRequestLineSeparator(ch, in);
 
     while (in.peek(ch) && !Poco::Ascii::isSpace(ch) && version.size() <= max_version_length)
     {
@@ -198,6 +212,12 @@ void readHTTPRequestHead(ReadBuffer & in, Poco::Net::HTTPRequest & request, cons
         request, in, limits.max_fields_number, limits.max_field_name_size, limits.max_field_value_size, limits.max_request_header_size);
 
     assertCRLF(in);
+
+    /// `readHeaders` reads a line that starts with whitespace as a field with an empty name. Folding is valid in the headers
+    /// of a multipart part, but not in a request (RFC 9112, section 5.2), where a proxy may read it as a field of its own.
+    for (const auto & field : request)
+        if (field.first.empty())
+            throw Poco::Net::MessageException("Field line starts with whitespace");
 
     request.setMethod(method);
     request.setURI(uri);
@@ -232,8 +252,8 @@ void checkBodyFraming(const Poco::Net::HTTPMessage & request)
         throw Poco::Net::MessageException("Request has more than one Transfer-Encoding header");
     if (content_length_fields && transfer_encoding_fields)
         throw Poco::Net::MessageException("Request has both Content-Length and Transfer-Encoding headers");
-    if (transfer_encoding_fields && request.getVersion() == Poco::Net::HTTPMessage::HTTP_1_0)
-        throw Poco::Net::MessageException("Transfer-Encoding is not allowed in an HTTP/1.0 request");
+    if (transfer_encoding_fields && request.getVersion() != Poco::Net::HTTPMessage::HTTP_1_1)
+        throw Poco::Net::MessageException("Transfer-Encoding is only allowed in an HTTP/1.1 request");
 }
 
 }
