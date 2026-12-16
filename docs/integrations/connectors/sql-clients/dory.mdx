@@ -1,0 +1,188 @@
+---
+slug: /integrations/dory
+sidebarTitle: 'Dory'
+description: 'Connect Dory to ClickHouse Cloud or a self-hosted server, query the New York taxi dataset, and inspect query performance in Monitoring.'
+title: 'Connect Dory to ClickHouse'
+doc_type: 'guide'
+keywords: ['Dory', 'SQL client', 'SQL Console', 'monitoring', 'query log']
+integration:
+  - support_level: 'community'
+  - category: 'sql_client'
+---
+
+import { CommunityMaintainedBadge } from "/snippets/components/CommunityMaintainedBadge/CommunityMaintainedBadge.jsx";
+
+<CommunityMaintainedBadge/>
+
+[Dory](https://github.com/dorylab/dory) is a desktop and self-hosted web SQL client. This guide
+shows how to find the ten busiest pickup neighborhoods in New York City and check how many rows
+ClickHouse read to produce those ten results.
+
+## Before you begin {#before-you-begin}
+
+- [Download Dory](https://getdory.dev/download) or open your team's Dory web instance.
+- Have a ClickHouse database username and password ready. The user needs `SELECT` on the tables
+  you want to query. Monitoring also requires read access to [`system.query_log`](/reference/system-tables/query_log).
+- Make sure the machine running Dory can reach the ClickHouse [HTTP interface](/concepts/features/connect-to-clickhouse/protocols/http).
+  For the web app, this is the Dory server.
+
+| Dory client | ClickHouse Cloud | Self-hosted ClickHouse |
+|---|---|---|
+| Desktop 0.40.0 | Use the service's HTTPS endpoint | Tested with 25.10.2.65 over HTTP |
+
+## How it works {#how-it-works}
+
+Dory sends SQL over HTTP or HTTPS using the credentials you provide. **SQL Console**
+shows the result set. **Monitoring** reads the ClickHouse query log, so it can also show queries
+that other clients ran on the same server.
+
+## Connect to ClickHouse {#connect-to-clickhouse}
+
+<Steps>
+<Step title="Add a data source" id="add-a-data-source">
+
+In **Data Sources**, select **Add data source**. Under **General**, enter a **Data source name**
+and choose **ClickHouse** as the **Type**.
+
+</Step>
+<Step title="Configure the connection" id="configure-the-connection">
+
+<Tabs>
+<Tab title="ClickHouse Cloud" id="clickhouse-cloud">
+
+In the ClickHouse Cloud console, open your service and select **Connect** → **HTTPS**.
+Copy the hostname without `https://` into **Host** and set **HTTP Port** to `8443`.
+In **TLS/SSL**, set **Mode** to **HTTPS**. If the service restricts network access, allow the
+IP address Dory connects from.
+
+</Tab>
+<Tab title="Self-hosted ClickHouse" id="self-hosted-clickhouse">
+
+Enter the server hostname in **Host**. For a local server with the default HTTP configuration,
+use `127.0.0.1`, set **HTTP Port** to `8123`, and leave **TLS/SSL** → **Mode** set to **Disable**.
+For an HTTPS endpoint, enter the configured HTTPS port and select **HTTPS**. If the server uses
+a private certificate authority, select **HTTPS + CA certificate** and provide the CA certificate.
+
+</Tab>
+</Tabs>
+
+</Step>
+<Step title="Test and save the connection" id="test-and-save">
+
+Under **General**, enter **Database username** and **Password**. If you've already loaded the
+sample data, set **Default Database** to `nyc_taxi` as shown below. Otherwise, leave it blank
+to connect to `default`.
+
+Select **Test**. When Dory reports the ClickHouse version, select **Create** and open the saved
+data source.
+
+<div className="ch-image-md">
+<Frame>
+
+![Dory's Create Data Source dialog for a local ClickHouse server on port 8123 with nyc_taxi as the default database](/images/integrations/sql-clients/dory-connection.png)
+
+</Frame>
+</div>
+
+</Step>
+</Steps>
+
+## Query the New York taxi dataset {#query-the-new-york-taxi-dataset}
+
+If `nyc_taxi.trips_small` doesn't exist yet, follow the **Open Source** view of the
+[New York taxi tutorial](/get-started/sample-datasets/nyc-taxi#create-the-table-trips) to create
+the table and load all three sample files. Loading the sample requires permission to create the
+database and table, read the files from object storage, and insert rows.
+
+1. Open **Explorer**, expand **nyc_taxi** → **Tables**, and select **trips_small**. Use **Data**
+   to preview rows and **Structure** to check column types and the sorting key.
+2. Open **SQL Console**. Select `nyc_taxi` in the database list under **Tables** and choose
+   **New console** if no editor is open.
+3. Paste the following query and select **Run**.
+
+```sql
+SELECT
+    pickup_ntaname AS neighborhood,
+    count() AS trips,
+    round(avg(trip_distance), 2) AS avg_miles,
+    round(avg(fare_amount), 2) AS avg_fare_usd
+FROM nyc_taxi.trips_small
+WHERE pickup_ntaname != ''
+GROUP BY neighborhood
+ORDER BY trips DESC
+LIMIT 10
+```
+
+The query excludes trips without a pickup neighborhood. With the three sample files,
+`Midtown-Midtown South` ranks first with 526,864 trips and an average fare of $11.92.
+
+<div className="ch-image-lg">
+<Frame>
+
+![Dory SQL Console with the trips_small columns, the aggregation query, and its ten results ordered by trip count](/images/integrations/sql-clients/dory-query.png)
+
+</Frame>
+</div>
+
+To compare fares, switch from **Table** to **Charts**. Choose **Bar**, set **X** to
+`neighborhood`, and choose `avg_fare_usd` → **Avg** for **Y**. Among these ten neighborhoods,
+`Airport` has the highest average fare at $39.23.
+
+## Monitor query performance {#monitor-query-performance}
+
+Open **Monitoring** → **Overview**. Choose a time range that includes your query. To narrow the
+results, select the database and query type, then select **Apply**. The example shows
+`SELECT` queries run with `nyc_taxi` as the current database.
+
+Compare the median (P50) and 95th percentile (P95) query durations with throughput in queries
+per minute. If P95 rises while the median stays flat, open **Slow Queries** to investigate the
+longest runs. Use **Error Queries** to inspect failures and their exception messages.
+
+<div className="ch-image-lg">
+<Frame>
+
+![Dory Monitoring overview filtered to SELECT queries in nyc_taxi, with latency and queries per minute over the last hour](/images/integrations/sql-clients/dory-monitoring.png)
+
+</Frame>
+</div>
+
+### Check how many rows ClickHouse read {#check-rows-read}
+
+In **Query Logs**, find the query containing `pickup_ntaname AS neighborhood`. Select its
+**Query ID** to open **SQL Details**. Compare **Read Rows** with the number of rows returned
+in **SQL Console**. You can also inspect the SQL, duration, bytes read, and memory usage.
+
+In this run, ClickHouse read all 3,000,317 rows to count trips by neighborhood. `LIMIT 10`
+applies after aggregation and sorting, so it only limits the result set in this example.
+
+<div className="ch-image-sm">
+<Frame>
+
+![Dory SQL Details showing the taxi query and 3,000,317 rows read](/images/integrations/sql-clients/dory-query-details.png)
+
+</Frame>
+</div>
+
+## Troubleshooting {#troubleshooting}
+
+<Accordion title="The connection test fails">
+Check the HTTP port and TLS mode together. Ports `9000` and `9440` use the native ClickHouse
+protocol. If Dory runs in a container, `127.0.0.1` points to that container. Use a hostname
+that the Dory server can reach.
+</Accordion>
+
+<Accordion title="A query is missing from Monitoring">
+ClickHouse flushes the query log asynchronously. Wait a few seconds, check the time range, and
+clear the filters. The database filter matches the current database, which can differ from the
+database named in the SQL. Check that query logging is enabled and that the user can read
+`system.query_log`. On a multi-node deployment, including ClickHouse Cloud, Dory reads the log
+on the node that handles the monitoring request. Other nodes can have different entries.
+</Accordion>
+
+<Accordion title="Queries run but some metadata is unavailable">
+In **Explorer**, the **Stats** tab reads [`system.parts`](/reference/system-tables/parts) for
+storage and partition statistics and [`system.mutations`](/reference/system-tables/mutations)
+for active mutations. The **Monitoring** user filter also reads `system.users`,
+`system.role_grants`, and `system.grants`. Ask your administrator to check access to the
+tables needed for the affected view.
+</Accordion>
