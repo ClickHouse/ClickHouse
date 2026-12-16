@@ -4,6 +4,8 @@
 
 #include <array>
 
+#include <base/simd.h>
+
 namespace DB
 {
 
@@ -70,7 +72,7 @@ bool initFirstCharacter(
 /// Shared: build cache byte arrays from needle with case folding.
 /// Returns true if force_fallback should be set (case expansion mismatch).
 /// Only used by the Default cache searcher (AVX2 on x86, NEON on ARM).
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX2__) || CH_SIMD_ARM
 bool buildCacheBytes(
     const uint8_t * needle,
     const uint8_t * needle_end,
@@ -226,7 +228,7 @@ UTF8CaseInsensitiveSearcherImpl::UTF8CaseInsensitiveSearcherImpl(const UInt8 * n
     if (force_fallback)
         return;
 
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX2__) || CH_SIMD_ARM
     patl = vecSet1(l);
     patu = vecSet1(u);
 
@@ -256,7 +258,7 @@ bool UTF8CaseInsensitiveSearcherImpl::compare(const UInt8 * /*haystack*/, const 
     if (needle == needle_end)
         return true;
 
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX2__) || CH_SIMD_ARM
     constexpr size_t N = sizeof(Vec);
 
     if (likely(!force_fallback) && pos + N <= haystack_end)
@@ -325,7 +327,7 @@ const UInt8 * UTF8CaseInsensitiveSearcherImpl::search(const UInt8 * haystack, co
         missing -= UTF8::countCodePoints(last_start, missing);
     }
 
-#if defined(__AVX2__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__AVX2__) || CH_SIMD_ARM
     constexpr size_t N = sizeof(Vec);
 
     if (unlikely(force_fallback))

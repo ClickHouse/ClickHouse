@@ -1,0 +1,23 @@
+-- ok
+hello
+getBlockLocations ok.tsv
+getFileInfo ok.tsv
+readBlock
+-- frame_size_lies
+Cannot read all data
+NETWORK_ERROR
+getFileInfo frame_size_lies.tsv
+-- frame_too_large
+Too large response
+INCORRECT_DATA
+getFileInfo frame_too_large.tsv
+-- varint_too_long
+Malformed varint
+INCORRECT_DATA
+getFileInfo varint_too_long.tsv
+-- group_wire_type
+Unsupported protobuf wire type 3
+INCORRECT_DATA
+getFileInfo group_wire_type.tsv
+1	1
+1

@@ -1542,6 +1542,11 @@ If both `input_format_allow_errors_num` and `input_format_allow_errors_ratio` ar
 )", 0) \
     DECLARE(String, input_format_record_errors_file_path, "", R"(
 Path of the file used to record errors while reading text formats (CSV, TSV).
+
+On the server, the file must be inside the `user_files` directory, and a relative path is resolved against it.
+
+Since version 26.12, a query that writes the file requires the `WRITE ON FILE` grant and is refused in readonly mode
+(`readonly` above 0, which every HTTP GET request implies), as for `rename_files_after_processing`.
 )", 0) \
     DECLARE(GeoJSONUnsupportedGeometryHandling, input_format_geojson_unsupported_geometry_handling, FormatSettings::UnsupportedGeometryHandling::Throw, R"(
 Controls what happens when a valid `GeoJSON` geometry type that cannot be represented in ClickHouse's `Geometry` type (such as `GeometryCollection`) must be stored in the `geometry` column while reading `GeoJSON` input.

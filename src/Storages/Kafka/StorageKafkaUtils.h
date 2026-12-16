@@ -24,6 +24,7 @@ namespace DB
 {
 
 class VirtualColumnsDescription;
+class RemoteHostFilter;
 struct KafkaSettings;
 class AlterCommands;
 class ASTSQLSecurity;
@@ -72,6 +73,13 @@ String getDefaultClientId(const StorageID & table_id);
 /// Throws `UNACCEPTABLE_URL` for a broker the filter does not allow and `BAD_ARGUMENTS` for an entry
 /// that is not an unambiguous `[scheme://]host[:port]`.
 String validateBrokerList(const String & broker_list, const ContextPtr & context);
+
+/// Checks the address of a connection of the Kafka client against the remote host filter, in the form in which
+/// `validateBrokerList` checks the entries of the list of brokers, so a broker that is allowed in the list is also
+/// allowed for its connection. The client has an IPv6 address without the brackets (`Kafka::parseBrokerAddress`
+/// removes them, and the brokers name themselves without them in the metadata), while the filter is asked about
+/// `[address]` and `[address]:port`. Throws `UNACCEPTABLE_URL` for an address the filter does not allow.
+void checkBrokerAddress(const RemoteHostFilter & remote_host_filter, const String & host, UInt16 port);
 
 SettingsChanges createSettingsAdjustments(KafkaSettings & kafka_settings, const String & schema_name);
 

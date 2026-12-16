@@ -53,7 +53,8 @@ DictionaryDefaultValues::DictionaryDefaultValues(
         if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(values))
         {
             values = &nullable_column->getNestedColumn();
-            null_map = nullable_column->getNullMapData().data();
+            if (auto nullable_null_map = nullable_column->tryGetNullMapData())
+                null_map = nullable_null_map->data();
         }
 
         if (typeid(*values) != typeid(result_column))
