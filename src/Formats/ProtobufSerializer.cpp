@@ -2784,8 +2784,6 @@ namespace
             if (row_num >= old_size)
                 current_element_index = 0;
 
-            insertDefaults(row_num);
-
             if (current_element_index >= tuple_size)
             {
                 throw Exception(
@@ -2796,6 +2794,8 @@ namespace
                     quoteString(field_descriptor.full_name()),
                     tuple_data_type->getName());
             }
+
+            insertDefaults(row_num);
 
             try
             {
@@ -2813,9 +2813,19 @@ namespace
         {
             auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
             size_t old_size = column_tuple.size();
+            if (row_num >= old_size)
+                current_element_index = 0;
 
             if (row_num > old_size)
                 return;
+
+            /// A tuple without elements has no element serializers to add its rows.
+            if (tuple_size == 0)
+            {
+                if (row_num == old_size)
+                    insertDefaultBorrowed(column_tuple);
+                return;
+            }
 
             try
             {
