@@ -1,0 +1,213 @@
+-- A row policy's subqueries must see whole tables and return whole results, whatever limits, overflow modes and
+-- `additional_table_filters` the reader sets. With an overflow mode of `break` the deny list of `NOT IN` used to be
+-- cut short, and the policy returned the rows whose keys were dropped. Each case below must either return only the
+-- allowed ids 1, 6, 7 or throw.
+--
+-- The deny list `rp_denied` is filled by separate INSERTs: a `break` limit stops only between blocks, so with one
+-- block every case would pass without the fix.
+
+DROP TABLE IF EXISTS rp_denied;
+DROP TABLE IF EXISTS rp_denied2;
+DROP TABLE IF EXISTS rp_allowed;
+DROP TABLE IF EXISTS rp_plain;
+DROP TABLE IF EXISTS rp_set;
+DROP TABLE IF EXISTS rp_distinct;
+DROP TABLE IF EXISTS rp_group;
+DROP TABLE IF EXISTS rp_sort;
+DROP TABLE IF EXISTS rp_join;
+DROP TABLE IF EXISTS rp_nested;
+DROP TABLE IF EXISTS rp_literal;
+DROP TABLE IF EXISTS rp_allow;
+DROP TABLE IF EXISTS rp_scalar;
+DROP TABLE IF EXISTS rp_inner;
+DROP TABLE IF EXISTS rp_inner_scalar;
+DROP TABLE IF EXISTS rp_definer;
+DROP TABLE IF EXISTS rp_invoker;
+DROP TABLE IF EXISTS rp_merge_set;
+DROP TABLE IF EXISTS rp_merge_distinct;
+DROP TABLE IF EXISTS rp_base;
+DROP VIEW IF EXISTS rp_view_set;
+DROP VIEW IF EXISTS rp_view_distinct;
+DROP VIEW IF EXISTS rp_dv_definer;
+DROP VIEW IF EXISTS rp_dv_invoker;
+
+CREATE TABLE rp_denied (id UInt64) ENGINE = Memory;
+INSERT INTO rp_denied VALUES (2);
+INSERT INTO rp_denied VALUES (3);
+INSERT INTO rp_denied VALUES (4);
+INSERT INTO rp_denied VALUES (5);
+
+CREATE TABLE rp_denied2 (id UInt64) ENGINE = Memory;
+INSERT INTO rp_denied2 VALUES (2);
+INSERT INTO rp_denied2 VALUES (3);
+INSERT INTO rp_denied2 VALUES (4);
+INSERT INTO rp_denied2 VALUES (5);
+
+CREATE TABLE rp_allowed (id UInt64) ENGINE = Memory;
+INSERT INTO rp_allowed VALUES (1);
+INSERT INTO rp_allowed VALUES (6);
+INSERT INTO rp_allowed VALUES (7);
+
+CREATE TABLE rp_plain (id UInt64, payload String) ENGINE = Memory;
+INSERT INTO rp_plain SELECT number + 1, toString(number + 1) FROM numbers(7);
+
+CREATE TABLE rp_set AS rp_plain;
+CREATE TABLE rp_distinct AS rp_plain;
+CREATE TABLE rp_group AS rp_plain;
+CREATE TABLE rp_sort AS rp_plain;
+CREATE TABLE rp_join AS rp_plain;
+CREATE TABLE rp_nested AS rp_plain;
+CREATE TABLE rp_literal AS rp_plain;
+CREATE TABLE rp_allow AS rp_plain;
+CREATE TABLE rp_scalar AS rp_plain;
+CREATE TABLE rp_inner AS rp_plain;
+CREATE TABLE rp_inner_scalar AS rp_plain;
+CREATE TABLE rp_definer AS rp_plain;
+CREATE TABLE rp_invoker AS rp_plain;
+CREATE TABLE rp_base AS rp_plain;
+INSERT INTO rp_set SELECT * FROM rp_plain;
+INSERT INTO rp_distinct SELECT * FROM rp_plain;
+INSERT INTO rp_group SELECT * FROM rp_plain;
+INSERT INTO rp_sort SELECT * FROM rp_plain;
+INSERT INTO rp_join SELECT * FROM rp_plain;
+INSERT INTO rp_nested SELECT * FROM rp_plain;
+INSERT INTO rp_literal SELECT * FROM rp_plain;
+INSERT INTO rp_allow SELECT * FROM rp_plain;
+INSERT INTO rp_scalar SELECT * FROM rp_plain;
+INSERT INTO rp_inner SELECT * FROM rp_plain;
+INSERT INTO rp_inner_scalar SELECT * FROM rp_plain;
+INSERT INTO rp_definer SELECT * FROM rp_plain;
+INSERT INTO rp_invoker SELECT * FROM rp_plain;
+INSERT INTO rp_base SELECT * FROM rp_plain;
+
+CREATE TABLE rp_merge_set (id UInt64, payload String) ENGINE = Merge(currentDatabase(), '^rp_set$');
+CREATE TABLE rp_merge_distinct (id UInt64, payload String) ENGINE = Merge(currentDatabase(), '^rp_distinct$');
+
+CREATE VIEW rp_view_set AS SELECT id, payload FROM rp_base;
+CREATE VIEW rp_view_distinct AS SELECT id, payload FROM rp_base;
+
+CREATE VIEW rp_dv_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER
+    AS SELECT DISTINCT id FROM rp_denied SETTINGS distinct_overflow_mode = 'break';
+CREATE VIEW rp_dv_invoker SQL SECURITY INVOKER
+    AS SELECT DISTINCT id FROM rp_denied SETTINGS distinct_overflow_mode = 'break';
+
+-- Row policies are keyed on {name, database, table}, so DROP TABLE does not remove them.
+DROP ROW POLICY IF EXISTS rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
+    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct;
+
+CREATE ROW POLICY rp_p ON rp_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
+CREATE ROW POLICY rp_p ON rp_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
+CREATE ROW POLICY rp_p ON rp_group USING id NOT IN (SELECT id FROM rp_denied GROUP BY id) TO ALL;
+CREATE ROW POLICY rp_p ON rp_sort USING id NOT IN (SELECT id FROM rp_denied ORDER BY id) TO ALL;
+CREATE ROW POLICY rp_p ON rp_join USING id NOT IN (SELECT d.id FROM rp_denied AS d INNER JOIN rp_denied2 AS e USING (id)) TO ALL;
+CREATE ROW POLICY rp_p ON rp_nested USING id NOT IN (SELECT id FROM (SELECT DISTINCT id FROM rp_denied)) TO ALL;
+CREATE ROW POLICY rp_p ON rp_literal USING id NOT IN (2, 3, 4, 5) TO ALL;
+CREATE ROW POLICY rp_p ON rp_allow USING id IN (SELECT id FROM rp_allowed) TO ALL;
+CREATE ROW POLICY rp_p ON rp_scalar USING NOT has((SELECT groupArray(id) FROM (SELECT DISTINCT id FROM rp_denied)), id) TO ALL;
+CREATE ROW POLICY rp_p ON rp_inner USING id NOT IN (SELECT DISTINCT id FROM rp_denied SETTINGS distinct_overflow_mode = 'break') TO ALL;
+CREATE ROW POLICY rp_p ON rp_inner_scalar
+    USING NOT has((SELECT groupArray(id) FROM (SELECT DISTINCT id FROM rp_denied SETTINGS distinct_overflow_mode = 'break')), id) TO ALL;
+CREATE ROW POLICY rp_p ON rp_definer USING id NOT IN (SELECT id FROM rp_dv_definer) TO ALL;
+CREATE ROW POLICY rp_p ON rp_invoker USING id NOT IN (SELECT id FROM rp_dv_invoker) TO ALL;
+CREATE ROW POLICY rp_p ON rp_view_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
+CREATE ROW POLICY rp_p ON rp_view_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
+
+SELECT '-- the policies are in effect';
+SELECT groupArray(id) FROM (SELECT id FROM rp_set ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_distinct ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_group ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_sort ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_join ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_nested ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_allow ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_scalar ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_definer ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_invoker ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_merge_set ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_view_set ORDER BY id) SETTINGS analyzer_inline_views = 1;
+
+SELECT '-- the set of NOT IN';
+SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_bytes_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT '-- operators in the subquery';
+SELECT id FROM rp_distinct ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_group ORDER BY id SETTINGS max_threads = 1, max_rows_to_group_by = 1, group_by_overflow_mode = 'break'; -- { serverError TOO_MANY_ROWS }
+SELECT id FROM rp_group ORDER BY id SETTINGS max_threads = 1, max_rows_to_group_by = 1, group_by_overflow_mode = 'any'; -- { serverError TOO_MANY_ROWS }
+SELECT id FROM rp_sort ORDER BY id SETTINGS max_threads = 1, max_rows_to_sort = 1, sort_overflow_mode = 'break'; -- { serverError TOO_MANY_ROWS_OR_BYTES }
+SELECT id FROM rp_join ORDER BY id SETTINGS max_threads = 1, join_algorithm = 'hash', max_rows_in_join = 1, join_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_nested ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT '-- a set shared with additional_table_filters';
+SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break',
+    additional_table_filters = {'rp_set': 'id NOT IN (SELECT id FROM rp_denied) OR id < 100'}; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT '-- the reader still gets partial results where no policy is involved';
+SELECT count() > 0 FROM rp_plain WHERE id NOT IN (SELECT id FROM rp_denied) SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break';
+SELECT count() <= 3 FROM (SELECT DISTINCT payload FROM rp_set) SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break';
+
+SELECT '-- a literal policy';
+SELECT groupArray(id) FROM (SELECT id FROM rp_literal ORDER BY id) SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break';
+
+SELECT '-- additional_table_filters on a table the policy reads';
+SELECT groupArray(id) FROM (SELECT id FROM rp_set ORDER BY id) SETTINGS additional_table_filters = {'rp_denied': '0'};
+SELECT count() FROM rp_denied SETTINGS additional_table_filters = {'rp_denied': '0'};
+SELECT groupArray(id) FROM (SELECT id FROM rp_set ORDER BY id) SETTINGS additional_table_filters = {'rp_set': 'id > 1'};
+SELECT groupArray(id) FROM (SELECT id FROM rp_allow WHERE id IN (SELECT id FROM rp_allowed) ORDER BY id)
+    SETTINGS additional_table_filters = {'rp_allowed': 'id != 6'};
+SELECT groupArray(id) FROM (SELECT id FROM rp_set WHERE id NOT IN (SELECT id FROM rp_denied) OR id < 100 ORDER BY id)
+    SETTINGS additional_table_filters = {'rp_denied': '0'};
+
+SELECT '-- scalar subqueries of the policy';
+SELECT id FROM rp_scalar ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id, (SELECT groupArray(id) FROM (SELECT DISTINCT id FROM rp_denied)) AS r FROM rp_scalar ORDER BY id
+    SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT groupArray(id) FROM (SELECT id FROM rp_scalar ORDER BY id) SETTINGS additional_table_filters = {'rp_denied': '0'};
+
+SELECT '-- an overflow mode written in the policy';
+SELECT id FROM rp_inner ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_inner_scalar ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT groupArray(id) FROM (SELECT id FROM rp_inner ORDER BY id);
+
+SELECT '-- views read by the policy';
+SELECT id FROM rp_definer ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_invoker ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+SELECT '-- Merge';
+SELECT id FROM rp_merge_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_merge_distinct ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT groupArray(id) FROM (SELECT id FROM rp_merge_set ORDER BY id) SETTINGS additional_table_filters = {'rp_denied': '0'};
+
+SELECT '-- a policy on an inlined view';
+SELECT id FROM rp_view_set ORDER BY id SETTINGS analyzer_inline_views = 1, max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_view_distinct ORDER BY id
+    SETTINGS analyzer_inline_views = 1, max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_view_set ORDER BY id SETTINGS analyzer_inline_views = 0, max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+
+DROP ROW POLICY rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
+    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct;
+
+DROP VIEW rp_view_set;
+DROP VIEW rp_view_distinct;
+DROP VIEW rp_dv_definer;
+DROP VIEW rp_dv_invoker;
+DROP TABLE rp_merge_set;
+DROP TABLE rp_merge_distinct;
+DROP TABLE rp_denied;
+DROP TABLE rp_denied2;
+DROP TABLE rp_allowed;
+DROP TABLE rp_plain;
+DROP TABLE rp_set;
+DROP TABLE rp_distinct;
+DROP TABLE rp_group;
+DROP TABLE rp_sort;
+DROP TABLE rp_join;
+DROP TABLE rp_nested;
+DROP TABLE rp_literal;
+DROP TABLE rp_allow;
+DROP TABLE rp_scalar;
+DROP TABLE rp_inner;
+DROP TABLE rp_inner_scalar;
+DROP TABLE rp_definer;
+DROP TABLE rp_invoker;
+DROP TABLE rp_base;

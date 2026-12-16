@@ -4,6 +4,7 @@
 #include <Access/AccessControl.h>
 #include <Access/DefinerDependencies.h>
 #include <Access/User.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
 
@@ -335,6 +336,11 @@ ContextMutablePtr StorageInMemoryMetadata::getSQLSecurityOverriddenContext(Conte
 
     /// After the definer's profile has been applied: it can enable parallel replicas on its own.
     restrictSQLSecurityOverriddenSettings(*new_context);
+
+    /// The body is read by a subquery of a row policy: the definer's settings must not truncate it either.
+    if (isRestrictedForRowPolicySubquery(*context))
+        updateContextForRowPolicySubquery(new_context);
+
     return new_context;
 }
 

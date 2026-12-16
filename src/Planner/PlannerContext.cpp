@@ -5,6 +5,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -230,8 +231,11 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
     return table_expression_data->getColumnIdentifierOrNull(column_name);
 }
 
-PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node)
+PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set)
 {
+    if (row_policy_set)
+        return createSetKey(left_operand_type, set_source_node) + "_row_policy";
+
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
     const auto set_source_hash = set_source_node->getTreeHash({ .compare_aliases = false, .ignore_cte = true });
     if (set_source_node->as<ConstantNode>())
@@ -249,6 +253,21 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
 
     /// For other cases we will cast left operand to the type of the set source, so no difference in types.
     return "__set_" + toString(set_source_hash);
+}
+
+PreparedSets::Hash PlannerContext::createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set)
+{
+    auto hash = set_source_node->getTreeHash({.ignore_cte = true});
+    if (!row_policy_set)
+        return hash;
+
+    SipHash salted_hash;
+    salted_hash.update(std::string_view{"row_policy"});
+    salted_hash.update(hash.low64);
+    salted_hash.update(hash.high64);
+    PreparedSets::Hash result;
+    salted_hash.get128(result.low64, result.high64);
+    return result;
 }
 
 }

@@ -195,7 +195,12 @@ public:
     using SetKey = std::string;
 
     /// Create set key for set source node
-    static SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node);
+    /// `row_policy_set`: a set of a row policy whose subqueries use the settings of `updateContextForRowPolicySubquery`.
+    /// It has a key and a name of its own, so the policy neither adopts nor changes a set of the query with the same source.
+    static SetKey createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set = false);
+
+    /// The key of the set in `PreparedSets`.
+    static PreparedSets::Hash createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set);
 
     PreparedSets & getPreparedSets() { return prepared_sets; }
 

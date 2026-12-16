@@ -1,0 +1,35 @@
+-- the policies are in effect
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+[1,6,7]
+-- the set of NOT IN
+-- operators in the subquery
+-- a set shared with additional_table_filters
+-- the reader still gets partial results where no policy is involved
+1
+1
+-- a literal policy
+[1,6,7]
+-- additional_table_filters on a table the policy reads
+[1,6,7]
+0
+[6,7]
+[1,7]
+[1,6,7]
+-- scalar subqueries of the policy
+[1,6,7]
+-- an overflow mode written in the policy
+[1,6,7]
+-- views read by the policy
+-- Merge
+[1,6,7]
+-- a policy on an inlined view

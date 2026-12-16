@@ -39,6 +39,9 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/validateColumnType.h>
 
+#include <Access/SettingsConstraintsAndProfileIDs.h>
+
+#include <Common/FieldVisitorHash.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
@@ -1412,6 +1415,111 @@ void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context)
     /// The calculation of extremes does not make sense and is not necessary (if you do it, then the extremes of the subquery can be taken for whole query).
     subquery_settings[Setting::extremes] = false;
     mutable_context->setSettings(subquery_settings);
+}
+
+namespace
+{
+
+/// The settings that make a subquery return a partial result or filter the rows it reads. Their defaults are the complete values.
+constexpr std::string_view settings_dropping_rows[] = {
+    "set_overflow_mode",
+    "distinct_overflow_mode",
+    "group_by_overflow_mode",
+    "sort_overflow_mode",
+    "join_overflow_mode",
+    "timeout_overflow_mode",
+    "timeout_overflow_mode_leaf",
+    "skip_unavailable_shards",
+    "additional_table_filters",
+};
+
+/// The limits that those overflow modes apply to.
+constexpr std::string_view limits_of_settings_dropping_rows[] = {
+    "max_rows_in_set",
+    "max_bytes_in_set",
+    "max_rows_in_distinct",
+    "max_bytes_in_distinct",
+    "max_rows_to_group_by",
+    "max_rows_to_sort",
+    "max_bytes_to_sort",
+    "max_rows_in_join",
+    "max_bytes_in_join",
+    "max_execution_time",
+    "max_execution_time_leaf",
+};
+
+const Settings & getBuiltinDefaultSettings()
+{
+    static const Settings default_settings;
+    return default_settings;
+}
+
+}
+
+bool settingsMayDropRowsOfSubquery(const Settings & settings)
+{
+    const auto & default_settings = getBuiltinDefaultSettings();
+    auto differs_from_default = [&](std::string_view name) { return settings.get(name) != default_settings.get(name); };
+    return std::ranges::any_of(settings_dropping_rows, differs_from_default)
+        || std::ranges::any_of(limits_of_settings_dropping_rows, differs_from_default);
+}
+
+void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context)
+{
+    const auto & default_settings = getBuiltinDefaultSettings();
+    Settings subquery_settings = mutable_context->getSettingsCopy();
+    for (auto name : settings_dropping_rows)
+    {
+        auto complete_value = default_settings.get(name);
+        if (subquery_settings.get(name) != complete_value)
+            subquery_settings.set(name, complete_value);
+    }
+    mutable_context->setSettings(subquery_settings);
+
+    auto constraints_and_profiles = std::make_shared<SettingsConstraintsAndProfileIDs>(*mutable_context->getSettingsConstraintsAndCurrentProfiles());
+    for (auto name : settings_dropping_rows)
+        constraints_and_profiles->constraints.set(String{name}, Field{}, Field{}, {}, SettingConstraintWritability::CONST);
+    mutable_context->setSettingsConstraintsAndCurrentProfiles(std::move(constraints_and_profiles));
+}
+
+ContextMutablePtr createRowPolicyContextIfNeeded(const ContextPtr & context)
+{
+    if (!settingsMayDropRowsOfSubquery(context->getSettingsRef()))
+        return nullptr;
+
+    auto row_policy_context = Context::createCopy(context);
+    updateContextForRowPolicySubquery(row_policy_context);
+    return row_policy_context;
+}
+
+bool isRestrictedForRowPolicySubquery(const Context & context)
+{
+    const auto & default_settings = getBuiltinDefaultSettings();
+    const auto & settings = context.getSettingsRef();
+    auto constraints_and_profiles = context.getSettingsConstraintsAndCurrentProfiles();
+    return std::ranges::all_of(settings_dropping_rows, [&](std::string_view name)
+    {
+        Field min_value;
+        Field max_value;
+        VectorWithMemoryTracking<Field> disallowed_values;
+        SettingConstraintWritability writability;
+        /// With the default settings, so that `readonly` does not hide the constraint.
+        constraints_and_profiles->constraints.get(default_settings, name, min_value, max_value, disallowed_values, writability);
+        return writability == SettingConstraintWritability::CONST && settings.get(name) == default_settings.get(name);
+    });
+}
+
+String scalarSubqueryKeySuffix(const Settings & settings)
+{
+    if (!settingsMayDropRowsOfSubquery(settings))
+        return {};
+
+    SipHash hash;
+    for (auto name : settings_dropping_rows)
+        applyVisitor(FieldVisitorHash(hash), settings.get(name));
+    for (auto name : limits_of_settings_dropping_rows)
+        applyVisitor(FieldVisitorHash(hash), settings.get(name));
+    return "_" + toString(hash.get64());
 }
 
 TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAndTypes & columns,
