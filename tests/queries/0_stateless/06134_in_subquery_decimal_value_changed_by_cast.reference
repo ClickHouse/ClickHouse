@@ -33,3 +33,13 @@ UInt256	0	1
 Int512	0	1
 DateTime64	0	1
 Float32	1
+Time64 true	['00:00:01.000']
+Time64 Int32 0	['00:00:00.000']
+Time64 UInt16	['10:00:00.000']
+Time64 Decimal(9, 0)	['10:00:00.000']
+Time64 Nullable	['10:00:00.000']
+Time64 Tuple	['10:00:00.000']
+1
+1
+rewrite Time64	0	1
+Time64 constants	0	1	0

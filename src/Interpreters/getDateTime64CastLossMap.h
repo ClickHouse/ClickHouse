@@ -8,7 +8,7 @@ namespace DB
 
 struct InternalCastFunctionCache;
 
-/// Mark non-NULL values with a `DateTime64` or `Decimal` component that the converted value does not convert back to: the
+/// Mark non-NULL values with a `DateTime64`, `Time64` or `Decimal` component that the converted value does not convert back to: the
 /// destination drops fractional seconds, digits below its scale, the time of day or the date, keeps only whether a
 /// `Decimal` is zero (`Bool`), or saturates a value outside its range.
 /// A floating-point destination converts back to the timestamp nearest to it. Follow the cast's structural

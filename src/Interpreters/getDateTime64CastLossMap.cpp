@@ -91,7 +91,7 @@ static ColumnPtr getDateTime64ToScalarLossMap(
     return {};
 }
 
-/// Marks the values of a `Decimal` column that a cast to the non-composite type `to_type` changes: a `Bool` holds only
+/// Marks the values of a `Decimal` or `Time64` column that a cast to the non-composite type `to_type` changes: a `Bool` holds only
 /// zero and one, an integer or a smaller scale drops the low digits; a float and any other type need no check.
 template <typename DecimalType>
 static ColumnPtr getDecimalToScalarLossMap(const ColumnDecimal<DecimalType> & column, const DataTypePtr & to_type)
@@ -271,6 +271,9 @@ ColumnPtr getDateTime64CastLossMap(
         });
         return loss_map;
     }
+
+    if (isTime64(from_type))
+        return getDecimalToScalarLossMap(assert_cast<const ColumnDecimal<Time64> &>(*column), to_type);
 
     if (!typeid_cast<const DataTypeDateTime64 *>(from_type.get()))
         return {};

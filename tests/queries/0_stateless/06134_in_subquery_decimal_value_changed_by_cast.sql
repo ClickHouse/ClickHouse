@@ -6,6 +6,7 @@ SET use_query_condition_cache = 0;
 DROP TABLE IF EXISTS t_decimal_in_minmax;
 DROP TABLE IF EXISTS t_decimal_in_key;
 DROP TABLE IF EXISTS t_decimal_in_set;
+DROP TABLE IF EXISTS t_time64_in_key;
 
 -- The AST fuzzer case: the `minmax` index converts the set to the `Decimal` type, and the result must not depend on it.
 CREATE TABLE t_decimal_in_minmax (d Decimal(38, 18), ts UInt32, INDEX i d TYPE minmax) ENGINE = MergeTree ORDER BY ts SETTINGS index_granularity = 1;
@@ -62,6 +63,22 @@ SELECT 'DateTime64', materialize(toDecimal64('1.5', 1)) IN (SELECT toDateTime64(
 -- A float compares with the value as a float, where many `Decimal` values are one float, see 05408_key_condition_decimal_float_constant.
 SELECT 'Float32', materialize(toDecimal64('1000000.01', 2)) IN (SELECT toFloat32(1000000));
 
+-- `Time64` is stored like `Decimal64` and takes the same check.
+CREATE TABLE t_time64_in_key (t Time64(3)) ENGINE = MergeTree ORDER BY t SETTINGS index_granularity = 1;
+INSERT INTO t_time64_in_key VALUES ('-00:00:00.500'), ('00:00:00'), ('00:00:01'), ('00:00:02'), ('10:00:00'), ('10:00:00.500');
+SELECT 'Time64 true', arraySort(groupArrayIf(t, t IN (SELECT true))) FROM t_time64_in_key;
+SELECT 'Time64 Int32 0', arraySort(groupArrayIf(t, t IN (SELECT toInt32(0)))) FROM t_time64_in_key;
+SELECT 'Time64 UInt16', arraySort(groupArrayIf(t, t IN (SELECT toUInt16(36000)))) FROM t_time64_in_key;
+SELECT 'Time64 Decimal(9, 0)', arraySort(groupArrayIf(t, t IN (SELECT toDecimal32(36000, 0)))) FROM t_time64_in_key;
+SELECT 'Time64 Nullable', arraySort(groupArrayIf(t, toNullable(t) IN (SELECT toUInt16(36000)))) FROM t_time64_in_key;
+SELECT 'Time64 Tuple', arraySort(groupArrayIf(t, (t, 1) IN (SELECT toUInt16(36000), 1))) FROM t_time64_in_key;
+SELECT count() FROM t_time64_in_key WHERE t IN (SELECT toUInt16(36000));
+SELECT count() FROM t_time64_in_key WHERE t IN (SELECT toUInt16(36000)) SETTINGS rewrite_in_to_join = 1;
+SELECT 'rewrite Time64', countIf(explain LIKE '%Join%') > 0, countIf(explain LIKE '%Set%') > 0
+FROM (EXPLAIN SELECT count() FROM t_time64_in_key WHERE t IN (SELECT toUInt16(36000)) SETTINGS rewrite_in_to_join = 1, transform_null_in = 0);
+SELECT 'Time64 constants', toTime64('10:00:00.500', 3) IN (SELECT toUInt16(36000)), toTime64('10:00:00', 3) IN (SELECT toUInt16(36000)), toTime64('10:00:00.000001', 6) IN (SELECT toUInt16(36000));
+
 DROP TABLE t_decimal_in_minmax;
 DROP TABLE t_decimal_in_key;
 DROP TABLE t_decimal_in_set;
+DROP TABLE t_time64_in_key;
