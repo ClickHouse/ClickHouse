@@ -494,9 +494,10 @@ QueryPlanStepPtr ReadFromSystemNumbersStep::clone() const
 }
 
 
-void ReadFromSystemNumbersStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 /*version*/) const
+void ReadFromSystemNumbersStep::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
     settings[QueryPlanSerializationSetting::max_block_size] = max_block_size;
+    writeReadSizeLimitPlanSettings(getContext(), settings, version);
 }
 
 
@@ -564,23 +565,27 @@ QueryPlanStepPtr ReadFromSystemNumbersStep::deserialize(Deserialization & ctx)
 
     const UInt64 max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size];
 
+    /// The row limits that the step checks itself and the storage limits below both come from this context,
+    /// so the read gets the size limits it was planned with, carried in the plan; the defaults when none is carried.
+    const ContextPtr read_context = applyReadSizeLimitPlanSettings(ctx.context, ctx.settings, ctx.version);
+
     auto storage = std::make_shared<StorageSystemNumbers>(
         StorageID{"system", "numbers"}, multithreaded, column_name, storage_limit, offset, step, descending);
     /// The handle's conversion to `StorageMetadataPtr` is deleted for rvalues, so keep it alive here.
-    const auto metadata = storage->getInMemoryMetadataPtr(ctx.context, false);
-    auto storage_snapshot = storage->getStorageSnapshot(metadata, ctx.context);
+    const auto metadata = storage->getInMemoryMetadataPtr(read_context, false);
+    auto storage_snapshot = storage->getStorageSnapshot(metadata, read_context);
 
     /// The query info is read for a pushed-down LIMIT, which the replica sets again when it optimizes the plan,
     /// and for the storage limits. Those are not serialized, and `ISource` falls back to an empty list, so
     /// without this the byte limits and the read-speed and timeout checks would not be enforced for this read
-    /// on a replica. Derive them from the settings that arrived with the query, as `ReadFromMergeTree::deserialize` does.
+    /// on a replica.
     SelectQueryInfo query_info;
     auto storage_limits = std::make_shared<StorageLimitsList>();
-    storage_limits->emplace_back(buildStorageLimits(*ctx.context, SelectQueryOptions(QueryProcessingStage::FetchColumns)));
+    storage_limits->emplace_back(buildStorageLimits(*read_context, SelectQueryOptions(QueryProcessingStage::FetchColumns)));
     query_info.storage_limits = std::move(storage_limits);
 
     auto step_ptr = std::make_unique<ReadFromSystemNumbersStep>(
-        Names{column_name}, query_info, storage_snapshot, ctx.context, storage, max_block_size, /*num_streams_=*/1);
+        Names{column_name}, query_info, storage_snapshot, read_context, storage, max_block_size, /*num_streams_=*/1);
 
     ctx.storage_holders.push_back(std::move(storage));
     return step_ptr;

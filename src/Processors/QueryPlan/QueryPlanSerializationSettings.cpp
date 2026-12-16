@@ -20,6 +20,13 @@ namespace DB
 #define PLAN_SERIALIZATION_SETTINGS(DECLARE, ALIAS) \
     DECLARE(NonZeroUInt64, max_block_size, DEFAULT_BLOCK_SIZE, "Maximum block size in rows for reading", 0) \
     \
+    DECLARE(UInt64, max_rows_to_read, 0, "Maximum number of rows a read can read.", IMPORTANT) \
+    DECLARE(UInt64, max_bytes_to_read, 0, "Maximum number of (uncompressed) bytes a read can read.", IMPORTANT) \
+    DECLARE(OverflowMode, read_overflow_mode, OverflowMode::THROW, "What to do when a read limit is exceeded.", IMPORTANT) \
+    DECLARE(UInt64, max_rows_to_read_leaf, 0, "Maximum number of rows a read on a leaf node of a distributed query can read.", IMPORTANT) \
+    DECLARE(UInt64, max_bytes_to_read_leaf, 0, "Maximum number of (uncompressed) bytes a read on a leaf node of a distributed query can read.", IMPORTANT) \
+    DECLARE(OverflowMode, read_overflow_mode_leaf, OverflowMode::THROW, "What to do when a leaf read limit is exceeded.", IMPORTANT) \
+    \
     DECLARE(UInt64, max_rows_in_distinct, 0, "Maximum number of elements during execution of DISTINCT.", 0) \
     DECLARE(UInt64, max_bytes_in_distinct, 0, "Maximum total size of state (in uncompressed bytes) in memory for the execution of DISTINCT.", 0) \
     DECLARE(OverflowMode, distinct_overflow_mode, OverflowMode::THROW, "What to do when the limit is exceeded.", 0) \

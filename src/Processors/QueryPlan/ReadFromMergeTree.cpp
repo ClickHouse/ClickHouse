@@ -8755,6 +8755,11 @@ void ReadFromMergeTree::verifyBucketedReadSupported() const
 }
 
 
+void ReadFromMergeTree::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
+{
+    writeReadSizeLimitPlanSettings(getContext(), settings, version);
+}
+
 void ReadFromMergeTree::serialize(Serialization & ctx) const
 {
     /// TODO(unique-key): support distributed plans.
@@ -8915,17 +8920,6 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     SelectQueryInfo query_info;
     query_info.table_expression_modifiers.emplace(has_final, sample_size_ratio, sample_offset_ratio);
 
-    /// The limits are not serialized, and `ISource` falls back to an empty list, so without this the byte
-    /// limits and the read-speed and timeout checks would not be enforced for a read in a shipped plan
-    /// fragment (plan-based parallel replicas and `make_distributed_plan`). Derive them from the settings
-    /// that arrived with the query, the same way `resolveStorages` does for `ReadFromTableStep`. This is done
-    /// at deserialization rather than on the built pipeline, so it covers every execution path of a shipped
-    /// plan, and a subquery read that index analysis in `readFromParts` builds a set from is limited too.
-    /// The stage is not the initiator's, which keeps the minimal-speed limits to it.
-    auto storage_limits = std::make_shared<StorageLimitsList>();
-    storage_limits->emplace_back(buildStorageLimits(*ctx.context, SelectQueryOptions(QueryProcessingStage::FetchColumns)));
-    query_info.storage_limits = std::move(storage_limits);
-
     if (has_row_level_filter)
         query_info.row_level_filter = std::make_shared<FilterDAGInfo>(FilterDAGInfo::deserialize(ctx));
     if (has_prewhere_info)
@@ -8958,10 +8952,20 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (ctx.skipping)
         return std::make_unique<ReadNothingStep>(ctx.output_header);
 
+    /// The limits are not serialized, and `ISource` falls back to an empty list, so a shipped read gets the
+    /// size limits it was planned with, carried in the plan (the defaults when none is carried), and the time
+    /// and speed limits of the query on this node. This covers every execution path of a shipped plan, and a
+    /// subquery read that index analysis in `readFromParts` builds a set from. The stage is not the
+    /// initiator's, which keeps the minimal-speed limits to it.
+    const ContextPtr read_context = applyReadSizeLimitPlanSettings(ctx.context, ctx.settings, ctx.version);
+    auto storage_limits = std::make_shared<StorageLimitsList>();
+    storage_limits->emplace_back(buildStorageLimits(*read_context, SelectQueryOptions(QueryProcessingStage::FetchColumns)));
+    query_info.storage_limits = std::move(storage_limits);
+
     /// The table could be dropped concurrently after the plan was serialized,
     /// so a failed lookup is a regular error, not a logical one.
     StorageID table_id(database_name, table_name);
-    auto storage_ptr = DatabaseCatalog::instance().getTable(table_id, ctx.context);
+    auto storage_ptr = DatabaseCatalog::instance().getTable(table_id, read_context);
 
     auto * merge_tree = castStorage<MergeTreeData>(storage_ptr, DeferredTable::Load).get();
     if (!merge_tree)
@@ -8973,14 +8977,14 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     /// row names nothing it read. Only the receiver deserializes, so the initiator does not count its
     /// own read twice. The columns are the read step's own: a plan states its access there, and that
     /// can legitimately differ from the initiator's, as after `replaceVectorColumnWithDistanceColumn`.
-    if (ctx.context->hasQueryContext())
-        ctx.context->getQueryContext()->addQueryAccessInfo(storage_ptr->getStorageID(), column_names);
+    if (read_context->hasQueryContext())
+        read_context->getQueryContext()->addQueryAccessInfo(storage_ptr->getStorageID(), column_names);
 
     MergeTreeData & table = *merge_tree;
     MergeTreeDataSelectExecutor executor(table);
 
-    const auto metadata_snapshot = table.getInMemoryMetadataPtr(ctx.context, false);
-    StorageSnapshotPtr storage_snapshot = table.getStorageSnapshot(metadata_snapshot, ctx.context);
+    const auto metadata_snapshot = table.getInMemoryMetadataPtr(read_context, false);
+    StorageSnapshotPtr storage_snapshot = table.getStorageSnapshot(metadata_snapshot, read_context);
     const auto & snapshot_data = assert_cast<const MergeTreeData::SnapshotData &>(*storage_snapshot->data);
 
     /// A column can be dropped or renamed after the plan was built. `getSampleBlockForColumns` would throw
@@ -9004,13 +9008,13 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
         column_names,
         storage_snapshot,
         query_info,
-        ctx.context,
+        read_context,
         max_block_size,
         num_streams,
         /*max_block_numbers_to_read*/ nullptr,
         /*merge_tree_select_result_ptr*/ nullptr,
         /// On a replica this rebuilds the read in parallel-reading mode. Passing no extension makes
-        /// `readFromParts` take the coordinator callbacks from ctx.context (set by TCPHandler) and the
+        /// `readFromParts` take the coordinator callbacks from the context (set by TCPHandler) and the
         /// replica number from client_info. This path is only reached for a plan that will actually be
         /// executed (see the ctx.skipping short-circuit above), so the callbacks are always present.
         enable_parallel_reading,

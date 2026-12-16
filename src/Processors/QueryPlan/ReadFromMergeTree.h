@@ -858,6 +858,7 @@ public:
     /// a projection, or direct text index tasks); such a read stays serial.
     bool supportsBucketedRead() const;
 
+    void serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const override;
     void serialize(Serialization & ctx) const override;
     bool isSerializable() const override { return true; }
     static std::unique_ptr<IQueryPlanStep> deserialize(Deserialization & ctx);
