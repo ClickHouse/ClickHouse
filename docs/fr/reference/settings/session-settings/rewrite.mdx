@@ -37,6 +37,8 @@ Valeurs possibles :
 
 Réécrit les expressions telles que &#39;x IN subquery&#39; en JOIN. Cela peut être utile pour optimiser l’ensemble de la requête en réordonnant les jointures.
 
+La sous-requête s’intègre alors au plan de requête comme une table jointe : l’opérateur `IN` ne participe ni à l’analyse de la clé primaire ni à la lecture dans l’ordre, et l’ordre des lignes n’est pas conservé.
+
 ## rewrite_intersect_except_distinct_to_join {#rewrite_intersect_except_distinct_to_join}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

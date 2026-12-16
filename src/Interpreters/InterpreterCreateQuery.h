@@ -114,8 +114,19 @@ public:
     /// The constant expressions of the source must be already evaluated.
     static std::optional<String> getNamedCollectionOfDictionarySource(const ASTCreateQuery & create);
 
+    /// The grants on the FILE source for the files in `user_files` that a dictionary's source reads and its layout writes.
+    static AccessRightsElements getFileAccessOfDictionary(const ASTCreateQuery & create, bool source_replaced_to_null = false);
+
     static std::optional<AccessRightsElement> getRequiredAccessOfTableFunction(
         const ASTPtr & table_function_ast, const ContextPtr & query_context, bool is_replayed_definition);
+
+    /// Copying the masked parts of a definition (credentials, keys) gives the copy what they reach, so it requires `SELECT`
+    /// on the source and no row policy hiding rows of it or of the tables a read of it goes through.
+    /// If `access_control_improvements.inherit_table_secrets_requires_grant` is on, it requires instead
+    /// `INHERIT TABLE SECRETS` on the source, unless the user can see the secrets (see `canDisplaySecrets`).
+    static void checkAccessToCopyMaskedDefinition(
+        const ContextPtr & query_context, const String & database, const String & table,
+        const std::vector<StoragePtr> & storages_read_through_source = {});
 
     static String getDatabaseDefaultTableEngineName(const ASTCreateQuery & create, ContextPtr local_context);
 

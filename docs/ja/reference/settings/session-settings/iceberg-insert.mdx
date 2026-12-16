@@ -115,9 +115,14 @@ Iceberg テーブルエンジンに対する 1 回の挿入操作で許可され
 読み取りが遅くなります。
 
 新しいマニフェストファイルを含めて [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge) 個以上のマニフェストファイルが揃うと、パーティションの新しいマニフェストファイルは、直前のスナップショットのうち同じ単一パーティションを持つ最新のマニフェストファイルのエントリを、最大 [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) バイトまで引き継ぎます。
-`ALTER TABLE ... DROP PARTITION` が引き続き機能するよう、マージの対象となるのは、挿入と同じパーティション仕様、スキーマ、ファイルフォーマットを持ち、
-かつ単一パーティションのマニフェストファイルに限られます。[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) が有効な場合は、
-マージは一切行われません。
+この方法でマージの対象となるのは、挿入と同じパーティション仕様、スキーマ、ファイルフォーマットを持ち、かつ単一パーティションのマニフェストファイルに限られます。また、
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ja/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) が有効な場合は、この方法でのマージは行われません。
+
+その後、直前のスナップショットから残った小さなデータマニフェストファイルは、新しいスナップショットにおけるその数が
+[iceberg&#95;manifest&#95;min&#95;count&#95;to&#95;compact](/ja/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact)(Iceberg テーブルプロパティ
+`commit.manifest.min-count-to-merge` が設定されている場合はその値)を超えると、パーティション、パーティション仕様、スキーマに関係なく、より少数のファイルにマージされます。この方法でマージされたマニフェストファイルには複数の
+パーティションのデータファイルが含まれる場合があり、`ALTER TABLE ... DROP PARTITION` は、削除されたパーティションのファイルを除外した形でそのファイルを書き換えます。Iceberg
+テーブルプロパティ `commit.manifest-merge.enabled` = `false` を指定すると、この 2 つ目のマージのみが無効になります。
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 
@@ -129,7 +134,7 @@ Iceberg テーブルエンジンに対する 1 回の挿入操作で許可され
 や PyIceberg と同様に、対象となるすべてのパーティションをまとめて1つのマニフェストファイルに書き込みます。挿入ストリームはまとめてコミットされるため、マニフェストは
 `INSERT` がコミットするスナップショットごとに1つになります (`iceberg_insert_snapshot_interval_minutes` を参照してください) 。
 さらに、`OPTIMIZE TABLE ... MANIFEST` によって、異なるパーティションのマニフェストも1つにマージされます。
-`ALTER TABLE ... DROP PARTITION` では、マニフェストを他のパーティションと共有しているパーティションは削除できません。
+`ALTER TABLE ... DROP PARTITION` は、このようなマニフェストを、削除されたパーティションのファイルを除外した形に書き換えます。
 
 ## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
 

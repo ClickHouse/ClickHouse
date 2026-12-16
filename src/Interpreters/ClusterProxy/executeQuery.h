@@ -119,6 +119,13 @@ getShardFilterGeneratorForCustomKey(const Cluster & cluster, ContextPtr context,
 bool isSuitableForInsertSelectWithParallelReplicas(const ASTPtr & select, const ContextPtr & context);
 bool canUseParallelReplicasOnInitiator(const ContextPtr & context);
 
+/// The functions over time series tags share the tags collector of the query context: `timeSeriesStoreTags` stores the
+/// tags of a series, and the others look them up by the series id or group. A replica does not have the tags stored on
+/// another server and fails with `Unknown identifier`, so a query that uses them is not executed with parallel replicas
+/// until the tags travel with the data: https://github.com/ClickHouse/ClickHouse/issues/136090. Such a function takes the
+/// collector when it is built, during the analysis, so the query has it before parallel replicas are decided.
+bool queryUsesTimeSeriesTags(const ContextPtr & context);
+
 /// Whether 'max_execution_time_leaf' requires all leaf reading of a parallel-replicas query to happen on
 /// remote replicas. The local replica executes inside the initiator's pipeline and shares the initiator's
 /// 'QueryStatus', so it cannot be bounded by the leaf timeout separately - the leaf timeout is substituted

@@ -11,6 +11,7 @@
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/CommonParsers.h>
 #include <Access/IAccessStorage.h>
+#include <Common/MapWithMemoryTracking.h>
 
 #include <limits>
 
@@ -237,9 +238,9 @@ bool ParserCreateMaskingPolicy::parseImpl(Pos & pos, ASTPtr & node, Expected & e
     return true;
 }
 
-std::map<String, Documentation> ParserCreateMaskingPolicy::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserCreateMaskingPolicy::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["CREATE MASKING POLICY"] =
     {

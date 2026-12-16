@@ -34,7 +34,7 @@ class RawBLOBSchemaReader final : public IExternalSchemaReader
 public:
     NamesAndTypesList readSchema() override
     {
-        return {{"raw_blob", std::make_shared<DataTypeString>()}};
+        return {{"raw_blob", make_intrusive<DataTypeString>()}};
     }
 };
 
