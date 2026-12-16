@@ -29,10 +29,9 @@ struct IWorkerPayloadBuilder
 {
     virtual ~IWorkerPayloadBuilder() = default;
 
-    /// `tasks` are the tasks of the stage that run on one worker, as they are sent: the builder may replace their
-    /// parameters, but not those of the stage, which the other workers' tasks are copied from. Appends to `payloads`.
+    /// `tasks` are the tasks of the stage that run on one worker, as they are sent. Appends to `payloads`.
     /// With local execution, all tasks of the stage are one worker.
-    virtual void build(const VectorWithMemoryTracking<DistributedQueryTask *> & tasks, WorkerPayloads & payloads) const = 0;
+    virtual void build(const VectorWithMemoryTracking<const DistributedQueryTask *> & tasks, WorkerPayloads & payloads) const = 0;
 };
 
 using WorkerPayloadBuilderPtr = std::shared_ptr<const IWorkerPayloadBuilder>;
