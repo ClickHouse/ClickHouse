@@ -149,6 +149,8 @@ public:
     /// Used by InterpreterInsertQuery
     std::string getRemoteDatabaseName() const { return remote_database; }
     std::string getRemoteTableName() const { return remote_table; }
+    const ASTPtr & getRemoteTableFunctionPtr() const { return remote_table_function_ptr; }
+    const String & getExplicitClusterName() const { return cluster_name; }
     ClusterPtr getCluster() const;
     /// Returns nullptr instead of throwing if the cluster is not known, e.g. before cluster discovery has started.
     ClusterPtr tryGetCluster() const;
