@@ -1478,6 +1478,9 @@ protected:
     void ALWAYS_INLINE emplaceAbsentKeyWithImplicitZero(size_t place_value, KeyHolder && key_holder,
                                                         LookupResult & it, bool & inserted, size_t hash_value)
     {
+        /// Persisting can throw, so it goes before the cells are moved.
+        keyHolderPersistKey(key_holder);
+
         if (unlikely(grower.overflow(m_size + 1)))
         {
             try
@@ -1499,7 +1502,6 @@ protected:
                 shiftCellsRight(place_value);
         }
 
-        keyHolderPersistKey(key_holder);
         new (&buf[place_value]) Cell(keyHolderGetKey(key_holder), *this);
         buf[place_value].setHash(hash_value);
         inserted = true;

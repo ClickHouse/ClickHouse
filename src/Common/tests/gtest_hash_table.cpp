@@ -956,6 +956,53 @@ TEST(HashTableImplicitZero, WalkByHashPartition)
     ASSERT_EQ(walk(2), keys_of_partition_2);
 }
 
+namespace
+{
+
+/// A key holder that cannot persist its key, like an arena allocation over the memory limit.
+struct ThrowingKeyHolder
+{
+    UInt64 key;
+};
+
+UInt64 & keyHolderGetKey(ThrowingKeyHolder & holder) { return holder.key; }
+void keyHolderPersistKey(ThrowingKeyHolder &) { throw std::runtime_error("Cannot persist the key"); }
+void keyHolderDiscardKey(ThrowingKeyHolder &) {}
+
+}
+
+TEST(HashTableImplicitZero, FailedInsertKeepsKeysReachable)
+{
+    using Map = HashTableWithInvariantsCheck<ImplicitZeroHashMap<UInt64, UInt64, CollidingHash, RobinHoodTestGrower>>;
+    constexpr UInt64 num_keys = 1000;
+
+    Map map;
+    size_t failed_inserts_in_robin_hood_mode = 0;
+    for (UInt64 key = 0; key < num_keys; ++key)
+    {
+        Map::LookupResult it = nullptr;
+        bool inserted = false;
+        map.emplace(2 * key, it, inserted);
+        ASSERT_TRUE(inserted);
+        it->getMapped() = 2 * key + 1;
+
+        /// The absent key shares the collision resolution chain of `2 * key`.
+        ASSERT_THROW(map.emplace(ThrowingKeyHolder{2 * key + 1}, it, inserted), std::runtime_error);
+        failed_inserts_in_robin_hood_mode += map.isRobinHoodMode();
+        ASSERT_EQ(map.size(), key + 1);
+        for (UInt64 inserted_key = 0; inserted_key <= key; ++inserted_key)
+            ASSERT_TRUE(map.find(2 * inserted_key)) << "key " << 2 * inserted_key << " after the failed insert of " << 2 * key + 1;
+    }
+
+    ASSERT_GT(failed_inserts_in_robin_hood_mode, 0);
+    ASSERT_NO_FATAL_FAILURE(map.checkInvariants());
+    for (UInt64 key = 0; key < num_keys; ++key)
+    {
+        ASSERT_EQ(map.find(2 * key)->getMapped(), 2 * key + 1);
+        ASSERT_FALSE(map.find(2 * key + 1));
+    }
+}
+
 TEST(HashTableRobinHood, GrowerSwitchesInPlace)
 {
     HashTableGrowerWithPrecalculationAndRobinHood<4, 23, 8> grower;
