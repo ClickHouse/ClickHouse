@@ -142,19 +142,20 @@ static MutableColumnPtr mixColumns(
 }
 
 /// The column of `columns` or `available_columns` that `name` is or is a subcolumn of, exact names first.
+/// A name is resolved as the table resolves it: next to a `JSON` column `a` and a `Tuple` column `a.x`, the subcolumn
+/// `a.x.y` belongs to `a.x`, not to `a`. Only a name the table does not know is matched against `available_columns`.
 static String getColumnOfSubcolumn(const ColumnsDescription & columns, const Block & available_columns, const String & name)
 {
     if (columns.has(name) || available_columns.has(name))
         return name;
 
+    if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+        return column->getNameInStorage();
+
     for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
     {
-        DataTypePtr type;
-        if (const auto * column = columns.tryGet(String(column_name)))
-            type = column->type;
-        else if (const auto * available = available_columns.findByName(column_name))
-            type = available->type;
-        if (type && type->tryGetSubcolumnType(subcolumn_name))
+        if (const auto * available = available_columns.findByName(column_name);
+            available && available->type->tryGetSubcolumnType(subcolumn_name))
             return String(column_name);
     }
     return name;
@@ -351,7 +352,7 @@ void AddingDefaultsTransform::transform(Chunk & chunk)
         auto dag = evaluateMissingDefaults(evaluate_block, required_columns_list, columns, context, false);
         if (dag)
         {
-            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(available_columns, dag->getRequiredColumnsNames(), context);
+            auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(available_columns, dag->getRequiredColumnsNames(), context, &columns);
             auto actions = std::make_shared<ExpressionActions>(
                 ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag)),
                 ExpressionActionsSettings(context, CompileExpressions::yes), true);
