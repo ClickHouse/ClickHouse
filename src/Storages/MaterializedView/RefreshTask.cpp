@@ -18,6 +18,9 @@
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 
 #include <Core/Streaming/CursorTree.h>
+#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotCoordinator.h>
+#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotParticipant.h>
+#include <Core/Streaming/QuerySnapshots/Local/LocalQuerySnapshotStore.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/ReadHelpers.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -31,6 +34,7 @@
 #include <Parsers/queryNormalization.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <QueryPipeline/ReadProgressCallback.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <base/EnumReflection.h>
@@ -1693,6 +1697,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     /// Set for a transactional target (e.g. Iceberg) that commits the cursor with its data; the refresh
     /// then resumes from that cursor and does not also persist it in the Keeper znode.
     bool cursor_persisted_by_target = false;
+    std::shared_ptr<LocalQuerySnapshotStore> query_snapshot_store;
+    std::shared_ptr<LocalQuerySnapshotCoordinator> query_snapshot_coordinator;
+    std::shared_ptr<LocalQuerySnapshotParticipant> query_snapshot_participant;
 
     try
     {
@@ -1700,13 +1707,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
 
         const bool incremental = isIncremental();
 
-        /// For incremental refresh, resume the source stream from the last persisted cursor and attach a
-        /// holder that the reading source fills with the new cursor (read back after the query succeeds).
+        /// For incremental refresh, resume the source stream from the last persisted cursor.
         CursorTreeNodePtr stream_cursor;
         if (incremental)
         {
-            /// A transactional target (e.g. Iceberg) commits the cursor with its data and is the source of
-            /// truth on resume; otherwise resume from the cursor in the Keeper coordination znode.
+            /// A transactional target commits the cursor with its data and is the source of truth on resume.
             stream_cursor = execution.znode.cursor;
             StoragePtr target_table = view->getTargetTable();
             if (auto * object_storage = castStorage<StorageObjectStorage>(target_table, DeferredTable::Load).get();
@@ -1716,9 +1721,11 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 stream_cursor = object_storage->loadRefreshCursor(refresh_context);
             }
 
-            auto cursor = std::make_shared<StreamingCursor>();
-            cursor->tree = std::make_shared<CursorTreeNode>();
-            refresh_context->setStreamingCursor(std::move(cursor));
+            query_snapshot_store = std::make_shared<LocalQuerySnapshotStore>();
+            query_snapshot_coordinator = std::make_shared<LocalQuerySnapshotCoordinator>(query_snapshot_store);
+            query_snapshot_participant = std::make_shared<LocalQuerySnapshotParticipant>(query_snapshot_coordinator);
+            query_snapshot_coordinator->setParticipant(query_snapshot_participant);
+            refresh_context->setQuerySnapshotParticipant(query_snapshot_participant);
         }
 
         syncDependenciesForRefresh(deps, refresh_context);
@@ -1779,11 +1786,16 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
                 /* allow_materialized */ false,
                 /* no_squash */ false,
                 /* no_destination */ false,
-                /* async_isnert */ false);
+                /* async_isnert */ false,
+                /* is_initial_insert */ false,
+                /* positional_arguments_already_resolved */ false,
+                query_snapshot_store);
             BlockIO block_io = interpreter.execute();
             QueryPipeline & pipeline = block_io.pipeline;
-            /// The read progress, the read limits and the read quota are accounted through the process-list element.
+
             pipeline.setProcessListElement(process_list_entry->getQueryStatus());
+            if (query_snapshot_coordinator)
+                query_snapshot_coordinator->startSnapshot();
 
             /// We log the refresh as one INSERT SELECT query, but the timespan and exceptions also
             /// cover the surrounding CREATE, EXCHANGE, and DROP queries.
@@ -1901,11 +1913,9 @@ std::optional<UUID> RefreshTask::executeRefreshUnlocked(int32_t root_znode_versi
     if (table_to_drop.has_value())
         view->dropTempTable(table_to_drop.value(), refresh_context, out_error_message);
 
-    /// Persist the cursor the streaming source advanced to. A transactional target already committed it
-    /// with its data, so the znode cursor stays empty for it.
-    if (!cursor_persisted_by_target)
-        if (auto cursor = refresh_context->getStreamingCursor())
-            out_cursor = cursor->tree;
+    /// Persist the cursor the streaming source advanced to.
+    if (query_snapshot_store && !cursor_persisted_by_target)
+        out_cursor = getStreamCursor(*query_snapshot_store->getLastCommittedSnapshot());
 
     return new_table_id.uuid;
 }
