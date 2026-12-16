@@ -4,6 +4,7 @@
 #include <Coordination/CoordinationSettings.h>
 #include <Coordination/KeeperContext.h>
 #include <Coordination/KeeperSnapshotManager.h>
+#include <Coordination/ParallelScatter.h>
 #include <Common/CurrentMetrics.h>
 #include <Common/Stopwatch.h>
 #include <Common/ThreadPool.h>
@@ -52,6 +53,9 @@ constexpr size_t MAX_AUTO_SNAPSHOT_LOAD_THREADS = 16;
 constexpr size_t MAX_SNAPSHOT_LOAD_THREADS = 256;
 /// Nodes per group of parents in the children connect, at least.
 constexpr size_t SNAPSHOT_LOAD_MIN_NODES_PER_PARENT_GROUP = 1024;
+/// Jobs per thread in the scatter of the children connect, so that one slow job does not leave the
+/// other threads idle.
+constexpr size_t SNAPSHOT_LOAD_JOBS_PER_THREAD = 4;
 
 size_t getSnapshotLoadThreads(const KeeperContext & keeper_context)
 {
@@ -440,8 +444,7 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
             if (out_digest)
                 addToDigest(digest, node.getDigest(path));
 
-            /// Keep in sync with the nodes that `KeeperStorage::nodeLoadedFromSnapshot` records.
-            const bool is_special = node.stats.isEphemeral() || node.stats.isTTL() || node.stats.isContainer();
+            const bool is_special = KeeperStorage::isRecordedOnLoad(node.stats);
             auto & element = container.addToBatch(batches[batch_idx], std::move(path_data), path_size, std::move(node), container.hashKey(path));
             if (is_special)
                 special_nodes[batch_idx].push_back(&element);
@@ -493,13 +496,10 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
             "orphaned and Keeper would start with an empty database. Restore Keeper from a valid snapshot or from the changelog",
             container.size());
 
-    /// Find the parent of each node on several threads. It is the common case of the loop that
-    /// detects orphaned nodes below, and the children connect then needs no lookups. The nodes are
-    /// grouped by a hash of their parent path, so that each parent gets its children on one thread,
-    /// in the order of the snapshot. A small snapshot has few groups, so it needs few threads.
+    /// Connect the children on several threads. The nodes are grouped by a hash of their parent path,
+    /// and a small snapshot has few groups, so it needs few threads.
     const size_t num_parent_groups = std::clamp<size_t>(loaded_nodes / SNAPSHOT_LOAD_MIN_NODES_PER_PARENT_GROUP, 1, threads * 8);
     std::vector<Container::Element *> parents;
-    std::vector<size_t> parent_group_offsets;
     bool can_connect_in_parallel = batches_are_container;
     if (can_connect_in_parallel)
     {
@@ -507,62 +507,65 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         for (size_t i = 0; i < num_batches; ++i)
             batch_offsets[i + 1] = batch_offsets[i] + batch_ranges[i].second;
         parents.resize(batch_offsets[num_batches]);
-        parent_group_offsets.resize(num_batches * num_parent_groups);
 
-        std::atomic<bool> found_orphans = false;
-        runParallel(threads, num_batches, [&](size_t batch_idx)
+        /// The scatter works on units of consecutive batches, so that its table does not grow with the
+        /// number of batches.
+        const size_t num_units = std::min(num_batches, threads * SNAPSHOT_LOAD_JOBS_PER_THREAD);
+        /// Calls `visit(i, node)` for each node of the batches of `unit`, where `i` is the position of
+        /// the node in the snapshot.
+        const auto for_each_node = [&](size_t unit, auto && visit)
         {
-            auto it = batch_ranges[batch_idx].first;
-            size_t * group_sizes = &parent_group_offsets[batch_idx * num_parent_groups];
-            for (size_t i = batch_offsets[batch_idx]; i < batch_offsets[batch_idx + 1]; ++i, ++it)
+            const auto [batch_first, batch_last] = ParallelScatter::slice(unit, num_units, num_batches);
+            for (size_t batch_idx = batch_first; batch_idx < batch_last; ++batch_idx)
             {
-                if (it->key == "/")
-                    continue;
-                const auto parent_path = Coordination::parentNodePath(it->key);
+                auto it = batch_ranges[batch_idx].first;
+                for (size_t i = batch_offsets[batch_idx]; i < batch_offsets[batch_idx + 1]; ++i, ++it)
+                    visit(i, *it);
+            }
+        };
+        ParallelScatter scatter(num_units, num_parent_groups);
+
+        /// Find the parent of each node, and count the nodes of each unit per group of parents. A node
+        /// without a parent (an orphan) sends the load to the serial code below.
+        std::atomic<bool> found_orphans = false;
+        runParallel(threads, num_units, [&](size_t unit)
+        {
+            size_t * group_sizes = scatter.counts(unit);
+            for_each_node(unit, [&](size_t i, const Container::Element & node)
+            {
+                if (node.key == "/")
+                    return;
+                const auto parent_path = Coordination::parentNodePath(node.key);
                 const size_t parent_hash = container.hashKey(parent_path);
                 parents[i] = container.findMutableForLoad(parent_path, parent_hash);
                 if (!parents[i])
                     found_orphans.store(true, std::memory_order_relaxed);
                 ++group_sizes[parent_hash % num_parent_groups];
-            }
+            });
         });
         can_connect_in_parallel = !found_orphans;
 
         if (can_connect_in_parallel)
         {
-            /// Group-major positions, so that each group keeps the order of the snapshot.
-            std::vector<size_t> group_begin(num_parent_groups + 1);
-            for (size_t batch_idx = 0; batch_idx < num_batches; ++batch_idx)
-                for (size_t group = 0; group < num_parent_groups; ++group)
-                    group_begin[group + 1] += parent_group_offsets[batch_idx * num_parent_groups + group];
-            for (size_t group = 0; group < num_parent_groups; ++group)
-                group_begin[group + 1] += group_begin[group];
-            {
-                std::vector<size_t> next_position(group_begin.begin(), group_begin.end() - 1);
-                for (size_t batch_idx = 0; batch_idx < num_batches; ++batch_idx)
-                {
-                    for (size_t group = 0; group < num_parent_groups; ++group)
-                    {
-                        size_t & offset = parent_group_offsets[batch_idx * num_parent_groups + group];
-                        const size_t count = offset;
-                        offset = next_position[group];
-                        next_position[group] += count;
-                    }
-                }
-            }
-
+            /// Turn the counts into positions in `children`: group by group, so that each group keeps the
+            /// order of the snapshot.
+            const std::vector<size_t> group_begin = scatter.finishCounts();
             std::vector<std::pair<const Container::Element *, Container::Element *>> children(group_begin[num_parent_groups]);
-            runParallel(threads, num_batches, [&](size_t batch_idx)
+            /// Write each (child, parent) pair to the next position of its unit in its group.
+            runParallel(threads, num_units, [&](size_t unit)
             {
-                auto it = batch_ranges[batch_idx].first;
-                size_t * next_position = &parent_group_offsets[batch_idx * num_parent_groups];
-                for (size_t i = batch_offsets[batch_idx]; i < batch_offsets[batch_idx + 1]; ++i, ++it)
+                size_t * next_position = scatter.nextPositions(unit);
+                for_each_node(unit, [&](size_t i, const Container::Element & node)
+                {
                     if (parents[i])
-                        children[next_position[container.hashKey(Coordination::parentNodePath(it->key)) % num_parent_groups]++]
-                            = {&*it, parents[i]};
+                        children[next_position[container.hashKey(Coordination::parentNodePath(node.key)) % num_parent_groups]++]
+                            = {&node, parents[i]};
+                });
             });
             parents = {};
 
+            /// Connect the children: one job per group, so that each parent is changed by one thread only,
+            /// and gets its children in the order of the snapshot.
             LOG_TRACE(getLogger("KeeperMemNodeStorage"), "Building structure for children nodes");
             std::vector<int64_t> data_size_deltas(num_parent_groups);
             runParallel(threads, num_parent_groups, [&](size_t group)
@@ -582,7 +585,6 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
         }
     }
     parents = {};
-    parent_group_offsets = {};
 
     /// Detect orphaned nodes — nodes whose parent is absent from the snapshot. Without special
     /// handling, populating children sets below would fail with an opaque "Could not find key"

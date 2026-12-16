@@ -61,7 +61,7 @@ struct KeeperSnapshotReader
         /// The index of the chunk of the last node that `readNodePathSize` started, for a chunked
         /// stream. The nodes of a chunk are consecutive nodes of the snapshot, and the chunks are in
         /// the order of the snapshot, so (chunk, order within the stream) gives the node order.
-        size_t currentChunk() const { return current_chunk; }
+        [[nodiscard]] size_t currentChunk() const { return current_chunk; }
 
     private:
         friend struct KeeperSnapshotReader;
@@ -114,7 +114,7 @@ struct KeeperSnapshotReader
     /// Creates sub-readers that can be used from different threads in parallel.
     std::vector<std::unique_ptr<Stream>> createStreams(size_t n);
     /// The number of chunks that the streams read, or 0 if the streams are not chunked.
-    size_t numStreamChunks() const { return chunked_streams ? chunks.size() : 0; }
+    [[nodiscard]] size_t numStreamChunks() const { return chunked_streams ? chunks.size() : 0; }
     /// Finalizes acl_map.
     void finishStreams(std::vector<std::unique_ptr<Stream>> streams);
     void readSessionsAndClusterConfig(KeeperStorage & storage);

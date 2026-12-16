@@ -6,7 +6,6 @@
 #include <IO/WriteHelpers.h>
 #include <IO/WriteIntText.h>
 #include <Common/ZooKeeper/ZooKeeperConstants.h>
-#include <Common/logger_useful.h>
 #include <base/sanitizer_defs.h>
 #include <base/unit.h>
 
@@ -209,13 +208,6 @@ void CoordinationSettingsImpl::loadFromConfig(const String & config_elem, const 
 
     if (const UInt64 load_threads = (*this)[CoordinationSetting::snapshot_load_threads]; load_threads > 256)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "The Keeper setting `snapshot_load_threads` must be at most 256, got {}", load_threads);
-
-    if ((*this)[CoordinationSetting::snapshot_nodes_per_chunk].changed && (*this)[CoordinationSetting::snapshot_nodes_per_chunk] != 0
-        && !(*this)[CoordinationSetting::compress_snapshots_with_zstd_format])
-        LOG_INFO(
-            getLogger("CoordinationSettings"),
-            "The Keeper setting `snapshot_nodes_per_chunk` is ignored, because `compress_snapshots_with_zstd_format` is disabled: "
-            "legacy LZ4 snapshots are never chunked");
 
 #if defined(MEMORY_SANITIZER)
     if ((*this)[CoordinationSetting::commit_profiler_real_time_period_ns].changed

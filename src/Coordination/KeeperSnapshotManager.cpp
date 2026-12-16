@@ -555,7 +555,7 @@ size_t KeeperStorageSnapshot::serializeChunked(
     frames.finalize();
     const size_t tail_end = out.count() - out_begin;
 
-    writeChunkedSnapshotIndex(out, chunks, tail_offset, tail_end - tail_offset, tail_end);
+    writeChunkedSnapshotIndex(out, chunks, tail_offset, /*tail_compressed_size=*/tail_end - tail_offset, /*index_offset=*/tail_end);
     return frames.count();
 }
 
@@ -953,20 +953,19 @@ nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::deserializeSnapshotBufferFrom
 nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::deserializeSnapshotBufferFromDisk(const SnapshotFileInfo & snapshot_info) const
 {
     /// Read into a buffer of the file size: a growing buffer would copy the data several times and
-    /// hold about twice the file size at its peak. If the file has a different size than reported
-    /// (e.g. it changed on a remote disk), copy what was read and the rest as before.
+    /// hold about twice the file size at its peak. A snapshot file is complete before it is read, so a
+    /// file of another size than reported is an error.
     const size_t file_size = snapshot_info.disk->getFileSize(snapshot_info.path);
     auto reader = snapshot_info.disk->readFile(snapshot_info.path, getReadSettings());
     auto buffer = nuraft::buffer::alloc(file_size);
-    const size_t bytes_read = reader->read(reinterpret_cast<char *>(buffer->data_begin()), file_size);
-    if (bytes_read == file_size && reader->eof())
-        return buffer;
-
-    WriteBufferFromNuraftBuffer writer;
-    writer.write(reinterpret_cast<const char *>(buffer->data_begin()), bytes_read);
-    buffer.reset();
-    copyData(*reader, writer);
-    return writer.getBuffer();
+    reader->readStrict(reinterpret_cast<char *>(buffer->data_begin()), file_size);
+    if (!reader->eof())
+        throw Exception(
+            ErrorCodes::CORRUPTED_DATA,
+            "Snapshot file {} is larger than its reported size of {} bytes",
+            snapshot_info.path,
+            file_size);
+    return buffer;
 }
 
 nuraft::ptr<nuraft::buffer> KeeperSnapshotManager::serializeSnapshotToBuffer(const KeeperStorageSnapshot & snapshot) const
@@ -1620,47 +1619,56 @@ bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
         return false;
     };
 
-    /// The skippable frame: magic, content size, content (the index and the trailer).
-    const UInt64 index_offset = unalignedLoadLittleEndian<UInt64>(data + size - CHUNKED_SNAPSHOT_TRAILER_SIZE);
-    if (index_offset > size - CHUNKED_SNAPSHOT_TRAILER_SIZE || size - index_offset < 2 * sizeof(UInt32) + CHUNKED_SNAPSHOT_TRAILER_SIZE)
-        return reject("index offset out of range");
-    if (unalignedLoadLittleEndian<UInt32>(data + index_offset) != CHUNKED_SNAPSHOT_SKIPPABLE_MAGIC
-        || unalignedLoadLittleEndian<UInt32>(data + index_offset + sizeof(UInt32)) != size - index_offset - 2 * sizeof(UInt32))
-        return reject("no skippable frame at the index offset");
+    /// The skippable frame: magic, content size, content (the index and the trailer). Its size, and so
+    /// the number of chunks, is known from `index_offset` alone, so all sizes are checked before the
+    /// frame is parsed, and no read of the parse below can fail.
 
-    const char * pos = data + index_offset + 2 * sizeof(UInt32);
-    const char * const fields_end = data + size - CHUNKED_SNAPSHOT_TRAILER_SIZE - sizeof(UInt64);
-    const auto fields_begin = pos;
+    /// Magic and content size.
+    constexpr size_t frame_header_size = 2 * sizeof(UInt32);
+    /// Version, chunk count, tail offset and tail size.
+    constexpr size_t fixed_fields_size = sizeof(UInt8) + 3 * sizeof(UInt64);
+    /// Offset, compressed size and node count of one chunk.
+    constexpr size_t chunk_fields_size = 3 * sizeof(UInt64);
+    /// `CityHash64` of the fields, then the trailer.
+    constexpr size_t checksum_and_trailer_size = sizeof(UInt64) + CHUNKED_SNAPSHOT_TRAILER_SIZE;
+    const UInt64 index_offset = unalignedLoadLittleEndian<UInt64>(data + size - CHUNKED_SNAPSHOT_TRAILER_SIZE);
+    /// The frame must fit before the end, and hold at least an index with no chunks. Checked in this
+    /// order, `size - index_offset` cannot wrap around.
+    if (index_offset > size || size - index_offset < frame_header_size + fixed_fields_size + checksum_and_trailer_size)
+        return reject("index offset out of range");
+    /// The frame goes from `index_offset` to the end of the snapshot.
+    const size_t frame_size = size - index_offset;
+    /// The fields that the checksum covers: the frame without its header, the checksum and the trailer.
+    const size_t fields_size = frame_size - frame_header_size - checksum_and_trailer_size;
+    /// After the fixed fields, only whole chunk entries are left.
+    if ((fields_size - fixed_fields_size) % chunk_fields_size != 0)
+        return reject("index size does not match a whole number of chunks");
+
+    /// Parsed in the order in which `writeChunkedSnapshotIndex` writes it.
+    ReadBufferFromMemory frame(data + index_offset, frame_size);
     const auto read_uint64 = [&]
     {
-        UInt64 value = unalignedLoadLittleEndian<UInt64>(pos);
-        pos += sizeof(UInt64);
+        UInt64 value = 0;
+        readBinaryLittleEndian(value, frame);
         return value;
     };
 
-    constexpr size_t fixed_fields_size = sizeof(UInt8) + 3 * sizeof(UInt64);
-    if (fields_end < fields_begin || static_cast<size_t>(fields_end - fields_begin) < fixed_fields_size)
-        return reject("index too short");
-    if (const UInt8 index_version = static_cast<UInt8>(*pos); index_version != CHUNKED_SNAPSHOT_INDEX_VERSION)
+    UInt32 magic = 0;
+    UInt32 content_size = 0;
+    readBinaryLittleEndian(magic, frame);
+    readBinaryLittleEndian(content_size, frame);
+    if (magic != CHUNKED_SNAPSHOT_SKIPPABLE_MAGIC || content_size != frame_size - frame_header_size)
+        return reject("no skippable frame at the index offset");
+
+    const char * const fields_begin = frame.position();
+    UInt8 index_version = 0;
+    readBinaryLittleEndian(index_version, frame);
+    if (index_version != CHUNKED_SNAPSHOT_INDEX_VERSION)
         return reject(fmt::format("unknown index version {}", static_cast<unsigned>(index_version)));
-    ++pos;
     const UInt64 num_chunks = read_uint64();
-    if (num_chunks > (static_cast<size_t>(fields_end - fields_begin) - fixed_fields_size) / (3 * sizeof(UInt64))
-        || static_cast<size_t>(fields_end - fields_begin) != fixed_fields_size + num_chunks * 3 * sizeof(UInt64))
+    /// The count must be the number of entries that the size has room for.
+    if (num_chunks != (fields_size - fixed_fields_size) / chunk_fields_size)
         return reject("index size does not match the chunk count");
-    if (unalignedLoadLittleEndian<UInt64>(fields_end) != CityHash_v1_0_2::CityHash64(fields_begin, fields_end - fields_begin))
-        return reject("index checksum mismatch");
-
-    /// Each indexed range must be exactly one ZSTD frame, and the frames must follow each other with
-    /// no gap: header, chunks, tail, index. Then every byte of the snapshot is in a known frame.
-    const auto is_frame_at = [&](size_t offset, size_t compressed_size)
-    {
-        if (offset >= index_offset || compressed_size == 0 || compressed_size > index_offset - offset)
-            return false;
-        const size_t frame_size = ZSTD_findFrameCompressedSize(data + offset, index_offset - offset);
-        return !ZSTD_isError(frame_size) && frame_size == compressed_size;
-    };
-
     chunks.resize(num_chunks);
     for (auto & chunk : chunks)
     {
@@ -1670,6 +1678,21 @@ bool KeeperSnapshotReader::detectChunks(nuraft::ptr<nuraft::buffer> buffer)
     }
     tail_offset = read_uint64();
     tail_compressed_size = read_uint64();
+
+    if (read_uint64() != CityHash_v1_0_2::CityHash64(fields_begin, fields_size))
+        return reject("index checksum mismatch");
+    /// Only the trailer is left, and it was read at the start.
+    chassert(frame.available() == CHUNKED_SNAPSHOT_TRAILER_SIZE);
+
+    /// Each indexed range must be exactly one ZSTD frame, and the frames must follow each other with
+    /// no gap: header, chunks, tail, index. Then every byte of the snapshot is in a known frame.
+    const auto is_frame_at = [&](size_t offset, size_t compressed_size)
+    {
+        if (offset >= index_offset || compressed_size == 0 || compressed_size > index_offset - offset)
+            return false;
+        const size_t found_size = ZSTD_findFrameCompressedSize(data + offset, index_offset - offset);
+        return !ZSTD_isError(found_size) && found_size == compressed_size;
+    };
 
     size_t expected_offset = chunks.empty() ? tail_offset : chunks.front().offset;
     if (!is_frame_at(0, expected_offset))

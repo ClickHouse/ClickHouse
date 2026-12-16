@@ -1,6 +1,7 @@
 #pragma once
 #include <Common/HashTable/HashMap.h>
 #include <Common/ArenaUtils.h>
+#include <Coordination/ParallelScatter.h>
 #include <Common/logger_useful.h>
 #include <base/sanitizer_defs.h>
 #include <base/scope_guard.h>
@@ -518,23 +519,11 @@ public:
         return duplicates;
     }
 
-    /// The same as `insertBatch` for each batch in order, but the index is built on several threads.
+    /// The same as `insertBatch` for each batch in order, but the index is built on several threads:
+    /// the cells are split into ranges, and each range is filled by one thread.
     /// `run_parallel(num_jobs, job)` must call `job(i)` for each i in [0, num_jobs), possibly at the
-    /// same time on different threads, wait for all of them, and rethrow the first exception.
-    ///
-    /// The cells are divided into ranges of at least 2^15 cells. The elements are scattered by the
-    /// range of their home cell, so that each range keeps the order of the batches. Then each range is
-    /// filled by one thread, with linear probing that stops at the end of the range. The elements
-    /// whose probe reaches the end of their range, the duplicate keys and the zero key are inserted
-    /// after that on one thread, in the order of the ranges and then of the batches.
-    ///
-    /// The result is a valid table: each key is in the first empty cell that its probe found when it
-    /// was inserted. Duplicates are resolved in the order of the batches: the probe of a key passes
-    /// the cell of an earlier copy of the key, or the earlier copy was deferred, which defers all
-    /// later copies too (they probe the same cells, which can only fill up).
-    ///
-    /// If it throws, the table can be inconsistent (elements in the list but not in the index) and
-    /// must be destroyed.
+    /// same time, wait for all of them, and rethrow the first exception.
+    /// If it throws, elements can be in the list but not in the index: the table must be destroyed.
     template <typename RunParallel>
     size_t insertBatchesParallel(std::vector<Batch> & batches, size_t threads, RunParallel && run_parallel)
     {
@@ -547,10 +536,15 @@ public:
             total += batch.list.size();
         }
 
-        static constexpr size_t min_range_degree = 15;
-        static constexpr size_t max_range_bits = 16;
+        /// At least 2^15 cells in a range, and at most 2^16 ranges.
+        static constexpr size_t min_range_size_degree = 15;
+        static constexpr size_t max_num_ranges_degree = 16;
+        /// Jobs per thread in the scatter and in the fill, so that one slow job does not leave the
+        /// other threads idle.
+        static constexpr size_t jobs_per_thread = 4;
         const size_t degree = map.sizeDegreeForLoad();
-        if (threads <= 1 || batches.size() <= 1 || total == 0 || degree <= min_range_degree || map.wouldOverflowForLoad(total))
+        /// A small input, or a table that would have to grow: insert serially.
+        if (threads <= 1 || batches.size() <= 1 || total == 0 || degree <= min_range_size_degree || map.wouldOverflowForLoad(total))
         {
             size_t duplicates = 0;
             for (auto & batch : batches)
@@ -558,77 +552,67 @@ public:
             return duplicates;
         }
 
-        const size_t range_bits = std::min(degree - min_range_degree, max_range_bits);
-        const size_t num_ranges = 1ULL << range_bits;
-        const size_t range_shift = degree - range_bits;
-
-        /// The scatter works on units of consecutive batches, so that its tables do not grow with
-        /// the number of batches.
-        const size_t num_units = std::min(batches.size(), std::min(threads, batches.size()) * 4);
-        const auto unit_batches = [&](size_t unit)
-        {
-            return std::pair{unit * batches.size() / num_units, (unit + 1) * batches.size() / num_units};
-        };
-
-        /// The number of elements of each unit in each range, then the position of the first of them
-        /// in `items`. Indexed by [unit][range].
-        std::vector<size_t> offsets(num_units * num_ranges);
-        run_parallel(num_units, [&](size_t unit)
-        {
-            size_t * counts = &offsets[unit * num_ranges];
-            const auto [batch_begin, batch_end] = unit_batches(unit);
-            for (size_t batch_idx = batch_begin; batch_idx < batch_end; ++batch_idx)
-                for (size_t hash_value : batches[batch_idx].hashes)
-                    ++counts[map.placeForLoad(hash_value) >> range_shift];
-        });
-
-        /// Range-major positions, so that the elements of each range keep the order of the batches.
-        std::vector<size_t> range_begin(num_ranges + 1);
-        for (size_t unit = 0; unit < num_units; ++unit)
-            for (size_t range = 0; range < num_ranges; ++range)
-                range_begin[range + 1] += offsets[unit * num_ranges + range];
-        for (size_t range = 0; range < num_ranges; ++range)
-            range_begin[range + 1] += range_begin[range];
-        chassert(range_begin[num_ranges] == total);
-        {
-            std::vector<size_t> next_position(range_begin.begin(), range_begin.end() - 1);
-            for (size_t unit = 0; unit < num_units; ++unit)
-            {
-                for (size_t range = 0; range < num_ranges; ++range)
-                {
-                    size_t & offset = offsets[unit * num_ranges + range];
-                    const size_t count = offset;
-                    offset = next_position[range];
-                    next_position[range] += count;
-                }
-            }
-        }
+        /// Split the cells into ranges. Each range is filled by one thread only, so no lock is needed.
+        /// The table has 2^degree cells: make as many ranges as both limits allow. `degree` is more
+        /// than `min_range_size_degree` here, so the subtraction does not wrap around.
+        const size_t num_ranges_degree = std::min(degree - min_range_size_degree, max_num_ranges_degree);
+        const size_t num_ranges = 1ULL << num_ranges_degree;
+        /// A range has 2^range_size_degree cells, so the range of a cell is `place >> range_size_degree`.
+        const size_t range_size_degree = degree - num_ranges_degree;
+        const auto range_of = [&](size_t hash_value) { return map.placeForLoad(hash_value) >> range_size_degree; };
 
         struct Item
         {
             size_t hash_value;
             Mapped it;
         };
+        /// Sort the elements by the range of their home cell into `items`, so that the thread of a range
+        /// finds its elements as one run. Inside a range they keep the order of the batches, so the
+        /// copies of a key (which all have the same home cell) are seen in the order of the snapshot.
+        /// Not initialized: the scatter constructs each item once. (`new Item[total]` would run the
+        /// default constructor of the list iterator, which writes every item.)
         static_assert(std::is_trivially_destructible_v<Item>);
-        /// Not value-initialized: the scatter below constructs each item exactly once.
         std::allocator<Item> item_allocator;
         Item * items = item_allocator.allocate(total);
         SCOPE_EXIT(item_allocator.deallocate(items, total));
-
-        run_parallel(num_units, [&](size_t unit)
+        std::vector<size_t> range_begin;
         {
-            size_t * next_position = &offsets[unit * num_ranges];
-            const auto [batch_begin, batch_end] = unit_batches(unit);
-            for (size_t batch_idx = batch_begin; batch_idx < batch_end; ++batch_idx)
-            {
-                auto hash_it = batches[batch_idx].hashes.begin();
-                for (auto it = batches[batch_idx].list.begin(); it != batches[batch_idx].list.end(); ++it, ++hash_it)
-                    std::construct_at(&items[next_position[map.placeForLoad(*hash_it) >> range_shift]++], Item{*hash_it, it});
-            }
-        });
-        std::vector<size_t>().swap(offsets);
+            /// The scatter works on units of consecutive batches, so that its table does not grow with
+            /// the number of batches.
+            const size_t num_units = std::min(batches.size(), threads * jobs_per_thread);
+            const auto unit_batches = [&](size_t unit) { return ParallelScatter::slice(unit, num_units, batches.size()); };
+            ParallelScatter scatter(num_units, num_ranges);
 
-        /// The elements go to the end of `list` in the order of the batches. The iterators stay valid.
+            /// Count the elements of each unit in each range.
+            run_parallel(num_units, [&](size_t unit)
+            {
+                size_t * counts = scatter.counts(unit);
+                const auto [batch_begin, batch_end] = unit_batches(unit);
+                for (size_t batch_idx = batch_begin; batch_idx < batch_end; ++batch_idx)
+                    for (size_t hash_value : batches[batch_idx].hashes)
+                        ++counts[range_of(hash_value)];
+            });
+
+            /// Turn the counts into positions in `items`: range `r` is [range_begin[r], range_begin[r + 1]).
+            range_begin = scatter.finishCounts();
+            chassert(range_begin[num_ranges] == total);
+
+            /// Write each element to the next position of its unit in its range.
+            run_parallel(num_units, [&](size_t unit)
+            {
+                size_t * next_position = scatter.nextPositions(unit);
+                const auto [batch_begin, batch_end] = unit_batches(unit);
+                for (size_t batch_idx = batch_begin; batch_idx < batch_end; ++batch_idx)
+                {
+                    auto hash_it = batches[batch_idx].hashes.begin();
+                    for (auto it = batches[batch_idx].list.begin(); it != batches[batch_idx].list.end(); ++it, ++hash_it)
+                        std::construct_at(&items[next_position[range_of(*hash_it)]++], Item{*hash_it, it});
+                }
+            });
+        }
+
+        /// Move the elements to the end of `list`, in the order of the batches. The iterators in `items`
+        /// stay valid.
         for (auto & batch : batches)
         {
             list.splice(list.end(), batch.list);
@@ -637,36 +621,36 @@ public:
             std::vector<size_t>().swap(batch.hashes);
         }
 
-        const size_t num_jobs = std::min(num_ranges, std::min(threads, num_ranges) * 4);
+        /// Fill the cells: each job inserts the elements of its ranges. A probe stops at the end of its
+        /// range, so a job never writes a cell of another range. An element that does not fit before
+        /// the end of its range, a duplicate key and the zero key are deferred.
+        const size_t num_jobs = std::min(num_ranges, threads * jobs_per_thread);
         std::vector<std::vector<size_t>> deferred(num_jobs);
+        run_parallel(num_jobs, [&](size_t job)
         {
-            std::vector<size_t> inserted(num_jobs);
-            SCOPE_EXIT({
-                size_t inserted_total = 0;
-                for (size_t count : inserted)
-                    inserted_total += count;
-                map.addSizeForLoad(inserted_total);
-            });
-
-            run_parallel(num_jobs, [&](size_t job)
+            const auto [range_first, range_last] = ParallelScatter::slice(job, num_jobs, num_ranges);
+            for (size_t range = range_first; range < range_last; ++range)
             {
-                size_t job_inserted = 0;
-                SCOPE_EXIT(inserted[job] = job_inserted);
-                for (size_t range = job * num_ranges / num_jobs; range < (job + 1) * num_ranges / num_jobs; ++range)
+                const size_t cell_end = (range + 1) << range_size_degree;
+                for (size_t i = range_begin[range]; i < range_begin[range + 1]; ++i)
                 {
-                    const size_t cell_end = (range + 1) << range_shift;
-                    for (size_t i = range_begin[range]; i < range_begin[range + 1]; ++i)
-                    {
-                        const Item & item = items[i];
-                        if (map.emplaceInRangeForLoad(item.it->key, item.hash_value, cell_end, item.it) == IndexMap::LoadEmplaceResult::Inserted)
-                            ++job_inserted;
-                        else
-                            deferred[job].push_back(i);
-                    }
+                    const Item & item = items[i];
+                    if (map.emplaceInRangeForLoad(item.it->key, item.hash_value, cell_end, item.it) != IndexMap::LoadEmplaceResult::Inserted)
+                        deferred[job].push_back(i);
                 }
-            });
-        }
+            }
+        });
 
+        /// Each item is in the index now, or deferred. If a job threw, the size is not updated, but the
+        /// table must be destroyed then (see above), and its destruction does not use the size.
+        size_t num_deferred = 0;
+        for (const auto & job_deferred : deferred)
+            num_deferred += job_deferred.size();
+        map.addSizeForLoad(total - num_deferred);
+
+        /// Insert the deferred elements on this thread, with the normal probe that can go past the end
+        /// of a range. No cell was emptied or moved, so this gives a valid table. For a duplicate key, the
+        /// element in the table takes the new value, as in `insertOrReplace`.
         size_t duplicates = 0;
         for (const auto & job_deferred : deferred)
             for (size_t i : job_deferred)
