@@ -88,8 +88,9 @@ SELECT 'condition in the shard query';
 -- database and not the initiator's, so the copies of this test that run beside each other are told apart
 -- by the database inside the shipped text; `clickhouse-test` makes those names all of one length, so no
 -- one of them is a part of another.
--- Only the shapes' own comments: in a `Replicated` database the replayed DDL of this file is a secondary
--- query too, and carries the runner's comment, which also starts with `06196_`.
+-- Only the comments of the form this test sets, `06196_<number>_<shape>`, are taken. In a `Replicated`
+-- database each `CREATE TABLE` above is also executed from the DDL log as a non-initial query, with the
+-- comment `clickhouse-test` passes, which starts with `06196_` as well.
 SELECT
     replaceRegexpOne(log_comment, '^06196_\\d+_', '') AS shape,
     max(countSubstrings(query, 'HAVING') > 0) AS condition_in_shard_query
