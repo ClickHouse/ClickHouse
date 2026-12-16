@@ -1239,6 +1239,14 @@ void StorageSimpleReplicatedMergeTree::restoreDataFromBackup(
 
     if (!restorer.isNonEmptyTableAllowed())
     {
+        /// The emptiness is decided by the current common set of parts in Keeper, not by a view of a replica that can lag behind.
+        assertNotReadonly();
+        {
+            std::lock_guard lock(changes_in_keeper->mutex);
+            changes_in_keeper->everything = true;
+        }
+        syncWithKeeper(getZooKeeper());
+
         bool is_empty = !getTotalActiveSizeInBytes();
         if (is_empty)
         {
