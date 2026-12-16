@@ -11,12 +11,14 @@
 #include <Core/BaseSettings.h>
 #include <Core/BaseSettingsFwdMacrosImpl.h>
 #include <Core/ServerSettings.h>
+#include <Functions/AI/AICallResultCache.h>
 #include <IO/MMappedFileCache.h>
 #include <Interpreters/Cache/EncryptionHeaderCache.h>
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <IO/UncompressedCache.h>
 #include <IO/SharedThreadPools.h>
 #include <IO/S3Defines.h>
+#include <Common/Scheduler/Workload/IWorkloadEntityStorage.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ProcessList.h>
 #include <Server/ConnectionRegistry.h>
@@ -29,6 +31,7 @@
 #include <Storages/MergeTree/VectorSimilarityIndexCache.h>
 #include <Storages/MergeTree/TextIndexCache.h>
 #include <Storages/MergeTree/UniqueKey/DeleteBitmapCache.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeySSTReaderCache.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #if USE_AVRO
 #    include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergMetadataFilesCache.h>
@@ -42,6 +45,7 @@
 #    include <Disks/IO/WriteBufferFromDistributedCache.h>
 #    include <Server/DistributedCache/DistributedCacheServerConnectionRegistry.h>
 #endif
+#include <base/clickhouseGetEnv.h>
 #include <base/sanitizer_defs.h>
 #include <base/sort.h>
 #include <base/types.h>
@@ -141,6 +145,13 @@ namespace
 #define LIST_OF_SERVER_SETTINGS_WITHOUT_PATH(DECLARE, DECLARE_WITH_ALIAS) \
     DECLARE(String, insert_deduplication_version, "new_unified_hash", R"(Deprecated migration guard. ClickHouse versions 26.7 and later support only the unified insert deduplication hash (`new_unified_hash`); the server refuses to start if this setting is present with any other value (such as `old_separate_hashes` or `compatible_double_hashes`). Complete the deduplication migration on the previous version before upgrading by running `compatible_double_hashes` (which writes both the legacy and unified hashes). For replicated tables run it for at least `replicated_deduplication_window_seconds` (one hour by default); the default windows retain the unified hashes of all inserts for that window, which is considered enough to cover an insert retry loop. For non-replicated tables with `non_replicated_deduplication_window` > 0 the window is count-based rather than time-based, so run `compatible_double_hashes` for at least that many inserts before upgrading.)", 0) \
     DECLARE(UInt64, dictionary_background_reconnect_interval, 1000, "Interval in milliseconds for reconnection attempts of failed MySQL and Postgres dictionaries having `background_reconnect` enabled.", 0) \
+    DECLARE(Bool, dictionaries_external_source_queries_select_only, true, R"(
+Check that the queries a MySQL, PostgreSQL or ODBC source of a dictionary created by `CREATE DICTIONARY` sends to the database (the load query, the update query and `invalidate_query`) are `SELECT` queries.
+
+The database receives the queries with the credentials of the source, which can come from a named collection, and the dictionary is loaded with the global context. So without the check, the author of the dictionary can run any statement in the database with these credentials.
+
+The queries are checked with the ClickHouse parser, so a valid query that the ClickHouse parser does not accept, or that contains comments, heredocs, typographic quotes, backslashes in quoted tokens, `INTO OUTFILE`, `FORMAT` or `SETTINGS`, is rejected too. Disable the setting to load such dictionaries as before, without the check and without its protection. Dictionaries from the server configuration are not checked.
+)", 0) \
     DECLARE(Bool, show_addresses_in_stack_traces, true, R"(If it is set true will show addresses in stack traces)", 0) \
     DECLARE(Bool, shutdown_wait_unfinished_queries, false, R"(If set true ClickHouse will wait for running queries finish before shutdown.)", 0) \
     DECLARE(Bool, totp_track_used_codes_in_keeper, false, R"(
@@ -208,7 +219,7 @@ The maximum number of jobs that can be scheduled on the IO Thread pool.
 A value of `0` means unlimited.
 </Note>
 )", 0) \
-    DECLARE(UInt64, max_prefixes_deserialization_thread_pool_size, 100, R"(
+    DECLARE(NonZeroUInt64, max_prefixes_deserialization_thread_pool_size, 100, R"(
 ClickHouse uses threads from the prefixes deserialization Thread pool for parallel reading of metadata of columns and subcolumns from file prefixes in Wide parts in MergeTree. `max_prefixes_deserialization_thread_pool_size` limits the maximum number of threads in the pool.
 )", 0) \
     DECLARE(UInt64, max_prefixes_deserialization_thread_pool_free_size, 0, R"(
@@ -236,6 +247,25 @@ Maximum number of idle standby threads to keep in the thread pool for requests t
     DECLARE(UInt64, ai_function_thread_pool_queue_size, 10'000, R"(
 The maximum number of jobs that can be scheduled on the thread pool for requests to AI providers.
 )", 0) \
+    DECLARE(UInt64, ai_call_result_cache_size, DEFAULT_AI_CALL_RESULT_CACHE_MAX_SIZE, R"(
+Maximum size in bytes of the cache of AI provider responses shared by all queries, see [`use_ai_call_result_cache`](/reference/settings/session-settings). 0 disables the cache.
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
+)", 0) \
+    DECLARE(UInt64, ai_call_result_cache_ttl, DEFAULT_AI_CALL_RESULT_CACHE_TTL, R"(
+Time in seconds after which a response in the AI call result cache is not used anymore and the request is sent to the provider again, for example because the provider may have updated the model behind the same name. 0 (the default) means that responses never expire.
+<Note>
+This setting can be modified at runtime and will take effect immediately.
+</Note>
+)", 0) \
+    DECLARE(NonZeroUInt64, max_cache_dictionary_update_thread_pool_size, 1000, R"(
+Maximum total number of threads that update the dictionaries of the `cache` layouts (`cache`, `complex_key_cache`, `ssd_cache`, `complex_key_ssd_cache`). All such dictionaries share these threads. A dictionary uses a thread only while it requests keys from its source, and its own limit is the `max_threads_for_updates` parameter of the layout.
+
+When all threads are busy, a dictionary that already has a running update leaves the new request to it. A dictionary without a running update waits up to `update_queue_push_timeout_milliseconds` of the layout for a thread. Then the lookup and the other queued requests of this dictionary fail with `CANNOT_SCHEDULE_TASK`. This includes a lookup that reads expired keys with `allow_read_expired_keys`.
+
+A change of this setting needs a server restart.
+)", 0) \
     DECLARE(UInt64, max_format_parsing_thread_pool_free_size, 0, R"(
 Maximum number of idle standby threads to keep in the thread pool for parsing input.
 )", 0) \
@@ -248,6 +278,7 @@ A value of `0` means unlimited.
 )", 0) \
     DECLARE(UInt64, max_fetch_partition_thread_pool_size, 64, R"(The number of threads for ALTER TABLE FETCH PARTITION.)", 0) \
     DECLARE(UInt64, max_active_parts_loading_thread_pool_size, 64, R"(The number of threads to load active set of data parts (Active ones) at startup.)", 0) \
+    DECLARE(UInt64, max_shared_merge_tree_cache_hints_thread_pool_size, 128, R"(The number of threads, shared by all tables, that fill the disk metadata cache of `SharedMergeTree` parts at table startup.)", 0) \
     DECLARE(UInt64, max_snapshot_commit_thread_pool_size, 16, R"(The number of threads to commit snapshot.)", 0) \
     DECLARE(UInt64, max_snapshot_commit_thread_pool_free_size, 0, R"(If the number of idle threads in the snapshot commit thread pool exceeds `max_snapshot_commit_thread_pool_free_size`, ClickHouse will release resources occupied by idling threads and decrease the pool size. Threads can be created again if necessary.)", 0) \
     DECLARE(UInt64, max_outdated_parts_loading_thread_pool_size, 32, R"(The number of threads to load inactive set of data parts (Outdated ones) at startup.)", 0) \
@@ -304,7 +335,7 @@ A value of `0` (default) means unlimited.
     DECLARE(Bool, shutdown_wait_backups_and_restores, true, R"(If set to true ClickHouse will wait for running backups and restores to finish before shutdown.)", 0) \
     DECLARE(UInt64, max_held_snapshots, 0, R"(Maximum number of lightweight snapshots that can be held at the same time. Zero means unlimited. If the number of snapshots reaches this limit, an exception is thrown when trying to create a new snapshot.)", 0) \
     DECLARE(Double, cannot_allocate_thread_fault_injection_probability, 0, R"(For testing purposes.)", 0) \
-    DECLARE(Int32, max_connections, 4096, R"(Max server connections.)", 0) \
+    DECLARE(Int32, max_connections, 4096, R"(Max server connections. Since version 26.12, the calls of the gRPC server are served by the same threads, so they count against this limit too.)", 0) \
     DECLARE(UInt32, asynchronous_metrics_update_period_s, 1, R"(Period in seconds for updating asynchronous metrics.)", 0) \
     DECLARE(Bool, asynchronous_metrics_enable_heavy_metrics, false, R"(Enable the calculation of heavy asynchronous metrics.)", 0) \
     DECLARE(UInt32, asynchronous_heavy_metrics_update_period_s, 120, R"(Period in seconds for updating heavy asynchronous metrics.)", 0) \
@@ -347,7 +378,8 @@ Recommendations for using object storage as `tmp_policy`:
 </Note>
 
 <Note>
-- Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+- `tmp_path` is not used if `tmp_policy` is set.
+- `tmp_policy` can be used together with [`temporary_data_in_cache`](/reference/settings/server-settings/settings/temporary-data#temporary_data_in_cache): temporary data is then written to the cache, and the data that the cache has no space for is written to the volume of the policy.
 - `move_factor`, `keep_free_space_bytes`,`max_data_part_size_bytes` and are ignored.
 - Policy should have exactly *one volume*
 
@@ -400,12 +432,18 @@ See also:
 )", 0) \
     DECLARE(String, temporary_data_in_cache, "", R"(
 With this option, temporary data will be stored in the cache for the particular disk.
-In this section, you should specify the disk name with the type `cache`.
+In this section, you should specify the disk name with the type `cache`. The disk of the cache must be an object storage disk, for example, `local_blob_storage`.
 In that case, the cache and temporary data will share the same space, and the disk cache can be evicted to create temporary data.
 
 <Note>
-Only one option can be used to configure temporary data storage: `tmp_path` ,`tmp_policy`, `temporary_data_in_cache`.
+`tmp_path` is not used if `temporary_data_in_cache` is set.
 </Note>
+
+If the cache has no space for the temporary data of a query, the query fails with the `NOT_ENOUGH_SPACE` error.
+To avoid that, set [`tmp_policy`](/reference/settings/server-settings/settings/tmp#tmp_policy) as well, for example, with a disk in object storage.
+A temporary file is then written to the cache while the cache, and the filesystem of the cache, have space for it, and the rest of the file is written to the volume of the policy.
+The space of the cache for temporary data is limited by the `max_size` of the cache, so [`min_free_disk_space_for_temporary_data`](/reference/settings/session-settings/min-free#min_free_disk_space_for_temporary_data) is checked only on the volume of the policy, when the file starts its part there.
+The profile events `ExternalProcessingFilesFallbackFromCache` and `ExternalProcessingCompressedBytesFallbackFromCache` show how much temporary data did not fit in the cache.
 
 **Example**
 
@@ -416,7 +454,7 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 <storage_configuration>
     <disks>
         <local_disk>
-            <type>local</type>
+            <type>local_blob_storage</type>
             <path>/local_disk/</path>
         </local_disk>
 
@@ -432,6 +470,50 @@ Both the cache for `local_disk`, and temporary data will be stored in `/tiny_loc
 </storage_configuration>
 
 <temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+</clickhouse>
+```
+
+**Example**
+
+Temporary data is stored in the cache `tiny_local_cache`, and the data that the cache has no space for is stored in the object storage of `s3_tmp`.
+
+```xml highlight={16-21,24-32,35-36}
+<clickhouse>
+<storage_configuration>
+    <disks>
+        <local_disk>
+            <type>local_blob_storage</type>
+            <path>/local_disk/</path>
+        </local_disk>
+
+        <tiny_local_cache>
+            <type>cache</type>
+            <disk>local_disk</disk>
+            <path>/tiny_local_cache/</path>
+            <max_size>10G</max_size>
+        </tiny_local_cache>
+
+        <s3_tmp>
+            <type>s3_plain</type>
+            <endpoint>https://s3.eu-west-1.amazonaws.com/bucket/tmp/server1/</endpoint>
+            <access_key_id>...</access_key_id>
+            <secret_access_key>...</secret_access_key>
+        </s3_tmp>
+    </disks>
+
+    <policies>
+        <tmp_in_s3>
+            <volumes>
+                <main>
+                    <disk>s3_tmp</disk>
+                </main>
+            </volumes>
+        </tmp_in_s3>
+    </policies>
+</storage_configuration>
+
+<temporary_data_in_cache>tiny_local_cache</temporary_data_in_cache>
+<tmp_policy>tmp_in_s3</tmp_policy>
 </clickhouse>
 ```
 )", 0) \
@@ -537,6 +619,19 @@ Refreshable materialized views always receive the defaults, regardless of this s
 
 <Note>
 Changing this setting affects only views created afterwards; the stored definitions of existing views stay unchanged.
+</Note>
+)", 0)  \
+    DECLARE(Bool, apply_default_sql_security_to_streaming_tables, false, R"(
+If true, a `CREATE TABLE` query of a table of a streaming engine (`Kafka`, `RabbitMQ`, `NATS`, `Pulsar`, `FileLog`, `S3Queue`, `AzureQueue`) that specifies neither `DEFINER` nor `SQL SECURITY` gets the default from the [`default_streaming_table_sql_security`](/reference/settings/session-settings/default#default_streaming_table_sql_security) setting. With its default value, the table records the creating user as its definer and parses the data it consumes in the background with that user's permissions.
+
+If false, such a query is stored as written. The table parses the data it consumes without a user, as with `SQL SECURITY INVOKER`, so only literals are accepted where the format would evaluate an expression. To parse with the permissions of the creating user, specify `SQL SECURITY DEFINER`.
+
+A table can't have a definer if it takes the source of the data or the format from a [named collection](/reference/statements/create/named-collection). With this setting on, the injected default `DEFINER` makes `CREATE TABLE` of such a table fail, even though no clause was written. Either set the source and the format in the table definition instead of the named collection, or create the table with `SQL SECURITY INVOKER`. For `CREATE TABLE ... AS`, which can't carry the clause, set [`default_streaming_table_sql_security`](/reference/settings/session-settings/default#default_streaming_table_sql_security) to `INVOKER` for the query.
+
+A server of version 26.11 or older can't load a table with the `SQL SECURITY` clause. Enable this setting only when no server of a cluster, or of a `Replicated` database, runs such a version and no downgrade to it is planned.
+
+<Note>
+Changing this setting affects only tables created afterwards; the stored definitions of existing tables stay unchanged.
 </Note>
 )", 0)  \
     DECLARE(UInt64, max_build_vector_similarity_index_thread_pool_size, 16, R"(
@@ -646,6 +741,9 @@ This setting can be modified at runtime and will take effect immediately.
     DECLARE(String, unique_key_bitmap_cache_policy, "SLRU", R"(UNIQUE KEY delete-bitmap cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.)", 0) \
     DECLARE(UInt64, unique_key_bitmap_cache_size_bytes, 1_GiB, R"(Maximum size in bytes of the in-process cache for UNIQUE KEY per-part delete bitmaps. Set to 0 to disable the cache.)", 0) \
     DECLARE(Double, unique_key_bitmap_cache_size_ratio, 0.5, R"(The size of the protected queue (in case of SLRU policy) in the UNIQUE KEY delete-bitmap cache relative to the cache's total size.)", 0) \
+    DECLARE(String, unique_key_sst_reader_cache_policy, "SLRU", R"(UNIQUE KEY SST reader cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.)", 0) \
+    DECLARE(UInt64, unique_key_sst_reader_cache_size_bytes, 1_GiB, R"(Maximum size in bytes of the in-process cache for opened UNIQUE KEY SST readers. A cached reader pins the part's SST index and filter blocks in memory. Set to 0 to disable the cache.)", 0) \
+    DECLARE(Double, unique_key_sst_reader_cache_size_ratio, 0.5, R"(The size of the protected queue (in case of SLRU policy) in the UNIQUE KEY SST reader cache relative to the cache's total size.)", 0) \
     DECLARE(String, primary_index_cache_policy, DEFAULT_PRIMARY_INDEX_CACHE_POLICY, R"(Primary index cache eviction policy name. Possible values: `LRU`, `SLRU`, `SIEVE`.)", 0) \
     DECLARE(UInt64, primary_index_cache_size, DEFAULT_PRIMARY_INDEX_CACHE_MAX_SIZE, R"(Maximum size of cache for primary index (index of MergeTree family of tables).)", 0) \
     DECLARE(Double, primary_index_cache_size_ratio, DEFAULT_PRIMARY_INDEX_CACHE_SIZE_RATIO, R"(The size of the protected queue (in case of SLRU policy) in the primary index cache relative to the cache's total size.)", 0) \
@@ -1262,18 +1360,9 @@ Example configuration:
 
 See also: `system.connections`, `system.processes`.)", 0) \
     DECLARE(Bool, user_profile_events_per_cpu, true, R"(Shard per-user `ProfileEvents` counters per CPU to avoid cross-CPU cache-line contention under high thread counts. Each user pays `getNumCPUs() * num_events * sizeof(atomic)` of memory (hundreds of KiB on machines with many cores). Disable to fall back to a single shared atomic per event per user, trading throughput for memory.)", 0) \
-    DECLARE(Bool, validate_tcp_client_information, false, R"(Determines whether validation of client information is enabled when a query packet is received.
-
-By default, it is `false`:
-
-```xml
-<validate_tcp_client_information>false</validate_tcp_client_information>
-```)", 0) \
+    DECLARE(Bool, validate_tcp_client_information, false, R"(Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, storage_metadata_write_full_object_key, true, R"(Write disk metadata files with VERSION_FULL_OBJECT_KEY format. This is enabled by default. The setting is deprecated.)", SettingsTierType::OBSOLETE) \
-    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(
-Default value for the per-disk `wait_for_blob_removal` setting.
-When enabled, the server waits for background blob removal to complete before acknowledging the operation.
-)", 0) \
+    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(Former default value for the per-disk `wait_for_blob_removal` setting. The setting is deprecated and has no effect: disk transactions do not wait for background blob removal, and the queue of blobs pending removal is persisted by the `persistent_removal_log` disk setting instead.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, max_materialized_views_count_for_table, 0, R"(
 A limit on the number of materialized views attached to a table.
 
@@ -1329,11 +1418,13 @@ The replica name in ZooKeeper.
     DECLARE(UInt64, amber_connections_sndbuf, 0, R"(The size of the SO_SNDBUF option for Amber connections. If set to a value greater than 0, overrides the kernel TCP autotuning for the send buffer. 0 = kernel default (autotuning). Note: changing this setting back to 0 restores autotuning only for newly created connections; existing pooled connections retain fixed buffer sizes until they are recreated.)", 0) \
     DECLARE(UInt64, streaming_exchange_sndbuf, 0, R"(The size of the SO_SNDBUF option for streaming exchange sockets of multi-stage distributed queries. 0 = kernel default (TCP autotuning). A value greater than 0 caps the per-socket send buffer (clamped by net.core.wmem_max), at the cost of capping the stream at sndbuf/RTT on high-RTT links. Read per connection, so a config reload applies to new connections only.)", 0) \
     DECLARE(UInt64, streaming_exchange_rcvbuf, 0, R"(The size of the SO_RCVBUF option for streaming exchange sockets of multi-stage distributed queries. 0 = kernel default (TCP autotuning). A value greater than 0 caps the per-socket receive buffer (clamped by net.core.rmem_max). Read per connection, so a config reload applies to new connections only.)", 0) \
+    DECLARE(UInt64, distributed_query_temporary_files_remover_threads, 2, R"(The maximum number of background threads that remove the temporary files of multi-stage distributed queries. The threads are taken from the global thread pool only while there are files to remove. With 0, a query removes its temporary files before it sends the end of the result to the client.)", 0) \
+    DECLARE(UInt64, distributed_query_temporary_files_remover_max_pending_files, 100000, R"(The largest number of temporary files of multi-stage distributed queries that wait for removal in background threads. When more files wait, a query removes its temporary files itself before it sends the end of the result to the client.)", 0) \
     DECLARE(UInt64, global_profiler_real_time_period_ns, default_global_profiler_period_ns, R"(Period for real clock timer of global profiler (in nanoseconds). Set 0 value to turn off the real clock global profiler. Recommended value is at least 10000000 (100 times a second) for single queries or 1000000000 (once a second) for cluster-wide profiling. Defaults to 0 in MemorySanitizer builds, where the sampling profiler is disabled.)", 0) \
     DECLARE(UInt64, global_profiler_cpu_time_period_ns, default_global_profiler_period_ns, R"(Period for CPU clock timer of global profiler (in nanoseconds). Set 0 value to turn off the CPU clock global profiler. Recommended value is at least 10000000 (100 times a second) for single queries or 1000000000 (once a second) for cluster-wide profiling. Defaults to 0 in MemorySanitizer builds, where the sampling profiler is disabled.)", 0) \
     DECLARE(Bool, enable_azure_sdk_logging, false, R"(Enables logging from Azure sdk)", 0) \
     DECLARE(Bool, s3queue_disable_streaming, false, "Disable streaming in S3Queue even if the table is created and there are attached materialized views", 0) \
-    DECLARE(Bool, message_queue_disable_insertion, false, "Disable insertion from message queue engines (Kafka, RabbitMQ, NATS) into attached materialized views", 0) \
+    DECLARE(Bool, message_queue_disable_insertion, false, "Disable insertion from message queue engines (Kafka, RabbitMQ, NATS, Pulsar) into attached materialized views", 0) \
     DECLARE(UInt64, stream_kafka_locks_refresh_polls, 15, "Number of polls after which a Kafka consumer with offsets in Keeper re-checks which partitions it owns", 0) \
     DECLARE(UInt64, max_entries_for_hash_table_stats, 10'000, R"(How many entries hash table statistics collected during aggregation is allowed to have)", 0) \
     DECLARE(String, merge_workload, "default", R"(
@@ -1380,7 +1471,7 @@ Changeable at runtime. Disabled by default.
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, workloads_respect_server_memory_limit, false, R"(
-When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect.
+When enabled, the server-wide memory limit is applied through the workload scheduler as a memory-reservation budget. A `MEMORY RESERVATION` resource `__server_memory__` is created implicitly if none is defined, and the `max_memory` of the root workload (the workload with an empty name) is derived from `max_server_memory_usage` (and its RAM ratio), so every workload shares one memory-reservation budget taken from that setting. This is a reservation-admission budget and does not replace the process-wide memory limit, which continues to apply. The budget is taken from the configured `max_server_memory_usage` when the configuration is loaded or reloaded; it does not follow runtime adjustments of the process-wide limit made by `memory_worker_dynamic_hard_limit`, so between reloads it may be larger than the limit in effect. The root workload also gets a spill threshold from `workloads_server_memory_to_spill_ratio`.
 
 Enable `implicit_default_workload` together with this setting (or define a `default` workload). Only queries classified into a workload reserve from this budget: without a `default` workload, a query using the default `workload` setting value does not reserve from it, and with `throw_on_unknown_workload = 1` such a query fails instead. Background merges and mutations never reserve memory from workloads, so their memory is not part of this budget in any case.
 
@@ -1390,6 +1481,20 @@ Changeable at runtime. Disabled by default.
 
 ```xml
 <workloads_respect_server_memory_limit>true</workloads_respect_server_memory_limit>
+```
+
+**See Also**
+- [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
+)", 0) \
+    DECLARE(Double, workloads_server_memory_to_spill_ratio, 0.8, R"(
+The fraction of the server-wide memory-reservation budget (see `workloads_respect_server_memory_limit`) above which queries are asked to spill reclaimable memory to disk. It is applied as `max_memory_to_spill_ratio` of the root workload (the workload with an empty name), so it covers the memory reserved by all workloads together. Workloads can still define their own `max_memory_before_spill` or `max_memory_to_spill_ratio`. Must be in the range [0, 1]; `0` disables it. Has no effect unless `workloads_respect_server_memory_limit` is enabled and the server memory limit is finite.
+
+Changeable at runtime. Default 0.8.
+
+**Example**
+
+```xml
+<workloads_server_memory_to_spill_ratio>0.7</workloads_server_memory_to_spill_ratio>
 ```
 
 **See Also**
@@ -1407,23 +1512,26 @@ When enabled, a `default` workload is created implicitly if one is not defined e
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
-    DECLARE(Bool, cpu_slot_preemption, true, R"(
-Defines how workload scheduling for CPU resources (MASTER THREAD and WORKER THREAD) is done.
+    DECLARE(Bool, query_slot_admission_uses_priority, true, R"(
+Defines which workload setting orders the admission of waiting queries between sibling workloads for the `QUERY` resource.
 
-- If `true` (default), accounting is done based on actual CPU time consumed. A fair number of CPU time would be allocated to competing workloads. Slots are allocated for a limited amount of time and re-requested after expiry. Slot requesting may block thread execution in case of CPU resource overload, i.e., preemption may happen. This ensures CPU-time fairness.
-- If `false`, accounting is based on the number of CPU slots allocated. A fair number of CPU slots would be allocated to competing workloads. A slot is allocated when a thread starts, held continuously, and released when the thread ends execution. The number of threads allocated for query execution may only increase from 1 to `max_threads` and never decrease. This is more favorable to long-running queries and may lead to CPU starvation of short queries.
+- If `true` (default), queries are admitted according to the `priority` workload setting. This is the compatibility mode that keeps the behavior of previous versions.
+- If `false`, queries are admitted according to the `precedence` workload setting, the same way as memory reservations. Query slots are never evicted, so `precedence` only affects the order of admission.
+
+The default is going to change to `false` in a future release. The setting is applied on server startup.
 
 **Example**
 
 ```xml
-<cpu_slot_preemption>true</cpu_slot_preemption>
+<query_slot_admission_uses_priority>false</query_slot_admission_uses_priority>
 ```
 
 **See Also**
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
+    DECLARE(Bool, cpu_slot_preemption, true, R"(The setting is deprecated and has no effect: workload scheduling of CPU resources is always preemptive.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, cpu_slot_quantum_ns, 10000000, R"(
-It defines how many CPU nanoseconds a thread is allowed to consume after acquired a CPU slot and before it should request another CPU slot. Makes sense only if `cpu_slot_preemption` is enabled and CPU resource is defined for MASTER THREAD or WORKER THREAD.
+It defines how many CPU nanoseconds a thread is allowed to consume after acquired a CPU slot and before it should request another CPU slot. Makes sense only if CPU resource is defined for MASTER THREAD or WORKER THREAD.
 
 **Example**
 
@@ -1435,7 +1543,7 @@ It defines how many CPU nanoseconds a thread is allowed to consume after acquire
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(Bool, cpu_slot_parking, true, R"(
-Defines whether a query thread releases (parks) its CPU slot while it is blocked on a non-CPU wait, such as some I/O operations or idling with no task available. A parked thread does not count against the CPU concurrency limit, so another thread can use the otherwise-idle CPU; the slot is re-acquired when the wait ends. Applies only when `cpu_slot_preemption` is enabled and a single CPU resource defines both MASTER THREAD and WORKER THREAD; in other configurations it has no effect. Can be changed without a server restart.
+Defines whether a query thread releases (parks) its CPU slot while it is blocked on a non-CPU wait, such as some I/O operations or idling with no task available. A parked thread does not count against the CPU concurrency limit, so another thread can use the otherwise-idle CPU; the slot is re-acquired when the wait ends. Applies only when a single CPU resource defines both MASTER THREAD and WORKER THREAD; in other configurations it has no effect. Can be changed without a server restart.
 
 **Example**
 
@@ -1447,7 +1555,7 @@ Defines whether a query thread releases (parks) its CPU slot while it is blocked
 - [Workload Scheduling](/concepts/features/configuration/server-config/workload-scheduling)
 )", 0) \
     DECLARE(UInt64, cpu_slot_preemption_timeout_ms, 1000, R"(
-It defines how many milliseconds could a worker thread wait during preemption, i.e. while waiting for another CPU slot to be granted. After this timeout, if thread was unable to acquire a new CPU slot it will exit and the query is scaled down to a lower number of concurrently executing threads dynamically. Note that master thread never downscaled, but could be preempted indefinitely. Makes sense only when `cpu_slot_preemption` is enabled and CPU resource is defined for WORKER THREAD.
+It defines how many milliseconds could a worker thread wait during preemption, i.e. while waiting for another CPU slot to be granted. After this timeout, if thread was unable to acquire a new CPU slot it will exit and the query is scaled down to a lower number of concurrently executing threads dynamically. Note that master thread never downscaled, but could be preempted indefinitely. Makes sense only when CPU resource is defined for WORKER THREAD.
 
 **Example**
 
@@ -1664,8 +1772,10 @@ until all the dictionaries finish their loading (successfully or not) before rec
 ```
 )", 0) \
     DECLARE(Bool, process_query_plan_packet, false, R"(
-This setting allows reading QueryPlan packet. This packet is sent for distributed queries when serialize_query_plan is enabled.
+This setting allows reading QueryPlan packet from a client. This packet is sent for distributed queries when serialize_query_plan is enabled.
 Disabled by default to avoid possible security issues which can be caused by bugs in query plan binary deserialization.
+
+A QueryPlan packet from another server of a cluster with a `secret` is accepted regardless of this setting.
 
 **Example**
 
@@ -1697,7 +1807,7 @@ See [Controlling behavior on server CPU overload](/concepts/features/configurati
     DECLARE(Bool, tcp_with_proxy_allow_interserver_mode, true, R"(
 Allows clients connected through `tcp_with_proxy_port` to use the native protocol's interserver mode. Disable this setting when `tcp_with_proxy_port` is exposed to untrusted clients through a proxy. Connections to `tcp_port` and `tcp_port_secure` are not affected.
 )", 0) \
-    DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable.)", 0) \
+    DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable. Since version 26.12, it also limits how long a gRPC call can wait for its first `QueryInfo`, and how long a gRPC call that fails before authentication waits for the client to receive the error: the call is cancelled when either takes longer.)", 0) \
     DECLARE(Bool, skip_binary_checksum_checks, false, R"(Skips ClickHouse binary checksum integrity checks)", 0) \
     DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts.)", 0) \
     DECLARE(UInt64, jemalloc_merge_tree_arenas, 1, R"(Number of dedicated jemalloc arenas for long-lived MergeTree per-part and per-table metadata. `0` disables the dedicated arena (metadata uses the default per-CPU arenas). `1` uses a single shared arena. `N > 1` creates a pool of `N` arenas and routes allocations per CPU; on many-core machines this avoids serializing metadata allocation on a single arena's locks. Capped at the number of CPUs the process may run on (its affinity mask), so a large value (or the core count) yields one arena per allowed CPU. Applied at startup.)", 0) \
@@ -1940,7 +2050,7 @@ Note that configuration files that are loaded separately from the main server co
 Path on the local filesystem to store temporary data for processing large queries.
 
 <Note>
-- Only one option can be used to configure temporary data storage: tmp_path, tmp_policy, temporary_data_in_cache.
+- `tmp_path` is not used if `tmp_policy` or `temporary_data_in_cache` is set.
 - The trailing slash is mandatory.
 </Note>
 
@@ -1959,6 +2069,9 @@ The path to the directory with the schemes for the input data, such as schemas f
 <!-- Directory containing schema files for various input formats. -->
 <format_schema_path>/var/lib/clickhouse/format_schemas/</format_schema_path>
 ```
+)", 0) \
+    DECLARE(UInt64, format_schema_cache_max_entries, 1000, R"(
+The maximum number of schemas given in the `format_schema` setting with [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) = `'string'` or `'query'` that are kept as files in the `__cache__` subdirectory of [`format_schema_path`](#format_schema_path), and the maximum number of compiled [Protobuf](/reference/formats/Protobuf/Protobuf) schemas kept in memory. When there are more, the least recently used ones are deleted. 0 means no limit. Applied at server startup.
 )", 0) \
     DECLARE(String, google_protos_path, "/usr/share/clickhouse/protos/", R"(
 Defines a directory containing proto files for Protobuf types.
@@ -2055,6 +2168,8 @@ Start up as fast as possible by skipping the optional work that the server does 
 The validation of the configuration is not skipped.
 
 The executable code is about 500 MiB, and both the `<mlock>` and the integrity check read all of it. On a cold page cache and a network disk, that takes several seconds, most of the startup time. It is useful where the server is often restarted, such as in tests, benchmarks and short-lived instances. The cost is that the code can be paged out under memory pressure, and a corrupted executable is not detected at startup.
+
+When the server is ready for connections, a background thread asks the kernel to read the code into the page cache (`madvise` with `MADV_WILLNEED`), so that the first queries wait less for the code to be read from the disk.
 
 **Example**
 
@@ -2163,7 +2278,7 @@ The isolation is a facility of the Linux kernel. On other operating systems, `be
     DECLARE(UInt32, listen_backlog, 4096, R"(
 Backlog (queue size of pending connections) of the listen socket. The default value of `<4096>` is the same as that of linux 5.4+).
 
-It also limits the accepted connections of each listener that wait for one of the `max_connections` connection threads: when that many wait, the listener refuses new connections.
+It also limits the accepted connections of each listener that wait for one of the `max_connections` connection threads: when that many wait, the listener refuses new connections. Since version 26.12, it also limits the calls of each gRPC listener that wait for a thread: when that many wait, new calls are refused.
 
 Usually this value does not need to be changed, since:
 - The default value is large enough,
@@ -2237,6 +2352,7 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(String, logger_syslog_level, "trace", R"(Log level for logging to syslog.)", 0, "logger.syslog_level") \
     DECLARE(Bool, logger_async, true, R"(When `<true>` (default) logging will happen asynchronously (one background thread per output channel). Otherwise it will log inside the thread calling LOG.)", 0, "logger.async") \
     DECLARE(UInt64, logger_async_queue_max_size, 65536, R"(When using async logging, the max amount of messages that will be kept in the queue waiting for flushing. Extra messages will be dropped. Rounded up to the next power of two (e.g. `100000` becomes `131072`).)", 0, "logger.async_queue_max_size") \
+    DECLARE(UInt64, logger_max_message_size, 1048576, R"(The maximum size in bytes of one log message, and of each argument of its format string. A longer one is cut: its head and tail are kept and the middle is replaced with a marker with the number of removed bytes. Sensitive data is masked before the cut. It is applied to all log outputs, `system.text_log` and the logs sent to clients. `0` means no limit.)", 0, "logger.max_message_size") \
     DECLARE(String, logger_startup_level, "", R"(Startup level is used to set the root logger level at server startup. After startup log level is reverted to the `<level>` setting.)", 0, "logger.startup_level") \
     DECLARE(String, logger_shutdown_level, "", R"(Shutdown level is used to set the root logger level at server Shutdown.)", 0, "logger.shutdown_level") \
     DECLARE(String, openssl_server_private_key_file, "", R"(Path to the file with the secret key of the PEM certificate. The file may contain a key and certificate at the same time.)", 0, "openSSL.server.privateKeyFile") \
@@ -2289,7 +2405,7 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(Bool, startup_scripts_throw_on_error, false, R"(If set to true, the server will not start if an error occurs during script execution.)", 0, "startup_scripts.throw_on_error") \
     DECLARE(UInt64, keeper_server_socket_receive_timeout_sec, DBMS_DEFAULT_RECEIVE_TIMEOUT_SEC, R"(Keeper socket receive timeout.)", 0, "keeper_server.socket_receive_timeout_sec") \
     DECLARE(UInt64, keeper_server_socket_send_timeout_sec, DBMS_DEFAULT_SEND_TIMEOUT_SEC, R"(Keeper socket send timeout.)", 0, "keeper_server.socket_send_timeout_sec") \
-    DECLARE(String, hdfs_libhdfs3_conf, "", R"(Points libhdfs3 to the right location for its config.)", 0, "hdfs.libhdfs3_conf") \
+    DECLARE(String, hdfs_libhdfs3_conf, "", R"(The path to the configuration file of the HDFS client in the format of `hdfs-site.xml`, for example, with the namenode HA. The name is kept from libhdfs3, the HDFS client library that was used before.)", 0, "hdfs.libhdfs3_conf") \
     DECLARE(String, config_file, "config.xml", R"(Points to the server config file.)", 0, "config-file")
 
 // clang-format on
@@ -2301,7 +2417,7 @@ DECLARE_SETTINGS_TRAITS_WITH_PATH(ServerSettingsTraits, LIST_OF_SERVER_SETTINGS_
 struct ServerSettingsImpl : public BaseSettings<ServerSettingsTraits>
 {
     void loadSettingsFromConfig(const Poco::Util::AbstractConfiguration & config);
-    void set(std::string_view name, const Field & value) override;
+    void set(std::string_view name, const Field & value);
 };
 
 void ServerSettingsImpl::set(std::string_view name, const Field & value)
@@ -2501,6 +2617,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "macros",
         "interserver_http_credentials",
         "replica_group_name",
+        "is_shadow_replica",
 
         /// Storage
         "storage_configuration",
@@ -2528,7 +2645,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "functions",
         "driver",
         "lemmatizers",
-        "synonyms_extensions",
         "path_to_regions_hierarchy_file",
         "path_to_regions_names_files",
 
@@ -2557,6 +2673,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "password_complexity",
         "default_password_type",
         "bcrypt_workfactor",
+        "max_bcrypt_workfactor",
         "allow_implicit_no_password",
         "allow_no_password",
         "allow_plaintext_password",
@@ -2747,6 +2864,8 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "format_alter_operations_with_parentheses",
         /// The CatBoost integration is removed, but a leftover `catboost_lib_path` must not prevent the server from starting.
         "catboost_lib_path",
+        /// The `synonyms` function is removed, but a leftover `synonyms_extensions` section must not prevent the server from starting.
+        "synonyms_extensions",
 
         /// Background pool settings (legacy, moved to merge_tree section)
         "background_processing_pool_thread_sleep_seconds",
@@ -2937,12 +3056,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
     /// section pass validation. So gate the scan on the handler type and the single
     /// consumed field. We iterate only the known handler-group prefixes, never the growing
     /// exemption set, so a discovered payload key can never be mistaken for a handler group.
-    ///
-    /// Read `response_content` with `getRawString`, exactly as `createStaticHandlerFactory`
-    /// does. `getString` would expand Poco `${...}` references first, so a value like
-    /// `${ref}` (with `<ref>config://payload</ref>` elsewhere) would record `payload` as
-    /// referenced here, while `StaticRequestHandler` sees the raw `${ref}` text and never
-    /// reads `payload` — exempting `payload` on that basis is a false negative.
     {
         static const String config_prefix = "config://";
         for (const auto & group : handler_group_paths)
@@ -2959,11 +3072,11 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
                 String path = group + "." + rule + ".handler.response_content";
                 if (!config.has(path))
                     continue;
-                String value = config.getRawString(path);
+                String value = config.getString(path);
                 if (value.starts_with(config_prefix))
                 {
                     /// `StaticRequestHandler::writeResponse` reads the referenced path with
-                    /// `getRawString(referenced_path, "Ok.\n")`: when the full path is absent it
+                    /// `getString(referenced_path, "Ok.\n")`: when the full path is absent it
                     /// serves the default `Ok.\n` and never consumes the referenced section. So a
                     /// `config://payload.suffix` whose exact path `payload.suffix` does not exist
                     /// must not exempt the top-level `<payload>` — doing so would whitelist a
@@ -3245,7 +3358,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
                             /// variable's value as `<from_env>VALUE</from_env>` and imports its
                             /// children, so parse it the same way and exempt those imported keys.
                             const auto & env_name = elem->getAttribute("from_env");
-                            if (const char * env_val = std::getenv(env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                            if (const char * env_val = clickhouseGetEnv(env_name.c_str()))
                             {
                                 try
                                 {
@@ -3499,7 +3612,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
             {
                 if (effective_include_from.has_from_env)
                 {
-                    if (const char * env_val = std::getenv(effective_include_from.from_env_name.c_str())) // NOLINT(concurrency-mt-unsafe)
+                    if (const char * env_val = clickhouseGetEnv(effective_include_from.from_env_name.c_str()))
                         src = env_val;
                 }
                 else if (effective_include_from.has_from_zk)
@@ -3920,7 +4033,8 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
 namespace
 {
 
-using ChangeableSettingsMap = std::unordered_map<String, std::pair<String, ServerSettings::ChangeableWithoutRestart>>;
+/// The live value is empty for a setting whose component is not built in, so its configured value is shown.
+using ChangeableSettingsMap = std::unordered_map<String, std::pair<std::optional<String>, ServerSettings::ChangeableWithoutRestart>>;
 
 /// When the server configuration file is periodically re-loaded from disk, the server components (e.g. memory tracking) are updated
 /// with new the setting values but the settings themselves are not stored between re-loads. As a result, if one wants to know the
@@ -3930,6 +4044,16 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     using ChangeableWithoutRestart = ServerSettings::ChangeableWithoutRestart;
 
     const MemoryPressureThresholds memory_pressure_thresholds = getMemoryPressureThresholds();
+#if USE_ROCKSDB
+    /// One read: a reload with size 0 resets the cache to nullptr.
+    const auto unique_key_sst_reader_cache = context->getUniqueKeySSTReaderCache();
+#endif
+
+    /// A process may lack a cache, e.g. `clickhouse-client` evaluating `getServerSetting` in `INSERT ... VALUES`.
+    auto cache_max_size = [](const auto & cache) { return std::to_string(cache ? cache->maxSizeInBytes() : 0); };
+    auto cache_max_count = [](const auto & cache) { return std::to_string(cache ? cache->maxCount() : 0); };
+    const auto query_result_cache = context->getQueryResultCache();
+    const auto ai_call_result_cache = context->getAICallResultCache();
 
     ChangeableSettingsMap changeable_settings
         = {
@@ -4002,30 +4126,36 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"background_streaming_schedule_pool_size",
                 {std::to_string(CurrentMetrics::get(CurrentMetrics::BackgroundStreamingSchedulePoolSize)), ChangeableWithoutRestart::IncreaseOnly}},
 
-            {"mark_cache_size", {std::to_string(context->getMarkCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"uncompressed_cache_size", {std::to_string(context->getUncompressedCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"index_mark_cache_size", {std::to_string(context->getIndexMarkCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"index_uncompressed_cache_size", {std::to_string(context->getIndexUncompressedCache(/*only_if_enabled=*/ false)->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"mmap_cache_size", {std::to_string(context->getMMappedFileCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"query_condition_cache_size", {std::to_string(context->getQueryConditionCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"encryption_header_cache_size", {std::to_string(context->getEncryptionHeaderCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"primary_index_cache_size", {std::to_string(context->getPrimaryIndexCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"statistics_cache_size", {std::to_string(context->getStatisticsCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
+            {"mark_cache_size", {cache_max_size(context->getMarkCache()), ChangeableWithoutRestart::Yes}},
+            {"uncompressed_cache_size", {cache_max_size(context->getUncompressedCache()), ChangeableWithoutRestart::Yes}},
+            {"index_mark_cache_size", {cache_max_size(context->getIndexMarkCache()), ChangeableWithoutRestart::Yes}},
+            {"index_uncompressed_cache_size", {cache_max_size(context->getIndexUncompressedCache(/*only_if_enabled=*/ false)), ChangeableWithoutRestart::Yes}},
+            {"mmap_cache_size", {cache_max_size(context->getMMappedFileCache()), ChangeableWithoutRestart::Yes}},
+            {"query_condition_cache_size", {cache_max_size(context->getQueryConditionCache()), ChangeableWithoutRestart::Yes}},
+            {"ai_call_result_cache_size", {cache_max_size(ai_call_result_cache), ChangeableWithoutRestart::Yes}},
+            {"ai_call_result_cache_ttl", {std::to_string(ai_call_result_cache ? ai_call_result_cache->getTTL() : 0), ChangeableWithoutRestart::Yes}},
+            {"encryption_header_cache_size", {cache_max_size(context->getEncryptionHeaderCache()), ChangeableWithoutRestart::Yes}},
+            {"primary_index_cache_size", {cache_max_size(context->getPrimaryIndexCache()), ChangeableWithoutRestart::Yes}},
+            {"statistics_cache_size", {cache_max_size(context->getStatisticsCache()), ChangeableWithoutRestart::Yes}},
             {"columns_cache_size", {std::to_string(context->getColumnsCache() ? context->getColumnsCache()->configuredMaxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
-            {"vector_similarity_index_cache_size", {std::to_string(context->getVectorSimilarityIndexCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"vector_similarity_index_cache_max_entries", {std::to_string(context->getVectorSimilarityIndexCache()->maxCount()), ChangeableWithoutRestart::Yes}},
-            {"text_index_tokens_cache_size", {std::to_string(context->getTextIndexTokensCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"text_index_tokens_cache_max_entries", {std::to_string(context->getTextIndexTokensCache()->maxCount()), ChangeableWithoutRestart::Yes}},
-            {"text_index_header_cache_size", {std::to_string(context->getTextIndexHeaderCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"text_index_header_cache_max_entries", {std::to_string(context->getTextIndexHeaderCache()->maxCount()), ChangeableWithoutRestart::Yes}},
-            {"text_index_postings_cache_size", {std::to_string(context->getTextIndexPostingsCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"text_index_postings_cache_max_entries", {std::to_string(context->getTextIndexPostingsCache()->maxCount()), ChangeableWithoutRestart::Yes}},
-            {"query_cache_max_size_in_bytes", {std::to_string(context->getQueryResultCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}},
-            {"query_cache_max_entries", {std::to_string(context->getQueryResultCache()->maxCount()), ChangeableWithoutRestart::Yes}},
-            {"query_cache_max_entry_size_in_bytes", {std::to_string(context->getQueryResultCache()->maxEntrySizeInBytes()), ChangeableWithoutRestart::Yes}},
+            {"vector_similarity_index_cache_size", {cache_max_size(context->getVectorSimilarityIndexCache()), ChangeableWithoutRestart::Yes}},
+            {"vector_similarity_index_cache_max_entries", {cache_max_count(context->getVectorSimilarityIndexCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_tokens_cache_size", {cache_max_size(context->getTextIndexTokensCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_tokens_cache_max_entries", {cache_max_count(context->getTextIndexTokensCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_header_cache_size", {cache_max_size(context->getTextIndexHeaderCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_header_cache_max_entries", {cache_max_count(context->getTextIndexHeaderCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_postings_cache_size", {cache_max_size(context->getTextIndexPostingsCache()), ChangeableWithoutRestart::Yes}},
+            {"text_index_postings_cache_max_entries", {cache_max_count(context->getTextIndexPostingsCache()), ChangeableWithoutRestart::Yes}},
+            {"query_cache_max_size_in_bytes", {cache_max_size(query_result_cache), ChangeableWithoutRestart::Yes}},
+            {"query_cache_max_entries", {cache_max_count(query_result_cache), ChangeableWithoutRestart::Yes}},
+            {"query_cache_max_entry_size_in_bytes", {std::to_string(query_result_cache ? query_result_cache->maxEntrySizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
             {"point_in_polygon_cache_size", {std::to_string(CurrentMetrics::get(CurrentMetrics::PointInPolygonCacheSizeLimit)), ChangeableWithoutRestart::Yes}},
             {"unique_key_bitmap_cache_size_bytes",
                 {std::to_string(context->getDeleteBitmapCache() ? context->getDeleteBitmapCache()->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
+#if USE_ROCKSDB
+            {"unique_key_sst_reader_cache_size_bytes",
+                {std::to_string(unique_key_sst_reader_cache ? unique_key_sst_reader_cache->maxSizeInBytes() : 0), ChangeableWithoutRestart::Yes}},
+#endif
 
             {"merge_workload", {context->getMergeWorkload(), ChangeableWithoutRestart::Yes}},
             {"mutation_workload", {context->getMutationWorkload(), ChangeableWithoutRestart::Yes}},
@@ -4033,8 +4163,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
             {"throw_on_unknown_workload", {std::to_string(context->getThrowOnUnknownWorkload()), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_cpu_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_cpu_limit", false)), ChangeableWithoutRestart::Yes}},
             {"workloads_respect_server_memory_limit", {std::to_string(context->getConfigRef().getBool("workloads_respect_server_memory_limit", false)), ChangeableWithoutRestart::Yes}},
+            {"workloads_server_memory_to_spill_ratio", {fmt::format("{}", context->getWorkloadEntityStoragePtr()->getImplicitEntitiesConfig().memory_to_spill_ratio), ChangeableWithoutRestart::Yes}},
             {"implicit_default_workload", {std::to_string(context->getConfigRef().getBool("implicit_default_workload", false)), ChangeableWithoutRestart::Yes}},
-            {"cpu_slot_preemption", {std::to_string(context->getCPUSlotPreemption()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_quantum_ns", {std::to_string(context->getCPUSlotQuantum()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_preemption_timeout_ms", {std::to_string(context->getCPUSlotPreemptionTimeout()), ChangeableWithoutRestart::Yes}},
             {"cpu_slot_parking", {std::to_string(context->getCPUSlotParking()), ChangeableWithoutRestart::Yes}},
@@ -4072,10 +4202,15 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
 #if USE_GPU
             {"gpu_expression_kernel_cache_size", {std::to_string(context->getGPUKernelCacheLimits().first), ChangeableWithoutRestart::Yes}},
             {"gpu_expression_kernel_cache_elements_size", {std::to_string(context->getGPUKernelCacheLimits().second), ChangeableWithoutRestart::Yes}},
+#else
+            {"gpu_expression_kernel_cache_size", {std::nullopt, ChangeableWithoutRestart::Yes}},
+            {"gpu_expression_kernel_cache_elements_size", {std::nullopt, ChangeableWithoutRestart::Yes}},
 #endif
 #if ENABLE_DISTRIBUTED_CACHE
             {"distributed_cache_write_pool_size",
              {std::to_string(WriteBufferFromDistributedCache::getBackgroundWritePoolSize()), ChangeableWithoutRestart::Yes}},
+#else
+            {"distributed_cache_write_pool_size", {std::nullopt, ChangeableWithoutRestart::Yes}},
 #endif
             {"max_io_thread_pool_size",
              {getIOThreadPool().isInitialized() ? std::to_string(getIOThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
@@ -4093,6 +4228,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
              {getFetchPartitionThreadPool().isInitialized() ? std::to_string(getFetchPartitionThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_active_parts_loading_thread_pool_size",
              {getActivePartsLoadingThreadPool().isInitialized() ? std::to_string(getActivePartsLoadingThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
+            {"max_shared_merge_tree_cache_hints_thread_pool_size",
+             {getSharedMergeTreeCacheHintsThreadPool().isInitialized() ? std::to_string(getSharedMergeTreeCacheHintsThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_snapshot_commit_thread_pool_size",
              {getSnapshotCommitThreadPool().isInitialized() ? std::to_string(getSnapshotCommitThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_snapshot_commit_thread_pool_free_size",
@@ -4184,14 +4321,14 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     }
 #endif
 #if USE_PARQUET
-    if (context->getParquetMetadataCache())
+    if (const auto parquet_metadata_cache = context->tryGetParquetMetadataCache())
     {
         changeable_settings.insert(
             {"parquet_metadata_cache_size",
-             {std::to_string(context->getParquetMetadataCache()->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
+             {std::to_string(parquet_metadata_cache->maxSizeInBytes()), ChangeableWithoutRestart::Yes}});
         changeable_settings.insert(
             {"parquet_metadata_cache_max_entries",
-             {std::to_string(context->getParquetMetadataCache()->maxCount()), ChangeableWithoutRestart::Yes}});
+             {std::to_string(parquet_metadata_cache->maxCount()), ChangeableWithoutRestart::Yes}});
     }
 #endif
 
@@ -4254,9 +4391,10 @@ void ServerSettings::dumpToSystemServerSettingsColumns(ServerSettingColumnsParam
 
         const auto & changeable_settings_it = changeable_settings.find(setting_name);
         const bool is_changeable = (changeable_settings_it != changeable_settings.end());
+        const bool has_live_value = is_changeable && changeable_settings_it->second.first.has_value();
 
         res_columns[0]->insert(setting_path.empty() ? setting_name : setting_path);
-        res_columns[1]->insert(is_changeable ? changeable_settings_it->second.first : setting.getValueString(/* show_secrets */ true));
+        res_columns[1]->insert(has_live_value ? *changeable_settings_it->second.first : setting.getValueString(/* show_secrets */ true));
         res_columns[2]->insert(setting.getDefaultValueString(/* show_secrets */ true));
         res_columns[3]->insert(setting.isValueChanged());
         res_columns[4]->insert(setting.getDescription());

@@ -89,8 +89,8 @@ bool anyArgumentHasNullRows(const ColumnsWithTypeAndName & args, size_t input_ro
             continue;
         }
 
-        const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
-        if (!memoryIsZero(null_map.data(), 0, input_rows_count))
+        auto null_map = assert_cast<const ColumnNullable &>(*arg.column).tryGetNullMapData();
+        if (null_map && !memoryIsZero(null_map->data(), 0, input_rows_count))
             return true;
     }
 
@@ -276,7 +276,10 @@ void patchNullSlots(
             continue;
         }
 
-        const auto & null_map = assert_cast<const ColumnNullable &>(*args[i].column).getNullMapData();
+        auto null_map_ptr = assert_cast<const ColumnNullable &>(*args[i].column).tryGetNullMapData();
+        if (!null_map_ptr)
+            continue;
+        const auto & null_map = *null_map_ptr;
 
         bool has_any_null = false;
         for (size_t row = 0; row < input_rows_count; ++row)
@@ -422,11 +425,16 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
         {
             if (arg.type->isNullable() && !isColumnConst(*arg.column))
             {
+                /// The arguments without a null map have no NULLs.
+                const auto & arg_nullable = assert_cast<const ColumnNullable &>(*arg.column);
+                if (!arg_nullable.hasNullMap())
+                    continue;
+
                 if (result_null_map)
                 {
                     MutableColumnPtr mut = IColumn::mutate(std::move(result_null_map));
                     auto & result_null_map_data = assert_cast<ColumnUInt8 &>(*mut).getData();
-                    const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
+                    NullMapView null_map = *arg_nullable.tryGetNullMapData();
                     for (size_t i = 0; i < input_rows_count; ++i)
                         result_null_map_data[i] |= null_map[i];
                     result_null_map = std::move(mut);
@@ -434,7 +442,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                 else
                 {
                     /// If only one arg is nullable, share its null map between the arg and the result.
-                    result_null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapColumnPtr();
+                    result_null_map = arg_nullable.tryGetNullMapColumnPtr();
                 }
             }
         }
@@ -650,6 +658,10 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             bool has_low_cardinality = false;
             for (const auto & argument : arguments)
             {
+                /// Only types with subtypes and `LowCardinality` itself can change, skip the type copy for the rest.
+                if (!argument.type->haveSubtypes() && !argument.type->lowCardinality())
+                    continue;
+
                 if (recursiveRemoveLowCardinality(argument.type).get() != argument.type.get())
                 {
                     has_low_cardinality = true;
@@ -934,7 +946,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
         if (canBeExecutedOnLowCardinalityDictionary() && has_low_cardinality && num_full_low_cardinality_columns <= 1
             && num_full_ordinary_columns == 0 && type_without_low_cardinality->canBeInsideLowCardinality())
-            return std::make_shared<DataTypeLowCardinality>(type_without_low_cardinality);
+            return make_intrusive<DataTypeLowCardinality>(type_without_low_cardinality);
         return type_without_low_cardinality;
     }
 
@@ -944,6 +956,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
 {
     checkAccessOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
 
     FunctionBasePtr base;
 
@@ -951,14 +964,14 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     if (useDefaultImplementationForDynamic())
     {
         checkNumberOfArguments(arguments.size());
-        for (const auto & arg : arguments)
+        for (size_t i = 0; i != arguments.size(); ++i)
         {
-            if (isDynamic(arg.type))
+            if (isDynamic(arguments[i].type) && useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
             {
                 DataTypes data_types(arguments.size());
-                for (size_t i = 0; i < arguments.size(); ++i)
-                    data_types[i] = arguments[i].type;
-                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types));
+                for (size_t j = 0; j < arguments.size(); ++j)
+                    data_types[j] = arguments[j].type;
+                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types), i);
                 break;
             }
         }
@@ -978,6 +991,8 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
                 /// handles it directly and keeps the custom name, while ordinary `Variant` inputs still go
                 /// through the adaptor. Keep scanning: another argument may still need the adaptor.
                 if (type->hasCustomName() && !useDefaultImplementationForVariantWithCustomName(type))
+                    continue;
+                if (!useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
                     continue;
 
                 ColumnsWithTypeAndName args_copy = arguments;
@@ -1014,7 +1029,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         for (const auto & arg : arguments)
         {
             if (isNothing(arg.type))
-                return std::make_shared<DataTypeNothing>();
+                return make_intrusive<DataTypeNothing>();
         }
     }
 
@@ -1024,7 +1039,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
 
         if (null_presence.has_null_constant)
         {
-            return makeNullable(std::make_shared<DataTypeNothing>());
+            return makeNullable(make_intrusive<DataTypeNothing>());
         }
         if (null_presence.has_nullable)
         {
@@ -1091,7 +1106,7 @@ namespace
         {
             const NullPresence null_presence = getNullPresense(arguments);
             if (null_presence.has_null_constant)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
             if (null_presence.has_nullable)
             {
                 const ColumnsWithTypeAndName nested_columns = createBlockWithNestedColumns(arguments);

@@ -3,6 +3,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ASTUseQuery.h>
+#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -50,9 +51,9 @@ bool ParserUseQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
     return true;
 }
 
-std::map<String, Documentation> ParserUseQuery::getDocumentation() const
+MapWithMemoryTracking<String, Documentation> ParserUseQuery::getDocumentation() const
 {
-    std::map<String, Documentation> documentation;
+    MapWithMemoryTracking<String, Documentation> documentation;
 
     documentation["USE"] =
     {

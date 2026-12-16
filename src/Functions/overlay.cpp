@@ -30,6 +30,13 @@ public:
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
+    /// A row whose result is NULL, or an unused dictionary entry of a `LowCardinality` argument, may hold a UInt64 that
+    /// does not fit Int64, and `executeImpl` would throw for it
+    [[nodiscard]] bool canBeExecutedOnDefaultArguments(const ColumnsWithTypeAndName & arguments) const override
+    {
+        return !uint64ArgumentMayHoldUnusedValues(arguments);
+    }
+
     [[nodiscard]] String getSignatureString() const override
     {
         return "(String, String, NativeInteger, [NativeInteger]) -> String";
@@ -37,7 +44,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -46,6 +53,12 @@ public:
             return ColumnString::create();
 
         bool has_four_args = (arguments.size() == 4);
+
+        /// The offset and the length are read with IColumn::getInt() below, so a UInt64 value that
+        /// does not fit Int64 must be rejected here rather than read as a negative number.
+        checkIntegerArgumentFitsInt64(*arguments[2].column, function_name, "offset");
+        if (has_four_args)
+            checkIntegerArgumentFitsInt64(*arguments[3].column, function_name, "length");
 
         ColumnPtr col_input = arguments[0].column;
         const auto * col_input_const = checkAndGetColumn<ColumnConst>(col_input.get());
@@ -332,8 +345,8 @@ private:
     template <bool is_utf8_, bool has_four_args, bool offset_is_const, bool length_is_const>
     void vectorConstant(
         size_t rows,
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
         const std::string_view & replace,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
@@ -448,8 +461,8 @@ private:
     void constantVector(
         size_t rows,
         const std::string_view & input,
-        const ColumnString::Chars & replace_data,
-        const ColumnString::Offsets & replace_offsets,
+        ColumnString::CharsView replace_data,
+        ColumnString::OffsetsView replace_offsets,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
         Int64 const_offset,
@@ -559,10 +572,10 @@ private:
     template <bool is_utf8_, bool has_four_args, bool offset_is_const, bool length_is_const>
     void vectorVector(
         size_t rows,
-        const ColumnString::Chars & input_data,
-        const ColumnString::Offsets & input_offsets,
-        const ColumnString::Chars & replace_data,
-        const ColumnString::Offsets & replace_offsets,
+        ColumnString::CharsView input_data,
+        ColumnString::OffsetsView input_offsets,
+        ColumnString::CharsView replace_data,
+        ColumnString::OffsetsView replace_offsets,
         const ColumnPtr & column_offset,
         const ColumnPtr & column_length,
         Int64 const_offset,
