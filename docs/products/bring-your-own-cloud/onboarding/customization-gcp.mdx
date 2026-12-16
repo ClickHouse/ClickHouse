@@ -100,7 +100,7 @@ For organizations with advanced security requirements or strict compliance polic
 <Info>
 Customer-managed IAM on GCP is in private preview and is available for new BYOC infrastructures only. You cannot turn it on or off for an existing infrastructure. Contact ClickHouse Support to enable this capability for your organization before following the steps below.
 
-Customer-managed IAM on GCP is a best-effort control with documented limits. Read the [constraints](#byo-iam-gcp-constraints) before you start.
+Customer-managed IAM on GCP has limits. Read the [constraints](#byo-iam-gcp-constraints) before you start.
 </Info>
 
 With customer-managed IAM, you:
@@ -214,7 +214,7 @@ GCP IAM can limit which roles a grant adds, but not which members it adds. Workl
 To keep a clear boundary:
 
 - Use a GCP project that is dedicated to ClickHouse BYOC. Do not run other workloads or other GKE clusters in this project.
-- For regulated workloads, for example workloads in a PCI DSS scope, always use a dedicated project.
+- For regulated workloads, always use a dedicated project.
 - One project can hold BYOC infrastructures in more than one region, if you accept shared trust between them. If you need a boundary between infrastructures, for example between US and EU, use a different project for each group.
 
 #### ClickHouse Cloud code controls the IAM grants {#byo-iam-gcp-grant-control}
