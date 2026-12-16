@@ -96,14 +96,23 @@ def test_drop_deletes_data_of_table_not_read_since_attach(
 def test_drop_deletes_data_after_restart_with_pending_drop(started_cluster_iceberg_no_spark):
     instance = started_cluster_iceberg_no_spark.instances["node1"]
     table_name = f"test_delete_data_on_drop_after_restart_{get_uuid_str()}"
+    # The test ages the dropped metadata file in place, so it has to be on the local filesystem, also when the
+    # server keeps database metadata on a remote disk (`CLICKHOUSE_USE_DATABASE_DISK`).
+    database = f"test_local_metadata_{get_uuid_str()}"
+    qualified_name = f"{database}.{table_name}"
 
-    create_iceberg_table("s3", instance, table_name, started_cluster_iceberg_no_spark, "(x String, y Int64)")
-    instance.query(f"INSERT INTO {table_name} VALUES ('123', 1)")
+    instance.query(f"CREATE DATABASE {database} ENGINE = Atomic SETTINGS disk = 'default'")
+    instance.query(
+        f"CREATE TABLE {qualified_name} (x String, y Int64) "
+        f"ENGINE = IcebergS3(s3, filename = '{_table_path(table_name)}/', format = Parquet, "
+        f"url = 'http://minio1:9001/{started_cluster_iceberg_no_spark.minio_bucket}/')"
+    )
+    instance.query(f"INSERT INTO {qualified_name} VALUES ('123', 1)")
 
     # A dropped table is not removed while a query uses it.
     query_id = f"read_{get_uuid_str()}"
     instance.get_query_request(
-        f"SELECT count() FROM {table_name} WHERE x NOT IN (SELECT toString(sleepEachRow(1)) FROM numbers(600))",
+        f"SELECT count() FROM {qualified_name} WHERE x NOT IN (SELECT toString(sleepEachRow(1)) FROM numbers(600))",
         settings={"max_block_size": 1},
         query_id=query_id,
         ignore_error=True,
@@ -113,18 +122,27 @@ def test_drop_deletes_data_after_restart_with_pending_drop(started_cluster_icebe
         f"SELECT count() FROM system.processes WHERE query_id = '{query_id}' AND read_rows > 0",
         "1",
     )
-    instance.query(f"DROP TABLE {table_name}", settings={"data_lake_delete_data_on_drop": 1})
+    instance.query(f"DROP TABLE {qualified_name}", settings={"data_lake_delete_data_on_drop": 1})
     assert _files_left(started_cluster_iceberg_no_spark, "s3", table_name) > 0
 
     # After a restart, the removal delay counts from the modification time of the dropped metadata.
     instance.stop_clickhouse(kill=True)
-    instance.exec_in_container(
-        ["bash", "-c", f"touch -d '1 day ago' /var/lib/clickhouse/metadata_dropped/default.{table_name}.*.sql"]
-    )
-    instance.start_clickhouse()
+    try:
+        # `failglob`: fail instead of creating a file named after the pattern if the dropped metadata is not there.
+        instance.exec_in_container(
+            [
+                "bash",
+                "-c",
+                f"shopt -s failglob; touch -d '1 day ago' /var/lib/clickhouse/metadata_dropped/{qualified_name}.*.sql",
+            ]
+        )
+    finally:
+        instance.start_clickhouse()
 
     for _ in range(120):
         if _files_left(started_cluster_iceberg_no_spark, "s3", table_name) == 0:
             break
         time.sleep(0.5)
     assert _files_left(started_cluster_iceberg_no_spark, "s3", table_name) == 0
+
+    instance.query(f"DROP DATABASE {database} SYNC")

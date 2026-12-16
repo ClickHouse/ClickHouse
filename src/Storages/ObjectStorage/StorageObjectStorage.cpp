@@ -85,6 +85,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int ACCESS_DENIED;
     extern const int CANNOT_COMPILE_REGEXP;
+    extern const int FILE_DOESNT_EXIST;
 }
 
 namespace FailPoints
@@ -1282,7 +1283,33 @@ bool StorageObjectStorage::prepareForDropImpl(
     /// started is still unloaded and `configuration->drop` would find nothing to delete: load it now, with the
     /// query context at hand. Only Iceberg deletes its own data, and a catalog table is purged by the catalog instead.
     if (!catalog && configuration->isIcebergConfiguration())
-        configuration->lazyInitializeIfNeeded(object_storage, query_context);
+    {
+        try
+        {
+            configuration->lazyInitializeIfNeeded(object_storage, query_context);
+        }
+        catch (const Exception & e)
+        {
+            if (e.code() != ErrorCodes::FILE_DOESNT_EXIST)
+                throw;
+
+            /// No metadata file, and nothing at all is left under the table directory: the data was already deleted,
+            /// e.g. by another host of a `DROP TABLE ... ON CLUSTER` that shares the table, or by an earlier attempt of
+            /// this drop. There is nothing to delete, so the definition can be dropped. If anything is left, the error
+            /// is thrown, so the drop is refused rather than leaving the remaining data behind.
+            String table_directory = configuration->getPathForRead().path;
+            if (!table_directory.ends_with('/'))
+                table_directory += '/';
+            if (object_storage->existsOrHasAnyChild(table_directory))
+                throw;
+
+            LOG_INFO(
+                getLogger("StorageObjectStorage"),
+                "Nothing to delete for the Iceberg table at '{}': its data was already deleted",
+                table_directory);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -1314,7 +1341,10 @@ void StorageObjectStorage::dropImpl(
     if (catalog)
     {
         const auto [namespace_name, table_name] = DataLake::parseTableName(storage_id.getTableName());
-        catalog->dropTable(namespace_name, table_name, delete_data, /* if_exists */ false);
+        /// `if_exists`: this runs after the table definition is already dropped, and is retried by `DatabaseCatalog`
+        /// if a later step of the drop fails, also after a restart. An entry that is already gone was removed by an
+        /// earlier attempt, so the retry has to go on with the local cleanup instead of failing forever.
+        catalog->dropTable(namespace_name, table_name, delete_data, /* if_exists */ true);
         /// The data of a catalog table is left to the catalog: other tables of the catalog may share its location.
         return;
     }
