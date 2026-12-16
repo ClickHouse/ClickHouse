@@ -1008,48 +1008,6 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         }
 #endif
 
-        /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
-        /// going through the codec gate that column codecs and `TTL ... RECOMPRESS` use, so a gated codec
-        /// could slip in through `SETTINGS default_compression_codec = ...`.
-        /// For freshly introduced definitions (`is_fresh_definition` above) the merged value (explicit or
-        /// inherited from the current `<merge_tree>` config defaults) is checked against
-        /// the codec gate (`validateCodecString` handles the per-family `enable_<family>_codec` settings).
-        /// For stored definitions, values written in the stored
-        /// `SETTINGS` clause were already gated when they were introduced and are exempt, so existing tables
-        /// remain loadable. Values *not* stored in the definition, however, fall back to the *current*
-        /// `<merge_tree>` config defaults, so they are validated even on load — otherwise an operator could
-        /// introduce a gated codec into existing tables via a config default plus a restart, without
-        /// anyone enabling that codec (at startup the check runs against the default
-        /// profile, which is where such a config default can be legitimately allowed). `FORCE_RESTORE` is
-        /// documented to skip all sanity checks and is left alone.
-        if (args.mode != LoadingStrictnessLevel::FORCE_RESTORE)
-        {
-            const auto is_stored_in_definition = [&](std::string_view name)
-            {
-                if (!args.storage_def->settings)
-                    return false;
-                for (const auto & change : args.storage_def->settings->changes)
-                    if (change.name == name)
-                        return true;
-                return false;
-            };
-
-            const auto validate_codec_setting = [&](std::string_view name, const String & codec)
-            {
-                if (codec.empty())
-                    return;
-                /// A config default that existing tables already use keeps loading, even if it is applicable only to some data types.
-                if (is_fresh_definition || !is_stored_in_definition(name))
-                    CompressionCodecFactory::instance().validateCodecString(
-                        codec, CodecValidationSettings(local_settings),
-                        /*reject_type_specific_codecs=*/ is_fresh_definition && name == "default_compression_codec");
-            };
-
-            validate_codec_setting("marks_compression_codec", (*storage_settings)[MergeTreeSetting::marks_compression_codec].value);
-            validate_codec_setting("primary_key_compression_codec", (*storage_settings)[MergeTreeSetting::primary_key_compression_codec].value);
-            validate_codec_setting("default_compression_codec", (*storage_settings)[MergeTreeSetting::default_compression_codec].value);
-        }
-
         metadata.add_minmax_index_for_numeric_columns = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_numeric_columns];
         metadata.add_minmax_index_for_string_columns = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_string_columns];
         metadata.add_minmax_index_for_temporal_columns = (*storage_settings)[MergeTreeSetting::add_minmax_index_for_temporal_columns];
@@ -1236,6 +1194,48 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (args.storage_def->ttl_table && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
+    }
+
+    /// The codec-valued MergeTree settings accept an arbitrary codec expression and are applied without
+    /// going through the codec gate that column codecs and `TTL ... RECOMPRESS` use, so a gated codec
+    /// could slip in through `SETTINGS default_compression_codec = ...`.
+    /// For freshly introduced definitions (`is_fresh_definition` above) the merged value (explicit or
+    /// inherited from the current `<merge_tree>` config defaults) is checked against
+    /// the codec gate (`validateCodecString` handles the per-family `enable_<family>_codec` settings).
+    /// For stored definitions, values written in the stored
+    /// `SETTINGS` clause were already gated when they were introduced and are exempt, so existing tables
+    /// remain loadable. Values *not* stored in the definition, however, fall back to the *current*
+    /// `<merge_tree>` config defaults, so they are validated even on load: otherwise an operator could
+    /// introduce a gated codec into existing tables via a config default plus a restart, without
+    /// anyone enabling that codec (at startup the check runs against the default
+    /// profile, which is where such a config default can be legitimately allowed). `FORCE_RESTORE` is
+    /// documented to skip all sanity checks and is left alone.
+    if (args.mode != LoadingStrictnessLevel::FORCE_RESTORE)
+    {
+        const auto is_stored_in_definition = [&](std::string_view name)
+        {
+            if (!args.storage_def->settings)
+                return false;
+            for (const auto & change : args.storage_def->settings->changes)
+                if (change.name == name)
+                    return true;
+            return false;
+        };
+
+        const auto validate_codec_setting = [&](std::string_view name, const String & codec)
+        {
+            if (codec.empty())
+                return;
+            /// A config default that existing tables already use keeps loading, even if it is applicable only to some data types.
+            if (is_fresh_definition || !is_stored_in_definition(name))
+                CompressionCodecFactory::instance().validateCodecString(
+                    codec, CodecValidationSettings(local_settings),
+                    /*reject_type_specific_codecs=*/ is_fresh_definition && name == "default_compression_codec");
+        };
+
+        validate_codec_setting("marks_compression_codec", (*storage_settings)[MergeTreeSetting::marks_compression_codec].value);
+        validate_codec_setting("primary_key_compression_codec", (*storage_settings)[MergeTreeSetting::primary_key_compression_codec].value);
+        validate_codec_setting("default_compression_codec", (*storage_settings)[MergeTreeSetting::default_compression_codec].value);
     }
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.
