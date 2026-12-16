@@ -520,7 +520,9 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     /// while the analyzer rejects the condition of type `Int8`. The name of the result may change, and the
     /// constructor resolves it by structure (`tryFindShardingKeyOutput`).
     ///
-    /// The SQL UDFs are inlined before, as `TreeRewriter` did, because the condition may come from them.
+    /// The SQL UDFs are inlined before, as `TreeRewriter` did, because the condition may come from them. The scalar
+    /// subqueries that they bring are executed after that, as `TreeRewriter` did too, so their values are seen by the fold.
+    /// They stay in the copy only, because the stored key keeps the call of the UDF.
     ///
     /// `TreeRewriter` also substituted an alias by its full name, so `c.x` meant the expression with the alias `c.x`,
     /// even when the table has a column `c.x`. The analyzer looks up an alias only by the first part of a compound
@@ -528,7 +530,15 @@ ExpressionActionsPtr buildShardingKeyExpression(const ASTPtr & sharding_key, Con
     /// the identifiers that refer to it are renamed to a name without a dot.
     ASTPtr folded_query = query->clone();
     if (!UserDefinedSQLFunctionFactory::instance().empty())
+    {
         UserDefinedSQLFunctionVisitor::visit(folded_query, context);
+        Scalars udf_scalars;
+        Scalars udf_local_scalars;
+        ExecuteScalarSubqueriesVisitor::Data udf_scalar_subqueries_data{
+            WithContext{context}, /*subquery_depth=*/ 0, udf_scalars, udf_local_scalars, /*only_analyze=*/ false,
+            /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+        ExecuteScalarSubqueriesVisitor(udf_scalar_subqueries_data).visit(folded_query);
+    }
     std::vector<String> compound_aliases;
     std::unordered_set<String> used_names;
     collectCompoundAliasesOfShardingKey(folded_query, compound_aliases, used_names, /*inside_subquery=*/ false);

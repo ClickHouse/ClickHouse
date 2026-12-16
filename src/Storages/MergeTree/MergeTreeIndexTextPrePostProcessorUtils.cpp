@@ -4,7 +4,10 @@
 #include <Core/Settings.h>
 #include <Core/ColumnWithTypeAndName.h>
 #include <Functions/FunctionsMiscellaneous.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/TreeOptimizer.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -84,7 +87,19 @@ ActionsDAG buildActionsDAGFromAST(ASTPtr expression_ast, const NamesAndTypesList
     /// An `if` with a constant condition is replaced with its branch before the analysis, as `TreeRewriter`
     /// always did. An index that is already stored must keep loading: e.g. `if(toInt8(1), lower(s), upper(s))`
     /// is `lower(s)` here, while the analyzer rejects the condition of type `Int8`.
+    /// As in `TreeRewriter`, the SQL UDFs are inlined and the scalar subqueries are executed before, because the condition
+    /// may come from them: a stored `if(toInt8((SELECT 1)), lower(s), upper(s))` is `lower(s)` as well.
     ASTPtr folded_ast = expression_ast->clone();
+    if (!UserDefinedSQLFunctionFactory::instance().empty())
+        UserDefinedSQLFunctionVisitor::visit(folded_ast, context);
+    {
+        Scalars scalars;
+        Scalars local_scalars;
+        ExecuteScalarSubqueriesVisitor::Data scalar_subqueries_data{
+            WithContext{context}, /*subquery_depth=*/ 0, scalars, local_scalars, /*only_analyze=*/ false,
+            /*is_create_parameterized_view=*/ false, /*replace_only_to_literals=*/ true, /*max_literal_size=*/ std::nullopt};
+        ExecuteScalarSubqueriesVisitor(scalar_subqueries_data).visit(folded_ast);
+    }
     TreeOptimizer::foldIfWithConstantCondition(folded_ast);
 
     /// The expression is analyzed with the global context, also when a table is loaded, so the sets of `IN (subquery)` are not built here.
