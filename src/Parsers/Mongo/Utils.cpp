@@ -688,7 +688,8 @@ bool isCheckableConstant(const ASTPtr & ast)
 }
 
 /// Whether a checkable constant holds a value that `accurateCast` may truncate: a decimal, which loses
-/// the digits past the scale of a decimal column or the fraction for an integer one, or a double.
+/// the digits past the scale of a decimal column or the fraction for an integer one, a double, or a
+/// date with milliseconds, which loses them in a `DateTime`, and the time of day in a `Date`.
 bool hasFractionalConstant(const ASTPtr & ast)
 {
     if (const auto * literal = ast->as<ASTLiteral>())
@@ -696,6 +697,8 @@ bool hasFractionalConstant(const ASTPtr & ast)
     const auto * function = ast->as<ASTFunction>();
     if (!function || !function->arguments)
         return false;
+    if (function->name == "fromUnixTimestamp64Milli" || function->name == "parseDateTime64BestEffort")
+        return true;
     if (function->name == "CAST")
     {
         const auto & arguments = function->arguments->children;

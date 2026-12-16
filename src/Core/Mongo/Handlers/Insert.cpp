@@ -41,6 +41,7 @@
 namespace DB::ErrorCodes
 {
 extern const int BAD_ARGUMENTS;
+extern const int LOGICAL_ERROR;
 }
 
 namespace DB::MongoProtocol
@@ -109,6 +110,36 @@ void recordDecimalScale(const String & name, const String & type, std::map<Strin
     }
 }
 
+/** The precision a field needs for its `$date` values to be stored exactly, see `checkValuesFitColumns`:
+  * the number of fractional digits of seconds of its milliseconds without the trailing zeros, and
+  * whether one of them has a time of day, which a `Date` column does not keep.
+  */
+struct DatePrecision
+{
+    UInt32 scale = 0;
+    bool has_time_of_day = false;
+};
+
+/** Records the precision of the `$date` `value` of the field `name`, converted to the text of the
+  * type `type` (see `convertMongoExtendedJSONWrapper`): `YYYY-MM-DD hh:mm:ss.mmmZ` in UTC.
+  */
+void recordDatePrecision(
+    const String & name, const String & type, const rapidjson::Value & value, std::map<String, DatePrecision> & date_precisions)
+{
+    if (!type.starts_with("DateTime64") || !value.IsString())
+        return;
+    const std::string_view text(value.GetString(), value.GetStringLength());
+    if (text.size() != 24 || text[19] != '.')
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected text '{}' of a converted '$date'", text);
+    const auto milliseconds = text.substr(20, 3);
+    UInt32 scale = 3;
+    while (scale > 0 && milliseconds[scale - 1] == '0')
+        --scale;
+    auto & precision = date_precisions[name];
+    precision.scale = std::max(precision.scale, scale);
+    precision.has_time_of_day = precision.has_time_of_day || scale > 0 || text.substr(11, 8) != "00:00:00";
+}
+
 /** Converts the Extended JSON wrappers among the elements of an array. When every element is a
   * wrapper of one and the same type, that type is returned so the column becomes an array of it -
   * an array of `$date` values becomes `Array(DateTime64(3, 'UTC'))`; otherwise the elements keep
@@ -119,7 +150,8 @@ std::optional<String> convertWrappersInArray(
     const String & field_name,
     rapidjson::Value & out,
     rapidjson::Document::AllocatorType & allocator,
-    std::map<String, UInt32> & decimal_scales)
+    std::map<String, UInt32> & decimal_scales,
+    std::map<String, DatePrecision> & date_precisions)
 {
     std::optional<String> common_type;
     bool all_wrappers = true;
@@ -130,6 +162,7 @@ std::optional<String> convertWrappersInArray(
         {
             auto [type, value] = convertMongoExtendedJSONWrapper(element, field_name, allocator);
             recordDecimalScale(field_name, type, decimal_scales);
+            recordDatePrecision(field_name, type, value, date_precisions);
             if (!common_type)
                 common_type = std::move(type);
             else if (*common_type != type)
@@ -162,7 +195,8 @@ std::optional<String> convertWrappersInArray(
   * document can never produce a value for a column that is not in the schema.
   *
   * `decimal_scales` collects the largest scale of the `$numberDecimal` values of every field,
-  * including the elements of an array, see `checkValuesFitColumns`.
+  * including the elements of an array, and `date_precisions` the precision of its `$date` values,
+  * see `checkValuesFitColumns`.
   */
 void flattenDocument(
     const rapidjson::Value & document,
@@ -170,7 +204,8 @@ void flattenDocument(
     rapidjson::Value & out,
     rapidjson::Document::AllocatorType & allocator,
     std::map<String, String> & wrapper_types,
-    std::map<String, UInt32> & decimal_scales)
+    std::map<String, UInt32> & decimal_scales,
+    std::map<String, DatePrecision> & date_precisions)
 {
     if (!document.IsObject())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Expected a document, got a scalar value");
@@ -199,6 +234,7 @@ void flattenDocument(
         {
             auto [type, value] = convertMongoExtendedJSONWrapper(it->value, full_name, allocator);
             recordDecimalScale(full_name, type, decimal_scales);
+            recordDatePrecision(full_name, type, value, date_precisions);
             wrapper_types[full_name] = std::move(type);
             rapidjson::Value key(full_name.c_str(), static_cast<rapidjson::SizeType>(full_name.size()), allocator);
             out.AddMember(key, value, allocator);
@@ -216,14 +252,14 @@ void flattenDocument(
                     "The field '{}' is an empty embedded document, which is not supported: a nested document is stored as one column "
                     "per field, so an empty one names no column",
                     full_name);
-            flattenDocument(it->value, full_name, out, allocator, wrapper_types, decimal_scales);
+            flattenDocument(it->value, full_name, out, allocator, wrapper_types, decimal_scales, date_precisions);
             continue;
         }
 
         if (it->value.IsArray())
         {
             rapidjson::Value converted(rapidjson::kArrayType);
-            if (auto element_type = convertWrappersInArray(it->value, full_name, converted, allocator, decimal_scales))
+            if (auto element_type = convertWrappersInArray(it->value, full_name, converted, allocator, decimal_scales, date_precisions))
                 wrapper_types[full_name] = fmt::format("Array({})", *element_type);
             rapidjson::Value key(full_name.c_str(), static_cast<rapidjson::SizeType>(full_name.size()), allocator);
             out.AddMember(key, converted, allocator);
@@ -715,13 +751,16 @@ void checkValuesFitColumns(
     const CollectionRef & collection,
     std::shared_ptr<QueryExecutor> executor,
     const std::map<String, UInt32> & decimal_scales,
-    const std::map<String, IntegerRange> & integer_ranges)
+    const std::map<String, IntegerRange> & integer_ranges,
+    const std::map<String, DatePrecision> & date_precisions)
 {
-    if (decimal_scales.empty() && integer_ranges.empty())
+    if (decimal_scales.empty() && integer_ranges.empty() && date_precisions.empty())
         return;
 
     std::set<String> field_names;
     for (const auto & [name, _] : decimal_scales)
+        field_names.insert(name);
+    for (const auto & [name, _] : date_precisions)
         field_names.insert(name);
     for (const auto & [name, _] : integer_ranges)
         field_names.insert(name);
@@ -905,6 +944,33 @@ void checkValuesFitColumns(
                 getDecimalScale(*type),
                 it->second);
     }
+
+    /** The reader truncates a date to the precision of its column: a `$date` with milliseconds
+      * loses them in a `DateTime` column, and its time of day in a `Date` one. So such a value is
+      * rejected, as the dialect rejects it (see `makeRepresentableConstant`). A field without a
+      * visible column - one that this insert creates - gets a `DateTime64(3)` that keeps it.
+      */
+    for (const auto & [name, precision] : date_precisions)
+    {
+        auto it = column_types.find(name);
+        if (it == column_types.end())
+            continue;
+        DataTypePtr type = get_value_type(it->second);
+        const WhichDataType which(type);
+        bool exact = true;
+        if (which.isDate() || which.isDate32())
+            exact = !precision.has_time_of_day;
+        else if (which.isDateTime())
+            exact = precision.scale == 0;
+        else if (which.isDateTime64())
+            exact = getDecimalScale(*type) >= precision.scale;
+        if (!exact)
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "The field '{}' holds a date that its column of the type {} does not hold exactly: the value cannot be stored",
+                name,
+                it->second);
+    }
 }
 
 }
@@ -1037,12 +1103,13 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
     bool table_prepared = false;
     std::map<String, UInt32> decimal_scales;
     std::map<String, IntegerRange> integer_ranges;
+    std::map<String, DatePrecision> date_precisions;
 
     for (const auto & doc : to_insert)
     {
         rapidjson::Value flattened(rapidjson::kObjectType);
         std::map<String, String> wrapper_types;
-        flattenDocument(doc.getRapidJSONRepresentation(), "", flattened, allocator, wrapper_types, decimal_scales);
+        flattenDocument(doc.getRapidJSONRepresentation(), "", flattened, allocator, wrapper_types, decimal_scales, date_precisions);
         recordNumberRanges(flattened, integer_ranges, decimal_scales);
 
         /// The schema comes from the first document only, as in Mongo a collection has no
@@ -1060,7 +1127,7 @@ std::vector<Document> InsertHandler::handle(const std::vector<OpMessageSection> 
         data << buffer.GetString() << "\n";
     }
 
-    checkValuesFitColumns(collection, executor, decimal_scales, integer_ranges);
+    checkValuesFitColumns(collection, executor, decimal_scales, integer_ranges, date_precisions);
 
     /** The whole batch is one `INSERT`, and it is written all or nothing. Mongo writes the documents
       * of an ordered batch one by one and keeps the ones before a failing document; here a document

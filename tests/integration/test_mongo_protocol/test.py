@@ -923,6 +923,32 @@ def test_insert_datetime(started_cluster):
     assert [doc["id"] for doc in collection.find({"when": {"$gt": datetime.datetime(2021, 1, 1)}})] == [2]
 
 
+def test_insert_date_that_its_column_does_not_hold_is_an_error(started_cluster):
+    """The `JSONEachRow` reader truncates a date to the precision of its column, so a date with
+    milliseconds is rejected for a `DateTime` column - also as an element of an array - rather
+    than stored changed."""
+    import datetime
+
+    node = cluster.instances["node"]
+    node.query("CREATE DATABASE IF NOT EXISTS db", password="123")
+    node.query("DROP TABLE IF EXISTS db.date_precision", password="123")
+    node.query(
+        "CREATE TABLE db.date_precision (id Int64, x DateTime('UTC'), y Array(DateTime('UTC'))) ENGINE = MergeTree ORDER BY tuple()",
+        password="123",
+    )
+    collection = make_client()["db"]["date_precision"]
+
+    with pytest.raises(pymongo.errors.PyMongoError):
+        collection.insert_one({"id": 1, "x": datetime.datetime(1970, 1, 1, 0, 0, 2, 500000)})
+    with pytest.raises(pymongo.errors.PyMongoError):
+        collection.insert_one({"id": 2, "y": [datetime.datetime(1970, 1, 1, 0, 0, 3, 10000)]})
+    collection.insert_one({"id": 3, "x": datetime.datetime(1970, 1, 1, 0, 0, 2), "y": [datetime.datetime(1970, 1, 1, 0, 0, 3)]})
+    assert (
+        node.query("SELECT id, toUnixTimestamp(x), arrayMap(v -> toUnixTimestamp(v), y) FROM db.date_precision", password="123")
+        == "3\t2\t[3]\n"
+    )
+
+
 def test_insert_unsupported_bson_type(started_cluster):
     """A BSON type with no ClickHouse counterpart is rejected explicitly instead of silently
     becoming bogus `<field>.$<wrapper>` columns."""

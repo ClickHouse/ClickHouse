@@ -166,11 +166,32 @@ ASTPtr parseArithmeticOperand(const rapidjson::Value & value, std::string_view o
   */
 ASTPtr checkedArithmeticOperand(const rapidjson::Value & value, std::string_view operator_name, const std::string & column)
 {
+    const auto message = fmt::format("Cannot apply '{}' to the field '{}', which is not a number", operator_name, column);
     auto operand = checkedConstant(parseArithmeticOperand(value, operator_name), column);
-    return withFoldedCheck(
-        std::move(operand),
-        makeFieldOfAnotherCategory(column, ConstantCategory::Number),
-        fmt::format("Cannot apply '{}' to the field '{}', which is not a number", operator_name, column));
+    operand = withFoldedCheck(std::move(operand), makeFieldOfAnotherCategory(column, ConstantCategory::Number), message);
+
+    /** A `Dynamic` field has the type of its value in each row: `plus` of a `Bool` it holds and the
+      * operand is a number, and of a date it holds a later date. So the mutation throws in a row
+      * where the field holds anything but a number or a `null` (a missing field, which `plus`
+      * leaves a `null`), as it does for a string, which `plus` does not take. Only the rows are
+      * known to tell, so it is not known before the mutation runs. For a column of any other type
+      * the condition is a constant `false`.
+      */
+    auto field = make_intrusive<ASTIdentifier>(column);
+    auto runtime_type = makeASTFunction(
+        "dynamicType", makeASTFunction("CAST", field->clone(), make_intrusive<ASTLiteral>(Field(String("Dynamic")))));
+    auto holds_other = makeASTFunction(
+        "and",
+        makeASTFunction("startsWith", makeASTFunction("toTypeName", field->clone()), make_intrusive<ASTLiteral>(Field(String("Dynamic")))),
+        makeASTFunction(
+            "not",
+            makeASTFunction(
+                "match",
+                std::move(runtime_type),
+                make_intrusive<ASTLiteral>(Field(String(R"(^(None|U?Int\d+|B?Float\d+|Decimal\d*\(.*\))$)"))))));
+    auto guard = makeASTFunction("throwIf", std::move(holds_other), make_intrusive<ASTLiteral>(Field(message)));
+    return makeASTFunction(
+        "tupleElement", makeASTFunction("tuple", std::move(operand), std::move(guard)), make_intrusive<ASTLiteral>(Field(UInt64(1))));
 }
 
 /** The operand of `$min` and `$max`. Mongo compares values of different types in the BSON order,
