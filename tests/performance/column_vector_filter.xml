@@ -1,0 +1,58 @@
+<test>
+    <create_query>
+        CREATE TABLE IF NOT EXISTS t_filter_column_vector
+        (
+            x           UInt32,
+            i8          Int8,
+            i16         Int16,
+            i32         Int32,
+            i64         Int64
+        )
+        ENGINE = Memory();
+    </create_query>
+
+    <fill_query>
+        INSERT INTO t_filter_column_vector
+        SELECT
+            cityHash64(number) % 100 AS x,
+            toInt8(x) AS i8,
+            toInt16(x) AS i16,
+            toInt32(x) AS i32,
+            toInt64(x) AS i64
+        FROM numbers_mt(10000000);
+    </fill_query>
+
+    <settings>
+        <max_threads>1</max_threads>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>column</name>
+            <values>
+                <value>i8</value>
+                <value>i16</value>
+                <value>i32</value>
+                <value>i64</value>
+            </values>
+        </substitution>
+        <substitution>
+            <name>selectivity</name>
+            <values>
+                <value>0</value>
+                <value>5</value>
+                <value>10</value>
+                <value>25</value>
+                <value>50</value>
+                <value>75</value>
+                <value>90</value>
+                <value>95</value>
+                <value>100</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <query>SELECT max({column}) FROM t_filter_column_vector WHERE x &lt; {selectivity} FORMAT Null</query>
+
+    <drop_query>DROP TABLE IF EXISTS t_filter_column_vector</drop_query>
+</test>
