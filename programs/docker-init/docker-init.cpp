@@ -24,7 +24,6 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
-#include <limits>
 #include <memory>
 #include <string>
 #include <string_view>
@@ -34,6 +33,7 @@
 #include <Poco/DOM/Document.h>
 #include <Poco/DOM/Element.h>
 #include <Poco/Exception.h>
+#include <Poco/Net/HTTPClientBody.h>
 #include <Poco/Net/HTTPClientSession.h>
 #include <Poco/Net/HTTPRequest.h>
 #include <Poco/Net/HTTPResponse.h>
@@ -1014,6 +1014,19 @@ bool createClickHouseDatabase(
     return true;
 }
 
+/// Sends a request without a body, and reads the response with its body to the end.
+std::string exchangeWithServer(Poco::Net::HTTPClientSession & session, Poco::Net::HTTPRequest & request, Poco::Net::HTTPResponse & response)
+{
+    session.sendRequestHeaders(request);
+    Poco::Net::HTTPResponseBodyReader body(session, session.receiveResponseHeaders(response));
+
+    std::string text;
+    char buffer[4096];
+    while (size_t size = body.read(buffer, sizeof(buffer)))
+        text.append(buffer, size);
+    return text;
+}
+
 /// Whether the server on 127.0.0.1:`port` answers `/ping`. It is polled while the server is starting,
 /// so failing to connect means "not ready yet". The certificate of HTTPS is not verified, as `wget --no-check-certificate`
 /// in entrypoint.sh: the server is local, and the check sends nothing secret.
@@ -1035,10 +1048,8 @@ bool pingServer(Poco::UInt16 port_number, [[maybe_unused]] bool secure)
         session->setTimeout(Poco::Timespan(1, 0));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/ping", Poco::Net::HTTPMessage::HTTP_1_1);
-        session->sendRequest(request);
         Poco::Net::HTTPResponse response;
-        std::istream & body = session->receiveResponse(response);
-        body.ignore(std::numeric_limits<std::streamsize>::max());
+        exchangeWithServer(*session, request, response);
         return response.getStatus() == Poco::Net::HTTPResponse::HTTP_OK;
     }
     catch (const Poco::Exception &)
@@ -1060,10 +1071,8 @@ bool pingNativeServer(Poco::UInt16 port_number)
         session.setTimeout(Poco::Timespan(1, 0));
 
         Poco::Net::HTTPRequest request(Poco::Net::HTTPRequest::HTTP_GET, "/ping", Poco::Net::HTTPMessage::HTTP_1_0);
-        session.sendRequest(request);
         Poco::Net::HTTPResponse response;
-        std::istream & body = session.receiveResponse(response);
-        std::string text{std::istreambuf_iterator<char>(body), std::istreambuf_iterator<char>()};
+        const std::string text = exchangeWithServer(session, request, response);
         return response.getStatus() == Poco::Net::HTTPResponse::HTTP_BAD_REQUEST
             && text.contains("is for clickhouse-client program");
     }
