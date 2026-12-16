@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: race, zookeeper, no-parallel, no-replicated-database
+# Tags: race, zookeeper, no-replicated-database
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -46,7 +46,7 @@ function nemesis_thread2 {
 
 
 
-TIMEOUT=20
+TIMEOUT=10
 
 thread 2>/dev/null &
 thread 2>/dev/null &
@@ -62,8 +62,8 @@ wait
 
 
 for i in $(seq 1 $NUM_REPLICAS); do
-    $CLICKHOUSE_CLIENT -q "SYSTEM START FETCHES r$REPLICA"
-    $CLICKHOUSE_CLIENT -q "SYSTEM START REPLICATED SENDS r$REPLICA"
+    $CLICKHOUSE_CLIENT -q "SYSTEM START FETCHES r$i"
+    $CLICKHOUSE_CLIENT -q "SYSTEM START REPLICATED SENDS r$i"
 done
 
 for i in $(seq 1 $NUM_REPLICAS); do
