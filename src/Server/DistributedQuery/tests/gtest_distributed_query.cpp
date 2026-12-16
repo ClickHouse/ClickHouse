@@ -951,7 +951,7 @@ TEST(DistributedTaskSerialization, TaskBatchRoundTrip)
     EXPECT_EQ(plan_occurrences, 1u);
 }
 
-/// The payloads of a stage come back with their names and blobs, after the plan of the stage.
+/// The payloads of the stages come back with their names and blobs, after the stages.
 TEST(DistributedTaskSerialization, WorkerPayloadsRoundTrip)
 {
     auto batch = makeBatch();
@@ -981,18 +981,16 @@ TEST(DistributedTaskSerialization, WorkerPayloadsRoundTrip)
     EXPECT_EQ(serializeBatch(restored), bytes);
 }
 
-/// A batch of version 5 has no payloads and still reads. Writing payloads at version 5 is a `LOGICAL_ERROR`, which aborts
-/// debug and sanitizer builds, so it is not tested here.
-TEST(DistributedTaskSerialization, TaskBatchOfVersion5HasNoPayloads)
+/// A worker that does not know the payloads reads a batch up to its last stage and ignores the rest of the body, so the
+/// bytes of a batch without payloads must be a prefix of the same batch with them.
+TEST(DistributedTaskSerialization, WorkerPayloadsFollowTheStages)
 {
     auto batch = makeBatch();
-    batch.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES;
-    const String bytes = serializeBatch(batch);
-    ReadBufferFromString in(bytes);
-    DistributedQueryTaskBatch restored;
-    deserializeTaskBatch(restored, in);
-    EXPECT_TRUE(in.eof());
-    EXPECT_EQ(restored.serialization_version, DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES);
-    ASSERT_EQ(restored.stages.size(), 2u);
-    EXPECT_FALSE(restored.stages[0].worker_payloads);
+    const String without = serializeBatch(batch);
+    auto payloads = std::make_shared<WorkerPayloads>();
+    payloads->push_back({"first", {std::make_shared<const String>("blob")}});
+    batch.stages[0].worker_payloads = payloads;
+    const String with = serializeBatch(batch);
+    EXPECT_GT(with.size(), without.size());
+    EXPECT_TRUE(with.starts_with(without));
 }

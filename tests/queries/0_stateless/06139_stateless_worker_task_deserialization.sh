@@ -8,7 +8,7 @@
 #
 # The wire format is defined by the symmetric `serializeTaskBatch` in
 # src/Server/StatelessWorker/StatelessWorkerEndpoint.cpp, and the accepted payload version by
-# DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION (6) and
+# DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION (5) and
 # DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES (5) in src/Core/ProtocolDefines.h.
 #
 # Every count and every string length below stays under 128, so each one is a single varuint byte
@@ -47,9 +47,9 @@ function start_tasks()
     ${CLICKHOUSE_CLIENT} --query "SELECT errorCodeToName(${code:-0})"
 }
 
-# A payload from a coordinator that is newer than this worker: version 7 is past the last version
+# A payload from a coordinator that is newer than this worker: version 6 is past the last version
 # the worker knows how to read, so nothing after the version byte is even parsed.
-start_tasks "unsupported_version" "\0007"
+start_tasks "unsupported_version" "\0006"
 
 # A payload of a version before batches: version 4 carried one task per request.
 start_tasks "version_without_batches" "\0004"
@@ -79,13 +79,14 @@ start_tasks "filter_descriptor_without_exchange" "${DESCRIPTOR_HEAD}\0000\0000\0
 # would answer this for both cases, which makes the two answers differ only because of that check.
 start_tasks "filter_descriptor_with_exchange_truncated" "${DESCRIPTOR_HEAD}\0001\0145\0000\0000"
 
-# Version 6 adds the worker payloads of each stage right after its plan: a count, then for each payload a name
-# and its blobs. This head is version 6 with one stage (empty name and plan), up to its payload count.
-PAYLOADS_HEAD="\0006\0000\0000\0000\0001\0000\0000"
+# The worker payloads follow the stages of a batch: for each stage a count, then for each payload a name and its
+# blobs. This is the whole batch of TASK_HEAD, with no stream sources and no runtime filter descriptors, so the payloads
+# of its one stage come next.
+BATCH="${TASK_HEAD}\0000\0000"
 
 # Two payloads named "p", each without blobs. A step finds its payload by name, so the second would be ignored.
-start_tasks "duplicate_worker_payload_name" "${PAYLOADS_HEAD}\0002\0001\0160\0000\0001\0160\0000"
+start_tasks "duplicate_worker_payload_name" "${BATCH}\0002\0001\0160\0000\0001\0160\0000"
 
 # One payload named "p" that claims 10000001 blobs (a four-byte varuint), one more than a batch may hold. The
 # worker refuses the count before it reads a blob.
-start_tasks "too_many_worker_payload_blobs" "${PAYLOADS_HEAD}\0001\0001\0160\0201\0255\0342\0004"
+start_tasks "too_many_worker_payload_blobs" "${BATCH}\0001\0001\0160\0201\0255\0342\0004"
