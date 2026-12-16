@@ -19,7 +19,7 @@ ClickHouse Cloud 支持通过安全断言标记语言 (SAML) 进行单点登录 
 
 ## 开始之前 {#before-you-begin}
 
-你需要在 IdP 中拥有管理员权限，能够在你的域名 DNS 设置中添加 TXT 记录，并在 ClickHouse Cloud 组织中拥有 **Admin** 角色。我们建议除了配置 SAML 连接外，再设置一个**指向你组织的直接链接**，以简化登录流程。不同的 IdP 处理方式各不相同。请继续阅读，了解如何为你的 IdP 完成此操作。
+你需要拥有在 IdP 中创建 SAML 应用程序的权限 (或获得 IdP 管理员的协助) ，能够在你的域名 DNS 设置中添加 TXT 记录，并在 ClickHouse Cloud 组织中拥有 **Admin** 角色。我们建议除了配置 SAML 连接外，再设置一个**指向你组织的直接链接**，以简化登录流程。不同的 IdP 处理方式各不相同。请继续阅读，了解如何为你的 IdP 完成此操作。
 
 ## 工作原理 {#how-it-works}
 
@@ -38,21 +38,23 @@ ClickHouse Cloud 支持通过安全断言标记语言 (SAML) 进行单点登录 
 
 <Steps titleSize="h3">
   <Step title="访问组织设置" id="access-organization-settings">
-    点击左下角的组织名称，然后选择“组织详情”。
+    打开左下角的组织菜单，然后选择**组织设置**。
   </Step>
 
   <Step title="启用 SAML 单点登录" id="enable-saml-sso">
-    点击 `Enable SAML single sign-on` 旁边的开关。请保持此页面处于打开状态，因为在设置过程中你需要多次返回查看这里的信息。
+    在 **SAML Single Sign-On (SSO)** 下，开启 **Enable SAML Single Sign-On** 开关，打开 **SAML 和 SCIM 设置**。在 **Domain setup** 选项卡中，先从 **Configure your identity provider** 开始。配置 IdP 期间，请保持此面板处于打开状态。
+
+    如果您之前已开始设置，请点击 **Continue Setup** 继续。
 
     <div className="ch-image-lg">
       <Frame>
-        ![开始设置 SAML](/images/cloud/security/saml-self-serve-1.webp)
+        ![组织设置中的 Enable SAML Single Sign-On 开关](/images/cloud/security/saml-self-serve-1.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="在身份提供商中创建应用程序" id="create-idp-application">
-    在您的身份提供商中创建一个应用程序，然后将 `Enable SAML single sign-on` 页面上的值复制到身份提供商配置中。有关此步骤的更多信息，请参阅下方对应的身份提供商说明。
+    在您的身份提供商中创建一个 SAML 应用程序。将 **Configure your identity provider** 步骤中的 **单点登录 URL** 和 **服务提供商实体 ID** 复制到 IdP 配置中。请按照下方对应身份提供商的说明，配置应用程序的用户名和电子邮件属性映射：
 
     * [Okta](#okta)
     * [Google](#google)
@@ -60,38 +62,38 @@ ClickHouse Cloud 支持通过安全断言标记语言 (SAML) 进行单点登录 
     * [Duo](#duo)
 
     <Tip>
-      ClickHouse 不支持由身份提供商发起的登录。为了方便用户访问 ClickHouse Cloud，请按以下登录 URL 格式为用户创建书签：`https://console.clickhouse.cloud/?connection={orgId}`，其中 `{orgID}` 是“Organization details”页面中的 Organization ID。
+      ClickHouse 不支持由身份提供商发起的登录。为了方便用户访问 ClickHouse Cloud，请按以下登录 URL 格式为用户创建书签：`https://console.clickhouse.cloud/?connection={orgId}`，其中 `{orgID}` 是 **组织设置** 页面中的组织 ID。
     </Tip>
 
     <div className="ch-image-lg">
       <Frame>
-        ![创建身份提供商应用程序](/images/cloud/security/saml-self-serve-2.webp)
+        ![使用 SSO URL、实体 ID 和电子邮件属性映射配置身份提供商](/images/cloud/security/saml-self-serve-2.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="将元数据 URL 添加到您的 SAML 配置" id="add-metadata-url">
-    从您的 SAML 提供商处获取 `Metadata URL`。返回 ClickHouse Cloud，点击 `Next: Provide metadata URL`，然后将该 URL 粘贴到文本框中。
+    从您的身份提供商处获取元数据 URL。返回 ClickHouse Cloud，点击 **下一步：提供元数据 URL**，然后将该 URL 粘贴到 **元数据 URL** 字段中。
 
     <div className="ch-image-lg">
       <Frame>
-        ![添加元数据 URL](/images/cloud/security/saml-self-serve-3.webp)
+        ![提供身份提供商元数据 URL](/images/cloud/security/saml-self-serve-3.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="获取域验证代码" id="get-domain-verification-code">
-    点击 `Next: Verify your domains`。在文本框中输入你的域名，然后点击 `Check domain`。系统会生成一个随机验证码，你需要将其添加为 DNS 提供商中的一条 TXT 记录。
+    点击 **下一步：验证您的域名**。输入用户登录时使用的电子邮件域名，然后点击 **检查域名**。控制台会显示该域名对应的 **TXT 记录名称** 和 **TXT 记录值**。请使用这些值在您的 DNS 提供商处创建 TXT 记录。
 
     <div className="ch-image-lg">
       <Frame>
-        ![添加要验证的域名](/images/cloud/security/saml-self-serve-4.webp)
+        ![输入电子邮件域名并选择“检查域名”](/images/cloud/security/saml-self-serve-4.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="验证您的域名" id="verify-your-domain">
-    在您的 DNS 提供商处创建一条 TXT 记录。将 `TXT record name` 复制到 DNS 提供商的 TXT 记录 Name 字段中。将 `Value` 复制到 DNS 提供商的 Content 字段中。点击 `Verify and Finish` 完成该过程。
+    在您的 DNS 提供商处创建一条 TXT 记录。将 **TXT record name** (下例中为 `@`) 复制到 DNS 提供商的 Name 或 Host 字段中。将完整的 **TXT record value** (包括 `clickhouse-verification=` 前缀) 复制到 Value 或 Content 字段中。请使用您自己控制台中显示的值，然后点击 **Verify &amp; finish setup**。
 
     <Note>
       DNS 记录更新并完成验证可能需要几分钟。您可以先离开设置页面，稍后再回来继续完成该过程，无需重新开始。该验证值自首次生成起 48 小时内有效。
@@ -99,13 +101,13 @@ ClickHouse Cloud 支持通过安全断言标记语言 (SAML) 进行单点登录 
 
     <div className="ch-image-lg">
       <Frame>
-        ![验证您的域名](/images/cloud/security/saml-self-serve-5.webp)
+        ![域名验证详情，其中 TXT 记录名称为 @，验证值为占位符](/images/cloud/security/saml-self-serve-5.webp)
       </Frame>
     </div>
   </Step>
 
   <Step title="更新默认角色和会话超时" id="update-defaults">
-    完成 SAML 设置后，您可以设置用户登录时默认分配的角色，并调整会话超时设置。有关可分配系统角色的列表，请参阅 [控制台角色和权限](/zh/products/cloud/reference/security/console-roles)。
+    完成 SAML 设置后，在 **SAML 和 SCIM 设置** 中打开 **默认角色和会话超时**，即可设置用户登录时默认分配的角色，并调整会话超时设置。有关可分配系统角色的列表，请参阅 [控制台角色和权限](/zh/products/cloud/reference/security/console-roles)。
   </Step>
 
   <Step title="配置您的管理员用户" id="configure-your-admin-user">

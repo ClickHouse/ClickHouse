@@ -7,42 +7,42 @@
       "versionId": "0e64a9feddb5aa92bdf847c8eaf3703bc43675980a6337b00f4a92a89b08e09f",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-16T00:21:06.813Z",
+          "updatedAt": "2026-12-16T00:27:32.753Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "zh": {
-          "updatedAt": "2026-12-16T00:21:06.606Z",
+          "updatedAt": "2026-12-16T00:27:32.538Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-16T00:21:06.397Z",
+          "updatedAt": "2026-12-16T00:27:32.321Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "es": {
-          "updatedAt": "2026-12-16T00:21:06.069Z",
+          "updatedAt": "2026-12-16T00:27:31.992Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ru": {
-          "updatedAt": "2026-12-16T00:21:06.503Z",
+          "updatedAt": "2026-12-16T00:27:32.431Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ar": {
-          "updatedAt": "2026-12-16T00:21:06.710Z",
+          "updatedAt": "2026-12-16T00:27:32.650Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ja": {
-          "updatedAt": "2026-12-16T00:21:06.188Z",
+          "updatedAt": "2026-12-16T00:27:32.107Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ko": {
-          "updatedAt": "2026-12-16T00:21:06.291Z",
+          "updatedAt": "2026-12-16T00:27:32.216Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         }
@@ -98668,47 +98668,47 @@
     },
     {
       "fileId": "15ab5422c785698f34c66a96ab907b2b455c286c3e2b383e699b478bd1d4b608",
-      "versionId": "be2f7ec444105839b9cd2106f8b4c1d3003621a198d476f13a3f315d9ecaae2a",
+      "versionId": "ca819c5f40618cf61fcb74ad6886fe6be7f7f6d7d6f70016b632bf5c41acea23",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:10.074Z",
-          "fileName": "es/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "e36e7d184a32a5afa060dc3cdf64f35cd0795e9a0f94aa226d08ef43730eb5ac"
+        "pt-BR": {
+          "updatedAt": "2026-12-16T00:27:36.233Z",
+          "fileName": "pt-BR/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
+          "postProcessHash": "ff924d9b6848c4608b08c27acd3c7354bb09826d02dff4f41f40d0246e05479c"
         },
         "ja": {
-          "updatedAt": "2026-11-17T19:23:10.075Z",
+          "updatedAt": "2026-12-16T00:27:36.234Z",
           "fileName": "ja/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "3c4f4c19d7176c07b890227a30c3c8ed5b5eb64a89ed9b3d6b078fcc835e4eae"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:10.075Z",
-          "fileName": "ko/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "b628fb31dbabb16d9c61eb212c5b07a195e0d8e58545c67e6a7395fc07af7264"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:10.075Z",
-          "fileName": "pt-BR/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "7c9c8086a12da3b5d82f1b186f099d9131e82af7ff03768e3c394a0cb9fb9bde"
-        },
-        "ru": {
-          "updatedAt": "2026-11-17T19:23:10.076Z",
-          "fileName": "ru/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "ae2d4ed55d9782c29ccb9760dd0a8f690a23e67bd4bf2c530d7a05e55f7e8214"
+          "postProcessHash": "9a3f7610e30e0ce22420b51a55d11b1873a126cc4098b8023a281a1477fbabd1"
         },
         "zh": {
-          "updatedAt": "2026-11-17T19:23:10.076Z",
+          "updatedAt": "2026-12-16T00:27:36.234Z",
           "fileName": "zh/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "ee2a6723a7f1065efc9651c280b8f7c84ac376fb809b14da2f0164473409e408"
+          "postProcessHash": "e4225a45e3ad20b44f8adad897eb7d56f4102a5510f865cd3858cede40597f49"
+        },
+        "es": {
+          "updatedAt": "2026-12-16T00:27:36.235Z",
+          "fileName": "es/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
+          "postProcessHash": "c967a35b3e3b7bf8627cb4e7eeedf118f039af4ec5f2891c5aa7b416c248c726"
+        },
+        "ru": {
+          "updatedAt": "2026-12-16T00:27:36.235Z",
+          "fileName": "ru/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
+          "postProcessHash": "49441f555f78e3d233a823dedee9683cd47e0e0fb14b688c08ca59a14e7b9467"
+        },
+        "ko": {
+          "updatedAt": "2026-12-16T00:27:36.235Z",
+          "fileName": "ko/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
+          "postProcessHash": "43c36ab45a1b9ccaf85936e4ea914b0261f15bc64fe553c7786613c07e4b00ce"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:10.076Z",
+          "updatedAt": "2026-12-16T00:27:36.235Z",
           "fileName": "ar/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "748cd2b7aeb0d387ce2d21a67a2a56190d509671b7ee1deb092cc51df33b0afe"
+          "postProcessHash": "6117466ad6b2826b08abe58ae4c3b06791069927cd259d436d6e321881cb5240"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:10.076Z",
+          "updatedAt": "2026-12-16T00:27:36.236Z",
           "fileName": "fr/products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx",
-          "postProcessHash": "6d465334f707d181057e4fcd9a6a5c49f1ff7a34af44f35ea3279d60a3d9d70c"
+          "postProcessHash": "31f09a901b6e5dc37e27f3168fc829e22bc4a11e845722963fc33fe0ddd584f9"
         }
       },
       "fileName": "products/cloud/guides/security/cloud-access-management/saml-sso-setup.mdx"
