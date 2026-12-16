@@ -44,6 +44,10 @@ public:
 
 private:
     MergeTreeReaderStream & getStream(const NameAndTypePair & column) override;
+    /// With a buffer per column, the end of the stripe of `mark`: a buffer bounded at the end of the task would read
+    /// through the data of the other columns between the stripes of its column if the gap is below
+    /// `remote_read_min_bytes_for_seek`, and every column would read the whole part.
+    size_t getRightMarkToRead(size_t mark) override;
     void readGranule(size_t mark, size_t rows_to_read, MutableColumns & res_columns, const std::vector<bool> * columns_mask) override;
     void init();
     /// Whether to read all columns with one buffer for the current `all_mark_ranges`.

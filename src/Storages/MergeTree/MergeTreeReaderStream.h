@@ -271,6 +271,11 @@ protected:
     std::pair<size_t, size_t> estimateMarkRangeBytesOneColumn(const MarkRanges & mark_ranges, size_t column_position);
     std::pair<size_t, size_t> estimateMarkRangeBytesOneColumn(const MarkRanges & mark_ranges, size_t first_column_position, size_t column_position);
     MarkInCompressedFile getStartOfNextStripeMark(size_t row_index, size_t column_position);
+
+public:
+    /// The first granule after `mark` that is in the next stripe (or the number of marks): its first column
+    /// starts after the last column of the granule `mark`. The stripes are common to all columns of the part.
+    size_t getFirstMarkOfNextStripe(size_t mark);
 };
 
 /// Class for reading a single column from file that contains multiple columns

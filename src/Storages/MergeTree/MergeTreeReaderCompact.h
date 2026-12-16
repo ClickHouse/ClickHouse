@@ -76,6 +76,9 @@ protected:
 
     virtual MergeTreeReaderStream & getStream(const NameAndTypePair & column) = 0;
 
+    /// The mark (not included) up to which the streams can read when the granule `mark` is read, see `adjustRightMark`.
+    virtual size_t getRightMarkToRead(size_t /* mark */) { return last_mark_to_read; }
+
     void readPrefix(size_t column_idx, size_t from_mark, MergeTreeReaderStream & stream, ISerialization::SubstreamsDeserializeStatesCache * cache);
 
     void readSubcolumnsPrefixes(size_t from_mark);

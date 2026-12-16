@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/MergeTreeDataPartCompact.h>
 #include <Storages/MergeTree/checkDataPart.h>
 #include <Common/ElapsedTimeProfileEventIncrement.h>
+#include <Common/assert_cast.h>
 #include <Common/iota.h>
 
 #include <algorithm>
@@ -75,6 +76,7 @@ void MergeTreeReaderCompactMultipleBuffers::readGranule(
     /// and it might be not empty inside res_columns (and SubstreamsCache contains the whole columns).
     std::unordered_map<String, ColumnPtr> columns_cache_for_subcolumns;
 
+    const size_t right_mark = getRightMarkToRead(mark);
     for (size_t pos : read_order)
     {
         if (!is_selected(pos))
@@ -85,7 +87,7 @@ void MergeTreeReaderCompactMultipleBuffers::readGranule(
             continue;
 
         auto & stream = *streams[pos];
-        stream.adjustRightMark(last_mark_to_read); /// Must go before seek.
+        stream.adjustRightMark(right_mark); /// Must go before seek.
         stream.seekToMarkAndColumn(mark, has_substream_marks ? columns_substreams.getFirstSubstreamPosition(*column_positions[pos]) : *column_positions[pos]);
 
         auto * cache_for_subcolumns = columns_for_offsets[pos] ? nullptr : &columns_cache_for_subcolumns;
@@ -141,13 +143,14 @@ void MergeTreeReaderCompactMultipleBuffers::prefetchBeginOfRange(Priority priori
         init();
 
         size_t from_mark = all_mark_ranges.front().begin;
+        const size_t right_mark = getRightMarkToRead(from_mark);
         auto prefetch = [&](Stream & stream)
         {
             /// The first position to read is unknown: a prefetch could read data that is not needed.
             if (!stream.first_position)
                 return;
 
-            stream.stream->adjustRightMark(last_mark_to_read);
+            stream.stream->adjustRightMark(right_mark);
             stream.stream->seekToMarkAndColumn(from_mark, *stream.first_position);
             stream.stream->getDataBuffer()->prefetch(priority);
         };
@@ -218,6 +221,18 @@ MergeTreeReaderStream & MergeTreeReaderCompactMultipleBuffers::getStream(const N
         throw Exception(ErrorCodes::LOGICAL_ERROR, "There is no stream for column {} in part {}", column.name, data_part_info_for_read->getDataPartStorage()->getFullPath());
 
     return *it->second;
+}
+
+size_t MergeTreeReaderCompactMultipleBuffers::getRightMarkToRead(size_t mark)
+{
+    /// One buffer for all columns reads the columns of a granule one after another: it is bounded at the end of the task.
+    if (shared_stream || streams_by_position.empty())
+        return last_mark_to_read;
+
+    /// The streams only move forward within a task, and a bound only grows (see `adjustRightMark`), so every stripe
+    /// is read with a separate request that ends at the end of the data of the column in the stripe.
+    auto & stream = assert_cast<MergeTreeReaderStreamMultipleColumns &>(*streams_by_position.begin()->second.stream);
+    return std::min(last_mark_to_read, stream.getFirstMarkOfNextStripe(mark));
 }
 
 bool MergeTreeReaderCompactMultipleBuffers::shouldUseSharedStream()

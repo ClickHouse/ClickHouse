@@ -929,6 +929,19 @@ MarkInCompressedFile MergeTreeReaderStreamMultipleColumns::getStartOfNextStripeM
     return marks_getter->getMark(row_index + 1 - distance, column_position + 1);
 }
 
+size_t MergeTreeReaderStreamMultipleColumns::getFirstMarkOfNextStripe(size_t mark)
+{
+    loadMarks();
+
+    /// Inside a stripe, all granules of the first column precede the granule `mark` of the last column,
+    /// and the granules of the next stripes follow it.
+    const auto last_column_mark = marks_getter->getMark(mark, marks_getter->getNumColumns() - 1);
+    return gallopingPartitionPoint(mark + 1, marks_count, [&](size_t next_mark)
+    {
+        return marks_getter->getMark(next_mark, 0) < last_column_mark;
+    });
+}
+
 size_t MergeTreeReaderStreamOneOfMultipleColumns::getRightOffset(size_t right_mark_non_included)
 {
     return getRightOffsetOneColumn(right_mark_non_included, column_position);

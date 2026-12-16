@@ -387,8 +387,9 @@ void MergeTreeReaderCompact::readSubcolumnsPrefixes(size_t from_mark)
     /// First, call adjustRightMark for each stream before deserialization.
     /// We don't call it during prefixes deserialization because we can get prefixes from cache and
     /// don't call it at all.
+    const size_t right_mark = getRightMarkToRead(from_mark);
     for (auto index : column_to_subcolumns_indexes | std::views::values | std::views::join)
-        getStream(columns_to_read[index]).adjustRightMark(last_mark_to_read);
+        getStream(columns_to_read[index]).adjustRightMark(right_mark);
 
     /// Second, deserialize prefixes of get the from cache.
     auto deserialize = [&]() -> DeserializeBinaryBulkStateMap
