@@ -4,6 +4,21 @@ dictGet('permitted', 'allowed', p)
 dictGet(permitted, 'allowed', p)
 2	2
 0	0
+dictGet(concat('per', 'mitted'), 'allowed', p)
+2	2
+0	0
 currentDatabase() = 'default'
+2	2
+0	0
+current_schema() = 'default'
+2	2
+0	0
+CURRENT_DATABASE = 'default'
+2	2
+0	0
+is_default_database_default(p)
+2	2
+0	0
+((currentDatabase() AS filter_db) = 'default') AND filter_db = 'default'
 2	2
 0	0

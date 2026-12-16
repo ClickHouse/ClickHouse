@@ -511,7 +511,13 @@ ASTPtr parseAdditionalFilterConditionForTable(
                 settings[Setting::max_query_size],
                 settings[Setting::max_parser_depth],
                 settings[Setting::max_parser_backtracks]);
-            qualifyTablesOfAdditionalTableFilter(filter_ast, context);
+            /// The analyzer resolves such a filter relative to the database of the reader (see
+            /// `getContextForAdditionalTableFilter`), but this interpreter cannot, so it must not apply it with another meaning.
+            if (context->getDatabaseOfAdditionalTableFilters() != context->getCurrentDatabase())
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+                    "Cannot apply `additional_table_filters` to the table {} read on behalf of a query with another current "
+                    "database, as the default expression of a column (`x IN table`) does, with the old analyzer",
+                    backQuoteIfNeed(target.database) + "." + backQuoteIfNeed(target.table));
             return filter_ast;
         }
     }

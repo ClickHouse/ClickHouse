@@ -1274,7 +1274,6 @@ void parseAdditionalFilterAstIfNeeded(const StoragePtr & storage,
                 settings[Setting::max_query_size],
                 settings[Setting::max_parser_depth],
                 settings[Setting::max_parser_backtracks]);
-            qualifyTablesOfAdditionalTableFilter(table_expression_query_info.additional_filter_ast, query_context);
             return;
         }
     }
@@ -1382,8 +1381,14 @@ std::optional<FilterDAGInfo> buildAdditionalFiltersIfNeeded(
     if (!additional_filter_ast)
         return {};
 
-    auto filter_info = buildFilterInfo(
-        additional_filter_ast, table_expression_query_info.table_expression, planner_context, {}, /*check_access_rights=*/ true);
+    /// The filter refers to the database of the reader, see `getContextForAdditionalTableFilter`.
+    auto filter_query_tree = buildFilterQueryTree(
+        additional_filter_ast,
+        table_expression_query_info.table_expression,
+        getContextForAdditionalTableFilter(planner_context->getQueryContext()),
+        planner_context->isViewSourceInSubqueries(),
+        /*check_access_rights=*/ true);
+    auto filter_info = buildFilterInfo(std::move(filter_query_tree), table_expression_query_info.table_expression, planner_context, {});
     if (prewhere_info)
     {
         for (const auto * input : filter_info.actions.getInputs())
@@ -2907,6 +2912,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                             /// unaliased views, but a hard error for aliased ones).
                             if (auto & additional_filter_ast = table_expression_query_info.additional_filter_ast; additional_filter_ast)
                             {
+                                /// The filter is shipped to the shards inside the query.
+                                checkAdditionalTableFiltersCanBeSentToRemote(query_context);
                                 auto filter_query_tree = buildFilterQueryTree(
                                     additional_filter_ast,
                                     table_expression_query_info.table_expression,

@@ -119,11 +119,16 @@ NameSet checkAccessRights(
     const Names & column_names,
     const ContextPtr & query_context);
 
-/// A filter of `additional_table_filters` names tables relative to `Context::getDatabaseOfAdditionalTableFilters`, which
-/// differs from the current database of `context` when a default of a table reads other tables (`DEFAULT x IN table`)
-/// on behalf of a reader in another database. Qualify the tables that the filter reads with that database, so that the
-/// filter means the same as for the reader, while the default itself is resolved in the database of its table.
-void qualifyTablesOfAdditionalTableFilter(ASTPtr & filter, const ContextPtr & context);
+/// A filter of `additional_table_filters` names tables, dictionaries and the current database relative to
+/// `Context::getDatabaseOfAdditionalTableFilters`, which differs from the current database of `context` when a default
+/// of a table reads other tables (`DEFAULT x IN table`) on behalf of a reader in another database. Return the context
+/// to analyze such a filter with, so that the filter means the same as for the reader, while the default itself is
+/// resolved in the database of its table.
+ContextPtr getContextForAdditionalTableFilter(const ContextPtr & context);
+
+/// Throw `NOT_IMPLEMENTED` if `context` has `additional_table_filters` that refer to a database other than its current
+/// one (see `getContextForAdditionalTableFilter`): a remote server would interpret them relative to the wrong database.
+void checkAdditionalTableFiltersCanBeSentToRemote(const ContextPtr & context);
 
 /// Build and resolve a filter against the table expression; `check_access_rights` checks column-level SELECT for the columns it reads.
 /// `view_source_in_subqueries`: see `SelectQueryOptions`.

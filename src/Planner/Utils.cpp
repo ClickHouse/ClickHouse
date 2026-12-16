@@ -27,8 +27,8 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageDummy.h>
 
+#include <Common/quoteString.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/ExpressionContainsColumnMatcher.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Parsers/ASTFunction.h>
@@ -69,6 +69,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsMap additional_table_filters;
     extern const SettingsString additional_result_filter;
     extern const SettingsBool analyzer_compatibility_apply_final_to_all_joined_tables;
     extern const SettingsUInt64 max_bytes_to_read;
@@ -96,6 +97,7 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
     extern const int BAD_ARGUMENTS;
     extern const int LIMIT_EXCEEDED;
+    extern const int NOT_IMPLEMENTED;
     extern const int LOGICAL_ERROR;
     extern const int UNION_ALL_RESULT_STRUCTURES_MISMATCH;
     extern const int INTERSECT_OR_EXCEPT_RESULT_STRUCTURES_MISMATCH;
@@ -745,18 +747,36 @@ static void checkAccessRightsForFilter(const QueryTreeNodePtr & filter_query_tre
     checkAccessRights(storage, storage_id, storage_snapshot, Names(column_names.begin(), column_names.end()), query_context);
 }
 
-void qualifyTablesOfAdditionalTableFilter(ASTPtr & filter, const ContextPtr & context)
+ContextPtr getContextForAdditionalTableFilter(const ContextPtr & context)
 {
+    const String database = context->getDatabaseOfAdditionalTableFilters();
+    if (database == context->getCurrentDatabase())
+        return context;
+
+    /// Everything that the filter resolves against the current database - the tables of its subqueries, the
+    /// dictionaries of `dictGet`, `currentDatabase` in any spelling, including inside a SQL UDF or a computed
+    /// argument - must mean the same as for the reader. So the filter is analyzed with the database of the reader
+    /// as the current one, rather than rewritten, which could not see through all of these.
+    auto filter_context = Context::createCopy(context);
+    filter_context->setCurrentDatabaseUnchecked(database);
+    return filter_context;
+}
+
+void checkAdditionalTableFiltersCanBeSentToRemote(const ContextPtr & context)
+{
+    if (context->getSettingsRef()[Setting::additional_table_filters].value.empty())
+        return;
+
     const String database = context->getDatabaseOfAdditionalTableFilters();
     if (database == context->getCurrentDatabase())
         return;
 
-    AddDefaultDatabaseVisitor visitor(context, database);
-    /// The filter is evaluated in `context`, so the names that it resolves against the current database at evaluation
-    /// time - the dictionaries of `dictGet` and `currentDatabase` - must also be bound to the database of the reader.
-    visitor.qualifyDictionariesWithDatabaseName();
-    visitor.substituteCurrentDatabase(filter);
-    visitor.visit(filter);
+    /// A remote server would interpret the filters relative to the current database of `context`, not relative to
+    /// the database of the reader, and so could apply them to other tables or with another meaning.
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED,
+        "Cannot send `additional_table_filters` to a remote server while reading a table on behalf of a query with "
+        "another current database ({}), as the default expression of a column (`x IN table`) does",
+        backQuoteIfNeed(database));
 }
 
 QueryTreeNodePtr buildFilterQueryTree(ASTPtr filter_expression,

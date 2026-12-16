@@ -135,23 +135,6 @@ public:
             substituteDatabaseInTableFunctions(*child);
     }
 
-    /// Resolve an unqualified dictionary name of `dictGet` and similar functions against `database_name` rather than
-    /// against the current database of `context`.
-    void qualifyDictionariesWithDatabaseName() { qualify_dictionaries_with_database_name = true; }
-
-    /// Replace every `currentDatabase` (and its aliases) in the subtree `ast`, including `ast` itself, with a literal of `database_name`.
-    void substituteCurrentDatabase(ASTPtr & ast) const
-    {
-        if (const auto * function = ast->as<ASTFunction>(); function && isCurrentDatabaseFunction(*function))
-        {
-            ast = make_intrusive<ASTLiteral>(database_name);
-            return;
-        }
-
-        for (auto & child : ast->children)
-            substituteCurrentDatabase(child, *ast);
-    }
-
 private:
 
     ContextPtr context;
@@ -173,7 +156,6 @@ private:
 
     bool only_replace_current_database_function = false;
     bool only_replace_in_join = false;
-    bool qualify_dictionaries_with_database_name = false;
 
     void visit(ASTSelectWithUnionQuery & select, ASTPtr &) const
     {
@@ -472,17 +454,6 @@ private:
         ast = qualified_identifier;
     }
 
-    QualifiedTableName qualifyDictionaryName(const String & dictionary_name) const
-    {
-        const auto & loader = context->getExternalDictionariesLoader();
-        if (!qualify_dictionaries_with_database_name)
-            return loader.qualifyDictionaryNameWithDatabase(dictionary_name, context);
-
-        auto qualified_name = loader.qualifyDictionaryNameWithDatabase(dictionary_name, database_name);
-        context->addDistributedPlanLocalObject(DistributedPlanLocalObject::Kind::Dictionary, qualified_name.getFullName());
-        return qualified_name;
-    }
-
     void visit(ASTFunction & function, ASTPtr &) const
     {
         bool is_operator_in = functionIsInOrGlobalInOperator(function.name);
@@ -507,7 +478,7 @@ private:
                             if (identifier->isParam())
                                 continue;
 
-                            auto qualified_dictionary_name = qualifyDictionaryName(identifier->name());
+                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(identifier->name(), context);
                             child->children[i] = make_intrusive<ASTIdentifier>(qualified_dictionary_name.getParts());
                         }
                         else if (auto * literal = child->children[i]->as<ASTLiteral>())
@@ -518,7 +489,7 @@ private:
                                 continue;
 
                             auto dictionary_name = literal_value.safeGet<String>();
-                            auto qualified_dictionary_name = qualifyDictionaryName(dictionary_name);
+                            auto qualified_dictionary_name = context->getExternalDictionariesLoader().qualifyDictionaryNameWithDatabase(dictionary_name, context);
                             literal_value = qualified_dictionary_name.getFullName();
                         }
                     }

@@ -36,6 +36,9 @@
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 #include <Common/SettingsChanges.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Parsers/ASTFunction.h>
+#include <Storages/extractKeyExpressionList.h>
 
 
 namespace DB
@@ -454,11 +457,48 @@ static void keepReaderSettingsConstraints(Settings & default_expressions_setting
     }
 }
 
+/// Whether the expression may read a table: `x IN table`, a subquery, or a SQL UDF that may contain one of them.
+static bool defaultExpressionMayReadTables(const IAST & ast)
+{
+    if (const auto * function = ast.as<ASTFunction>(); function && UserDefinedSQLFunctionFactory::instance().has(function->name))
+        return true;
+
+    for (const auto & child : ast.children)
+        if (defaultExpressionMayReadTables(*child))
+            return true;
+    return false;
+}
+
+bool IMergeTreeReader::evaluatesDefaultsOnBehalfOfReader() const
+{
+    if (!settings.read_context)
+        return false;
+
+    /// Evaluating the defaults on behalf of the reading query copies and combines the settings of two contexts
+    /// for every block, so it is done only for the tables with a default that may read a table.
+    if (!defaults_may_read_tables)
+    {
+        auto may_read_tables = [](const ColumnDescription & column)
+        {
+            const auto & expression = column.default_desc.expression;
+            return expression && (expressionContainsSubqueries(*expression) || defaultExpressionMayReadTables(*expression));
+        };
+        defaults_may_read_tables = std::ranges::any_of(storage_snapshot->metadata->getColumns(), may_read_tables)
+            || std::ranges::any_of(storage_snapshot->metadata->virtuals, may_read_tables);
+    }
+    return *defaults_may_read_tables;
+}
+
+DefaultExpressionsSets * IMergeTreeReader::getDefaultExpressionsSets() const
+{
+    return evaluatesDefaultsOnBehalfOfReader() ? settings.default_expressions_sets.get() : nullptr;
+}
+
 ContextPtr IMergeTreeReader::createContextForDefaultExpressions() const
 {
     auto storage_context = data_part_info_for_read->getContext();
     ContextMutablePtr context_copy;
-    if (settings.read_context)
+    if (evaluatesDefaultsOnBehalfOfReader())
     {
         /// A default may read other tables, as in `DEFAULT x IN table`. Do that on behalf of the query
         /// that reads the part: with the privileges and the row policies of its user, and with its query
@@ -556,8 +596,8 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             context_copy,
             /*save_unneeded_columns=*/ true,
             /*null_as_default=*/ false,
-            /*allow_reading_tables=*/ settings.read_context != nullptr,
-            settings.default_expressions_sets.get(),
+            /*allow_reading_tables=*/ evaluatesDefaultsOnBehalfOfReader(),
+            getDefaultExpressionsSets(),
             /*enable_experimental_settings=*/ true);
 
         if (dag)
@@ -1231,8 +1271,8 @@ void IMergeTreeReader::performRequiredConversions(Columns & res_columns) const
             createContextForDefaultExpressions(),
             storage_snapshot->metadata->getColumns().getDefaults(),
             /*forbid_default_defaults=*/ false,
-            /*allow_reading_tables=*/ settings.read_context != nullptr,
-            settings.default_expressions_sets.get(),
+            /*allow_reading_tables=*/ evaluatesDefaultsOnBehalfOfReader(),
+            getDefaultExpressionsSets(),
             /*enable_experimental_settings=*/ true);
 
         /// Move columns from block.
