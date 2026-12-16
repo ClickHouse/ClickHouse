@@ -21,6 +21,21 @@ BAD_ARGUMENTS
 BAD_ARGUMENTS
 It does not let duplicate entries:
 BAD_ARGUMENTS
+BAD_ARGUMENTS
+2
+It does not allow the headers that control the framing or the connection:
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+2
+BAD_ARGUMENTS
+BAD_ARGUMENTS
 An invalid header rejects the query before it runs:
 BAD_ARGUMENTS
 BAD_ARGUMENTS

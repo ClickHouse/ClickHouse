@@ -28,6 +28,18 @@ ${CLICKHOUSE_CURL} -sS --globoff -v "http://localhost:8123/" -d "SELECT 1 SETTIN
 
 echo "It does not let duplicate entries:"
 ${CLICKHOUSE_CURL} -sS --globoff -v "http://localhost:8123/" -d "SELECT 1 SETTINGS http_response_headers = \$\${'a':'b','a':'c'}\$\$" 2>&1 | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_headers = \$\${'X-A':'1','x-a':'2'}\$\$" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_headers = \$\${'X-A':'1','X-B':'2'}\$\$" | grep -i -c -E '^X-(A|B):'
+
+echo "It does not allow the headers that control the framing or the connection:"
+for header in "'Content-Length':'0'" "'Transfer-Encoding':'identity'" "'Connection':'close'" "'Keep-Alive':'timeout=1'" "'Upgrade':'h2c'" "'Trailer':'X-T'" "'content-length':'0'" "'TRANSFER-ENCODING':'identity'"; do
+    ${CLICKHOUSE_CURL} -sS --max-time 10 "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_headers = \$\${${header}}\$\$" | grep -o -F 'BAD_ARGUMENTS'
+done
+${CLICKHOUSE_CURL} -sS --max-time 10 -G "${CLICKHOUSE_URL}" --data-urlencode "http_response_headers={'Content-Length':'0'}" --data-urlencode "query=SELECT 1" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS -D - -o /dev/null "${CLICKHOUSE_URL}" -d "SELECT 1 SETTINGS http_response_headers = \$\${'X-Connection':'1','Content-Length-Hint':'2'}\$\$" | grep -i -c -E '^(X-Connection|Content-Length-Hint):'
+framing_session="${CLICKHOUSE_URL}&session_id=${CLICKHOUSE_DATABASE}_03277_framing"
+${CLICKHOUSE_CURL} -sS --max-time 10 "${framing_session}" -d "SET http_response_headers = \$\${'Connection':'close'}\$\$" | grep -o -F 'BAD_ARGUMENTS'
+${CLICKHOUSE_CURL} -sS "${framing_session}" -d "SET http_response_headers = \$\${'X-A':'1','x-a':'2'}\$\$" | grep -o -F 'BAD_ARGUMENTS'
 
 echo "An invalid header rejects the query before it runs:"
 ${CLICKHOUSE_CLIENT} -q "CREATE TABLE t_03277 (x UInt8) ENGINE = MergeTree ORDER BY x"

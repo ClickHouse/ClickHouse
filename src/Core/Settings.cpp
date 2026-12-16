@@ -3246,6 +3246,8 @@ Headers that are set by the server by default and not overridden by this setting
 The setting allows you to set a header to a constant value. Currently there is no way to set a header to a dynamically calculated value.
 
 Neither names nor values can contain ASCII control characters.
+Since version 27.1, the setting cannot set the headers that control the framing of the response or the connection: `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade` and `Trailer`.
+Header names are case-insensitive, so names that differ only in case are duplicates.
 
 If you implement a UI application which allows users to modify settings but at the same time makes decisions based on the returned headers, it is recommended to restrict this setting to readonly.
 

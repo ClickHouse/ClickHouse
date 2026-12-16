@@ -5,6 +5,7 @@
 #include <Common/ThreadGroupSwitcher.h>
 #include <Common/Logger.h>
 #include <Common/saturatedDuration.h>
+#include <Common/HTTPFieldLess.h>
 #include <Common/StringUtils.h>
 #include <Common/logger_useful.h>
 #include <Common/Exception.h>
@@ -146,6 +147,7 @@
 #include <memory>
 #include <mutex>
 #include <random>
+#include <set>
 
 #include <boost/algorithm/string/predicate.hpp>
 
@@ -2692,6 +2694,10 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
         return false;
     };
 
+    static const std::set<std::string_view, HTTPFieldLess> framing_or_connection_headers
+        = {"Content-Length", "Transfer-Encoding", "Connection", "Keep-Alive", "Upgrade", "Trailer"};
+    std::set<String, HTTPFieldLess> names;
+
     for (const auto & key_value : additional_http_headers)
     {
         if (key_value.getType() != Field::Types::Tuple
@@ -2710,11 +2716,16 @@ bool fillHTTPResponseHeaders(const Map & additional_http_headers, QueryResultDet
         if (key.empty() || !std::all_of(key.begin(), key.end(), isHTTPTokenChar))
             return error("The keys of the `http_response_headers` setting must be valid HTTP header names");
 
+        if (framing_or_connection_headers.contains(key))
+            return error("The keys of the `http_response_headers` setting cannot be headers that control the framing of the response "
+                         "or the connection: `Content-Length`, `Transfer-Encoding`, `Connection`, `Keep-Alive`, `Upgrade` or `Trailer`");
+
         if (std::any_of(value.begin(), value.end(), isControlOrDeleteASCII))
             return error("The values of the `http_response_headers` setting cannot contain ASCII control characters");
 
-        if (!result_details.additional_headers.emplace(key, value).second)
+        if (!names.insert(key).second)
             return error("There are duplicate entries in the `http_response_headers` setting");
+        result_details.additional_headers.emplace(key, value);
     }
     return true;
 }
