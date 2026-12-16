@@ -39,8 +39,8 @@ ATTACH TABLE t_variant_partition_time;
 
 SELECT count() FROM t_variant_partition_time;
 SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 't_variant_partition_time';
-SELECT min_date, max_date, min_time, max_time FROM system.parts
-WHERE database = currentDatabase() AND table = 't_variant_partition_time' AND active FORMAT Null;
+SELECT min_date, max_date, toUnixTimestamp(min_time), toUnixTimestamp(max_time) FROM system.parts
+WHERE database = currentDatabase() AND table = 't_variant_partition_time' AND active ORDER BY name;
 
 DROP TABLE t_variant_partition_time;
 
@@ -57,7 +57,7 @@ ATTACH TABLE t_variant_partition_date;
 
 SELECT count() FROM t_variant_partition_date;
 SELECT count() FROM system.detached_parts WHERE database = currentDatabase() AND table = 't_variant_partition_date';
-SELECT min_date, max_date, min_time, max_time FROM system.parts
-WHERE database = currentDatabase() AND table = 't_variant_partition_date' AND active FORMAT Null;
+SELECT min_date, max_date, toUnixTimestamp(min_time), toUnixTimestamp(max_time) FROM system.parts
+WHERE database = currentDatabase() AND table = 't_variant_partition_date' AND active ORDER BY name;
 
 DROP TABLE t_variant_partition_date;
