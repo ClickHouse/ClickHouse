@@ -249,6 +249,14 @@ find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 \
     -o -name kafka_a.sql -o -name kafka_b.sql -o -name kafka_c_renamed.sql \) \
     -exec sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh {} \; ||:
 
+# The previous release's copy of `05564_custom_disk_source_grant` leaves `t_05564_n_src`, whose `storage_policy` names the
+# policy of a disk that another table of the test defines inline. A starting server resolves that name while it reads the
+# metadata, possibly before it has created the disk, and then cannot start (`UNKNOWN_POLICY`), so mark every table that
+# names the policy detached permanently, except in a `Replicated` database as above. Removable once the previous release's
+# copy of the test keeps its tables in a `Memory` database (https://github.com/ClickHouse/ClickHouse/pull/139198).
+find -L /var/lib/clickhouse/metadata -mindepth 2 -maxdepth 2 -name '*.sql' -exec grep -lsZ "'__05564_r_" {} + \
+    | xargs -0r -n1 sh -c 'grep -qs "^ENGINE = Replicated(" "${1%/*}.sql" || touch "$1.detached"' sh ||:
+
 detached_objects=unknown
 if database_metadata_files=$(find /var/lib/clickhouse/metadata -maxdepth 1 -name '*.sql' -printf '%f ' 2> /test_output/detached_objects_error.txt)
 then
