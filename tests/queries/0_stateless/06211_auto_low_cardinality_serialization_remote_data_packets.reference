@@ -1,0 +1,11 @@
+s	LowCardinality
+remote
+1000	10
+distributed foreground
+1000	10
+distributed background
+1000	10
+global in
+1000
+scalar
+100
