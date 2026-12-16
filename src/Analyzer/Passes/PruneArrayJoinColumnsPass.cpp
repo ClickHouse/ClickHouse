@@ -5,6 +5,7 @@
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
+#include <Analyzer/Utils.h>
 
 #include <Core/Settings.h>
 
@@ -71,7 +72,8 @@ struct ExpressionUsage
 
 struct ArrayJoinUsage
 {
-    ArrayJoinNode * array_join_node = nullptr;
+    /// owned: pruning one node can free a subquery that has other collected nodes
+    std::shared_ptr<ArrayJoinNode> array_join_node;
 
     /// Keyed by the ARRAY JOIN column name.
     std::unordered_map<std::string, ExpressionUsage> expressions;
@@ -128,7 +130,7 @@ public:
             return;
 
         ArrayJoinUsage usage;
-        usage.array_join_node = array_join_node;
+        usage.array_join_node = std::static_pointer_cast<ArrayJoinNode>(node);
 
         for (const auto & join_expr : array_join_node->getJoinExpressions().getNodes())
         {
@@ -137,9 +139,12 @@ public:
                 continue;
 
             ExpressionUsage expr_usage;
+            /// arrayJoin multiplies rows even when its result is unused
+            expr_usage.fully_used = hasFunctionNode(column_node->getExpression(), "arrayJoin");
 
             auto * function_node = column_node->getExpression()->as<FunctionNode>();
-            if (function_node && function_node->getFunctionName() == "nested")
+            /// names of several dimensions give an array of tuples: no element to prune
+            if (function_node && function_node->getFunctionName() == "nested" && isTuple(column_node->getColumnType()))
             {
                 const auto & args = function_node->getArguments().getNodes();
                 if (args.size() >= 2)
