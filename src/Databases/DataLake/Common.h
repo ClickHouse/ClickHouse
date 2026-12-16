@@ -29,7 +29,8 @@ std::pair<std::string, std::string> parseTableName(const std::string & name);
 
 std::optional<std::pair<std::string, std::string>> tryParseTableName(const std::string & name);
 
-/// Rewrites the table arguments `url, user, password` of a database with `DB::addS3CredentialArguments` when the short form misreads them.
+/// Rewrites the S3 table arguments `url, user, password[, session_token]` of a database with `DB::addS3CredentialArguments`,
+/// which writes the form that reads them as credentials.
 void rewriteS3CredentialArguments(DB::ASTs & engine_args);
 
 }

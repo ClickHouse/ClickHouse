@@ -14,7 +14,6 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 
-#include <IO/CompressionMethod.h>
 #include <Parsers/ASTLiteral.h>
 
 #include <Storages/ObjectStorage/DataLakes/Iceberg/Constant.h>
@@ -252,27 +251,30 @@ std::pair<std::string, std::string> parseTableName(const std::string & name)
 
 void rewriteS3CredentialArguments(DB::ASTs & engine_args)
 {
-    if (engine_args.size() != 3)
+    if (engine_args.size() != 3 && engine_args.size() != 4)
         return;
-    const auto * user = engine_args[1]->as<DB::ASTLiteral>();
-    const auto * password = engine_args[2]->as<DB::ASTLiteral>();
-    if (!user || !password || user->value.getType() != DB::Field::Types::String || password->value.getType() != DB::Field::Types::String)
-        return;
-    String access_key_id = user->value.safeGet<String>();
-    String secret_access_key = password->value.safeGet<String>();
+    DB::Strings values;
+    for (size_t i = 1; i < engine_args.size(); ++i)
+    {
+        const auto * literal = engine_args[i]->as<DB::ASTLiteral>();
+        if (!literal || literal->value.getType() != DB::Field::Types::String)
+            return;
+        values.push_back(literal->value.safeGet<String>());
+    }
 
-    /// The S3 arguments read `'NOSIGN', format` and `format, compression_method` as such, and these keep working.
-    /// Anything else after `NOSIGN` or a format was meant as the password, which the short form would show.
-    bool keeps_its_meaning;
-    if (DB::isS3NoSignArgument(access_key_id))
-        keeps_its_meaning = DB::isS3FormatArgument(secret_access_key);
+    /// The database takes `user, password[, session_token]`. The S3 arguments read `format, compression_method` and
+    /// `'NOSIGN', format[, compression_method]`, so these lose the credentials and show the password as a format.
+    bool is_misread;
+    if (DB::isS3NoSignArgument(values[0]))
+        is_misread = !DB::isS3FormatArgument(values[1]);
     else
-        keeps_its_meaning = !DB::isS3FormatArgument(access_key_id) || DB::isKnownCompressionMethodHint(secret_access_key);
-    if (keeps_its_meaning)
+        is_misread = values.size() == 2 && DB::isS3FormatArgument(values[0]);
+    if (!is_misread)
         return;
 
     engine_args.resize(1);
-    DB::addS3CredentialArguments(engine_args, access_key_id, secret_access_key, /* session_token= */ "", /* with_structure= */ false);
+    DB::addS3CredentialArguments(
+        engine_args, values[0], values[1], values.size() == 3 ? values[2] : "", /* with_structure= */ false);
 }
 
 }

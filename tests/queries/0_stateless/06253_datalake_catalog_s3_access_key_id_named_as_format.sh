@@ -93,12 +93,15 @@ function check()
         SELECT * FROM lake.\`ns.t\`" 2>&1)
     grep -oE "^ENGINE = .*" <<< "$output" | sed "s/127.0.0.1:${PORT}/127.0.0.1:<port>/"
     echo "secret shown: $(grep -c "$SECRET" <<< "$output")"
-    echo "access key ids: $(sed -E '/^(Parquet|key_id|<unsigned>)$/!s/.*/<other>/' "$REQUESTS" | sort -u | tr '\n' ' ')"
+    echo "access key ids: $(sed -E '/^(Parquet|key_id|NOSIGN|<unsigned>)$/!s/.*/<other>/' "$REQUESTS" | sort -u | tr '\n' ' ')"
 }
 
 check "a format name as the user" ", 'Parquet', '${SECRET}'" ""
 check "an ordinary user" ", 'key_id', '${SECRET}'" ""
 check "an unsigned format, which is not a credential" ", 'NOSIGN', 'Parquet'" ""
+check "a format name as the user and a compression method as the password" ", 'Parquet', 'gzip'" ""
+check "NOSIGN as the user with a session token" ", 'NOSIGN', '${SECRET}', 'auto'" ""
+check "named arguments" ", 'access_key_id' = 'key_id', 'secret_access_key' = '${SECRET}'" ""
 check "a format name in the settings" "" ", aws_access_key_id = 'Parquet', aws_secret_access_key = '${SECRET}'"
 
 # The tables of an `S3` database get the credentials the same way.
@@ -108,4 +111,4 @@ output=$($CLICKHOUSE_LOCAL -m -q "
     CREATE DATABASE s3_db ENGINE = S3('http://127.0.0.1:${PORT}/bucket/', 'Parquet', '${SECRET}');
     SELECT * FROM s3_db.\`file.csv\`" 2>&1)
 echo "secret shown: $(grep -c "$SECRET" <<< "$output")"
-echo "access key ids: $(sed -E '/^(Parquet|key_id|<unsigned>)$/!s/.*/<other>/' "$REQUESTS" | sort -u | tr '\n' ' ')"
+echo "access key ids: $(sed -E '/^(Parquet|key_id|NOSIGN|<unsigned>)$/!s/.*/<other>/' "$REQUESTS" | sort -u | tr '\n' ' ')"

@@ -189,6 +189,14 @@ namespace FailPoints
 namespace
 {
 
+/// The tables of other storages take other positional arguments. A table of unknown storage is not read, so it may be
+/// shown with the S3 ones.
+bool isNonS3StorageType(DatabaseDataLakeStorageType storage_type)
+{
+    return storage_type == DatabaseDataLakeStorageType::Azure || storage_type == DatabaseDataLakeStorageType::Local
+        || storage_type == DatabaseDataLakeStorageType::HDFS;
+}
+
 /// The checks of the catalog definition that need no connection, so they also run where building the catalog is deferred.
 void throwIfCatalogDefinitionInvalid(const DatabaseDataLakeSettings & settings)
 {
@@ -971,7 +979,6 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
     ASTStorage * storage = table_engine_definition_ast->as<ASTStorage>();
     if (storage->engine->arguments)
         result.args = storage->engine->arguments->children;
-    DataLake::rewriteS3CredentialArguments(result.args);
 
     if (table_metadata.hasLocation())
     {
@@ -995,6 +1002,8 @@ DatabaseDataLake::TableEngineArgs DatabaseDataLake::buildTableEngineArgs(
         if (table_metadata.hasLocation() || !lightweight)
             result.storage_type = table_metadata.getStorageType();
     }
+    if (!isNonS3StorageType(result.storage_type))
+        DataLake::rewriteS3CredentialArguments(result.args);
 
     /// Only one arg means the user gave no credentials in CREATE DATABASE. Find them elsewhere.
     if (result.args.size() == 1)
@@ -2253,7 +2262,9 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
             storage_engine_arguments->children.emplace_back();
 
         storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
-        DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
+        const auto catalog_storage_type = catalog->getStorageType();
+        if (!isNonS3StorageType(catalog_storage_type ? *catalog_storage_type : table_metadata.getStorageType()))
+            DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
     }
     else
     {
@@ -2400,10 +2411,13 @@ void registerDatabaseDataLake(DatabaseFactory & factory)
         {
             engine_func->arguments = make_intrusive<ASTExpressionList>();
         }
-        /// The tables read the evaluated arguments, so that a credential cannot read differently in a later query.
-        engine_func->arguments->children.clear();
-        for (const auto & engine_arg : engine_args)
-            engine_func->arguments->children.push_back(engine_arg->clone());
+        /// The tables read the evaluated positional arguments, so that a credential cannot read differently in a later query.
+        for (size_t i = 0; i < engine_args.size() && i < engine_func->arguments->children.size(); ++i)
+        {
+            const auto * function = engine_func->arguments->children[i]->as<ASTFunction>();
+            if (!function || function->name != "equals")
+                engine_func->arguments->children[i] = engine_args[i]->clone();
+        }
 
         switch (catalog_type)
         {
