@@ -1,10 +1,10 @@
 ---
 slug: /integrations/dory
 sidebarTitle: 'Dory'
-description: 'Connect Dory to ClickHouse Cloud or a self-hosted server, query the New York taxi dataset, and inspect query performance in Monitoring.'
+description: 'Connect Dory to ClickHouse Cloud or a self-hosted server, chart SQL results, monitor queries, and review user and role privileges.'
 title: 'Connect Dory to ClickHouse'
 doc_type: 'guide'
-keywords: ['Dory', 'SQL client', 'SQL Console', 'monitoring', 'query log']
+keywords: ['Dory', 'SQL client', 'SQL Console', 'charts', 'monitoring', 'query log', 'privileges', 'roles']
 integration:
   - support_level: 'community'
   - category: 'sql_client'
@@ -14,9 +14,10 @@ import { CommunityMaintainedBadge } from "/snippets/components/CommunityMaintain
 
 <CommunityMaintainedBadge/>
 
-[Dory](https://github.com/dorylab/dory) is a desktop and self-hosted web SQL client. This guide
-shows how to find the ten busiest pickup neighborhoods in New York City and check how many rows
-ClickHouse read to produce those ten results.
+[Dory](https://github.com/dorylab/dory) is a SQL client available as a desktop app and a
+self-hosted web app. Use the New York taxi dataset to find the busiest pickup neighborhoods,
+chart fares and trip counts, and check how many rows ClickHouse read. You can also trace a
+user's access to a table through their ClickHouse roles.
 
 ## Before you begin {#before-you-begin}
 
@@ -124,9 +125,75 @@ The query excludes trips without a pickup neighborhood. With the three sample fi
 </Frame>
 </div>
 
-To compare fares, switch from **Table** to **Charts**. Choose **Bar**, set **X** to
-`neighborhood`, and choose `avg_fare_usd` → **Avg** for **Y**. Among these ten neighborhoods,
-`Airport` has the highest average fare at $39.23.
+## Chart results in SQL Console {#chart-results-in-sql-console}
+
+**Table** and **Charts** use the same query result. You can change the chart without rerunning
+the SQL. The previous query returned ten neighborhoods, so the chart compares only those ten.
+
+### Compare average fares with a bar chart {#compare-average-fares}
+
+1. In the result pane, switch from **Table** to **Charts**.
+2. Set **Chart** to **Bar** and **X** to `neighborhood`. Leave **Group** set to **None**.
+3. For **Y**, select `avg_fare_usd`, then **Avg**. Each neighborhood has one result row,
+   so each bar shows the average fare that ClickHouse calculated for that neighborhood.
+4. To display fares in dollars, open **More chart actions** (⋮) → **Edit chart**. Expand
+   **More**, enter `$` in **Prefix / currency**, set **Decimal places** to `2`, and select **Save**.
+
+Hover over the tallest bar. Among the ten busiest pickup neighborhoods, `Airport` has the
+highest average fare ($39.23), even though it ranks sixth by trip count.
+
+<div className="ch-image-lg">
+<Frame>
+
+![Dory Charts showing average fares by pickup neighborhood, with Airport near $40 and the other nine neighborhoods between $10 and $13](/images/integrations/sql-clients/dory-chart-fares.png)
+
+</Frame>
+</div>
+
+### Compare payment methods by hour {#compare-payment-methods-by-hour}
+
+Open a new SQL Console tab with **+** and run this query. It counts trips paid for in cash
+or by credit card, combining pickups at the same hour across all dates in the sample.
+
+```sql
+SELECT
+    toHour(pickup_datetime) AS pickup_hour,
+    if(payment_type = 'CSH', 'Cash', 'Credit card') AS payment,
+    count() AS trips
+FROM nyc_taxi.trips_small
+WHERE payment_type IN ('CSH', 'CRE')
+GROUP BY pickup_hour, payment
+ORDER BY pickup_hour, payment
+```
+
+Check that **Table** has 48 rows, one for each combination of hour and payment method.
+In **Charts**, choose **Line** and configure the three fields.
+
+| Field | Selection | What it shows |
+|---|---|---|
+| **X** | `pickup_hour` | Hours from 0 to 23 |
+| **Y** | `trips` → **Sum** | The number of trips ClickHouse counted |
+| **Group** | `payment` | A separate line for each payment method |
+
+Hover over hour `19` to compare the two series. The sample has 117,021 cash trips and
+67,011 credit card trips that started between 19:00 and 20:00.
+
+<div className="ch-image-lg">
+<Frame>
+
+![Dory SQL Console with the hourly pickup query and a line chart showing cash and credit card trip counts at hour 19](/images/integrations/sql-clients/dory-chart-trips.png)
+
+</Frame>
+</div>
+
+<Tip>
+If every point has a value of one, check **Y**. Choosing **Count** gives the number of
+result rows per hour and payment method. Choose `trips` → **Sum** to plot the trip counts.
+</Tip>
+
+To label the axes, open **More chart actions** → **Edit chart** → **More**. Set
+**X-axis label** and **Y-axis label**, then select **Save**. To export either chart,
+select **More chart actions** → **Download** and choose **PNG**, **SVG**, or **Copy PNG**.
 
 ## Monitor query performance {#monitor-query-performance}
 
@@ -163,6 +230,84 @@ applies after aggregation and sorting, so it only limits the result set in this 
 </Frame>
 </div>
 
+## Review users and roles in Privileges {#review-users-and-roles}
+
+If a query fails with `ACCESS_DENIED`, check the **User** in **Monitoring** → **Query Logs**.
+Open **Privileges** on the same data source to inspect that ClickHouse account. In a Dory
+workspace, you need **Manage database accounts** and read access to the data source.
+
+The following example uses a sample ClickHouse user, `report_viewer`, and two roles.
+Use names from your own server when following along.
+
+<Tabs>
+<Tab title="Users" id="privileges-users">
+
+Find the account under **User name**. **Granted roles** lists the roles assigned to the user.
+**Default role** shows which role ClickHouse activates at login. Here, `report_viewer` has
+both `taxi_reader` and `zone_reader`, but only `taxi_reader` is a
+[default role](/reference/statements/set-role#set-default-role).
+
+<div className="ch-image-lg">
+<Frame>
+
+![Dory Privileges showing report_viewer with two granted roles and taxi_reader as the default role](/images/integrations/sql-clients/dory-privileges-users.png)
+
+</Frame>
+</div>
+
+</Tab>
+<Tab title="Roles" id="privileges-roles">
+
+Find `taxi_reader` under **Role name**. **Granted users** lists the users assigned to the role,
+including `report_viewer`. The **Privileges** column shows a count. To see which tables the
+role can read, inspect its grants in **SQL Console**.
+
+<div className="ch-image-lg">
+<Frame>
+
+![Dory Roles showing taxi_reader and zone_reader, each with one privilege and report_viewer as a granted user](/images/integrations/sql-clients/dory-privileges-roles.png)
+
+</Frame>
+</div>
+
+</Tab>
+</Tabs>
+
+### Check the scope of a grant {#check-the-scope-of-a-grant}
+
+In **SQL Console**, run each [`SHOW GRANTS`](/reference/statements/show#show-grants) statement
+separately. These statements inspect access without changing it.
+
+```sql
+SHOW GRANTS FOR report_viewer;
+SHOW GRANTS FOR taxi_reader;
+SHOW GRANTS FOR report_viewer FINAL;
+```
+
+The first statement lists the roles granted to `report_viewer`. The second shows that
+`taxi_reader` grants `SELECT` on `nyc_taxi.trips_small`. The last statement merges direct and
+inherited grants, including those from `zone_reader`. A grant can therefore appear in the
+`FINAL` output even when its role isn't active in the user's session.
+
+### Manage role assignments {#manage-role-assignments}
+
+If you administer the server, you can give a user read access to the sample table through a role.
+
+1. In **Roles**, select **Add role**, enter the role name, and select **Create**.
+2. In **SQL Console**, use [`GRANT`](/reference/statements/grant) to assign the required
+   privileges. For example, `GRANT SELECT ON nyc_taxi.trips_small TO taxi_reader` lets
+   `taxi_reader` read the trips table.
+3. In **Privileges** → **Users**, select **Edit** next to the account. Add the role under
+   **Granted roles**. To activate it at login, select it under **Default role**.
+4. Review **Allowed hosts** before selecting **Save changes**. Leaving this field empty
+   allows connections from any host.
+
+<Note>
+Saving changes updates the connected ClickHouse server. You need write access to the Dory
+data source and the corresponding ClickHouse administrative privileges. If you're reviewing
+an account, select **Cancel** to leave it unchanged.
+</Note>
+
 ## Troubleshooting {#troubleshooting}
 
 <Accordion title="The connection test fails">
@@ -185,4 +330,12 @@ storage and partition statistics and [`system.mutations`](/reference/system-tabl
 for active mutations. The **Monitoring** user filter also reads `system.users`,
 `system.role_grants`, and `system.grants`. Ask your administrator to check access to the
 tables needed for the affected view.
+</Accordion>
+
+<Accordion title="Privileges cannot load users, roles, or clusters">
+Check both the Dory workspace permission and the ClickHouse user's access. Dory reads
+`system.users`, `system.roles`, `system.role_grants`, and `system.grants` to list accounts
+and role assignments. The **On cluster** selector also reads the `cluster` column of
+[`system.clusters`](/reference/system-tables/clusters). A user can have access to the taxi
+tables while lacking access to this metadata.
 </Accordion>
