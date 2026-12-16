@@ -28,6 +28,10 @@ namespace DB
 String maskSensitiveQueryParametersInURI(
     const String & uri, const std::function<bool(const String &)> & is_hidden_parameter = {});
 
+/// Replaces with "[HIDDEN]" the value of every query-string parameter whose percent-decoded name satisfies
+/// `is_hidden_parameter`; the path, the names, the order and the other values are kept. No query string: unchanged.
+String hideQueryParametersInURI(const String & uri, const std::function<bool(const String &)> & is_hidden_parameter);
+
 /// Decode a query-string component (a parameter name or value) the same way the server interprets it:
 /// HTMLForm::readQuery turns '+' into a space and percent-decodes ('%XX'). A name is classified on
 /// this decoded form, otherwise an encoded name like "pass%77ord" (which the server accepts as

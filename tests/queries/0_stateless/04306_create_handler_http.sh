@@ -27,6 +27,8 @@ HDBNAME="hdbname_${DB}"
 HHDR="hhdr_${DB}"
 HBRANCH="hbranch_${DB}"
 HDIST="hdist_${DB}"
+HURL="hurl_${DB}"
+HURLDEF="hurldef_${DB}"
 HORDA="aaa_ord_${DB}"
 HORDZ="zzz_ord_${DB}"
 USER="u_${DB}"
@@ -37,7 +39,7 @@ RUSER="ru_${DB}"
 # every statement that produces no output is batched into as few connections as possible.
 cleanup() {
     local drops=""
-    for h in "$HA" "$HB" "$HC" "$HP" "$HPOST" "$HINS" "$HPUT" "$HDEL" "$HPROTO" "$HCONST" "$HSECRET" "$HVIEW" "$HWHO" "$HDBNAME" "$HHDR" "$HBRANCH" "$HDIST" "$HORDA" "$HORDZ" "hbad_${DB}" "hx_${DB}"; do
+    for h in "$HA" "$HB" "$HC" "$HP" "$HPOST" "$HINS" "$HPUT" "$HDEL" "$HPROTO" "$HCONST" "$HSECRET" "$HVIEW" "$HWHO" "$HDBNAME" "$HHDR" "$HBRANCH" "$HDIST" "$HURL" "$HURLDEF" "$HORDA" "$HORDZ" "hbad_${DB}" "hx_${DB}"; do
         drops+="DROP HANDLER IF EXISTS \`$h\`; "
     done
     $CLICKHOUSE_CLIENT -q "${drops}DROP DATABASE IF EXISTS db2_${DB}; DROP USER IF EXISTS \`$USER\`, \`$RUSER\`"
@@ -60,6 +62,8 @@ CREATE HANDLER \`$HP\` URL PREFIX '${P}/prefix/' AS SELECT 'prefixed' AS r FORMA
 CREATE HANDLER \`$HB\` URL '${P}/introspect' AS SELECT currentHandler() = '${HB}' AS h_ok, currentRequestURL() = '${P}/introspect?max_block_size=100' AS u_ok FORMAT TSV;
 CREATE HANDLER \`$HBRANCH\` URL '${P}/branch' AS SELECT if(currentHandler() = '${HBRANCH}', 'matched', 'no') AS r FORMAT TSV;
 CREATE HANDLER \`$HDIST\` URL '${P}/dist' AS SELECT * FROM remote('127.0.0.2', view(SELECT currentHandler() = '${HDIST}' AS h_ok, currentRequestURL() = '${P}/dist' AS u_ok)) FORMAT TSV;
+CREATE HANDLER \`$HURL\` URL '${P}/url' AS SELECT currentRequestURL() FORMAT TSV;
+CREATE HANDLER \`$HURLDEF\` URL '${P}/urldef' DEFINER = default SQL SECURITY DEFINER AS SELECT * FROM remote('127.0.0.2', view(SELECT currentRequestURL())) FORMAT TSV;
 CREATE HANDLER \`$HC\` URL REGEXP '${P}/item/(?P<id>[0-9]+)' AS SELECT {id:UInt32} AS id FORMAT TSV;
 CREATE HANDLER \`$HPOST\` URL '${P}/param' METHODS (GET, POST) AS SELECT {n:UInt32} * 2 AS doubled FORMAT TSV;
 CREATE HANDLER \`$HHDR\` URL '${P}/rheaders' AS SELECT 1 SETTINGS http_response_headers = {'X-Custom':'yes'};
@@ -200,3 +204,22 @@ $CLICKHOUSE_CLIENT --user "$USER" -q "ALTER HANDLER \`hx_${DB}\` AS SELECT 2" 2>
 $CLICKHOUSE_CLIENT --user "$USER" -q "DROP HANDLER \`hx_${DB}\`" 2>&1 | grep -o "ACCESS_DENIED" | head -1
 $CLICKHOUSE_CLIENT -q "GRANT ALTER HANDLER ON *.* TO \`$USER\`"
 $CLICKHOUSE_CLIENT --user "$USER" -q "ALTER HANDLER \`hx_${DB}\` AS SELECT 2" && echo "alter with grant ok"
+
+# The `password` URL parameter is a credential for this server, so it is hidden in the request URL that
+# the query sees and that is sent to remote servers. The other parameters are returned as sent.
+normalize() { sed -e "s|${P}|/P|g" -e "s|${RUSER}|RUSER|g"; }
+
+echo "=== currentRequestURL() hides the password parameter and keeps the others ==="
+${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?user=${RUSER}&password=pw&max_block_size=100" | normalize
+
+echo "=== currentRequestURL() hides the password parameter also when its name is percent-encoded ==="
+${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?user=${RUSER}&pass%77ord=pw" | normalize
+
+echo "=== currentRequestURL() returns a URL without a password unchanged ==="
+${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?max_block_size=100&param_key=k" | normalize
+
+echo "=== the password parameter is hidden from remote servers too (SQL SECURITY DEFINER handler) ==="
+${CLICKHOUSE_CURL} -sS "${BASE}${P}/urldef?user=${RUSER}&password=pw" | normalize
+
+echo "=== the password parameter is hidden in a plain HTTP query ==="
+${CLICKHOUSE_CURL} -sS "${BASE}/?user=${RUSER}&password=pw&query=SELECT+currentRequestURL()" | normalize
