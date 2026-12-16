@@ -39,8 +39,8 @@ struct GCDLCMImpl
 
         if constexpr (is_signed_v<Result>)
         {
-            /// The absolute value of the minimal signed value does not fit into its type. An unsigned argument is not
-            /// converted to `Int`, which does not hold all of its values.
+            /// The absolute value of the minimal signed value does not fit into its type. Only the signed arguments are
+            /// checked: `Int` does not hold all values of an unsigned argument as wide as it.
             Int a_s = static_cast<Int>(a);
             Int b_s = static_cast<Int>(b);
             Int min = std::numeric_limits<Int>::lowest();
