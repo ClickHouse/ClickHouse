@@ -2361,6 +2361,73 @@ std::optional<Strings> StorageFileSource::FilesIterator::tryGetFiles() const
     return files;
 }
 
+StorageFileSource::RowsToReadTotal::RowsToReadTotal(size_t num_files_, std::unordered_map<String, size_t> file_sizes_)
+    : num_files(num_files_), file_sizes(std::move(file_sizes_))
+{
+    for (const auto & [_, size] : file_sizes)
+        total_bytes += size;
+}
+
+std::optional<size_t> StorageFileSource::RowsToReadTotal::addFile(const String & path, std::optional<size_t> rows)
+{
+    std::lock_guard lock(mutex);
+    ++files_counted;
+    if (!rows)
+        unknown = true;
+    if (unknown)
+        return std::nullopt;
+
+    rows_counted += *rows;
+    size_t file_bytes = 0;
+    if (auto it = file_sizes.find(path); it != file_sizes.end())
+        file_bytes = it->second;
+    bytes_counted += file_bytes;
+
+    if (file_bytes)
+    {
+        const double rows_per_byte = static_cast<double>(*rows) / static_cast<double>(file_bytes);
+        if (files_with_bytes++ == 0)
+        {
+            min_rows_per_byte = rows_per_byte;
+            max_rows_per_byte = rows_per_byte;
+        }
+        else
+        {
+            min_rows_per_byte = std::min(min_rows_per_byte, rows_per_byte);
+            max_rows_per_byte = std::max(max_rows_per_byte, rows_per_byte);
+        }
+        /// A file without rows to read against one with some disagrees too.
+        if (max_rows_per_byte > min_rows_per_byte * max_rows_per_byte_ratio)
+            files_disagree = true;
+    }
+
+    size_t total = rows_counted;
+    if (files_counted < num_files)
+    {
+        /// The files not counted yet, at the rows per byte of those counted so far.
+        if (bytes_counted == 0 || bytes_counted >= total_bytes)
+            return std::nullopt;
+        if (files_with_bytes < min_agreeing_files || files_disagree)
+            return std::nullopt;
+        const double rows_per_byte = static_cast<double>(rows_counted) / static_cast<double>(bytes_counted);
+        total += static_cast<size_t>(rows_per_byte * static_cast<double>(total_bytes - bytes_counted));
+    }
+
+    if (total <= reported)
+        return std::nullopt;
+    const size_t increase = total - reported;
+    reported = total;
+    return increase;
+}
+
+void StorageFileSource::countRowsToReadOfCurrentFile(std::optional<size_t> rows)
+{
+    if (!rows_to_read_total || !std::exchange(rows_to_read_of_current_file_pending, false))
+        return;
+    if (auto increase = rows_to_read_total->addFile(current_path, rows))
+        addTotalRowsApprox(*increase);
+}
+
 const String & StorageFileSource::FilesIterator::getFileNameInArchive()
 {
     if (archive_info->path_in_archive.empty())
@@ -2383,7 +2450,8 @@ StorageFileSource::StorageFileSource(
     LazyFileRegistryPtr lazy_row_index_registry_,
     TopKQueryConditionCacheKeyPtr top_k_query_condition_cache_key_,
     const UUID & query_condition_cache_table_id_,
-    SplitFilePtr split_file_)
+    SplitFilePtr split_file_,
+    RowsToReadTotalPtr rows_to_read_total_)
     : ISource(std::make_shared<const Block>(info.source_header), false)
     , WithContext(context_)
     , storage(std::move(storage_))
@@ -2394,6 +2462,7 @@ StorageFileSource::StorageFileSource(
     , query_condition_cache_table_id(query_condition_cache_table_id_)
     , top_k_query_condition_cache_key(std::move(top_k_query_condition_cache_key_))
     , split_file(std::move(split_file_))
+    , rows_to_read_total(std::move(rows_to_read_total_))
     , columns_description(info.columns_description)
     , requested_columns(info.requested_columns)
     , requested_virtual_columns(info.requested_virtual_columns)
@@ -2565,6 +2634,8 @@ bool StorageFileSource::tryGetCountFromCache(const struct stat & file_stat)
     if (!num_rows_from_cache)
         return false;
 
+    countRowsToReadOfCurrentFile(*num_rows_from_cache);
+
     /// We should not return single chunk with all number of rows,
     /// because there is a chance that this chunk will be materialized later
     /// (it can cause memory problems even with default values in columns or when virtual columns are requested).
@@ -2732,6 +2803,8 @@ Chunk StorageFileSource::generate()
                 }
                 else
                 {
+                    /// The previous file, if it was skipped without being read, has no rows to read.
+                    countRowsToReadOfCurrentFile(0);
                     if (split_file)
                     {
                         split_file_bucket = split_file->next_bucket.fetch_add(1);
@@ -2742,6 +2815,7 @@ Chunk StorageFileSource::generate()
                         current_path = files_iterator->next();
                     }
                     current_archive_entry_cache_key.reset();
+                    rows_to_read_of_current_file_pending = !current_path.empty();
                     if (current_path.empty())
                     {
                         read_buf.reset();
@@ -3099,7 +3173,12 @@ Chunk StorageFileSource::generate()
         }
 
         Chunk chunk;
-        if (reader->pull(chunk))
+        const bool has_chunk = reader->pull(chunk);
+        /// The format knows the rows of the file once it has read the file's metadata, so after the first pull.
+        if (input_format)
+            countRowsToReadOfCurrentFile(input_format->getApproxTotalRowsToRead());
+
+        if (has_chunk)
         {
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
@@ -3984,6 +4063,30 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
     if (split_file)
         num_streams = std::min(split_file->buckets.size(), max_num_streams);
 
+    /// Only if the files to read are known before reading, see `RowsToReadTotal`.
+    StorageFileSource::RowsToReadTotalPtr rows_to_read_total;
+    if (!storage->use_table_fd && storage->format_name != "Distributed")
+    {
+        if (split_file)
+            rows_to_read_total = std::make_shared<StorageFileSource::RowsToReadTotal>(split_file->buckets.size());
+        else if (auto files = files_iterator->tryGetFiles(); files && !files->empty())
+        {
+            /// The sizes of the files, to estimate the rows of those not opened yet. A single file needs none, and the
+            /// files of a read with a filter (or TopN) are not estimated, see `RowsToReadTotal`.
+            std::unordered_map<String, size_t> file_sizes;
+            if (files->size() > 1 && !format_filter_info->hasFilter())
+            {
+                for (const auto & path : *files)
+                {
+                    std::error_code error;
+                    const size_t size = fs::file_size(pathFromString(path), error);
+                    file_sizes[path] = error ? 0 : size;
+                }
+            }
+            rows_to_read_total = std::make_shared<StorageFileSource::RowsToReadTotal>(files->size(), std::move(file_sizes));
+        }
+    }
+
     Pipes pipes;
     pipes.reserve(num_streams);
 
@@ -4018,7 +4121,8 @@ void ReadFromFile::initializePipeline(QueryPipelineBuilder & pipeline, const Bui
             lazy_row_index_registry,
             top_k_query_condition_cache_key,
             query_condition_cache_table_id,
-            split_file);
+            split_file,
+            rows_to_read_total);
 
         pipes.emplace_back(std::move(source));
     }

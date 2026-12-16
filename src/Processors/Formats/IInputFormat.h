@@ -186,6 +186,11 @@ public:
     /// read once the format has returned all its chunks.
     virtual std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const { return {0, 0}; }
 
+    /// The approximate number of rows that the format will read from its input, once it knows it, e.g. a Parquet file
+    /// after its footer is read: the rows of the row groups left after pruning. `std::nullopt` if the format can't tell,
+    /// or doesn't know yet. Used as the total rows to read of the progress bar.
+    virtual std::optional<size_t> getApproxTotalRowsToRead() const { return std::nullopt; }
+
     /// Query parameters make sense only for the Values format, where the data may contain expressions.
     virtual void setQueryParameters(const NameToNameMap & /*parameters*/) {}
 
