@@ -35,7 +35,13 @@ def set_sync_status_awaiting():
 
 
 if __name__ == "__main__":
-    Result.from_commands_run(
-        name=SYNC,
-        command=set_sync_status_awaiting,
+    # The top-level result must be named after the job (not `SYNC`), so the runner
+    # finds `result_set_sync_status.json` instead of leaving the job result RUNNING.
+    Result.create_from(
+        results=[
+            Result.from_commands_run(
+                name="set pending status",
+                command=set_sync_status_awaiting,
+            )
+        ]
     ).complete_job()
