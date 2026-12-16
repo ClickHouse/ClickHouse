@@ -262,6 +262,22 @@ def test_explicit_column_uuid(started_cluster):
     assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_explicit_table")
 
 
+def test_clickhouse_json_uuid_literal_stays_in_default_expression(started_cluster):
+    """
+    A UUID literal in a column's DEFAULT expression (via clickhouse_json) must not be mistaken for an
+    explicit COLUMN_UUID clause.
+    """
+    formatted = node_1.query(
+        "SELECT formatQueryFromJSON(replace("
+        "parseQueryToJSON('CREATE TABLE uuid_json_t (x UInt8 DEFAULT 1) ENGINE = Memory'), "
+        "'{\"field_type\":\"UInt64\",\"value\":1}', "
+        "'{\"field_type\":\"UUID\",\"value\":\"UUID_''11111111-1111-1111-1111-111111111111''\"}'"
+        "))"
+    ).strip()
+    assert "COLUMN_UUID" not in formatted
+    assert "11111111-1111-1111-1111-111111111111" in formatted
+
+
 def test_attach_from_path_validates_column_uuids(started_cluster):
     """
     `ATTACH TABLE ... FROM '<path>'` is a fresh column declaration; the data directory does not carry
