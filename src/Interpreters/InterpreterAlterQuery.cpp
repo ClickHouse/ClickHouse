@@ -671,8 +671,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
                 {
-                    /// A queued mutation executes later with other settings, so it is validated strictly,
-                    /// which holds under any `variant_throw_on_type_mismatch`.
+                    /// A queued mutation executes later with other settings, so it is validated under the strictest ones.
                     std::optional<TypeMismatchStrictnessOverride> background_strictness;
                     if (mutationRunsInBackground(table) && !isSecondaryDDLReplay(context))
                         background_strictness.emplace(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
