@@ -157,7 +157,7 @@ public:
             set.resize(reserved);
     }
 
-    UInt64 getWeight(const IColumn & column, size_t row_num) const
+    [[nodiscard]] UInt64 getWeight(const IColumn & column, size_t row_num) const
     {
         if (unlikely(weight_is_wide))
             checkWeightFitsInUInt64(column, row_num, *this);
@@ -383,7 +383,7 @@ public:
             set.resize(reserved);
     }
 
-    UInt64 getWeight(const IColumn & column, size_t row_num) const
+    [[nodiscard]] UInt64 getWeight(const IColumn & column, size_t row_num) const
     {
         if (unlikely(weight_is_wide))
             checkWeightFitsInUInt64(column, row_num, *this);
