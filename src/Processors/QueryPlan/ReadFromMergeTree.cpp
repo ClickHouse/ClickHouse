@@ -8952,10 +8952,7 @@ std::unique_ptr<IQueryPlanStep> ReadFromMergeTree::deserialize(Deserialization &
     if (ctx.skipping)
         return std::make_unique<ReadNothingStep>(ctx.output_header);
 
-    /// The limits are not serialized, and `ISource` falls back to an empty list, so a shipped read gets the
-    /// size limits it was planned with, carried in the plan (the defaults when none is carried), and the time
-    /// and speed limits of the query on this node. This covers every execution path of a shipped plan, and a
-    /// subquery read that index analysis in `readFromParts` builds a set from. The stage is not the
+    /// The limits are not serialized, and `ISource` falls back to an empty list. The stage is not the
     /// initiator's, which keeps the minimal-speed limits to it.
     const ContextPtr read_context = applyReadSizeLimitPlanSettings(ctx.context, ctx.settings, ctx.version);
     auto storage_limits = std::make_shared<StorageLimitsList>();

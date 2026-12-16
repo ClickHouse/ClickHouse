@@ -58,13 +58,11 @@ ContextPtr buildSubqueryContext(const ContextPtr & context);
 /// Build limits for storage
 StorageLimits buildStorageLimits(const Context & context, const SelectQueryOptions & options);
 
-/// Writes the read size-limit settings (`max_rows_to_read`, `read_overflow_mode_leaf`, ...) of the context of a read step
-/// that are not the defaults, for a peer at `version` or above.
+/// Writes the read size-limit settings of `context` that differ from their defaults, for a peer at `version` or above.
 void writeReadSizeLimitPlanSettings(const ContextPtr & context, QueryPlanSerializationSettings & plan_settings, UInt64 version);
 
-/// For a plan at `version` or above, returns a copy of `context` whose read size-limit settings are exactly those in
-/// `plan_settings` (the defaults for the ones not there), clamped to its settings constraints; `context` itself when they
-/// already are.
+/// For a plan at `version` or above, returns `context` with exactly the read size limits of `plan_settings` (the defaults
+/// for the absent ones), clamped to its settings constraints.
 ContextPtr applyReadSizeLimitPlanSettings(const ContextPtr & context, const QueryPlanSerializationSettings & plan_settings, UInt64 version);
 
 /** Convert query tree expression node into actions dag.

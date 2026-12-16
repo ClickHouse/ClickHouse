@@ -565,8 +565,7 @@ QueryPlanStepPtr ReadFromSystemNumbersStep::deserialize(Deserialization & ctx)
 
     const UInt64 max_block_size = ctx.settings[QueryPlanSerializationSetting::max_block_size];
 
-    /// The row limits that the step checks itself and the storage limits below both come from this context,
-    /// so the read gets the size limits it was planned with, carried in the plan; the defaults when none is carried.
+    /// Both the row limits that the step checks itself and the storage limits below come from this context.
     const ContextPtr read_context = applyReadSizeLimitPlanSettings(ctx.context, ctx.settings, ctx.version);
 
     auto storage = std::make_shared<StorageSystemNumbers>(
