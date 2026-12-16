@@ -386,15 +386,6 @@ if (SANITIZE STREQUAL "address,undefined")
         PROPERTIES COMPILE_FLAGS "-fno-sanitize=pointer-overflow")
 endif ()
 
-# The vector code compares vectors of 16 bytes, which `-maltivec` treats as AltiVec vectors: GCC semantics, without the
-# deprecated default.
-if (ARCH_PPC64LE)
-    set_source_files_properties(
-        ${CMAKE_CURRENT_SOURCE_DIR}/Common/Base64Codec.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Common/isValidUTF8.cpp
-        PROPERTIES COMPILE_FLAGS "-faltivec-src-compat=gcc")
-endif ()
-
 add_library (clickhouse_malloc OBJECT Common/malloc.cpp)
 set_source_files_properties(Common/malloc.cpp PROPERTIES COMPILE_FLAGS "-fno-builtin")
 if (TARGET ch_contrib::jemalloc)
@@ -451,6 +442,7 @@ add_object_library(clickhouse_analyzer Analyzer)
 add_object_library(clickhouse_analyzer_passes Analyzer/Passes)
 add_object_library(clickhouse_analyzer_passes Analyzer/Resolve)
 add_object_library(clickhouse_planner Planner)
+add_object_library(clickhouse_planner_streaming Planner/Streaming)
 add_object_library(clickhouse_interpreters Interpreters)
 add_object_library(clickhouse_interpreters_cache Interpreters/Cache)
 add_object_library(clickhouse_interpreters_filecache Interpreters/FileCache)
@@ -575,6 +567,7 @@ add_object_library(clickhouse_processors_merges Processors/Merges)
 add_object_library(clickhouse_processors_ttl Processors/TTL)
 add_object_library(clickhouse_processors_merges_algorithms Processors/Merges/Algorithms)
 add_object_library(clickhouse_processors_streaming Processors/Streaming)
+add_object_library(clickhouse_processors_streaming_watermarks Processors/Streaming/Watermarks)
 add_object_library(clickhouse_processors_queryplan Processors/QueryPlan)
 add_object_library(clickhouse_processors_queryplan_fragments Processors/QueryPlan/Fragments)
 add_object_library(clickhouse_processors_queryplan_optimizations Processors/QueryPlan/Optimizations)
@@ -825,12 +818,10 @@ target_link_libraries(
         boost::iostreams)
 
 target_link_libraries(clickhouse_common_io PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
 target_link_libraries(dbms PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)

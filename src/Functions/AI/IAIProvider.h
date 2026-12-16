@@ -10,6 +10,7 @@
 #include <Poco/Net/HTTPResponse.h>
 #include <memory>
 #include <string_view>
+#include <utility>
 
 namespace DB
 {
@@ -206,6 +207,10 @@ struct AIRerankResponse
 class IAIProvider
 {
 public:
+    explicit IAIProvider(HTTPHeaderEntries custom_headers_ = {})
+        : custom_headers(std::move(custom_headers_))
+    {
+    }
     virtual ~IAIProvider() = default;
 
     /// Whether this provider exposes a chat completions endpoint.
@@ -233,6 +238,16 @@ public:
     /// `response`, filling the billed `input_tokens`, `output_tokens` and `rerank_units` before the payload is
     /// validated, so a billed request that fails validation still has its usage recorded.
     virtual void rerank(const AIRerankRequest & ai_rerank_request, const ConnectionTimeouts & timeouts, AIRerankResponse & response);
+
+protected:
+    /// Format a remote error without exposing configured credentials.
+    [[nodiscard]] String formatProviderError(int status_code, const String & response_body, std::string_view api_key) const;
+
+    /// Reject ambiguous, case-insensitive duplicates instead of silently replacing authentication.
+    [[nodiscard]] HTTPHeaderEntries addCustomHeaders(HTTPHeaderEntries headers) const;
+
+private:
+    const HTTPHeaderEntries custom_headers;
 };
 
 using AIProviderPtr = std::unique_ptr<IAIProvider>;
@@ -240,10 +255,11 @@ using AIProviderPtr = std::unique_ptr<IAIProvider>;
 /// Also validates the provider's headers with `HTTPHeaderFilter`.
 AIProviderPtr createAIProvider(
     const ContextPtr & context,
-    const String & provider_name, const String & endpoint, std::string_view api_key, const String & api_version);
-
-/// Build an error message from a provider's non-200 HTTP response, for use in an exception that is logged.
-String formatProviderError(int status_code, String response_body, std::string_view api_key);
+    const String & provider_name,
+    const String & endpoint,
+    std::string_view api_key,
+    const String & api_version,
+    HTTPHeaderEntries custom_headers);
 
 /// Replace control characters (including `\t \n \r`) with spaces.
 /// Needed to block provider-controlled text from forging log lines or corrupt a terminal when embedded in a logged exception.

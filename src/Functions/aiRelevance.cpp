@@ -138,7 +138,12 @@ public:
         String model = params.getString("model");
 
         std::shared_ptr<IAIProvider> provider = createAIProvider(
-            getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+            getContext(),
+            params.collection.provider,
+            params.collection.endpoint,
+            params.collection.api_key,
+            params.collection.api_version,
+            params.collection.headers);
         if (!provider->supportsRerank())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "AI provider '{}' does not support reranking", params.collection.provider);
 

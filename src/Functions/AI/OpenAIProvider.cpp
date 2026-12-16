@@ -36,17 +36,19 @@ void setCommonHeaders(Poco::Net::HTTPRequest & http_request, const AIRequest & a
 
 }
 
-OpenAIProvider::OpenAIProvider(const String & endpoint, std::string_view api_key_)
-    : api_key(api_key_)
+OpenAIProvider::OpenAIProvider(const String & endpoint, std::string_view api_key_, HTTPHeaderEntries custom_headers_)
+    : IAIProvider(std::move(custom_headers_))
+    , api_key(api_key_)
     , uri(endpoint)
 {
 }
 
 HTTPHeaderEntries OpenAIProvider::getHeaders() const
 {
-    if (api_key.empty()) /// not all providers need API key
-        return {};
-    return {{"Authorization", fmt::format("Bearer {}", api_key)}};
+    HTTPHeaderEntries headers;
+    if (!api_key.empty()) /// not all providers need API key
+        headers.emplace_back("Authorization", fmt::format("Bearer {}", api_key));
+    return addCustomHeaders(std::move(headers));
 }
 
 void OpenAIProvider::call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response)

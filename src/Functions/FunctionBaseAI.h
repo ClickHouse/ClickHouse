@@ -105,9 +105,10 @@ public:
         String endpoint;
         SecretString api_key;
         String api_version;
+        HTTPHeaderEntries headers;
 
         /// Adds the fields that decide where a request goes and on whose behalf: provider, endpoint, API version
-        /// and API key. The collection name is left out, so collections with the same connection share responses.
+        /// API key and request headers. The collection name is left out, so collections with the same connection share responses.
         void updateHash(SipHash & hash) const;
     };
 

@@ -32,7 +32,7 @@ namespace DB
 class CohereProvider : public IAIProvider
 {
 public:
-    CohereProvider(const String & endpoint, std::string_view api_key_);
+    CohereProvider(const String & endpoint, std::string_view api_key_, HTTPHeaderEntries custom_headers_ = {});
 
     [[nodiscard]] HTTPHeaderEntries getHeaders() const override;
 

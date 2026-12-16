@@ -31,7 +31,7 @@ namespace DB
 class OpenAIProvider : public IAIProvider
 {
 public:
-    OpenAIProvider(const String & endpoint, std::string_view api_key_);
+    OpenAIProvider(const String & endpoint, std::string_view api_key_, HTTPHeaderEntries custom_headers_ = {});
 
     [[nodiscard]] bool supportsChat() const override { return true; }
     void call(const AIChatRequest & ai_request, const ConnectionTimeouts & timeouts, AIResponse & response) override;

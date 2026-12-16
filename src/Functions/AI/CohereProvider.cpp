@@ -21,17 +21,19 @@ namespace ErrorCodes
     extern const int MALFORMED_AI_PROVIDER_RESPONSE;
 }
 
-CohereProvider::CohereProvider(const String & endpoint, std::string_view api_key_)
-    : api_key(api_key_)
+CohereProvider::CohereProvider(const String & endpoint, std::string_view api_key_, HTTPHeaderEntries custom_headers_)
+    : IAIProvider(std::move(custom_headers_))
+    , api_key(api_key_)
     , uri(endpoint)
 {
 }
 
 HTTPHeaderEntries CohereProvider::getHeaders() const
 {
-    if (api_key.empty())
-        return {};
-    return {{"Authorization", fmt::format("Bearer {}", api_key)}};
+    HTTPHeaderEntries headers;
+    if (!api_key.empty())
+        headers.emplace_back("Authorization", fmt::format("Bearer {}", api_key));
+    return addCustomHeaders(std::move(headers));
 }
 
 void CohereProvider::rerank(const AIRerankRequest & ai_rerank_request, const ConnectionTimeouts & timeouts, AIRerankResponse & response)
