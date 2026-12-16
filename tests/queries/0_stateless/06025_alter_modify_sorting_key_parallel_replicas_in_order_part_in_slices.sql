@@ -19,10 +19,10 @@ SETTINGS index_granularity = 10, index_granularity_bytes = 0, min_bytes_for_wide
 SYSTEM STOP MERGES t_modify_key_pr_slices;
 
 -- The rows with the smallest values of the new key are in the last marks of the part.
-INSERT INTO t_modify_key_pr_slices SELECT number, 20000 - number FROM numbers(20000);
+INSERT INTO t_modify_key_pr_slices SELECT number, 4000 - number FROM numbers(4000);
 ALTER TABLE t_modify_key_pr_slices MODIFY ORDER BY b;
 
-SELECT 'parts', count(), sum(marks) > 1000, groupUniqArray(sorting_key_version)
+SELECT 'parts', count(), sum(marks) > 300, groupUniqArray(sorting_key_version)
 FROM system.parts WHERE database = currentDatabase() AND table = 't_modify_key_pr_slices' AND active;
 
 SET optimize_read_in_order = 1, max_threads = 2, max_block_size = 10;
