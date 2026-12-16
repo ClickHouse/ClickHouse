@@ -1028,7 +1028,8 @@ The server successfully detected this situation and will download merged part fr
     M(ReadBufferFromS3Microseconds, "Time spent on reading from S3.", ValueType::Microseconds) \
     M(ReadBufferFromS3InitMicroseconds, "Time spent initializing connection to S3.", ValueType::Microseconds) \
     M(ReadBufferFromS3Bytes, "Bytes read from S3.", ValueType::Bytes) \
-    M(ReadBufferFromS3RequestsErrors, "Number of exceptions while reading from S3.", ValueType::Number) \
+    M(ReadBufferFromS3RequestsErrors, "Number of exceptions while reading from S3, including those followed by a successful retry.", ValueType::Number) \
+    M(ReadBufferFromS3RequestsFailed, "Number of S3 read requests that failed with an exception that was not retried or after the last retry.", ValueType::Number) \
     M(ReadBufferFromS3RequestsCut, "Number of requests from S3 disks cut to one buffer fill because the connection group of the disks was at or above `disk_connections_soft_limit`.", ValueType::Number) \
     \
     M(WriteBufferFromS3Microseconds, "Time spent on writing to S3.", ValueType::Microseconds) \
