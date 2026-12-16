@@ -746,7 +746,7 @@ MySQL 5.7 and newer (including 8.0, 8.4 and 9.x) and MariaDB 10.4 and newer are 
 
 3. It is recommended to enable the global transaction identifiers in MySQL (`gtid_mode = ON`, `enforce_gtid_consistency = ON`). Then the tables are read without any locks in MySQL, and the replication can go on from another MySQL server which has the same transactions (after a failover, for example). Without GTIDs, the position of the replication is a position in the binary log files of one server, and in MySQL (but not in MariaDB and not in Percona Server, which tell the position of a snapshot) the tables are locked for writes with `LOCK TABLES ... READ` for the moment in which the snapshot is taken, which needs the `LOCK TABLES` privilege on the database.
 
-4. Every table needs a primary key, or a unique key whose columns are all `NOT NULL`. A table without one is not replicated. Neither is a table which has a column named `_version` or `_is_deleted` (the engine adds columns with these names to every table), or whose name begins with `.tmp_mysql_snapshot.`, or whose key has an `ENUM` or `SET` column with an empty string among the values of the type (two different values of such a column are the same string). If a table has several such keys, the rows are identified by the primary key, or else by a unique key; a key with such an `ENUM` or `SET` column is passed over if the table has another key.
+4. Every table needs a primary key, or a unique key whose columns are all `NOT NULL`. A table without one is not replicated. Neither is a table which has a column named `_version` or `_is_deleted` (the engine adds columns with these names to every table), or whose name begins with `.tmp_mysql_snapshot.`, or whose key has an `ENUM` or `SET` column whose values cannot be told apart by their strings: an `ENUM` or `SET` type with an empty string or a repeated string among its values, or a `SET` type with a comma in one of its values (two different values of such a column are the same string). If a table has several such keys, the rows are identified by the primary key, or else by a unique key; a key with such an `ENUM` or `SET` column is passed over if the table has another key.
 
 5. The binary log files have to be kept by MySQL for longer than ClickHouse can be unavailable (`binlog_expire_logs_seconds`).
 
@@ -831,7 +831,7 @@ SYSTEM RESTART REPLICA db.table
 
 ## Transactions {#transactions}
 
-The changes of a transaction of MySQL are applied when the transaction is committed, in the order of the commits. Several transactions are written to the tables together, so a transaction can be visible in ClickHouse in part for a short time. A transaction which is larger than `materialized_mysql_max_bytes_in_buffer` is written to the tables in parts before it is read to its end.
+The changes of a transaction of MySQL are taken when the transaction is committed, in the order of the commits; the changes of a transaction which is rolled back are not applied. The changes are not atomic in ClickHouse: several transactions are written to the tables together, and a transaction which is larger than `materialized_mysql_max_bytes_in_buffer` is written to the tables in parts before it is read to its end, so a transaction can be visible in ClickHouse in part for a short time.
 
 The XA transactions are supported: the changes are applied when the transaction is committed. An XA transaction is kept in memory as a whole until it is committed or rolled back.
 
