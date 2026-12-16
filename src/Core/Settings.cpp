@@ -11178,7 +11178,7 @@ Filters, sorting and aggregation then run where the data is, which matters for u
 
 Applies to queries analyzed by the analyzer, and not to a `Merge` table read through another `Merge` table. A `Merge` table is still read at `FetchColumns` when it or an underlying table has an `ALIAS` column, when an underlying table lacks a column the `Merge` table declares, when an unnamed tuple in a column changes its number of elements, which such a read pads or truncates by position, when the query has `INTERPOLATE` or itself spells `_CAST(column, 'declared type')`, when a row policy applies to the `Merge` table, when a filter of `additional_table_filters` applies to it and an underlying table is not `Distributed`, since only a `Distributed` table passes the filter on, to its shards, which evaluate it in the types of their tables, or when `session_timezone` is set and a column of the `Merge` table has a `DateTime` or `DateTime64` without a time zone. If an underlying table changes while the query is planned so that it can no longer process the query this way, the query fails with `INCOMPATIBLE_COLUMNS` and can be retried.
 )", 0, \
-        {"26.12", false, false, "New setting."}) \
+        {"27.1", false, false, "New setting."}) \
     DECLARE(Bool, validate_enum_literals_in_operators, false, R"(
 If enabled, validate enum literals in operators like `IN`, `NOT IN`, `==`, `!=` against the enum type and throw an exception if the literal is not a valid enum value.
 )", 0, \
