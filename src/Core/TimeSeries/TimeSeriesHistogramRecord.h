@@ -18,9 +18,10 @@ class ReadBuffer;
 class WriteBuffer;
 
 /// A native histogram sample as plain bytes read in place: this header, then the arrays of the histogram in the order that aligns
-/// each of them: the counts of the positive buckets and of the negative ones (8 bytes each), the custom values, the indexes of the
-/// positive buckets and of the negative ones (`Int32`), then zero bytes up to a multiple of 8. The sample is kept as it was sent,
-/// with the elements of its flavour: integer counts stay integers.
+/// each of them: the counts of the positive buckets and of the negative ones (`Float64`), the custom values, the indexes of the
+/// positive buckets and of the negative ones (`Int32`), then zero bytes up to a multiple of 8. The counts are `Float64` whatever
+/// the sample was sent with: PromQL computes with float histograms only, so an integer histogram is converted when its record is
+/// written.
 ///
 /// A record starts at an address that is a multiple of 8. The fields go from the widest to the narrowest ones and fill the header,
 /// so the compiler adds no padding. The same bytes are the serialized form of the record, little-endian.
@@ -31,20 +32,17 @@ struct TimeSeriesHistogramRecord
 
     Float64 sum;
     Float64 zero_threshold;
-
-    /// The bits of an `Int64`, or of a `Float64` if `is_float`.
-    UInt64 count;
-    UInt64 zero_count;
+    Float64 count;
+    Float64 zero_count;
 
     UInt32 num_positive;
     UInt32 num_negative;
     UInt32 num_custom_values;
     Int8 schema;
     UInt8 counter_reset_hint;
-    UInt8 is_float;
 
-    /// Always zero: the last byte of the header, which the compiler would otherwise leave unset.
-    UInt8 padding;
+    /// Always zero: the last bytes of the header, which the compiler would otherwise leave unset.
+    UInt16 padding;
 
     /// The record at `bytes`, which must be aligned for it.
     static const TimeSeriesHistogramRecord & at(const char * bytes)
@@ -73,7 +71,7 @@ struct TimeSeriesHistogramRecord
     /// The bytes after the timestamp: the same in two records of one histogram.
     [[nodiscard]] std::string_view payload() const;
 
-    /// Appends the histogram to the columns of `to` as one row.
+    /// Appends the histogram to the columns of `to` as one row, a float histogram.
     void insertInto(const TimeSeriesHistogramPayloadColumnsMutableView & to) const;
 
     /// Writes the number of the bytes of the record as a VarUInt, then the bytes, little-endian. The first byte written is never

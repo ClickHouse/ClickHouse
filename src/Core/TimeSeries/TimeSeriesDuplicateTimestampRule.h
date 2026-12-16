@@ -12,8 +12,9 @@ namespace DB
 {
 
 /// The rules deciding which of two samples of one time series with the same timestamp is kept. TimeSeriesSink applies them within
-/// one INSERT, the aggregate function `timeSeriesGroupArray` across the rows of the samples tables, when parts are merged or read.
-/// Both must apply the same rule, or the stored result would depend on whether the duplicates arrived in one block or in two.
+/// one INSERT, `timeSeriesGroupArray` across the rows of the samples tables, when parts are merged or read. Both must apply the
+/// same rule, or the stored result would depend on whether the duplicates arrived in one block or in two. The grid functions
+/// compare histograms as float ones and can keep another duplicate than a merge (see `AggregateFunctionTimeseriesNewestHistogram`).
 /// The histogram rule ignores the counter hints, which merging changes, and compares only the gauge marker, which merging keeps.
 /// Which of two samples equal under the rule is kept doesn't change the stored hints either: a sample with a predecessor has the hint
 /// detected against it, the first sample of an array an unknown one unless it is a gauge (see TimeSeriesHistogramCounterResetRule).

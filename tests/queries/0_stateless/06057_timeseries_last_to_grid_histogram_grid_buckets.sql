@@ -24,7 +24,7 @@ ENGINE = MergeTree ORDER BY (key, part);
 
 -- A histogram is (timestamp, is_float, counter_reset_hint, schema, zero_threshold, sum, count_int, zero_count_int, count_float,
 -- zero_count_float, positive_int, negative_int, positive_float, negative_float, custom_values); the generated ones carry `c` as
--- `count_int` and `sum`.
+-- `count_int` and `sum`. The result has float histograms only, so `c` is read from `count_float`.
 INSERT INTO lt_series VALUES
     -- 1: histograms only, in two grid buckets of nine
     (1, 0, [], arrayMap((t, c) -> (t, false, 'unknown', 0, 0., toFloat64(c), c, 0, 0., 0., [(0, c)], [], [], [], []), [96, 118], [96, 118])),
@@ -48,25 +48,25 @@ INSERT INTO lt_series VALUES
     (7, 0, [], [(100, true, 'gauge', 3, 0.001, 12.5, 0, 0, 7.5, 1.5, [], [], [(-2, 2.5), (4, 1.5)], [(1, 2.)], []),
                 (120, false, 'not_reset', -53, 0., 40., 6, 1, 0., 0., [(0, 2), (2, 3)], [], [], [], [0.5, 1., 2.5])]);
 
-SELECT '-- values and `count_int` of the histograms';
-SELECT key, r.values, arrayMap(h -> h.count_int, r.histograms)
+SELECT '-- values and `count_float` of the histograms';
+SELECT key, r.values, arrayMap(h -> h.count_float, r.histograms)
 FROM (SELECT key, timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms) AS r FROM lt_series GROUP BY key)
 ORDER BY key;
 
-SELECT '-- the histograms are written as stored';
+SELECT '-- every field of the histograms: the float one as stored, the integer one as a float one';
 SELECT r.histograms FROM (SELECT timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms) AS r FROM lt_series WHERE key = 7);
 
 SELECT '-- only the rows of part 0 of 4, by `-If` with and without `GROUP BY`';
-SELECT key, r.values, arrayMap(h -> h.count_int, r.histograms)
+SELECT key, r.values, arrayMap(h -> h.count_float, r.histograms)
 FROM (SELECT key, timeSeriesLastToGridIf(100, 130, 10, 15)(samples, histograms, part = 0) AS r FROM lt_series WHERE key = 4 GROUP BY key);
-SELECT r.values, arrayMap(h -> h.count_int, r.histograms)
+SELECT r.values, arrayMap(h -> h.count_float, r.histograms)
 FROM (SELECT timeSeriesLastToGridIf(100, 130, 10, 15)(samples, histograms, (key = 4) AND (part = 0)) AS r FROM lt_series);
 
 SELECT '-- the same through the states of the parts, written to a table and merged';
 CREATE TABLE lt_states ENGINE = MergeTree ORDER BY (key, part) AS
 SELECT key, part, timeSeriesLastToGridState(100, 130, 10, 15)(samples, histograms) AS state FROM lt_series GROUP BY key, part;
 
-SELECT key, r.values, arrayMap(h -> h.count_int, r.histograms)
+SELECT key, r.values, arrayMap(h -> h.count_float, r.histograms)
 FROM (SELECT key, timeSeriesLastToGridMerge(100, 130, 10, 15)(state) AS r FROM lt_states GROUP BY key)
 ORDER BY key;
 SELECT r.histograms FROM (SELECT timeSeriesLastToGridMerge(100, 130, 10, 15)(state) AS r FROM lt_states WHERE key = 7);
@@ -76,10 +76,10 @@ SELECT '-- 2000 grid buckets with a histogram each: the map of the histogram gri
 INSERT INTO lt_series
 SELECT 8, 0, [], arrayMap(i -> (1000 + 10 * i, false, 'unknown', 0, 0., toFloat64(i), i, 0, 0., 0., [(0, i), (1, 2 * i)], [], [], [], []), range(2000));
 
-SELECT arrayMap(h -> h.count_int, r.histograms) = range(2000), arrayAll((h, i) -> h.positive_int = [(0, i), (1, 2 * i)], r.histograms, range(2000))
+SELECT arrayMap(h -> h.count_float, r.histograms) = range(2000), arrayAll((h, i) -> h.positive_float = [(0, i), (1, 2 * i)], r.histograms, range(2000))
 FROM (SELECT timeSeriesLastToGrid(1000, 20990, 10, 10)(samples, histograms) AS r FROM lt_series WHERE key = 8);
 
-SELECT arrayMap(h -> h.count_int, r.histograms) = range(2000), arrayAll((h, i) -> h.positive_int = [(0, i), (1, 2 * i)], r.histograms, range(2000))
+SELECT arrayMap(h -> h.count_float, r.histograms) = range(2000), arrayAll((h, i) -> h.positive_float = [(0, i), (1, 2 * i)], r.histograms, range(2000))
 FROM
 (
     SELECT timeSeriesLastToGridMerge(1000, 20990, 10, 10)(state) AS r
@@ -147,34 +147,34 @@ WITH
     '0100' AS version,
     '0100000000000000' || '0000000000000000' AS grid_bucket,
     -- Its record: the number of its bytes (96), the timestamp (130), `sum` (24), `zero_threshold` (0.5), the count (13) and the
-    -- count of the zero bucket (1),
+    -- count of the zero bucket (1), all four `Float64`,
     '60' AS size,
     '8200000000000000' AS timestamp,
-    '0000000000003840' || '000000000000E03F' || '0D00000000000000' || '0100000000000000' AS sum_and_counts,
+    '0000000000003840' || '000000000000E03F' || '0000000000002A40' || '000000000000F03F' AS sum_and_counts,
     -- the numbers of the positive buckets (2), of the negative ones (1) and of the custom values (0),
     '02000000' AS num_positive,
     '01000000' || '00000000' AS num_negative_and_custom,
-    -- the schema (0), the hint (`reset`), the flavour (integer) and a zero byte,
+    -- the schema (0), the hint (`reset`) and two zero bytes,
     '00' AS schema,
     '01' AS hint,
-    '00' || '00' AS flavour_and_padding,
-    -- the counts of the positive buckets (5, 7) and of the negative one (1), their indexes (0, 1 and 0), and zero bytes up to a
-    -- multiple of 8.
-    '0500000000000000' || '0700000000000000' || '0100000000000000' || '00000000' || '01000000' || '00000000' || '00000000' AS arrays
+    '0000' AS padding,
+    -- the `Float64` counts of the positive buckets (5, 7) and of the negative one (1), their indexes (0, 1 and 0), and zero bytes
+    -- up to a multiple of 8.
+    '0000000000001440' || '0000000000001C40' || '000000000000F03F' || '00000000' || '01000000' || '00000000' || '00000000' AS arrays
 SELECT name, bytes FROM
 (
     SELECT arrayJoin([
-        ('valid', floats || version || grid_bucket || size || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || flavour_and_padding || arrays),
-        ('another version', floats || '0200' || grid_bucket || size || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || flavour_and_padding || arrays),
-        ('more bytes than the record has', floats || version || grid_bucket || '68' || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || flavour_and_padding || arrays || '0000000000000000'),
+        ('valid', floats || version || grid_bucket || size || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || padding || arrays),
+        ('another version', floats || '0200' || grid_bucket || size || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || padding || arrays),
+        ('more bytes than the record has', floats || version || grid_bucket || '68' || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || padding || arrays || '0000000000000000'),
         ('fewer bytes than the header has', floats || version || grid_bucket || '30' || timestamp || sum_and_counts || num_positive || num_negative_and_custom),
-        ('more positive buckets than the record has', floats || version || grid_bucket || size || timestamp || sum_and_counts || '03000000' || num_negative_and_custom || schema || hint || flavour_and_padding || arrays),
-        ('a timestamp outside the grid bucket', floats || version || grid_bucket || size || '6400000000000000' || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || flavour_and_padding || arrays),
-        ('an unknown hint', floats || version || grid_bucket || size || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || '09' || flavour_and_padding || arrays)
+        ('more positive buckets than the record has', floats || version || grid_bucket || size || timestamp || sum_and_counts || '03000000' || num_negative_and_custom || schema || hint || padding || arrays),
+        ('a timestamp outside the grid bucket', floats || version || grid_bucket || size || '6400000000000000' || sum_and_counts || num_positive || num_negative_and_custom || schema || hint || padding || arrays),
+        ('an unknown hint', floats || version || grid_bucket || size || timestamp || sum_and_counts || num_positive || num_negative_and_custom || schema || '09' || padding || arrays)
     ]) AS state, state.1 AS name, state.2 AS bytes
 );
 
--- 9: the histogram of those bytes.
+-- 9: the histogram of those bytes, sent as an integer one.
 INSERT INTO lt_series VALUES (9, 0, [], [(130, false, 'reset', 0, 0.5, 24., 13, 1, 0., 0., [(0, 5), (1, 7)], [(0, 1)], [], [], [])]);
 SELECT hex(timeSeriesLastToGridState(140, 140, 10, 30)(samples, histograms)) = (SELECT bytes FROM lt_state_bytes WHERE name = 'valid')
 FROM lt_series WHERE key = 9;

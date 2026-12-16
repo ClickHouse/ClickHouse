@@ -28,7 +28,8 @@ CREATE TABLE lt
 ENGINE = MergeTree ORDER BY key;
 
 -- The tuples are (timestamp, is_float, counter_reset_hint, schema, zero_threshold, sum, count_int, zero_count_int, count_float, zero_count_float,
--- positive_int, negative_int, positive_float, negative_float, custom_values).
+-- positive_int, negative_int, positive_float, negative_float, custom_values). The result has float histograms only: an integer
+-- histogram is returned with its counts in `count_float`, `zero_count_float`, `positive_float` and `negative_float`.
 INSERT INTO lt VALUES
     -- 1: a histogram-only series
     (1, [], [(100, false, 'unknown', 0, 0., 1.5, 1, 0, 0., 0., [(0, 1)], [], [], [], []), (120, false, 'not_reset', 0, 0., 3.5, 2, 0, 0., 0., [(0, 2)], [], [], [], [])]),
@@ -45,7 +46,7 @@ INSERT INTO lt VALUES
     (6, [], [(100, false, 'unknown', 0, 0., 5., 5, 0, 0., 0., [(0, 5)], [], [], [], [])]),
     (6, [], [(100, false, 'unknown', 0, 0., 7., 7, 0, 0., 0., [(0, 7)], [], [], [], [])]),
     (6, [(90, 3.)], []),
-    -- 7: a float histogram keeps its flavour
+    -- 7: a float histogram
     (7, [], [(100, true, 'unknown', 0, 0., 2.5, 0, 0, 2.5, 0., [], [], [(0, 2.5)], [], [])]),
     -- 8: no samples of either kind
     (8, [], []),
@@ -61,12 +62,12 @@ INSERT INTO lt VALUES
 SELECT '-- the result type';
 SELECT toTypeName(timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms)) FROM lt;
 
-SELECT '-- the grid 100, 110, 120, 130 with the window 15: values and (count_int, sum) of the histograms';
-SELECT key, r.values, arrayMap(h -> (h.count_int, h.sum), r.histograms)
+SELECT '-- the grid 100, 110, 120, 130 with the window 15: values and (count_float, sum) of the histograms';
+SELECT key, r.values, arrayMap(h -> (h.count_float, h.sum), r.histograms)
 FROM (SELECT key, timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms) AS r FROM lt GROUP BY key)
 ORDER BY key;
 
-SELECT '-- the payload is copied as stored, without `timestamp`';
+SELECT '-- every field but `timestamp`: a float histogram as stored, an integer one as a float one';
 SELECT r.histograms FROM (SELECT timeSeriesLastToGrid(100, 100, 10, 15)(samples, histograms) AS r FROM lt WHERE key = 7);
 SELECT r.histograms FROM (SELECT timeSeriesLastToGrid(110, 110, 10, 15)(samples, histograms) AS r FROM lt WHERE key = 3);
 
@@ -79,7 +80,7 @@ FROM (SELECT timeSeriesLastToGrid(100, 130, 10, 15)(CAST(samples, 'Array(Tuple(U
 
 SELECT '-- the states are serialized between the shards';
 -- Rows 3, 5, 6, 9 and 12: both kinds, a series in two rows, duplicates, both stale rules.
-SELECT key, r.values, arrayMap(h -> (h.count_int, h.sum), r.histograms)
+SELECT key, r.values, arrayMap(h -> (h.count_float, h.sum), r.histograms)
 FROM (SELECT key, timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms) AS r FROM remote('127.0.0.{1,2}', currentDatabase(), lt) WHERE key IN (3, 5, 6, 9, 12) GROUP BY key)
 ORDER BY key;
 
@@ -89,7 +90,7 @@ SELECT timeSeriesLastToGrid(100, 130, 10, 15)(samples, samples) FROM lt; -- { se
 SELECT timeSeriesLastToGrid(100, 130, 10, 15)(samples, arrayMap(s -> (s.timestamp, s.value, 0), samples)) FROM lt; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 SELECT '-- several histograms per bucket: the newest of a bucket wins, whatever the order of the samples in the row and across the rows';
--- The buckets of the grid are (g - 10, g - 5] and (g - 5, g]. The histograms carry their timestamp as `count_int` and `sum`.
+-- The buckets of the grid are (g - 10, g - 5] and (g - 5, g]. The histograms carry their timestamp as the count and `sum`.
 -- 13: two rows of one series, the samples interleaving in time, both out of time order within the row (109 before 107, 119 before 117), so
 --     the newest of a bucket is not its last added sample and the merge of the rows picks the newest from either row at every grid point;
 --     the float sample at 110 is newer than the histogram at 109.
@@ -101,12 +102,12 @@ INSERT INTO lt VALUES
     (13, [(110, 5.)], arrayMap(t -> (t, false, 'unknown', 0, 0., toFloat64(t), t, 0, 0., 0., [(0, t)], [], [], [], []), [99, 103, 119, 111, 127, 117, 123])),
     (14, [], [(100, false, 'unknown', 0, 0., 5., 5, 0, 0., 0., [(0, 5)], [], [], [], []), (100, false, 'unknown', 0, 0., 7., 7, 0, 0., 0., [(0, 7)], [], [], [], []), (98, false, 'unknown', 0, 0., 1., 1, 0, 0., 0., [(0, 1)], [], [], [], [])]),
     (15, [], [(101, false, 'unknown', 0, 0., 101., 101, 0, 0., 0., [(0, 101)], [], [], [], []), (102, false, 'unknown', 0, 0., 102., 102, 0, 0., 0., [(0, 102)], [], [], [], []), (104, false, 'unknown', 0, 0., 104., 104, 0, 0., 0., [(0, 104)], [], [], [], []), (104, false, 'unknown', 0, 0., 4., 4, 0, 0., 0., [(0, 4)], [], [], [], [])]);
-SELECT key, r.values, arrayMap(h -> (h.count_int, h.sum), r.histograms)
+SELECT key, r.values, arrayMap(h -> (h.count_float, h.sum), r.histograms)
 FROM (SELECT key, timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms) AS r FROM lt WHERE key IN (13, 14, 15) GROUP BY key)
 ORDER BY key;
 
 SELECT '-- the same through the serialized states';
-SELECT key, r.values, arrayMap(h -> (h.count_int, h.sum), r.histograms)
+SELECT key, r.values, arrayMap(h -> (h.count_float, h.sum), r.histograms)
 FROM (SELECT key, timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms) AS r FROM remote('127.0.0.{1,2}', currentDatabase(), lt) WHERE key IN (13, 14, 15) GROUP BY key)
 ORDER BY key;
 
@@ -117,7 +118,7 @@ SELECT 'm', map('job', 'api'), [(toDateTime64(100, 3), 1.), (toDateTime64(120, 3
     CAST([(toDateTime64(110, 3), 3, 0.5, [(0, 3)]), (toDateTime64(130, 3), 4, 0.75, [(0, 4)])],
          'Array(Tuple(timestamp DateTime64(3), count_int Int64, sum Float64, positive_int Array(Tuple(Int32, Int64))))');
 SELECT count() FROM timeSeriesSelector(ts, 'm', 0, 1000, 'samples_and_histograms');
-SELECT r.values, arrayMap(h -> (h.count_int, h.sum), r.histograms)
+SELECT r.values, arrayMap(h -> (h.count_float, h.sum), r.histograms)
 FROM (SELECT timeSeriesLastToGrid(100, 130, 10, 15)(samples, histograms) AS r FROM timeSeriesSelector(ts, 'm', 0, 1000, 'samples_and_histograms') GROUP BY id);
 
 DROP TABLE ts;

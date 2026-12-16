@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <optional>
 #include <type_traits>
@@ -61,8 +62,10 @@ private:
 
 /// The histogram grid bucket of `timeSeriesLastToGrid` (see `AggregateFunctionTimeseriesBase::GridBucketHistograms`): the newest
 /// histogram sample of the grid bucket, the only one of it that can be the newest of a window, as its record. Of several samples
-/// at one timestamp the one `TimeSeriesDuplicateTimestampRule` prefers is kept, whatever the order they come in. Samples equal
-/// under the rule are one sample: its counter reset hint becomes unknown if theirs differ.
+/// at one timestamp the one `TimeSeriesDuplicateTimestampRule` prefers is kept, whatever the order they come in. The rule compares
+/// their records, where every histogram is a float one. So the kept sample can differ from the one `timeSeriesGroupArray` keeps
+/// if the samples have different flavours but equal counts and sums, or integer counts above 2^53 that are equal as `Float64`.
+/// Samples equal under the rule are one sample: its counter reset hint becomes unknown if theirs differ.
 template <typename TimestampType>
 class AggregateFunctionTimeseriesNewestHistogram
 {
@@ -95,74 +98,32 @@ public:
 
     void addMany(const Source & source, size_t run_begin, size_t count)
     {
-        /// Only the newest sample of the run can become the newest of the grid bucket, so no other one gets a record.
-        const RunWinner candidate = newestOfRun(source, run_begin, count);
-        const Int64 candidate_timestamp = static_cast<Int64>(source.timestamps[candidate.row]);
-        if (!empty() && candidate_timestamp < getRecord().timestamp)
+        chassert(count > 0);
+        const TimestampType * const run_timestamps = source.timestamps + run_begin;
+        const TimestampType newest = *std::max_element(run_timestamps, run_timestamps + count);
+        if (!empty() && static_cast<Int64>(newest) < getRecord().timestamp)
             return;
 
-        /// The record is written aside: the kept one is compared with it at a tie, and stays as it was if anything throws.
-        const size_t size = Record::sizeInBytes(source.payloads, candidate.row);
         RecordMemory candidate_memory;
-        candidate_memory.resize(size / sizeof(UInt64));
-        char * const candidate_bytes = reinterpret_cast<char *>(candidate_memory.data());
-        Record & candidate_record = Record::write(candidate_bytes, candidate_timestamp, source.payloads, candidate.row);
-        /// Always detect reset from data if multiple samples with the same timestamp differ only in the reset hint to
-        /// make the hint independent of the order of the samples.
-        if (candidate.hints_differ)
-            candidate_record.counter_reset_hint = static_cast<UInt8>(TimeSeriesHistogramCounterResetHint::Unknown);
-
-        if (!empty() && candidate_timestamp == getRecord().timestamp)
+        for (size_t row = run_begin; row != run_begin + count; ++row)
         {
-            /// The same payload again needs no decision, and the kept sample is decoded only for another one.
-            if (candidate_record.payload() == getRecord().payload())
-                return;
-            AggregateFunctionTimeseriesDecodedHistograms kept;
-            const size_t kept_row = kept.append(getRecord());
-            const int order
-                = TimeSeriesDuplicateTimestampRule::compareHistogramSamples(source.payloads, candidate.row, kept.getView(), kept_row);
-            if (order == 0)
-                mergeHintOfSameSample(candidate_record.counter_reset_hint);
-            if (order <= 0)
-                return;
-        }
+            /// Only a sample with the newest timestamp of the run can become the newest of the grid bucket, so no other one gets
+            /// a record.
+            if (source.timestamps[row] != newest)
+                continue;
 
-        record.assign(candidate_bytes, candidate_bytes + size);
+            /// The record is written aside: the kept one stays as it was if anything throws.
+            const size_t size = Record::sizeInBytes(source.payloads, row);
+            candidate_memory.resize(size / sizeof(UInt64));
+            char * const candidate_bytes = reinterpret_cast<char *>(candidate_memory.data());
+            addRecord(Record::write(candidate_bytes, static_cast<Int64>(newest), source.payloads, row));
+        }
     }
 
     void merge(const AggregateFunctionTimeseriesNewestHistogram & other)
     {
-        if (other.empty())
-            return;
-
-        if (empty() || other.getRecord().timestamp > getRecord().timestamp)
-        {
-            record.assign(other.record);
-            return;
-        }
-
-        const Record & kept_record = getRecord();
-        const Record & other_record = other.getRecord();
-
-        if (other_record.timestamp < kept_record.timestamp)
-            return;
-
-        /// The same payload in both states needs no decision, and the two samples are decoded only if they differ.
-        if (other_record.payload() == kept_record.payload())
-            return;
-
-        AggregateFunctionTimeseriesDecodedHistograms samples;
-        const size_t kept_row = samples.append(kept_record);
-        const size_t other_row = samples.append(other_record);
-        const int order = TimeSeriesDuplicateTimestampRule::compareHistogramSamples(samples.getView(), other_row, kept_row);
-
-        if (order == 0)
-            mergeHintOfSameSample(other_record.counter_reset_hint);
-
-        if (order <= 0)
-            return;
-
-        record.assign(other.record);
+        if (!other.empty())
+            addRecord(other.getRecord());
     }
 
     void serialize(WriteBuffer & buf) const
@@ -199,38 +160,41 @@ private:
     /// The memory of a record being added, aligned for it. The records of most histograms fit into its stack memory.
     using RecordMemory = PODArrayWithStackMemory<UInt64, 1024>;
 
-    /// The sample of a run that the grid bucket keeps if the samples of the run are added one by one.
-    struct RunWinner
+    /// Keeps `candidate` if it is newer than the kept sample, or preferred to it at the same timestamp.
+    void addRecord(const Record & candidate)
     {
-        size_t row;
-
-        /// The samples of the run equal to it under `TimeSeriesDuplicateTimestampRule` have different counter reset hints.
-        bool hints_differ;
-    };
-
-    static RunWinner newestOfRun(const Source & source, size_t begin, size_t count)
-    {
-        chassert(count > 0);
-
-        const auto & hints = source.payloads.counter_reset_hint.getData();
-        const size_t last = begin + count - 1;
-        /// In the common case of a sorted run the last sample is the newest.
-        RunWinner winner{.row = last, .hints_differ = false};
-        for (size_t i = 1; i < count; ++i)
+        if (!empty())
         {
-            const size_t pos = last - i;
-            if (source.timestamps[pos] < source.timestamps[winner.row])
-                continue;
-
-            const int order = (source.timestamps[pos] > source.timestamps[winner.row])
-                ? 1
-                : TimeSeriesDuplicateTimestampRule::compareHistogramSamples(source.payloads, pos, winner.row);
-            if (order > 0)
-                winner = {.row = pos, .hints_differ = false};
-            else if (order == 0 && hints[pos] != hints[winner.row])
-                winner.hints_differ = true;
+            const Record & kept = getRecord();
+            if (candidate.timestamp < kept.timestamp)
+                return;
+            if (candidate.timestamp == kept.timestamp)
+            {
+                const int order = compareRecords(candidate, kept);
+                if (order == 0)
+                    mergeHintOfSameSample(candidate.counter_reset_hint);
+                if (order <= 0)
+                    return;
+            }
         }
-        return winner;
+
+        const char * const candidate_bytes = reinterpret_cast<const char *>(&candidate);
+        record.assign(candidate_bytes, candidate_bytes + candidate.sizeInBytes());
+    }
+
+    /// The order of `TimeSeriesDuplicateTimestampRule` over the histograms of two records.
+    static int compareRecords(const Record & lhs, const Record & rhs)
+    {
+        /// The same payload needs no decision, so the samples are decoded only if their payloads differ.
+        if (lhs.payload() == rhs.payload())
+            return 0;
+
+        /// Both records have `Float64` counts, so the rule sees two float histograms whatever the samples were sent as: the result
+        /// doesn't depend on which of them came as a row of a block and which was kept in a state.
+        AggregateFunctionTimeseriesDecodedHistograms decoded;
+        const size_t lhs_row = decoded.append(lhs);
+        const size_t rhs_row = decoded.append(rhs);
+        return TimeSeriesDuplicateTimestampRule::compareHistogramSamples(decoded.getView(), lhs_row, rhs_row);
     }
 
     /// If the copies of the sample disagree about the reset, neither hint can be trusted. In this case set the hint to `Unknown`
@@ -416,8 +380,8 @@ struct AggregateFunctionTimeseriesLastToGridTraits
 /// Aggregate function to calculate PromQL-like last_over_time (or ts_of_last_over_time) on a grid. Missing values are filled with NULLs.
 /// `timeSeriesLastToGrid` also takes the samples of both kinds of a series, `(samples, histograms)` (see resolveTimeseriesArguments):
 /// at every grid point the newest sample of either kind within the window is chosen, a float sample winning a tie, and the result is
-/// the tuple `(values, histograms)`, the float values where a float sample was chosen and the stored payloads where a histogram
-/// was. A chosen stale histogram (the stale marker in `sum`) is written as NULL, a chosen stale float value as is.
+/// the tuple `(values, histograms)`, the float values where a float sample was chosen and the histograms, with `Float64` counts,
+/// where a histogram was. A chosen stale histogram (the stale marker in `sum`) is written as NULL, a chosen stale float value as is.
 template <typename TimestampType_, typename ValueType_, bool return_timestamp_>
 class AggregateFunctionTimeseriesLastToGrid final :
     public AggregateFunctionTimeseriesBase<

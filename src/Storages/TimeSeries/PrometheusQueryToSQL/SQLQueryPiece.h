@@ -46,7 +46,7 @@ enum class StoreMethod
     VECTOR_GRID,
 
     /// A VECTOR_GRID (`group`, `values`) with a third column `histograms` (Array(Nullable(Tuple(is_float Bool, ...)))): per grid
-    /// point the stored payload (see TimeSeriesHistogramsColumns::getHistogramGridType), or NULL. One kind at most is present per grid
+    /// point a float histogram (see TimeSeriesHistogramsColumns::getHistogramGridType), or NULL. One kind at most is present per grid
     /// point. The aggregate function writes a winning stale histogram as NULL, as a stale float value becomes NULL (see
     /// fromSelector.cpp). An empty array means its kind is present at no grid point and stays empty under `offset` and `@`; a non-empty
     /// one has one element per grid point, at least one of them not NULL. The generated SQL tests emptiness and reads the elements of

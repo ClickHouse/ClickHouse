@@ -106,21 +106,23 @@ namespace
             .num_custom_values = checkedNumElements(samples.custom_values.getSize(row))};
     }
 
+    /// Writes the buckets of one side of a histogram: the counts as `Float64`, whatever `Count` is.
     template <typename Count>
-    void copyBuckets(const TimeSeriesHistogramBucketPairs<Count> & buckets, char * counts, char * indexes)
+    void writeBuckets(const TimeSeriesHistogramBucketPairs<Count> & buckets, char * counts, char * indexes)
     {
-        memcpy(counts, buckets.counts.data(), buckets.counts.size_bytes());
+        Float64 * const float_counts = reinterpret_cast<Float64 *>(counts);
+        for (size_t i = 0; i != buckets.counts.size(); ++i)
+            float_counts[i] = static_cast<Float64>(buckets.counts[i]);
         memcpy(indexes, buckets.indexes.data(), buckets.indexes.size_bytes());
     }
 
-    /// Appends the buckets of one side of a histogram as one row of `column`, an array of `Tuple(index Int32, count Count)`.
-    template <typename Count>
-    void insertBuckets(ColumnArray & column, std::span<const Int32> indexes, std::span<const Count> counts)
+    /// Appends the buckets of one side of a histogram as one row of `column`, an array of `Tuple(index Int32, count Float64)`.
+    void insertBuckets(ColumnArray & column, std::span<const Int32> indexes, std::span<const Float64> counts)
     {
         auto & pairs = assert_cast<ColumnTuple &>(column.getData());
         auto & index_data = assert_cast<ColumnInt32 &>(pairs.getColumn(TimeSeriesHistogramsColumns::getPairIndexPosition())).getData();
         auto & count_data
-            = assert_cast<ColumnVector<Count> &>(pairs.getColumn(TimeSeriesHistogramsColumns::getPairCountPosition())).getData();
+            = assert_cast<ColumnFloat64 &>(pairs.getColumn(TimeSeriesHistogramsColumns::getPairCountPosition())).getData();
         index_data.insert(indexes.begin(), indexes.end());
         count_data.insert(counts.begin(), counts.end());
         column.getOffsets().push_back(index_data.size());
@@ -174,23 +176,22 @@ TimeSeriesHistogramRecord & TimeSeriesHistogramRecord::write(char * to, Int64 ti
     record.num_custom_values = shape.num_custom_values;
     record.schema = samples.schema.getData()[row];
     record.counter_reset_hint = static_cast<UInt8>(samples.counter_reset_hint.getData()[row]);
-    record.is_float = shape.is_float;
     record.padding = 0;
 
     const ArrayOffsets offsets = arrayOffsets(record);
     if (shape.is_float)
     {
-        record.count = std::bit_cast<UInt64>(samples.count_float.getData()[row]);
-        record.zero_count = std::bit_cast<UInt64>(samples.zero_count_float.getData()[row]);
-        copyBuckets(View::floatPairsAt(samples.positive_float, row), to + offsets.positive_counts, to + offsets.positive_indexes);
-        copyBuckets(View::floatPairsAt(samples.negative_float, row), to + offsets.negative_counts, to + offsets.negative_indexes);
+        record.count = samples.count_float.getData()[row];
+        record.zero_count = samples.zero_count_float.getData()[row];
+        writeBuckets(View::floatPairsAt(samples.positive_float, row), to + offsets.positive_counts, to + offsets.positive_indexes);
+        writeBuckets(View::floatPairsAt(samples.negative_float, row), to + offsets.negative_counts, to + offsets.negative_indexes);
     }
     else
     {
-        record.count = static_cast<UInt64>(samples.count_int.getData()[row]);
-        record.zero_count = static_cast<UInt64>(samples.zero_count_int.getData()[row]);
-        copyBuckets(View::intPairsAt(samples.positive_int, row), to + offsets.positive_counts, to + offsets.positive_indexes);
-        copyBuckets(View::intPairsAt(samples.negative_int, row), to + offsets.negative_counts, to + offsets.negative_indexes);
+        record.count = static_cast<Float64>(samples.count_int.getData()[row]);
+        record.zero_count = static_cast<Float64>(samples.zero_count_int.getData()[row]);
+        writeBuckets(View::intPairsAt(samples.positive_int, row), to + offsets.positive_counts, to + offsets.positive_indexes);
+        writeBuckets(View::intPairsAt(samples.negative_int, row), to + offsets.negative_counts, to + offsets.negative_indexes);
     }
 
     const std::span<const Float64> custom_values = View::floatsAt(samples.custom_values, row);
@@ -220,37 +221,22 @@ void TimeSeriesHistogramRecord::insertInto(const MutableView & to) const
     const std::span<const Int32> positive_indexes{reinterpret_cast<const Int32 *>(bytes + offsets.positive_indexes), num_positive};
     const std::span<const Int32> negative_indexes{reinterpret_cast<const Int32 *>(bytes + offsets.negative_indexes), num_negative};
 
-    to.is_float.insertValue(is_float);
+    const std::span<const Float64> positive_counts{reinterpret_cast<const Float64 *>(bytes + offsets.positive_counts), num_positive};
+    const std::span<const Float64> negative_counts{reinterpret_cast<const Float64 *>(bytes + offsets.negative_counts), num_negative};
+
+    to.is_float.insertValue(true);
     to.counter_reset_hint.insertValue(static_cast<Int8>(counter_reset_hint));
     to.schema.insertValue(schema);
     to.zero_threshold.insertValue(zero_threshold);
     to.sum.insertValue(sum);
-    if (is_float)
-    {
-        to.count_int.insertValue(0);
-        to.zero_count_int.insertValue(0);
-        to.count_float.insertValue(std::bit_cast<Float64>(count));
-        to.zero_count_float.insertValue(std::bit_cast<Float64>(zero_count));
-        to.positive_int.insertDefault();
-        to.negative_int.insertDefault();
-        insertBuckets<Float64>(
-            to.positive_float, positive_indexes, {reinterpret_cast<const Float64 *>(bytes + offsets.positive_counts), num_positive});
-        insertBuckets<Float64>(
-            to.negative_float, negative_indexes, {reinterpret_cast<const Float64 *>(bytes + offsets.negative_counts), num_negative});
-    }
-    else
-    {
-        to.count_int.insertValue(static_cast<Int64>(count));
-        to.zero_count_int.insertValue(static_cast<Int64>(zero_count));
-        to.count_float.insertValue(0);
-        to.zero_count_float.insertValue(0);
-        insertBuckets<Int64>(
-            to.positive_int, positive_indexes, {reinterpret_cast<const Int64 *>(bytes + offsets.positive_counts), num_positive});
-        insertBuckets<Int64>(
-            to.negative_int, negative_indexes, {reinterpret_cast<const Int64 *>(bytes + offsets.negative_counts), num_negative});
-        to.positive_float.insertDefault();
-        to.negative_float.insertDefault();
-    }
+    to.count_int.insertValue(0);
+    to.zero_count_int.insertValue(0);
+    to.count_float.insertValue(count);
+    to.zero_count_float.insertValue(zero_count);
+    to.positive_int.insertDefault();
+    to.negative_int.insertDefault();
+    insertBuckets(to.positive_float, positive_indexes, positive_counts);
+    insertBuckets(to.negative_float, negative_indexes, negative_counts);
 
     const std::span<const Float64> values{reinterpret_cast<const Float64 *>(bytes + offsets.custom_values), num_custom_values};
     auto & custom_values_data = assert_cast<ColumnFloat64 &>(to.custom_values.getData()).getData();
@@ -308,14 +294,11 @@ void TimeSeriesHistogramRecord::deserialize(PODArray<char> & to, ReadBuffer & in
 
     swapBytesOfArraysOnBigEndian(record);
 
-    /// The domains of `Enum8` and `Bool` are smaller than those of the `Int8` and `UInt8` columns that store them, and the columns
-    /// accept any value, so a hint or a flavour outside its type has to be rejected here.
+    /// The domain of `Enum8` is smaller than that of the `Int8` column that stores it, and the column accepts any value, so a hint
+    /// outside its type has to be rejected here.
     if (record.counter_reset_hint > static_cast<UInt8>(TimeSeriesHistogramCounterResetHint::Gauge))
         throw Exception(ErrorCodes::INCORRECT_DATA,
             "Cannot deserialize data: a histogram has the counter reset hint {}", static_cast<UInt32>(record.counter_reset_hint));
-    if (record.is_float > 1)
-        throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Cannot deserialize data: a histogram has the flavour {}", static_cast<UInt32>(record.is_float));
 }
 
 }
