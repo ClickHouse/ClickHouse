@@ -10,6 +10,7 @@
 #include <Common/HashTable/TwoLevelHashTableBucketAllocator.h>
 #include <Common/MemoryTrackerUtils.h>
 #include <base/arithmeticOverflow.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -137,6 +138,17 @@ public:
 
     /// `bucket_cells_prefix[b]` is the number of cells in the buckets before `b`. See `computeBucketPrefix`.
     std::vector<size_t> bucket_cells_prefix;
+
+    /// Align each bucket's lookup data so it fits in one cache line.
+    struct alignas(32) BucketCells
+    {
+        const Cell * cells;
+        const Cell * cells_end;
+        size_t mask; /// home cell is `cells[hash & mask]`
+        size_t prefix; /// `bucket_cells_prefix` of the bucket
+    };
+
+    DB::VectorWithMemoryTracking<BucketCells> bucket_cells;
 
 protected:
     using BucketAllocator = typename Impl::allocator_type;
@@ -626,18 +638,22 @@ public:
         return res;
     }
 
-    /// Prefix sums that `offsetInternal` uses to number cells across all buckets.
-    /// Call it after the last insert and before reading offsets, never while another thread reads them.
+    /// Call after the last insert, before any thread reads `bucket_cells_prefix` or `bucket_cells`.
     void computeBucketPrefix()
     {
         bucket_cells_prefix.assign(NUM_BUCKETS, 0);
+        bucket_cells.resize(NUM_BUCKETS);
         size_t run = 0;
         for (UInt32 i = 0; i < NUM_BUCKETS; ++i)
         {
+            const size_t cells = impls[i].getBufferSizeInCells();
             bucket_cells_prefix[i] = run;
-            run += impls[i].getBufferSizeInCells();
+            bucket_cells[i] = {.cells = impls[i].buf, .cells_end = impls[i].buf + cells, .mask = cells - 1, .prefix = run};
+            run += cells;
         }
     }
+
+    [[nodiscard]] bool isRobinHood(size_t bucket) const { return impls[bucket].isRobinHood(); }
 
     /// Number of the cell over all buckets. The zero cell gets 0. Any other cell gets its position in the
     /// concatenated bucket buffers plus one. So the number fits an array of `getBufferSizeInCells() + 1`.
