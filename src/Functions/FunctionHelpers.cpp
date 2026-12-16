@@ -299,14 +299,14 @@ checkAndGetNestedArrayOffset(const IColumn ** columns, size_t num_arguments)
 {
     chassert(num_arguments > 0);
     VectorWithMemoryTracking<const IColumn *> nested_columns(num_arguments);
-    const ColumnArray::Offsets * offsets = nullptr;
+    std::optional<ColumnArray::OffsetsView> offsets;
     for (size_t i = 0; i < num_arguments; ++i)
     {
-        const ColumnArray::Offsets * offsets_i = nullptr;
+        std::optional<ColumnArray::OffsetsView> offsets_i;
         if (const ColumnArray * arr = checkAndGetColumn<const ColumnArray>(columns[i]))
         {
             nested_columns[i] = &arr->getData();
-            offsets_i = &arr->getOffsets();
+            offsets_i = arr->getOffsets();
         }
         else
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Illegal column {} as argument of function", columns[i]->getName());
@@ -331,7 +331,7 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*src))
     {
         src_not_nullable = nullable->getNestedColumnPtr();
-        result_null_map_column = nullable->getNullMapColumnPtr();
+        result_null_map_column = nullable->tryGetNullMapColumnPtr();
     }
 
     for (const auto & elem : args)
@@ -351,7 +351,11 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
 
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&*elem.column))
         {
-            const ColumnPtr & null_map_column = nullable->getNullMapColumnPtr();
+            /// The arguments without a null map have no NULLs.
+            ColumnPtr null_map_column = nullable->tryGetNullMapColumnPtr();
+            if (!null_map_column)
+                continue;
+
             if (!result_null_map_column)
             {
                 result_null_map_column = null_map_column;
@@ -361,7 +365,7 @@ wrapInNullable(const ColumnPtr & src, const ColumnsWithTypeAndName & args, const
                 MutableColumnPtr mutable_result_null_map_column = IColumn::mutate(std::move(result_null_map_column));
 
                 NullMap & result_null_map = assert_cast<ColumnUInt8 &>(*mutable_result_null_map_column).getData();
-                const NullMap & src_null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
+                NullMapView src_null_map = assert_cast<const ColumnUInt8 &>(*null_map_column).getData();
 
                 for (size_t i = 0, size = result_null_map.size(); i < size; ++i)
                     result_null_map[i] |= src_null_map[i];
@@ -385,10 +389,15 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(src.get()))
     {
         ColumnPtr src_not_nullable = nullable->getNestedColumnPtr();
-        const auto & src_null_map = nullable->getNullMapColumn().getData();
+        auto src_null_map_ptr = nullable->tryGetNullMapData();
 
-        if (null_map)
+        if (!src_null_map_ptr)
         {
+            /// The source has no NULLs, only the given null map defines the NULLs.
+        }
+        else if (null_map)
+        {
+            const auto & src_null_map = *src_null_map_ptr;
             /// Reuse null_map as result_null_map if possible, thus avoiding unnecessary memory allocation.
             auto result_null_map_column = IColumn::mutate(std::move(null_map));
             auto & result_null_map = assert_cast<ColumnUInt8 &>(*result_null_map_column).getData();
@@ -399,7 +408,7 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
         else
         {
             /// Share the null map between src and result.
-            null_map = nullable->getNullMapColumnPtr();
+            null_map = nullable->tryGetNullMapColumnPtr();
         }
 
         return ColumnNullable::create(src_not_nullable->convertToFullColumnIfConst(), null_map);
@@ -413,7 +422,7 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
         UInt8 is_null = 0;
         if (null_map)
         {
-            const NullMap & null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
+            NullMapView null_map_data = assert_cast<const ColumnUInt8 &>(*null_map).getData();
             is_null = null_map_data.empty() ? 0 : null_map_data[0];
             for (size_t i = 1, size = null_map_data.size(); i < size; ++i)
             {
@@ -452,9 +461,8 @@ ColumnPtr wrapInNullable(const ColumnPtr & src, ColumnPtr null_map)
     /// `convertToFullColumnIfConst` would be a no-op that only adds a ref to the underlying
     /// column. Pass `src` directly so that `ColumnNullable::create(const ColumnPtr &, ...)`
     /// sees `use_count() == 1` when the caller is the unique owner.
-    if (null_map)
-        return ColumnNullable::create(src, null_map);
-    return ColumnNullable::create(src, ColumnUInt8::create(src->size(), UInt8(0)));
+    /// If `null_map` is nullptr, the result has no null map.
+    return ColumnNullable::create(src, null_map);
 }
 
 NullPresence getNullPresense(const ColumnsWithTypeAndName & args)
@@ -578,7 +586,7 @@ ColumnWithTypeAndName castNullableEnumToResultType(const ColumnWithTypeAndName &
     return {castColumn(argument, target_type), target_type, argument.name};
 }
 
-static std::optional<UInt64> findValueAboveInt64(const PaddedPODArray<UInt64> & data)
+static std::optional<UInt64> findValueAboveInt64(PaddedSpan<const UInt64> data)
 {
     const auto max_value = findExtremeMax(data.data(), 0, data.size());
     if (max_value && *max_value > static_cast<UInt64>(std::numeric_limits<Int64>::max()))

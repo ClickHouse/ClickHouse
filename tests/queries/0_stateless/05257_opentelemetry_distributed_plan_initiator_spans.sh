@@ -9,7 +9,8 @@
 #   query (initiator)
 #   └── DistributedPlanExecutor::execute      clickhouse.distributed.{query_id,stages,tasks,stage_dependencies,...}
 #       ├── DistributedPlanStage::execute     clickhouse.distributed.{stage,depends_on,tasks}, clickhouse.exchange.kind
-#       │   └── (the tasks of the stage)
+#       │   └── (local tasks of the stage)
+#       ├── StatelessWorkerClient::sendTaskBatch (for remote tasks, possibly from several stages)
 #       ├── DistributedPlanStage::execute
 #       └── ...
 #

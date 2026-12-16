@@ -50,6 +50,9 @@ struct StreamSourceAddress
     UInt16 port = 0;
 };
 
+/// Index of a worker in `TaskToHostMap::getWorkerAddresses`.
+using WorkerIndex = size_t;
+
 class TaskToHostMap : public boost::noncopyable
 {
 public:
@@ -58,7 +61,9 @@ public:
     ~TaskToHostMap();
 
     [[nodiscard]] const VectorWithMemoryTracking<WorkerAddress> & getWorkerAddresses() const { return worker_addresses; }
-    [[nodiscard]] const UnorderedMapWithMemoryTracking<String, WorkerAddress> & getTaskHosts() const { return task_hosts; }
+    /// Task id -> index of its worker in `getWorkerAddresses`.
+    [[nodiscard]] const UnorderedMapWithMemoryTracking<String, WorkerIndex> & getTaskWorkerIndices() const { return task_worker_indices; }
+    [[nodiscard]] WorkerIndex getTaskWorkerIndex(const String & task_id) const { return task_worker_indices.at(task_id); }
     [[nodiscard]] const UnorderedMapWithMemoryTracking<String, StreamSourceAddress> & getExchangeStreamSourceHosts() const { return exchange_stream_source_hosts; }
 
 private:
@@ -66,12 +71,16 @@ private:
     void assignHostsForTasks(const DistributedQueryPlan & distributed_query_plan);
 
     VectorWithMemoryTracking<WorkerAddress> worker_addresses;
-    UnorderedMapWithMemoryTracking<String, WorkerAddress> task_hosts;
+    UnorderedMapWithMemoryTracking<String, WorkerIndex> task_worker_indices;
     UnorderedMapWithMemoryTracking<String, StreamSourceAddress> exchange_stream_source_hosts;
     StatelessWorkerAllocationPtr worker_allocation;  /// Keeps the allocated workers alive for the query lifetime
 };
 
 using TaskToHostMapPtr = std::shared_ptr<const TaskToHostMap>;
+
+/// The id of a task on its worker: unique across queries, since the plan's task ids (`stage_N_M`, `main`) are not.
+String makeUniqueTaskId(const UUID & unique_query_id, const String & task_id);
+String makeUniqueTaskId(const String & unique_query_id, const String & task_id);
 
 struct DistributedQueryPlan;
 
@@ -95,8 +104,9 @@ public:
     DistributedQueryCancellation();
 
     /// Least first. A consequence is caused by another failure: a cancellation, or an exchange peer
-    /// that went away. An unclassified failure has no code of its own: a task the worker does not
-    /// know, or an HTTP error from a worker endpoint. A root cause is any other error.
+    /// that went away. An unclassified failure has no code of its own: a query the worker does not
+    /// know any more, a failed status without a code, or an HTTP error from a worker endpoint. A root
+    /// cause is any other error.
     enum class FailureRank
     {
         Consequence,
@@ -174,7 +184,7 @@ private:
     void startStageWithDependencies(const String & stage_name, UnorderedSetWithMemoryTracking<String> & executed_stages);
 
     /// Opens the `DistributedPlanStage::execute` span of `stage_name` under `execution_span`.
-    /// Returns its span id to parent the stage's tasks under it, 0 when not traced.
+    /// Returns its span id to parent in-process tasks under it, 0 when not traced.
     UInt64 startStageSpan(const String & stage_name, const DistributedQueryStage & stage);
 
     /// Ends the span of a stage `waitForStage` reported finished, at the end of its last task.
@@ -185,9 +195,11 @@ protected:
 
     virtual void startStage(const String & stage_name, const DistributedQueryStage & stage) = 0;
     virtual bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) = 0;
+    /// Hands the tasks that `startStage` only queued to the senders; called before a wait for a stage and at the end of `start`.
+    virtual void dispatchQueuedTasks() {}
 
-    /// When the last task of `stage_name` finished, as seen by the executor. Call only after
-    /// `waitForStage` returned true for it. Empty for a stage with no tasks.
+    /// When the last task of `stage_name` finished, as seen by the executor.
+    /// Empty when no finish time has been recorded.
     virtual std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name) = 0;
 
     [[nodiscard]] virtual bool waitsForFilterOnlyStages() const { return false; }
@@ -209,8 +221,8 @@ protected:
 
     /// The span of the whole distributed execution on the initiator, from the creation of the
     /// executor to the end of its last stage, with the shape of the fragment DAG in its attributes.
-    /// The stage spans are parented under it (see `start`), so a trace shows the DAG on the
-    /// initiator and, with the trace context propagated to the workers, each task under its stage.
+    /// Stage spans and dispatches to stateless workers descend from it (see `start`).
+    /// In-process tasks descend from their stage span.
     /// Manual because the executor is created, driven and destroyed on different pipeline threads.
     OpenTelemetry::ManualSpan execution_span;
 
@@ -241,18 +253,45 @@ struct ExchangeStreamSources
     UnorderedMapWithMemoryTracking<String, StreamSourceAddress> stream_hosts;
 };
 
+using SerializedQueryPlanPtr = std::shared_ptr<const String>;
+
 /// Contains all info to send a task to remote worker
 struct DistributedQueryTaskDescription
 {
     String initial_query_id;
     DistributedQueryTask task;
-    String serialized_query_plan;
+    /// Shared by the tasks of a stage, so the stage's plan is kept once.
+    SerializedQueryPlanPtr serialized_query_plan;
     ExchangeDescriptions exchanges;
     ExchangeStreamSources exchange_stream_sources;
     /// The initiator's changed settings, applied on the worker so query limits and execution-affecting
     /// settings (e.g. max_memory_usage) are honored remotely.
     SettingsChanges settings_changes;
-    /// Wire-format version of the task. A worker that knows only an older version rejects it.
+    /// Wire-format version of the batch the task was sent in.
+    UInt64 serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
+};
+
+/// The tasks of one query sent to one worker in one `start_tasks` request. Each stage's plan is written once,
+/// before that stage's tasks.
+struct DistributedQueryTaskBatch
+{
+    struct Task
+    {
+        DistributedQueryTask task;
+        ExchangeStreamSources exchange_stream_sources;
+    };
+
+    struct Stage
+    {
+        String name;
+        SerializedQueryPlanPtr serialized_query_plan;
+        VectorWithMemoryTracking<Task> tasks;
+    };
+
+    String initial_query_id;
+    ExchangeDescriptions exchanges;
+    SettingsChanges settings_changes;
+    VectorWithMemoryTracking<Stage> stages;
     UInt64 serialization_version = DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION;
 };
 
@@ -267,8 +306,13 @@ void doExecuteTask(const DistributedQueryTaskDescription & task, ObjectStoragePt
     bool execute_locally, std::function<bool()> is_cancelled = nullptr, ProgressCallback progress_callback = nullptr,
     std::function<void()> on_failure = nullptr);
 
-/// Returns object storage and path for temporary files
+/// Returns object storage and path for temporary files. The storage is created on the first call and belongs to
+/// the global context: see `Context::getOrCreateDistributedQueryTemporaryFilesStorage`.
 std::pair<ObjectStoragePtr, String> getObjectStorageForTemporaryFiles(const String & unique_temp_file_path, ContextPtr context);
+
+/// The query context of a task of a distributed plan that runs in the process of the query, made from the
+/// context of the query's in-process executor.
+ContextMutablePtr makeLocalTaskContext(const ContextPtr & context);
 
 struct ITemporaryFileLookup;
 using TemporaryFileLookupPtr = std::shared_ptr<ITemporaryFileLookup>;
