@@ -15,12 +15,18 @@ namespace DB
 /// subquery don't have to wait for the rest of the enclosing query.
 struct StreamInQueryResultCacheSubqueryCompletion
 {
-    explicit StreamInQueryResultCacheSubqueryCompletion(std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_)
+    StreamInQueryResultCacheSubqueryCompletion(
+        std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_, bool finalize_when_subquery_finishes_)
         : herd_token_holder(std::move(herd_token_holder_))
+        , finalize_when_subquery_finishes(finalize_when_subquery_finishes_)
     {
     }
 
     const std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder;
+    /// If false, the result is stored only in `finalizeWriteInQueryResultCache`, i.e. after the enclosing query finished. This is the
+    /// case with `partial_result_on_first_cancel`: the first cancellation stops the sources before the cache transforms learn about
+    /// it, so a subquery may finish with a truncated result which looks complete.
+    const bool finalize_when_subquery_finishes;
     /// Number of transforms which are not finished yet. Incremented when a transform is created, i.e. while the pipeline is
     /// built, before any of them can finish.
     std::atomic<size_t> unfinished_streams{0};

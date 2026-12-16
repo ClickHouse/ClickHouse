@@ -14,11 +14,13 @@ public:
     /// `herd_token_holder_`, if non-null, is released once all streams of the subquery are finished and its result has been
     /// written into the query result cache, even if the enclosing query is still running (or once the pipeline is torn
     /// down without that happening, e.g. due to an exception or cancellation). Used only for subqueries planned in the Planner;
-    /// top-level queries manage their herd token's lifetime in executeQuery() directly.
+    /// top-level queries manage their herd token's lifetime in executeQuery() directly. If `finalize_when_subquery_finishes_` is false,
+    /// the result is written and the token released only when the enclosing query finishes.
     StreamInQueryResultCacheStep(
         const SharedHeader & input_header_,
         std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer,
-        std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_ = nullptr);
+        std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_ = nullptr,
+        bool finalize_when_subquery_finishes_ = true);
 
     [[nodiscard]] String getName() const override { return "StreamInQueryResultCache"; }
 
@@ -38,6 +40,7 @@ private:
 
     std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer;
     std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder;
+    bool finalize_when_subquery_finishes = true;
 };
 
 }

@@ -24,10 +24,12 @@ static ITransformingStep::Traits getTraits()
 StreamInQueryResultCacheStep::StreamInQueryResultCacheStep(
     const SharedHeader & input_header_,
     std::shared_ptr<QueryResultCacheWriter> query_result_cache_writer_,
-    std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_)
+    std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_,
+    bool finalize_when_subquery_finishes_)
     : ITransformingStep(input_header_, input_header_, getTraits())
     , query_result_cache_writer(query_result_cache_writer_)
     , herd_token_holder(std::move(herd_token_holder_))
+    , finalize_when_subquery_finishes(finalize_when_subquery_finishes_)
 {
 }
 
@@ -42,7 +44,7 @@ void StreamInQueryResultCacheStep::transformPipeline(QueryPipelineBuilder & pipe
 {
     std::shared_ptr<StreamInQueryResultCacheSubqueryCompletion> subquery_completion;
     if (herd_token_holder)
-        subquery_completion = std::make_shared<StreamInQueryResultCacheSubqueryCompletion>(herd_token_holder);
+        subquery_completion = std::make_shared<StreamInQueryResultCacheSubqueryCompletion>(herd_token_holder, finalize_when_subquery_finishes);
 
     pipeline.addSimpleTransform(
         [&](const SharedHeader & header, QueryPipelineBuilder::StreamType stream_type) -> ProcessorPtr

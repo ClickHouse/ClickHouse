@@ -145,6 +145,7 @@ namespace Setting
     extern const SettingsUInt64 query_cache_max_size_in_bytes;
     extern const SettingsMilliseconds query_cache_min_query_duration;
     extern const SettingsUInt64 query_cache_min_query_runs;
+    extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsBool query_cache_share_between_users;
     extern const SettingsBool query_cache_squash_partial_results;
     extern const SettingsSeconds query_cache_ttl;
@@ -604,8 +605,17 @@ static void addStreamInQueryResultCacheStepIfNeeded(
                         write_to_memory_cache,
                         write_to_on_disk_cache));
 
+    /// With `partial_result_on_first_cancel`, the client's first cancellation stops only the sources, and the cancellation sweep
+    /// reaches the cache transforms only after the sources. A subquery could finish with a truncated result within that window,
+    /// so don't store the result as soon as the subquery finishes; it is stored after the enclosing query, when the sweep is over.
+    /// The setting is read by the TCP handler from the top-level query context, which a subquery's `SETTINGS` don't override.
+    bool partial_result_on_first_cancel = settings[Setting::partial_result_on_first_cancel];
+    if (query_context->hasQueryContext())
+        partial_result_on_first_cancel |= query_context->getQueryContext()->getSettingsRef()[Setting::partial_result_on_first_cancel];
+
     auto stream_into_query_result_cache_step = std::make_unique<StreamInQueryResultCacheStep>(
-        query_plan.getRootNode()->step->getOutputHeader(), query_result_cache_writer, std::move(herd_token_holder).intoShared());
+        query_plan.getRootNode()->step->getOutputHeader(), query_result_cache_writer, std::move(herd_token_holder).intoShared(),
+        /*finalize_when_subquery_finishes=*/ !partial_result_on_first_cancel);
     query_plan.addStep(std::move(stream_into_query_result_cache_step));
 }
 
