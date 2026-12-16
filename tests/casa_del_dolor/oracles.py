@@ -266,6 +266,15 @@ class ElOraculoDeTablas:
         "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
         "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
     )
+    # `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
+    # So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{uuid}`: it creates a copy
+    # of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`
+    EXPECTED_REPLICA_ALREADY_EXISTS = (
+        "msg NOT ILIKE '%/digest%already exists and contains unexpected value%' "
+        "AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND ("
+        "(msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%') "
+        "OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))"
+    )
 
     HEALTH_CHECKS = [
         "broken detached part(s)",
@@ -296,7 +305,7 @@ class ElOraculoDeTablas:
         "'no error recorded, the table may be stuck shutting down') FROM system.replicas "
         "WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3;",
         f"SELECT database, table, part_name, exception FROM system.part_log WHERE {UNEXPECTED_PART_ERROR} AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3;",
-        "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND message NOT ILIKE '%/digest%already exists and contains unexpected value%' AND NOT (splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE '%Replica /%/replicas/% already exists.%' AND ((splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%') OR (splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE '%Refresh failed%' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE '%(REFRESH_FAILED)%'))) ORDER BY event_time DESC LIMIT 3;",
+        f"SELECT message FROM (SELECT splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] AS msg, message, event_time FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information') WHERE msg ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND {EXPECTED_REPLICA_ALREADY_EXISTS} ORDER BY event_time DESC LIMIT 3;",
         f"SELECT database, table, last_exception FROM system.replication_queue WHERE {UNEXPECTED_QUEUE_ERROR} LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3;",
         "SELECT message FROM system.text_log WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3;",
@@ -325,14 +334,7 @@ class ElOraculoDeTablas:
                     (SELECT t.1 x, t.2 y FROM (
                      SELECT arrayJoin(arrayZip(
                        [countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),
-                        -- `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected.
-                        -- So does the refresh of a view without APPEND into a replicated table whose Keeper path has no `{{uuid}}`: it creates a copy
-                        -- of the target at the same path. `SYSTEM WAIT VIEW` repeats that error as `REFRESH_FAILED`
-                        countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%')
-                                AND msg NOT ILIKE '%/digest%already exists and contains unexpected value%'
-                                AND NOT (msg ILIKE '%Replica /%/replicas/% already exists.%' AND (
-                                    (msg ILIKE '%(comment: refresh of %' AND message ILIKE '%(in query: (create target table))%')
-                                    OR (msg ILIKE '%Refresh failed%' AND msg ILIKE '%(REFRESH_FAILED)%')))),
+                        countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%') AND {self.EXPECTED_REPLICA_ALREADY_EXISTS}),
                         countIf(msg ILIKE concat('%','LOGICAL','_ERROR','%')),
                         countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),
                         countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),
