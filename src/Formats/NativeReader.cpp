@@ -231,21 +231,13 @@ static void moveNullsToDefaultsMask(ColumnWithTypeAndName & column, size_t rows,
     column.column = values.filter(not_null, num_not_null);
 }
 
-/// `column` has the rows where `defaults_mask` is zero. Returns all rows, with the default of `type` where the mask is set.
-static ColumnPtr expandByDefaultsMask(ColumnPtr column, const IDataType & type, const IColumn::Filter & defaults_mask)
+/// `values` has the rows where `defaults_mask` is zero. Returns all rows, with the default of `type` where the mask is set.
+static ColumnPtr expandByDefaultsMask(const IColumn & values, const IDataType & type, const IColumn::Filter & defaults_mask)
 {
-    /// The default of such a type is the default of its column, which `expand` puts into the rows of the mask in place.
-    if (type.isDefaultInsertTrivial())
-    {
-        auto res = IColumn::mutate(std::move(column));
-        res->expand(defaults_mask, /*inverted=*/ true);
-        return res;
-    }
-
-    auto res = column->cloneEmpty();
+    auto res = values.cloneEmpty();
     res->reserve(defaults_mask.size());
 
-    size_t column_row = 0;
+    size_t values_row = 0;
     for (size_t row = 0; row < defaults_mask.size();)
     {
         const bool is_default = defaults_mask[row] != 0;
@@ -253,15 +245,15 @@ static ColumnPtr expandByDefaultsMask(ColumnPtr column, const IDataType & type, 
         while (end < defaults_mask.size() && (defaults_mask[end] != 0) == is_default)
             ++end;
 
-        if (is_default)
+        if (!is_default)
         {
-            type.insertManyDefaultsInto(*res, end - row);
+            res->insertRangeFrom(values, values_row, end - row);
+            values_row += end - row;
         }
+        else if (type.isDefaultInsertTrivial())
+            res->insertManyDefaults(end - row);
         else
-        {
-            res->insertRangeFrom(*column, column_row, end - row);
-            column_row += end - row;
-        }
+            type.insertManyDefaultsInto(*res, end - row);
 
         row = end;
     }
@@ -478,7 +470,7 @@ Block NativeReader::read()
         {
             /// Expanded only after the conversion to the type of the header: the rows that take the default have no value
             /// to convert, and must get the default of the target type rather than a converted default of the source type.
-            column.column = expandByDefaultsMask(std::move(column.column), *column.type, defaults_mask);
+            column.column = expandByDefaultsMask(*column.column, *column.type, defaults_mask);
 
             if (block_missing_values && header_position)
                 block_missing_values->setBitsFromNullMap(*header_position, defaults_mask);
