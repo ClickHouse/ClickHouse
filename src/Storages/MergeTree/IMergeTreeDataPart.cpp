@@ -31,6 +31,9 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
+#if CLICKHOUSE_CLOUD
+#include <Interpreters/MergeTreeTransaction/VersionMetadataOnKeeper.h>
+#endif
 #include <Interpreters/TransactionManager.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ExpressionElementParsers.h>
@@ -655,7 +658,8 @@ IMergeTreeDataPart::IMergeTreeDataPart(
     const MutableDataPartStoragePtr & data_part_storage_,
     Type part_type_,
     const IMergeTreeDataPart * parent_part_,
-    PartDirIntent intent)
+    PartDirIntent intent,
+    [[maybe_unused]] bool persist_version_metadata)
     : DataPartStorageHolder(data_part_storage_)
     , storage(storage_)
     , name(mutable_name)
@@ -669,7 +673,33 @@ IMergeTreeDataPart::IMergeTreeDataPart(
     , mutable_name(name_)
 {
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::IMergeTreeDataPart");
-    version = std::make_unique<VersionMetadataOnDisk>(this, intent);
+#if CLICKHOUSE_CLOUD
+    if (const auto * smt = dynamic_cast<const StorageSharedMergeTree *>(&storage))
+    {
+        /// Temporary, attaching and projection parts are not committed, so they have no version znode.
+        auto part_dir = getDataPartStorage().getPartDirectory();
+        bool persist_data = persist_version_metadata
+            && !part_dir.starts_with("tmp_")
+            && !part_dir.starts_with("detached/attaching_")
+            && !part_dir.ends_with(".proj")
+            && !part_dir.ends_with(".tmp_proj");
+
+        LOG_TEST(storage.log, "IMergeTreeDataPart {}, part_dir {}, persist_data {}", name, part_dir, persist_data);
+
+        /// No znode exists at this path, so a Keeper access by mistake fails.
+        String version_metadata_zk_path;
+        if (persist_data)
+            version_metadata_zk_path = smt->getZooKeeperVirtualPartsPathInPartition(info.getPartitionId()) + "/" + name;
+        else
+            version_metadata_zk_path = smt->getZooKeeperPath() + "/not_existing_path/" + name;
+
+        version = std::make_unique<VersionMetadataOnKeeper>(name, &storage, version_metadata_zk_path, persist_data);
+    }
+    else
+#endif
+    {
+        version = std::make_unique<VersionMetadataOnDisk>(this, intent);
+    }
 
     if (parent_part)
     {
@@ -3382,6 +3412,12 @@ bool IMergeTreeDataPart::hasLightweightDelete() const
 
 void IMergeTreeDataPart::assertHasVersionMetadata(MergeTreeTransaction * txn) const
 {
+    chassert(!txn || storage.supportsTransactions());
+
+    /// A part of a shared storage can come from another replica with any `creation_tid`.
+    if (!txn && storage.isSharedStorage())
+        return;
+
     TransactionID expected_tid = txn ? txn->tid : Tx::NonTransactionalTID;
     auto creation_tid = version->getInfo().creation_tid;
     if (creation_tid != expected_tid)
@@ -3392,8 +3428,6 @@ void IMergeTreeDataPart::assertHasVersionMetadata(MergeTreeTransaction * txn) co
             storage.getStorageID().getNameForLogs(),
             creation_tid,
             txn ? txn->dumpDescription() : "<none>");
-
-    chassert(!txn || storage.supportsTransactions());
 }
 
 bool IMergeTreeDataPart::wasInvolvedInTransaction() const
