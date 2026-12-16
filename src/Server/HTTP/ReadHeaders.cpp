@@ -11,6 +11,29 @@
 namespace DB
 {
 
+namespace
+{
+
+/// RFC 9110 OWS is SP or HTAB; `skipWhitespaceIfAny` and `Poco::trimRightInPlace` also take `\f` and `\v`.
+void skipOptionalWhitespace(ReadBuffer & in)
+{
+    while (!in.eof() && (*in.position() == ' ' || *in.position() == '\t'))
+        ++in.position();
+}
+
+void trimOptionalWhitespaceRight(std::string & value)
+{
+    value.erase(value.find_last_not_of(" \t") + 1);
+}
+
+void assertCRLF(ReadBuffer & in)
+{
+    if (!checkChar('\r', in) || !checkChar('\n', in))
+        throw Poco::Net::MessageException("No CRLF found");
+}
+
+}
+
 void readHeaders(
     Poco::Net::MessageHeader & headers,
     ReadBuffer & in,
@@ -71,10 +94,7 @@ void readHeaders(
             || Poco::icompare(name, Poco::Net::HTTPMessage::TRANSFER_ENCODING) == 0;
 
         if (is_framing_field)
-        {
-            while (!in.eof() && (*in.position() == ' ' || *in.position() == '\t'))
-                ++in.position();
-        }
+            skipOptionalWhitespace(in);
         else
             skipWhitespaceIfAny(in, true);
 
@@ -82,14 +102,14 @@ void readHeaders(
             throw Poco::Net::MessageException("Field is invalid");
 
         /// Field value - folded values not supported.
-        while (in.read(ch) && ch != '\r' && ch != '\n' && value.size() <= max_value_length)
+        while (in.peek(ch) && ch != '\r' && ch != '\n' && value.size() <= max_value_length)
+        {
             value += ch;
+            in.ignore();
+        }
 
         if (in.eof())
             throw Poco::Net::MessageException("Field is invalid");
-
-        if (ch == '\n')
-            throw Poco::Net::MessageException("No CRLF found");
 
         if (value.size() > max_value_length)
             throw Poco::Net::MessageException("Field value is too long");
@@ -98,13 +118,12 @@ void readHeaders(
         if (max_total_size && total_size > max_total_size)
             throw Poco::Net::MessageException("Total request header size is too large");
 
-        if (!in.read(ch) || ch != '\n')
-            throw Poco::Net::MessageException("No CRLF found");
+        assertCRLF(in);
 
         std::string decoded_value;
         if (is_framing_field)
         {
-            value.erase(value.find_last_not_of(" \t") + 1);
+            trimOptionalWhitespaceRight(value);
             decoded_value = value;
         }
         else
@@ -160,20 +179,21 @@ void readHTTPRequestHead(ReadBuffer & in, Poco::Net::HTTPRequest & request, cons
 
     skipWhitespaceIfAny(in);
 
-    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && version.size() <= max_version_length)
+    while (in.peek(ch) && !Poco::Ascii::isSpace(ch) && version.size() <= max_version_length)
+    {
         version += ch;
+        in.ignore();
+    }
 
     if (version.size() > max_version_length)
         throw Poco::Net::MessageException(fmt::format("Invalid HTTP version string: {}", version));
 
-    if (ch != '\r' || !in.read(ch) || ch != '\n')
-        throw Poco::Net::MessageException("No CRLF found");
+    assertCRLF(in);
 
     readHeaders(
         request, in, limits.max_fields_number, limits.max_field_name_size, limits.max_field_value_size, limits.max_request_header_size);
 
-    if (!in.read(ch) || ch != '\r' || !in.read(ch) || ch != '\n')
-        throw Poco::Net::MessageException("No CRLF found");
+    assertCRLF(in);
 
     request.setMethod(method);
     request.setURI(uri);

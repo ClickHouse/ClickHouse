@@ -123,9 +123,9 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
         }
     }
 
-    auto in = std::move(socket_in);
-
     checkBodyFraming(*this);
+
+    auto in = std::move(socket_in);
 
     /// If a client crashes, most systems will gracefully terminate the connection with FIN just like it's done on close().
     /// So we will get 0 from recv(...) and will not be able to understand that something went wrong (well, we probably

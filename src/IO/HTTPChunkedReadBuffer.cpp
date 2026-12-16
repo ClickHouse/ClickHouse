@@ -9,16 +9,25 @@
 namespace DB
 {
 
-namespace
-{
-    constexpr size_t chunk_footer_size = 2;
-}
-
 namespace ErrorCodes
 {
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int UNEXPECTED_END_OF_FILE;
     extern const int BAD_REQUEST_PARAMETER;
+}
+
+namespace
+{
+    constexpr size_t chunk_footer_size = 2;
+
+    /// Like `skipToCarriageReturnOrEOF`, but throws on a bare LF: a proxy in front of the server may end the line there.
+    void skipChunkExtension(ReadBuffer & in)
+    {
+        char c = 0;
+        while (in.read(c) && c != '\r')
+            if (c == '\n')
+                throw Exception(ErrorCodes::BAD_REQUEST_PARAMETER, "Bare LF in HTTP chunk header");
+    }
 }
 
 size_t HTTPChunkedReadBuffer::readChunkHeader()
@@ -42,16 +51,7 @@ size_t HTTPChunkedReadBuffer::readChunkHeader()
 
     /// NOTE: If we want to read any chunk extensions, it should be done here.
 
-    /// The line must end with CRLF: a proxy in front of the server may end it at a bare LF.
-    while (!in->eof() && *in->position() != '\r')
-    {
-        if (*in->position() == '\n')
-            throw Exception(ErrorCodes::BAD_REQUEST_PARAMETER, "Bare LF in HTTP chunk header");
-        ++in->position();
-    }
-
-    if (!in->eof())
-        ++in->position();
+    skipChunkExtension(*in);
 
     if (in->eof())
         throw Exception(ErrorCodes::UNEXPECTED_END_OF_FILE, "Unexpected end of file while reading chunk header of HTTP chunked data");
