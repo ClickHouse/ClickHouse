@@ -2241,7 +2241,6 @@ try
     DateLUT::serverTimezoneInstance();
     LOG_TRACE(log, "Initialized DateLUT with time zone '{}'.", getDateLUTTimeZone(DateLUT::serverTimezoneInstance()));
 
-    if (config().has("macros"))
     {
         auto macros = std::make_unique<Macros>(config(), "macros", log);
         macros->setPublicMacros(server_settings[ServerSetting::public_macros]);

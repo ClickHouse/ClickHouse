@@ -57,6 +57,12 @@ run_as_user "SELECT getMacro(toNullable('replica')) = (SELECT substitution FROM 
 run_as_user "SELECT getMacro((SELECT 'replica')) = (SELECT substitution FROM system.macros WHERE macro = 'replica')"
 run_as_user "SELECT getMacro(toNullable('test'))"
 
+# A name that is not a constant when the query is analyzed is not known to be public, also in a stored expression.
+$CLICKHOUSE_CLIENT -q "GRANT CREATE TABLE ON ${CLICKHOUSE_DATABASE}.* TO $user_name; GRANT TABLE ENGINE ON MergeTree TO $user_name"
+run_as_user "SELECT getMacro(if(ignore(number), 'replica', 'test')) FROM numbers(1)"
+run_as_user "CREATE TABLE ${CLICKHOUSE_DATABASE}.t_05055 (id UInt64, v String DEFAULT getMacro(if(ignore(id), 'replica', 'test'))) ENGINE = MergeTree ORDER BY id"
+$CLICKHOUSE_CLIENT -q "DROP TABLE IF EXISTS ${CLICKHOUSE_DATABASE}.t_05055"
+
 # A grant on some columns shows all the rows to the queries reading only those columns, and `getMacro` reads both.
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(macro) ON system.macros TO $column_user_name"
 

@@ -65,6 +65,16 @@ public:
         access_check.checkNoRowPolicy(name, DatabaseCatalog::SYSTEM_DATABASE, "macros");
     }
 
+    /// A name that is not a constant when the query is analyzed is not known to be public.
+    void checkArgumentsAccessOnBuild(const ColumnsWithTypeAndName & arguments) const override
+    {
+        const IColumn * column = arguments.empty() ? nullptr : arguments[0].column.get();
+        if (!column || !isColumnConst(*column) || column->isNullAt(0))
+            checkCanRead({});
+        else
+            checkCanRead(column->getDataAt(0));
+    }
+
     [[nodiscard]] bool isDeterministic() const override { return false; }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
@@ -93,14 +103,18 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "The argument of function {} must be constant String", getName());
 
         const std::string_view macro_name = arg_string->getDataAt(0);
+        checkCanRead(macro_name);
+        return result_type->createColumnConst(input_rows_count, macros->getValue(macro_name));
+    }
 
-        /// Everyone can read `system.macros`, but it shows a user without the grant on it only the public macros.
-        if (!can_read_all_macros && !macros->isPublic(macro_name))
+private:
+    /// Everyone can read `system.macros`, but it shows a user without the grant on it only the public macros.
+    void checkCanRead(std::optional<std::string_view> macro_name) const
+    {
+        if (!can_read_all_macros && !(macro_name && macros->isPublic(*macro_name)))
             throw Exception(ErrorCodes::ACCESS_DENIED,
                 "Not enough privileges. To read a macro that is not in the server setting `public_macros`, "
                 "it's necessary to have the grant SELECT(macro, substitution) ON system.macros");
-
-        return result_type->createColumnConst(input_rows_count, macros->getValue(macro_name));
     }
 };
 
