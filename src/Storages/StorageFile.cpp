@@ -34,6 +34,7 @@
 #include <IO/PlatformFileIO.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/ReadBufferFromFileDescriptor.h>
+#include <IO/ReadBufferWrapperBase.h>
 #include <IO/EmptyReadBuffer.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromFile.h>
@@ -1277,6 +1278,30 @@ bool fileCacheVersionTokenStillHolds(const String & path, const String & expecte
 {
     PlatformFileVersion version;
     return 0 == platformFileVersion(path, version) && computeFileCacheVersionToken(version) == expected_token;
+}
+
+/// Whether `buf`, opened by `path`, reads the version `expected_token` of the file. The descriptor of the read is
+/// checked, because a check of the path does not see another file that was put at the path for the open and moved
+/// away after it (`renameat2` with `RENAME_EXCHANGE`), or a descriptor from a cache of opened files.
+bool fileCacheVersionTokenHoldsForReadBuffer(const ReadBuffer & buf, const String & path, const String & expected_token)
+{
+    const ReadBuffer * current = &buf;
+    while (const auto * wrapper = dynamic_cast<const ReadBufferWrapperBase *>(current))
+        current = &wrapper->getWrappedReadBuffer();
+
+    int fd = -1;
+    if (const auto * descriptor_buf = dynamic_cast<const ReadBufferFromFileDescriptor *>(current))
+        fd = descriptor_buf->getFD();
+    else if (const auto * mmap_buf = dynamic_cast<const MMapReadBufferFromFileDescriptor *>(current))
+        fd = mmap_buf->getFD();
+    else if (const auto * async_buf = dynamic_cast<const AsynchronousReadBufferFromFileDescriptor *>(current))
+        fd = async_buf->getFD();
+    /// Every buffer of `selectReadBuffer` has a descriptor.
+    if (fd < 0)
+        return fileCacheVersionTokenStillHolds(path, expected_token);
+
+    PlatformFileVersion version;
+    return 0 == platformFileVersionOfDescriptor(fd, version) && computeFileCacheVersionToken(version) == expected_token;
 }
 
 /// Records in the query condition cache that the row groups of a file other than `matched_row_groups`
@@ -2851,12 +2876,12 @@ Chunk StorageFileSource::generate()
                     /// `createReadBuffer` opens the file by path, strictly after the `stat` above computed
                     /// `current_file_cache_version`. Another writer - e.g. a second `File` table pointing at
                     /// the same path, which is guarded by its own independent `rwlock` and so isn't excluded
-                    /// by ours - could truncate and rewrite the file in that window. Re-stat right after
-                    /// opening: if the token no longer matches what we just opened, it cannot be trusted to
+                    /// by ours - could truncate and rewrite the file in that window. Check the opened file
+                    /// right after opening: if the token no longer matches what we just opened, it cannot be trusted to
                     /// pin this read's generation, so fail close (the gates below skip both the Query
                     /// Condition Cache lookup and, per the bracketing check further down, its population).
                     if (!storage->use_table_fd && (current_file_version_settled || split_file)
-                        && !fileCacheVersionTokenStillHolds(current_path, *current_file_cache_version))
+                        && !fileCacheVersionTokenHoldsForReadBuffer(*read_buf, current_path, *current_file_cache_version))
                     {
                         if (split_file)
                             throw Exception(ErrorCodes::FILE_CHANGED_DURING_READ,
@@ -4103,8 +4128,8 @@ public:
                 read_buf = createReadBuffer(path, file_stat, /*use_table_fd=*/ false, -1, storage->compression_method, getContext());
 
                 /// `createReadBuffer` opens the file by path, strictly after the `stat` above;
-                /// re-stat to close that window the same way the main pass does.
-                if (!fileCacheVersionTokenStillHolds(path, file.file.version_token))
+                /// check the opened file to close that window the same way the main pass does.
+                if (!fileCacheVersionTokenHoldsForReadBuffer(*read_buf, path, file.file.version_token))
                     throwFileChanged(path);
 
                 /// Exactly the synthetic metadata the main pass builds - unconditionally, under the
