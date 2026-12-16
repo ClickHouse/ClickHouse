@@ -2895,7 +2895,9 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
             static constexpr auto session_token_expires_at_ms_str = "s3.session-token-expires-at-ms";
 
             /// `gs://` also maps to `StorageType::S3`; the merged config may contain both GCS and S3 credentials.
-            if (location.starts_with("gs://") && object->has(gcs_token_str))
+            /// An empty GCS token is skipped, as `suppliesUsableCredentials` does, so that S3 credentials selected from a
+            /// `storage-credentials` entry are used instead.
+            if (location.starts_with("gs://") && hasNonEmptyString(object, gcs_token_str))
             {
                 auto gcs_token = object->get(gcs_token_str).extract<String>();
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
