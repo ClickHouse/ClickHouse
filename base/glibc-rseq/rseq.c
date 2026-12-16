@@ -104,9 +104,8 @@ static void * rseq_probe_helper(void * arg)
     return NULL;
 }
 
-/* The kernel sets `rseq_cs` to NULL when it preempts a thread outside the section it describes, in the
- * same function that aborts a section the thread is inside, so a cleared `rseq_cs` after a preemption
- * shows that it processes critical sections. The descriptor is valid, and its range is never executed. */
+/* The kernel clears `rseq_cs` when it preempts a thread outside the described section, in the function that aborts a thread inside it,
+ * so a cleared `rseq_cs` after a preemption shows that it processes critical sections. The descriptor is valid; its range never runs. */
 static void * rseq_probe_thread(void * arg)
 {
     struct rseq_probe_state * state = (struct rseq_probe_state *)arg;
