@@ -118,7 +118,6 @@ std::optional<String> tryGetSourcePath(const NameAndTypePair & column, bool esca
     if (escape_dots_in_keys && path.contains("%2E"))
         return std::nullopt;
 
-    /// Elasticsearch reads `_source.includes` as patterns, which do not match unusual keys literally.
     if (!hasOnlyPlainKeys(path))
         return std::nullopt;
 
