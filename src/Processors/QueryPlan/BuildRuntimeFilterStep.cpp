@@ -464,19 +464,19 @@ void BuildRuntimeFilterStep::serialize(Serialization & ctx) const
         writeVectorBinary(tree_exchange->source_buckets, ctx.out);
         writeVarUInt(tree_exchange->fan_in, ctx.out);
     }
-    /// Step version 2 carries the key of a build applied where it is built, and whether it tracks its key range. A peer
-    /// before it gets no key: the build is inert there, which is correct, the filter just does not prune.
-    const bool send_built_where_applied = built_where_applied && ctx.step_version >= 2;
+    /// Step version 2 carries the key of a build made in every task of the join, and whether it tracks its key range. A
+    /// peer before it gets no key: the build is inert there, which is correct, the filter just does not prune.
+    const bool send_built_in_every_join_task = built_in_every_join_task && ctx.step_version >= 2;
 
     /// The rendezvous key is random per plan build, so a cache key must not contain it. Any other local build
     /// sends no key and stays inert on the worker. The worker plans its own local filters.
-    const bool send_key = (hasFilterExchanges() || send_built_where_applied) && !ctx.for_cache_key;
+    const bool send_key = (hasFilterExchanges() || send_built_in_every_join_task) && !ctx.for_cache_key;
     writeStringBinary(send_key ? filter_key : String{}, ctx.out);
 
     if (ctx.step_version >= 2)
     {
         UInt8 flags = 0;
-        if (send_built_where_applied)
+        if (send_built_in_every_join_task)
             flags |= 1;
         if (build_options.track_key_range)
             flags |= 2;
@@ -522,7 +522,7 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
         readStringBinary(filter_key, ctx.in);
     }
 
-    bool built_where_applied = false;
+    bool built_in_every_join_task = false;
     bool track_key_range = false;
     if (ctx.step_version >= 2)
     {
@@ -530,16 +530,17 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
         readBinary(flags, ctx.in);
         if (flags > 3)
             throw Exception(ErrorCodes::INCORRECT_DATA, "BuildRuntimeFilterStep has malformed flags {}", static_cast<UInt32>(flags));
-        built_where_applied = flags & 1;
+        built_in_every_join_task = flags & 1;
         track_key_range = flags & 2;
     }
 
-    /// Only a build with filter exchanges or built where applied carries its key. Any other local build must stay inert.
+    /// Only a build with filter exchanges or made in every task of the join carries its key. Any other local build must
+    /// stay inert.
     /// A cache key carries no key at all.
-    if (ctx.step_version >= 1 && !filter_key.empty() != (has_tree_exchange || built_where_applied))
+    if (ctx.step_version >= 1 && !filter_key.empty() != (has_tree_exchange || built_in_every_join_task))
         throw Exception(
             ErrorCodes::INCORRECT_DATA,
-            "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges or is built where applied");
+            "BuildRuntimeFilterStep must carry a rendezvous key exactly when it has filter exchanges or is built in every join task");
 
     auto geometry = RuntimeFilterGeometry::fromSettings(ctx.settings);
     if (has_tree_exchange)
@@ -560,8 +561,8 @@ QueryPlanStepPtr BuildRuntimeFilterStep::deserialize(Deserialization & ctx)
             .distinct_keys_hint_matches_filter_key = false});
     if (has_tree_exchange)
         step->setTreeExchange(std::move(tree_exchange_id), std::move(tree_source_buckets), tree_fan_in);
-    if (built_where_applied)
-        step->setBuiltWhereApplied();
+    if (built_in_every_join_task)
+        step->setBuiltInEveryJoinTask();
     return step;
 }
 
@@ -665,13 +666,13 @@ StepAnalyzer BuildRuntimeFilterStep::makeAnalyzer() const
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry);
 void registerBuildRuntimeFilterStep(QueryPlanStepRegistry & registry)
 {
-    /// Version 1 adds the filter exchange topology. Version 2 adds the key of a build applied where it is built.
+    /// Version 1 adds the filter exchange topology. Version 2 adds the key of a build made in every task of the join.
     registry.registerStep(
         "BuildRuntimeFilter",
         BuildRuntimeFilterStep::deserialize,
         {{0, 0},
          {1, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_EXCHANGES},
-         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_WHERE_APPLIED}});
+         {2, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_RUNTIME_FILTER_BUILT_IN_EVERY_JOIN_TASK}});
 }
 
 }

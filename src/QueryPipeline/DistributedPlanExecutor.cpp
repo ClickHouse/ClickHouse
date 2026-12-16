@@ -16,7 +16,6 @@
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Common/typeid_cast.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <QueryPipeline/DistributedQueryTemporaryFilesRemover.h>
@@ -30,7 +29,6 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/BuildRuntimeFilterStep.h>
 #include <Processors/QueryPlan/IParameterLookup.h>
 #include <Processors/QueryPlan/TemporaryFiles.h>
 #include <Processors/QueryPlan/ExchangeLookup.h>
@@ -990,24 +988,10 @@ void doExecuteTask(const DistributedQueryTaskDescription & task_description, Obj
 
         if (context->getSettingsRef()[Setting::enable_join_runtime_filters_index_analysis])
         {
-            /// The filters the reads of the fragment can prune with: the ones sent to the task, and the ones the fragment
-            /// builds where it applies them (see `BuildRuntimeFilterStep::setBuiltWhereApplied`). The fragment arrives with
-            /// the `__applyFilter` of a filter already in the `PREWHERE` of its read.
-            NameSet available_filter_ids;
+            NameSet delivered_filter_ids;
             for (const auto & descriptor : task.runtime_filter_descriptors)
-                available_filter_ids.insert(descriptor.filter_key);
-            VectorWithMemoryTracking<const QueryPlan::Node *> nodes_to_visit{query_plan.getRootNode()};
-            while (!nodes_to_visit.empty())
-            {
-                const auto * node = nodes_to_visit.back();
-                nodes_to_visit.pop_back();
-                if (const auto * build = typeid_cast<const BuildRuntimeFilterStep *>(node->step.get());
-                    build && build->isBuiltWhereApplied() && !build->getFilterKey().empty())
-                    available_filter_ids.insert(build->getFilterKey());
-                nodes_to_visit.insert(nodes_to_visit.end(), node->children.begin(), node->children.end());
-            }
-            if (!available_filter_ids.empty())
-                QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), available_filter_ids);
+                delivered_filter_ids.insert(descriptor.filter_key);
+            QueryPlanOptimizations::collectDeliveredJoinRuntimeFilters(*query_plan.getRootNode(), std::move(delivered_filter_ids));
         }
 
         /// A deserialized plan carries neither the thread limit nor the concurrency-control flag,

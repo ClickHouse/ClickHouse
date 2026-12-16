@@ -759,5 +759,16 @@ bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading)
     return true;
 }
 
+bool canReadMergeTreeLazily(ReadFromMergeTree * reading)
+{
+    return canUseLazyMaterializationForReadingStep(reading) && reading->canRemoveUnusedColumns()
+        && !reading->recomputesColumnsNonDeterministically();
+}
+
+bool canRunExpressionAgainOnSelectedRows(const ActionsDAG & dag)
+{
+    return !dag.hasArrayJoin() && !dag.hasInputNameShadowedByComputedNode();
+}
+
 }
 }

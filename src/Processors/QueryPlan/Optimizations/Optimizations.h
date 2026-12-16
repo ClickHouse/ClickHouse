@@ -356,7 +356,9 @@ using Stack = VectorWithMemoryTracking<Frame>;
 void optimizePrimaryKeyConditionAndLimit(const Stack & stack);
 /// Register the applied `__applyFilter` conjuncts on the reading step at the top of the stack.
 void collectAppliedJoinRuntimeFilters(const Stack & stack);
-void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids);
+/// Register the applied `__applyFilter` conjuncts of the filters available in a task: the delivered ones and the ones
+/// the task builds itself from a broadcast right side. A read waits for all its registered filters before it prunes.
+void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, NameSet delivered_filter_ids);
 void processAndOptimizeTextIndexFunctions(
     const Stack & stack,
     QueryPlan::Nodes & nodes,

@@ -49,10 +49,10 @@ public:
 
     [[nodiscard]] bool hasFilterExchanges() const { return tree_exchange.has_value(); }
 
-    /// The filter is applied in the stage that builds it, by every task of the stage, as with the build above the exchange of
-    /// a broadcast join: the step carries its key to the worker, which registers the filter it builds in the task's lookup.
-    void setBuiltWhereApplied() { built_where_applied = true; }
-    [[nodiscard]] bool isBuiltWhereApplied() const { return built_where_applied; }
+    /// Every task of the join builds the filter from the broadcast right side and prunes its own left-side read with
+    /// it. The step carries its key to the worker, which registers the filter it builds in the task's lookup.
+    void setBuiltInEveryJoinTask() { built_in_every_join_task = true; }
+    [[nodiscard]] bool isBuiltInEveryJoinTask() const { return built_in_every_join_task; }
 
     void setEstimatedBuildRows(std::optional<UInt64> estimated_build_rows_) { estimated_build_rows = estimated_build_rows_; }
     [[nodiscard]] std::optional<UInt64> getEstimatedBuildRows() const { return estimated_build_rows; }
@@ -99,12 +99,12 @@ private:
     String filter_name;
     /// Random per-plan-build key the built filter is registered under in the `IRuntimeFilterLookup`;
     /// the matching `__applyFilter` looks it up by the same key. `EXPLAIN` does not show it. Only a build
-    /// with filter exchanges or built where applied serializes it, and a cache key never contains it. Any
+    /// with filter exchanges or built in every join task serializes it, and a cache key never contains it. Any
     /// other deserialized step has an empty key and is inert.
     String filter_key;
 
-    /// See `setBuiltWhereApplied`.
-    bool built_where_applied = false;
+    /// See `setBuiltInEveryJoinTask`.
+    bool built_in_every_join_task = false;
 
     RuntimeFilterBuildOptions build_options;
 

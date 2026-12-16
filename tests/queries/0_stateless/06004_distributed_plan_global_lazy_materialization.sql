@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_dp_glm_default;
 DROP TABLE IF EXISTS t_dp_glm_default_dep;
 DROP TABLE IF EXISTS t_dp_glm_mutation;
 DROP TABLE IF EXISTS t_dp_glm_conversion;
+DROP TABLE IF EXISTS t_dp_glm_other;
 
 CREATE TABLE t_dp_glm (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
 SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
@@ -170,6 +171,62 @@ SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, max_bytes_in_join = 1,
 SELECT 'distributed throw', count(), sum(cityHash64(payload, id)) FROM (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 100)
 SETTINGS make_distributed_plan = 1, max_rows_in_join = 1, max_bytes_in_join = 1, join_overflow_mode = 'throw';
 
+SELECT '-- joins and IN';
+-- A top-K subquery on either side of a join, on both sides, and in `IN` is rewritten on its own.
+CREATE TABLE t_dp_glm_other (id UInt64, k UInt64, payload String) ENGINE = MergeTree ORDER BY id
+SETTINGS index_granularity = 256, index_granularity_bytes = '10Mi', min_bytes_for_wide_part = 0;
+SYSTEM STOP MERGES t_dp_glm_other;
+INSERT INTO t_dp_glm_other SELECT number, (number * 104729) % 999983, repeat(['x', 'y', 'z'][number % 3 + 1], 200) FROM numbers(15000);
+INSERT INTO t_dp_glm_other SELECT number + 15000, (number * 104729 + 7) % 999983, repeat(['x', 'y', 'z'][number % 3 + 1], 200) FROM numbers(15000);
+
+SELECT countIf(explain LIKE '%JoinLogical (Rows of the global lazy materialization)%')
+FROM (EXPLAIN SELECT a.payload, b.k FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a
+    INNER JOIN t_dp_glm_other AS b ON a.id = b.id SETTINGS make_distributed_plan = 1);
+SELECT 'local left', count(), sum(cityHash64(a.id, a.payload, b.k))
+FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a INNER JOIN t_dp_glm_other AS b ON a.id = b.id;
+SELECT 'distributed left', count(), sum(cityHash64(a.id, a.payload, b.k))
+FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a INNER JOIN t_dp_glm_other AS b ON a.id = b.id
+SETTINGS make_distributed_plan = 1;
+
+SELECT countIf(explain LIKE '%JoinLogical (Rows of the global lazy materialization)%')
+FROM (EXPLAIN SELECT b.id, a.payload FROM t_dp_glm_other AS b
+    LEFT JOIN (SELECT id, k, payload FROM t_dp_glm ORDER BY k DESC, id LIMIT 7 OFFSET 5) AS a ON a.id = b.id SETTINGS make_distributed_plan = 1);
+SELECT 'local right', count(), sum(cityHash64(b.id, a.payload, b.payload))
+FROM t_dp_glm_other AS b LEFT JOIN (SELECT id, k, payload FROM t_dp_glm ORDER BY k DESC, id LIMIT 7 OFFSET 5) AS a ON a.id = b.id;
+SELECT 'distributed right', count(), sum(cityHash64(b.id, a.payload, b.payload))
+FROM t_dp_glm_other AS b LEFT JOIN (SELECT id, k, payload FROM t_dp_glm ORDER BY k DESC, id LIMIT 7 OFFSET 5) AS a ON a.id = b.id
+SETTINGS make_distributed_plan = 1;
+
+SELECT countIf(explain LIKE '%JoinLogical (Rows of the global lazy materialization)%')
+FROM (EXPLAIN SELECT a.payload, b.payload FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a
+    INNER JOIN (SELECT id, k, payload FROM t_dp_glm_other ORDER BY k, id LIMIT 10) AS b ON a.id % 7 = b.id % 7
+    SETTINGS make_distributed_plan = 1);
+SELECT 'local both', count(), sum(cityHash64(a.id, b.id, a.payload, b.payload))
+FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a
+INNER JOIN (SELECT id, k, payload FROM t_dp_glm_other ORDER BY k, id LIMIT 10) AS b ON a.id % 7 = b.id % 7;
+SELECT 'distributed both', count(), sum(cityHash64(a.id, b.id, a.payload, b.payload))
+FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a
+INNER JOIN (SELECT id, k, payload FROM t_dp_glm_other ORDER BY k, id LIMIT 10) AS b ON a.id % 7 = b.id % 7
+SETTINGS make_distributed_plan = 1;
+-- Both sides read the same table.
+SELECT 'local both same table', count(), sum(cityHash64(a.id, b.id, a.payload, b.payload))
+FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a
+INNER JOIN (SELECT id, k, payload FROM t_dp_glm ORDER BY k DESC, id LIMIT 10) AS b ON a.id % 7 = b.id % 7;
+SELECT 'distributed both same table', count(), sum(cityHash64(a.id, b.id, a.payload, b.payload))
+FROM (SELECT id, k, payload FROM t_dp_glm ORDER BY k, id LIMIT 10) AS a
+INNER JOIN (SELECT id, k, payload FROM t_dp_glm ORDER BY k DESC, id LIMIT 10) AS b ON a.id % 7 = b.id % 7
+SETTINGS make_distributed_plan = 1;
+
+-- The subquery of `IN` is planned when its set is built, so `EXPLAIN` does not show it: see the reads below.
+SELECT 'local IN', count(), sum(cityHash64(id, payload))
+FROM t_dp_glm_other WHERE (id, payload) IN (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10);
+SELECT 'distributed IN', count(), sum(cityHash64(id, payload))
+FROM t_dp_glm_other WHERE (id, payload) IN (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10)
+SETTINGS make_distributed_plan = 1, log_comment = '06004_in_lazy';
+SELECT 'distributed IN plain', count(), sum(cityHash64(id, payload))
+FROM t_dp_glm_other WHERE (id, payload) IN (SELECT id, payload FROM t_dp_glm ORDER BY k, id LIMIT 10)
+SETTINGS make_distributed_plan = 1, distributed_plan_global_lazy_materialization = 0, log_comment = '06004_in_plain';
+
 SELECT '-- part starting offsets';
 -- Every task numbers the rows like the initiator, in a bucketed read and in a read that is not split into buckets: the
 -- global row indexes of the table are 0 to 59999, whatever its parts are.
@@ -211,6 +268,25 @@ WHERE task.type = 'QueryFinish' AND NOT task.is_initial_query AND task.event_dat
     AND task.initial_query_id IN (
         SELECT query_id FROM system.query_log
         WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06004_lazy' AND event_date >= yesterday());
+-- The same for the subquery of `IN`.
+WITH
+    (
+        SELECT sum(task.read_bytes)
+        FROM system.query_log AS task
+        WHERE task.type = 'QueryFinish' AND NOT task.is_initial_query AND task.event_date >= yesterday()
+            AND task.initial_query_id IN (
+                SELECT query_id FROM system.query_log
+                WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06004_in_lazy' AND event_date >= yesterday())
+    ) AS lazy_bytes,
+    (
+        SELECT sum(task.read_bytes)
+        FROM system.query_log AS task
+        WHERE task.type = 'QueryFinish' AND NOT task.is_initial_query AND task.event_date >= yesterday()
+            AND task.initial_query_id IN (
+                SELECT query_id FROM system.query_log
+                WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06004_in_plain' AND event_date >= yesterday())
+    ) AS plain_bytes
+SELECT lazy_bytes > 0, lazy_bytes * 2 < plain_bytes;
 
 DROP TABLE t_dp_glm;
 DROP TABLE t_dp_glm_final;
@@ -219,3 +295,4 @@ DROP TABLE t_dp_glm_default;
 DROP TABLE t_dp_glm_default_dep;
 DROP TABLE t_dp_glm_mutation;
 DROP TABLE t_dp_glm_conversion;
+DROP TABLE t_dp_glm_other;

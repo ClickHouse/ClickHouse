@@ -166,6 +166,18 @@ bool isPassthroughExpressionWithRenames(const IQueryPlanStep & step);
 /// needs. Shared by both lazy materialization paths, so that they agree on it.
 bool canUseLazyMaterializationForReadingStep(ReadFromMergeTree * reading);
 
+/// Whether a MergeTree read can be read a second time by row, which deferring a column of it comes down to:
+/// `canUseLazyMaterializationForReadingStep`, and the read is split by its pruning, which is not possible for a FINAL read
+/// that merges by every column it reads or for `GraphiteMergeTree`. A read that computes columns again with a
+/// non-deterministic expression - a data mutation applied on the fly, or a masking policy, computes the `MATERIALIZED`
+/// columns over the columns it changes - would give the second read other values than the first one.
+bool canReadMergeTreeLazily(ReadFromMergeTree * reading);
+
+/// Whether the expression of a step between the sorting and the read can run again on the selected rows. `arrayJoin`
+/// changes the number of rows. A computed node with the name of one of the inputs would take the place of the column of
+/// the read in the second read.
+bool canRunExpressionAgainOnSelectedRows(const ActionsDAG & dag);
+
 template <typename Func1, typename Func2 = NoOp>
 void traverseQueryPlan(Stack & stack, QueryPlan::Node & root, Func1 && on_enter, Func2 && on_leave = {})
 {

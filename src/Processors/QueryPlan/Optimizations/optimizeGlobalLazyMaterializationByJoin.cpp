@@ -2,7 +2,6 @@
 
 #include <Core/Settings.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Functions/FunctionFactory.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/JoinExpressionActions.h>
@@ -14,6 +13,7 @@
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
 #include <Processors/QueryPlan/Optimizations/Utils.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Storages/SelectQueryInfo.h>
@@ -36,7 +36,7 @@ namespace
 constexpr auto part_starting_offset_column = "_part_starting_offset";
 constexpr auto part_offset_column = "_part_offset";
 /// The global row index of a row the subquery selected, the build side key.
-constexpr auto global_row_index_column = "__global_row_index";
+constexpr auto global_row_index_column = global_row_index_column_name;
 /// The global row index of a row of the query, the probe side key.
 constexpr auto probe_global_row_index_column = "__probe_global_row_index";
 
@@ -101,10 +101,8 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
         if (!isDeterministic(*dag))
             return reject("non-deterministic expression");
         /// The query runs the steps again on the selected rows: `arrayJoin` would produce rows the `OFFSET` skipped.
-        if (dag->hasArrayJoin())
-            return reject("arrayJoin");
-        if (dag->hasInputNameShadowedByComputedNode())
-            return reject("a computed column shadows an input");
+        if (!canRunExpressionAgainOnSelectedRows(*dag))
+            return reject("arrayJoin, or a computed column that shadows an input");
 
         if (node->children.size() != 1)
             return reject("a step with several inputs");
@@ -116,12 +114,10 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
     if (!read || !node->children.empty())
         return reject(fmt::format("{} below the sorting", node->step->getName()));
 
-    /// `STREAM`, sampling, patch parts and columns that shadow the part offset virtual columns.
-    if (!canUseLazyMaterializationForReadingStep(read))
-        return reject("the read does not support lazy materialization");
-    /// `GraphiteMergeTree`.
-    if (!read->canRemoveUnusedColumns())
-        return reject("the read cannot remove unused columns");
+    /// `STREAM`, sampling, patch parts, columns that shadow the part offset virtual columns, `GraphiteMergeTree`, and a read
+    /// that computes columns again with a non-deterministic expression, as a data mutation applied on the fly does.
+    if (!canReadMergeTreeLazily(read))
+        return reject("the read cannot be read lazily");
 
     /// The bucket of a `FINAL` read is a primary key range, and the read is not pruned by the runtime filter.
     if (read->isQueryWithFinal())
@@ -151,11 +147,9 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
         return reject("a column has the name of a key of the join");
 
     /// The two reads must give a row the same values: no column of the read may be filled from a non-deterministic default
-    /// in some part, and the read must not compute columns again with one, as a data mutation applied on the fly does.
+    /// in some part.
     if (const auto non_deterministic = read->getColumnsFilledFromNonDeterministicDefaults(read->getAllColumnNames()); !non_deterministic.empty())
         return reject(fmt::format("column {} is filled from a non-deterministic default", *non_deterministic.begin()));
-    if (read->recomputesColumnsNonDeterministically())
-        return reject("the read computes columns again with a non-deterministic expression");
 
     /// Without the filters, the query would compute for the rows they drop what the read with them does not: the default of
     /// a column a part lacks, the conversion of one it has with another type, a mutation applied on the fly. Each can throw.
@@ -237,13 +231,10 @@ ReadFromMergeTree & getRead(const Chain & chain)
     return *typeid_cast<ReadFromMergeTree *>(chain.read->step.get());
 }
 
-const ActionsDAG::Node & addGlobalRowIndex(ActionsDAG & dag, const String & name)
+/// The global row index of the offset columns of the read, which the DAG outputs.
+const ActionsDAG::Node & addGlobalRowIndexOfRead(ActionsDAG & dag, const String & name)
 {
-    const auto & global_row_index = dag.addFunction(
-        FunctionFactory::instance().get("plus", nullptr),
-        {&dag.findInOutputs(part_starting_offset_column), &dag.findInOutputs(part_offset_column)},
-        {});
-    return dag.addAlias(global_row_index, name);
+    return addGlobalRowIndex(dag, dag.findInOutputs(part_starting_offset_column), dag.findInOutputs(part_offset_column), name);
 }
 
 /// The build side: a copy of the chain that sorts only the columns of the sorting key and outputs the global row indexes
@@ -264,7 +255,7 @@ std::unique_ptr<QueryPlan> makeSubquery(const Chain & chain)
     ActionsDAG::NodeRawConstPtrs outputs;
     for (const auto & column : sorting_step->getSortDescription())
         outputs.push_back(&projection.findInOutputs(column.column_name));
-    outputs.push_back(&addGlobalRowIndex(projection, global_row_index_column));
+    outputs.push_back(&addGlobalRowIndexOfRead(projection, global_row_index_column));
     projection.getOutputs() = std::move(outputs);
     auto projection_step = std::make_unique<ExpressionStep>(subquery->getCurrentHeader(), std::move(projection));
     projection_step->setStepDescription("Sorting key and global row index");
@@ -366,7 +357,7 @@ void joinReadWithSubquery(const Chain & chain, std::unique_ptr<QueryPlan> subque
 
     /// The probe side: the columns of the read and its global row index.
     ActionsDAG probe_key(read.getOutputHeader()->getColumnsWithTypeAndName());
-    const auto & probe_global_row_index = addGlobalRowIndex(probe_key, probe_global_row_index_column);
+    const auto & probe_global_row_index = addGlobalRowIndexOfRead(probe_key, probe_global_row_index_column);
     ActionsDAG::NodeRawConstPtrs probe_outputs{&probe_global_row_index};
     for (const auto * output : probe_key.getOutputs())
     {
@@ -419,9 +410,9 @@ void joinReadWithSubquery(const Chain & chain, std::unique_ptr<QueryPlan> subque
     join->setStepDescription("Rows of the global lazy materialization");
     /// The build side is the subquery of at most `limit + offset` rows: no reordering, and broadcast to the probe side.
     join->setOptimized();
-    join->setBroadcastInDistributedPlan();
+    join->forceBroadcastOfRightSide();
     /// The left side is the read of the query, in the stage of the join: every task builds the filter it prunes the read with.
-    join->setBuildRuntimeFiltersInJoinTasks();
+    join->buildRuntimeFiltersInEveryJoinTask();
     auto & join_node = nodes.emplace_back(QueryPlan::Node{std::move(join), {&probe, build}});
 
     /// The columns of the read in their order.

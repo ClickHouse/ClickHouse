@@ -4345,8 +4345,9 @@ void ReadFromMergeTree::applyFilters(ActionDAGNodes added_filter_nodes)
             storage_snapshot->metadata,
             skip_partition_pruning);
 
-        /// The parts are numbered by the initiator, which already selected the granules by the global row index: this
-        /// replica would select them by its own numbering.
+        /// The rows are numbered with the starting offsets of the parts of the initiator, which replace the ones of this
+        /// replica only after the analysis: a condition on `_part_starting_offset + _part_offset` would prune granules by
+        /// the numbering of this replica. Without it, the rows are still filtered with the offsets of the initiator.
         if (part_starting_offsets_of_initiator && indexes)
             indexes->total_offset_condition.reset();
 

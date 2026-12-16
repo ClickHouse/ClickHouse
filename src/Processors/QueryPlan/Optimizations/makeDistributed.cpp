@@ -609,14 +609,14 @@ struct JoinRuntimeFilterBuilds
         }
     }
 
-    /// The filters are applied in the stage that builds them. `track_key_range`: the filters record their keys for the
-    /// index analysis of the reads they prune.
-    void setBuiltWhereApplied(bool track_key_range) const
+    /// Every task of the join builds the filters and applies them. `track_key_range`: the filters record their keys for
+    /// the index analysis of the reads they prune.
+    void setBuiltInEveryJoinTask(bool track_key_range) const
     {
         for (auto * step_node : steps)
         {
             auto & build_step = assert_cast<BuildRuntimeFilterStep &>(*step_node->step);
-            build_step.setBuiltWhereApplied();
+            build_step.setBuiltInEveryJoinTask();
             if (track_key_range)
                 build_step.enableKeyRangeTracking();
         }
@@ -682,7 +682,7 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
 
     /// Check if right table is small enough for broadcast
     if (!broadcast_unsafe
-        && (join_step->isBroadcastInDistributedPlan()
+        && (join_step->isBroadcastOfRightSideForced()
             || (row_count_b && row_count_b <= optimization_settings.distributed_plan_max_rows_to_broadcast)))
         strategy = Broadcast;
 
@@ -713,11 +713,11 @@ void tryMakeDistributedJoin(QueryPlan::Node & node, QueryPlan::Nodes & nodes, co
         /// table, which the join fills before it reads the left source. The filter is then ready for the left source of
         /// every task, and is not sent. Not for every broadcast join: a filter applied below an exchange of the left side
         /// would have to be sent from the stage of the join, which depends on that exchange, see
-        /// `JoinStepLogical::isBuildRuntimeFiltersInJoinTasks`. Otherwise it is built on the right source and sent.
-        if (join_step->isBuildRuntimeFiltersInJoinTasks())
+        /// `JoinStepLogical::isRuntimeFiltersBuiltInEveryJoinTask`. Otherwise it is built on the right source and sent.
+        if (join_step->isRuntimeFiltersBuiltInEveryJoinTask())
         {
             runtime_filters_above_exchange.emplace(source_b);
-            runtime_filters_above_exchange->setBuiltWhereApplied(optimization_settings.enable_join_runtime_filters_index_analysis);
+            runtime_filters_above_exchange->setBuiltInEveryJoinTask(optimization_settings.enable_join_runtime_filters_index_analysis);
             source_b = runtime_filters_above_exchange->input;
         }
 

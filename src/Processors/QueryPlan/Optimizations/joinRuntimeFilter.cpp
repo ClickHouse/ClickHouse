@@ -774,9 +774,20 @@ void collectAppliedJoinRuntimeFilters(const Stack & stack)
     collectAppliedJoinRuntimeFiltersImpl(stack, nullptr);
 }
 
-void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, const NameSet & delivered_filter_ids)
+void collectDeliveredJoinRuntimeFilters(QueryPlan::Node & root, NameSet delivered_filter_ids)
 {
+    /// A build that every task of a join makes from the broadcast right side is available in this task too.
     Stack stack;
+    traverseQueryPlan(stack, root, [&](const QueryPlan::Node & node)
+    {
+        if (const auto * build = typeid_cast<const BuildRuntimeFilterStep *>(node.step.get());
+            build && build->isBuiltInEveryJoinTask() && !build->getFilterKey().empty())
+            delivered_filter_ids.insert(build->getFilterKey());
+    });
+
+    if (delivered_filter_ids.empty())
+        return;
+
     traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFiltersImpl(stack, &delivered_filter_ids); });
 }
 
