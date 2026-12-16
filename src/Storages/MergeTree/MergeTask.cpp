@@ -1735,7 +1735,11 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>())
-        return columns.hasPhysical(identifier->name());
+    {
+        /// a merge changes the layout of a dynamic column, and a function can read the layout
+        auto column = columns.tryGetPhysical(identifier->name());
+        return column && !column->type->hasDynamicStructure();
+    }
 
     return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns); });
 }

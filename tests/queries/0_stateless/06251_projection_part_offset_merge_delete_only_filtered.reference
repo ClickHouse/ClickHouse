@@ -1,4 +1,6 @@
 1000	500
 1000	500
 1000	500
-1	2
+1
+t_filtered_proj	1	2
+t_filtered_proj_dynamic	0	1
