@@ -177,6 +177,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{{{ env.CHECKOUT_REF }}}}{CHECKOUT_EXTRA}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf {UNIQUE_WORK_DIRS}

@@ -35,6 +35,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -70,6 +72,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -105,6 +109,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -142,6 +148,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -180,6 +188,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -219,6 +229,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -257,6 +269,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -295,6 +309,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -364,6 +380,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -402,6 +420,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -440,6 +460,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -478,6 +500,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -516,6 +540,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -561,6 +587,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -606,6 +634,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -651,6 +681,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -696,6 +728,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -741,6 +775,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -786,6 +822,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -831,6 +869,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -876,6 +916,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -921,6 +963,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -966,6 +1010,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1034,6 +1080,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1102,6 +1150,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1170,6 +1220,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1215,6 +1267,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1260,6 +1314,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1305,6 +1361,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1351,6 +1409,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1397,6 +1457,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1465,6 +1527,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1534,6 +1598,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1602,6 +1668,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1671,6 +1739,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1740,6 +1810,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1809,6 +1881,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1878,6 +1952,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -1947,6 +2023,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2016,6 +2094,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2085,6 +2165,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2154,6 +2236,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2200,6 +2284,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2246,6 +2332,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2292,6 +2380,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2338,6 +2428,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2384,6 +2476,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2430,6 +2524,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2476,6 +2572,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2522,6 +2620,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2590,6 +2690,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2658,6 +2760,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2726,6 +2830,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2794,6 +2900,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2862,6 +2970,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -2931,6 +3041,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3000,6 +3112,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3069,6 +3183,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3138,6 +3254,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3207,6 +3325,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3276,6 +3396,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3345,6 +3467,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3414,6 +3538,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3483,6 +3609,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3552,6 +3680,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3621,6 +3751,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3667,6 +3799,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3735,6 +3869,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3803,6 +3939,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3871,6 +4009,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3917,6 +4057,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -3963,6 +4105,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4009,6 +4153,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4055,6 +4201,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4124,6 +4272,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4192,6 +4342,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4260,6 +4412,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4328,6 +4482,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4396,6 +4552,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4464,6 +4622,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4532,6 +4692,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4600,6 +4762,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4668,6 +4832,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4736,6 +4902,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4804,6 +4972,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4872,6 +5042,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -4940,6 +5112,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5008,6 +5182,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5076,6 +5252,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5144,6 +5322,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5212,6 +5392,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5280,6 +5462,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5349,6 +5533,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5418,6 +5604,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5487,6 +5675,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5556,6 +5746,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5625,6 +5817,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5694,6 +5888,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5763,6 +5959,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5832,6 +6030,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5901,6 +6101,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -5970,6 +6172,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6039,6 +6243,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6108,6 +6314,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6177,6 +6385,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6223,6 +6433,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6269,6 +6481,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6315,6 +6529,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6361,6 +6577,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6407,6 +6625,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6453,6 +6673,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6499,6 +6721,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6545,6 +6769,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6591,6 +6817,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6637,6 +6865,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6683,6 +6913,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6752,6 +6984,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6821,6 +7055,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6890,6 +7126,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -6959,6 +7197,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7028,6 +7268,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7097,6 +7339,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7165,6 +7409,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7233,6 +7479,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7301,6 +7549,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7370,6 +7620,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7438,6 +7690,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7506,6 +7760,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7574,6 +7830,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7643,6 +7901,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7711,6 +7971,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7779,6 +8041,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7847,6 +8111,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7915,6 +8181,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -7983,6 +8251,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8051,6 +8321,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8120,6 +8392,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8189,6 +8463,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8257,6 +8533,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8325,6 +8603,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8394,6 +8674,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8462,6 +8744,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8531,6 +8815,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8599,6 +8885,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8667,6 +8955,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8736,6 +9026,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8804,6 +9096,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8873,6 +9167,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -8942,6 +9238,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9011,6 +9309,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9080,6 +9380,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9149,6 +9451,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9218,6 +9522,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9287,6 +9593,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9356,6 +9664,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9425,6 +9735,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9494,6 +9806,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9563,6 +9877,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9632,6 +9948,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9701,6 +10019,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9770,6 +10090,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9838,6 +10160,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9906,6 +10230,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -9974,6 +10300,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10042,6 +10370,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10110,6 +10440,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10178,6 +10510,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10246,6 +10580,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10314,6 +10650,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10382,6 +10720,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10450,6 +10790,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10518,6 +10860,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10586,6 +10930,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10654,6 +11000,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10722,6 +11070,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10790,6 +11140,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10858,6 +11210,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10926,6 +11280,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -10994,6 +11350,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11062,6 +11420,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11130,6 +11490,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11176,6 +11538,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11222,6 +11586,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11291,6 +11657,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11359,6 +11727,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11451,6 +11821,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11540,6 +11912,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11586,6 +11960,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11654,6 +12030,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11700,6 +12078,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11741,6 +12121,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -11782,6 +12164,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
@@ -12008,6 +12392,8 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ env.CHECKOUT_REF }}
+      - name: Regenerate versions file
+        run: python3 ./ci/jobs/scripts/regenerate_versions.py
       - name: Prepare env script
         run: |
           rm -rf ./ci/tmp
