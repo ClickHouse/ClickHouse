@@ -1463,23 +1463,35 @@ void ObjectStorageQueueSource::FileIterator::recheckBlockedFilesForDomain(
     if (it == blocked_files_per_domain.end())
         return;
 
-    /// The files above the smallest remaining blocker are still blocked by it: keep them.
+    /// The files above the smallest remaining blocker are still blocked by it: keep them in front.
+    /// The reordered sequence is built aside and swapped in only when complete: computing a path
+    /// can throw, and an in-place `std::stable_partition` would then leave moved-from (null)
+    /// objects in `blocked_files`, which other threads scan in `isBlockedByForeignHeldFile`.
     auto & blocked_files = it->second;
-    const auto still_blocked = std::stable_partition(
-        blocked_files.begin(),
-        blocked_files.end(),
-        [&](const ObjectInfoPtr & object) { return smallest_remaining_blocker && *smallest_remaining_blocker < object->getPath(); });
+    ObjectInfos reordered;
+    reordered.reserve(blocked_files.size());
+    ObjectInfos unblocked;
+    for (const auto & object : blocked_files)
+    {
+        if (smallest_remaining_blocker && *smallest_remaining_blocker < object->getPath())
+            reordered.push_back(object);
+        else
+            unblocked.push_back(object);
+    }
 
-    const size_t unblocked_count = std::distance(still_blocked, blocked_files.end());
+    const size_t unblocked_count = unblocked.size();
     if (!unblocked_count)
         return;
+
+    reordered.insert(reordered.end(), unblocked.begin(), unblocked.end());
+    blocked_files.swap(reordered);
 
     LOG_TEST(log, "Rechecking {} files after a foreign-held file in their ordering domain was resolved", unblocked_count);
 
     /// The files are copied, not moved, into the replays, and every file is removed from the
     /// blocked ones only after its replay was queued: if `queueReplay` throws, each file is
     /// either a replay or still blocked, and no null object remains in `blocked_files`.
-    const size_t first_unblocked = std::distance(blocked_files.begin(), still_blocked);
+    const size_t first_unblocked = blocked_files.size() - unblocked_count;
     size_t queued = 0;
     std::exception_ptr queue_error;
     try
