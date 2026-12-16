@@ -1735,11 +1735,7 @@ MergeTask::RowsReduction MergeTask::getRowsReduction(const GlobalRuntimeContext 
 static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & columns)
 {
     if (const auto * identifier = ast.as<ASTIdentifier>())
-    {
-        /// a merge changes the layout of a dynamic column, and a function can read the layout
-        auto column = columns.tryGetPhysical(identifier->name());
-        return column && !column->type->hasDynamicStructure();
-    }
+        return columns.hasPhysical(identifier->name());
 
     return std::ranges::all_of(ast.children, [&](const auto & child) { return readsOnlyStoredColumns(*child, columns); });
 }
@@ -1747,6 +1743,14 @@ static bool readsOnlyStoredColumns(const IAST & ast, const ColumnsDescription & 
 /// a merge keeps the values of stored columns, so the rows that stay still pass such a filter
 static bool keepsRowsOfFilteredProjection(const ProjectionDescription & projection, const ColumnsDescription & columns)
 {
+    /// a merge changes the layout of a dynamic column, and a function can read the layout
+    for (const auto & name : projection.required_columns)
+    {
+        auto column = columns.tryGetPhysical(name);
+        if (column && column->type->hasDynamicStructure())
+            return false;
+    }
+
     const auto & select = projection.query_ast->as<ASTSelectQuery &>();
     return std::ranges::all_of(select.children, [&](const ASTPtr & clause)
     {

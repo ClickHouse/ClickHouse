@@ -25,7 +25,13 @@ SELECT count(), uniqExact(id, offset) FROM (SELECT id, _part_offset AS offset FR
 SELECT count(), uniqExact(id, offset) FROM (SELECT id, _part_offset AS offset FROM t_filtered_proj WHERE _part_offset % 3 = 0 UNION ALL SELECT id, _parent_part_offset FROM mergeTreeProjection(currentDatabase(), t_filtered_proj, p_alias));
 
 -- a filter over the layout of a dynamic column changes in a merge: the projection is rebuilt
-CREATE TABLE t_filtered_proj_dynamic (id UInt64, d Dynamic(max_types = 1), PROJECTION p (SELECT id, _part_offset WHERE isDynamicElementInSharedData(d) ORDER BY id))
+CREATE TABLE t_filtered_proj_dynamic
+(
+    id UInt64,
+    d Dynamic(max_types = 1),
+    PROJECTION p (SELECT id, _part_offset WHERE isDynamicElementInSharedData(d) ORDER BY id),
+    PROJECTION p_matcher (SELECT id, _part_offset WHERE isDynamicElementInSharedData(COLUMNS('^d$')) ORDER BY id)
+)
 ENGINE = MergeTree ORDER BY id
 SETTINGS max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
 
@@ -36,6 +42,8 @@ OPTIMIZE TABLE t_filtered_proj_dynamic FINAL DEDUPLICATE BY id;
 
 SELECT (SELECT arraySort(groupArray((id, _part_offset))) FROM t_filtered_proj_dynamic WHERE isDynamicElementInSharedData(d))
     = (SELECT arraySort(groupArray((id, _parent_part_offset))) FROM mergeTreeProjection(currentDatabase(), t_filtered_proj_dynamic, p));
+SELECT (SELECT arraySort(groupArray((id, _part_offset))) FROM t_filtered_proj_dynamic WHERE isDynamicElementInSharedData(d))
+    = (SELECT arraySort(groupArray((id, _parent_part_offset))) FROM mergeTreeProjection(currentDatabase(), t_filtered_proj_dynamic, p_matcher));
 
 SYSTEM FLUSH LOGS part_log;
 
