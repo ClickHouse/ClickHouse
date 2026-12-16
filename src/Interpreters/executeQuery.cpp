@@ -43,6 +43,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTParallelWithQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
@@ -4153,9 +4154,14 @@ static bool createsDatabase(const IAST & ast)
 {
     if (const auto * create = ast.as<ASTCreateQuery>())
         return create->database && !create->table;
-    for (const auto & child : ast.children)
-        if (createsDatabase(*child))
-            return true;
+    if (ast.as<ASTParallelWithQuery>())
+    {
+        for (const auto & child : ast.children)
+            if (createsDatabase(*child))
+                return true;
+    }
+    else if (const auto * execute_as = ast.as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+        return createsDatabase(*execute_as->subquery);
     return false;
 }
 
