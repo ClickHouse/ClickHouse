@@ -50,6 +50,14 @@ bool ParserMongoFilter::parseImpl(ASTPtr & node)
         if (name.empty())
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "A filter must not name an empty field");
 
+        /** The only operators a filter holds at its top level are the logical ones and `$expr`.
+          * Anything else, such as the aggregation operator `$add` written without `$expr`, would be
+          * taken for a field and is rejected the way MongoDB rejects it: a malformed filter of a
+          * `deleteMany` must fail before the mutation starts rather than match what it does not mean.
+          */
+        if (name.front() == '$' && name != "$and" && name != "$or" && name != "$nor" && name != "$expr")
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unknown top level operator '{}' in a filter", name);
+
         auto parser = createParser(copyValue(it->value, metadata->getAllocator()), metadata, it->name.GetString());
         ASTPtr child_node;
         if (!parser->parseImpl(child_node))

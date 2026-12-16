@@ -1,0 +1,18 @@
+-- unknown top level operators
+Code: 36. Unknown top level operator '$add' in a filter
+Code: 36. Unknown top level operator '$add' in a filter
+Code: 36. Unknown top level operator '$mul' in a filter
+Code: 36. Unknown top level operator '$where' in a filter
+3
+-- the known ones
+1
+2
+2
+-- $slice
+[1,2]	[2]	[2,3]	[]	[1,2]
+[1,2]	[2]	[2,3]	[]	[2,3]
+[1,2]	[2]	[2,3]	[]	[3]
+-- $substr
+cdef	вгде	cd	cdef	бвгде
+cdef	вгде	cd	cd	бв
+cdef	вгде	cd		

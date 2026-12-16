@@ -956,6 +956,16 @@ bool isNumericLiteral(const ASTPtr & value)
     return type == Field::Types::Int64 || type == Field::Types::UInt64 || type == Field::Types::Float64;
 }
 
+/// Whether a constant is a number below zero, such as the negative length of `$substr`.
+bool isNegativeNumber(const Field & value)
+{
+    if (value.getType() == Field::Types::Int64)
+        return value.safeGet<Int64>() < 0;
+    if (value.getType() == Field::Types::Float64)
+        return value.safeGet<Float64>() < 0;
+    return false;
+}
+
 /** The lowering of `$toInt` and `$toLong`. Mongo truncates a fractional number toward zero, reads a
   * boolean as 0 or 1 and a string as the integer it spells, converts a date into its milliseconds
   * for `$toLong`, and raises an error for a value outside of the range of the result. The functions
@@ -1376,7 +1386,25 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         auto offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
         /// Mongo returns an empty string for a `null` or a missing value.
         auto input = makeASTFunction("ifNull", arguments[0], makeLiteral(Field(String())));
-        return makeASTFunction(name == "$substrCP" ? "substringUTF8" : "substring", std::move(input), offset, arguments[2]);
+        const char * function = name == "$substrCP" ? "substringUTF8" : "substring";
+        /** A negative length reads to the end of the string in Mongo, while `substring` takes it for
+          * the number of characters to leave out at the end. Without a length, `substring` reads to
+          * the end; a length computed per document is replaced by one that reaches past the end,
+          * which the length of the string in bytes always does.
+          */
+        if (const auto * length = arguments[2]->as<ASTLiteral>())
+        {
+            if (isNegativeNumber(length->value))
+                return makeASTFunction(function, std::move(input), offset);
+            return makeASTFunction(function, std::move(input), offset, arguments[2]);
+        }
+        auto is_negative = makeASTFunction("less", arguments[2], makeLiteral(Field(UInt64(0))));
+        auto length = makeASTFunction(
+            "if",
+            std::move(is_negative),
+            makeASTFunction("toInt64", makeASTFunction("length", input->clone())),
+            makeASTFunction("toInt64", arguments[2]->clone()));
+        return makeASTFunction(function, std::move(input), offset, std::move(length));
     }
 
     if (name == "$cond")
@@ -1531,11 +1559,31 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         }
         if (arguments.size() == 3)
         {
-            /// Mongo counts the position from zero, ClickHouse from one, and a negative position
-            /// counts from the end in both.
+            /** Mongo counts the position from zero, ClickHouse from one, and a negative position
+              * counts from the end in both. A negative position before the beginning of the array
+              * starts the slice at the beginning in Mongo, while `arraySlice` clips the requested
+              * interval and so loses the elements it asked for: the position is clamped first.
+              */
+            auto clamped = [&](ASTPtr position)
+            {
+                return makeASTFunction(
+                    "greatest",
+                    makeASTFunction("toInt64", std::move(position)),
+                    makeASTFunction("negate", makeASTFunction("toInt64", makeASTFunction("length", arguments[0]->clone()))));
+            };
+            if (const auto * position = arguments[1]->as<ASTLiteral>())
+            {
+                if (isNegativeNumber(position->value))
+                    return makeASTFunction("arraySlice", arguments[0], clamped(arguments[1]), arguments[2]);
+                auto offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
+                return makeASTFunction("arraySlice", arguments[0], std::move(offset), arguments[2]);
+            }
             auto positive = makeASTFunction("greaterOrEquals", arguments[1], makeLiteral(Field(UInt64(0))));
             auto offset = makeASTFunction(
-                "if", positive, makeASTFunction("plus", arguments[1]->clone(), makeLiteral(Field(UInt64(1)))), arguments[1]->clone());
+                "if",
+                positive,
+                makeASTFunction("plus", makeASTFunction("toInt64", arguments[1]->clone()), makeLiteral(Field(UInt64(1)))),
+                clamped(arguments[1]->clone()));
             return makeASTFunction("arraySlice", arguments[0], offset, arguments[2]);
         }
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "'$slice' takes two or three arguments, got {}", arguments.size());
