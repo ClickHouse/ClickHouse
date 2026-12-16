@@ -352,7 +352,8 @@ public:
         return type == Type::key_packed_string || type == Type::two_level_key_packed_string;
     }
 
-    /// Call after the last insert and keep the table unchanged while walking the ranges.
+    /// Throws `LOGICAL_ERROR` for a direct-addressed map, which has no bucket tables.
+    /// Call after the last `insert` and keep the table unchanged while walking the ranges.
     /// Splits concatenated buckets into ranges of about `keys_per_range` keys, assuming even occupancy within each bucket.
     /// Each bucket reserves its first offset for the zero-key cell, even when the key is absent.
     VectorWithMemoryTracking<std::pair<size_t, size_t>> getCellRanges(size_t keys_per_range) const;
@@ -366,7 +367,8 @@ public:
 
     /// Writes runtime Bloom filter hashes of `ON` column `key_position` for occupied cells in `[begin, end)`.
     /// The range uses the bucket offsets defined by `getCellRanges`.
-    /// Hash-only maps throw `UNSUPPORTED_JOIN_KEYS` because they do not store the original keys.
+    /// Throws `LOGICAL_ERROR` for a direct-addressed map, and `UNSUPPORTED_JOIN_KEYS` for a hash-only map, which does not store
+    /// the original keys.
     KeyHashesWritten writeKeyHashes(size_t begin, size_t end, size_t key_position, std::span<UInt64> hashes) const;
 
     /// The map of the key type `TYPE`, which must be `type()`.

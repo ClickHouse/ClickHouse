@@ -472,21 +472,20 @@ void optimizeTreeSecondPass(
                 if ((rewrite_regardless_of_settings || optimization_settings.split_filter)
                     && typeid_cast<FilterStep *>(frame_node.step.get()))
                     trySplitFilter(&frame_node, nodes, extra_settings);
+            },
+            [&](auto & frame_node)
+            {
+                /// The push-down has finished rewriting the subtree of a node when the traversal leaves the node.
+                if (join_runtime_filters_were_added)
+                    markRuntimeFiltersCheckingProbedRows(frame_node);
             });
 
-        if (join_runtime_filters_were_added)
-        {
-            /// After the `__applyFilter` conjuncts settled, register them on the reading steps
-            /// (both the read-time index analysis and seal-gated reading consume them).
-            const bool register_on_reads = optimization_settings.enable_join_runtime_filters_index_analysis
-                || optimization_settings.join_seal_gated_reading;
-            traverseQueryPlan(stack, root, [&](auto & frame_node)
-            {
-                markRuntimeFiltersCheckingProbedRows(frame_node);
-                if (register_on_reads)
-                    collectAppliedJoinRuntimeFilters(stack);
-            });
-        }
+        /// After the `__applyFilter` conjuncts settled, register them on the reading steps
+        /// (both the read-time index analysis and seal-gated reading consume them).
+        if (join_runtime_filters_were_added
+            && (optimization_settings.enable_join_runtime_filters_index_analysis
+                || optimization_settings.join_seal_gated_reading))
+            traverseQueryPlan(stack, root, [&](auto &) { collectAppliedJoinRuntimeFilters(stack); });
     }
 
     /// The runtime `FilterStep`s added and pushed down just above are invisible to the

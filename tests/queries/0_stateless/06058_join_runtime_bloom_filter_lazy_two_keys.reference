@@ -12,9 +12,8 @@ INNER fs16 k	2000	16128444389862288873
 INNER nk k	1800	1085363032767967755
 INNER s k	2000	16128444389862288873
 INNER k k2 k32	2000	16128444389862288873
--- a hash table split into parts
 parallel INNER k k2	2000	16128444389862288873
--- statistics that size the filters below the fill limit keep the filters of the build streams
+-- cached key count fits the stream filter
 stats fit	2000	16128444389862288873
 -- profile events: queries, deferred, built one filter, never built
 lazy_bloom2	8	8	8	0

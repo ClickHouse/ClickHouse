@@ -30,12 +30,12 @@ struct DeferredRuntimeBloomFilter
     size_t key_position = 0;
 };
 
-/// Mark eligible filters in the lookup before any build stream reads its first block. A join that decides from the match rate
-/// of its own probe rows defers only the filters that check those rows.
+/// Mark eligible filters in the lookup before any build stream reads its first block.
+/// With `decides_from_probed_rows`, defer only the filters that check the join's probe rows.
 VectorWithMemoryTracking<DeferredRuntimeBloomFilter>
 deferRuntimeBloomFilters(const TableJoin & table_join, const Block & right_keys, bool decides_from_probed_rows);
 
-/// The Bloom filter of one key column, shared by all its targets.
+/// Shared by all targets of its key column.
 class RuntimeBloomFilterOfKeyColumn
 {
 public:
@@ -62,26 +62,27 @@ public:
         chassert(filter->getBlockCount() % PARTITIONS == 0);
     }
 
-    /// Replace the registered targets and release the build filter. `keys` is the reported key count.
-    void publish(std::span<const Target> targets, size_t keys, HashTableBloomFilter::KeyHashing key_hashing);
+    /// Replace the registered targets and release the build filter.
+    void publish(std::span<const Target> targets, JoinBloomFilter::KeyHashing key_hashing);
 
 private:
     const RuntimeFilterLookupPtr lookup;
     std::optional<SplitBlockBloomFilter> filter;
 };
 
-/// Call after the build to find the filters that the streams still leave to the join. Returns those of the one key column
-/// whose filter the join builds.
-VectorWithMemoryTracking<RuntimeBloomFilterOfKeyColumn::Target>
-findDeferredFilterTargets(const IRuntimeFilterLookup & lookup, std::span<const DeferredRuntimeBloomFilter> deferred);
-
-/// Probe threads use the observed hit rate to decide whether to build the filter from the finished hash table.
-/// They can fill one round buffer while inserting from the other. Each group writes whole filter partitions from every slot
-/// in its round, so the inserts need no lock.
+/// Unless `build_without_cost_check` is set, probe threads use the hit rate to decide whether to build the filter from the
+/// finished hash table. They can fill one round while inserting the other. Each group has exclusive access to its partitions,
+/// so the inserts need no lock.
 class LazyRuntimeBloomFilter
 {
-public:
     using Target = RuntimeBloomFilterOfKeyColumn::Target;
+
+public:
+    /// Call after the build. Returns null without a query context, if the streams left no filter to the join, or if `table` is
+    /// direct-addressed.
+    /// `table` must outlive the object and stay unchanged.
+    static std::unique_ptr<LazyRuntimeBloomFilter>
+    create(const HashJoinTable & table, std::span<const DeferredRuntimeBloomFilter> deferred_filters);
 
     /// `table` must outlive the object and stay unchanged.
     LazyRuntimeBloomFilter(
@@ -109,19 +110,17 @@ private:
     struct ChunkTask
     {
         size_t round;
+        /// `runTask` advances it to the first key that did not fit.
         size_t begin;
         size_t end;
         UInt64 * hashes;
         size_t * partition_starts;
-        size_t resume_offset = 0;
-        /// The task hashes its range here and copies the hashes, grouped by partition, into its slot.
-        /// So the round slots hold only grouped hashes and fit more chunks.
+        /// Hashing into per-task scratch lets the round slots hold only grouped hashes, so they fit more chunks.
         PODArray<UInt64> scratch;
     };
 
     struct GroupTask
     {
-        size_t round;
         size_t first_partition;
         size_t end_partition;
         const UInt64 * hashes;
@@ -161,10 +160,9 @@ private:
 
     /// Cap the scratch and its destination slot at a quarter of L2 each so both fit during partitioning.
     /// For a smaller table, a thread's `2 * keys / PARTITIONS` hashes split into its scratch and `SLOTS_PER_THREAD` slots in each
-    /// of the two round buffers.
+    /// of the two round buffers, unless a part would get fewer than `MIN_CHUNK_HASHES`.
     const size_t chunk_hashes;
     const size_t max_chunk_tasks;
-    const size_t round_hash_budget;
     /// Target half of L2 per insert group, with at most one group per partition.
     const size_t min_groups_per_round;
     const bool build_without_cost_check;
@@ -180,7 +178,6 @@ private:
     std::mutex decision_mutex;
     size_t rows_at_last_decision TSA_GUARDED_BY(decision_mutex) = 0;
     size_t found_keys_at_last_decision TSA_GUARDED_BY(decision_mutex) = 0;
-    bool declined TSA_GUARDED_BY(decision_mutex) = false;
 
     std::mutex schedule_mutex;
     /// Each active worker keeps the buffers alive if another worker abandons the build.

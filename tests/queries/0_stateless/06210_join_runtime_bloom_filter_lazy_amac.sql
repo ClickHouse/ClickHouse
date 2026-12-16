@@ -1,6 +1,5 @@
 -- The join decides whether to build the runtime Bloom filter from the probe rows that the AMAC lookup reports.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 1000;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
@@ -33,9 +32,10 @@ SETTINGS join_runtime_bloom_filter_lazy_build = 'forced', log_comment = 'lazy_am
 SELECT 'RIGHT ANTI forced', count(), sum(b.v) FROM lazy_amac_probe AS p RIGHT ANTI JOIN lazy_amac_build AS b ON p.k = b.k
 SETTINGS join_runtime_bloom_filter_lazy_build = 'forced', log_comment = 'lazy_amac_right_anti_forced';
 
+SELECT '-- profile events: AMAC used, deferred, built, declined';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['JoinProbeAmacRows'] > 0, ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0,
-    ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'], ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'] > 0
+SELECT log_comment, ProfileEvents['JoinProbeAmacRows'] > 0, ProfileEvents['RuntimeFilterBloomFiltersDeferredToJoin'] > 0,
+    ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'], ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_amac_%'
 ORDER BY log_comment;

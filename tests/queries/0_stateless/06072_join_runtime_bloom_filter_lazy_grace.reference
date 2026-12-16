@@ -19,10 +19,11 @@ LEFT SEMI lcs k32	2000	15588767924352775697
 INNER k k2 k32	2000	16128444389862288873
 -- grace hash repartitions during the build
 INNER k, rehash	2100	15551110854603767891
+1
 -- a hash join that spills hands its filters to the grace hash join
 spill INNER k	2100	15551110854603767891
 spill INNER k k2	2000	16128444389862288873
--- a fill limit that the filter exceeds before any halving: no filter
+-- discard the overfilled filter before halving it
 max ratio	2100	15551110854603767891
 -- profile events: queries, deferred, built, not built
 lazy_grace_anti	1	0	0	0

@@ -1,8 +1,6 @@
--- A join on several keys builds a Bloom filter for one key column, among those whose exact set overflowed. With distinct
--- counts of every such column on both sides, it takes the column with the lowest estimated share of probe rows whose value
--- is on the build side. Otherwise it takes the first such column.
+-- Among the keys whose exact sets overflow, the join builds the Bloom filter for the one with the lowest estimated pass ratio.
+-- If any estimate is missing, it takes the first eligible key in `ON` order.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
 -- The 20,000 build keys exceed the capacity of the 4 KiB stream filter.
@@ -12,7 +10,7 @@ SET query_plan_join_swap_table = 0, query_plan_optimize_join_order_randomize = 0
 SET join_algorithm = 'hash';
 SET enable_parallel_replicas = 0;
 SET max_threads = 4;
--- Small blocks, and granules no larger than them, let the join decide after a few probe rows, so most rows are left to filter.
+-- Small blocks and granules leave most probe rows for the filter to check.
 SET max_block_size = 8192;
 -- The test runner may add statistics to the tables. The distinct counts come from the hints below.
 SET use_statistics = 0;
@@ -20,8 +18,8 @@ SET use_statistics = 0;
 DROP TABLE IF EXISTS lazy_key_probe;
 DROP TABLE IF EXISTS lazy_key_build;
 
--- Every value of `a`, `c` and `d` is on the build side, while only 1% of the values of `b` are. The 10 values of `d` fit
--- in its exact set. The probe side is large, so the rows that pass before the join publishes the filter are a small share of it.
+-- Every probe value of `a`, `c` and `d` occurs on the build side. Only 1% of `b` values do.
+-- The ten values of `d` fit in its exact set.
 CREATE TABLE lazy_key_probe (a UInt64, b UInt64, c UInt64, d UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
 INSERT INTO lazy_key_probe SELECT m % 20000, m, (m % 20000) * 3, m % 10 FROM (SELECT (number * 7919) % 2000000 AS m FROM numbers(2000000));
 
@@ -39,7 +37,7 @@ SELECT 'no distinct count for a', count() FROM lazy_key_probe AS p INNER JOIN la
 
 SELECT '-- profile events: queries, built, the filter drops most probe rows';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, count(), sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']), sum(ProfileEvents['JoinProbeTableRowCount']) < 1000000
+SELECT log_comment, count(), sum(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt']), sum(ProfileEvents['JoinProbeTableRowCount']) < 1000000
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_key_%'
 GROUP BY log_comment

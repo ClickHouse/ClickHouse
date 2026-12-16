@@ -29,8 +29,8 @@ constexpr UInt32x8 SALTS = {0x47b6137bU, 0x44974d91U, 0x8824ad5bU, 0xa2b7289dU, 
 
 constexpr size_t PREFETCH_DISTANCE = 32;
 
-/// The hash scaled to the block count, without a division: the high half of the 128-bit product. It does not wrap for
-/// any block count.
+/// Scales the hash to the block count without a division. The product is 128-bit so that it cannot wrap:
+/// `RuntimeBloomFilterOfKeyColumn` relies on the index rising with the hash to give each partition its own blocks.
 ALWAYS_INLINE size_t blockIndex(UInt64 hash, size_t num_blocks)
 {
     return static_cast<size_t>((static_cast<unsigned __int128>(hash) * num_blocks) >> 64);
@@ -120,13 +120,13 @@ size_t SplitBlockBloomFilter::findHashes(const UInt64 * hashes, size_t count, UI
 
 SplitBlockBloomFilter SplitBlockBloomFilter::halved() const
 {
-    if (blocks.size() % 2 != 0)
+    if (blocks.empty() || blocks.size() % 2 != 0)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot halve a Bloom filter of {} blocks", blocks.size());
 
-    SplitBlockBloomFilter result(blocks.size() / 2 * sizeof(Block));
-    for (size_t block = 0; block < blocks.size(); ++block)
+    SplitBlockBloomFilter result(getFilterSizeBytes() / 2, Uninitialized{});
+    for (size_t block = 0; block < result.blocks.size(); ++block)
         for (size_t word = 0; word < 8; ++word)
-            result.blocks[block / 2].words[word] |= blocks[block].words[word];
+            result.blocks[block].words[word] = blocks[2 * block].words[word] | blocks[2 * block + 1].words[word];
     return result;
 }
 

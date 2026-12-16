@@ -1,6 +1,10 @@
 -- `join_runtime_bloom_filter_lazy_build` decides whether the join builds the runtime Bloom filter itself, and never changes the result.
 
-SET enable_analyzer = 1;
+-- The default is `auto`. `compatibility` with a version before 27.1 turns it `off`.
+SELECT getSetting('join_runtime_bloom_filter_lazy_build');
+SELECT getSetting('join_runtime_bloom_filter_lazy_build') SETTINGS compatibility = '26.12';
+SELECT getSetting('join_runtime_bloom_filter_lazy_build') SETTINGS compatibility = '27.1';
+
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 1000;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
@@ -19,7 +23,7 @@ CREATE TABLE lazy_build_probe (k UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_build_probe SELECT (198000 + (number * 7919) % 20000) * 1013 FROM numbers(200000);
 
 -- 20,000 keys overflow the exact set, and fit the default 512 KiB filter but not a 4 KiB one.
--- Multiplying by 1013 keeps them sparse: the join builds no filter for a direct-addressed hash table.
+-- Multiplying by 1013 prevents conversion to a direct-addressed table, for which the join builds no Bloom filter.
 CREATE TABLE lazy_build_build (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_build_build SELECT (198000 + number) * 1013, number FROM numbers(20000);
 
@@ -43,8 +47,8 @@ SETTINGS join_runtime_bloom_filter_lazy_build = 'off', log_comment = 'lazy_build
 
 SELECT '-- filters deferred to the join, built, declined';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0, ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'],
-    ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'] > 0
+SELECT log_comment, ProfileEvents['RuntimeFilterBloomFiltersDeferredToJoin'] > 0, ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'],
+    ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'] > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_build_%'
 ORDER BY log_comment;

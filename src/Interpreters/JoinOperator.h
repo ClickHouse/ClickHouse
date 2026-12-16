@@ -29,7 +29,6 @@ struct SharedRuntimeFilterDescriptor
     std::optional<Float64> estimated_pass_ratio;
     /// The filter checks the join's probe input, so the join can use its probe counts to decide whether to build it.
     bool checks_probed_rows = false;
-    /// The join builds the filter without checking its first probe rows.
     bool build_without_cost_check = false;
 };
 

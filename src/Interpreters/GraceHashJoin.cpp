@@ -1355,7 +1355,8 @@ void GraceHashJoin::prepareDeferredRuntimeBloomFilter(VectorWithMemoryTracking<D
     auto query_context = CurrentThread::get().tryGetQueryContext();
     if (!query_context)
         return;
-    /// A standalone `grace_hash` join in legacy mode budgets from `max_bytes_in_join`.
+    /// A standalone `grace_hash` join in legacy mode has no threshold. Its cap is `max_bytes_in_join`, and zero does not
+    /// mean unlimited here: the filter starts at the stream filter's size.
     const size_t max_filter_bytes = external_join_threshold ? external_join_threshold / 2 : table_join->sizeLimits().max_bytes;
     runtime_bloom_filter
         = std::make_unique<GraceRuntimeBloomFilter>(query_context->getRuntimeFilterLookup(), std::move(deferred), max_filter_bytes);

@@ -63,7 +63,7 @@ namespace ProfileEvents
     extern const Event RuntimeFilterRowsSkipped;
     extern const Event RuntimeFilterBloomFilterBuildsSkipped;
     extern const Event RuntimeFilterDenseBitsetsBuilt;
-    extern const Event RuntimeFilterBloomFiltersDeferredToHashTable;
+    extern const Event RuntimeFilterBloomFiltersDeferredToJoin;
 }
 
 namespace DB
@@ -157,7 +157,7 @@ std::string_view toString(RuntimeFilterKind kind)
         case RuntimeFilterKind::DenseBitset: return "dense bitset";
         case RuntimeFilterKind::BloomFilter: return "bloom filter";
         case RuntimeFilterKind::SharedFixedHashMap: return "shared fixed hash map";
-        case RuntimeFilterKind::HashTableBloomFilter: return "bloom filter built by join";
+        case RuntimeFilterKind::JoinBloomFilter: return "bloom filter built by join";
         case RuntimeFilterKind::Disabled: return "disabled";
     }
 }
@@ -1153,7 +1153,7 @@ ApproximateSetRuntimeFilter * AdaptiveSetRuntimeFilter::switchToApproximateFilte
 
     if (defer_bloom_filter)
     {
-        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFiltersDeferredToHashTable);
+        ProfileEvents::increment(ProfileEvents::RuntimeFilterBloomFiltersDeferredToJoin);
         dropKeySet(filter_, RuntimeFilterDisabledReason::DeferredToJoin);
         return nullptr;
     }
@@ -1370,21 +1370,19 @@ ColumnPtr SharedFixedHashTableRuntimeFilter::find(const ColumnWithTypeAndName & 
     return probe_fn(values);
 }
 
-HashTableBloomFilter::HashTableBloomFilter(
+JoinBloomFilter::JoinBloomFilter(
     DataTypePtr filter_column_target_type_,
     KeyHashing key_hashing_,
     std::shared_ptr<const SplitBlockBloomFilter> bloom_filter_,
-    size_t keys_,
     std::optional<Range> key_range_)
     : filter_column_target_type(std::move(filter_column_target_type_))
     , key_hashing(key_hashing_)
     , bloom_filter(std::move(bloom_filter_))
-    , keys(keys_)
     , key_range(std::move(key_range_))
 {
 }
 
-ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
+ColumnPtr JoinBloomFilter::find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const
 {
     const ColumnPtr column = values.column->convertToFullIfWrapped()->convertToFullColumnIfLowCardinality();
     const size_t rows = column->size();
@@ -1403,7 +1401,7 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
     {
         const auto & strings = assert_cast<const ColumnString &>(*column);
         const char * chars = reinterpret_cast<const char *>(strings.getChars().data());
-        /// Uninitialized: each batch writes the first `count` entries before reading them.
+        /// Each batch writes the first `count` entries of both arrays before reading them.
         std::array<UInt128, HASH_BATCH_SIZE> keys_of_batch; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         std::array<UInt64, HASH_BATCH_SIZE> hashes; // NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
         /// Shift the offsets pointer so `PackedStringJoinKey::buildRange` indexes only this batch's skip mask.
@@ -1422,22 +1420,25 @@ ColumnPtr HashTableBloomFilter::find(const ColumnWithTypeAndName & values, std::
     return result;
 }
 
-void HashTableBloomFilter::appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes)
+PaddedPODArray<UInt64> JoinBloomFilter::hashKeys(const IColumn & keys)
 {
     /// Hashing the nested value under `NULL` can only add false positives.
     const ColumnPtr column = removeNullable(keys.convertToFullIfWrapped()->convertToFullColumnIfLowCardinality());
+    PaddedPODArray<UInt64> hashes;
+    hashes.reserve(column->size());
     forEachColumnHashBatch<SingleHashPolicy>(
         *column,
         [&](const UInt64 * batch, size_t count, size_t /*start_row*/) { hashes.insert(batch, batch + count); });
+    return hashes;
 }
 
-RuntimeFilterDescription HashTableBloomFilter::describe() const
+RuntimeFilterDescription JoinBloomFilter::describe() const
 {
     const auto [set_bits, total_bits] = countBloomFilterBits(*bloom_filter);
 
     RuntimeFilterDescription description;
-    description.kind = RuntimeFilterKind::HashTableBloomFilter;
-    description.keys = keys;
+    description.kind = RuntimeFilterKind::JoinBloomFilter;
+    /// No `keys`: a hash join knows the distinct key tuples, not the values of this column, and `grace_hash` only an estimate.
     description.bytes = bloom_filter->getFilterSizeBytes();
     if (total_bits != 0)
         description.set_bits_ratio = static_cast<Float64>(set_bits) / static_cast<Float64>(total_bits);

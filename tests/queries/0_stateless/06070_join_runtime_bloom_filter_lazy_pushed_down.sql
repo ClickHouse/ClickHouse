@@ -1,7 +1,6 @@
--- A join defers its runtime Bloom filter only when the filter checks the rows that the join probes.
+-- A `hash` join defers its Bloom filter only when the filter checks the rows the join probes.
 -- A filter pushed below another join or an aggregation stays in the build streams.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
 SET join_runtime_filter_size_from_hash_table_stats = 0;
@@ -15,24 +14,30 @@ DROP TABLE IF EXISTS lazy_pushed_probe;
 DROP TABLE IF EXISTS lazy_pushed_build;
 DROP TABLE IF EXISTS lazy_pushed_ids;
 
--- 0.1% of the 2,000,000 probe rows match the 20,000 build keys. With fewer probe rows, the filter would not pay for its build.
+-- 0.1% of the 2,000,000 probe rows match the 20,000 build keys. With far fewer probe rows, the filter would not pay for its build.
 CREATE TABLE lazy_pushed_probe (id UInt64, k UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 8192;
 INSERT INTO lazy_pushed_probe SELECT number, ((number * 7919) % 2000000) * 1013 FROM numbers(2000000);
 
 CREATE TABLE lazy_pushed_build (k UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_pushed_build SELECT (1998000 + number) * 1013 FROM numbers(20000);
 
--- The ids of the matching probe rows: every row that reaches the second join matches.
+-- Every row that reaches the second join matches.
 CREATE TABLE lazy_pushed_ids (id UInt64) ENGINE = MergeTree ORDER BY tuple();
 INSERT INTO lazy_pushed_ids SELECT id FROM lazy_pushed_probe WHERE k IN (SELECT k FROM lazy_pushed_build);
 
+-- With one probe thread, the first decision sees one batch and declines the filter. A later decision builds it.
 SELECT 'at the join input', count()
 FROM lazy_pushed_probe AS p INNER JOIN lazy_pushed_build AS b ON p.k = b.k
-SETTINGS log_comment = 'lazy_pushed_at_input';
+SETTINGS max_threads = 1, log_comment = 'lazy_pushed_at_input';
 
 SELECT 'through a union', count()
 FROM (SELECT k FROM lazy_pushed_probe UNION ALL SELECT k FROM lazy_pushed_probe) AS u INNER JOIN lazy_pushed_build AS b ON u.k = b.k
 SETTINGS log_comment = 'lazy_pushed_union';
+
+-- One branch of the union aggregates, so the filter stays in the build streams.
+SELECT 'through a union with an aggregation', count()
+FROM (SELECT k FROM lazy_pushed_probe UNION ALL SELECT k FROM lazy_pushed_build GROUP BY k) AS u INNER JOIN lazy_pushed_build AS b ON u.k = b.k
+SETTINGS log_comment = 'lazy_pushed_union_aggregation';
 
 SELECT 'below another join', count()
 FROM lazy_pushed_probe AS p INNER JOIN lazy_pushed_ids AS i ON p.id = i.id INNER JOIN lazy_pushed_build AS b ON p.k = b.k
@@ -42,9 +47,12 @@ SELECT 'below an aggregation', count()
 FROM (SELECT k FROM lazy_pushed_probe GROUP BY k) AS a INNER JOIN lazy_pushed_build AS b ON a.k = b.k
 SETTINGS log_comment = 'lazy_pushed_below_aggregation';
 
-SELECT '-- profile events: deferred, built from the hash table';
+SELECT '-- profile events: registered, deferred, built from the hash table, initial decline at the join input';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0, ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']
+SELECT log_comment, ProfileEvents['RuntimeFiltersCreated'],
+    ProfileEvents['RuntimeFilterBloomFiltersDeferredToJoin'] > 0,
+    ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'],
+    if(log_comment = 'lazy_pushed_at_input', ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'], NULL)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_pushed%'
 ORDER BY log_comment;

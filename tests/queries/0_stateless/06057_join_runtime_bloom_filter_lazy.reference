@@ -10,19 +10,18 @@ INNER fs3	2001	9481447120175828064
 INNER fs40	2000	16128444389862288873
 INNER lcs	2000	16128444389862288873
 INNER nk	1800	1085363032767967755
--- a hash table split into parts
 parallel INNER k	2001	9481447120175828064
 -- every probe row matches: no filter pays off
 all match	200000	12938795352491819895
--- dense keys: a direct-addressed table, with and without the filter from the fixed hash table
+-- dense keys with and without the fixed hash table as the filter
 dense m fixed 0	2000	16128444389862288873
 dense m fixed 0, keys only	2000	15588767924352775697
 dense m fixed 1	2000	16128444389862288873
--- statistics that size the filter below the fill limit keep the filter of the build streams
+-- cached key count fits the stream filter
 stats fit	2001	9481447120175828064
--- a build side whose rows fit the filter of the build streams keeps that filter
+-- estimated build rows fit the stream filter
 rows fit	2001	9481447120175828064
--- leave construction to the build streams when the fill limit needs more than 16 bits per key
+-- fill limit requires more than 16 bits per key
 max ratio	2001	9481447120175828064
 -- the filter in EXPLAIN ANALYZE
 1

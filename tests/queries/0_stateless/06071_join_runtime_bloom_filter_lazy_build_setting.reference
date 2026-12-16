@@ -1,3 +1,6 @@
+auto
+off
+auto
 -- small stream filter
 auto	200000	1999900000
 forced	200000	1999900000

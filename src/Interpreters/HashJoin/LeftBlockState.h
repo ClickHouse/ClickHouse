@@ -63,11 +63,11 @@ struct LeftBlockState
     /// With several disjuncts: the right rows that one disjunct of a left row added, so later disjuncts of the row skip them.
     PODArray<UInt64> new_known_rows;
 
-    /// The deferred Bloom filter, if it was deciding when the current call started. The probe reports its rows to it.
+    /// The deferred Bloom filter, if it was deciding when the probe of this block began. The probe reports its rows to it.
     LazyRuntimeBloomFilter * bloom_filter_to_sample = nullptr;
 };
 
-/// Calls `LazyRuntimeBloomFilter::onProbedRows`, out of line to keep `LazyRuntimeBloomFilter.h` out of the probe templates.
+/// Calls `LazyRuntimeBloomFilter::onProbedRows`, so that the probe templates need not include `LazyRuntimeBloomFilter.h`.
 /// `found_keys` counts probe rows whose lookup found a key, including rows whose match the join discards.
 void reportRuntimeBloomFilterProbe(LazyRuntimeBloomFilter & filter, size_t rows, size_t found_keys);
 

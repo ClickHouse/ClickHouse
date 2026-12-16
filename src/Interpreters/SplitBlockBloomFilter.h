@@ -28,7 +28,7 @@ public:
     struct Uninitialized
     {
     };
-    /// Allocates uninitialized blocks. Call `clearBlocks` on each range before inserting into or reading it.
+    /// Clear each range with `clearBlocks`, or overwrite it, before inserting into or reading it.
     SplitBlockBloomFilter(size_t bytes, Uninitialized);
 
     void clearBlocks(size_t begin, size_t end);

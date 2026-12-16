@@ -1,9 +1,11 @@
 at the join input	2000
 through a union	4000
+through a union with an aggregation	22000
 below another join	2000
 below an aggregation	2000
--- profile events: deferred, built from the hash table
-lazy_pushed_at_input	1	1
-lazy_pushed_below_aggregation	0	0
-lazy_pushed_below_join	0	0
-lazy_pushed_union	1	1
+-- profile events: registered, deferred, built from the hash table, initial decline at the join input
+lazy_pushed_at_input	1	1	1	1
+lazy_pushed_below_aggregation	1	0	0	\N
+lazy_pushed_below_join	2	0	0	\N
+lazy_pushed_union	1	1	1	\N
+lazy_pushed_union_aggregation	1	0	0	\N

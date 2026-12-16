@@ -642,7 +642,7 @@ QueryPlanStepPtr JoinStep::clone() const
 
     /// A physical plan is already optimized, so its runtime filters already have their identities: the
     /// `BuildRuntimeFilterStep` under this join, the `__applyFilter` conditions on the probe side, the
-    /// shared fixed hash table descriptors and the seal gate all name the same random lookup key, and
+    /// shared runtime filter descriptors and the seal gate all name the same random lookup key, and
     /// cloning copies that key into the clone. Two executions of the original and the clone would then
     /// register the same filter twice in the query-wide lookup, and the second run would insert into a
     /// filter the first one already finished. Such a plan stays non-clonable until the identities can be

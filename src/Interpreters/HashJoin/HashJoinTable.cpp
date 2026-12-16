@@ -571,14 +571,13 @@ VectorWithMemoryTracking<std::pair<size_t, size_t>> HashJoinTable::getCellRanges
     size_t keys_until_split = keys_per_range;
     auto split_bucket = [&](size_t offsets, size_t bucket_keys)
     {
-        size_t keys_before_split = keys_until_split;
-        for (; keys_before_split < bucket_keys; keys_before_split += keys_per_range)
+        for (; keys_until_split < bucket_keys; keys_until_split += keys_per_range)
         {
-            const size_t end = bucket_begin + static_cast<size_t>(UInt128(offsets) * keys_before_split / bucket_keys);
+            const size_t end = bucket_begin + static_cast<size_t>(UInt128(offsets) * keys_until_split / bucket_keys);
             ranges.emplace_back(begin, end);
             begin = end;
         }
-        keys_until_split = keys_before_split - bucket_keys;
+        keys_until_split -= bucket_keys;
         bucket_begin += offsets;
     };
 
@@ -622,7 +621,7 @@ HashJoinTable::writeKeyHashesTyped(const Maps & typed_maps, size_t begin, size_t
         throw Exception(ErrorCodes::LOGICAL_ERROR, "A direct-addressed map of type {} has no bucket tables", TYPE);
     else
     {
-        using KeyGetter = typename KeyGetterForType<TYPE, std::remove_cvref_t<Map>>::Type;
+        using KeyGetter = typename KeyGetterForType<TYPE, Map>::Type;
         const auto & map_ptr = typed_maps.template mapOf<TYPE>();
         if (!map_ptr)
             return {.count = 0, .resume_offset = end};
@@ -646,7 +645,7 @@ HashJoinTable::writeKeyHashesTyped(const Maps & typed_maps, size_t begin, size_t
                     impl.forEachCellInOffsetRange(offset, window_end, write_cell);
                     offset = window_end;
                 }
-                /// Offsets remain only when `hashes` is full. The walk resumes at the first occupied cell among them.
+                /// Skip unoccupied offsets so that `resume_offset` is `end` when every key fit.
                 for (; offset < local_end; ++offset)
                 {
                     bool occupied = false;
@@ -696,20 +695,16 @@ HashJoinTable::writeKeyHashesTyped(const Maps & typed_maps, size_t begin, size_t
         {
             chassert(key_sizes.size() == 1 && key_position == 0);
 
-            return walk([&](const auto & key) ALWAYS_INLINE
+            return walk([](const auto & key) ALWAYS_INLINE
             {
                 using Key = std::remove_cvref_t<decltype(key)>;
                 if constexpr (isPackedStringType(TYPE))
                     return RuntimeBloomFilterHash::ofPackedString(key);
-                else if constexpr (std::is_same_v<Key, std::string_view>)
-                {
-                    const std::string_view bytes = detail::keyBytes(key);
-                    return RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size());
-                }
                 else
                 {
-                    static_assert(std::is_integral_v<Key> && sizeof(Key) <= sizeof(UInt64));
-                    return RuntimeBloomFilterHash::ofInteger<std::make_unsigned_t<Key>>(reinterpret_cast<const char *>(&key));
+                    static_assert(std::is_same_v<Key, std::string_view> || (std::is_integral_v<Key> && sizeof(Key) <= sizeof(UInt64)));
+                    const std::string_view bytes = detail::keyBytes(key);
+                    return RuntimeBloomFilterHash::ofBytes(bytes.data(), bytes.size());
                 }
             });
         }

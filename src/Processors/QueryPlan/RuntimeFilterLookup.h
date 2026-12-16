@@ -64,7 +64,7 @@ enum class RuntimeFilterKind : UInt8
     BloomFilter,
     SharedFixedHashMap,
     /// Covers the whole build side, including spilled buckets.
-    HashTableBloomFilter,
+    JoinBloomFilter,
     Disabled,
 };
 
@@ -321,8 +321,8 @@ private:
     std::vector<UInt64> words; // STYLE_CHECK_ALLOW_STD_CONTAINERS -- must not be refused at the memory limit, see above
 };
 
-/// Starts with an exact set. Once the exact set becomes too large, switches to a dense bitset for (U)Int8 and
-/// (U)Int16 keys, and to an approximate set otherwise.
+/// On exact-set overflow, eligible 8-bit and 16-bit integers use a dense bitset.
+/// Other keys use a Bloom filter unless the stream defers it to the join or statistics predict saturation.
 class AdaptiveSetRuntimeFilter
 {
 public:
@@ -359,7 +359,6 @@ public:
     /// Empty if tracking is off or the range is not known.
     [[nodiscard]] std::optional<Range> getKeyRange() const { return key_range.getRange(); }
 
-    /// On exact-set overflow, leave the Bloom filter to the join. Dense bitsets remain eligible.
     void deferBloomFilterToJoin() { defer_bloom_filter = true; }
     [[nodiscard]] bool isDeferredToJoin() const;
     /// Fill limit adjusted for the number of bits set per key.
@@ -460,7 +459,7 @@ private:
 };
 
 /// Probe keys must use the representation inserted by the join, either the key bytes or a `PackedStringJoinKey`.
-class HashTableBloomFilter
+class JoinBloomFilter
 {
 public:
     static constexpr bool is_prebuilt = true;
@@ -471,30 +470,27 @@ public:
         PackedString,
     };
 
-    HashTableBloomFilter(
+    JoinBloomFilter(
         DataTypePtr filter_column_target_type_,
         KeyHashing key_hashing_,
         std::shared_ptr<const SplitBlockBloomFilter> bloom_filter_,
-        size_t keys_,
         std::optional<Range> key_range_);
 
     void finishInsert(RuntimeFilterEvaluationState &) { }
-    void mergeFrom(const HashTableBloomFilter &) { }
+    void mergeFrom(const JoinBloomFilter &) { }
     ColumnPtr find(const ColumnWithTypeAndName & values, std::optional<size_t> & rows_passed) const;
     [[nodiscard]] ColumnPtr getRecordedKeyValues() const { return nullptr; }
     [[nodiscard]] DataTypePtr getTargetType() const { return filter_column_target_type; }
 
-    /// Appends hashes using the same byte representation as `KeyHashing::Bytes`.
-    static void appendHashesOfKeys(const IColumn & keys, PaddedPODArray<UInt64> & hashes);
+    /// Hashes the key bytes for `KeyHashing::Bytes`.
+    [[nodiscard]] static PaddedPODArray<UInt64> hashKeys(const IColumn & keys);
     [[nodiscard]] const std::optional<Range> & getInitialKeyRange() const { return key_range; }
     [[nodiscard]] RuntimeFilterDescription describe() const;
 
 private:
     DataTypePtr filter_column_target_type;
     KeyHashing key_hashing;
-    /// The targets of one key column share the filter.
     std::shared_ptr<const SplitBlockBloomFilter> bloom_filter;
-    size_t keys;
     std::optional<Range> key_range;
 };
 
@@ -505,10 +501,10 @@ public:
     using ExactNotContains = ExactSetRuntimeFilter<true>;
     using Adaptive = AdaptiveSetRuntimeFilter;
     using SharedFixedHashTable = SharedFixedHashTableRuntimeFilter;
-    using HashTableBloom = HashTableBloomFilter;
+    using JoinBloom = JoinBloomFilter;
 
 private:
-    using Filter = std::variant<ExactContains, ExactNotContains, Adaptive, SharedFixedHashTable, HashTableBloom>;
+    using Filter = std::variant<ExactContains, ExactNotContains, Adaptive, SharedFixedHashTable, JoinBloom>;
 
     struct Data
     {
@@ -570,7 +566,8 @@ public:
 
     /// Requires an adaptive filter. Call before the first insert.
     void deferBloomFilterToJoin();
-    /// True when the merged filter has deferred Bloom filter construction to the join.
+    /// True once every expected merge has finished and the merged filter left its Bloom filter to the join. False while
+    /// merges are pending, even if one stream has already deferred its filter.
     bool isDeferredToJoin() const;
     /// Requires a deferred adaptive filter.
     Float64 maxRatioOfSetBitsInBloomFilter() const;

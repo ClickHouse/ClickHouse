@@ -95,6 +95,7 @@ struct MatchHandling
     static constexpr bool adds_row_ref
         = on_match == OnMatch::AllRowsOfKey || on_match == OnMatch::FirstRowOfKey || on_match == OnMatch::AsofRow;
     static constexpr bool sets_filter_on_match = adds_row_ref || on_match == OnMatch::LeftRowOnly;
+    static constexpr bool mark_only = on_match == OnMatch::NoOutput && !add_missing && !keeps_rows_without_match;
 };
 
 /// What a join kind does with a match and with a row that has none, derived from `JoinFeatures`.
@@ -182,15 +183,15 @@ public:
     template <typename WordOfKey>
     ALWAYS_INLINE void addFound(size_t i, size_t key_offset [[maybe_unused]], WordOfKey && word_of_key)
     {
-        if constexpr (counts_all_found_keys_in_pass)
+        /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
+        if constexpr (Handling::mark_only)
             ++found_keys_in_batch;
         if constexpr (Handling::used_flag_action == UsedFlagAction::SetUsedOnce)
         {
             if (!JoinStuff::JoinUsedFlags::setUsedOnceAt(offset_flags, key_offset))
             {
                 /// The output shows this row as a miss, but its key is in the table.
-                if constexpr (output_shows_found_keys)
-                    ++found_keys_in_batch;
+                ++found_keys_in_batch;
                 return addMiss(i);
             }
         }
@@ -251,15 +252,11 @@ public:
             }
             else if constexpr (Handling::need_replication)
             {
-                IColumn::Offset previous = begin ? offsets[begin - 1] : 0;
                 for (size_t i = begin; i < end; ++i)
-                {
-                    found_keys += offsets[i] != previous;
-                    previous = offsets[i];
-                }
+                    found_keys += offsets[i] != offsets[static_cast<ssize_t>(i) - 1];
             }
         }
-        else if constexpr (!counts_all_found_keys_in_pass)
+        else if constexpr (!Handling::mark_only)
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A join that adds missing rows does not count its found keys");
 
         reportRuntimeBloomFilterProbe(*bloom_filter, end - begin, found_keys);
@@ -304,9 +301,8 @@ private:
     static constexpr bool output_shows_found_keys
         = (Handling::filters_always && Handling::sets_filter_on_match)
         || (Handling::need_replication && !Handling::add_missing);
-    /// A `RIGHT ANTI` join emits no probe rows, so it counts hits during lookup.
-    static constexpr bool counts_all_found_keys_in_pass
-        = Handling::filters_always && !Handling::keeps_rows_without_match && !output_shows_found_keys;
+    /// A join that drops the left rows without a match counts its found keys from its output, or else in `addFound`.
+    static_assert(Handling::mark_only == (Handling::filters_always && !Handling::keeps_rows_without_match && !output_shows_found_keys));
 
     [[nodiscard]] ALWAYS_INLINE bool needFilter() const
     {
@@ -1030,11 +1026,10 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
     using Handling = typename Rules::Handling;
     if (use_amac)
     {
-        constexpr bool mark_only = Handling::on_match == OnMatch::NoOutput && !Handling::add_missing && !Handling::keeps_rows_without_match;
         constexpr bool fixed = Handling::add_missing && !Handling::need_replication
             && (Handling::on_match == OnMatch::FirstRowOfKey || Handling::on_match == OnMatch::AsofRow);
 
-        if constexpr (mark_only)
+        if constexpr (Handling::mark_only)
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::MarkOnly>(key_type, robin_hood, fast_path);
         else if constexpr (fixed)
             functions.add_matches = selectFindKeysAndAddAmacMatches<Handling, MatchLayout::Fixed>(key_type, robin_hood, fast_path);

@@ -950,8 +950,6 @@ private:
     void publishSharedRuntimeFilters();
     void tryConvertToFixedHashMap();
 
-    void createLazyRuntimeBloomFilter();
-
     void freezeMapsForProbing();
 
     /// Layout is from the sample block, before any fill thread.

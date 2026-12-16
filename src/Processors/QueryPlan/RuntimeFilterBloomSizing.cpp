@@ -4,6 +4,7 @@
 #include <cmath>
 
 #include <Common/Exception.h>
+#include <Interpreters/SplitBlockBloomFilter.h>
 
 namespace DB
 {
@@ -83,12 +84,12 @@ UInt64 growRuntimeBloomFilterBytesFromStats(
     return std::max(static_cast<UInt64>(clamped_bloom_filter_bytes), default_bloom_filter_bytes);
 }
 
-UInt64 joinBloomFilterBytesForKeys(UInt64 distinct_keys, UInt64 bits_set_per_key, Float64 max_ratio_of_set_bits)
+UInt64 joinBloomFilterBytesForKeys(UInt64 distinct_keys, Float64 max_ratio_of_set_bits)
 {
     /// A negative setting can produce a NaN limit, which `std::min` in `idealBloomFilterBytes` would ignore.
     if (!(max_ratio_of_set_bits > 0))
         return 0;
-    const double bytes = idealBloomFilterBytes(distinct_keys, bits_set_per_key, max_ratio_of_set_bits);
+    const double bytes = idealBloomFilterBytes(distinct_keys, SplitBlockBloomFilter::BITS_PER_KEY, max_ratio_of_set_bits);
     const double max_bits = static_cast<double>(MAX_BITS_PER_KEY_IN_JOIN_BLOOM_FILTER) * static_cast<double>(distinct_keys);
     if (bytes * 8 > max_bits || bytes >= 0x1p64)
         return 0;

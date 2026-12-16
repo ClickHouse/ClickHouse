@@ -1,6 +1,5 @@
 -- The build has 20,000 keys. Its billion-row estimate would allocate more than 1 GiB without a cap.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
 SET join_runtime_bloom_filter_bytes = 4096;
@@ -35,9 +34,9 @@ SELECT 'INNER k', 1, count(), sum(cityHash64(p.k, b.v)) FROM lazy_grace_mem_prob
 SYSTEM FLUSH LOGS query_log;
 
 SELECT '-- profile events of the joins: queries, deferred, built, not built';
-SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0),
-    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']),
-    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'])
+SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToJoin'] > 0),
+    sum(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt']),
+    sum(ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'])
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment = '06062_join_1'
 GROUP BY log_comment;

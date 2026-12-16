@@ -1,6 +1,5 @@
 -- A join on several keys builds a Bloom filter for one key column when the hash table stores the packed key values.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
 -- The 20,000 build keys exceed the capacity of the 4 KiB stream filter.
@@ -69,10 +68,9 @@ SELECT 'INNER nk k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe A
 SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.s = b.s AND p.k = b.k SETTINGS log_comment = 'lazy_bloom2_hashed';
 SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_bloom2_three_keys';
 
-SELECT '-- a hash table split into parts';
 SELECT 'parallel INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS hash_join_layout = 'parallel', log_comment = 'lazy_bloom2';
 
-SELECT '-- statistics that size the filters below the fill limit keep the filters of the build streams';
+SELECT '-- cached key count fits the stream filter';
 SET join_runtime_filter_size_from_hash_table_stats = 1, collect_hash_table_stats_during_joins = 1;
 SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'stats_warmup' FORMAT Null;
 SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS p INNER JOIN lazy_bloom2_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS log_comment = 'lazy_bloom2_stats_fit';
@@ -80,9 +78,9 @@ SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom2_probe AS
 -- A filter declined at an earlier decision may still be built.
 SELECT '-- profile events: queries, deferred, built one filter, never built';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0),
-    countIf(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'] = 1),
-    countIf(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'] > 0 AND ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'] = 0)
+SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToJoin'] > 0),
+    countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] = 1),
+    countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'] > 0 AND ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] = 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_bloom2%'
 GROUP BY log_comment

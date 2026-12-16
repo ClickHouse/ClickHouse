@@ -1,6 +1,5 @@
 -- The Bloom filter of a `grace_hash` join must include keys from every build bucket.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
 -- The 20,000 build keys exceed the capacity of the 4 KiB stream filter.
@@ -67,22 +66,32 @@ SELECT 'INNER s k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS 
 SELECT 'LEFT SEMI lcs k32', count(), sum(cityHash64(p.m)) FROM lazy_grace_probe AS p LEFT SEMI JOIN lazy_grace_build AS b ON p.lcs = b.lcs AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_left_semi_lcs_k32';
 SELECT 'INNER k k2 k32', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 AND p.k32 = b.k32 SETTINGS log_comment = 'lazy_grace_inner_three_keys';
 
--- A limit far below the build size makes the join write many small temporary files. This one splits 2 buckets into 4.
+-- Force a bucket split without creating many small temporary files.
 SELECT '-- grace hash repartitions during the build';
 SELECT 'INNER k, rehash', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS max_bytes_before_external_join = 1000000, log_comment = 'lazy_grace_rehash';
+SELECT toFloat64(extract(explain, 'rehashes ([0-9.]+)')) > 0
+FROM
+(
+    EXPLAIN ANALYZE
+    SELECT count(), sum(cityHash64(p.m, b.v))
+    FROM lazy_grace_probe AS p
+    INNER JOIN lazy_grace_build AS b ON p.k = b.k
+    SETTINGS max_bytes_before_external_join = 1000000
+)
+WHERE explain LIKE '%rehashes%';
 
 SELECT '-- a hash join that spills hands its filters to the grace hash join';
 SELECT 'spill INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 1000000, log_comment = 'lazy_grace_spill_k';
 SELECT 'spill INNER k k2', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k AND p.k2 = b.k2 SETTINGS join_algorithm = 'hash', max_bytes_before_external_join = 1000000, log_comment = 'lazy_grace_spill_k_k2';
 
-SELECT '-- a fill limit that the filter exceeds before any halving: no filter';
+SELECT '-- discard the overfilled filter before halving it';
 SELECT 'max ratio', count(), sum(cityHash64(p.m, b.v)) FROM lazy_grace_probe AS p INNER JOIN lazy_grace_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_max_ratio_of_set_bits = 0.1, log_comment = 'lazy_grace_max_ratio';
 
 SELECT '-- profile events: queries, deferred, built, not built';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0),
-    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']),
-    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'])
+SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToJoin'] > 0),
+    sum(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt']),
+    sum(ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'])
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_grace%'
 GROUP BY log_comment

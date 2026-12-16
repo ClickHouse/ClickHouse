@@ -1,6 +1,5 @@
 -- A single-key join must preserve every match when the build keys outgrow the stream filter.
 
-SET enable_analyzer = 1;
 SET enable_join_runtime_filters = 1, join_runtime_filter_min_probe_rows = 0;
 SET join_runtime_filter_exact_values_limit = 10000;
 -- A 4 KiB stream filter is too small for the 20,000 build keys.
@@ -70,28 +69,27 @@ SELECT 'INNER lcs', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS 
 -- A nullable key cannot use a Bloom filter.
 SELECT 'INNER nk', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.nk = b.nk SETTINGS log_comment = 'lazy_bloom_nullable';
 
-SELECT '-- a hash table split into parts';
 SELECT 'parallel INNER k', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS hash_join_layout = 'parallel', log_comment = 'lazy_bloom';
 
 SELECT '-- every probe row matches: no filter pays off';
 SELECT 'all match', count(), sum(cityHash64(p.m, b.m)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_probe AS b ON p.k = b.k SETTINGS log_comment = 'lazy_bloom_all_match';
 
 -- A direct-addressed table finds a key at its offset without hashing it, so the join declines the Bloom filter.
-SELECT '-- dense keys: a direct-addressed table, with and without the filter from the fixed hash table';
+SELECT '-- dense keys with and without the fixed hash table as the filter';
 SELECT 'dense m fixed 0', count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'lazy_bloom_dense_fixed_0';
 SELECT 'dense m fixed 0, keys only', count(), sum(cityHash64(p.m)) FROM lazy_bloom_probe AS p LEFT SEMI JOIN lazy_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 0, log_comment = 'lazy_bloom_dense_fixed_0';
 SELECT 'dense m fixed 1', count(), sum(cityHash64(p.m, d.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_dense AS d ON p.m = d.key SETTINGS join_runtime_filter_from_fixed_hash_table = 1, log_comment = 'lazy_bloom_dense_fixed_1';
 
-SELECT '-- statistics that size the filter below the fill limit keep the filter of the build streams';
+SELECT '-- cached key count fits the stream filter';
 SET join_runtime_filter_size_from_hash_table_stats = 1, collect_hash_table_stats_during_joins = 1;
 SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS log_comment = 'stats_warmup' FORMAT Null;
 SELECT 'stats fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS log_comment = 'lazy_bloom_stats_fit';
 SET join_runtime_filter_size_from_hash_table_stats = 0;
 
-SELECT '-- a build side whose rows fit the filter of the build streams keeps that filter';
+SELECT '-- estimated build rows fit the stream filter';
 SELECT 'rows fit', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_bytes = 524288, log_comment = 'lazy_bloom_rows_fit';
 
-SELECT '-- leave construction to the build streams when the fill limit needs more than 16 bits per key';
+SELECT '-- fill limit requires more than 16 bits per key';
 SELECT 'max ratio', count(), sum(cityHash64(p.m, b.v)) FROM lazy_bloom_probe AS p INNER JOIN lazy_bloom_build AS b ON p.k = b.k SETTINGS join_runtime_bloom_filter_max_ratio_of_set_bits = 0.05, log_comment = 'lazy_bloom_max_ratio';
 
 SELECT '-- the filter in EXPLAIN ANALYZE';
@@ -102,9 +100,9 @@ WHERE explain LIKE '%bloom filter built by join%';
 -- A join can build a filter after declining it. The last column counts joins that never built one.
 SELECT '-- profile events: queries, deferred, built, never built';
 SYSTEM FLUSH LOGS query_log;
-SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToHashTable'] > 0),
-    sum(ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt']),
-    countIf(ProfileEvents['RuntimeFilterHashTableBloomFiltersNotBuilt'] > 0 AND ProfileEvents['RuntimeFilterHashTableBloomFiltersBuilt'] = 0)
+SELECT log_comment, count(), countIf(ProfileEvents['RuntimeFilterBloomFiltersDeferredToJoin'] > 0),
+    sum(ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt']),
+    countIf(ProfileEvents['RuntimeFilterJoinBloomFiltersNotBuilt'] > 0 AND ProfileEvents['RuntimeFilterJoinBloomFiltersBuilt'] = 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND event_date >= yesterday() AND log_comment LIKE 'lazy_bloom%'
 GROUP BY log_comment
