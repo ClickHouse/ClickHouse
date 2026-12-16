@@ -304,7 +304,6 @@ static void fillDataWithKeywords(MutableColumns & res_columns)
 
 static void fillDataWithClusters(MutableColumns & res_columns, const ContextPtr & context)
 {
-    /// The names are shown only to a user who can read them in the system table.
     if (!context->getAccess()->isGranted(AccessType::SELECT, DatabaseCatalog::SYSTEM_DATABASE, "clusters", "cluster"))
         return;
 
