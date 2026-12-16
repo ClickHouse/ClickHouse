@@ -24,7 +24,7 @@ DESCRIBE file(currentDatabase() || '_142828.zip :: *') SETTINGS schema_inference
 SYSTEM FLUSH LOGS query_log;
 
 -- 100 files, objects or URLs, and one archive: a lookup of every source misses at least once per source.
-SELECT log_comment, if(endsWith(log_comment, '_all'), misses >= sources, misses < sources)
+SELECT log_comment, if(endsWith(log_comment, '_all'), misses >= sources, misses = 0)
 FROM
 (
     SELECT log_comment, ProfileEvents['SchemaInferenceCacheMisses'] AS misses, if(startsWith(log_comment, 'archive'), 1, 100) AS sources
