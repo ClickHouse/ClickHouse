@@ -56,6 +56,8 @@ SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Map(Strin
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(UUID), Array(Time))', '{"v":[1700000000]}');
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(Variant(Time)), Array(String))', '{"v":[1700000000]}');
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(String), Array(Variant(Int8, Time)))', '{"v":[1700000000]}');
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(Variant(Array(Time), String)), Array(Array(String)))', '{"v":[[42,1700000000]]}\n{"v":[[42,43]]}\n{"v":[["foo"]]}') ORDER BY 1;
+SELECT toString(v), variantType(v) FROM format(Values, 'v Variant(Array(Variant(Array(Time), String)), Array(Array(DateTime)))', '([[42,1700000000]])');
 -- The parsing work must not double with each nested Variant.
 SELECT toString(v) FROM format(JSONEachRow, concat('v ', repeat('Variant(Array(', 40), 'Time', repeat('))', 40)), concat('{"v":', repeat('[', 40), '1700000000', repeat(']', 40), '}'));
 SELECT toString(v), variantType(v) FROM format(TSV, 'v Variant(String, Time)', '1700000000');

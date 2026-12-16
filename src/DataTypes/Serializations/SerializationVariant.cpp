@@ -1133,16 +1133,21 @@ VectorWithMemoryTracking<std::pair<size_t, bool>> SerializationVariant::getVaria
 
     const auto & priority_map = getTypesTextDeserializePriorityMap();
     size_t depth = 0;
+    bool depth_has_time = false;
     for (size_t global_discr : getVariantsDeserializeTextOrder(variant_types))
     {
         size_t variant_depth = std::get<0>(getTypeTextDeserializePriority(variant_types[global_discr], 0, 0, priority_map));
         if (variant_depth != depth)
         {
+            if (depth_has_time && !saturate_time_on_overflow)
+                break;
             retry_time_variants();
             depth = variant_depth;
+            depth_has_time = false;
         }
 
         bool has_time = hasTimeType(*variant_types[global_discr]);
+        depth_has_time |= has_time;
         attempts.emplace_back(global_discr, saturate_time_on_overflow && !has_time);
         if (has_time && saturate_time_on_overflow)
             time_variants.push_back(global_discr);
