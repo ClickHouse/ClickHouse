@@ -388,7 +388,8 @@ template <FLOAT T>
 class ALPCodecEncoder
 {
 public:
-    ALPCodecEncoder() = default; /// NOLINT(cppcoreguidelines-pro-type-member-init,hicpp-member-init)
+    /// Not `= default`: `ALPCodecEncoder<T>()` would then zero the block buffers for every chunk
+    ALPCodecEncoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
 
     UInt32 encode(const char * source, const UInt32 source_size, char * dest)
     {
@@ -881,7 +882,7 @@ template <FLOAT T>
 class ALPCodecDecoder
 {
 public:
-    explicit ALPCodecDecoder() = default;
+    ALPCodecDecoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
 
     UInt32 decode(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size)
     {
@@ -1018,6 +1019,8 @@ template <FLOAT T>
 class ALPRDCodecEncoder
 {
 public:
+    ALPRDCodecEncoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
+
     UInt32 encode(const char * source, const UInt32 source_size, char * dest)
     {
         if (source_size % sizeof(T) != 0)
@@ -1068,12 +1071,12 @@ private:
 
     struct BlockState
     {
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
+        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT];
+        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT];
 
-        UInt8 is_exception[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        UInt16 exception_indices[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        UInt32 exceptions_count{};
+        UInt8 is_exception[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt16 exception_indices[ALP_BLOCK_MAX_FLOAT_COUNT];
+        UInt32 exceptions_count;
     };
 
     DictParams dict_params;
@@ -1265,6 +1268,8 @@ template <FLOAT T>
 class ALPRDCodecDecoder
 {
 public:
+    ALPRDCodecDecoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
+
     UInt32 decode(const char * source, UInt32 source_size, char * dest, UInt32 uncompressed_size)
     {
         if (uncompressed_size % sizeof(T) != 0)
@@ -1301,8 +1306,8 @@ private:
 
     struct BlockState
     {
-        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT]{};
-        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT]{};
+        alignas(ALP_BUFFER_ALIGNMENT) UInt16 encoded_left[ALP_BLOCK_MAX_FLOAT_COUNT];
+        alignas(ALP_BUFFER_ALIGNMENT) Unsigned encoded_right[ALP_BLOCK_MAX_FLOAT_COUNT];
     };
 
     DictParams dict_params;
