@@ -150,7 +150,7 @@ However, due to the fact that we are referring `cte_numbers` twice, random numbe
 
 ### Automatic materialization {#automatic-cte-materialization}
 
-A non-recursive CTE that is referenced more than once is materialized automatically, as if it was declared `AS MATERIALIZED`, when recomputing it at each reference is likely more expensive than storing its result: when its subquery (or each branch of a `UNION` in it) contains `GROUP BY`, an aggregate function, `DISTINCT`, or a window function, and does not use `WITH TOTALS`.
+A non-recursive CTE that is referenced more than once is materialized automatically, as if it was declared `AS MATERIALIZED`, when recomputing it at each reference is likely more expensive than storing its result: when its subquery (or each branch of a `UNION` in it) contains `GROUP BY` or an aggregate function, and does not use `WITH TOTALS`. `DISTINCT` and window functions alone do not make a CTE materialized, as they can output rows as they read. A CTE is not materialized automatically if its `GROUP BY` reads a `MergeTree` table and may be done in order of the sorting key (`optimize_aggregation_in_order`), or if the query uses parallel replicas; see the description of the `enable_automatic_cte_materialization` setting for the other cases where a CTE is inlined.
 A CTE that only filters or projects rows is inlined at each reference, so that each reference can use the indexes of the tables and read only the columns it needs.
 
 ```sql
