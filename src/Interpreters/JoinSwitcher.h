@@ -85,6 +85,11 @@ public:
         return join->getDelayedBlocks();
     }
 
+    DelayedBlocksBuildPtr getDelayedBlocksBuild(size_t num_streams) override
+    {
+        return join->getDelayedBlocksBuild(num_streams);
+    }
+
     bool hasDelayedBlocks() const override
     {
         return join->hasDelayedBlocks();
@@ -94,6 +99,7 @@ public:
     bool preservesLeftBlockOrder() const override { return keep_left_block_order; }
     bool canPreserveLeftBlockOrder() const override;
     void keepLeftPipelineInOrder() override;
+    void allowLeftRowsReordering() override { join->allowLeftRowsReordering(); }
 
     void onBuildPhaseFinish() override;
 

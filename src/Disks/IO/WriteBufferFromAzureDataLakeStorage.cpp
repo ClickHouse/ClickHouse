@@ -134,7 +134,8 @@ WriteBufferFromAzureDataLakeStorage::WriteBufferFromAzureDataLakeStorage(
     const WriteSettings & write_settings_,
     std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
     const String & container_for_logging_,
-    BlobStorageLogWriterPtr blob_log_)
+    BlobStorageLogWriterPtr blob_log_,
+    Azure::Storage::Metadata metadata_)
     : WriteBufferFromFileBase(buf_size_, nullptr, 0)
     , log(getLogger("WriteBufferFromAzureDataLakeStorage"))
     , file_client(makeAdlsGen2FileClient(endpoint_, auth_method_, drop_credentials_, blob_client_options_, blob_path_))
@@ -143,6 +144,7 @@ WriteBufferFromAzureDataLakeStorage::WriteBufferFromAzureDataLakeStorage(
     , max_unexpected_write_error_retries(settings_->max_unexpected_write_error_retries)
     , container_for_logging(container_for_logging_)
     , blob_log(std::move(blob_log_))
+    , metadata(std::move(metadata_))
 {
 }
 
@@ -230,6 +232,7 @@ void WriteBufferFromAzureDataLakeStorage::ensureCreated()
         return;
 
     Azure::Storage::Files::DataLake::CreateFileOptions create_options;
+    create_options.Metadata = metadata;
     if (!write_settings.object_storage_write_if_none_match.empty())
         create_options.AccessConditions.IfNoneMatch = Azure::ETag(write_settings.object_storage_write_if_none_match);
     if (!write_settings.object_storage_write_if_match.empty())
