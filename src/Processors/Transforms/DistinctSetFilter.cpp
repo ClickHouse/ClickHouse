@@ -4,6 +4,7 @@
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Columns/replaceNegativeZeros.h>
@@ -453,10 +454,23 @@ void DistinctSetFilter::initialize(const ColumnRawPtrs & key_columns)
     data->init(SetVariants::chooseMethod(key_columns, key_sizes));
 }
 
+void DistinctSetFilter::dropRepeatedRows(Chunk & chunk) const
+{
+    const size_t num_rows = chunk.getNumRows();
+    const auto groups = groupRowsOfReplicatedColumns(chunk.getColumns(), num_rows, key_columns_pos);
+    if (!groups || groups->num_groups == num_rows)
+        return;
+
+    auto columns = chunk.detachColumns();
+    const size_t rows_left = filterRowsOfGroups(columns, *groups, 1);
+    chunk.setColumns(std::move(columns), rows_left);
+}
+
 void DistinctSetFilter::prepareForInsert(Chunk & chunk)
 {
     chassert(hasKeyColumns());
 
+    dropRepeatedRows(chunk);
     materializeChunk(chunk, non_constant_columns_pos);
     if (data->empty())
         initialize(getHashedKeyColumns(chunk.getColumns()).columns);
@@ -512,6 +526,12 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterWithInsertionCheck(Chun
 /// of the whole chunk without per-key budget checks.
 DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const InsertionCheck * can_insert)
 {
+    /// The number of processed rows is about the chunk of the caller, and the chunk of a checked insertion
+    /// is prepared: `prepareForInsert` has dropped the repeated rows of it already.
+    const size_t num_input_rows = chunk.getNumRows();
+    if (!can_insert)
+        dropRepeatedRows(chunk);
+
     /// The hash-set methods require materialized keys. Header constants are excluded from the keys
     /// and can remain compact when filtering the output.
     materializeChunk(chunk, non_constant_columns_pos);
@@ -555,7 +575,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
 
         /// An empty mask means that this chunk contains no candidate rows.
         if (lc_mask && lc_mask->empty())
-            return {{}, num_rows};
+            return {{}, num_input_rows};
     }
 
     /// The `NULL`-key rows and the rows that are known duplicates by their `LowCardinality` index are
@@ -577,7 +597,7 @@ DistinctSetFilter::FilterResult DistinctSetFilter::filterImpl(Chunk chunk, const
 
     const auto old_set_size = data->getTotalRowCount();
     IColumn::Filter filter_values(num_rows);
-    size_t processed_rows = num_rows;
+    size_t processed_rows = num_input_rows;
 
     data->callOnMethod([&](auto & method)
     {

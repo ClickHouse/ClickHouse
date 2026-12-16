@@ -30,6 +30,7 @@
 #include <Interpreters/QueryNormalizer.h>
 #include <Interpreters/TranslateQualifiedNamesVisitor.h>
 #include <Interpreters/processColumnTransformers.h>
+#include <Interpreters/readInOrderForInsertSelect.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -92,6 +93,7 @@ namespace Setting
     extern const SettingsBool async_insert_select_as_async_insert;
     extern const SettingsBool distributed_foreground_insert;
     extern const SettingsBool insert_null_as_default;
+    extern const SettingsBool optimize_insert_select_in_order;
     extern const SettingsBool optimize_trivial_insert_select;
     extern const SettingsBool parallel_view_processing;
     extern const SettingsDeduplicateInsertSelectMode deduplicate_insert_select;
@@ -652,7 +654,8 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
@@ -956,7 +959,30 @@ QueryPipeline InterpreterInsertQuery::buildInsertSelectPipeline(
         auto select_query_options = SelectQueryOptions(QueryProcessingStage::Complete, 1)
             .positionalArgumentsAlreadyResolved(positional_arguments_already_resolved);
         InterpreterSelectQueryAnalyzer interpreter_select_analyzer(query.select, select_context, select_query_options);
-        return interpreter_select_analyzer.buildQueryPipeline();
+
+        /// The rows of a single stream are written by a single thread in their order, so if they can be read in the order
+        /// of the table without sorting, its blocks are already sorted and form parts that do not overlap by the sorting key.
+        /// With several insert threads the streams are not merged: the merge takes one thread, while the streams are read,
+        /// sorted and written in parallel, which is faster even though the parts overlap.
+        /// Parallel replicas have to agree on the order of reading, which is decided before this point.
+        InterpreterSelectQueryAnalyzer::QueryPlanCallback read_in_order;
+        if (select_context->getSettingsRef()[Setting::optimize_insert_select_in_order]
+            && max_insert_threads == 1
+            && !no_destination
+            && !select_context->canUseTaskBasedParallelReplicas())
+        {
+            read_in_order = [&](QueryPlan & select_plan, const QueryPlanOptimizationSettings & optimization_settings)
+            {
+                auto metadata_snapshot = table->getInMemoryMetadataPtr(getContext(), false);
+                const auto insert_header = getSampleBlock(query, table, metadata_snapshot, getContext(), no_destination, allow_materialized);
+                if (tryReadInOrderForInsertSelect(select_plan, optimization_settings, insert_header, table, metadata_snapshot, select_context))
+                    LOG_DEBUG(logger, "The rows of INSERT ... SELECT are read in the order of the sorting key of the table");
+            };
+        }
+
+        auto select_pipeline = interpreter_select_analyzer.buildQueryPipeline(read_in_order);
+        select_ignores_quota = interpreter_select_analyzer.ignoreQuota();
+        return select_pipeline;
     }();
 
     /// ORDER BY ALL should produce a single globally-sorted stream.
@@ -1168,7 +1194,8 @@ QueryPipeline InterpreterInsertQuery::buildInsertPipeline(ASTInsertQuery & query
     // using parallel replicas in this context is unnecessary
     /// Not only on the initiator: a follower or a `*Cluster` worker executing a forwarded INSERT would otherwise
     /// start a coordinated read in a materialized view, and nothing coordinates it.
-    if (context->canUseTaskBasedParallelReplicas())
+    /// Inside a transaction parallel replicas are not used either, but forced ones would make the view fail.
+    if (context->canUseTaskBasedParallelReplicas() || context->getCurrentTransaction())
     {
         auto mutable_context = Context::createCopy(context);
         mutable_context->setSetting("enable_parallel_replicas", Field{0});
@@ -1846,6 +1873,15 @@ BlockIO InterpreterInsertQuery::execute()
     if (query.returning)
         addReturning(query, table, res);
 
+    /// The rows the SELECT and the RETURNING query read are charged to the read quota, as for a SELECT alone.
+    const bool reads_select = query.select && !query.async_insert_flush;
+    if (reads_select || query.returning)
+    {
+        if ((reads_select && !select_ignores_quota) || (query.returning && !returning_ignores_quota))
+            res.pipeline.setQuota(context->getQuota());
+        res.pipeline.setNormalizedQueryHash(context->getNormalizedQueryHash());
+    }
+
     return res;
 }
 
@@ -1898,6 +1934,7 @@ void InterpreterInsertQuery::addReturning(ASTInsertQuery & query, const StorageP
     InterpreterSelectQueryAnalyzer interpreter(query.returning->clone(), select_context, SelectQueryOptions(), inserted_data_storage);
     inserted_data_storage->setPreparedPipeReadAllowed(true);
     res.pipeline = QueryPipelineBuilder::getPipeline(interpreter.buildQueryPipeline());
+    returning_ignores_quota = interpreter.ignoreQuota();
 
     /// If the RETURNING query does not read the table, the data still has to be inserted.
     auto unread_data = inserted_data_storage->extractPreparedPipe();

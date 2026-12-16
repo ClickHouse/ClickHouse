@@ -10034,6 +10034,11 @@ ZooKeeperMetadataTransactionPtr Context::getZooKeeperMetadataTransaction() const
     return metadata_transaction;
 }
 
+void Context::resetZooKeeperMetadataTransaction()
+{
+    metadata_transaction.reset();
+}
+
 void Context::setParentTable(UUID uuid)
 {
     chassert(!parent_table_uuid.has_value());
@@ -10109,6 +10114,12 @@ void Context::setCurrentTransaction(MergeTreeTransactionPtr txn)
     merge_tree_transaction = std::move(txn);
     if (!merge_tree_transaction)
         merge_tree_transaction_holder = {};
+}
+
+void Context::resetCurrentTransactionOfCopy()
+{
+    chassert(this != session_context.lock().get() && this != query_context.lock().get());
+    merge_tree_transaction.reset();
 }
 
 MergeTreeTransactionPtr Context::getCurrentTransaction() const
@@ -10397,10 +10408,12 @@ StatelessWorkersProviderPtr Context::getStatelessWorkersProvider() const
     {
         auto provider = query_context_ptr->getStatelessWorkersProvider(
             query_context_ptr->getSettingsRef()[Setting::distributed_plan_worker_cluster]);
+        String log_name = StatelessWorkersProviderRegistry::getClusterLogName(getConfigRef(), provider->getClusterName());
         /// Taken one time, so that the planning and the allocation of the query see the same workers.
         if (auto query_snapshot = provider->tryGetQuerySnapshot())
             provider = std::move(query_snapshot);
         query_context_ptr->stateless_worker_provider = std::move(provider);
+        query_context_ptr->stateless_worker_cluster_log_name = std::move(log_name);
     }
     return query_context_ptr->stateless_worker_provider;
 }
@@ -10426,6 +10439,19 @@ StatelessWorkerAllocationPtr Context::getOrCreateStatelessWorkerAllocation() con
             = provider->allocate(workers_num, settings[Setting::distributed_plan_workers_provisioning_timeout_ms]);
     }
     return query_context_ptr->stateless_worker_allocation;
+}
+
+String Context::getStatelessWorkerClusterForQueryLog() const
+{
+    auto query_context_ptr = query_context.lock();
+    if (!query_context_ptr)
+        return {};
+
+    std::lock_guard lock(query_context_ptr->stateless_worker_allocation_mutex);
+    if (!query_context_ptr->stateless_worker_allocation)
+        return {};
+
+    return query_context_ptr->stateless_worker_cluster_log_name;
 }
 
 StatelessWorkersProviderRegistryPtr Context::getStatelessWorkersProviderRegistry() const
@@ -10724,15 +10750,18 @@ bool Context::isParallelReplicasEnabled() const
              && getAutomaticParallelReplicasMode(settings_ref) != 0);
 }
 
-bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas) const
+bool Context::canUseTaskBasedParallelReplicasImpl(bool ignore_automatic_parallel_replicas, bool ignore_transaction) const
 {
     const auto & settings_ref = getSettingsRef();
 
+    /// Only this server has the transaction of the query: other replicas would read without its snapshot. A query that
+    /// does not use parallel replicas is not rejected by their checks either, also with `enable_parallel_replicas = 2`.
     return settings_ref[Setting::allow_experimental_parallel_reading_from_replicas] > 0
         && settings_ref[Setting::parallel_replicas_mode] == ParallelReplicasMode::READ_TASKS
         && (settings_ref[Setting::max_parallel_replicas] > 1
             || !settings_ref[Setting::parallel_replicas_prefer_local_replica])
-        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0);
+        && (ignore_automatic_parallel_replicas || getAutomaticParallelReplicasMode(settings_ref) == 0)
+        && (ignore_transaction || !merge_tree_transaction);
 }
 
 bool Context::mayUseTaskBasedParallelReplicas() const
@@ -10760,10 +10789,22 @@ bool Context::canReplaceClusterEngineWithClusterVariant() const
         && !isDistributed();
 }
 
+bool Context::canUseParallelReplicasOnInitiatorImpl(bool ignore_transaction) const
+{
+    const bool collaborate_with_initiator = getClientInfo().collaborate_with_initiator;
+    return canUseTaskBasedParallelReplicasImpl(/*ignore_automatic_parallel_replicas=*/collaborate_with_initiator, ignore_transaction)
+        && !collaborate_with_initiator
+        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
+}
+
 bool Context::canUseParallelReplicasOnInitiator() const
 {
-    return canUseTaskBasedParallelReplicas() && !getClientInfo().collaborate_with_initiator
-        && (!is_sql_security_overridden_body || getSettingsRef()[Setting::parallel_replicas_plan_based]);
+    return canUseParallelReplicasOnInitiatorImpl(/*ignore_transaction=*/false);
+}
+
+bool Context::canUseParallelReplicasOnInitiatorIgnoringTransaction() const
+{
+    return canUseParallelReplicasOnInitiatorImpl(/*ignore_transaction=*/true);
 }
 
 bool Context::canUseParallelReplicasOnFollower() const
@@ -10787,7 +10828,7 @@ bool Context::canUseParallelReplicasCustomKey() const
 bool Context::canUseParallelReplicasCustomKeyForCluster(const Cluster & cluster) const
 {
     return canUseParallelReplicasCustomKey() && cluster.getShardCount() == 1 && cluster.getShardsInfo()[0].getAllNodeCount() > 1
-        && !is_sql_security_overridden_body;
+        && !is_sql_security_overridden_body && !merge_tree_transaction;
 }
 
 bool Context::canUseOffsetParallelReplicas() const
