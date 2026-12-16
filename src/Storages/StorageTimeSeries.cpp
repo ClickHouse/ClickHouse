@@ -1572,6 +1572,9 @@ SETTINGS tags_to_columns = {'instance': 'instance', 'job': 'job'}
 This statement will add columns `instance` and `job` to the inner [tags](#tags-table) target table.
 The values of the tags `instance` and `job` will be stored both in those columns and in the `tags` column.
 
+When every column is named as its tag, the setting can be written as a list of the keys only: `tags_to_columns = ['instance', 'job']`
+means the same as above, and the table definition stores the map.
+
 ## Table engines of inner target tables {#inner-table-engines}
 
 By default inner target tables use the following table engines:
@@ -1689,7 +1692,7 @@ Here is a list of settings which can be specified while defining a `TimeSeries` 
 | Name | Type | Default | Description |
 |---|---|---|---|
 | `version` | UInt64 | )DOCS_MD" + latest_version + R"DOCS_MD( | The version of the table: it identifies the set of the target tables and their structure. The version is pinned automatically when a table is created and can't be changed afterwards, normally it should be omitted in the `CREATE TABLE` query (see [Schema versioning](#schema-versioning)) |
-| `tags_to_columns` | Map | {} | Map specifying which tags should be put to separate columns in the [tags](#tags-table) table. Syntax: `{'tag1': 'column1', 'tag2' : column2, ...}` |
+| `tags_to_columns` | Map | {} | Tags which are also stored in separate columns in the [tags](#tags-table) table: a map of a tag name to a column name, `{'tag1': 'column1', 'tag2': 'column2', ...}`, or only the keys when every column is named as its tag, `['tag1', 'tag2', ...]`, which is stored as the map |
 | `store_time_ranges` | Bool | true | If set to true then the table stores the time range of each time series in the [time ranges](#time-ranges-table) table and uses it to filter time series by time. Set to false to disable the time ranges table. Applies to tables of [version](#schema-versioning) 8 to )DOCS_MD" + last_time_ranges_version + R"DOCS_MD( only: the earlier versions use `store_min_time_and_max_time` instead, the later versions filter time series by the `bucket` column of the [tags](#tags-table) table |
 | `samples_bucket_step_seconds` | UInt64 | 3600 | The length in seconds of the time buckets of the [samples](#samples-table) table: a row of the table contains the samples of one time series with timestamps in one bucket, and the `bucket` column contains the end of the bucket, i.e. the timestamp rounded up to a multiple of this setting. The default is 1 hour; the effective value is pinned into the table definition at CREATE time |
 | `samples_partition_by` | Expression | `toYYYYMM(toDateTime64(bucket, 0, 'UTC') - 1)` | Partition key of the inner [samples](#samples-table) table, for example `toStartOfWeek(toDateTime(bucket, 'UTC'))`. When set explicitly, it overrides the partition key from the engine declaration; if neither is set, one partition per month is used |

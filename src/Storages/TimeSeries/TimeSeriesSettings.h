@@ -17,7 +17,7 @@ struct TimeSeriesSettingsImpl;
     M(CLASS_NAME, ASTFunction) \
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, DataType) \
-    M(CLASS_NAME, Map) \
+    M(CLASS_NAME, MapOrKeysAsValues) \
     M(CLASS_NAME, UInt64) \
 
 TIMESERIES_SETTINGS_SUPPORTED_TYPES(TimeSeriesSettings, DECLARE_SETTING_TRAIT)
@@ -25,6 +25,7 @@ TIMESERIES_SETTINGS_SUPPORTED_TYPES(TimeSeriesSettings, DECLARE_SETTING_TRAIT)
 /// Settings for the TimeSeries table engine.
 /// Could be loaded from a CREATE TABLE query (SETTINGS clause). For example:
 /// CREATE TABLE mytable ENGINE = TimeSeries() SETTINGS tags_to_columns = {'job':'job', 'instance':'instance'} SAMPLES ENGINE = ReplicatedMergeTree('zkpath', 'replica'), ...
+/// A map setting whose values are the same as its keys can be written as the list of the keys only: tags_to_columns = ['job', 'instance'].
 struct TimeSeriesSettings
 {
     TimeSeriesSettings();
