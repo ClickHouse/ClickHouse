@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <Interpreters/WasmModuleManager.h>
 #include <Interpreters/WebAssembly/HostApi.h>
 #include <Interpreters/WebAssembly/WasmTimeRuntime.h>
@@ -15,6 +16,7 @@
 #include <Common/OpenSSLHelpers.h>
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
+#include <Common/FailPoint.h>
 #include <Common/logger_useful.h>
 #include <Common/UniqueLock.h>
 #include <Common/SharedLockGuard.h>
@@ -40,6 +42,11 @@ namespace ErrorCodes
     extern const int UNKNOWN_ELEMENT_IN_CONFIG;
 }
 
+namespace FailPoints
+{
+    extern const char wasm_module_manager_pause_after_compile[];
+}
+
 constexpr auto FILE_EXTENSION = ".wasm";
 
 static size_t fuelModeIndex(FuelMode fuel_mode)
@@ -58,9 +65,9 @@ static String trimAndEscape(std::string_view name, size_t max_length = 128)
     if (name.size() > max_length)
     {
         name = name.substr(0, max_length);
-        return escapeForFileName(std::string(name)) + "...";
+        return escapeForFileName(name) + "...";
     }
-    return escapeForFileName(std::string(name));
+    return escapeForFileName(name);
 }
 
 static UInt256 calculateHash(std::string_view data [[maybe_unused]])
@@ -150,7 +157,7 @@ WasmModuleManager::WasmModuleManager(DiskPtr user_scripts_disk_, std::filesystem
     , user_scripts_path(std::move(user_scripts_path_))
     , engine(createEngine(engine_name))
 {
-    user_scripts_disk->createDirectories(user_scripts_path);
+    user_scripts_disk->createDirectories(pathToGenericString(user_scripts_path));
     registerExistingModules();
 }
 
@@ -223,6 +230,7 @@ std::pair<std::shared_ptr<WasmModule>, UInt256> WasmModuleManager::getModule(std
 {
     const size_t cache_idx = fuelModeIndex(fuel_mode);
 
+    const auto module_path = getFilePath(module_name);
     {
         SharedLockGuard lock(modules_mutex);
 
@@ -232,24 +240,33 @@ std::pair<std::shared_ptr<WasmModule>, UInt256> WasmModuleManager::getModule(std
             if (auto module = it->second.ptrs[cache_idx].lock())
                 return {module, it->second.hash};
         }
+
+        if (!user_scripts_disk->existsFile(module_path))
+            throw Exception(ErrorCodes::RESOURCE_NOT_FOUND, "WebAssembly module '{}' not found", module_name);
+        if (auto res = validateModuleFile(user_scripts_disk, module_path); !res)
+            throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot load WebAssembly module '{}': {}", module_name, res.error().text);
     }
+
+    /// Reading and compiling a module can take seconds, so it is done without holding `modules_mutex`:
+    /// otherwise every other module operation, including saving and deleting unrelated modules, waits
+    /// for it. Concurrent first loads of the same module may compile it more than once; the result
+    /// published first is kept and the others are discarded.
+    auto wasm_code = loadModuleImpl(module_name);
+    UInt256 local_hash = calculateHash(wasm_code);
+
+    std::shared_ptr<WasmModule> local_module = engine->compileModule(module_name, wasm_code, fuel_mode);
+    linkHostFunctions(*local_module);
+
+    FailPointInjection::pauseFailPoint(FailPoints::wasm_module_manager_pause_after_compile);
 
     UniqueLock lock(modules_mutex);
     auto it = modules.find(module_name);
-    if (it != modules.end())
-    {
-        if (auto module = it->second.ptrs[cache_idx].lock())
-            return {module, it->second.hash};
-    }
 
-    auto module_path = getFilePath(module_name);
-    if (!user_scripts_disk->existsFile(module_path))
+    /// The module may have been deleted while it was being compiled, including a module whose file was
+    /// not registered yet when the load started; do not bring its entry back. Deletion removes the file
+    /// under `modules_mutex`, so checking the file here is reliable.
+    if (it == modules.end() && !user_scripts_disk->existsFile(module_path))
         throw Exception(ErrorCodes::RESOURCE_NOT_FOUND, "WebAssembly module '{}' not found", module_name);
-    if (auto res = validateModuleFile(user_scripts_disk, module_path); !res)
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot load WebAssembly module '{}': {}", module_name, res.error().text);
-
-    auto wasm_code = loadModuleImpl(module_name);
-    UInt256 local_hash = calculateHash(wasm_code);
 
     if (it != modules.end())
     {
@@ -260,10 +277,10 @@ std::pair<std::shared_ptr<WasmModule>, UInt256> WasmModuleManager::getModule(std
                 module_name,
                 hashToHex(it->second.hash),
                 hashToHex(local_hash));
-    }
 
-    std::shared_ptr<WasmModule> local_module = engine->compileModule(module_name, wasm_code, fuel_mode);
-    linkHostFunctions(*local_module);
+        if (auto module = it->second.ptrs[cache_idx].lock())
+            return {module, it->second.hash};
+    }
 
     if (it == modules.end())
     {
@@ -326,7 +343,7 @@ void WasmModuleManager::registerExistingModules()
     UniqueLock lock(modules_mutex);
     LOG_DEBUG(log, "Loading WASM modules from '{}/{}' at disk '{}'", user_scripts_disk->getPath(), user_scripts_path, user_scripts_disk->getName());
 
-    auto files_it = user_scripts_disk->iterateDirectory(user_scripts_path);
+    auto files_it = user_scripts_disk->iterateDirectory(pathToGenericString(user_scripts_path));
     for (; files_it->isValid(); files_it->next())
     {
         const auto & file_path = files_it->path();
@@ -351,7 +368,7 @@ void WasmModuleManager::registerExistingModules()
 
 std::string WasmModuleManager::getFilePath(std::string_view module_name) const
 {
-    return user_scripts_path / fmt::format("{}{}", module_name, FILE_EXTENSION);
+    return pathToGenericString(user_scripts_path / fmt::format("{}{}", module_name, FILE_EXTENSION));
 }
 
 std::vector<std::pair<std::string, UInt256>> WasmModuleManager::getModulesList() const

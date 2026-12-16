@@ -1,4 +1,8 @@
 #include <Processors/QueryPlan/PartsSplitter.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/ListWithMemoryTracking.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <base/sort.h>
 
 #include <Core/Field.h>
@@ -14,6 +18,7 @@
 #include <Interpreters/TreeRewriter.h>
 #include <IO/Operators.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Processors/Transforms/FilterSortedStreamByRange.h>
@@ -21,7 +26,9 @@
 #include <Storages/MergeTree/RangesInDataPart.h>
 #include <Common/FieldAccurateComparison.h>
 
+#include <algorithm>
 #include <list>
+#include <ranges>
 
 #include <boost/functional/hash.hpp>
 
@@ -32,7 +39,7 @@ using namespace DB;
 namespace
 {
 
-using Values = std::vector<Field>;
+using Values = VectorWithMemoryTracking<Field>;
 
 std::string toString(const Values & value)
 {
@@ -189,7 +196,7 @@ public:
             loaded_columns = std::min(loaded_columns, index->size());
     }
 
-    Values getValue(size_t part_idx, size_t mark) const
+    [[nodiscard]] Values getValue(size_t part_idx, size_t mark) const
     {
         const auto & index = indices[part_idx];
         chassert(index->size() >= loaded_columns);
@@ -203,7 +210,7 @@ public:
         return values;
     }
 
-    std::optional<size_t> findRightmostMarkLessThanValueInRange(
+    [[nodiscard]] std::optional<size_t> findRightmostMarkLessThanValueInRange(
         size_t part_index, Values value, size_t range_begin, size_t range_end, bool in_reverse_order) const
     {
         size_t left = range_begin;
@@ -225,13 +232,13 @@ public:
         return right - 1;
     }
 
-    std::optional<size_t>
+    [[nodiscard]] std::optional<size_t>
     findRightmostMarkLessThanValueInRange(size_t part_index, Values value, MarkRange mark_range, bool in_reverse_order) const
     {
         return findRightmostMarkLessThanValueInRange(part_index, value, mark_range.begin, mark_range.end, in_reverse_order);
     }
 
-    std::optional<size_t> findLeftmostMarkGreaterThanValueInRange(
+    [[nodiscard]] std::optional<size_t> findLeftmostMarkGreaterThanValueInRange(
         size_t part_index, Values value, size_t range_begin, size_t range_end, bool in_reverse_order) const
     {
         size_t left = range_begin;
@@ -253,19 +260,19 @@ public:
         return left;
     }
 
-    std::optional<size_t>
+    [[nodiscard]] std::optional<size_t>
     findLeftmostMarkGreaterThanValueInRange(size_t part_index, Values value, MarkRange mark_range, bool in_reverse_order) const
     {
         return findLeftmostMarkGreaterThanValueInRange(part_index, value, mark_range.begin, mark_range.end, in_reverse_order);
     }
 
-    size_t getMarkRows(size_t part_idx, size_t mark) const
+    [[nodiscard]] size_t getMarkRows(size_t part_idx, size_t mark) const
     {
         return parts[part_idx].data_part->index_granularity->getMarkRows(mark);
     }
 private:
     const RangesInDataParts & parts;
-    std::vector<IMergeTreeDataPart::IndexPtr> indices;
+    VectorWithMemoryTracking<IMergeTreeDataPart::IndexPtr> indices;
     size_t loaded_columns;
 };
 
@@ -303,8 +310,8 @@ public:
     }
 
 private:
-    std::unordered_map<size_t, size_t> part_index_to_current_ranges_in_data_parts_index;
-    std::unordered_map<size_t, size_t> part_index_to_initial_ranges_in_data_parts_index;
+    UnorderedMapWithMemoryTracking<size_t, size_t> part_index_to_current_ranges_in_data_parts_index;
+    UnorderedMapWithMemoryTracking<size_t, size_t> part_index_to_initial_ranges_in_data_parts_index;
     RangesInDataParts ranges_in_data_parts;
     const RangesInDataParts & initial_ranges_in_data_parts;
 };
@@ -373,7 +380,7 @@ struct PartsRangesIterator
         buffer << " value " << ::toString(value) << '\n';
     }
 
-    [[maybe_unused]] String toString() const
+    [[nodiscard]] [[maybe_unused]] String toString() const
     {
         WriteBufferFromOwnString buffer;
         dump(buffer);
@@ -423,13 +430,13 @@ struct PartRangeIndexHash
 };
 
 
-void dump(const std::vector<PartsRangesIterator> & ranges_iterators, WriteBuffer & buffer)
+void dump(const VectorWithMemoryTracking<PartsRangesIterator> & ranges_iterators, WriteBuffer & buffer)
 {
     for (const auto & range_iterator : ranges_iterators)
         range_iterator.dump(buffer);
 }
 
-String toString(const std::vector<PartsRangesIterator> & ranges_iterators)
+String toString(const VectorWithMemoryTracking<PartsRangesIterator> & ranges_iterators)
 {
     WriteBufferFromOwnString buffer;
     dump(ranges_iterators, buffer);
@@ -496,7 +503,7 @@ SplitPartsRangesResult splitPartsRangesImpl(RangesInDataParts ranges_in_data_par
       */
 
     IndexAccess index_access(ranges_in_data_parts);
-    std::vector<PartsRangesIterator> parts_ranges;
+    VectorWithMemoryTracking<PartsRangesIterator> parts_ranges;
 
     for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
     {
@@ -553,7 +560,7 @@ SplitPartsRangesResult splitPartsRangesImpl(RangesInDataParts ranges_in_data_par
         intersecting_ranges_in_data_parts_builder.addRange(part_index, mark_range);
     };
 
-    std::unordered_map<PartRangeIndex, MarkRange, PartRangeIndexHash> part_index_start_to_range;
+    UnorderedMapWithMemoryTracking<PartRangeIndex, MarkRange, PartRangeIndexHash> part_index_start_to_range;
 
     chassert(!parts_ranges.empty());
     chassert(parts_ranges[0].event == PartsRangesIterator::EventType::RangeStart);
@@ -731,6 +738,104 @@ namespace ErrorCodes
     extern const int LOGICAL_ERROR;
 }
 
+bool canSplitIntoLayersLikeStreams(
+    const RangesInDataParts & ranges_in_data_parts, size_t max_layers, size_t max_columns_in_index, bool in_reverse_order)
+{
+    if (max_layers <= 1)
+        return false;
+
+    IndexAccess index_access(ranges_in_data_parts, max_columns_in_index);
+
+    struct PartBounds
+    {
+        size_t part_index;
+        Values first;
+        /// The value at the last mark read: the last granule can hold larger values.
+        Values last;
+    };
+
+    VectorWithMemoryTracking<PartBounds> parts;
+    parts.reserve(ranges_in_data_parts.size());
+    size_t total_rows = 0;
+    for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
+    {
+        const auto & ranges = ranges_in_data_parts[part_index].ranges;
+        if (ranges.empty())
+            continue;
+
+        parts.push_back(
+            {part_index, index_access.getValue(part_index, ranges.front().begin), index_access.getValue(part_index, ranges.back().end - 1)});
+        total_rows += ranges_in_data_parts[part_index].getRowsCount();
+    }
+
+    if (parts.empty())
+        return false;
+
+    ::sort(parts.begin(), parts.end(), [&](const auto & lhs, const auto & rhs) { return compareValues(lhs.first, rhs.first, in_reverse_order) < 0; });
+
+    for (size_t i = 1; i < parts.size(); ++i)
+    {
+        if (compareValues(parts[i].first, parts[i - 1].last, in_reverse_order) < 0)
+            return false;
+    }
+
+    /// The key has to change at the rows where layers of equal size would end.
+    const size_t rows_per_layer = std::max<size_t>(total_rows / max_layers, 1);
+    size_t next_border_row = rows_per_layer;
+    size_t rows_before_range = 0;
+    std::optional<Values> previous_value;
+    for (const auto & part : parts)
+    {
+        const auto & part_ranges = ranges_in_data_parts[part.part_index];
+        const auto & index_granularity = *part_ranges.data_part->index_granularity;
+        for (const auto & range : part_ranges.ranges)
+        {
+            const size_t rows_in_range = index_granularity.getRowsCountInRange(range);
+            while (next_border_row < total_rows && next_border_row < rows_before_range + rows_in_range)
+            {
+                const size_t mark = std::min(
+                    range.begin + index_granularity.countMarksForRows(range.begin, next_border_row - rows_before_range), range.end - 1);
+                auto value = index_access.getValue(part.part_index, mark);
+                if (previous_value && compareValues(*previous_value, value, in_reverse_order) == 0)
+                    return false;
+                previous_value = std::move(value);
+                next_border_row += rows_per_layer;
+            }
+            rows_before_range += rows_in_range;
+        }
+    }
+
+    /// The key also has to change between most neighbouring marks: check evenly spaced pairs of marks.
+    static constexpr size_t mark_pairs_to_check = 64;
+    size_t total_marks = 0;
+    for (const auto & part_ranges : ranges_in_data_parts)
+        total_marks += part_ranges.getMarksCount();
+
+    const size_t step = std::max<size_t>(total_marks / mark_pairs_to_check, 1);
+    size_t checked_pairs = 0;
+    size_t equal_pairs = 0;
+    size_t next_mark = step / 2;
+    size_t marks_before_range = 0;
+    for (const auto & part : parts)
+    {
+        for (const auto & range : ranges_in_data_parts[part.part_index].ranges)
+        {
+            const size_t marks_in_range = range.end - range.begin;
+            for (; next_mark < marks_before_range + marks_in_range; next_mark += step)
+            {
+                const size_t mark = range.begin + (next_mark - marks_before_range);
+                if (mark + 1 >= range.end)
+                    continue;
+                ++checked_pairs;
+                if (compareValues(index_access.getValue(part.part_index, mark), index_access.getValue(part.part_index, mark + 1), in_reverse_order) == 0)
+                    ++equal_pairs;
+            }
+            marks_before_range += marks_in_range;
+        }
+    }
+    return equal_pairs * 8 < checked_pairs || checked_pairs == 0;
+}
+
 SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     RangesInDataParts ranges_in_data_parts,
     size_t max_layers,
@@ -749,7 +854,7 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     IndexAccess index_access(ranges_in_data_parts, max_columns_in_index);
 
     using PartsRangesIteratorWithIndex = std::pair<PartsRangesIterator, PartRangeIndex>;
-    std::priority_queue<PartsRangesIteratorWithIndex, std::vector<PartsRangesIteratorWithIndex>, std::greater<>> parts_ranges_queue;
+    std::priority_queue<PartsRangesIteratorWithIndex, VectorWithMemoryTracking<PartsRangesIteratorWithIndex>, std::greater<>> parts_ranges_queue;
 
     for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
     {
@@ -781,13 +886,13 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
     }
 
     /// The beginning of currently started (but not yet finished) range of marks of a part in the current layer.
-    std::unordered_map<PartRangeIndex, size_t, PartRangeIndexHash> current_part_range_begin;
+    UnorderedMapWithMemoryTracking<PartRangeIndex, size_t, PartRangeIndexHash> current_part_range_begin;
     /// The current ending of a range of marks of a part in the current layer.
-    std::unordered_map<PartRangeIndex, size_t, PartRangeIndexHash> current_part_range_end;
+    UnorderedMapWithMemoryTracking<PartRangeIndex, size_t, PartRangeIndexHash> current_part_range_end;
 
     /// Determine borders between layers.
-    std::vector<Values> borders;
-    std::vector<RangesInDataParts> result_layers;
+    VectorWithMemoryTracking<Values> borders;
+    VectorWithMemoryTracking<RangesInDataParts> result_layers;
 
     size_t total_intersecting_rows_count = ranges_in_data_parts.getRowsCountAllParts();
     const size_t rows_per_layer = std::max<size_t>(total_intersecting_rows_count / max_layers, 1);
@@ -888,12 +993,12 @@ SplitPartsByRanges splitIntersectingPartsRangesIntoLayers(
             [](const auto & lhs, const auto & rhs) { return lhs.part_index_in_query < rhs.part_index_in_query; });
     }
 
-    return {std::move(result_layers), std::move(borders), in_reverse_order};
+    return {.layers = std::move(result_layers), .borders = std::move(borders), .in_reverse_order = in_reverse_order, .streams = {}};
 }
 
 
 /// Will return borders.size()+1 filters in total, i-th filter will accept rows with PK values within the range (borders[i-1], borders[i]].
-static ASTs buildFilters(const KeyDescription & primary_key, const std::vector<Values> & borders, bool in_reverse_order)
+static ASTs buildFilters(const KeyDescription & primary_key, const VectorWithMemoryTracking<Values> & borders, bool in_reverse_order)
 {
     auto add_and_condition = [&](ASTPtr & result, const ASTPtr & foo) { result = (!result) ? foo : makeASTFunction("and", result, foo); };
 
@@ -909,8 +1014,13 @@ static ASTs buildFilters(const KeyDescription & primary_key, const std::vector<V
         {
             const auto & type = primary_key.data_types.at(i);
 
-            // PK may contain functions of the table columns, so we need the actual PK AST with all expressions it contains.
-            auto pk_ast = primary_key.expression_list_ast->children.at(i)->clone();
+            // Refer to the key column by name instead of inlining the key AST. `applyRangeFilterFromAST`
+            // composes this predicate with the table's own key expression, so the name resolves to the value
+            // the table computed. Inlining the key AST here and re-resolving it in the query context would
+            // instead give different values for a key expression whose result type depends on a setting
+            // (`CAST(json.b, 'String')` under `cast_keep_nullable`), and rows the table sorted into a layer
+            // would fall out of that layer's filter.
+            ASTPtr pk_ast = make_intrusive<ASTIdentifier>(primary_key.column_names.at(i));
 
             // If PK is nullable, prepend a null mask column for > comparison.
             // Also transform the AST into assumeNotNull(pk) so that the result type is not-nullable.
@@ -965,8 +1075,8 @@ static ASTs buildFilters(const KeyDescription & primary_key, const std::vector<V
 /// primary key intervals of the selected ranges, so we add back every granule with this property.
 ///
 /// Granules of a part are sorted by the primary key, so the granules of a part that intersect a given
-/// interval form one contiguous range of marks, found by two binary searches. The work is
-/// O(parts * intervals * log(marks in part)), and it does not depend on the number of rejected granules.
+/// interval form one contiguous range of marks, found by two binary searches. A part only visits the
+/// intervals that overlap its key range, and the work does not depend on the number of rejected granules.
 static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataParts & ranges_in_data_parts, bool cannot_sort_primary_key, const LoggerPtr & logger)
 {
     IndexAccess index_access(ranges_in_data_parts);
@@ -999,7 +1109,7 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
         Values lower;
         Values upper;
     };
-    std::vector<Interval> intervals;
+    VectorWithMemoryTracking<Interval> intervals;
     size_t selected_marks = 0;
 
     for (size_t part_index = 0; part_index < ranges_in_data_parts.size(); ++part_index)
@@ -1067,10 +1177,15 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
         const size_t part_begin = candidate_ranges.front().begin;
         const size_t part_end = candidate_ranges.back().end;
 
+        /// The intervals are sorted and disjoint, so their upper bounds are sorted.
+        const Values part_begin_value = index_access.getValue(part_index, part_begin);
+        const auto first_interval = std::ranges::partition_point(
+            intervals, [&](const Interval & interval) { return compareValues(interval.upper, part_begin_value, false) < 0; });
+
         /// Ranges of marks whose granules intersect one of the intervals, sorted and disjoint.
         MarkRanges intersecting_ranges;
         size_t search_begin = part_begin;
-        for (const auto & interval : intervals)
+        for (const auto & interval : std::ranges::subrange(first_interval, intervals.end()))
         {
             /// Granule `m` intersects the interval if value(m) <= upper and value(m + 1) >= lower.
             /// The first such mark is the rightmost mark with value < lower, because the next mark has value >= lower.
@@ -1134,7 +1249,7 @@ static RangesInDataParts findPKRangesForFinalAfterSkipIndexImpl(RangesInDataPart
 /// leave the extra occurrences unconsumed and appended to the result, changing the stream header.
 static void reorderColumns(ActionsDAG & dag, const Block & header, const std::string & filter_column)
 {
-    std::unordered_map<std::string_view, std::list<const ActionsDAG::Node *>> inputs_map;
+    UnorderedMapWithMemoryTracking<std::string_view, ListWithMemoryTracking<const ActionsDAG::Node *>> inputs_map;
     for (const auto * input : dag.getInputs())
         inputs_map[input->result_name].push_back(input);
 
@@ -1240,6 +1355,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
 
     auto split_ranges = splitIntersectingPartsRangesIntoLayers(
         intersecting_parts_ranges, max_layers, primary_key.column_names.size(), in_reverse_order, logger);
+    result.borders = split_ranges.borders;
     result.merging_pipes = readByLayers(std::move(split_ranges), primary_key, create_merging_pipe, context);
     return result;
 }
@@ -1263,9 +1379,35 @@ static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const
     if (!filter_function || pipe.empty())
         return;
 
-    auto syntax_result = TreeRewriter(context).analyze(filter_function, primary_key.expression->getRequiredColumnsWithTypes());
-    auto actions = ExpressionAnalyzer(filter_function, syntax_result, context).getActionsDAG(false);
+    /// The filter refers to the key columns by name, see `buildFilters`. It is resolved against the key
+    /// sample block and then composed with the table's own key expression, so the values it compares are
+    /// the ones the table computed - the ones the layer borders came from. Inlining the key AST into the
+    /// filter and resolving it with the query's `ExpressionAnalyzer` instead made a key expression whose
+    /// result type depends on a setting a different function: `CAST(json.b, 'String')` is `String` for a
+    /// table created under `cast_keep_nullable = 0` and `Nullable(String)` in a session with
+    /// `cast_keep_nullable = 1`, the row whose `json.b` is missing is `''` for the table and `NULL` for
+    /// the query, and `FilterSortedStreamByRange` dropped it from every layer.
+    ///
+    /// Composing with the key expression - rather than reading the key columns off the stream header -
+    /// is what keeps the two shapes of caller working: `readByLayers` and `MergeTreeFinalMerge` run the
+    /// sorting expression on the pipe first, but the join-by-shards layers of
+    /// `ReadFromMergeTree::readByLayers` are read without it and carry the plain table columns only.
+    /// Either way the key expression needs the same source columns the filter needed before.
+    ///
+    /// The filter is resolved against `column_names` rather than the names of `sample_block`: the latter
+    /// carry the aliases of the key (`PRIMARY KEY (k AS a)` gives `a`), while `column_names` and the
+    /// outputs of `primary_key.expression` are alias-free.
+    NamesAndTypesList key_columns;
+    for (size_t i = 0; i < primary_key.column_names.size(); ++i)
+        key_columns.emplace_back(primary_key.column_names[i], primary_key.data_types.at(i));
+    auto syntax_result = TreeRewriter(context).analyze(filter_function, key_columns);
+    auto filter_actions = ExpressionAnalyzer(filter_function, syntax_result, context).getActionsDAG(false);
+    auto actions = ActionsDAG::merge(primary_key.expression->getActionsDAG().clone(), std::move(filter_actions));
     reorderColumns(actions, pipe.getHeader(), filter_function->getColumnName());
+    /// The key expression computes every key column, but the filter may use only a prefix of them
+    /// (the join-by-shards layers split on the common prefix of the join keys and read only the
+    /// columns of the query). Drop the computations of the rest, so that their source columns are not required.
+    actions.removeUnusedActions();
     ExpressionActionsPtr expression_actions = std::make_shared<ExpressionActions>(std::move(actions));
     pipe.addSimpleTransform(
         [&](const SharedHeader & header)
@@ -1276,19 +1418,38 @@ static void applyRangeFilterFromAST(Pipe & pipe, ASTPtr & filter_function, const
         });
 }
 
+size_t SplitPartsByRanges::numStreams() const
+{
+    if (streams.empty())
+        return layers.size();
+
+    size_t res = 0;
+    for (size_t num : streams)
+        res += num;
+    return res;
+}
+
 Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
     ContextPtr context)
 {
-    auto && [layers, borders, in_reverse_order] = std::move(split_ranges);
+    /// The layers which have several streams have no borders and are not read here.
+    chassert(split_ranges.streams.empty());
+    auto & layers = split_ranges.layers;
+    auto & borders = split_ranges.borders;
+    const bool in_reverse_order = split_ranges.in_reverse_order;
     auto filters = buildFilters(primary_key, borders, in_reverse_order);
     Pipes merging_pipes(layers.size());
 
     for (size_t i = 0; i < layers.size(); ++i)
     {
         merging_pipes[i] = step_getter(layers[i]);
+
+        /// Layers of whole partitions do not overlap, there is no range to filter by.
+        if (borders.empty())
+            continue;
 
         auto description = in_reverse_order ? fmt::format(
                                                   "filter values in [{}, {})",
@@ -1307,7 +1468,7 @@ Pipes readByLayers(
 void addLayerRangeFilterToPipe(
     Pipe & pipe,
     const KeyDescription & primary_key,
-    const std::vector<std::vector<Field>> & borders,
+    const VectorWithMemoryTracking<VectorWithMemoryTracking<Field>> & borders,
     size_t layer_index,
     bool in_reverse_order,
     ContextPtr context)
@@ -1320,6 +1481,7 @@ RangesInDataParts findPKRangesForFinalAfterSkipIndex(
     const KeyDescription & primary_key,
     const KeyDescription & sorting_key,
     RangesInDataParts & ranges_in_data_parts,
+    bool within_partition,
     const LoggerPtr & logger)
 {
     bool cannot_sort_primary_key = false;
@@ -1328,6 +1490,26 @@ RangesInDataParts findPKRangesForFinalAfterSkipIndex(
         LOG_TRACE(logger, "Primary key is not sortable, using the ranges selected by the primary key due to exact_mode.");
         cannot_sort_primary_key = true;
     }
-    return findPKRangesForFinalAfterSkipIndexImpl(ranges_in_data_parts, cannot_sort_primary_key, logger);
+
+    if (!within_partition)
+        return findPKRangesForFinalAfterSkipIndexImpl(ranges_in_data_parts, cannot_sort_primary_key, logger);
+
+    MapWithMemoryTracking<String, RangesInDataParts> parts_by_partition;
+    for (auto & part : ranges_in_data_parts)
+        parts_by_partition[part.data_part->info.getPartitionId()].push_back(std::move(part));
+
+    RangesInDataParts result;
+    for (auto & [_, partition_parts] : parts_by_partition)
+    {
+        auto partition_result = findPKRangesForFinalAfterSkipIndexImpl(partition_parts, cannot_sort_primary_key, logger);
+        std::move(partition_result.begin(), partition_result.end(), std::back_inserter(result));
+    }
+
+    ::stableSort(
+        result.begin(),
+        result.end(),
+        [](const auto & lhs, const auto & rhs) { return lhs.part_index_in_query < rhs.part_index_in_query; });
+
+    return result;
 }
 }

@@ -45,7 +45,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeNumber<Float64>>();
+        return make_intrusive<DataTypeNumber<Float64>>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -238,8 +238,8 @@ ORDER BY time ASC
                         "Both arguments for aggregate function {} must have numeric type, got {}", name, type->getName());
             return std::make_shared<AggregateFunctionExponentialMovingAverage>(argument_types, params);
         },
-        documentation
-    });
+        documentation,
+        {.variant_arguments_conversion = VariantArgumentsConversion::All}});
 }
 
 }
