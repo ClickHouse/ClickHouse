@@ -19,6 +19,16 @@ CREATE OR REPLACE TEMPORARY VIEW a AS WITH a AS (SELECT 3 AS x) SELECT * FROM a;
 SELECT * FROM a;
 SELECT * FROM b;
 
+-- A common table expression hides the name only in the `SELECT` that declares it, not in its own body,
+-- in an enclosing query, or in a sibling subquery.
+CREATE OR REPLACE TEMPORARY VIEW a AS WITH a AS (SELECT * FROM a) SELECT * FROM a; -- { serverError INFINITE_LOOP }
+CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM a UNION ALL SELECT * FROM (WITH a AS (SELECT 2 AS x) SELECT * FROM a); -- { serverError INFINITE_LOOP }
+CREATE OR REPLACE TEMPORARY VIEW a AS SELECT * FROM (SELECT * FROM a) UNION ALL SELECT * FROM (WITH a AS (SELECT 2 AS x) SELECT * FROM a); -- { serverError INFINITE_LOOP }
+SELECT * FROM a;
+-- A nested subquery and the other common table expressions of the same `WITH` see the expression.
+CREATE OR REPLACE TEMPORARY VIEW a AS WITH a AS (SELECT 4 AS x), c AS (SELECT * FROM a) SELECT * FROM (SELECT * FROM c);
+SELECT * FROM a;
+
 -- A permanent table with the same name, when no temporary object has it yet, is not a reference to the view.
 CREATE TABLE t_06070 (x UInt8) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_06070 VALUES (5);

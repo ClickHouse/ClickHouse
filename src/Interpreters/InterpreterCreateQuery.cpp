@@ -4059,22 +4059,66 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
 namespace
 {
 
-/// Collects the names of the common table expressions declared anywhere in `ast`.
-void collectWithElementNames(const IAST & ast, std::unordered_set<String> & names)
+/// Collects the unqualified table names referenced in `ast` that are not hidden by a common table expression.
+/// The names of the common table expressions declared in a `SELECT` hide tables in the whole `SELECT`, including its
+/// nested subqueries and the bodies of the other common table expressions of the same `WITH`, but not in the body of
+/// the common table expression itself, unless it is declared in a `WITH RECURSIVE` (this is how the analyzer resolves
+/// them, see `QueryAnalyzer::tryResolveIdentifierFromCTE`). `hidden_names` counts the names visible as common table
+/// expressions in the current scope.
+void collectUnqualifiedTableNames(const IAST & ast, std::unordered_map<String, size_t> & hidden_names, std::unordered_set<String> & names)
 {
-    if (const auto * with_element = ast.as<ASTWithElement>())
-        names.insert(with_element->name);
-    for (const auto & child : ast.children)
-        collectWithElementNames(*child, names);
-}
+    if (const auto * table_identifier = ast.as<ASTTableIdentifier>())
+    {
+        if (table_identifier->isShort() && !table_identifier->isParam() && !hidden_names.contains(table_identifier->shortName()))
+            names.insert(table_identifier->shortName());
+        return;
+    }
 
-/// Collects the unqualified table names referenced anywhere in `ast`.
-void collectUnqualifiedTableNames(const IAST & ast, std::unordered_set<String> & names)
-{
-    if (const auto * table_identifier = ast.as<ASTTableIdentifier>(); table_identifier && table_identifier->isShort() && !table_identifier->isParam())
-        names.insert(table_identifier->shortName());
+    const auto * select = ast.as<ASTSelectQuery>();
+    const auto with = select ? select->with() : nullptr;
+    if (!with)
+    {
+        for (const auto & child : ast.children)
+            collectUnqualifiedTableNames(*child, hidden_names, names);
+        return;
+    }
+
+    std::vector<const ASTWithElement *> with_elements;
+    for (const auto & element : with->children)
+        if (const auto * with_element = element->as<ASTWithElement>())
+            with_elements.push_back(with_element);
+
+    auto hide = [&](const String & name) { ++hidden_names[name]; };
+    auto unhide = [&](const String & name)
+    {
+        auto it = hidden_names.find(name);
+        if (--it->second == 0)
+            hidden_names.erase(it);
+    };
+
+    for (const auto * with_element : with_elements)
+        hide(with_element->name);
+
+    for (const auto & element : with->children)
+    {
+        const auto * with_element = element->as<ASTWithElement>();
+        if (with_element && !select->recursive_with)
+        {
+            /// The body of a common table expression does not see the expression itself.
+            unhide(with_element->name);
+            collectUnqualifiedTableNames(*element, hidden_names, names);
+            hide(with_element->name);
+        }
+        else
+            collectUnqualifiedTableNames(*element, hidden_names, names);
+    }
+
     for (const auto & child : ast.children)
-        collectUnqualifiedTableNames(*child, names);
+        if (child != with)
+            collectUnqualifiedTableNames(*child, hidden_names, names);
+
+    for (const auto * with_element : with_elements)
+        unhide(with_element->name);
 }
 
 /// The query of `CREATE OR REPLACE TEMPORARY VIEW` is validated while the replaced object is still visible
@@ -4091,15 +4135,13 @@ void checkTemporaryViewIsNotRecursive(const String & view_name, const ASTPtr & s
         ASTPtr query = std::move(queue.back());
         queue.pop_back();
 
-        std::unordered_set<String> with_names;
-        collectWithElementNames(*query, with_names);
+        std::unordered_map<String, size_t> hidden_names;
         std::unordered_set<String> table_names;
-        collectUnqualifiedTableNames(*query, table_names);
+        collectUnqualifiedTableNames(*query, hidden_names, table_names);
 
         for (const auto & table_name : table_names)
         {
-            /// A name of a common table expression may hide the table; it is not a reference to it.
-            if (with_names.contains(table_name) || !visited.insert(table_name).second)
+            if (!visited.insert(table_name).second)
                 continue;
 
             auto holder = session_context->findExternalTable(table_name);
