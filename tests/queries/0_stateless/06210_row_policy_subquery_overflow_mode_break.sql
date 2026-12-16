@@ -29,6 +29,7 @@ DROP TABLE IF EXISTS rp_merge_set;
 DROP TABLE IF EXISTS rp_merge_distinct;
 DROP TABLE IF EXISTS rp_base;
 DROP TABLE IF EXISTS rp_read;
+DROP TABLE IF EXISTS rp_denied_dist;
 DROP TABLE IF EXISTS rp_denied_mt;
 DROP TABLE IF EXISTS rp_pr;
 DROP TABLE IF EXISTS rp_pr_nested;
@@ -37,6 +38,9 @@ DROP TABLE IF EXISTS rp_view_scalar_def;
 DROP TABLE IF EXISTS rp_proj;
 DROP TABLE IF EXISTS rp_proj_scalar;
 DROP TABLE IF EXISTS rp_in_table;
+DROP TABLE IF EXISTS rp_filter;
+DROP TABLE IF EXISTS rp_transfer;
+DROP TABLE IF EXISTS rp_hint;
 DROP VIEW IF EXISTS rp_view_set;
 DROP VIEW IF EXISTS rp_view_distinct;
 DROP VIEW IF EXISTS rp_dv_definer;
@@ -59,6 +63,14 @@ INSERT INTO rp_denied_mt VALUES (2);
 INSERT INTO rp_denied_mt VALUES (3);
 INSERT INTO rp_denied_mt VALUES (4);
 INSERT INTO rp_denied_mt VALUES (5);
+
+CREATE TABLE rp_denied_dist AS rp_denied_mt ENGINE = Distributed(test_shard_localhost, currentDatabase(), rp_denied_mt);
+
+CREATE TABLE rp_filter (id UInt64) ENGINE = Memory;
+INSERT INTO rp_filter VALUES (2);
+INSERT INTO rp_filter VALUES (3);
+INSERT INTO rp_filter VALUES (4);
+INSERT INTO rp_filter VALUES (5);
 
 CREATE TABLE rp_allowed (id UInt64) ENGINE = Memory;
 INSERT INTO rp_allowed VALUES (1);
@@ -88,6 +100,8 @@ CREATE TABLE rp_pr_nested AS rp_plain;
 CREATE TABLE rp_view_scalar_inv AS rp_plain;
 CREATE TABLE rp_view_scalar_def AS rp_plain;
 CREATE TABLE rp_in_table AS rp_plain;
+CREATE TABLE rp_transfer AS rp_plain;
+CREATE TABLE rp_hint AS rp_plain;
 CREATE TABLE rp_alias (id UInt64, payload String, hidden UInt8 ALIAS id IN rp_denied) ENGINE = Memory;
 CREATE TABLE rp_alias_qualified AS rp_alias;
 INSERT INTO rp_set SELECT * FROM rp_plain;
@@ -110,6 +124,8 @@ INSERT INTO rp_pr_nested SELECT * FROM rp_plain;
 INSERT INTO rp_view_scalar_inv SELECT * FROM rp_plain;
 INSERT INTO rp_view_scalar_def SELECT * FROM rp_plain;
 INSERT INTO rp_in_table SELECT * FROM rp_plain;
+INSERT INTO rp_transfer SELECT * FROM rp_plain;
+INSERT INTO rp_hint SELECT * FROM rp_plain;
 INSERT INTO rp_alias (id, payload) SELECT * FROM rp_plain;
 INSERT INTO rp_alias_qualified (id, payload) SELECT * FROM rp_plain;
 
@@ -132,7 +148,7 @@ CREATE VIEW rp_dv_invoker SQL SECURITY INVOKER
 -- Row policies are keyed on {name, database, table}, so DROP TABLE does not remove them.
 DROP ROW POLICY IF EXISTS rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
     rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
-    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified;
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified, rp_transfer, rp_hint;
 
 CREATE ROW POLICY rp_p ON rp_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
 CREATE ROW POLICY rp_p ON rp_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
@@ -160,6 +176,8 @@ CREATE ROW POLICY rp_p ON rp_proj_scalar USING NOT has((SELECT groupArray(id) FR
 CREATE ROW POLICY rp_p ON rp_in_table USING id NOT IN rp_denied TO ALL;
 CREATE ROW POLICY rp_p ON rp_alias USING NOT hidden TO ALL;
 CREATE ROW POLICY rp_p ON rp_alias_qualified USING NOT rp_alias_qualified.hidden TO ALL;
+CREATE ROW POLICY rp_p ON rp_transfer USING id NOT IN (SELECT id FROM rp_denied_dist WHERE id GLOBAL IN (SELECT id FROM rp_filter)) TO ALL;
+CREATE ROW POLICY rp_p ON rp_hint USING indexHint(id NOT IN (SELECT id FROM rp_denied)) AND id NOT IN (SELECT id FROM rp_denied) TO ALL;
 
 SELECT '-- the policies are in effect';
 SELECT groupArray(id) FROM (SELECT id FROM rp_set ORDER BY id);
@@ -184,6 +202,8 @@ SELECT groupArray(id) FROM (SELECT id FROM rp_proj_scalar ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_in_table ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_alias ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_alias_qualified ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_transfer ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_hint ORDER BY id);
 
 SELECT '-- the set of NOT IN';
 SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
@@ -191,6 +211,7 @@ SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_bytes_in_set = 1
 SELECT id FROM rp_in_table ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_alias ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_alias_qualified ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_hint ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 SELECT '-- operators in the subquery';
 SELECT id FROM rp_distinct ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
@@ -203,6 +224,15 @@ SELECT id FROM rp_nested ORDER BY id SETTINGS max_threads = 1, max_rows_in_disti
 SELECT '-- a read limit';
 -- With one row per block the source stops at the limit.
 SELECT id FROM rp_read ORDER BY id SETTINGS max_threads = 1, max_block_size = 1, max_rows_to_read = 2, read_overflow_mode = 'break'; -- { serverError TOO_MANY_ROWS }
+
+SELECT '-- a transfer limit';
+-- Without a policy the same settings send only a part of `rp_filter` to the shard.
+SELECT count() < 4 FROM rp_denied_dist WHERE id GLOBAL IN (SELECT id FROM rp_filter)
+    SETTINGS max_threads = 1, max_block_size = 1, min_external_table_block_size_rows = 1, min_external_table_block_size_bytes = 1,
+    prefer_localhost_replica = 0, max_rows_to_transfer = 1, transfer_overflow_mode = 'break';
+SELECT id FROM rp_transfer ORDER BY id
+    SETTINGS max_threads = 1, max_block_size = 1, min_external_table_block_size_rows = 1, min_external_table_block_size_bytes = 1,
+    prefer_localhost_replica = 0, max_rows_to_transfer = 1, transfer_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 SELECT '-- parallel replicas reading a slice of the table';
 -- Without a policy the same settings read only a slice of `rp_denied_mt`.
@@ -276,7 +306,7 @@ SELECT groupArray(id) FROM (SELECT id FROM mergeTreeProjection(currentDatabase()
 
 DROP ROW POLICY rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
     rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
-    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified;
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified, rp_transfer, rp_hint;
 
 DROP VIEW rp_view_set;
 DROP VIEW rp_view_distinct;
@@ -305,6 +335,7 @@ DROP TABLE rp_definer;
 DROP TABLE rp_invoker;
 DROP TABLE rp_base;
 DROP TABLE rp_read;
+DROP TABLE rp_denied_dist;
 DROP TABLE rp_denied_mt;
 DROP TABLE rp_pr;
 DROP TABLE rp_pr_nested;
@@ -313,3 +344,6 @@ DROP TABLE rp_view_scalar_def;
 DROP TABLE rp_proj;
 DROP TABLE rp_proj_scalar;
 DROP TABLE rp_in_table;
+DROP TABLE rp_filter;
+DROP TABLE rp_transfer;
+DROP TABLE rp_hint;

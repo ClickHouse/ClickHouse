@@ -21,9 +21,13 @@
 [1,6,7]
 [1,6,7]
 [1,6,7]
+[1,6,7]
+[1,6,7]
 -- the set of NOT IN
 -- operators in the subquery
 -- a read limit
+-- a transfer limit
+1
 -- parallel replicas reading a slice of the table
 1
 [1,6,7]

@@ -57,6 +57,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
 #include <Storages/ColumnsDescription.h>
@@ -1432,6 +1433,7 @@ constexpr std::string_view settings_dropping_rows[] = {
     "group_by_overflow_mode",
     "sort_overflow_mode",
     "join_overflow_mode",
+    "transfer_overflow_mode",
     "read_overflow_mode",
     "read_overflow_mode_leaf",
     "timeout_overflow_mode",
@@ -1467,6 +1469,9 @@ bool expressionMayReadTables(const IAST & ast)
             if (!set->as<ASTLiteral>() && !(set_function && set_function->name == "tuple"))
                 return true;
         }
+
+        if (UserDefinedSQLFunctionFactory::instance().has(function->name))
+            return true;
 
         const auto & function_factory = FunctionFactory::instance();
         if (!function_factory.hasNameOrAlias(function->name) && !function_factory.isCaseInsensitive(function->name)
