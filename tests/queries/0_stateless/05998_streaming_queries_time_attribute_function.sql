@@ -56,3 +56,16 @@ SELECT timeAttribute(ts) FROM t_streaming_time_attribute_function STREAM BOUNDED
 SELECT timeAttribute(1)(ts) FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError FUNCTION_CANNOT_HAVE_PARAMETERS }
 SELECT timeAttribute() IGNORE NULLS FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError SYNTAX_ERROR }
 SELECT timeAttribute() RESPECT NULLS FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts; -- { serverError SYNTAX_ERROR }
+
+-- An expression of FROM sees only the table expressions before it: a subquery later in FROM is not resolved yet and is not a source.
+SELECT 1 FROM t_streaming_time_attribute_function AS a ARRAY JOIN [timeAttribute()] AS t JOIN (SELECT 1 AS c) AS b ON 1; -- { serverError ILLEGAL_STREAM }
+SELECT 1 FROM t_streaming_time_attribute_function AS a ARRAY JOIN [timeAttribute()] AS t JOIN (SELECT x FROM t_streaming_time_attribute_function) AS b ON 1; -- { serverError ILLEGAL_STREAM }
+SELECT 1 FROM t_streaming_time_attribute_function AS a ARRAY JOIN [timeAttribute()] AS t JOIN (SELECT p.x FROM t_streaming_time_attribute_function AS p JOIN t_streaming_time_attribute_function AS q ON p.x = q.x) AS b ON 1; -- { serverError ILLEGAL_STREAM }
+SELECT 1 FROM t_streaming_time_attribute_function AS a ARRAY JOIN [timeAttribute()] AS t JOIN (SELECT 1 AS c UNION ALL SELECT 2) AS b ON 1; -- { serverError ILLEGAL_STREAM }
+WITH s AS (SELECT 1 AS c) SELECT 1 FROM t_streaming_time_attribute_function AS a ARRAY JOIN [timeAttribute()] AS t JOIN s ON 1; -- { serverError ILLEGAL_STREAM }
+SELECT timeAttribute() AS c0 FROM t_streaming_time_attribute_function AS a ARRAY JOIN [c0] AS t JOIN (SELECT 1 AS c) AS b ON 1; -- { serverError ILLEGAL_STREAM }
+SELECT 1 FROM t_streaming_time_attribute_function AS a JOIN t_streaming_time_attribute_function AS b ON timeAttribute() = b.ts JOIN (SELECT 1 AS c) AS s ON 1; -- { serverError ILLEGAL_STREAM }
+SELECT 1 FROM t_streaming_time_attribute_function AS a ARRAY JOIN [windowStart()] AS t JOIN (SELECT 1 AS c) AS b ON 1; -- { serverError ILLEGAL_STREAM }
+
+-- A subquery that reads a stream still gives its own rows a time when it is joined with a later subquery.
+SELECT a.x, a.t FROM (SELECT x, timeAttribute() AS t FROM t_streaming_time_attribute_function STREAM BOUNDED WATERMARK FOR ts AS ts) AS a JOIN (SELECT 1 AS c) AS b ON 1 ORDER BY a.x;

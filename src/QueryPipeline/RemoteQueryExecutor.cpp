@@ -1063,6 +1063,17 @@ RemoteQueryExecutor::ReadResult RemoteQueryExecutor::processPacket(Packet packet
 
             if (!packet.block.empty() && (packet.block.rows() > 0))
             {
+                /// A server of an older revision numbers the two-level buckets by another hash of the key (see
+                /// `DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD`). Two-level aggregation is
+                /// disabled for it, but it still sends numbered buckets when its aggregation spills to disk. Such
+                /// a block is taken as a single-level one, and this server splits it into buckets itself.
+                if (packet.block.info.bucket_num >= 0
+                    && connections->getServerRevisionOfLastPacket() < DBMS_MIN_REVISION_WITH_CURRENT_AGGREGATION_VARIANT_SELECTION_METHOD)
+                {
+                    packet.block.info.bucket_num = -1;
+                    packet.block.info.out_of_order_buckets.clear();
+                }
+
                 got_data_from_replica = true;
                 return ReadResult(adaptBlock(std::move(packet.block)));
             }
@@ -1347,7 +1358,7 @@ void RemoteQueryExecutor::finishUnlocked()
       */
 
     /// Send the request to abort the execution of the request, if not already sent.
-    tryCancel("Cancelling query because enough data has been read");
+    tryCancel("Cancelling query because enough data has been read", /* wait_for_packet_in_flight= */ true);
 
     /// If connections weren't created yet, query wasn't sent or was already finished, nothing to do.
     if (!connections || !sent_query || finished)
@@ -1470,7 +1481,7 @@ void RemoteQueryExecutor::cancelUnlocked()
     if (finished || hasThrownException())
         return;
 
-    tryCancel("Cancelling query");
+    tryCancel("Cancelling query", /* wait_for_packet_in_flight= */ false);
     finishFragmentSpanCancelled("initiator");
 }
 
@@ -1556,13 +1567,15 @@ void RemoteQueryExecutor::sendExternalTables()
     connections->sendExternalTablesData(external_tables_data);
 }
 
-void RemoteQueryExecutor::tryCancel(const char * reason)
+void RemoteQueryExecutor::tryCancel(const char * reason, bool wait_for_packet_in_flight)
 {
     if (was_cancelled)
         return;
 
     was_cancelled = true;
 
+    /// An explicit cancel disconnects the connections rather than reusing them, so it does not wait for the packet in flight.
+    ///
     /// A parallel-replicas follower that has not announced yet is still planning, and the only packet
     /// it owes us is the announcement itself - which is worthless once we are cancelling, because it
     /// exists to let the coordinator assign ranges we are no longer going to assign. Waiting for it
@@ -1571,9 +1584,9 @@ void RemoteQueryExecutor::tryCancel(const char * reason)
     ///
     /// Only for a query that reads with parallel replicas. `announcement_received` can only ever be set
     /// by `processMergeTreeInitialReadAnnouncement`, so without this guard every ordinary distributed
-    /// query - which never announces - would skip the drain too, including on the normal completion path
-    /// through `finish()`, and hand a connection back to the pool part-way through a packet.
-    const bool skip_drain = extension && extension->parallel_reading_coordinator && !announcement_received;
+    /// query - which never announces - would skip the drain on the normal completion path through
+    /// `finish()` too, and hand a connection back to the pool part-way through a packet.
+    const bool skip_drain = !wait_for_packet_in_flight || (extension && extension->parallel_reading_coordinator && !announcement_received);
 
     if (read_context)
     {
@@ -1588,7 +1601,8 @@ void RemoteQueryExecutor::tryCancel(const char * reason)
     /// and remote query is not finished.
     if (connections && sent_query && !finished)
     {
-        connections->sendCancel();
+        if (!read_context || !read_context->isCancelSent())
+            connections->sendCancel(/* no_wait= */ false);
         LOG_TRACE(log, "({}) {}", connections->dumpAddresses(), reason);
     }
 

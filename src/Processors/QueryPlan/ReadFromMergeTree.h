@@ -120,6 +120,10 @@ struct TopKFilterInfo
     std::shared_ptr<std::atomic<bool>> rows_equal_to_threshold_dropped = nullptr;
 };
 
+/// Whether the skip index `index` can select the top-K granules for `top_k_filter_info`.
+/// The caller checks `use_skip_indexes_for_top_k`.
+bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info);
+
 namespace QueryPlanOptimizations
 {
 /// The PREWHERE that `installTopKDynamicFilter` gives a read whose current PREWHERE is `existing_prewhere_info`
@@ -382,6 +386,10 @@ public:
     /// `allow_query_condition_cache_ = false` also bypasses the query condition cache: an estimate runs
     /// before `tryOptimizeTopK`, so the `use_query_condition_cache_for_top_k` gate is not yet known.
     AnalysisResultPtr selectRangesToReadForEstimation(bool allow_query_condition_cache_) const;
+    /// The ranges to read with the skip indexes applied to the granules here, as they are where they cannot be while
+    /// the granules are read, for a read that takes the ranges and reads them otherwise. Not memoized either: this read
+    /// still reads as it would.
+    AnalysisResultPtr selectRangesToReadApplyingSkipIndexes() const;
 
     /// Range analysis charges whole granules, so an estimate must not enforce a throwing read row limit.
     bool hasThrowingReadRowLimit() const;
@@ -471,6 +479,13 @@ public:
     /// plan of automatic parallel replicas estimates its joins from it to choose what this plan chose.
     AnalysisResultPtr getAnalyzedResultForEstimation() const { return analyzed_result_for_estimation_ptr; }
     void setAnalyzedResult(AnalysisResultPtr analyzed_result_ptr_) { analyzed_result_ptr = std::move(analyzed_result_ptr_); }
+
+    /// About how many tasks the read of the given parts by `replicas` replicas with `streams` streams each has.
+    /// A task is the fewest marks a stream takes at a time, and a replica asks the coordinator for a task per stream
+    /// at once. Out of order every mark is in a task. In order a request to a pool takes marks of every part of the
+    /// pool at once (see `InOrderCoordinator::handleRequest`), so parts read together do not add to the number of
+    /// tasks: a pool has them for as long as a part lasts. The parts of such a read are taken as equal.
+    size_t getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const;
 
     /// Adopt from another read of the same table, for the same query, everything that
     /// `optimizePrimaryKeyConditionAndLimit` and `applyFilters` would have produced. A plan optimized
@@ -589,6 +604,19 @@ public:
     /// `selectivity_estimator_columns` are the columns whose statistics would order the conditions,
     /// or nullptr if statistics are not used for that.
     PartsForPrewhere getPartsForPrewhere(const Names * selectivity_estimator_columns) const;
+
+    /// What `optimizePrewhere` ordered the conditions of this read by: the compressed sizes of the columns and the
+    /// statistics, over the parts its index analysis left at that time. A read of the probe plan of automatic parallel
+    /// replicas has no index analysis of its own, so it orders its conditions by those of the single-node read it
+    /// stands for, and both plans put them in the same order.
+    struct PrewhereSizing
+    {
+        UnorderedMapWithMemoryTracking<String, UInt64> column_compressed_sizes;
+        ConditionSelectivityEstimatorPtr selectivity_estimator;
+    };
+    void setPrewhereSizing(std::shared_ptr<const PrewhereSizing> sizing) { prewhere_sizing = std::move(sizing); }
+    const std::shared_ptr<const PrewhereSizing> & getPrewhereSizing() const { return prewhere_sizing; }
+
     IStorage::ColumnSizeByName getColumnSizesForPrewhere(const Names & columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns, const RangesInDataParts & parts) const;
     ConditionSelectivityEstimatorPtr getConditionSelectivityEstimator(const Names & required_columns) const;
@@ -1066,6 +1094,8 @@ private:
     bool allow_top_k_prewhere_query_condition_cache = true;
     bool allow_spreading_small_read = true;
     bool no_rows_needed = false;
+
+    std::shared_ptr<const PrewhereSizing> prewhere_sizing;
 
     LazyMaterializingRowsPtr lazy_materializing_rows;
 

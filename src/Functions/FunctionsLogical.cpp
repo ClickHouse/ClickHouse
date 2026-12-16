@@ -22,12 +22,12 @@
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/iota.h>
 #include <Columns/ColumnsCommon.h>
 #include <base/TypeLists.h>
 
 #include <algorithm>
 #include <cstring>
-#include <numeric>
 #include <optional>
 
 namespace ProfileEvents
@@ -184,8 +184,16 @@ MutableColumnPtr buildColumnFromTernaryData(const UInt8Container & ternary_data,
         return new_column;
 
     auto null_column = ColumnUInt8::create(rows_count);
+    UInt8 has_null = 0;
     for (size_t i = 0; i < rows_count; ++i)
+    {
         null_column->getData()[i] = (ternary_data[i] == Ternary::Null);
+        has_null |= null_column->getData()[i];
+    }
+
+    /// Do not keep the null map if there are no NULLs.
+    if (!has_null)
+        return ColumnNullable::create(std::move(new_column));
 
     return ColumnNullable::create(std::move(new_column), std::move(null_column));
 }
@@ -272,7 +280,7 @@ public:
     }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
     const AssociativeApplierImpl<Op, N - 1> next;
 };
 
@@ -288,7 +296,7 @@ public:
     [[nodiscard]] ResultValueType apply(const size_t i) const { return !!vec[i]; }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
 };
 
 
@@ -305,11 +313,16 @@ struct TernaryValueBuilderImpl<Type, Types...>
         {
             memset(ternary_column_data, Ternary::Null, size);
         }
-        else if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(x))
+        else if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(x); nullable_column && !nullable_column->hasNullMap())
+        {
+            /// No NULLs, process the nested column. The types before `Type` do not match the nested column already.
+            TernaryValueBuilderImpl<Type, Types...>::build(nullable_column->getNestedColumnPtr().get(), ternary_column_data);
+        }
+        else if (nullable_column)
         {
             if (const auto * nested_column = typeid_cast<const ColumnVector<Type> *>(nullable_column->getNestedColumnPtr().get()))
             {
-                const auto& null_data = nullable_column->getNullMapData();
+                NullMapView null_data = *nullable_column->tryGetNullMapData();
                 const auto& column_data = nested_column->getData();
 
                 if constexpr (sizeof(Type) == 1)
@@ -344,7 +357,7 @@ struct TernaryValueBuilderImpl<Type, Types...>
         }
         else if (const auto column = typeid_cast<const ColumnVector<Type> *>(x))
         {
-            auto &column_data = column->getData();
+            const auto & column_data = column->getData();
 
             for (size_t i = 0; i < size; ++i)
             {
@@ -790,7 +803,7 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::executeShortCircuit(
     }
 
     VectorWithMemoryTracking<size_t> order(arguments.size());
-    std::iota(order.begin(), order.end(), 0);
+    iota(order.data(), order.size(), size_t{0});
     bool lazy_arguments_reordered = has_statistics && orderArgumentsByStatistics(order, statistics);
 
     /// Counted once per block, after the final execution order is known.
@@ -840,6 +853,10 @@ ColumnPtr FunctionAnyArityLogical<Impl, Name>::executeShortCircuit(
 
     if (!nulls)
         return res;
+
+    /// Do not keep the null map if there are no NULLs.
+    if (memoryIsZero(nulls->data(), 0, nulls->size()))
+        return ColumnNullable::create(std::move(res));
 
     auto bytemap = ColumnUInt8::create();
     bytemap->getData() = std::move(*nulls);
@@ -990,7 +1007,7 @@ DataTypePtr FunctionUnaryLogical<Impl, Name>::getReturnTypeImpl(const DataTypes 
             arguments[0]->getName(),
             getName());
 
-    return isBool(arguments[0]) ? DataTypeFactory::instance().get("Bool") : std::make_shared<DataTypeUInt8>();
+    return isBool(arguments[0]) ? DataTypeFactory::instance().get("Bool") : make_intrusive<DataTypeUInt8>();
 }
 
 template <template <typename> class Impl, typename T>

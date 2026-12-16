@@ -23,7 +23,7 @@ constexpr UInt64 current_step_version = ReadFromFormatInfo::SERIALIZATION_VERSIO
 ReadFromFormatInfo makeInfo(NameSet columns_added_after_format)
 {
     ReadFromFormatInfo info;
-    NamesAndTypesList columns{{"id", std::make_shared<DataTypeInt64>()}, {"_change_type", std::make_shared<DataTypeString>()}};
+    NamesAndTypesList columns{{"id", DB::make_intrusive<DataTypeInt64>()}, {"_change_type", DB::make_intrusive<DataTypeString>()}};
     for (const auto & column : columns)
     {
         info.source_header.insert({column.type->createColumn(), column.type, column.name});
