@@ -23,8 +23,6 @@ class PaginationProxy(BaseHTTPRequestHandler):
             self.reply(response.status, response.read())
 
     def do_POST(self):
-        if not self.path.startswith("/api/v4/get_tablet_infos?"):
-            return self.send_error(404)
         # Read the entire request so ClickHouse finishes writing before we close the connection.
         if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
             while size := int(self.rfile.readline(), 16):
@@ -32,6 +30,11 @@ class PaginationProxy(BaseHTTPRequestHandler):
             self.rfile.readline()
         else:
             self.rfile.read(int(self.headers.get("Content-Length", 0)))
+        # Only the pages after the first send the `UInt64` cursor via POST.
+        if self.path.startswith("/api/v3/select_rows?"):
+            return self.reply(400, b"Injected second page failure")
+        if not self.path.startswith("/api/v4/get_tablet_infos?"):
+            return self.send_error(404)
         # Replay the tablet range captured before `trim_rows`.
         self.reply(200, b'{"tablets":[{"trimmed_row_count":0,"total_row_count":2}]}')
 

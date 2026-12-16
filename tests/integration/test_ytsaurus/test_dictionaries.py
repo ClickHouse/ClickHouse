@@ -137,9 +137,17 @@ def pagination_proxy(started_cluster):
     return "http://127.0.0.1:18080"
 
 
-@pytest.mark.parametrize("ordered", [False, True], ids=["row_limit", "trim_rows"])
+@pytest.mark.parametrize(
+    ("ordered", "page_size", "row_limit", "message"),
+    [
+        (False, 5, 3, "excessive output"),
+        (True, 5, 3, "Missing 1 rows from YTsaurus tablet 0"),
+        (False, 3, 5, "Injected second page failure"),
+    ],
+    ids=["row_limit", "trim_rows", "second_page"],
+)
 def test_yt_dictionary_pagination_incomplete_page(
-    pagination_dictionary, pagination_proxy, ordered
+    pagination_dictionary, pagination_proxy, ordered, page_size, row_limit, message
 ):
     yt, name, path, create = pagination_dictionary
     yt.create_table(
@@ -151,7 +159,7 @@ def test_yt_dictionary_pagination_incomplete_page(
     )
     settings = (
         "use_lock '0' enable_heavy_proxy_redirection '0' "
-        "select_page_size '5' output_row_limit '3'"
+        f"select_page_size '{page_size}' output_row_limit '{row_limit}'"
     )
     create("id UInt64, v Int32", settings, pagination_proxy)
     contents = f"SELECT id, v FROM dictionary('{name}') ORDER BY id"
@@ -163,10 +171,7 @@ def test_yt_dictionary_pagination_incomplete_page(
         yt.write_table(path, '{"id":1,"v":11}{"id":3,"v":30}{"id":4,"v":40}', True)
 
     error = instance.query_and_get_error(f"SYSTEM RELOAD DICTIONARY {name}")
-    if ordered:
-        assert "Missing 1 rows from YTsaurus tablet 0" in error
-    else:
-        assert "excessive output" in error
+    assert message in error
     assert instance.query(contents) == "1\t10\n2\t20\n"
 
 
