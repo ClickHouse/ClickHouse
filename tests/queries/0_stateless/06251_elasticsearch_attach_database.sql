@@ -7,6 +7,6 @@ CREATE TABLE {CLICKHOUSE_DATABASE_1:Identifier}.es ENGINE = Elasticsearch('http:
 DETACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 ATTACH DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
 
-SELECT name, engine FROM system.tables WHERE database = {CLICKHOUSE_DATABASE_1:String};
+SELECT name, engine FROM system.tables WHERE database = currentDatabase() || '_1';
 
 DROP DATABASE {CLICKHOUSE_DATABASE_1:Identifier};
