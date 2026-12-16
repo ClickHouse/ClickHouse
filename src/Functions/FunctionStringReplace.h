@@ -74,8 +74,7 @@ public:
         ColumnPtr column_haystack = arguments[0].column;
         column_haystack = column_haystack->convertToFullColumnIfConst();
 
-        /// `vectorFixedConstantConstant` needs a constant pattern and replacement; otherwise read each `FixedString`
-        /// row as a `String` of all its `n` bytes, which are the bytes that path processes.
+        /// Rows keep all `n` bytes, zero padding included, as in `vectorFixedConstantConstant`.
         if (const auto * col_haystack_fixed_full = checkAndGetColumn<ColumnFixedString>(column_haystack.get());
             col_haystack_fixed_full && !(isColumnConst(*column_needle) && isColumnConst(*column_replacement)))
         {
