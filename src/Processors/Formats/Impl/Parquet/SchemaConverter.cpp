@@ -1907,10 +1907,10 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
     if (!has_typed_value_child)
     {
         /// The object shredding rules permit omitting the `typed_value` of a field: such a residual-only
-        /// wrapper is decoded with the dictionary of the enclosing `VARIANT`, when it is requested itself.
-        /// A group inside `typed_value` whose only child is a `BYTE_ARRAY` leaf named `value` cannot be a
-        /// shredded object, because the fields of a shredded object are groups.
-        if (!node.requested || !metadata_is_known
+        /// wrapper is decoded with the dictionary of the enclosing `VARIANT`, when it or a path inside it is
+        /// requested. A group inside `typed_value` whose only child is a `BYTE_ARRAY` leaf named `value` cannot
+        /// be a shredded object, because the fields of a shredded object are groups.
+        if ((!node.requested && !hasRequestedDescendantColumn(node.name)) || !metadata_is_known
             || !value_child || !isPrimitiveNode(*value_child) || !value_child->__isset.type || value_child->type != parq::Type::BYTE_ARRAY
             || value_child->repetition_type == parq::FieldRepetitionType::REPEATED)
         {

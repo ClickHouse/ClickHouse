@@ -34,6 +34,16 @@ SELECT 'dynamic', dynamicType(v.b), toString(v.b)
 FROM file('${FILE}', Parquet, 'v JSON(b Dynamic)')
 ORDER BY toString(v.b)
 FORMAT TSVRaw;
+
+SELECT 'path inside', v.\`b.x\`
+FROM file('${FILE}', Parquet, 'v JSON(\`b.x\` Nullable(Int64))')
+ORDER BY v.\`b.x\`
+FORMAT TSVRaw;
+
+SELECT 'path inside of whole value', materialize(v).\`b.x\`
+FROM file('${FILE}', Parquet, 'v JSON(\`b.x\` Nullable(Int64))')
+ORDER BY materialize(v).\`b.x\`
+FORMAT TSVRaw;
 "
 
 rm -f "$FILE"
