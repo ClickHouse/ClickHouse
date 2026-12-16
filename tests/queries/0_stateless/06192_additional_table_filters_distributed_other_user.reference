@@ -23,7 +23,8 @@ ACCESS_DENIED
 [1,2,3]
 -- 12 filter in the SETTINGS of a subquery
 [1,2,3]
--- 13 distributed with the interserver secret: the shard checks the filter as the reader
+-- 13 distributed with the interserver secret: the shard runs as the reader and checks the filter
+[1,1,2,2,3,3]
 ACCESS_DENIED
 -- 14 remote() in the query
 [2]

@@ -33,6 +33,7 @@ GRANT SELECT(k), SHOW COLUMNS ON $DB.ds TO $u;
 GRANT SELECT(k), SHOW COLUMNS ON $DB.r TO $u;
 GRANT SELECT(k), SHOW COLUMNS ON $DB.xr TO $u;
 GRANT SELECT(k), SHOW COLUMNS ON $REMOTE_DB.t TO $u;
+GRANT SELECT(k) ON $DB.t TO $u;
 GRANT REMOTE, CREATE TEMPORARY TABLE ON *.* TO $u;
 "
 
@@ -84,7 +85,8 @@ echo "-- 11 Remote database"
 run "$u" "$(q "$REMOTE_DB.t" "$F")"
 echo "-- 12 filter in the SETTINGS of a subquery"
 run "$u" "SELECT groupArray(k) FROM (SELECT k FROM d ORDER BY k SETTINGS $F) SETTINGS $PINS"
-echo "-- 13 distributed with the interserver secret: the shard checks the filter as the reader"
+echo "-- 13 distributed with the interserver secret: the shard runs as the reader and checks the filter"
+run "$u" "$(q ds)"
 run "$u" "$(q ds "$F")"
 echo "-- 14 remote() in the query"
 run default "$(q "remote('127.0.0.2', $DB.t)" "$F")"
