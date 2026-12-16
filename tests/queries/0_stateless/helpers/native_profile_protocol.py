@@ -6,6 +6,7 @@ import time
 
 TRACE_REVISION = 54503
 LEGACY_TIMEZONE_REVISION = 54464
+HTTP_HOST_AND_TLS_SNI_REVISION = 54499
 
 
 def encode_varuint(value):
@@ -172,6 +173,8 @@ def send_query(sock, revision, query_id, query, settings):
     client_info += encode_string("") + encode_varuint(0) + encode_varuint(1) + b"\0"
     client_info += encode_varuint(0) * 5  # Parallel replicas and script position.
     client_info += b"\0" + encode_string("") + b"\0\0"  # JWT, agent, internal flag, roles.
+    if revision >= HTTP_HOST_AND_TLS_SNI_REVISION:
+        client_info += encode_string("") * 2  # `http_host` and `tls_sni`.
     packet = encode_varuint(1) + encode_string(query_id) + client_info + encode_settings(settings)
     packet += encode_string("") * 2 + encode_varuint(2) + encode_varuint(0) + encode_string(query) + b"\0"
     sock.sendall(packet)
