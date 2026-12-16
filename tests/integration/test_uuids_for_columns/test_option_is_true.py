@@ -957,6 +957,86 @@ def test_duplicate_column_uuid_rejected(started_cluster):
     assert column_uuid(node_1, "uuid_distinct_create", "b") == other_uuid
 
 
+def test_distributed_on_cluster_columns_have_shared_uuid(started_cluster):
+    """
+    A Distributed table created ON CLUSTER without an explicit column list infers its schema on every
+    worker; the logical table must have the same column UUID on all hosts despite different local shard
+    source tables.
+    """
+    node_3.query("DROP TABLE IF EXISTS uuid_dist ON CLUSTER 'cluster'")
+    for node in (node_1, node_2):
+        node.query("DROP TABLE IF EXISTS uuid_dist_src")
+
+    try:
+        node_1.query(
+            "CREATE TABLE uuid_dist_src (x UInt8 COLUMN_UUID '55555555-5555-5555-5555-555555555551') "
+            "ENGINE = MergeTree ORDER BY tuple()"
+        )
+        node_2.query(
+            "CREATE TABLE uuid_dist_src (x UInt8 COLUMN_UUID '55555555-5555-5555-5555-555555555552') "
+            "ENGINE = MergeTree ORDER BY tuple()"
+        )
+        node_3.query(
+            "CREATE TABLE uuid_dist ON CLUSTER 'cluster' "
+            "ENGINE = Distributed('cluster', 'default', 'uuid_dist_src')"
+        )
+
+        uuid_1 = column_uuid(node_1, "uuid_dist", "x")
+        uuid_2 = column_uuid(node_2, "uuid_dist", "x")
+        assert uuid_1 != "00000000-0000-0000-0000-000000000000"
+        assert uuid_1 == uuid_2
+        table_uuid_1 = node_1.query(
+            "SELECT uuid FROM system.tables WHERE database = 'default' AND name = 'uuid_dist'"
+        ).strip()
+        table_uuid_2 = node_2.query(
+            "SELECT uuid FROM system.tables WHERE database = 'default' AND name = 'uuid_dist'"
+        ).strip()
+        assert table_uuid_1 == table_uuid_2
+    finally:
+        node_3.query("DROP TABLE IF EXISTS uuid_dist ON CLUSTER 'cluster'")
+        for node in (node_1, node_2):
+            node.query("DROP TABLE IF EXISTS uuid_dist_src")
+
+
+def test_timeseries_inner_column_uuid_validation(started_cluster):
+    """
+    User-written TimeSeries INNER COLUMNS are validated before any hidden inner table is created.
+    """
+    duplicate_uuid = "77777777-7777-7777-7777-777777777771"
+    nil_uuid = "00000000-0000-0000-0000-000000000000"
+    node_1.query("DROP TABLE IF EXISTS uuid_ts_inner_dup")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"CREATE TABLE uuid_ts_inner_dup ENGINE = TimeSeries "
+            f"TAGS INNER COLUMNS (id UInt64 COLUMN_UUID '{duplicate_uuid}', metric_name String COLUMN_UUID '{duplicate_uuid}')",
+            settings={"enable_time_series_table": 1},
+        )
+    assert "Column UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+            "AND (name = 'uuid_ts_inner_dup' OR name LIKE '.inner_id.%')"
+        ).strip()
+        == "0"
+    )
+
+    node_1.query("DROP TABLE IF EXISTS uuid_ts_inner_nil")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"CREATE TABLE uuid_ts_inner_nil ENGINE = TimeSeries "
+            f"TAGS INNER COLUMNS (id UInt64 COLUMN_UUID '{nil_uuid}')",
+            settings={"enable_time_series_table": 1},
+        )
+    assert "nil UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() "
+            "AND (name = 'uuid_ts_inner_nil' OR name LIKE '.inner_id.%')"
+        ).strip()
+        == "0"
+    )
+
+
 def test_timeseries_columns_have_uuids(started_cluster):
     """
     `TimeSeries` re-normalizes its outer columns during construction; their UUIDs must survive
@@ -976,6 +1056,20 @@ def test_timeseries_columns_have_uuids(started_cluster):
     node_1.restart_clickhouse()
     after_restart = table_column_uuids(node_1, "uuid_timeseries")
     assert after_restart == before
+
+    # Explicit inner-column identities must not leak through rendered definitions.
+    node_1.query("DROP TABLE IF EXISTS uuid_timeseries_inner_show")
+    node_1.query(
+        "CREATE TABLE uuid_timeseries_inner_show ENGINE = TimeSeries "
+        "TAGS INNER COLUMNS (id UInt64 COLUMN_UUID '88888888-8888-8888-8888-888888888888')",
+        settings={"enable_time_series_table": 1},
+    )
+    assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_timeseries_inner_show")
+    create_query = node_1.query(
+        "SELECT create_table_query FROM system.tables "
+        "WHERE database = currentDatabase() AND table = 'uuid_timeseries_inner_show'"
+    )
+    assert "COLUMN_UUID" not in create_query
 
 
 def test_on_cluster_alter_replay_does_not_mint_uuids(started_cluster):

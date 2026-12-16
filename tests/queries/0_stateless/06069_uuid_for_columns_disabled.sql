@@ -32,4 +32,9 @@ ATTACH TABLE t_uuid_for_columns_attach_from FROM 'nonexistent_uuid_attach/' (x U
 
 ATTACH TABLE t_uuid_for_columns_attach_from_nil FROM 'nonexistent_uuid_attach/' (x UInt8 COLUMN_UUID '00000000-0000-0000-0000-000000000000') ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 
+-- TimeSeries INNER COLUMNS are user-written declarations too; reject them before creating inner tables.
+SET enable_time_series_table = 1;
+CREATE TABLE t_uuid_for_columns_ts_inner ENGINE = TimeSeries TAGS INNER COLUMNS (id UInt64 COLUMN_UUID 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb'); -- { serverError BAD_ARGUMENTS }
+SELECT count() FROM system.tables WHERE database = currentDatabase() AND (name = 't_uuid_for_columns_ts_inner' OR name LIKE '.inner_id.%');
+
 DROP TABLE IF EXISTS t_uuid_for_columns_attach;
