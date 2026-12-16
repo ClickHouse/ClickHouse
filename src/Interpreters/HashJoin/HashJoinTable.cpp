@@ -148,7 +148,8 @@ private:
         else if (column.isFixedAndContiguous() && !isColumnConst(column))
         {
             const size_t width = column.sizeOfValueIfFixed();
-            columns.push_back({column.getRawData().data(), width, nullptr, null_map});
+            const char * values = column.getRawData().data();
+            columns.push_back({values, width, nullptr, null_map});
             row_bytes = std::max(row_bytes, width);
         }
         else
