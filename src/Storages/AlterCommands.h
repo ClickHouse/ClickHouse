@@ -256,7 +256,7 @@ private:
     bool prepared = false;
 
     /// Whether the commands change the sorting key or the primary key.
-    bool changesKeys() const;
+    [[nodiscard]] bool changesKeys() const;
     /// Whether `command` is a `MODIFY TTL` of the table that is built only after the keys, see `deferTableTTL`.
     static bool isDeferredTableTTL(const AlterCommand & command, bool changes_keys);
     /// Sets only the definition of the TTL of the table: it is built in `apply` when the resulting keys are known.
