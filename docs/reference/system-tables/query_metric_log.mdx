@@ -396,7 +396,6 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_PatchesAcquireLockTries` ([UInt64](/reference/data-types/int-uint)) — Total number of tries to acquire lock for executing lightweight updates
 - `ProfileEvent_PatchesAcquireLockBadVersionRetries` ([UInt64](/reference/data-types/int-uint)) — Total number of retries while acquiring the lock for lightweight updates caused by a concurrent update committing first
 - `ProfileEvent_PatchesAcquireLockMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total number of microseconds spent to acquire lock for executing lightweight updates
-- `ProfileEvent_DiskObjectStorageWaitBlobRemovalMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Time spent waiting for pending blob removal after committing metadata transaction
 - `ProfileEvent_SchedulerIOReadRequests` ([UInt64](/reference/data-types/int-uint)) — Resource requests passed through scheduler for IO reads.
 - `ProfileEvent_SchedulerIOReadBytes` ([UInt64](/reference/data-types/int-uint)) — Bytes passed through scheduler for IO reads.
 - `ProfileEvent_SchedulerIOReadWaitMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Total time a query was waiting on resource requests for IO reads.
@@ -1944,6 +1943,7 @@ It is safe to truncate or drop this table at any time.
 - `ProfileEvent_SetsSpilledToDisk` ([UInt64](/reference/data-types/int-uint)) — Number of `IN` sets that spilled to disk, while they were built from their subquery or while the query used them.
 - `ProfileEvent_LoadedStatisticsMicroseconds` ([UInt64](/reference/data-types/int-uint)) — Elapsed time of loading statistics from parts
 - `ProfileEvent_LoadedStatistics` ([UInt64](/reference/data-types/int-uint)) — Number of data parts whose column statistics were collected for the selectivity estimator, either from the statistics cache or from the part itself
+- `ProfileEvent_SelectivityEstimatorMergedStatistics` ([UInt64](/reference/data-types/int-uint)) — Number of statistics of a column of a data part or of a data lake file merged into a selectivity estimator. Available since version 26.12.
 - `ProfileEvent_SelectivityEstimatorInSetNotBuilt` ([UInt64](/reference/data-types/int-uint)) — Number of `IN` conditions the selectivity estimator could not analyse because the set was not built yet, and it must not run the subquery to fill it
 - `ProfileEvent_SelectivityEstimatorInSetEstimatedFromSize` ([UInt64](/reference/data-types/int-uint)) — Number of `IN` conditions whose selectivity was estimated from the size and bounds of the set instead of its exact ranges, because the set exceeds `statistics_max_set_size_for_exact_selectivity_estimation`
 - `ProfileEvent_RuntimeDataflowStatisticsInputBytes` ([UInt64](/reference/data-types/int-uint)) — Collected statistics on the number of bytes replicas would read if the query was executed with parallel replicas
