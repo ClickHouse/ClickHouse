@@ -18,6 +18,8 @@
 #include <base/types.h>
 #include <fmt/format.h>
 
+#include <algorithm>
+
 namespace ProfileEvents
 {
     extern const Event ElasticsearchPointInTimeCloseFailures;
@@ -76,6 +78,9 @@ ElasticsearchClient::ElasticsearchClient(ElasticsearchSourceFilter source_filter
     , timeouts(ConnectionTimeouts::getHTTPTimeouts(context_->getSettingsRef(), context_->getServerSettings()))
     , format_settings(getFormatSettings(context_))
 {
+    /// Elasticsearch accepts documents nested up to 1000 levels deep. Reading the deepest of them needs a limit of 1001.
+    format_settings.json.max_depth = std::max<size_t>(format_settings.json.max_depth, 1001);
+
     if (config.auth_kind == ElasticsearchConfiguration::AuthKind::Basic)
     {
         credentials.setUsername(config.user);
