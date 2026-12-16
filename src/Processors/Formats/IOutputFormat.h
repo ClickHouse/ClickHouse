@@ -92,6 +92,9 @@ public:
 
     void finalize();
 
+    /// `finalize` without taking `writing_mutex`, for a caller that is the only user of the format.
+    void finalizeUnlocked();
+
     virtual bool expectMaterializedColumns() const { return true; }
     virtual bool supportsSpecialSerializationKinds() const { return false; }
 
@@ -173,8 +176,6 @@ protected:
             need_write_suffix = false;
         }
     }
-
-    void finalizeUnlocked();
 
     virtual void flushImpl();
 
