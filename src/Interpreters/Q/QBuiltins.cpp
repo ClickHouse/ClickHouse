@@ -2461,8 +2461,21 @@ const std::unordered_map<String, Handler> & handlers()
             if (c.args.size() == 1)
                 return handlers().at("distinct")(c);
             if (c.args.size() == 3)
-                return c.compiler.atomic(c.name, {c.scalarArg(0), c.scalarArg(1), c.scalarArg(2)},
+            {
+                /// The vector conditional `?[c;a;b]`.
+                QValue a = c.scalarArg(1);
+                QValue b = c.scalarArg(2);
+                QValue result = c.compiler.atomic(c.name, {c.scalarArg(0), a, b},
                     [](const ASTs & asts) { return fn("if", asts[0], asts[1], asts[2]); }, c.scope);
+                /// The result has the q type of the alternatives when they have the same one, exactly when both have it
+                /// exactly: `?[1b;1h;2h]` is a short. A column has no exact q type (see `QValue::qtype_is_exact`).
+                if (a.qtype && a.qtype == b.qtype)
+                {
+                    result.qtype = a.qtype;
+                    result.qtype_is_exact = a.qtype_is_exact && b.qtype_is_exact && result.kind != QValueKind::Column;
+                }
+                return result;
+            }
             c.expectArgs(2);
             QValue list = c.scalarArg(0);
             QValue item = c.scalarArg(1);
