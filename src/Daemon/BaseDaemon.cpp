@@ -203,7 +203,7 @@ bool BaseDaemon::requestTermination(int sig, std::string_view description)
 
 static std::string createDirectory(const std::string & file)
 {
-    fs::path path = fs::path(file).parent_path();
+    fs::path path = pathFromString(file).parent_path();
     if (path.empty())
         return "";
     fs::create_directories(path);
@@ -215,7 +215,7 @@ static bool tryCreateDirectories(Poco::Logger * logger, const std::string & path
 {
     try
     {
-        fs::create_directories(path);
+        fs::create_directories(pathFromString(path));
         return true;
     }
     catch (...)
@@ -223,6 +223,42 @@ static bool tryCreateDirectories(Poco::Logger * logger, const std::string & path
         LOG_WARNING(logger, "{}: when creating {}, {}", __PRETTY_FUNCTION__, path, getCurrentExceptionMessage(true));
     }
     return false;
+}
+
+
+/// The functions of the C runtime that take a path take it in the active code page on Windows, and the paths of
+/// ClickHouse are in UTF-8 there as everywhere (see base/base/pathToString.h). The two below are what `initialize`
+/// does with the files of stderr and stdout, for a path in UTF-8.
+
+/// Checks that the file can be written, and creates it if it does not exist.
+static bool makeFileWritable(const std::string & path)
+{
+#if defined(OS_WINDOWS)
+    const fs::path wide_path = pathFromString(path);
+    if (0 == _waccess(wide_path.c_str(), W_OK))
+        return true;
+    int fd = _wcreat(wide_path.c_str(), _S_IREAD | _S_IWRITE);
+#else
+    if (0 == access(path.c_str(), W_OK))
+        return true;
+    int fd = creat(path.c_str(), 0600);
+#endif
+    if (fd == -1)
+        return errno == EEXIST;
+    [[maybe_unused]] int err = ::close(fd);
+    chassert(!err || errno == EINTR);
+    return true;
+}
+
+
+/// `freopen` of a standard stream, to append to the file.
+static bool reopenToAppend(FILE * stream, const std::string & path)
+{
+#if defined(OS_WINDOWS)
+    return nullptr != _wfreopen(pathFromString(path).c_str(), L"a+", stream);
+#else
+    return nullptr != freopen(path.c_str(), "a+", stream);
+#endif
 }
 
 
@@ -248,7 +284,7 @@ void BaseDaemon::loadConfiguration()
     }
 
     ConfigProcessor config_processor(config_path, false, true);
-    ConfigProcessor::setConfigPath(pathToGenericString(fs::path(config_path).parent_path()));
+    ConfigProcessor::setConfigPath(pathToGenericString(pathFromString(config_path).parent_path()));
     loaded_config = config_processor.loadConfig(/* allow_zk_includes = */ true);
     config().add(loaded_config.configuration.duplicate(), "default", PRIO_DEFAULT, false);
 }
@@ -434,7 +470,7 @@ void BaseDaemon::initializeImpl(Application & self)
     {
         /** When creating pid file and looking for config, will search for paths relative to the working path of the program when started.
           */
-        std::string path = pathToGenericString(fs::path(config().getString("application.path")).replace_filename(""));
+        std::string path = pathToGenericString(pathFromString(config().getString("application.path")).replace_filename(""));
         if (0 != chdir(path.c_str()))
             throw Poco::Exception("Cannot change directory to " + path);
     }
@@ -525,7 +561,7 @@ void BaseDaemon::initializeImpl(Application & self)
 
     std::string log_path = config().getString("logger.log", "");
     if (!log_path.empty())
-        log_path = pathToGenericString(fs::path(log_path).replace_filename(""));
+        log_path = pathToGenericString(pathFromString(log_path).replace_filename(""));
 
     /** Redirect stdout, stderr to separate files in the log directory (or in the specified file).
       * Some libraries write to stderr in case of errors in debug mode,
@@ -555,17 +591,8 @@ void BaseDaemon::initializeImpl(Application & self)
         ///             return 1;
         ///         }
         ///     }
-        if (access(stderr_path.c_str(), W_OK))
-        {
-            int fd = creat(stderr_path.c_str(), 0600);
-            if (fd == -1 && errno != EEXIST)
-                throw Poco::OpenFileException("File " + stderr_path + " (logger.stderr) is not writable");
-            if (fd != -1)
-            {
-                [[maybe_unused]] int err = ::close(fd);
-                chassert(!err || errno == EINTR);
-            }
-        }
+        if (!makeFileWritable(stderr_path))
+            throw Poco::OpenFileException("File " + stderr_path + " (logger.stderr) is not writable");
 
         /// With `--daemon`, to show an error in the rest of the initialization to the user.
 #if !defined(OS_WINDOWS)
@@ -576,7 +603,7 @@ void BaseDaemon::initializeImpl(Application & self)
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
-        if (!freopen(stderr_path.c_str(), "a+", stderr))
+        if (!reopenToAppend(stderr, stderr_path))
             throw Poco::OpenFileException("Cannot attach stderr to " + stderr_path);
 
         /// Disable buffering for stderr
@@ -589,7 +616,7 @@ void BaseDaemon::initializeImpl(Application & self)
         std::string stdout_path = config().getString("logger.stdout", log_path + "/stdout.log");
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wdisabled-macro-expansion"
-        if (!freopen(stdout_path.c_str(), "a+", stdout))
+        if (!reopenToAppend(stdout, stdout_path))
             throw Poco::OpenFileException("Cannot attach stdout to " + stdout_path);
 #pragma clang diagnostic pop
     }
