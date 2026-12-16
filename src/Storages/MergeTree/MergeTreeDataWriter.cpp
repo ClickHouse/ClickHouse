@@ -1002,7 +1002,7 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
             const auto & all_columns = metadata_snapshot->getColumns();
             /// The list is valid: the setting checks it when it is set. It is parsed for every written part, but the
             /// default empty value costs nothing.
-            statistics = collectStatisticsToMaterialize(
+            statistics = ColumnsStatistics(
                 all_columns, parseColumnNameList(global_settings[Setting::exclude_materialize_statistics_on_insert].value));
             /// A non-physical column is never present in a written block, so `build` below would
             /// reject it. Every other absence stays an error.

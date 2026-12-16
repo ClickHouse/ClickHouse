@@ -911,13 +911,13 @@ String ColumnStatistics::getNameForLogs() const
     return ret;
 }
 
-ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns)
+ColumnsStatistics::ColumnsStatistics(const ColumnsDescription & columns, const NameSet & exclude_columns)
 {
     const auto & factory = MergeTreeStatisticsFactory::instance();
 
     for (const auto & column : columns)
     {
-        if (!column.statistics.empty())
+        if (!column.statistics.empty() && !exclude_columns.contains(column.name))
             emplace(column.name, factory.get(column));
     }
 }
@@ -1215,19 +1215,6 @@ void addImplicitStatistics(ColumnsDescription & columns, const String & statisti
                 { column_desc.statistics.merge(stats_desc, column.name, column.type, /*if_not_exists=*/true); });
         }
     }
-}
-
-ColumnsStatistics collectStatisticsToMaterialize(const ColumnsDescription & columns, const NameSet & exclude_columns)
-{
-    /// Like the constructor of `ColumnsStatistics`, but does not create the statistics of the excluded columns.
-    const auto & factory = MergeTreeStatisticsFactory::instance();
-    ColumnsStatistics statistics;
-    for (const auto & column : columns)
-    {
-        if (!column.statistics.empty() && !exclude_columns.contains(column.name))
-            statistics.emplace(column.name, factory.get(column));
-    }
-    return statistics;
 }
 
 bool canStatisticsTrackMinMax(const DataTypePtr & data_type)

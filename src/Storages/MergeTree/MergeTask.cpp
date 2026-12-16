@@ -1114,7 +1114,7 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     /// The list is valid: the setting checks it when it is set.
     if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge] && global_ctx->metadata_snapshot->hasStatistics())
     {
-        global_ctx->gathered_data.statistics = collectStatisticsToMaterialize(
+        global_ctx->gathered_data.statistics = ColumnsStatistics(
             global_ctx->metadata_snapshot->getColumns(),
             parseColumnNameList((*merge_tree_settings)[MergeTreeSetting::exclude_materialize_statistics_on_merge].value));
     }
