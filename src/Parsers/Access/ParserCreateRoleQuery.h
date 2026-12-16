@@ -1,7 +1,6 @@
 #pragma once
 
 #include <Parsers/IParserBase.h>
-#include <Common/MapWithMemoryTracking.h>
 
 
 namespace DB
@@ -24,10 +23,8 @@ class ParserCreateRoleQuery : public IParserBase
 public:
     void useAttachMode(bool attach_mode_ = true) { attach_mode = attach_mode_; }
 
-    [[nodiscard]] MapWithMemoryTracking<String, Documentation> getDocumentation() const override;
-
 protected:
-    [[nodiscard]] const char * getName() const override { return "CREATE ROLE or ALTER ROLE query"; }
+    const char * getName() const override { return "CREATE ROLE or ALTER ROLE query"; }
     bool parseImpl(Pos & pos, ASTPtr & node, Expected & expected) override;
 
 private:
