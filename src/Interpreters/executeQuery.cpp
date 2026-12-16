@@ -58,6 +58,7 @@
 #include <Parsers/parseQuery.h>
 #include <Parsers/ASTFromJSON.h>
 #include <Parsers/ParserQuery.h>
+#include <Parsers/hideSecretsInUnparsedQuery.h>
 #include <Parsers/queryNormalization.h>
 #include <Common/quoteString.h>
 #include <Parsers/toOneLineQuery.h>
@@ -364,7 +365,7 @@ static void logQuery(const String & query, ContextPtr context, bool internal, Qu
         String comment = context->getSettingsRef()[Setting::log_comment];
         size_t max_query_size = context->getSettingsRef()[Setting::max_query_size];
 
-        if (comment.size() > max_query_size)
+        if (max_query_size != 0 && comment.size() > max_query_size)
             comment.resize(max_query_size);
 
         if (!comment.empty())
@@ -569,6 +570,42 @@ static String httpRequestURLForLogging(const ContextPtr & context)
 {
     const String & url = context->getHTTPRequestURL();
     return String(stripQueryAndFragment(url));
+}
+
+/// The text for the logs of a query that has no AST, because it is not parsed.
+///
+/// If it is SQL with a syntax error, the part of it before the error is parsed, to hide in this part exactly
+/// what is hidden in a query without a syntax error. Everything that is likely to be a secret is hidden
+/// in the rest of it, and in a query that is not parsed for another reason or is written in another dialect.
+static String hideSecretsInQueryThatIsNotParsed(
+    const String & query,
+    bool is_sql_with_syntax_error,
+    bool hide_quoted_identifiers,
+    const Settings & settings,
+    size_t max_parser_depth,
+    size_t max_parser_backtracks)
+{
+    if (is_sql_with_syntax_error)
+    {
+        try
+        {
+            return hideSecretsInQueryWithSyntaxError(
+                query,
+                settings[Setting::allow_settings_after_format_in_insert],
+                settings[Setting::implicit_select],
+                max_parser_depth,
+                max_parser_backtracks);
+        }
+        catch (...)
+        {
+            /// It parses the parts of the query and can hit a limit of the parser that the query as a whole has not hit.
+            /// It is called while another exception is handled, and that one is to be reported. No part of the query
+            /// is parsed then, so the whole of it is treated as a text where anything can be a secret.
+            tryLogCurrentException(getLogger("executeQuery"), "Cannot parse a part of a query with a syntax error to find the secrets in it");
+        }
+    }
+
+    return hideSecretsInUnparsedQuery(query, hide_quoted_identifiers);
 }
 
 /// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
@@ -860,6 +897,20 @@ static void usedQuotaProfileEvents(
         normalized_query_hash,
         {counters.get(), remote_counters ? &*remote_counters : nullptr},
         /* check_exceeded = */ false);
+}
+
+/// Charges a query against the quota when it starts: counts it in `queries` and in `query_kind` (`query_selects` or
+/// `query_inserts`, if set), checks that neither these counters, nor `errors`, nor the quotas over profile events are
+/// exceeded, and tracks the per-normalized-query-hash limits. `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH`
+/// keyed quotas it charges the per-hash intervals, otherwise the shared session intervals, so this covers all key types.
+static void chargeQueryStartAgainstQuota(const EnabledQuota & quota, UInt64 normalized_query_hash, std::optional<QuotaType> query_kind)
+{
+    if (query_kind)
+        quota.usedForQuery(normalized_query_hash, *query_kind, 1);
+    quota.usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
+    quota.usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
+    quota.checkExceededProfileEvents(normalized_query_hash);
+    quota.usedPerNormalizedHash(normalized_query_hash);
 }
 
 /// Whether a query exempt from quotas (see `IInterpreter::ignoreQuota`) is charged against the quotas over profile events all the
@@ -2837,6 +2888,9 @@ static BlockIO executeQueryImpl(
     UInt64 normalized_query_hash = 0;
     size_t log_queries_cut_to_length = settings[Setting::log_queries_cut_to_length];
 
+    /// Whether the text of the query is ClickHouse SQL, read by `ParserQuery`, rather than a text in another dialect.
+    bool is_clickhouse_sql = false;
+
     /// Parse the query from string.
     try
     {
@@ -2932,6 +2986,7 @@ static BlockIO executeQueryImpl(
             if (isClickHouseJSONSetEscape(
                     begin, end, max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text))
             {
+                is_clickhouse_sql = true;
                 ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
                 out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
             }
@@ -2985,6 +3040,7 @@ static BlockIO executeQueryImpl(
         }
         else
         {
+            is_clickhouse_sql = true;
             ParserQuery parser(end, settings[Setting::allow_settings_after_format_in_insert], settings[Setting::implicit_select]);
             /// TODO: parser should fail early when max_query_size limit is reached.
             out_ast = parseQuery(parser, begin, end, "", max_query_size_for_query_text, max_parser_depth_for_query_text, max_parser_backtracks_for_query_text);
@@ -3184,9 +3240,36 @@ static BlockIO executeQueryImpl(
     {
         /// Anyway log the query.
         if (query.empty())
-            query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
+            query.assign(begin, max_query_size ? std::min(static_cast<size_t>(end - begin), max_query_size) : static_cast<size_t>(end - begin));
 
-        query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
+        /// The secrets are hidden in the logged text of a query that has failed here
+        /// the same way as in the text of a query that goes on, as far as it is possible.
+        if (out_ast)
+        {
+            /// The query is parsed, and it has failed after that (e.g. a query parameter is not set).
+            if (out_ast->hasSecretParts())
+                query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+            else
+                query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
+        }
+        else
+        {
+            /// The query is not parsed, so there is no AST to tell what is secret in it.
+            /// `query_masking_rules` are applied first, to the text as it is written: the rules are written for it,
+            /// and a rule can stop matching a text where the secrets are hidden already. The order of the rest is
+            /// as in `maskQueryTextForLogging`.
+            String text = hideSecretsInQueryThatIsNotParsed(
+                wipeSensitiveDataAndCutToLength(query, 0, true),
+                is_clickhouse_sql && getCurrentExceptionCode() == ErrorCodes::SYNTAX_ERROR,
+                /// The dialects other than SQL quote string literals with double quotes and backticks as well.
+                /*hide_quoted_identifiers=*/ !is_clickhouse_sql && settings[Setting::dialect] != Dialect::trino,
+                settings,
+                max_parser_depth_for_query_text,
+                max_parser_backtracks_for_query_text);
+            maskCredentialsInText(text);
+            query_for_logging = wipeSensitiveDataAndCutToLength(std::move(text), log_queries_cut_to_length, false);
+        }
+
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3205,11 +3288,6 @@ static BlockIO executeQueryImpl(
     /// Whether the interpreter has exempted the query from quotas (see `IInterpreter::ignoreQuota`).
     /// Such a query is not charged against the quotas over profile events on failure either.
     bool quota_ignored = false;
-
-    /// A result read from the query result cache is not charged against the predefined quota counters, but
-    /// it is against the quotas over profile events: they are checked before the query and charged with
-    /// what reading the result has produced (network traffic, for example) at its end.
-    std::shared_ptr<const EnabledQuota> query_result_cache_hit_quota;
 
     try
     {
@@ -3594,15 +3672,7 @@ static BlockIO executeQueryImpl(
             if (quota)
             {
                 quota_checked = true;
-                /// Each governing quota is accounted appropriately: NORMALIZED_QUERY_HASH quotas
-                /// track against per-hash intervals, the rest against shared session intervals.
-                quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
-                quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
-                quota->checkExceededProfileEvents(normalized_query_hash);
-
-                /// Track per-normalized-query-hash quota limits (works for all key types).
-                quota->usedPerNormalizedHash(normalized_query_hash);
+                chargeQueryStartAgainstQuota(*quota, normalized_query_hash, QuotaType::QUERY_INSERTS);
             }
 
             /// Invoke HTTP 100-Continue callback after async insert quota checks are completed
@@ -3744,10 +3814,26 @@ static BlockIO executeQueryImpl(
                         /// A query exempt from quotas stays exempt when it is served from the cache (see
                         /// `QueryResultCache::Key::ignore_quota`).
                         quota_ignored = reader->entryIgnoresQuota();
+
+                        /// A result read from the query result cache is charged against the quota like the same `SELECT`
+                        /// executed without the cache. Only `SELECT` queries can use the cache, so a hit is a select query
+                        /// (and never an asynchronous insert, which charges the quota above). Since `quota` is set, the
+                        /// pipeline also charges the result rows and bytes and the execution time (see `setLimitsAndQuota`),
+                        /// and the quotas over profile events are charged at the end of the query.
+                        ///
+                        /// A hit reads no tables, so it is not charged `read_rows` and `read_bytes`. But a user who has
+                        /// exhausted them is rejected, as the same query executed without the cache would be on its first
+                        /// read, instead of being served cached results.
                         if (!quota_ignored)
-                            query_result_cache_hit_quota = context->getQuota();
-                        if (query_result_cache_hit_quota)
-                            query_result_cache_hit_quota->checkExceededProfileEvents(normalized_query_hash);
+                        {
+                            quota = context->getQuota();
+                            if (quota)
+                            {
+                                chargeQueryStartAgainstQuota(*quota, normalized_query_hash, QuotaType::QUERY_SELECTS);
+                                quota->checkExceededForQuery(normalized_query_hash, QuotaType::READ_ROWS);
+                                quota->checkExceededForQuery(normalized_query_hash, QuotaType::READ_BYTES);
+                            }
+                        }
 
                         /// Records `QueryCacheOnDiskHits` (for a hit on disk), `QueryCacheAgeSeconds`, and what reading the entry amounts
                         /// to (`QueryCacheReadRows`, `QueryCacheReadBytes`, `QueryCacheOnDiskReadBytes`).
@@ -3866,19 +3952,12 @@ static BlockIO executeQueryImpl(
                             || out_ast->as<ASTSelectWithUnionQuery>()
                             || is_executable_analyze;
 
-                        /// `usedForQuery` dispatches per quota: for `NORMALIZED_QUERY_HASH` keyed
-                        /// quotas it charges the per-hash intervals, otherwise the shared session
-                        /// intervals. So a single set of calls covers all key types.
+                        std::optional<QuotaType> query_kind;
                         if (charge_as_select)
-                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_SELECTS, 1);
+                            query_kind = QuotaType::QUERY_SELECTS;
                         else if (out_ast->as<ASTInsertQuery>())
-                            quota->usedForQuery(normalized_query_hash, QuotaType::QUERY_INSERTS, 1);
-                        quota->usedForQuery(normalized_query_hash, QuotaType::QUERIES, 1);
-                        quota->usedForQuery(normalized_query_hash, QuotaType::ERRORS, 0, /* check_exceeded = */ true);
-                        quota->checkExceededProfileEvents(normalized_query_hash);
-
-                        /// Track per-normalized-query-hash quota limits (works for all key types).
-                        quota->usedPerNormalizedHash(normalized_query_hash);
+                            query_kind = QuotaType::QUERY_INSERTS;
+                        chargeQueryStartAgainstQuota(*quota, normalized_query_hash, query_kind);
                     }
                 }
 
@@ -4068,7 +4147,7 @@ static BlockIO executeQueryImpl(
             /// The quotas over profile events are charged once per query, on whichever of its terminal paths
             /// (finish, exception, cancellation) it reaches first.
             auto quota_profile_events_charged = std::make_shared<std::atomic_bool>(false);
-            auto profile_events_quota = quota ? quota : query_result_cache_hit_quota;
+            auto profile_events_quota = quota;
             if (!profile_events_quota && quota_ignored && chargesExemptQueryProfileEvents(context->getProcessListElement()))
                 profile_events_quota = context->getQuota();
 
