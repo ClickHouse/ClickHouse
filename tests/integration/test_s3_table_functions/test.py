@@ -915,8 +915,7 @@ def test_lance_s3_explicit_credentials(started_cluster):
             FROM lanceS3(
                 'http://minio1:9001/root/data/lance/basic.lance',
                 access_key_id = {access_key:String},
-                secret_access_key = {secret_key:String},
-                region = 'us-east-1')
+                secret_access_key = {secret_key:String})
             ORDER BY id
             """,
             settings=lance_s3_query_parameters,
