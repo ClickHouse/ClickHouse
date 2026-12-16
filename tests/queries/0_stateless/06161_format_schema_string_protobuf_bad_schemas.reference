@@ -1,0 +1,15 @@
+unterminated message
+(CANNOT_PARSE_PROTOBUF_SCHEMA)
+recursive message
+(BAD_ARGUMENTS)
+mutually recursive messages
+(BAD_ARGUMENTS)
+import with a parent directory
+(CANNOT_PARSE_PROTOBUF_SCHEMA)
+import with an absolute path
+(CANNOT_PARSE_PROTOBUF_SCHEMA)
+deeply nested messages
+(CANNOT_PARSE_PROTOBUF_SCHEMA)
+a valid schema
+m	Tuple(x Int64)					
+x	Int64					
