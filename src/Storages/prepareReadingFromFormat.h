@@ -132,13 +132,17 @@ namespace DB
     /// Note: currently `supports_tuple_elements` just means ParquetV3BlockInputFormat; if in future
     /// we add support for other subcolumn types in ParquetV3BlockInputFormat, we can just rename
     /// this bool instead of adding another one.
+    ///
+    /// `defaults_for_omitted_fields` is the format setting of the reader: only with it the file columns
+    /// that the defaults of the requested columns read are read as well.
     ReadFromFormatInfo prepareReadingFromFormat(
         const Strings & requested_columns,
         const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context,
         bool supports_subset_of_columns,
         bool supports_tuple_elements = false,
-        const PrepareReadingFromFormatHiveParams & hive_parameters = {});
+        const PrepareReadingFromFormatHiveParams & hive_parameters = {},
+        bool defaults_for_omitted_fields = true);
 
     /// Returns columns_to_read from file.
     Names filterTupleColumnsToRead(NamesAndTypesList & requested_columns);

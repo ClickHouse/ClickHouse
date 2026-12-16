@@ -596,7 +596,7 @@ TEST(DeltaLakeAzureKernelHelper, EntrypointsRefuseRestrictedSessionWhateverTheSh
         expectAccessDenied([&] { return metadata->getTableStateSnapshot(restricted); });
         expectAccessDenied([&] { return metadata->buildStorageMetadataFromState(DeltaLake::TableStateSnapshot{}, restricted); });
         expectAccessDenied([&] { return metadata->iterate(nullptr, {}, 1000, nullptr, restricted); });
-        expectAccessDenied([&] { return metadata->prepareReadingFromFormat({}, nullptr, restricted, true, true); });
+        expectAccessDenied([&] { return metadata->prepareReadingFromFormat({}, nullptr, restricted, true, true, true); });
         expectAccessDenied([&]
         {
             return metadata->write(

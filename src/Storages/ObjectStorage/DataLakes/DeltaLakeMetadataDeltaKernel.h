@@ -55,7 +55,8 @@ public:
         const StorageSnapshotPtr & storage_snapshot,
         const ContextPtr & context,
         bool supports_subset_of_columns,
-        bool supports_tuple_elements) override;
+        bool supports_tuple_elements,
+        bool defaults_for_omitted_fields) override;
 
     bool operator ==(const IDataLakeMetadata &) const override;
 

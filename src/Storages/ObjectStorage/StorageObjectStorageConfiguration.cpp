@@ -142,9 +142,12 @@ ReadFromFormatInfo StorageObjectStorageConfiguration::prepareReadingFromFormat(
     bool supports_subset_of_columns,
     bool supports_tuple_elements,
     ContextPtr local_context,
-    const PrepareReadingFromFormatHiveParams & hive_parameters)
+    const PrepareReadingFromFormatHiveParams & hive_parameters,
+    bool defaults_for_omitted_fields)
 {
-    return DB::prepareReadingFromFormat(requested_columns, storage_snapshot, local_context, supports_subset_of_columns, supports_tuple_elements, hive_parameters);
+    return DB::prepareReadingFromFormat(
+        requested_columns, storage_snapshot, local_context, supports_subset_of_columns, supports_tuple_elements, hive_parameters,
+        defaults_for_omitted_fields);
 }
 
 std::optional<ColumnsDescription> StorageObjectStorageConfiguration::tryGetTableStructureFromMetadata(ContextPtr) const

@@ -621,7 +621,8 @@ private:
         bool supports_subset_of_columns,
         bool supports_tuple_elements,
         ContextPtr local_context,
-        const PrepareReadingFromFormatHiveParams &) override
+        const PrepareReadingFromFormatHiveParams &,
+        bool defaults_for_omitted_fields) override
     {
         assertLocalPathCorrect(object_storage, local_context);
         auto metadata = tryGetMetadata();
@@ -639,7 +640,8 @@ private:
             }
         }
         return metadata->prepareReadingFromFormat(
-            requested_columns, storage_snapshot, local_context, supports_subset_of_columns, supports_tuple_elements);
+            requested_columns, storage_snapshot, local_context, supports_subset_of_columns, supports_tuple_elements,
+            defaults_for_omitted_fields);
     }
 };
 

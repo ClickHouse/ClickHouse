@@ -204,7 +204,8 @@ public:
         bool supports_subset_of_columns,
         bool supports_tuple_elements,
         ContextPtr local_context,
-        const PrepareReadingFromFormatHiveParams & hive_parameters);
+        const PrepareReadingFromFormatHiveParams & hive_parameters,
+        bool defaults_for_omitted_fields);
 
     static String computeSchemaHash(const ColumnsDescription & columns);
     void setSchemaHash(const String & hash);

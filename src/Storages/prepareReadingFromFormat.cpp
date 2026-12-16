@@ -149,7 +149,8 @@ ReadFromFormatInfo prepareReadingFromFormat(
     const ContextPtr & context,
     bool supports_subset_of_columns,
     bool supports_tuple_elements,
-    const PrepareReadingFromFormatHiveParams & hive_parameters)
+    const PrepareReadingFromFormatHiveParams & hive_parameters,
+    bool defaults_for_omitted_fields)
 {
     const NamesAndTypesList & columns_in_data_file =
         hive_parameters.file_columns.empty() ? storage_snapshot->metadata->getColumns().getAllPhysical() : hive_parameters.file_columns;
@@ -189,9 +190,11 @@ ReadFromFormatInfo prepareReadingFromFormat(
     {
         const size_t num_requested_columns = info.requested_columns.size();
         /// The inputs of the defaults are read but not returned: `ExtractColumnsTransform` outputs `requested_columns`.
-        addFileColumnsReadByDefaults(
-            info.requested_columns, storage_snapshot->metadata->getColumns(), columns_in_data_file,
-            hive_parameters.hive_partition_columns_to_read_from_file_path_map);
+        /// Without defaults for omitted fields a value of an input could only fail rows that do not need it.
+        if (defaults_for_omitted_fields)
+            addFileColumnsReadByDefaults(
+                info.requested_columns, storage_snapshot->metadata->getColumns(), columns_in_data_file,
+                hive_parameters.hive_partition_columns_to_read_from_file_path_map);
 
         if (supports_tuple_elements)
         {
@@ -467,6 +470,25 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     /// expression and preserved for use further down the query pipeline).
     /// The row-level filter is not applied, see the comment for `ReadFromFormatInfo::prewhere_info`.
     new_info.format_header = SourceStepWithFilter::applyPrewhereActions(info.format_header, /*row_level_filter=*/ nullptr, prewhere_info);
+
+    /// Keep the inputs of the defaults: `AddingDefaultsTransform` evaluates them from the columns the format returns.
+    for (const auto & column : info.columns_description)
+    {
+        if (!column.default_desc.expression)
+            continue;
+        RequiredSourceColumnsVisitor::Data columns_context;
+        auto expression = column.default_desc.expression->clone();
+        RequiredSourceColumnsVisitor(columns_context).visit(expression);
+        for (const auto & input : columns_context.requiredColumns())
+        {
+            auto input_column = info.columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, input);
+            if (!input_column)
+                continue;
+            const auto name = input_column->getNameInStorage();
+            if (info.format_header.has(name) && !new_info.format_header.has(name))
+                new_info.format_header.insert(info.format_header.getByName(name));
+        }
+    }
 
     /// `requested_columns` can hold subcolumns (`n.null`) that the format reads through their whole column.
     Block requested_header;
@@ -1034,6 +1056,10 @@ std::optional<ReadFromFormatInfo> splitLazilyReadColumnsFromFormatInfo(ReadFromF
             }
         }
     }
+    /// The format reads an input subcolumn (`m.keys`) of a pinned default through its parent column.
+    for (const auto & name : names_in_default_expressions)
+        if (auto column = info.columns_description.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+            columns_to_keep_in_format_header.insert(column->getNameInStorage());
 
     /// Defer the physical columns that the format reads and nothing needs before the LIMIT.
     NameSet lazy_names;

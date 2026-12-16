@@ -24,5 +24,17 @@ SELECT next FROM file(currentDatabase() || '/external.parquet', Parquet, 'extern
 SELECT t.x, next FROM file(currentDatabase() || '/external.parquet', Parquet, 'external UInt32, t Tuple(x UInt32) DEFAULT tuple(0), next UInt32 DEFAULT t.x + 1');
 SELECT u.x FROM file(currentDatabase() || '/external.parquet', Parquet, 'external UInt32, u Tuple(x UInt32) DEFAULT tuple(external + 5)');
 
+-- Lazy materialization defers `m.values`, and the default reads `m.keys` on the main pass.
+INSERT INTO FUNCTION file(currentDatabase() || '/map.parquet', Parquet, 'm Map(String, UInt32)') SETTINGS engine_file_truncate_on_insert = 1 VALUES ({'a':1}), ({'a':1,'b':2}), ({'a':1,'b':2,'c':3});
+SELECT d, m.values FROM file(currentDatabase() || '/map.parquet', Parquet, 'm Map(String, UInt32), d UInt64 DEFAULT length(m.keys)') ORDER BY d DESC LIMIT 2 SETTINGS query_plan_optimize_lazy_materialization = 1, query_plan_optimize_lazy_materialization_for_file = 1;
+
+-- An explicit PREWHERE reads the input of the default.
+SELECT next FROM file(currentDatabase() || '/external.parquet', Parquet, 'external UInt32, next UInt32 DEFAULT external + 1') PREWHERE external = 1;
+
+-- Without defaults for omitted fields the inputs of the defaults are not read: here `x` does not parse.
+INSERT INTO FUNCTION file(currentDatabase() || '/off.jsonl', LineAsString, 's String') SETTINGS engine_file_truncate_on_insert = 1 VALUES ('{"d":7,"x":"bad"}'), ('{"x":4}');
+SELECT count(), sum(d) FROM file(currentDatabase() || '/off.jsonl', JSONEachRow, 'x UInt32, d UInt32 DEFAULT x + 1') SETTINGS input_format_defaults_for_omitted_fields = 0, input_format_allow_errors_num = 1;
+SELECT external FROM file(currentDatabase() || '/external.parquet', Parquet, 'external UInt32 DEFAULT zz + 1, zz UInt32') SETTINGS input_format_defaults_for_omitted_fields = 0, input_format_parquet_allow_missing_columns = 0;
+
 -- Only a virtual column is requested, so the smallest column `next` is read.
 SELECT _file FROM file(currentDatabase() || '/external.jsonl', JSONEachRow, 'next UInt8 DEFAULT id + 1, id UInt32 DEFAULT 5') SETTINGS optimize_count_from_files = 0;

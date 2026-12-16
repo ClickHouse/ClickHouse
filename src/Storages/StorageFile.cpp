@@ -3677,7 +3677,8 @@ void StorageFile::read(
         context,
         supportsSubsetOfColumns(context),
         /*supports_tuple_elements=*/ supports_prewhere,
-        PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()});
+        PrepareReadingFromFormatHiveParams {file_columns, hive_partition_columns_to_read_from_file_path.getNameToTypeMap()},
+        (format_settings ? *format_settings : getFormatSettings(context)).defaults_for_omitted_fields);
 
     if (query_info.prewhere_info)
         read_from_format_info = updateFormatPrewhereInfo(read_from_format_info, query_info.prewhere_info);

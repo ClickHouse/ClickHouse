@@ -39,6 +39,20 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
 }
 
+namespace
+{
+
+/// The bridge sends exactly the requested columns in `RowBinary`: no field is omitted, and the reader
+/// must not expect the columns that the defaults read.
+FormatSettings getBridgeFormatSettings(const ContextPtr & context)
+{
+    auto format_settings = getFormatSettings(context);
+    format_settings.defaults_for_omitted_fields = false;
+    return format_settings;
+}
+
+}
+
 
 StorageXDBC::StorageXDBC(
     const StorageID & table_id_,
@@ -54,7 +68,7 @@ StorageXDBC::StorageXDBC(
         context_,
         table_id_,
         IXDBCBridgeHelper::DEFAULT_FORMAT,
-        getFormatSettings(context_),
+        getBridgeFormatSettings(context_),
         columns_,
         constraints_,
         comment,
