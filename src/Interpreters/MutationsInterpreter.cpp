@@ -184,8 +184,7 @@ void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String &
     if (!user_id)
         return;
 
-    /// The access of the user, with the names resolved as a host resolves them: without the session and its temporary
-    /// tables, in the default database of the server.
+    /// Resolve names as a host does: without the session and its temporary tables, in the server's default database.
     auto analysis_context = Context::createCopy(context->getGlobalContext());
     analysis_context->makeQueryContext();
     analysis_context->setUser(
@@ -195,8 +194,6 @@ void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String &
     analysis_context->setSettings(context->getSettingsRef());
     analysis_context->setAnalyzingBackgroundExpressions(true);
 
-    /// As a host prepares the entry: `currentDatabase()` is the database of the session, the common table expressions
-    /// are expanded, then the names without a database get the database of the table.
     ASTPtr ast = mutation_ast->clone();
     AddDefaultDatabaseVisitor(context, context->getCurrentDatabase(), /*only_replace_current_database_function_=*/ true).visitDDL(ast);
     ExpandedASTBudget expansion_budget(context->getSettingsRef()[Setting::max_expanded_ast_elements], *ast);
