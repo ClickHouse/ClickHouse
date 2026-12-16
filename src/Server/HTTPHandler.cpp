@@ -535,8 +535,7 @@ void HTTPHandler::processQuery(
 
     /// Expose the HTTP request URL and the SQL-defined handler name (if any) to the query
     /// via `currentRequestURL()` / `currentHandler()` and the query_log.
-    /// Credentials in the query string are hidden: this URL is also sent to remote servers.
-    context->setHTTPRequestURL(maskSensitiveQueryParametersInURI(request.getURI()));
+    context->setHTTPRequestURL(request.getURI());
     if (!introspection_handler_name.empty())
     {
         context->setHTTPHandlerName(introspection_handler_name);

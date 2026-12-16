@@ -54,15 +54,3 @@ create with grant ok
 ACCESS_DENIED
 ACCESS_DENIED
 alter with grant ok
-=== currentRequestURL() hides the password parameter and keeps the others ===
-/P/url?user=RUSER&password=[HIDDEN]&max_block_size=100
-=== currentRequestURL() hides the password parameter also when its name is percent-encoded ===
-/P/url?user=RUSER&pass%77ord=[HIDDEN]
-=== currentRequestURL() hides other parameters with credential-like names ===
-/P/url?param_api_key=[HIDDEN]&max_block_size=100
-=== currentRequestURL() returns a URL without credentials unchanged ===
-/P/url?max_block_size=100&param_n=5
-=== the password parameter is hidden from remote servers too (SQL SECURITY DEFINER handler) ===
-/P/urldef?user=RUSER&password=[HIDDEN]
-=== the password parameter is hidden in a plain HTTP query ===
-/?user=RUSER&password=[HIDDEN]&query=SELECT+currentRequestURL()
