@@ -95,7 +95,7 @@ Then enter the host project in the **Shared VPC host project ID** field describe
 
 ## Customer-managed IAM on GCP {#customer-managed-iam-gcp}
 
-For organizations with advanced security requirements or strict compliance policies, you can create the service accounts and IAM grants of each BYOC infrastructure yourself, instead of having ClickHouse Cloud create them. ClickHouse Cloud then has no permission to change the IAM policy of your project.
+For organizations with advanced security requirements or strict compliance policies, you can create the service accounts and IAM grants of each BYOC infrastructure yourself, instead of having ClickHouse Cloud create them. ClickHouse Cloud then has no permission to change the IAM policy of your project, except the narrow binder grant described below.
 
 <Info>
 Customer-managed IAM on GCP is in private preview and is available for new BYOC infrastructures only. You cannot turn it on or off for an existing infrastructure. Contact ClickHouse Support to enable this capability for your organization before following the steps below.
@@ -109,9 +109,9 @@ With customer-managed IAM, you:
 - Pre-create the 7 service accounts of each BYOC infrastructure and their grants
 - Grant bucket access with IAM Conditions on a name prefix, instead of per-bucket IAM policies
 
-ClickHouse Cloud keeps one narrow IAM write: the `clickhouseWorkloadIdentityBinderRole` custom role, granted on 4 of your service accounts only. It lets ClickHouse Cloud add the Workload Identity members of the ClickHouse pods on those service accounts. A Workload Identity member names a Kubernetes service account in the GKE cluster of the infrastructure. This cluster does not exist when you apply the per-infra module. ClickHouse Cloud also adds a member for each new ClickHouse instance.
+ClickHouse Cloud keeps one narrow IAM write: the `clickhouseWorkloadIdentityBinderRole` custom role, granted on 4 of your service accounts only. It lets ClickHouse Cloud add the Workload Identity members of the ClickHouse pods on those service accounts. A Workload Identity member names a Kubernetes service account in the GKE cluster of the infrastructure. This cluster does not exist when you apply the per-infra module. ClickHouse Cloud also adds a member on `<spoken-name>-clickhouse` for each new ClickHouse instance.
 
-Do the steps in this order. Terraform does not enforce the order between the two modules.
+Do the steps in this order. The two modules are not linked: Terraform applies them in order only if you add `depends_on`, as in the example below.
 
 1. Apply the onboarding module with `include_iam_write_permissions = false`.
 2. Apply the per-infra module once for each infrastructure, before ClickHouse Cloud creates the infrastructure.
@@ -134,7 +134,7 @@ module "clickhouse_onboarding" {
 Set `include_iam_write_permissions = false` only on a project where every BYOC infrastructure uses customer-managed IAM. Infrastructures in default mode in the same project need the IAM write permissions. Without them, these infrastructures fail to reconcile. Use a new dedicated project instead.
 </Warning>
 
-With `false`, the module removes the service account, role and project IAM policy write permissions from `clickhouse-management`, and removes `storage.buckets.setIamPolicy`, `cloudkms.cryptoKeys.setIamPolicy` and `compute.subnetworks.setIamPolicy`. It also removes `iam.serviceAccounts.actAs` from `clickhouseCommonRole`. The per-infra module gives `clickhouse-management` this permission on the `<spoken-name>-gke-node` service account only. GKE node pools run as this service account.
+With `false`, the module removes the service account, role and project IAM policy write permissions from `clickhouse-management`. `clickhouseIamRole` keeps its ID and its binding, with read permissions only. The module also removes `storage.buckets.setIamPolicy`, `cloudkms.cryptoKeys.setIamPolicy` (only present when `include_tde_permissions = true`) and `compute.subnetworks.setIamPolicy` (only present when `include_vpc_write_permissions = true`). It also removes `iam.serviceAccounts.actAs` from `clickhouseCommonRole`. A change of the variable updates the roles in place. The per-infra module gives `clickhouse-management` this permission on the `<spoken-name>-gke-node` service account only. GKE node pools run as this service account.
 
 The module also defines four custom roles. They exist only when `include_iam_write_permissions = false`, and the per-infra module grants them:
 
@@ -143,9 +143,13 @@ The module also defines four custom roles. They exist only when `include_iam_wri
 - `clickhouseBucketReaderRole`
 - `clickhouseWorkloadIdentityBinderRole`
 
+If you set `include_iam_write_permissions` back to `true`, Terraform deletes the four roles. GCP does not let you create a role with the same ID again until up to 44 days after the delete request. See [Create and manage custom roles](https://cloud.google.com/iam/docs/creating-custom-roles).
+
 To use transparent data encryption (TDE), also set `include_tde_permissions = true` on the onboarding module. ClickHouse Cloud then creates the key ring and the default key encryption key of each infrastructure. The per-infra module creates the `<spoken-name>-tde-delegate` service account and its grants on that key.
 
-Replace `<version>` with a module version that supports customer-managed IAM. Older versions do not have `include_iam_write_permissions` or the per-infra module. Find the versions on the [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google). Use the same version for the onboarding module and the per-infra module.
+Customer-managed IAM requires a module version that includes `include_iam_write_permissions` and the per-infra module. Older versions do not have them. Replace `<version>` with that version or a later one. Use the same version for the onboarding module and the per-infra module.
+
+Both modules require Terraform 1.3 or later and the `hashicorp/google` provider `>= 6.38.0, < 8`.
 </Step>
 <Step title="Create the per-infrastructure service accounts" id="byo-iam-gcp-per-infra">
 Before each BYOC infrastructure is provisioned, create its service accounts and grants with the per-infra module. Use a GCP project that is dedicated to ClickHouse BYOC. Read the [constraints](#byo-iam-gcp-constraints) before you select a project.
@@ -167,30 +171,37 @@ module "clickhouse_per_infra_iam" {
 }
 ```
 
-When both modules are in one Terraform configuration, `depends_on` makes Terraform apply the onboarding module first. If you apply them separately, apply the onboarding module first.
+If you apply the two modules in separate Terraform configurations, apply the onboarding module first.
 
-The spoken name is the name of the infrastructure. It must have 2 to 17 characters: lowercase letters, digits and hyphens. It must start with a letter and must not end with a hyphen. Use the same value when you create the infrastructure in the ClickHouse Cloud console.
+ClickHouse gives you the spoken name of the infrastructure. It has 2 to 17 characters: lowercase letters, digits and hyphens. It starts with a letter and does not end with a hyphen. Create the infrastructure with the same spoken name.
+
+Set `region` to the GCP region of the infrastructure, as a lowercase region ID, for example `us-east1`. Do not set `environment`. Keep its default value, `production`.
 
 The module creates these service accounts:
 
 | Service account | Used by |
 |---|---|
 | `<spoken-name>-gke-node` | GKE nodes |
-| `<spoken-name>-dp-mgmt` | ClickHouse Cloud data plane management (buckets, GKE, load balancers) |
+| `<spoken-name>-dp-mgmt` | ClickHouse Cloud data plane management (buckets, GKE cluster access, load balancer status) |
 | `<spoken-name>-clickhouse` | ClickHouse server pods (data and backup buckets) |
 | `<spoken-name>-scraper` | Metrics collection |
 | `<spoken-name>-kmf` | Kube metric forwarder (autoscaling) |
 | `<spoken-name>-monitoring` | Thanos and Prometheus (the monitoring bucket of the infrastructure) |
 | `<spoken-name>-tde-delegate` | Transparent data encryption (TDE) |
 
-Each description contains a version stamp, `clickhouse-byo-iam-version=<n>`. Pre-flight validation checks that every service account exists and has a stamp at or above the version that ClickHouse Cloud requires. It also checks that the binder role is granted on the 4 service accounts.
+Each description contains a version stamp, `clickhouse-byo-iam-version=<n>`. Pre-flight validation checks these items:
+
+- `clickhouse-management` does not have the project IAM write permissions.
+- Every service account exists and has a stamp at or above the version that ClickHouse Cloud requires. If a stamp is too old, pre-flight validation fails.
+- The binder role is granted on the 4 service accounts to the expected ClickHouse identity.
+- `clickhouse-management` can act as `<spoken-name>-gke-node`.
 
 Restore from another infrastructure works with customer-managed IAM. To restore the backups of another infrastructure in the same project, add its spoken name to `restore_source_spoken_names`. The source infrastructure must also use customer-managed IAM. The module then gives the `<spoken-name>-clickhouse` service account read access to the buckets of the source infrastructure, with an IAM Condition on the prefix `ch_<source-spoken-name>_`. This prefix covers all regions of the source spoken name.
 </Step>
 <Step title="Create the BYOC infrastructure" id="byo-iam-gcp-create">
 Create the infrastructure with the same spoken name. ClickHouse Cloud observes your service accounts and does not create or delete them. It does not create per-infrastructure custom roles or IAM grants in your project, except the Workload Identity members described above.
 
-The data and backup buckets of the infrastructure have names in the format `ch_<spoken-name>_<region>_<purpose>_<random>`, where `<purpose>` is `data` or `backup`. The `bucket_prefix` output of the per-infra module shows the prefix, `ch_<spoken-name>_<region>_`. The module grants bucket access with IAM Conditions on this prefix, so ClickHouse Cloud does not need to set bucket IAM policies. The name of the monitoring bucket does not change.
+The data and backup buckets of the infrastructure have names in the format `ch_<spoken-name>_<region>_<purpose>_<random6>`, where `<purpose>` is `data` or `backup`. The `bucket_prefix` output of the per-infra module shows the prefix, `ch_<spoken-name>_<region>_`. The module grants bucket access with IAM Conditions on this prefix, so ClickHouse Cloud does not need to set bucket IAM policies. The name of the monitoring bucket does not change.
 </Step>
 <Step title="Keep the per-infrastructure service accounts up to date" id="byo-iam-gcp-keep-up-to-date">
 <Warning>
@@ -207,7 +218,7 @@ Customer-managed IAM on GCP is a best-effort control. It decreases the IAM permi
 
 GCP IAM can limit which roles a grant adds, but not which members it adds. Workload identities are the same in all GKE clusters of a project. Thus the GCP project is the trust boundary. All BYOC infrastructures and other workloads in one GCP project share this boundary:
 
-- The ClickHouse Cloud grants are at project level. The `clickhouse-management` service account and the `<spoken-name>-dp-mgmt` service account of each infrastructure get their roles on the project. Only the bucket and key grants of the per-infra module have IAM Conditions that limit them to one infrastructure. The other permissions apply to all resources of the same type in the project, for example all GKE clusters and all buckets.
+- Most ClickHouse Cloud grants are at project level. The `clickhouse-management` service account and the `<spoken-name>-dp-mgmt` service account of each infrastructure get their main roles on the project. The bucket and key grants have IAM Conditions that limit them to one infrastructure or to the monitoring buckets. The grants on service accounts, for example the binder grant, apply to one service account only. The other permissions apply to all resources of the same type in the project, for example all GKE clusters and all buckets.
 - Workload Identity Federation for GKE uses one workload identity pool for each project, `<project-id>.svc.id.goog`. IAM identifies a Kubernetes service account by its namespace and name, not by its cluster. GCP calls this [identity sameness](https://cloud.google.com/kubernetes-engine/docs/concepts/workload-identity#identity_sameness).
 - ClickHouse Cloud uses fixed namespace and Kubernetes service account names for its system workloads in each BYOC cluster. A workload in a different GKE cluster of the same project, with the same namespace and service account name, gets the same Google Cloud access.
 
@@ -237,7 +248,7 @@ If you need more hardening, or a security review of your BYOC project, contact C
 
 ### Terminate an infrastructure {#byo-iam-gcp-terminate}
 
-Terminate the infrastructure in ClickHouse Cloud first. When termination is complete, run `terraform destroy` on the per-infra module of that infrastructure. If you destroy the module first, ClickHouse Cloud cannot clean up the buckets and the GKE cluster.
+Terminate the infrastructure in ClickHouse Cloud first. When termination is complete, run `terraform destroy` on the per-infra module of that infrastructure. If you destroy the module first, ClickHouse Cloud cannot fully clean up the infrastructure, for example its data and backup buckets. ClickHouse Cloud never deletes the service accounts that you create.
 
 ### Optional hardening {#byo-iam-gcp-hardening}
 
