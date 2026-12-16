@@ -1,4 +1,9 @@
 #!/usr/bin/env bash
+# Tags: no-sanitizers
+# The test needs a default nested deeper than the built-in parser depth of 1000. `checkStackSize` allows a thread to use
+# only half of its stack under ASan and 5 % under TSan, and the analyzer (or under TSan, already the parser) needs more
+# than that to process an expression of such depth. Every construct tried costs about the same stack per level of the
+# parser in the ASan build (a chain of functions, nested arrays of literals): it fits at most about 800 levels.
 
 # A frozen default (see `freeze_column_defaults_on_alter`) is recorded as SQL text in the parts that do not store the
 # column, and it is parsed again with the built-in limits of the parser when such a part is loaded and read. A default
@@ -9,11 +14,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# About five levels of the parser per addition (the parentheses are kept when the default is formatted): deeper than
-# the built-in limit of 1000, while the depth of the AST stays small enough for the analyzer to resolve it within the
-# stack of the sanitizer builds.
-DEEP_EXPRESSION=1
-for _ in $(seq 210); do DEEP_EXPRESSION="($DEEP_EXPRESSION) + 1"; done
+# About one level of the parser per nested array: deeper than the built-in limit of 1000. A nested array of literals is
+# a single literal in the AST, which keeps the AST shallow.
+DEEP_ARRAY=1
+for _ in $(seq 1100); do DEEP_ARRAY="[$DEEP_ARRAY]"; done
+DEEP_EXPRESSION="length($DEEP_ARRAY)"
 
 # A default that fits the built-in limit is frozen as usual.
 SHALLOW_EXPRESSION=1
