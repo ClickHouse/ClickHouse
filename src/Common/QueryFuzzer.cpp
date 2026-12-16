@@ -8429,11 +8429,21 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
                 auto & stream = table_expr->stream_settings->as<ASTStreamSettings &>();
                 if (fuzz_rand() % 10 == 0)
                 {
-                    /// Toggle between bare STREAM and STREAM CURSOR, or regenerate the cursor
-                    if (stream.cursor && fuzz_rand() % 2 == 0)
+                    /// Toggle between bare STREAM, STREAM TAIL and STREAM CURSOR, or regenerate the cursor
+                    if (fuzz_rand() % 4 == 0)
+                    {
+                        stream.setTail(!stream.tail);
                         stream.cursor.reset();
+                    }
+                    else if (stream.cursor && fuzz_rand() % 2 == 0)
+                    {
+                        stream.cursor.reset();
+                    }
                     else
+                    {
+                        stream.setTail(false);
                         stream.setCursor(buildCursorTree(make_random_cursor()));
+                    }
                 }
                 /// BOUNDED stops after the first snapshot, so setting it is cheap. Clearing it
                 /// turns the read into a tail that only ends at `max_execution_time`, so it is rare.
