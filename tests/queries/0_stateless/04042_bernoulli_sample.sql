@@ -101,6 +101,8 @@ SELECT count() FROM t_bernoulli SAMPLE 1e-17 SETTINGS bernoulli_sample_seed = 42
 SELECT 'multi-part table';
 DROP TABLE IF EXISTS t_bernoulli_multi;
 CREATE TABLE t_bernoulli_multi (x UInt64) ENGINE = MergeTree ORDER BY x;
+-- The sample of a part depends on its layout, so keep the three parts unmerged until the last read.
+SYSTEM STOP MERGES t_bernoulli_multi;
 INSERT INTO t_bernoulli_multi SELECT number FROM numbers(50000);
 INSERT INTO t_bernoulli_multi SELECT number + 50000 FROM numbers(50000);
 INSERT INTO t_bernoulli_multi SELECT number + 100000 FROM numbers(50000);
