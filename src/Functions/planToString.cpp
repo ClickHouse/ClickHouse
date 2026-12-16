@@ -744,15 +744,15 @@ void renderDocument(const Poco::JSON::Object & document, WriteBuffer & out)
     PlanRenderer(document, out).render();
 }
 
-/** planToASCII(query_plan) - renders the `query_plan` column of `system.query_log` as the text tree
+/** planToString(query_plan) - renders the `query_plan` column of `system.query_log` as the text tree
   * that `EXPLAIN ANALYZE` prints. Best effort: it shows what the document holds, so the query
   * summary header, which needs values that are not in the plan, is not printed.
   */
-class FunctionPlanToASCII final : public IFunction
+class FunctionPlanToString final : public IFunction
 {
 public:
-    static constexpr auto name = "planToASCII";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionPlanToASCII>(); }
+    static constexpr auto name = "planToString";
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionPlanToString>(); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
@@ -859,7 +859,7 @@ private:
 
 }
 
-REGISTER_FUNCTION(PlanToASCII)
+REGISTER_FUNCTION(PlanToString)
 {
     FunctionDocumentation::Description description = R"(
 Renders a query plan, as written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) when the [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) setting is enabled, as the text tree that `EXPLAIN ANALYZE` prints.
@@ -868,7 +868,7 @@ The rendering is best effort: it shows the steps, their details, indexes, projec
 
 An empty plan, such as the one of a `QueryStart` row, renders as an empty string. A plan that could not be logged renders as `Error: ` followed by the reason, and so does a plan of a version that this server does not read, so that one such row does not fail a query over many rows.
     )";
-    FunctionDocumentation::Syntax syntax = "planToASCII(query_plan)";
+    FunctionDocumentation::Syntax syntax = "planToString(query_plan)";
     FunctionDocumentation::Arguments arguments = {
         {"query_plan", "The query plan as JSON, as stored in the `query_plan` column of `system.query_log`.", {"JSON", "String"}}
     };
@@ -880,7 +880,7 @@ An empty plan, such as the one of a `QueryStart` row, renders as an empty string
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan::String != '{}'
 ORDER BY event_time_microseconds DESC
@@ -919,7 +919,7 @@ Expression ((Project names + Projection))
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionPlanToASCII>(documentation);
+    factory.registerFunction<FunctionPlanToString>(documentation);
 }
 
 }
