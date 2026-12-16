@@ -59,6 +59,8 @@ SELECT seriesDecomposeSTL([10.1, 20.45, 40.34, 10.1, 20.45, 40.34, 10.1, 20.45, 
 Introduced in: v24.2.0
 
 Detects outliers in series data using [Tukey Fences](https://en.wikipedia.org/wiki/Outlier#Tukey%27s_fences).
+
+`NaN` values are ignored when the quartiles are computed, and their score is `NaN`. The series needs at least four elements. If it has fewer than four non-`NaN` values, every score is `NaN`.
     
 
 **Syntax**

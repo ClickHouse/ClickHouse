@@ -541,6 +541,21 @@ def test_session_temp_tables():
     assert query("SELECT * FROM my_temp_table", session_id=session_a) == "10\n"
 
 
+def test_session_execute_as():
+    query("CREATE USER OR REPLACE ea_gw IDENTIFIED BY 'qwe123'")
+    query("CREATE USER OR REPLACE ea_t")
+    query("GRANT IMPERSONATE ON ea_t TO ea_gw")
+    try:
+        auth = {"user_name": "ea_gw", "password": "qwe123"}
+        session = "session execute as"
+        query("EXECUTE AS ea_t", session_id=session, **auth)
+        assert query("SELECT currentUser()", session_id=session, **auth) == "ea_t\n"
+        other = "session without execute as"
+        assert query("SELECT currentUser()", session_id=other, **auth) == "ea_gw\n"
+    finally:
+        query("DROP USER IF EXISTS ea_gw, ea_t")
+
+
 def test_no_session():
     e = query_and_get_error("SET custom_x=1")
     assert "There is no session" in e.display_text

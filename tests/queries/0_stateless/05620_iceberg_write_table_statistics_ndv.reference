@@ -2,7 +2,13 @@ two inserts union their sketches
 id:1 s:150/150 d:75/75 n:30/30 dec:300/300 ts:600/600 f:750/750 b:2/2
 an insert with the setting off writes no statistics
 no statistics
-nor does the next insert, whose parent has rows but no sketches
+an insert and an update on a parent with rows but no sketches sketch nothing
+commits that sketched: 0
+no statistics
+after TRUNCATE, an insert writes the sketches of its rows
+id:1000/1000 s:5/5 d:3/3 n:1/1 dec:10/10 ts:20/20 f:25/25 b:2/2
+a malformed statistics entry lets an insert and an update commit without statistics
+2000	1
 no statistics
 a parent blob kept from an earlier snapshot is not unioned
 id:2000/2000
@@ -36,6 +42,8 @@ a parent blob that the statistics entry does not list is not unioned
 id:2000/2000
 array, tuple and map columns get no sketch, the primitive columns beside them do
 id:2000/2000 s:20/20
+an ORC insert sketches the stored timestamps: ORC stores the ones between -1 and 0 seconds as the epoch
+id:5/5 ts:2/2
 expire_snapshots removes the statistics of the expired snapshots
 deleted_statistics_files_count	2
 statistics entries: 1

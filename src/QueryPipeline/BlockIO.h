@@ -3,7 +3,6 @@
 #include <functional>
 #include <Common/QueryScope.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <IO/Progress.h>
 
@@ -16,7 +15,6 @@ class ProcessListEntry;
 struct QueryPipelineFinalizedInfo
 {
     std::optional<ResultProgress> result_progress;
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos;
     /// See `BlockIO::result_progress_reported`.
     bool result_progress_reported = false;
 };

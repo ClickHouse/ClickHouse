@@ -289,9 +289,9 @@ private:
         }
 
         if (has_float64 && !always_float32)
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
 
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override

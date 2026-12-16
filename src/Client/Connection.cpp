@@ -79,6 +79,11 @@ namespace ProfileEvents
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
+}
+
 namespace FailPoints
 {
     extern const char receive_timeout_on_table_status_response[];
@@ -87,6 +92,7 @@ namespace FailPoints
 
 namespace ErrorCodes
 {
+    extern const int ACCESS_DENIED;
     extern const int AUTHENTICATION_FAILED;
     extern const int NETWORK_ERROR;
     extern const int SOCKET_TIMEOUT;
@@ -1068,6 +1074,14 @@ void Connection::reconnectIfNeededImpl(const ConnectionTimeouts & timeouts, bool
     connect(timeouts);
 }
 
+void Connection::checkCanSendOverClusterSecret(const ClientInfo & client_info)
+{
+    if (client_info.is_restricted_replay && client_info.initial_user.empty())
+        throw Exception(ErrorCodes::ACCESS_DENIED,
+            "A query replayed without its user (`ON CLUSTER`, a `Replicated` database, `BACKUP` or `RESTORE` `ON CLUSTER`) "
+            "cannot be sent over the interserver secret of a cluster: it would run with full access on the receiving server");
+}
+
 void Connection::sendQuery(
     const ConnectionTimeouts & timeouts,
     const String & query,
@@ -1111,6 +1125,7 @@ void Connection::sendQuery(
     socket->setSendTimeout(timeouts.send_timeout);
 
     compression_codec = chooseNetworkCompressionCodec(settings);
+    allow_gated_codecs_in_received_data = settings && (*settings)[Setting::allow_experimental_codecs_in_received_data];
 
     query_id = query_id_;
 
@@ -1135,6 +1150,9 @@ void Connection::sendQuery(
             "from the authenticated user '{}'.",
             client_info->initial_user, client_info->current_user);
     }
+
+    if (!cluster_secret.empty() && client_info)
+        checkCanSendOverClusterSecret(*client_info);
 
     writeVarUInt(Protocol::Client::Query, *out);
     writeStringBinary(query_id, *out);
@@ -1328,6 +1346,23 @@ void Connection::sendCancel()
     writeVarUInt(Protocol::Client::Cancel, *out);
     out->finishChunk();
     out->next();
+}
+
+void Connection::sendCancelNoWait()
+{
+    if (!out || !socket)
+        return;
+
+    if (!socket->poll(0, Poco::Net::Socket::SELECT_WRITE))
+    {
+        LOG_DEBUG(log_wrapper.get(), "Did not send Cancel to {}: the socket is not writable", getDescription());
+        return;
+    }
+
+    /// A few bytes written to a writable socket do not wait.
+    out->setAsyncCallback({});
+    SCOPE_EXIT(out->setAsyncCallback(async_callback));
+    sendCancel();
 }
 
 
@@ -1808,8 +1843,14 @@ void Connection::initMaybeCompressedInput()
     if (!maybe_compressed_in)
     {
         if (compression == Protocol::Compression::Enable)
+        {
             // Different codecs in this case are the default (e.g. LZ4) and codec NONE to skip compression in case of ColumnBLOB.
-            maybe_compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
+            auto compressed_in = std::make_shared<CompressedReadBuffer>(*in, /*allow_different_codec=*/true);
+            /// A server sends only generally available codecs, see `chooseNetworkCompressionCodec`.
+            if (!allow_gated_codecs_in_received_data)
+                compressed_in->refuseGatedCodecs();
+            maybe_compressed_in = std::move(compressed_in);
+        }
         else
             maybe_compressed_in = in;
     }

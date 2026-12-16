@@ -498,6 +498,12 @@ MergeTreeIndexPtr minmaxIndexCreator(
     return std::make_shared<MergeTreeIndexMinMax>(std::move(metadata_snapshot), index);
 }
 
+MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams()
+{
+    /// Format changed `.idx` (v1) -> `.idx2` (v2); a part may hold either.
+    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx2"}, {MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
+}
+
 void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & /*settings*/)
 {
     if (is_stored_definition)

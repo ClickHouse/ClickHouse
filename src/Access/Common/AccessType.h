@@ -48,6 +48,7 @@ enum class Source : uint8_t
     M(ELASTICSEARCH, "Elasticsearch") \
     M(DISK, "Disk") \
     M(MSSQL, "") \
+    M(ORACLE, "Oracle") \
 
 #define DECLARE_ACCESS_TYPE_OBJECTS_ENUM_CONST(name, aliases) name,
 
@@ -231,6 +232,7 @@ enum class AccessType : uint16_t
     M(ALTER_DATABASE_SETTINGS, "ALTER DATABASE SETTING, ALTER MODIFY DATABASE SETTING, MODIFY DATABASE SETTING", DATABASE, ALTER_DATABASE) /* allows to execute ALTER MODIFY SETTING */\
     M(ALTER_NAMED_COLLECTION, "", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) /* allows to execute ALTER NAMED COLLECTION */\
     M(ALTER_HANDLER, "", GLOBAL, HANDLER_ADMIN) /* allows to execute ALTER HANDLER */\
+    M(ALTER_ICEBERG_WAREHOUSE, "", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to replace the credential of a warehouse of the Iceberg REST catalog */\
     \
     M(ALTER_TABLE, "", GROUP, ALTER) \
     M(ALTER_DATABASE, "", GROUP, ALTER) \
@@ -259,6 +261,7 @@ enum class AccessType : uint16_t
     M(CREATE_RESOURCE, "", GLOBAL, ALL) /* allows to execute CREATE RESOURCE */ \
     M(CREATE_NAMED_COLLECTION, "", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) /* allows to execute CREATE NAMED COLLECTION */ \
     M(CREATE_HANDLER, "", GLOBAL, HANDLER_ADMIN) /* allows to execute CREATE HANDLER */ \
+    M(CREATE_ICEBERG_WAREHOUSE, "", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to execute CREATE ICEBERG WAREHOUSE */ \
     M(CREATE, "", GROUP, ALL) /* allows to execute {CREATE|ATTACH} */ \
     \
     M(DROP_DATABASE, "", DATABASE, DROP) /* allows to execute {DROP|DETACH|TRUNCATE} DATABASE */\
@@ -271,6 +274,7 @@ enum class AccessType : uint16_t
     M(DROP_RESOURCE, "", GLOBAL, ALL) /* allows to execute DROP RESOURCE */\
     M(DROP_NAMED_COLLECTION, "", NAMED_COLLECTION, NAMED_COLLECTION_ADMIN) /* allows to execute DROP NAMED COLLECTION */\
     M(DROP_HANDLER, "", GLOBAL, HANDLER_ADMIN) /* allows to execute DROP HANDLER */\
+    M(DROP_ICEBERG_WAREHOUSE, "", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to execute DROP ICEBERG WAREHOUSE */\
     M(DROP, "", GROUP, ALL) /* allows to execute {DROP|DETACH} */\
     \
     M(UNDROP_TABLE, "", TABLE, ALL) /* allows to execute {UNDROP} TABLE */\
@@ -323,6 +327,8 @@ enum class AccessType : uint16_t
     M(NAMED_COLLECTION_ADMIN, "NAMED COLLECTION CONTROL", NAMED_COLLECTION, ALL) \
     M(SHOW_HANDLERS, "SHOW HANDLER", GLOBAL, HANDLER_ADMIN) /* allows to see SQL-defined HTTP handlers in system.handlers */\
     M(HANDLER_ADMIN, "", GROUP, ALL) /* allows to create, alter, drop and see SQL-defined HTTP handlers */\
+    M(SHOW_ICEBERG_WAREHOUSES, "SHOW ICEBERG WAREHOUSE", GLOBAL, ICEBERG_WAREHOUSE_ADMIN) /* allows to see warehouses of the Iceberg REST catalog */\
+    M(ICEBERG_WAREHOUSE_ADMIN, "", GROUP, ALL) /* allows to create, alter, drop and see warehouses of the Iceberg REST catalog */\
     M(SHOW_CONNECTIONS, "SHOW CONNECTION", GLOBAL, ALL) /* lets a user see the connections of all users in system.connections */\
     M(SET_DEFINER, "", DEFINER, ALL) \
     \
@@ -350,6 +356,7 @@ enum class AccessType : uint16_t
     M(SYSTEM_DROP_TEXT_INDEX_CACHES, "SYSTEM CLEAR TEXT INDEX CACHES, SYSTEM DROP TEXT INDEX CACHES, DROP TEXT INDEX CACHES", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_MMAP_CACHE, "SYSTEM CLEAR MMAP CACHE, SYSTEM DROP MMAP, DROP MMAP CACHE, DROP MMAP", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_QUERY_CONDITION_CACHE, "SYSTEM CLEAR QUERY CONDITION CACHE, SYSTEM DROP QUERY CONDITION, DROP QUERY CONDITION CACHE, DROP QUERY CONDITION", GLOBAL, SYSTEM_DROP_CACHE) \
+    M(SYSTEM_DROP_AI_CALL_RESULT_CACHE, "SYSTEM CLEAR AI CALL RESULT CACHE, SYSTEM DROP AI CALL RESULT, DROP AI CALL RESULT CACHE, DROP AI CALL RESULT", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_ENCRYPTION_HEADERS_CACHE, "SYSTEM CLEAR ENCRYPTION HEADERS CACHE, SYSTEM DROP ENCRYPTION HEADERS, DROP ENCRYPTION HEADERS CACHE, DROP ENCRYPTION HEADERS", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_QUERY_CACHE, "SYSTEM CLEAR QUERY CACHE, SYSTEM DROP QUERY, DROP QUERY CACHE, DROP QUERY", GLOBAL, SYSTEM_DROP_CACHE) \
     M(SYSTEM_DROP_COMPILED_EXPRESSION_CACHE, "SYSTEM CLEAR COMPILED EXPRESSION CACHE, SYSTEM DROP COMPILED EXPRESSION, DROP COMPILED EXPRESSION CACHE, DROP COMPILED EXPRESSIONS", GLOBAL, SYSTEM_DROP_CACHE) \
@@ -426,6 +433,7 @@ enum class AccessType : uint16_t
     \
     M(dictGet, "dictHas, dictGetHierarchy, dictGetRoot, dictGetChildren, dictGetDescendants, dictIsIn", DICTIONARY, ALL) /* allows to execute functions dictGet(), dictHas(), dictGetHierarchy(), dictGetRoot(), dictGetChildren(), dictGetDescendants(), dictIsIn() */\
     M(displaySecretsInShowAndSelect, "", GLOBAL, ALL) /* allows to show plaintext secrets in SELECT and SHOW queries. display_secrets_in_show_and_select format and server settings must be turned on */\
+    M(INHERIT_TABLE_SECRETS, "", TABLE, ALL) /* allows to execute CREATE TABLE ... AS a table which has secrets in its definition; the new table uses the secrets, though SHOW CREATE TABLE does not show them. It is checked if access_control_improvements.inherit_table_secrets_requires_grant is turned on */\
     \
     M(addressToLine, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLine() */\
     M(addressToLineWithInlines, "", GLOBAL, INTROSPECTION) /* allows to execute function addressToLineWithInlines() */\
@@ -463,6 +471,7 @@ enum class AccessType : uint16_t
     M(ELASTICSEARCH, "", GLOBAL, ALL) \
     M(DISK, "", GLOBAL, ALL) \
     M(MSSQL, "", GLOBAL, ALL) \
+    M(ORACLE, "", GLOBAL, ALL) \
     M(SOURCES, "", GLOBAL, ALL) \
     \
     /* AI functions */ \

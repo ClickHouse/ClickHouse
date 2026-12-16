@@ -199,9 +199,20 @@ def check_xmllint(file_paths):
     return proc.stdout.strip() or proc.stderr.strip()
 
 
+# A test runs for at most 10 minutes: looking further back in a system log only reads more rows.
+LOG_WINDOW_RE = re.compile(
+    r"\bevent_time\s*>=?\s*now\(\)\s*-\s*"
+    r"(?:interval\s*'?(\d+)'?\s*(second|minute|hour|day|week|month)s?\b|(\d+)\b(?!\s*[*/]))",
+    re.IGNORECASE,
+)
+LOG_WINDOW_UNIT_SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800, "month": 2592000}
+MAX_LOG_WINDOW_SECONDS = 600
+
+
 def check_functional_test_cases(files):
     """
     Queries with event_date should have yesterday() not today()
+    Queries with event_time should not look back more than 10 minutes
     NOTE: it is not that accurate, but at least something.
     """
 
@@ -225,6 +236,14 @@ def check_functional_test_cases(files):
                 errors.append(
                     f"event_date should be filtered using >=yesterday() in {test_case} (to avoid flakiness)"
                 )
+
+            for match in LOG_WINDOW_RE.finditer(file_content):
+                amount, unit, seconds = match.groups()
+                window = int(seconds) if seconds else int(amount) * LOG_WINDOW_UNIT_SECONDS[unit.lower()]
+                if window > MAX_LOG_WINDOW_SECONDS:
+                    errors.append(
+                        f"{test_case} filters event_time over more than 10 minutes ('{match.group(0)}'): tests take at most 10 minutes"
+                    )
 
             if "0_stateless" in test_case:
                 name = os.path.basename(test_case)

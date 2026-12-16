@@ -26,13 +26,13 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/MemoryReadWriteBuffer.h>
 #include <IO/copyData.h>
 
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Formats/Impl/NullFormat.h>
@@ -86,7 +86,6 @@
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
@@ -99,6 +98,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/reattachRandomTables.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/QueryMetadataCache.h>
@@ -224,6 +224,8 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 output_format_compression_level;
+    extern const SettingsMaxThreads max_generic_compression_threads;
+    extern const SettingsSnappyMode snappy_mode;
     extern const SettingsString polyglot_dialect;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
@@ -781,12 +783,6 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// opted in to caching via explicit SETTINGS use_query_cache = true even when the outer query doesn't use the cache.
     query_pipeline.finalizeWriteInQueryResultCache();
 
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = query_pipeline.getProcessorsProfileLogInfo();
-
-    /// The pipeline is reset below, so its dump can only be logged here.
-    if (!processors_profile_infos.empty())
-        logProcessorsPipeline(context, query_pipeline.getProcessors());
-
     std::optional<ResultProgress> result_progress;
     if (pulling_pipeline)
     {
@@ -805,9 +801,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// Update performance counters before logging to query_log
     CurrentThread::finalizePerformanceCounters();
 
-    return QueryPipelineFinalizedInfo{
-        .result_progress = std::move(result_progress),
-        .processors_profile_infos = std::move(processors_profile_infos)};
+    return QueryPipelineFinalizedInfo{.result_progress = std::move(result_progress)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -1193,9 +1187,6 @@ static void logQueryFinishImpl(
         }
         query_span->finish(time);
     }
-
-    if (!query_pipeline_finalized_info.processors_profile_infos.empty())
-        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos);
 }
 
 void logQueryFinish(
@@ -3249,6 +3240,15 @@ static BlockIO executeQueryImpl(
             }
 
             const auto client_interface = context->getClientInfo().interface;
+
+            if (client_interface == ClientInfo::Interface::HTTP
+                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+            {
+                const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
+                if (query_with_output && query_with_output->out_file)
+                    context->setSetting("framing_output_format", String("None"));
+            }
+
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
 
             /// The query itself may contain `SETTINGS run_query_in_background = 1`.
@@ -3414,6 +3414,10 @@ static BlockIO executeQueryImpl(
             process_list_entry = context->getProcessList().insert(query_for_logging, normalized_query_hash, out_ast.get(), context, start_watch.getStart(), internal);
             context->setProcessListElement(process_list_entry->getQueryStatus());
         }
+
+        /// For testing. Must be done before the query obtains any storage, otherwise `DETACH ... SYNC` would wait for it.
+        if (!internal && !flags.background && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+            reattachRandomTablesInCurrentDatabase(context);
 
         /// Load external tables if they were provided
         context->initializeExternalTablesIfSet();
@@ -4030,7 +4034,7 @@ static BlockIO executeQueryImpl(
             };
 
             auto exception_callback =
-                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & query_pipeline) mutable
+                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & /*query_pipeline*/) mutable
             {
                 if (implicit_tcl_executor->transactionRunning())
                 {
@@ -4052,22 +4056,6 @@ static BlockIO executeQueryImpl(
                 logQueryException(elem, context, start_watch, out_ast, query_span, internal, log_as_internal, log_error,
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
                         && !quota_profile_events_charged->exchange(true));
-
-                if (query_pipeline.initialized())
-                {
-                    /// The query may have failed with MEMORY_LIMIT_EXCEEDED, try to preserve original exception
-                    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
-                    try
-                    {
-                        logProcessorProfile(context, query_pipeline, elem.exception_code, elem.exception);
-                    }
-                    catch (...)
-                    {
-                        /// The message string and the logger are created before tryLogCurrentException takes its own lock
-                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
-                        tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
-                    }
-                }
             };
 
             res.finalize_query_pipeline = std::move(finish_callback_finalize_pipeline);
@@ -4135,6 +4123,16 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
         return format_override;
     if (ast_query_with_output && ast_query_with_output->format_ast != nullptr)
         return getIdentifierName(ast_query_with_output->format_ast);
+    /// HTTP only: a native client writes its `INTO OUTFILE` itself, in a format it may still change (`\G`).
+    /// For `stdin`, `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
+    if (ast_query_with_output && ast_query_with_output->out_file
+        && context->getClientInfo().interface == ClientInfo::Interface::HTTP)
+    {
+        const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+        if (out_file != "stdin")
+            if (auto format_from_file_name = FormatFactory::instance().tryGetFormatFromFileName(out_file))
+                return *format_from_file_name;
+    }
     return context->getDefaultFormat();
 }
 
@@ -4324,6 +4322,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         {
             fuzz_session_context = Context::createCopy(context);
             fuzz_session_context->makeSessionContext();
+            /// Like a real session context, it has no query context: the copied one leads to the seed query's session.
+            fuzz_session_context->setQueryContext({});
             /// Reset the transaction (if any) on the fuzz session context to isolate
             /// fuzzed queries from the caller's transaction state. The transaction pointer
             /// was copied as a shared_ptr in the copy constructor (see `InterpreterTransactionControlQuery::executeBegin`
@@ -4626,6 +4626,27 @@ std::pair<ASTPtr, BlockIO> executeQuery(
 namespace
 {
 
+/// Forwards into a buffer it does not own and, unlike the compression buffers, never finalizes or cancels it.
+class ForwardingWriteBuffer final : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    explicit ForwardingWriteBuffer(WriteBuffer & out_) : out(out_) {}
+
+private:
+    void nextImpl() override { out.write(working_buffer.begin(), offset()); }
+
+    WriteBuffer & out;
+};
+
+/// The content type of some formats depends on the settings: for example, `JSONEachRow` is a JSON document
+/// with `output_format_json_array_of_rows`, and `Chart` is either text or an image.
+String getContentTypeOfOutputFormat(
+    const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & output_format_settings)
+{
+    return FormatFactory::instance().getContentType(
+        format_name, output_format_settings ? *output_format_settings : getFormatSettings(context));
+}
+
 /// Framing formats (see IFramingFormat.h) multiplex data, totals, extremes, progress, logs,
 /// and profile events packets in a single output stream. They are currently implemented
 /// for the HTTP protocol only and are ignored for other interfaces.
@@ -4647,13 +4668,14 @@ namespace
 /// `checkIfOutputFormatMayProduceRawBytes`.
 bool outputFormatProducesText(
     const String & format_name,
-    const std::optional<FormatSettings> & output_format_settings,
     const FormatSettings & format_settings,
     const Block & header)
 {
     if (FormatFactory::instance().checkIfOutputFormatMayProduceRawBytes(format_name, format_settings, header))
         return false;
-    const String content_type = FormatFactory::instance().getContentType(format_name, output_format_settings);
+    /// The content type of the settings of the query, the same as in the headers of the response:
+    /// the `Chart` format is text with `chart_output = 'unicode'`, and it is an image without the settings.
+    const String content_type = FormatFactory::instance().getContentType(format_name, format_settings);
     return content_type.starts_with("text/") || content_type.contains("charset=");
 }
 
@@ -4685,7 +4707,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
     /// (for example a mistyped `default_format` on an `INSERT`, which formats no output).
     if (!carries_no_payload)
     {
-        binary_payload = !outputFormatProducesText(format_name, output_format_settings, format_settings, header);
+        binary_payload = !outputFormatProducesText(format_name, format_settings, header);
     }
 
     auto framing = createFramingFormat(
@@ -5040,6 +5062,9 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    /// Declared before the pipeline and the output format that write into it, so it outlives them.
+    std::unique_ptr<WriteBuffer> out_file_buf;
+    WriteBuffer * out_file_forwarding_buf = nullptr;
     BlockIO streams;
     String format_name;
     OutputFormatPtr output_format;
@@ -5108,7 +5133,7 @@ void executeQuery(
                     /// Force an update of the headers before we start writing
                     result_details.content_type = framing
                         ? framing->getContentType()
-                        : FormatFactory::instance().getContentType(format_name, output_format_settings);
+                        : getContentTypeOfOutputFormat(format_name, context, output_format_settings);
                     result_details.framed = framing != nullptr;
                     result_details.format = format_name;
 
@@ -5300,7 +5325,44 @@ void executeQuery(
 
             WriteBuffer * out_buf = &ostr;
             if (ast_query_with_output && ast_query_with_output->out_file)
-                throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+            {
+                if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
+                    throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+
+                const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+                String compression_method_name;
+                if (ast_query_with_output->compression)
+                    compression_method_name = ast_query_with_output->compression->as<ASTLiteral &>().value.safeGet<String>();
+
+                const CompressionMethod compression_method = chooseCompressionMethod(out_file, compression_method_name);
+                const auto & settings = context->getSettingsRef();
+                UInt64 compression_level = settings[Setting::output_format_compression_level];
+                if (ast_query_with_output->compression_level)
+                {
+                    const bool is_integer = ast_query_with_output->compression_level->as<ASTLiteral &>().value.tryGet<UInt64>(compression_level);
+                    const auto range = getCompressionLevelRange(compression_method);
+                    if (!is_integer || compression_level < range.first || compression_level > range.second)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Invalid compression level, must be positive integer in range {}-{}", range.first, range.second);
+                }
+
+                if (compression_method != CompressionMethod::None)
+                {
+                    auto forwarding_buf = std::make_unique<ForwardingWriteBuffer>(ostr);
+                    out_file_forwarding_buf = forwarding_buf.get();
+                    out_file_buf = wrapWriteBufferWithCompressionMethod(
+                        std::move(forwarding_buf),
+                        compression_method,
+                        static_cast<int>(compression_level),
+                        /*zstd_window_log=*/ 0,
+                        settings[Setting::snappy_mode],
+                        DBMS_DEFAULT_BUFFER_SIZE, /*existing_memory=*/ nullptr, /*alignment=*/ 0, /*compress_empty=*/ true,
+                        settings[Setting::max_generic_compression_threads]);
+                    out_buf = out_file_buf.get();
+                }
+
+                result_details.out_file = out_file;
+            }
 
             const Block header = pipeline.getHeader();
 
@@ -5343,9 +5405,18 @@ void executeQuery(
             output_format_for_progress->set(output_format);
             pipeline.setProgressCallback(context->getProgressCallback());
 
-            result_details.content_type = output_format->getFraming()
-                ? output_format->getFraming()->getContentType()
-                : FormatFactory::instance().getContentType(format_name, output_format_settings);
+            String format_content_type = getContentTypeOfOutputFormat(format_name, context, output_format_settings);
+            if (output_format->getFraming())
+            {
+                /// The response has the content type of the framing format,
+                /// and the content type of the payload is told separately.
+                result_details.content_type = output_format->getFraming()->getContentType();
+                result_details.format_content_type = std::move(format_content_type);
+            }
+            else
+            {
+                result_details.content_type = std::move(format_content_type);
+            }
             result_details.framed = output_format->getFraming() != nullptr;
             result_details.format = format_name;
 
@@ -5392,6 +5463,10 @@ void executeQuery(
             implicit_tcl_executor->commit(context);
 
         run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+
+        /// Last, so a failure of anything above leaves the compressed file unfinished.
+        if (out_file_buf)
+            out_file_buf->finalize();
     }
     catch (...)
     {
@@ -5400,7 +5475,14 @@ void executeQuery(
         /// due to possible exceptions in functions called below (passed as parameter here)
         streams.onException();
 
-        if (handle_exception_in_output_format)
+        if (out_file_buf)
+        {
+            /// A compression buffer canceled over an open nested buffer flushes its trailer into it.
+            out_file_forwarding_buf->cancel();
+            out_file_buf->cancel();
+        }
+        /// The `INTO OUTFILE` file never carries the exception: the HTTP response reports it.
+        else if (handle_exception_in_output_format && !result_details.out_file)
         {
             update_format_on_exception_if_needed();
             if (output_format)

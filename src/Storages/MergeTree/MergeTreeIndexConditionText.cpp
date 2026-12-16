@@ -411,6 +411,21 @@ bool MergeTreeIndexConditionText::isSupportedFunction(const String & function_na
         || function_name == "multiMatchAny";
 }
 
+bool MergeTreeIndexConditionText::needApplyTokenizer(const String & function_name)
+{
+    return function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
+bool MergeTreeIndexConditionText::needApplyPreprocessor(const String & function_name)
+{
+    return function_name == "hasToken" || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
+bool MergeTreeIndexConditionText::needApplyPostprocessor(const String & function_name)
+{
+    return function_name == "hasToken" || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+}
+
 bool MergeTreeIndexConditionText::tokenizerArgumentMatchesIndex(const String & function_name, const RPNBuilderTreeNode & node) const
 {
     /// The third argument of hasToken is a start position, not a tokenizer.
@@ -1370,7 +1385,7 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         if (!is_special_text_index_function && !WhichDataType(value_type).isStringOrFixedString())
         {
             value_field = serializeFieldAsText(value_field, value_type);
-            value_type = std::make_shared<DataTypeString>();
+            value_type = make_intrusive<DataTypeString>();
         }
     }
 
@@ -1655,6 +1670,17 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// The position increment gap keeps a phrase matched by positions within one `Array` element.
         const bool use_positions = has_positions;
 
+        /// Without positions, the index answers "all tokens exist" and the row-level `hasPhrase` checks adjacency.
+        /// A phrase of exactly one token has no adjacency to check, so it is the same as `hasAllTokens`, which is exact.
+        /// The count is taken before dedup: 'a a' is two tokens and still needs the row-level check.
+        /// Not for a nullable column: the `UInt8` virtual column cannot carry the NULL the predicate returns, which NOT flips to true.
+        const bool column_is_nullable = !index_column_type || isNullableOrLowCardinalityNullable(index_column_type);
+        auto exact_if_single_token = [&](const VectorWithMemoryTracking<String> & phrase_tokens)
+        {
+            if (!use_positions && candidate_for_exact_mode && !column_is_nullable && phrase_tokens.size() == 1)
+                direct_read_mode = TextIndexDirectReadMode::Exact;
+        };
+
         /// An Array phrase carries the tokens verbatim: neither the tokenizer nor the preprocessor applies.
         if (value_field.getType() == Field::Types::Array)
         {
@@ -1671,6 +1697,8 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
 
             if (has_postprocessor)
                 phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
+
+            exact_if_single_token(phrase_tokens);
 
             std::set<String> dedup(phrase_tokens.begin(), phrase_tokens.end());
             VectorWithMemoryTracking<String> unique_tokens(dedup.begin(), dedup.end());
@@ -1739,6 +1767,12 @@ bool MergeTreeIndexConditionText::traverseFunctionNode(
         /// in Hint mode any false positives are resolved by the row-level filter.
         /// An all-dropped phrase yields empty tokens, i.e. a query that matches nothing (consistent with hasAllTokens).
         auto tokens = stringToTokens(value_field, /*compact=*/ true);
+
+        VectorWithMemoryTracking<String> phrase_tokens;
+        tokenizer->stringToTokens(value.data(), value.size(), phrase_tokens);
+        if (has_postprocessor)
+            phrase_tokens = postprocessor->processTokens(std::move(phrase_tokens));
+        exact_if_single_token(phrase_tokens);
 
         out.function = RPNElement::FUNCTION_HAS_ALL_TOKENS;
         out.text_search_queries.emplace_back(std::make_shared<TextSearchQuery>(function_name, TextSearchMode::All, direct_read_mode, std::move(tokens)));
@@ -2075,7 +2109,7 @@ bool MergeTreeIndexConditionText::traverseSubstringOccurrenceNode(const RPNBuild
 
     Field pattern("%" + escapeForLikePattern(needle_string) + "%");
     return traverseFunctionNode(
-        function_node, like_function_name, search_function.getArgumentAt(0), std::make_shared<DataTypeString>(), std::move(pattern), out, ascii_case_folding);
+        function_node, like_function_name, search_function.getArgumentAt(0), make_intrusive<DataTypeString>(), std::move(pattern), out, ascii_case_folding);
 }
 
 /// Whether the sub-DAG may be evaluated on a default value to decide if a missing map key or JSON path

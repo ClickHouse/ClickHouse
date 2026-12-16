@@ -470,7 +470,10 @@ def test_check_table_access_before_table_load(started_cluster):
     node1.query("INSERT INTO db_load.t_ok VALUES ('x')")
     node1.query("CREATE TABLE db_load.a_broken ENGINE = Alias(db_load, t_broken)")
     node1.query("CREATE TABLE db_load.a_ok ENGINE = Alias(db_load, t_ok)")
-    node1.query("CREATE DATABASE overlay_db ENGINE = Overlay(db_load)")
+    node1.query(
+        "CREATE DATABASE overlay_db ENGINE = Overlay(db_load)",
+        settings={"enable_database_overlay": 1},
+    )
 
     node1.query("CREATE USER u_no_check")
     node1.query("CREATE USER u_check_t_ok")
