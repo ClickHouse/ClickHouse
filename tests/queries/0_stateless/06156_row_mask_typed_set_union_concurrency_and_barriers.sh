@@ -21,6 +21,21 @@ cleanup()
 }
 trap cleanup EXIT
 
+wait_mutation()
+{
+    local tbl=$1 commands=$2 deadline=$((SECONDS + 60)) ready
+    while (( SECONDS < deadline )); do
+        $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS part_log" >/dev/null
+        ready=$($CLICKHOUSE_CLIENT --query "
+            SELECT (SELECT countIf(is_done) = ${commands} FROM system.mutations WHERE database = currentDatabase() AND table = '${tbl}')
+               AND (SELECT count() > 0 FROM system.part_log WHERE database = currentDatabase() AND table = '${tbl}' AND event_type = 'MutatePart' AND error = 0)")
+        [[ "$ready" == 1 ]] && return 0
+        sleep 0.1
+    done
+    echo "Timed out waiting for ${commands} completed commands and MutatePart for ${tbl}" >&2
+    return 1
+}
+
 run_failpoint_case()
 {
     local fp=$1 label=$2 enabled=$3 expected_batches=$4
@@ -30,7 +45,7 @@ run_failpoint_case()
     $CLICKHOUSE_CLIENT --multiquery --query "
         DROP TABLE IF EXISTS ${tbl}, ${rhs};
         CREATE TABLE ${rhs} (phase UInt8, k UInt64) ENGINE = Memory;
-        INSERT INTO ${rhs} SELECT 1, 0 UNION ALL SELECT 2, 2;
+        INSERT INTO ${rhs} VALUES (1, 0), (2, 2), (2, 3);
         CREATE TABLE ${tbl} (n UInt8, k UInt64, s AggregateFunction(sum, Int64)) ENGINE = AggregatingMergeTree ORDER BY (k, n)
         SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
             number_of_free_entries_in_pool_to_execute_mutation = 0, count_affected_rows_in_mutations = 1,
@@ -43,21 +58,19 @@ run_failpoint_case()
     $CLICKHOUSE_CLIENT --query "SYSTEM ENABLE FAILPOINT ${fp}"
     $CLICKHOUSE_CLIENT --query "SYSTEM START MERGES ${tbl}"
     timeout --foreground -k 1 60 $CLICKHOUSE_CLIENT --query "SYSTEM WAIT FAILPOINT ${fp} PAUSE"
-    $CLICKHOUSE_CLIENT --query "INSERT INTO ${rhs} SELECT 1, 6 UNION ALL SELECT 2, 7"
+    $CLICKHOUSE_CLIENT --query "INSERT INTO ${rhs} VALUES (1, 6), (2, 7)"
     $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT ${fp}"
 
-    local deadline=$((SECONDS + 60))
-    while (( SECONDS < deadline )); do
-        $CLICKHOUSE_CLIENT --query "SYSTEM FLUSH LOGS part_log" >/dev/null
-        local done=$($CLICKHOUSE_CLIENT --query "
-            SELECT (SELECT countIf(is_done) = 2 FROM system.mutations WHERE database = currentDatabase() AND table = '${tbl}')
-               AND (SELECT count() > 0 FROM system.part_log WHERE database = currentDatabase() AND table = '${tbl}' AND event_type = 'MutatePart' AND error = 0)")
-        [[ "$done" == 1 ]] && break
-        sleep 0.1
-    done
-
+    wait_mutation "$tbl" 2
+    # The two key sets are disjoint. Check each command against the actual mask
+    # without assuming which stage sees the insert made during the pause.
     $CLICKHOUSE_CLIENT --query "
-        SELECT '${label}', sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) = ${expected_batches}
+        SELECT '${label}', count() = 1 AND sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) = ${expected_batches},
+            (SELECT arrayMap(x -> x.2, arraySort(groupArray((block_numbers.number[1], affected_rows))))
+             FROM system.mutations WHERE database = currentDatabase() AND table = '${tbl}')
+            = (SELECT [countIf(k IN (0, 6)), countIf(k IN (2, 3, 7))] FROM ${tbl} WHERE NOT _row_exists SETTINGS apply_deleted_mask = 0),
+            (SELECT countIf(k IN (0, 2, 3) AND NOT _row_exists) = 3 AND countIf(k IN (1, 4, 5) AND _row_exists) = 3
+             FROM ${tbl} SETTINGS apply_deleted_mask = 0)
         FROM system.part_log WHERE database = currentDatabase() AND table = '${tbl}' AND event_type = 'MutatePart' AND error = 0"
     active_table=
 }
@@ -70,21 +83,44 @@ run_failpoint_case "$fp_stage" stage_on 1 1
 $CLICKHOUSE_CLIENT --multiquery <<'SQL'
 SELECT 'task_parity',
     (SELECT groupArray((k, _row_exists, finalizeAggregation(s))) FROM (SELECT k, _row_exists, s FROM t_fp_task_off ORDER BY k SETTINGS apply_deleted_mask = 0))
-    = (SELECT groupArray((k, _row_exists, finalizeAggregation(s))) FROM (SELECT k, _row_exists, s FROM t_fp_task_on ORDER BY k SETTINGS apply_deleted_mask = 0)),
-    (SELECT groupArray(affected_rows) FROM system.mutations WHERE database = currentDatabase() AND table = 't_fp_task_off')
-    = (SELECT groupArray(affected_rows) FROM system.mutations WHERE database = currentDatabase() AND table = 't_fp_task_on');
+    = (SELECT groupArray((k, _row_exists, finalizeAggregation(s))) FROM (SELECT k, _row_exists, s FROM t_fp_task_on ORDER BY k SETTINGS apply_deleted_mask = 0));
 
 SELECT 'stage_parity',
     (SELECT groupArray((k, _row_exists, finalizeAggregation(s))) FROM (SELECT k, _row_exists, s FROM t_fp_stage_off ORDER BY k SETTINGS apply_deleted_mask = 0))
     = (SELECT groupArray((k, _row_exists, finalizeAggregation(s))) FROM (SELECT k, _row_exists, s FROM t_fp_stage_on ORDER BY k SETTINGS apply_deleted_mask = 0));
 
-DROP TABLE IF EXISTS t_barrier;
-CREATE TABLE t_barrier (id UInt8, x Int64, spare UInt8) ENGINE = MergeTree ORDER BY id
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
-    enable_row_mask_update_coalescing = 1, enable_row_mask_typed_set_union = 1;
-INSERT INTO t_barrier SELECT number + 1, (number + 1) * 10, 0 FROM numbers(4);
-ALTER TABLE t_barrier UPDATE _row_exists = 0 WHERE id IN (1), DROP COLUMN spare, UPDATE _row_exists = 0 WHERE id IN (3) SETTINGS mutations_sync = 2;
-SELECT 'barrier', groupArray((id, x, _row_exists)) FROM (SELECT id, x, _row_exists FROM t_barrier ORDER BY id SETTINGS apply_deleted_mask = 0);
-
-DROP TABLE t_fp_task_off, t_fp_task_on, t_fp_rhs_task_off, t_fp_rhs_task_on, t_fp_stage_off, t_fp_stage_on, t_fp_rhs_stage_off, t_fp_rhs_stage_on, t_barrier;
+DROP TABLE t_fp_task_off, t_fp_task_on, t_fp_rhs_task_off, t_fp_rhs_task_on, t_fp_stage_off, t_fp_stage_on, t_fp_rhs_stage_off, t_fp_rhs_stage_on;
 SQL
+
+# MATERIALIZE COLUMN stays in the same mutation but is stripped before the interpreter
+# because the part already stores explicit values for the DEFAULT column.
+run_batch_case()
+{
+    local tbl=$1 middle=$2 commands=$3 limits=${4:-}
+    $CLICKHOUSE_CLIENT --multiquery --query "
+        DROP TABLE IF EXISTS ${tbl};
+        CREATE TABLE ${tbl} (id UInt64, spare UInt8 DEFAULT 42) ENGINE = MergeTree ORDER BY id
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+            number_of_free_entries_in_pool_to_execute_mutation = 0, count_affected_rows_in_mutations = 1,
+            enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1 ${limits};
+        INSERT INTO ${tbl} SELECT number + 1, (number + 1) * 10 FROM numbers(4);
+        ALTER TABLE ${tbl}
+            UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(1)),
+            ${middle}
+            UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(3))
+            SETTINGS mutations_sync = 2;"
+
+    wait_mutation "$tbl" "$commands"
+    $CLICKHOUSE_CLIENT --multiquery --query "
+        SELECT '${tbl}',
+            (SELECT uniqExact(mutation_id), countIf(is_done) FROM system.mutations WHERE database = currentDatabase() AND table = '${tbl}'),
+            count(), sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']),
+            (SELECT groupArray((id, spare, _row_exists)) FROM (SELECT id, spare, _row_exists FROM ${tbl} ORDER BY id SETTINGS apply_deleted_mask = 0))
+        FROM system.part_log WHERE database = currentDatabase() AND table = '${tbl}' AND event_type = 'MutatePart' AND error = 0;
+        DROP TABLE ${tbl};"
+}
+
+run_batch_case t_no_barrier "" 2
+run_batch_case t_barrier "MATERIALIZE COLUMN spare," 3
+run_batch_case t_command_limit "" 2 ", max_row_mask_update_coalescing_commands = 1"
+run_batch_case t_byte_limit "" 2 ", max_row_mask_update_coalescing_ast_bytes = 1"
