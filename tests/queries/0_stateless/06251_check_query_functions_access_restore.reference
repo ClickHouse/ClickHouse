@@ -1,0 +1,12 @@
+ON CLUSTER
+necessary to have the grant demangle
+0
+ON CLUSTER through a SQL UDF
+necessary to have the grant demangle
+0
+Replicated database
+necessary to have the grant demangle
+0
+ON CLUSTER with the privilege
+OK
+1

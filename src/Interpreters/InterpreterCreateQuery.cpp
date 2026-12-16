@@ -2941,8 +2941,8 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     }
 
     /// Check the functions of the definition after UDF expansion and `AS` resolution, before the handoff to `ON CLUSTER`
-    /// or the `Replicated` database. Skip definitions rebuilt from stored metadata (checked when created) and `RESTORE`.
-    if (isFreshDefinition(mode) && mode != LoadingStrictnessLevel::RESTORE && !getContext()->isRecoveryFromStoredMetadata())
+    /// or the `Replicated` database. Skip definitions rebuilt from stored metadata (checked when created).
+    if (isFreshDefinition(mode) && !getContext()->isRecoveryFromStoredMetadata())
         checkQueryFunctionsAccess(create, getContext());
 
     /// The definition persisted below must not depend on the session setting, because reloads and

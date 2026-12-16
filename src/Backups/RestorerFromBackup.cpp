@@ -28,6 +28,9 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/checkQueryFunctionsAccess.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
+#include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 #include <Interpreters/getNamedCollectionsOfQuery.h>
 #include <Interpreters/ProcessList.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -644,6 +647,16 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
                     && !(context->getServerSettings()[ServerSetting::distributed_ddl_use_initial_user_and_roles]
                          && context->getSettingsRef()[Setting::distributed_ddl_entry_format_version] >= DDLLogEntry::INITIATOR_USER_VERSION);
                 required_access.append_range(InterpreterCreateQuery::getSQLSecurityAccess(create, context, hosts_run_without_user));
+
+                /// Check the functions of the definition here: the hosts of `RESTORE ... ON CLUSTER` build it without the user.
+                /// Expand UDFs in a copy first, as the hosts do. `Mode::RESTORE` runs the check in `InterpreterCreateQuery::createTable`.
+                if (mode == Mode::CHECK_ACCESS_ONLY)
+                {
+                    ASTPtr expanded = create.clone();
+                    if (!UserDefinedSQLFunctionFactory::instance().empty())
+                        UserDefinedSQLFunctionVisitor::visit(expanded, context);
+                    checkQueryFunctionsAccess(expanded->as<const ASTCreateQuery &>(), context);
+                }
             }
 
             /// A skipped database creates none of its tables, so their targets are never written to. Only a value in the

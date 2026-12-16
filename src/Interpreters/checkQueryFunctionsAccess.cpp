@@ -37,7 +37,7 @@ void checkExpression(const IAST * ast, const ContextPtr & context)
     for (const auto & child : ast->children)
         checkExpression(child.get(), context);
 
-    /// Walk the `GROUP BY` keys and `SET` assignments of a TTL: they are not in `children`.
+    /// Walk the `GROUP BY` keys and `SET` assignments of a TTL: older versions do not keep them in `children`.
     if (const auto * ttl_element = ast->as<ASTTTLElement>())
     {
         for (const auto & key : ttl_element->group_by_key)
