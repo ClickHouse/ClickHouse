@@ -1051,9 +1051,9 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.shared_kept_keys_for_overflow_any && uses_fixed_hash_map)
         shared_kept_keys_cutoff_inert = true;
 
-    const bool uses_implicit_zero_cells = [&]
+    const auto uses_implicit_zero_cells = [](AggregatedDataVariants::Type type)
     {
-        switch (method_chosen)
+        switch (type)
         {
 #define M(NAME, IS_TWO_LEVEL) \
             case AggregatedDataVariants::Type::NAME: \
@@ -1063,11 +1063,12 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
             default:
                 return false;
         }
-    }();
+    };
 
-    /// The `ANY` overflow mode inserts its kept keys with empty states. In a table whose empty cells are the zero
-    /// mapped values, an inline count of zero would make such a cell empty.
-    if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::ANY && uses_implicit_zero_cells)
+    /// The `ANY` overflow mode inserts its kept keys with empty states, and `mergeBlocks` merges them into the tables
+    /// of `chooseMergeBlocksMethod`. In a table whose empty cells are the zero mapped values, a zero count empties a cell.
+    if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::ANY
+        && (uses_implicit_zero_cells(method_chosen) || uses_implicit_zero_cells(chooseMergeBlocksMethod(method_chosen))))
     {
         is_simple_count = false;
         if (bucket_top_k_rank == BucketTopKRank::InlineCount)
