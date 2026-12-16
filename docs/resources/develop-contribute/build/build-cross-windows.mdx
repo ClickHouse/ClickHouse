@@ -199,9 +199,12 @@ with the same command line again, and that second process is the daemon. The res
   Linux: the console can be closed, and its Ctrl+C is not for the daemon. The standard output
   and error are attached to `NUL`, unless they are files. With a log file in the
   configuration, they are the files `stdout.log` and `stderr.log` next to it, as on Linux.
-- The daemon doesn't keep the directory where it was started. The relative paths of the
-  configuration are resolved against that directory, and the working directory becomes the
-  root of the drive.
+- The daemon doesn't keep the directory where it was started: its working directory becomes
+  the directory of its log, or the directory of the temporary files of the user if it has no
+  log. (On Linux it is the directory for core dumps, which Windows doesn't have.) A relative
+  `path` of the data is resolved against the directory where the command was run. The other
+  relative paths of the configuration are not, so give the daemon a configuration with
+  absolute paths.
 - The daemon inherits no handles of the launcher but the standard ones. If the launcher is in
   a job that allows a process to leave it, the daemon is started outside of the job: a job is
   how a process is terminated together with the one that has started it, and the first run of

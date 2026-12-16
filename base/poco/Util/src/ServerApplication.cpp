@@ -807,7 +807,8 @@ int ServerApplication::run(int argc, char** argv)
         if (runAsDaemon)
         {
             /// The root of the current drive, which is what the daemon on Unix changes to: the daemon
-            /// does not keep the directory that it was started in.
+            /// does not keep the directory that it was started in. As on Unix, the application may
+            /// change to a directory of its own when it initializes, which is after this.
             if (!SetCurrentDirectoryW(L"\\")) return EXIT_OSERR;
         }
     }

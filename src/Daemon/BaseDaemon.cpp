@@ -660,7 +660,8 @@ void BaseDaemon::initializeImpl(Application & self)
 
 #if !defined(OS_WINDOWS)
     /// Windows writes no core dump into the working directory: what it has instead are the minidumps of
-    /// Windows Error Reporting, and their directory is a setting of the system.
+    /// Windows Error Reporting, and their directory is a setting of the system. So the working directory
+    /// of a daemon stays the one that it has changed to above there: the directory of its log.
     if (is_daemon)
     {
         /** Change working directory to the directory to write core dumps.
