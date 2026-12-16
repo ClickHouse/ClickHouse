@@ -541,12 +541,18 @@ static std::optional<Field> tryConvertToColumnType(const ConstantNode * constant
     return converted;
 }
 
-/// A comparison parses a string as `DateTime` or `DateTime64` as `cast_string_to_date_time_mode` says, while a set always uses
-/// the basic parser: e.g. `'20260102'` is a date for the former and a Unix timestamp for the latter.
-static bool isStringParsedAsDateTimeDifferentlyBySet(const DataTypePtr & constant_type, const DataTypePtr & expr_type, const Settings & settings)
+/// A comparison parses a string as `DateTime` or `DateTime64` according to `cast_string_to_date_time_mode`, but a set
+/// always uses the basic parser: e.g. `'20260102'` is a date for the former and a Unix timestamp for the latter.
+static bool isParsedDifferentlyBySet(
+    const ConstantNode * constant_node, const DataTypePtr & expr_type, const Field & converted_value, const ContextPtr & context)
 {
-    return isStringOrFixedString(constant_type) && isDateTimeOrDateTime64(removeNullable(expr_type))
-        && settings[Setting::cast_string_to_date_time_mode] != FormatSettings::DateTimeInputFormat::Basic;
+    const auto & constant_type = constant_node->getResultType();
+    if (!isStringOrFixedString(removeNullable(removeLowCardinality(constant_type))) || !isDateTimeOrDateTime64(removeNullable(expr_type)))
+        return false;
+
+    auto format_settings = getFormatSettings(context);
+    format_settings.date_time_input_format = context->getSettingsRef()[Setting::cast_string_to_date_time_mode];
+    return tryConvertFieldToType(constant_node->getValue(), *expr_type, constant_type.get(), format_settings) != converted_value;
 }
 
 /// A comparison of `DateTime` or a lower-scale `DateTime64` with a `DateTime64` widens the former to the latter's scale.
@@ -1223,8 +1229,8 @@ static void convertNotEqualsChainToNotIn(
 
             /// The set converts each element to the expression's type, while the comparison it
             /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
-            if (!tryConvertToColumnType(literal, expr_type)
-                || isStringParsedAsDateTimeDifferentlyBySet(literal->getResultType(), expr_type, settings))
+            auto converted_value = tryConvertToColumnType(literal, expr_type);
+            if (!converted_value || isParsedDifferentlyBySet(literal, expr_type, *converted_value, context))
                 all_constants_convert_losslessly = false;
         }
 
@@ -3050,8 +3056,8 @@ private:
                 /// The set converts each element to the expression's type, while the comparison it
                 /// replaces is evaluated in the wider of the two: a lossy conversion makes them disagree.
                 /// A NULL constant is excluded above, so it never reaches this check.
-                if (!tryConvertToColumnType(literal, expr_type)
-                    || isStringParsedAsDateTimeDifferentlyBySet(literal->getResultType(), expr_type, settings))
+                auto converted_value = tryConvertToColumnType(literal, expr_type);
+                if (!converted_value || isParsedDifferentlyBySet(literal, expr_type, *converted_value, getContext()))
                     all_constants_convert_losslessly = false;
 
                 if (anyInTypeTree(*literal->getResultType(), loses_type_in_field))
