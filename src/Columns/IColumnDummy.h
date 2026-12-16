@@ -1,7 +1,8 @@
 #pragma once
 
 #include <Columns/IColumn.h>
-#include <Common/HashTable/Hash.h>
+#include <Common/WeakHash.h>
+
 
 namespace DB
 {
@@ -31,6 +32,10 @@ public:
 #else
     int doCompareAt(size_t, size_t, const IColumn &, int) const override { return 0; }
 #endif
+    void compareColumn(const IColumn &, size_t, PaddedPODArray<UInt64> *, PaddedPODArray<Int8> &, int, int) const override
+    {
+    }
+
     bool hasEqualValues() const override { return true; }
 
     Field operator[](size_t) const override;
@@ -39,7 +44,6 @@ public:
     void insert(const Field &) override;
     bool tryInsert(const Field &) override { return false; }
     bool isDefaultAt(size_t) const override;
-    bool hasOnlyTypeDefaults() const override { return false; }
 
     std::string_view getDataAt(size_t) const override
     {
@@ -55,23 +59,15 @@ public:
 
     void deserializeAndInsertFromArena(ReadBuffer & in, const IColumn::SerializationSettings * settings) override;
 
+    void skipSerializedInArena(ReadBuffer & in) const override;
+
     void updateHashWithValue(size_t /*n*/, SipHash & /*hash*/) const override
     {
     }
 
-    void computeHashInto(size_t row_begin, size_t row_end, UInt32 * hash_out, bool initial) const override
+    WeakHash32 getWeakHash32() const override
     {
-        /// A dummy column has a single fixed per-row hash (`WEAK_HASH32_INITIAL_VALUE`). The
-        /// non-initial path still combines that finalized value (like an empty ColumnTuple) so a
-        /// materialized dummy and a ColumnConst wrapper of it compose identically.
-        /// See IColumn::computeHashInto.
-        const size_t n = row_end - row_begin;
-        if (initial)
-            for (size_t i = 0; i < n; ++i)
-                hash_out[i] = WEAK_HASH32_INITIAL_VALUE;
-        else
-            for (size_t i = 0; i < n; ++i)
-                hash_out[i] = combineWeakHash32(WEAK_HASH32_INITIAL_VALUE, hash_out[i]);
+        return WeakHash32(s);
     }
 
     void updateHashFast(SipHash & /*hash*/) const override
@@ -116,7 +112,7 @@ public:
 
     ColumnPtr replicate(const Offsets & offsets) const override;
 
-    VectorWithMemoryTracking<MutableColumnPtr> scatter(size_t num_columns, const Selector & selector) const override;
+    MutableColumns scatter(size_t num_columns, const Selector & selector) const override;
 
     double getRatioOfDefaultRows(double) const override;
     UInt64 getNumberOfDefaultRows() const override;

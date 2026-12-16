@@ -5,7 +5,6 @@
 #include <thread>
 
 #include <Access/Common/AccessFlags.h>
-#include <Access/ContextAccess.h>
 
 #include <Columns/ColumnsNumber.h>
 #include <Columns/IColumn.h>
@@ -25,7 +24,6 @@
 #include <Interpreters/ProcessList.h>
 
 #include <Parsers/ASTCheckQuery.h>
-#include <Parsers/ASTCheckDatabaseQuery.h>
 
 #include <Processors/Chunk.h>
 #include <Processors/IAccumulatingTransform.h>
@@ -36,10 +34,6 @@
 #include <QueryPipeline/Pipe.h>
 
 #include <Storages/IStorage.h>
-#include <Storages/StorageAlias.h>
-#include <Storages/MergeTree/checkDataPart.h>
-#include <Databases/IDatabase.h>
-#include <Processors/ISource.h>
 
 
 namespace DB
@@ -111,10 +105,20 @@ Chunk getChunkFromCheckResult(const String & database, const String & table, con
 class TableCheckTask : public ChunkInfoCloneable<TableCheckTask>
 {
 public:
-    TableCheckTask(StoragePtr table_, const std::variant<std::monostate, ASTPtr, String> & partition_or_part, ContextPtr context)
-        : table(std::move(table_))
+    TableCheckTask(StorageID table_id, const std::variant<std::monostate, ASTPtr, String> & partition_or_part, ContextPtr context)
+        : table(DatabaseCatalog::instance().getTable(table_id, context))
         , check_data_tasks(table->getCheckTaskList(partition_or_part, context))
     {
+        chassert(context);
+        context->checkAccess(AccessType::CHECK, table_id);
+    }
+
+    TableCheckTask(StoragePtr table_, ContextPtr context)
+        : table(table_)
+        , check_data_tasks(table->getCheckTaskList({}, context))
+    {
+        chassert(context);
+        context->checkAccess(AccessType::CHECK, table_->getStorageID());
     }
 
     TableCheckTask(const TableCheckTask & other)
@@ -143,14 +147,6 @@ public:
         }
         catch (const Exception & e)
         {
-            /// Rethrow transient errors instead of reporting a false "broken" row. That includes the
-            /// shutdown `ABORTED` this catch was originally added for: nothing was read, so reporting a
-            /// failed check would certify that the data is broken - which is what a monitoring query
-            /// reads out of `check_query_single_value_result = 1` - on a replica that merely lost its
-            /// Keeper session. `isRetryableException` treats `ABORTED` as retryable.
-            if (isRetryableException(std::current_exception()))
-                throw;
-
             is_finished = true;
             CheckResult result{"", false, e.displayText()};
             return result;
@@ -177,7 +173,7 @@ private:
 };
 
 /// Sends TableCheckTask to workers
-class TableCheckSource final : public ISource
+class TableCheckSource : public ISource
 {
 public:
     TableCheckSource(Strings databases_, ContextPtr context_, LoggerPtr log_)
@@ -231,9 +227,7 @@ private:
             auto table = getValidTable();
             if (table)
             {
-                /// Re-check in case the database engine ignored the name filter.
-                context->checkAccess(AccessType::CHECK, table->getStorageID());
-                table_check_task = std::make_shared<TableCheckTask>(table, std::monostate{}, context);
+                table_check_task = std::make_shared<TableCheckTask>(table, context);
                 LOG_DEBUG(log, "Checking {} parts in table '{}'", table_check_task->size(), table_check_task->getNameForLogs());
                 return table_check_task;
             }
@@ -242,14 +236,7 @@ private:
             auto database = getNextDatabase();
             if (!database)
                 break;
-            /// Tables the user may not `CHECK` are filtered out by name before the database waits for the
-            /// remaining ones to load: a load failure of such a table must stay invisible to the user.
-            auto access = context->getAccess();
-            current_table_it = database->getTablesIterator(context,
-                [access, database_name = database->getDatabaseName()](const String & table_name)
-                {
-                    return access->isGranted(AccessType::CHECK, database_name, table_name);
-                });
+            current_table_it = database->getTablesIterator(context);
         }
 
         return {};
@@ -261,18 +248,6 @@ private:
         {
             /// Try to get next table from current database
             StoragePtr table = current_table_it->table();
-
-            /// `StorageAlias::isMergeTree` resolves the target chain, waiting for each hop to load, so every hop
-            /// needs the `CHECK` privilege before the probe, as `CHECK TABLE` on the alias requires it anyway.
-            const auto * alias = table ? table->as<StorageAlias>() : nullptr;
-            if (alias && !alias->isTargetTableGranted(context, AccessType::CHECK, {}))
-            {
-                LOG_TRACE(log, "Skip checking table '{}.{}' because the user may not check its target",
-                    current_table_it->databaseName(), current_table_it->name());
-                current_table_it->next();
-                continue;
-            }
-
             if (table && table->isMergeTree())
                 return table;
 
@@ -314,7 +289,7 @@ private:
 };
 
 /// Receives TableCheckTask and returns CheckResult converted to sinle-row chunk
-class TableCheckWorkerProcessor final : public ISimpleTransform
+class TableCheckWorkerProcessor : public ISimpleTransform
 {
 public:
     TableCheckWorkerProcessor(bool with_table_name_, LoggerPtr log_)
@@ -363,7 +338,7 @@ private:
 
 /// Accumulates all results and returns single value
 /// Used when settings.check_query_single_value_result is true
-class TableCheckResultEmitter final : public IAccumulatingTransform
+class TableCheckResultEmitter : public IAccumulatingTransform
 {
 public:
     explicit TableCheckResultEmitter(SharedHeader input_header)
@@ -442,16 +417,9 @@ BlockIO InterpreterCheckQuery::execute()
     bool is_table_name_in_output = false;
     if (const auto * check_query = query_ptr->as<ASTCheckTableQuery>())
     {
-        /// Check specific table. An unqualified name prefers a `TEMPORARY` table over a permanent one,
-        /// matching `SHOW CREATE TABLE` and `DESCRIBE TABLE` (#100966). `Context::resolveStorageID` is
-        /// not used: it also looks the table up for its UUID, which waits for the table to load, and a
-        /// user without `CHECK` must not see a load failure or a missing database instead of `ACCESS_DENIED`.
-        auto table_id = context->tryResolveStorageID(StorageID(*check_query), Context::ResolveExternal);
-        if (!table_id)
-            table_id = StorageID(context->resolveDatabase(check_query->getDatabase()), check_query->getTable());
-        context->checkAccess(AccessType::CHECK, table_id);
-        auto table = DatabaseCatalog::instance().getTable(table_id, context);
-        auto table_check_task = std::make_shared<TableCheckTask>(table, check_query->getPartitionOrPartitionID(), context);
+        /// Check specific table
+        auto table_id = context->resolveStorageID(*check_query, Context::ResolveOrdinary);
+        auto table_check_task = std::make_shared<TableCheckTask>(table_id, check_query->getPartitionOrPartitionID(), context);
         worker_source = std::make_shared<TableCheckSource>(table_check_task, log);
         worker_source->addTotalRowsApprox(table_check_task->size());
     }
@@ -462,17 +430,6 @@ BlockIO InterpreterCheckQuery::execute()
         auto databases = getAllDatabases(context);
         LOG_DEBUG(log, "Checking {} databases", databases.size());
         worker_source = std::make_shared<TableCheckSource>(databases, context, log);
-    }
-    else if (const auto * check_database_query = query_ptr->as<ASTCheckDatabaseQuery>())
-    {
-        /// Check specific database
-        const auto & database_name = check_database_query->getDatabase();
-        LOG_DEBUG(log, "Checking database name = {} ", database_name);
-        context->checkAccess(AccessType::CHECK, database_name);
-        auto database = DatabaseCatalog::instance().getDatabase(database_name);
-        database->checkDatabase();
-        BlockIO res;
-        return res;
     }
     else
     {
@@ -502,7 +459,7 @@ BlockIO InterpreterCheckQuery::execute()
         }
     }
 
-    OutputPort * resize_outport = nullptr;
+    OutputPort * resize_outport;
     {
         chassert(!processors->empty() && !processors->back()->getOutputs().empty());
         auto header = processors->back()->getOutputs().front().getSharedHeader();
@@ -516,7 +473,7 @@ BlockIO InterpreterCheckQuery::execute()
             connect(*worker_ports[i], *resize_inport_it);
         processors->emplace_back(resize_processor);
 
-        chassert(resize_processor->getOutputs().size() == 1);
+        assert(resize_processor->getOutputs().size() == 1);
         resize_outport = &resize_processor->getOutputs().front();
     }
 
@@ -541,7 +498,6 @@ BlockIO InterpreterCheckQuery::execute()
     return res;
 }
 
-void registerInterpreterCheckQuery(InterpreterFactory & factory);
 void registerInterpreterCheckQuery(InterpreterFactory & factory)
 {
     auto create_fn = [] (const InterpreterFactory::Arguments & args)
