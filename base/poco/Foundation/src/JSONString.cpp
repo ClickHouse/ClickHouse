@@ -66,6 +66,13 @@ std::string toJSON(const std::string& value, bool wrap)
 
 void toJSON(const std::string& value, std::string& out, int options)
 {
+	if (&value == &out)
+	{
+		/// `appendString` grows `out` while iterating over `value`, so they must not alias.
+		const std::string copy = value;
+		appendString(copy, out, options);
+		return;
+	}
 	appendString(value, out, options);
 }
 

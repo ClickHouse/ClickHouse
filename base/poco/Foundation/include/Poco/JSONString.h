@@ -60,7 +60,7 @@ std::string Foundation_API toJSON(const std::string & value, bool wrap = true);
 
 void Foundation_API toJSON(const std::string & value, std::string & out, int options);
 /// Formats string value and appends it to the supplied string by
-/// escaping control characters. The value must not be the same object as out.
+/// escaping control characters. The value may be the same object as out.
 /// If JSON_WRAP_STRINGS is in options, the resulting strings is enclosed in double quotes
 /// If JSON_ESCAPE_UNICODE is in options, all unicode characters will be escaped, otherwise
 /// only the compulsory ones.
