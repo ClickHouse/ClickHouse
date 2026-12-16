@@ -69,6 +69,7 @@ namespace Setting
     extern const SettingsBool allow_metadata_only_named_tuple_alter;
     extern const SettingsBool allow_reserved_column_names;
     extern const SettingsBool allow_statistics;
+    extern const SettingsBool allow_suspicious_codecs;
     extern const SettingsBool allow_suspicious_ttl_expressions;
     extern const SettingsBool enable_subcolumn_codecs;
     extern const SettingsBool flatten_nested;
@@ -2092,6 +2093,31 @@ void AlterCommands::apply(
         try
         {
             validateColumnCodecs(metadata_copy.columns, CodecValidationSettings::trusted());
+
+            /// A codec kept for a column whose type changes to one with data types known at insert is checked, as `CREATE` checks it.
+            if (!is_secondary_ddl_replay && !context->getSettingsRef()[Setting::allow_suspicious_codecs])
+            {
+                const auto & factory = CompressionCodecFactory::instance();
+                for (const auto & column : metadata_copy.columns)
+                {
+                    const auto * old_column = metadata.columns.tryGet(column.name);
+                    if (!old_column || old_column->type->equals(*column.type))
+                        continue;
+                    try
+                    {
+                        if (column.codec)
+                            factory.checkCodecIsApplicableToDataTypesKnownAtInsert(column.codec, *column.type);
+                        for (const auto & [subcolumn_name, subcolumn_codec] : column.subcolumn_codecs)
+                            if (auto subcolumn_type = column.type->tryGetSubcolumnType(subcolumn_name))
+                                factory.checkCodecIsApplicableToDataTypesKnownAtInsert(subcolumn_codec, *subcolumn_type);
+                    }
+                    catch (Exception & exception)
+                    {
+                        exception.addMessage("while validating the codecs of column {}", backQuote(column.name));
+                        throw;
+                    }
+                }
+            }
         }
         catch (const Exception & exception)
         {

@@ -9,6 +9,7 @@ DROP TABLE IF EXISTS t_codec;
 DROP TABLE IF EXISTS t_codec_bytes;
 DROP TABLE IF EXISTS t_codec_width;
 DROP TABLE IF EXISTS t_codec_dynamic;
+DROP TABLE IF EXISTS t_codec_retype;
 
 CREATE TABLE t_codec (s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS default_compression_codec = 'FPC'; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE t_codec (s String) ENGINE = MergeTree ORDER BY tuple() SETTINGS default_compression_codec = 'T64'; -- { serverError BAD_ARGUMENTS }
@@ -33,6 +34,28 @@ CREATE TABLE t_codec_dynamic (c Tuple(a Dynamic, b UInt32) CODEC(DoubleDelta, LZ
 -- Stored as written, Delta takes the width from the type of each value.
 CREATE TABLE t_codec_dynamic (c JSON(a UInt32) CODEC(Delta, LZ4)) ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
 ALTER TABLE t_codec ADD COLUMN c Dynamic CODEC(T64, LZ4); -- { serverError BAD_ARGUMENTS }
+
+-- A codec kept by `MODIFY COLUMN` to Dynamic or JSON is checked as well.
+CREATE TABLE t_codec_retype (u UInt64 CODEC(T64, LZ4), v UInt64 CODEC(Delta, LZ4), s String CODEC(ZSTD(1))) ENGINE = MergeTree ORDER BY tuple();
+INSERT INTO t_codec_retype VALUES (1, 2, '{"a": 3}');
+SET mutations_sync = 2;
+ALTER TABLE t_codec_retype MODIFY COLUMN u Dynamic; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_codec_retype MODIFY COLUMN v Dynamic;
+ALTER TABLE t_codec_retype MODIFY COLUMN s JSON;
+INSERT INTO t_codec_retype VALUES (4, 'x', '{"b": "y"}');
+SELECT u, v, s FROM t_codec_retype ORDER BY u;
+DROP TABLE t_codec_retype;
+CREATE TABLE t_codec_retype (u UInt64 CODEC(T64, LZ4)) ENGINE = MergeTree ORDER BY tuple();
+SET allow_suspicious_codecs = 1;
+ALTER TABLE t_codec_retype MODIFY COLUMN u Dynamic;
+SET allow_suspicious_codecs = 0;
+DROP TABLE t_codec_retype;
+SET mutations_sync = 0;
+SET enable_subcolumn_codecs = 1;
+CREATE TABLE t_codec_retype (p Tuple(j UInt64), CODEC p.j (T64, LZ4)) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_codec_retype MODIFY COLUMN p Tuple(j Dynamic); -- { serverError BAD_ARGUMENTS }
+DROP TABLE t_codec_retype;
+SET enable_subcolumn_codecs = 0;
 
 -- The marks and primary key codecs compress the marks and the index as bytes, which FPC and ALP can do.
 CREATE TABLE t_codec_bytes (s String) ENGINE = MergeTree ORDER BY s

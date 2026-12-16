@@ -108,6 +108,10 @@ public:
     ASTPtr validateCodecAndGetPreprocessedAST( /// NOLINT(modernize-use-nodiscard): often called only for its side effect
         const ASTPtr & ast, const DataTypePtr & column_type, const CodecValidationSettings & validation_settings) const;
 
+    /// For a column whose values get their data types at insert (`Dynamic`, `JSON`), throws if `codec`, the chain as
+    /// stored, has a codec applicable only to some data types. Does nothing for other column types.
+    void checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const IDataType & column_type) const;
+
     /// Validate codecs AST specified by user
     void validateCodec(const String & family_name, std::optional<int> level, const CodecValidationSettings & validation_settings) const;
 

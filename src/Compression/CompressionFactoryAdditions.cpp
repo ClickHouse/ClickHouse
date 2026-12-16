@@ -206,9 +206,14 @@ bool typeHasDataTypesKnownAtInsert(const IDataType & type)
     return anyInTypeTree(type, [](const IDataType & t) { return isDynamic(t) || isObject(t); });
 }
 
-/// At insert, the codec of the column is created from `codec`, the chain as stored, for each of those data types.
-void checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const IDataType & column_type)
+}
+
+void CompressionCodecFactory::checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const IDataType & column_type) const
 {
+    if (!typeHasDataTypesKnownAtInsert(column_type))
+        return;
+
+    /// At insert, the codec of the column is created from `codec`, the chain as stored, for each of those data types.
     for (const auto & element : codec->as<const ASTFunction &>().arguments->children)
     {
         /// `FirstApplicable` selects an alternative for each data type, and `Default` is resolved for it.
@@ -217,7 +222,7 @@ void checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const 
         const auto [name, arguments] = CompressionCodecFactory::getCodecNameAndArguments(element);
         if (equalsCaseInsensitive(name, DEFAULT_CODEC_NAME))
             continue;
-        const auto & properties = CompressionCodecFactory::instance().getFamilyProperties(name);
+        const auto & properties = getFamilyProperties(name);
         const bool with_width = properties.fixes_width_without_type && arguments && !arguments->children.empty();
         if (properties.is_applicable_to_type && !with_width)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -226,8 +231,6 @@ void checkCodecIsApplicableToDataTypesKnownAtInsert(const ASTPtr & codec, const 
                 "{}({}, ZSTD). (Note: you can enable setting 'allow_suspicious_codecs' to skip this check).",
                 name, column_type.getName(), FIRST_APPLICABLE_CODEC_NAME, FIRST_APPLICABLE_CODEC_NAME, name);
     }
-}
-
 }
 
 void CompressionCodecFactory::checkCodecIsEnabled(const String & family_name, const ICompressionCodec & codec, const Settings * settings)
@@ -355,7 +358,7 @@ ASTPtr CompressionCodecFactory::validateCodecAndGetPreprocessedAST(
     const bool sanity_check = settings && !(*settings)[Setting::allow_suspicious_codecs];
     ASTPtr result = validateCodecAndGetPreprocessedASTImpl(
         ast, column_type, settings, sanity_check, /*reject_type_specific_codecs=*/ !column_type);
-    if (column_type && sanity_check && typeHasDataTypesKnownAtInsert(*column_type))
+    if (column_type && sanity_check)
         checkCodecIsApplicableToDataTypesKnownAtInsert(result, *column_type);
     return result;
 }
