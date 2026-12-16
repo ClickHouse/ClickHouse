@@ -1,27 +1,25 @@
 #include <Common/StackWithMemoryTracking.h>
-#include <Common/DevectorWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Processors/Executors/Runtime/V1/ExecutingGraph.h>
 #include <Processors/Executors/Runtime/V1/ExecutorTasks.h>
 #include <Processors/QueryPlan/IQueryPlanStep.h>
 #include <Processors/IProcessor.h>
+#include <Processors/ISpillable.h>
 #include <Processors/Port.h>
+#include <Processors/QueryPlan/Profiling/Execution/StepProfiler.h>
+#include <Interpreters/ProcessorsProfileLog.h>
 #include <QueryPipeline/printPipeline.h>
 #include <IO/Operators.h>
 #include <IO/WriteBufferFromString.h>
 
-#include <Common/CurrentThread.h>
 #include <Common/FailPoint.h>
+#include <Common/Scheduler/MemoryReservation.h>
 #include <Common/ThreadStatus.h>
-#include <Common/MemorySpillScheduler.h>
 
 #include <algorithm>
 #include <memory>
 #include <shared_mutex>
-#include <stack>
-#include <unordered_map>
-#include <unordered_set>
 
 namespace DB
 {
@@ -35,36 +33,193 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char executing_graph_add_node_fail[];
+    extern const char executing_graph_build_fail[];
 }
 
 namespace Runtime::V1
 {
 
-namespace
-{
-
-/// Identify a processor in a malformed-graph diagnostic. `getUniqID` distinguishes repeated
-/// processor classes only while `CurrentThread` is initialized; outside a query thread every
-/// processor falls back to the `_0` suffix. The address keeps the two endpoints of the broken
-/// edge distinguishable in every context, and lets the reader match them against a pipeline dump.
-String describeProcessor(const IProcessor * processor)
-{
-    return fmt::format("{} at {}", processor->getUniqID(), static_cast<const void *>(processor));
-}
-
-}
-
-ExecutingGraph::ExecutingGraph(std::shared_ptr<Processors> processors_, bool profile_processors_)
+ExecutingGraph::ExecutingGraph(
+    std::shared_ptr<Processors> processors_, bool profile_processors_, MemoryReservation * memory_reservation_)
     : processors(std::move(processors_))
     , profile_processors(profile_processors_)
+    , spill_state(nodes, memory_reservation_)
 {
-    /// Create nodes for every processor.
+    /// Stands in for an allocation failure while the graph is built.
+    fiu_do_on(FailPoints::executing_graph_build_fail,
+    {
+        throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::executing_graph_build_fail);
+    });
+
+    /// Create nodes for every processor and register their spillable components.
     for (auto it = processors->begin(); it != processors->end(); ++it)
         addNode(it);
 
     /// Create edges.
     for (auto & node : nodes)
         addEdges(node);
+}
+
+ExecutingGraph::~ExecutingGraph() = default;
+
+void ExecutingGraph::detachSpillables()
+{
+    spill_state.detachSpillables();
+}
+
+void ExecutingGraph::scheduleSpills(Queue & queue, size_t thread_num)
+{
+    auto thread_nodes_mutex = nodes_mutex.forThread(thread_num);
+    std::shared_lock nodes_lock(thread_nodes_mutex);
+    spill_state.scheduleSpills(queue);
+}
+
+void ExecutingGraph::NodesMutex::init(size_t num_threads)
+{
+    thread_mutexes.reset();
+    num_thread_mutexes = 0;
+
+    if (num_threads <= 1)
+        return;
+
+    thread_mutexes = std::make_unique<ThreadMutex[]>(num_threads);
+    num_thread_mutexes = num_threads;
+}
+
+ExecutingGraph::NodesMutex::ForThread ExecutingGraph::NodesMutex::forThread(size_t thread_num)
+{
+    if (!num_thread_mutexes)
+        return ForThread(nullptr);
+
+    chassert(thread_num < num_thread_mutexes);
+    return ForThread(&thread_mutexes[thread_num].mutex);
+}
+
+void ExecutingGraph::NodesMutex::ForThread::lock_shared() TSA_NO_THREAD_SAFETY_ANALYSIS
+{
+    if (mutex)
+        mutex->lock_shared();
+}
+
+void ExecutingGraph::NodesMutex::ForThread::unlock_shared() TSA_NO_THREAD_SAFETY_ANALYSIS
+{
+    if (mutex)
+        mutex->unlock_shared();
+}
+
+void ExecutingGraph::NodesMutex::lock() TSA_NO_THREAD_SAFETY_ANALYSIS
+{
+    /// Always in the same order, so that two writers do not wait for each other.
+    for (size_t i = 0; i < num_thread_mutexes; ++i)
+        thread_mutexes[i].mutex.lock();
+}
+
+void ExecutingGraph::NodesMutex::unlock() TSA_NO_THREAD_SAFETY_ANALYSIS
+{
+    for (size_t i = num_thread_mutexes; i > 0; --i)
+        thread_mutexes[i - 1].mutex.unlock();
+}
+
+std::unique_lock<std::mutex> ExecutingGraph::lockStatus(Node & node) const
+{
+    return multithreaded ? std::unique_lock(node.status_mutex) : std::unique_lock<std::mutex>();
+}
+
+ExecutingGraph::SpillState::SpillState(Nodes & nodes_, MemoryReservation * memory_reservation_)
+    : nodes(nodes_)
+    , memory_reservation(memory_reservation_)
+{
+}
+
+ExecutingGraph::SpillState::~SpillState()
+{
+    detachSpillables();
+}
+
+void ExecutingGraph::SpillState::detachSpillables()
+{
+    for (auto & node : nodes)
+        if (!node.registered_spillables.empty())
+            unregisterSpillables(node);
+    spillable_owners.clear();
+    memory_reservation = nullptr;
+}
+
+void ExecutingGraph::SpillState::registerSpillables(Node & node)
+{
+    if (!memory_reservation)
+        return;
+    auto components = node.processor()->getSpillables();
+    node.registered_spillables.reserve(components.size());
+    for (auto * spillable : components)
+    {
+        chassert(spillable);
+        memory_reservation->registerSpillable(spillable);
+        node.registered_spillables.push_back(spillable);
+        std::lock_guard lock(spillables_mutex);
+        spillable_owners[spillable].push_back(&node);
+    }
+}
+
+void ExecutingGraph::SpillState::unregisterSpillables(Node & node)
+{
+    std::lock_guard lock(spillables_mutex);
+    while (!node.registered_spillables.empty())
+    {
+        auto * spillable = node.registered_spillables.back();
+        node.registered_spillables.pop_back();
+        memory_reservation->unregisterSpillable(spillable, node.processor());
+
+        auto it = spillable_owners.find(spillable);
+        if (it == spillable_owners.end())
+            continue;
+        absl::erase_if(it->second, [&](const auto & n) { return n == &node; });
+        if (it->second.empty())
+            spillable_owners.erase(it);
+    }
+}
+
+bool ExecutingGraph::SpillState::scheduleSpill(Node & node, ISpillable * spillable, Queue & queue) const
+{
+    /// Caller owns `status_mutex`, or it is the only thread that updates the graph.
+    /// The owning status excludes both `prepare` and `work`.
+    if (!memory_reservation || node.status != ExecStatus::Idle
+        || !memory_reservation->scheduleSpill(spillable, node.processor()))
+        return false;
+    node.spill_target = spillable;
+    node.status = ExecStatus::Executing;
+    queue.push(&node);
+    return true;
+}
+
+void ExecutingGraph::SpillState::scheduleSpills(Queue & queue)
+{
+    chassert(memory_reservation);
+
+    struct Candidate
+    {
+        ISpillable * spillable;
+        Int64 bytes;
+        absl::InlinedVector<Node *, 2> owners;
+    };
+    absl::InlinedVector<Candidate, 8> candidates;
+    {
+        std::lock_guard lock(spillables_mutex);
+        for (const auto & [spillable, owners] : spillable_owners)
+            if (auto bytes = memory_reservation->getSpillCandidateBytes(spillable); bytes > 0)
+                candidates.push_back({spillable, bytes, owners});
+    }
+    std::ranges::sort(candidates, std::greater{}, &Candidate::bytes);
+    for (const auto & candidate : candidates)
+    {
+        for (auto * node : candidate.owners)
+        {
+            /// Spills are rare, so the mutex is locked even if a single thread updates the graph.
+            std::lock_guard lock(node->status_mutex);
+            if (scheduleSpill(*node, candidate.spillable, queue))
+                break;
+        }
+    }
 }
 
 ExecutingGraph::Node & ExecutingGraph::addNode(Processors::iterator processor_iter)
@@ -77,6 +232,7 @@ ExecutingGraph::Node & ExecutingGraph::addNode(Processors::iterator processor_it
     if (!inserted)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Processor {} was already added to pipeline", processor->getName());
 
+    spill_state.registerSpillables(new_node);
     return new_node;
 }
 
@@ -103,28 +259,23 @@ void ExecutingGraph::removeNode(Node & node)
     nodes.erase(node.self_iter);
 }
 
-ExecutingGraph::Node & ExecutingGraph::addNode(ProcessorPtr processor)
-{
-    /// Stands in for an allocation failure while a processor is being recorded (see `updatePipeline`).
-    fiu_do_on(FailPoints::executing_graph_add_node_fail,
-    {
-        throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::executing_graph_add_node_fail);
-    });
-
-    processors->push_back(std::move(processor));
-    return addNode(std::prev(processors->end()));
-}
-
-ExecutingGraph::Edge & ExecutingGraph::addEdge(Edges & edges, Edge edge, const IProcessor * from, const IProcessor * to)
+ExecutingGraph::Edge & ExecutingGraph::addEdge(Edges & edges, Edge edge, const Node & from, const IProcessor * to)
 {
     auto it = processors_map.find(to);
     if (it == processors_map.end())
+    {
+        /// `printPipeline` numbers processors by their position in the list, not by `processors_id`.
+        const auto dump_id = std::distance(processors->begin(), from.processor_iter);
         throw Exception(
             ErrorCodes::LOGICAL_ERROR,
-            "Processor {} was found as {} for processor {}, but not found in list of processors",
-            describeProcessor(to),
+            "Processor {} is connected to an {} port of processor n{} {}, but it is not in the list of processors. "
+            "See n{} in the pipeline dump",
+            to->getUniqID(),
             edge.backward ? "input" : "output",
-            describeProcessor(from));
+            dump_id,
+            from.processor()->getUniqID(),
+            dump_id);
+    }
 
     edge.to = it->second;
     auto & added_edge = edges.emplace_back(std::move(edge));
@@ -145,7 +296,7 @@ ExecutingGraph::NewEdges ExecutingGraph::addEdges(Node & node)
 
         const IProcessor * to = &input.getOutputPort().getProcessor();
         Edge edge(nullptr, true, &input, &input.getOutputPort(), &node.post_updated_input_ports);
-        auto & added_edge = addEdge(node.back_edges, std::move(edge), from, to);
+        auto & added_edge = addEdge(node.back_edges, std::move(edge), node, to);
         input.setUpdateInfo(&added_edge.update_info);
         result.back.push_back(&added_edge);
     }
@@ -158,7 +309,7 @@ ExecutingGraph::NewEdges ExecutingGraph::addEdges(Node & node)
 
         const IProcessor * to = &output.getInputPort().getProcessor();
         Edge edge(nullptr, false, &output.getInputPort(), &output, &node.post_updated_output_ports);
-        auto & added_edge = addEdge(node.direct_edges, std::move(edge), from, to);
+        auto & added_edge = addEdge(node.direct_edges, std::move(edge), node, to);
         output.setUpdateInfo(&added_edge.update_info);
         result.direct.push_back(&added_edge);
     }
@@ -177,41 +328,49 @@ void ExecutingGraph::removeAffectedEdges(Node & node, const UnorderedSetWithMemo
     std::erase_if(node.direct_edges, is_removed_edge);
 }
 
-ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipeline(DevectorWithMemoryTracking<Node *> & stack, Node & cur_node)
+ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipeline(VectorWithMemoryTracking<Node *> & stack, Node & cur_node)
 {
-    IProcessor::PipelineUpdate update = cur_node.processor()->updatePipeline();
-
-    /// The processor has already connected its ports to the new processors. From here on every step
-    /// that records them in the graph may throw (each allocates, and an allocation may fail on the memory
-    /// limit), and a failure halfway leaves the nodes and edges inconsistent with the ports: the node
-    /// of a recorded processor, or `cur_node` itself, is connected to a processor that is not in the
-    /// graph. The exception cancels the executor, but a thread that is already expanding another node
-    /// would still walk every node in `addEdges` and hit that connection as a logical error. Mark the
-    /// graph instead, so that later expansions bail out, and keep the new processors alive because
-    /// the ports of live nodes point at them.
+    /// The processor connects its ports to the new processors, and it appends each of them to `update.to_add`
+    /// before connecting it. Both the processor and every step that records the new processors in the graph
+    /// may throw (each allocates, and an allocation may fail on the memory limit), and a failure halfway leaves
+    /// the nodes and edges inconsistent with the ports: the node of a recorded processor, or `cur_node` itself,
+    /// is connected to a processor that is not in the graph. The exception cancels the executor, but a thread
+    /// that is already expanding another node would still walk every node in `addEdges` and hit that
+    /// connection as a logical error. Mark the graph instead, so that later expansions bail out, and keep the
+    /// new processors alive because the ports of live nodes point at them.
+    IProcessor::PipelineUpdate update;
     try
     {
+        cur_node.processor()->updatePipeline(update);
         return updatePipelineImpl(stack, cur_node, update);
     }
     catch (...)
     {
         expansion_failed = true;
-        processors_of_failed_expansion.splice(processors_of_failed_expansion.end(), update.to_add);
+        /// The ports of the pipeline's processors point at the new processors, and the pipeline is read after the graph is gone.
+        /// `to_add` is not empty only if the processor threw, before `updatePipelineImpl` spliced it into the pipeline.
+        std::lock_guard guard(processors_mutex);
+        processors->splice(processors->end(), update.to_add);
         throw;
     }
 }
 
 ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
-    DevectorWithMemoryTracking<Node *> & stack, Node & cur_node, IProcessor::PipelineUpdate & update)
+    VectorWithMemoryTracking<Node *> & stack, Node & cur_node, IProcessor::PipelineUpdate & update)
 {
     IProcessor::CancelReason cancel_reason_if_cancelled = IProcessor::CancelReason::NotCancelled;
     {
         std::lock_guard guard(processors_mutex);
 
-        /// Record new processors in pipeline
+        /// Record new processors in pipeline. Splicing transfers the list nodes without allocating, so every new
+        /// processor stays owned by the pipeline even if recording one of them throws.
+        const auto first_new = update.to_add.empty() ? processors->end() : update.to_add.begin();
+        processors->splice(processors->end(), update.to_add);
+
         const IProcessor & parent = *cur_node.processor();
-        for (const auto & new_proc : update.to_add)
+        for (auto it = first_new; it != processors->end(); ++it)
         {
+            const auto & new_proc = *it;
             /// Runtime-added processors (lazy reads, external sort, ...) usually have no step,
             /// so `EXPLAIN ANALYZE` would drop their stats. Attribute them to the parent step.
             /// The guard is deliberate: processors that already carry a step keep it.
@@ -219,7 +378,13 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
             if (!new_proc->getQueryPlanStep())
                 new_proc->inheritQueryPlanStepFromParent(parent, parent.getQueryPlanStepGroup());
 
-            addNode(new_proc);
+            /// Stands in for an allocation failure while a processor is being recorded (see `updatePipeline`).
+            fiu_do_on(FailPoints::executing_graph_add_node_fail,
+            {
+                throw Exception(ErrorCodes::MEMORY_LIMIT_EXCEEDED, "Failpoint {} is triggered", FailPoints::executing_graph_add_node_fail);
+            });
+
+            addNode(it);
         }
 
         /// Record removed processors in pending removal queue
@@ -242,8 +407,8 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
         /// Propagate cancellation to newly added processors.
         if (cancel_reason != IProcessor::CancelReason::NotCancelled)
         {
-            for (auto & processor : update.to_add)
-                processor->cancel(cancel_reason);
+            for (auto it = first_new; it != processors->end(); ++it)
+                (*it)->cancel(cancel_reason);
 
             cancel_reason_if_cancelled = cancel_reason;
         }
@@ -271,7 +436,7 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
             if (updated_node->status == ExecutingGraph::ExecStatus::Idle)
             {
                 updated_node->status = ExecutingGraph::ExecStatus::Preparing;
-                stack.push_front(updated_node);
+                stack.push_back(updated_node);
             }
         }
     }
@@ -281,7 +446,7 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updatePipelineImpl(
         return UpdateNodeStatus::Cancelled;
 
     /// Add itself back to be prepared again.
-    stack.push_front(&cur_node);
+    stack.push_back(&cur_node);
 
     return UpdateNodeStatus::Done;
 }
@@ -292,6 +457,22 @@ void ExecutingGraph::removePendingGroup(PendingRemovalGroup & group, Processors 
     removed_nodes.reserve(group.processors.size());
     for (const auto & removed_proc : group.processors)
         removed_nodes.insert(getNodeToRemove(removed_proc));
+
+    /// The readers of processor profiles run after the execution and see only the processors left in the
+    /// pipeline, so the profiles of the removed ones are logged here, and the step profiler gets their time.
+    /// It is done first, so that an allocation failure does not change the graph.
+    if (profile_processors)
+    {
+        VectorWithMemoryTracking<ProcessorsProfileLogInfo> profiles;
+        profiles.reserve(group.processors.size());
+        for (const auto & removed_proc : group.processors)
+            profiles.push_back(removed_proc->getProcessorsProfileLogInfo());
+
+        logProcessorProfile(query_context, profiles);
+    }
+
+    if (step_profiler)
+        step_profiler->addProcessors(group.processors);
 
     {
         std::lock_guard guard(processors_mutex);
@@ -335,9 +516,17 @@ void ExecutingGraph::accountFinishedProcessorInGroup(const ProcessorPtr & proces
     group_it->second->not_finished.fetch_sub(1);
 }
 
-void ExecutingGraph::initializeExecution(Queue & queue, Queue & async_queue)
+void ExecutingGraph::initializeExecution(
+    Queue & queue, Queue & async_queue, size_t num_threads, ContextPtr query_context_, StepProfiler * step_profiler_)
 {
+    /// The threads are not started yet.
+    multithreaded = num_threads > 1;
+    nodes_mutex.init(num_threads);
+    query_context = std::move(query_context_);
+    step_profiler = step_profiler_;
+
     StackWithMemoryTracking<Node *> stack;
+    UpdateNodeBuffers buffers;
 
     /// Add childless processors to stack.
     for (auto & node : nodes)
@@ -355,21 +544,47 @@ void ExecutingGraph::initializeExecution(Queue & queue, Queue & async_queue)
         Node * node = stack.top();
         stack.pop();
 
-        updateNode(*node->processor(), queue, async_queue);
+        updateNode(*node, queue, async_queue, buffers, 0);
     }
 }
 
-ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial, Queue & queue, Queue & async_queue)
+namespace
+{
+
+template <typename Container>
+void resetBuffer(Container & container)
+{
+    if (container.capacity() > ExecutingGraph::UpdateNodeBuffers::max_kept_capacity)
+        Container().swap(container);
+    else
+        container.clear();
+}
+
+}
+
+void ExecutingGraph::UpdateNodeBuffers::reset()
+{
+    resetBuffer(updated_edges);
+    resetBuffer(updated_processors);
+    resetBuffer(pending_expansion);
+}
+
+ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(
+    Node & initial, Queue & queue, Queue & async_queue, UpdateNodeBuffers & buffers, size_t thread_num)
 {
     Processors delayed_destruction;
-    DevectorWithMemoryTracking<Edge *> updated_edges;
-    DevectorWithMemoryTracking<Node *> updated_processors;
-    VectorWithMemoryTracking<Node *> pending_expansion;
+    auto & updated_edges = buffers.updated_edges;
+    auto & updated_processors = buffers.updated_processors;
+    auto & pending_expansion = buffers.pending_expansion;
 
-    std::shared_lock read_lock(nodes_mutex);
+    /// The buffers may be left non-empty by a previous call that exited early or threw.
+    buffers.reset();
 
-    /// Traversal starts from the node related to updated processor
-    updated_processors.push_back(processors_map.at(&initial));
+    auto thread_nodes_mutex = nodes_mutex.forThread(thread_num);
+    std::shared_lock read_lock(thread_nodes_mutex);
+
+    /// Traversal starts from the node of the updated processor.
+    updated_processors.push_back(&initial);
 
     while (!updated_processors.empty() || !updated_edges.empty())
     {
@@ -377,14 +592,14 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial
 
         if (updated_processors.empty())
         {
-            auto * edge = updated_edges.front();
-            updated_edges.pop_front();
+            auto * edge = updated_edges.back();
+            updated_edges.pop_back();
 
             /// Here we have ownership on edge, but node can be concurrently accessed.
 
             auto & node = *edge->to;
 
-            std::unique_lock lock(node.status_mutex);
+            auto lock = lockStatus(node);
 
             ExecutingGraph::ExecStatus status = node.status;
 
@@ -398,7 +613,7 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial
                 if (status == ExecutingGraph::ExecStatus::Idle)
                 {
                     node.status = ExecutingGraph::ExecStatus::Preparing;
-                    updated_processors.push_front(edge->to);
+                    updated_processors.push_back(edge->to);
                     stack_top_lock = std::move(lock);
                 }
                 else
@@ -408,8 +623,8 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial
 
         if (!updated_processors.empty())
         {
-            Node * current = updated_processors.front();
-            updated_processors.pop_front();
+            Node * current = updated_processors.back();
+            updated_processors.pop_back();
 
             /// In this method we have ownership on node.
             auto & node = *current;
@@ -417,18 +632,16 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial
             bool need_update_pipeline = false;
 
             if (!stack_top_lock)
-                stack_top_lock.emplace(node.status_mutex);
+                stack_top_lock.emplace(lockStatus(node));
 
             {
                 std::unique_lock<std::mutex> lock(std::move(*stack_top_lock));
 
                 auto & processor = *node.processor();
+                node.spill_target = nullptr;
                 const auto last_status = node.last_processor_status;
                 IProcessor::Status status = processor.prepare(node.updated_input_ports, node.updated_output_ports);
                 node.last_processor_status = status;
-                if (status == IProcessor::Status::Finished && CurrentThread::getGroup())
-                    CurrentThread::getGroup()->memory_spill_scheduler->remove(&processor);
-
                 if (profile_processors)
                 {
                     /// NeedData
@@ -461,24 +674,33 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial
                     case IProcessor::Status::PortFull:
                     {
                         node.status = ExecutingGraph::ExecStatus::Idle;
+                        if (spill_state.memory_reservation)
+                        {
+                            /// A request may have arrived while this node was owned by normal execution.
+                            for (auto * spillable : processor.getSpillables())
+                                if (spill_state.scheduleSpill(node, spillable, queue))
+                                    break;
+                        }
                         break;
                     }
                     case IProcessor::Status::Finished:
                     {
                         node.status = ExecutingGraph::ExecStatus::Finished;
+                        if (last_status != IProcessor::Status::Finished)
+                            spill_state.unregisterSpillables(node);
                         accountFinishedProcessorInGroup(*node.processor_iter);
                         break;
                     }
                     case IProcessor::Status::Ready:
                     {
                         node.status = ExecutingGraph::ExecStatus::Executing;
-                        queue.push(node.processor());
+                        queue.push(&node);
                         break;
                     }
                     case IProcessor::Status::Async:
                     {
                         node.status = ExecutingGraph::ExecStatus::Executing;
-                        async_queue.push(node.processor());
+                        async_queue.push(&node);
                         break;
                     }
                     case IProcessor::Status::UpdatePipeline:
@@ -502,14 +724,14 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial
                     for (auto it = node.post_updated_output_ports.rbegin(); it != node.post_updated_output_ports.rend(); ++it)
                     {
                         auto * edge = static_cast<ExecutingGraph::Edge *>(*it);
-                        updated_edges.push_front(edge);
+                        updated_edges.push_back(edge);
                         edge->update_info.trigger();
                     }
 
                     for (auto it = node.post_updated_input_ports.rbegin(); it != node.post_updated_input_ports.rend(); ++it)
                     {
                         auto * edge = static_cast<ExecutingGraph::Edge *>(*it);
-                        updated_edges.push_front(edge);
+                        updated_edges.push_back(edge);
                         edge->update_info.trigger();
                     }
 
@@ -532,7 +754,7 @@ ExecutingGraph::UpdateNodeStatus ExecutingGraph::updateNode(IProcessor & initial
                 std::unique_lock write_lock(nodes_mutex);
 
                 /// An earlier expansion threw halfway (see `updatePipeline`); the graph no longer describes the
-                /// ports and the executor has been cancelled with that exception. Do not touch the graph.
+                /// ports, and that exception cancels the executor, though possibly not yet. Do not touch the graph.
                 if (expansion_failed)
                     return UpdateNodeStatus::Cancelled;
 

@@ -9,9 +9,10 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/WriteHelpers.h>
+#include <Access/EnabledQuota.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/InterpreterSelectQueryAnalyzer.h>
-#include <Interpreters/ProcessorsProfileLog.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/misc.h>
 #include <Parsers/ASTFunction.h>
@@ -146,6 +147,8 @@ static auto getQueryInterpreter(const ASTSubquery & subquery, ExecuteScalarSubqu
     options.analyze(data.only_analyze);
     /// `collectMaterializedCTEs` returns nothing for subquery options unless materialization is forced.
     options.forceMaterializeCTE();
+    if (!data.allow_compound_table_identifier_qualification)
+        options.allowCompoundTableIdentifierQualification(false);
 
     return std::make_unique<InterpreterSelectQueryAnalyzer>(
         subquery_select, subquery_context, options,
@@ -192,7 +195,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
     }
     else
     {
-        if (data.getContext()->hasQueryContext() && data.getContext()->getQueryContext()->hasScalar(scalar_query_hash_str))
+        if (data.getContext()->hasQueryContext() && data.getContext()->getQueryContext()->hasComputedScalar(scalar_query_hash_str))
         {
             if (!data.getContext()->getViewSource())
             {
@@ -250,6 +253,18 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         }
         else
         {
+            /// A scalar subquery is executed during the analysis of the query, before the quotas of the query are checked,
+            /// so an exhausted quota over profile events is checked here, before the subquery consumes any resources.
+            /// The query is then charged with what the subquery consumes even if it is exempt itself (see
+            /// `QueryStatus::executed_non_exempt_scalar_subquery`).
+            if (!interpreter->ignoreQuota())
+            {
+                if (auto quota = data.getContext()->getQuota())
+                    quota->checkExceededProfileEvents(data.getContext()->getNormalizedQueryHash());
+                if (auto process_list_elem = data.getContext()->getProcessListElement())
+                    process_list_elem->markNonExemptScalarSubqueryExecuted();
+            }
+
             auto io = interpreter->execute();
 
             PullingAsyncPipelineExecutor executor(io.pipeline);
@@ -266,7 +281,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             {
                 auto types = interpreter->getSampleBlock()->getDataTypes();
                 if (types.size() != 1)
-                    types = {std::make_shared<DataTypeTuple>(types)};
+                    types = {make_intrusive<DataTypeTuple>(types)};
 
                 auto & type = types[0];
                 if (!type->isNullable())
@@ -304,8 +319,6 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
             if (tmp_block.rows() != 0)
                 throw Exception(ErrorCodes::INCORRECT_RESULT_OF_SCALAR_SUBQUERY, "Scalar subquery returned more than one row");
 
-            logProcessorProfile(data.getContext(), io.pipeline.getProcessors());
-
             /// Finalize write in query cache to save scalar subquery result (no-op if no cache writers exist in the pipeline)
             io.pipeline.finalizeWriteInQueryResultCache();
         }
@@ -330,7 +343,7 @@ void ExecuteScalarSubqueriesMatcher::visit(const ASTSubquery & subquery, ASTPtr 
         {
             scalar.insert({
                 ColumnTuple::create(block.getColumns()),
-                std::make_shared<DataTypeTuple>(block.getDataTypes()),
+                make_intrusive<DataTypeTuple>(block.getDataTypes()),
                 "tuple"});
         }
     }

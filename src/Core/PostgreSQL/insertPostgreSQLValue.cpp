@@ -12,6 +12,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Formats/ParseError.h>
@@ -96,7 +97,11 @@ try
             assert_cast<ColumnFloat64 &>(column).insertValue(pqxx::from_string<double>(value));
             break;
         case ExternalResultDescription::ValueType::vtEnum8:
+            assert_cast<ColumnInt8 &>(column).insertValue(assert_cast<const DataTypeEnum8 &>(*data_type).getValue(value));
+            break;
         case ExternalResultDescription::ValueType::vtEnum16:
+            assert_cast<ColumnInt16 &>(column).insertValue(assert_cast<const DataTypeEnum16 &>(*data_type).getValue(value));
+            break;
         case ExternalResultDescription::ValueType::vtFixedString:
             assert_cast<ColumnFixedString &>(column).insertData(value.data(), value.size());
             break;
@@ -135,10 +140,11 @@ try
         case ExternalResultDescription::ValueType::vtDecimal32: [[fallthrough]];
         case ExternalResultDescription::ValueType::vtDecimal64: [[fallthrough]];
         case ExternalResultDescription::ValueType::vtDecimal128: [[fallthrough]];
-        case ExternalResultDescription::ValueType::vtDecimal256:
+        case ExternalResultDescription::ValueType::vtDecimal256: [[fallthrough]];
+        case ExternalResultDescription::ValueType::vtDecimal512:
         {
             ReadBufferFromString istr(value);
-            data_type->getDefaultSerialization()->deserializeWholeText(column, istr, FormatSettings{});
+            data_type->getDefaultSerialization()->deserializeWholeText(column, istr, getDefaultFormatSettings());
             break;
         }
         case ExternalResultDescription::ValueType::vtArray:
@@ -332,6 +338,13 @@ void preparePostgreSQLArrayInfo(
         {
             const auto & type = typeid_cast<const DataTypeDecimal<Decimal256> *>(nested.get());
             DataTypeDecimal<Decimal256> res(getDecimalPrecision(*type), getDecimalScale(*type));
+            return convertFieldToType(field, res);
+        };
+    else if (which.isDecimal512())
+        parser = [nested](std::string & field) -> Field
+        {
+            const auto & type = typeid_cast<const DataTypeDecimal<Decimal512> *>(nested.get());
+            DataTypeDecimal<Decimal512> res(getDecimalPrecision(*type), getDecimalScale(*type));
             return convertFieldToType(field, res);
         };
     else

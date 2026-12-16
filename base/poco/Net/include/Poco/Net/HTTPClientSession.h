@@ -18,8 +18,10 @@
 #define Net_HTTPClientSession_INCLUDED
 
 
-#include <istream>
-#include <ostream>
+#include <string_view>
+#include <vector>
+#include "Poco/NoDumpAllocator.h"
+#include "Poco/Net/HTTPResponseParser.h"
 #include "Poco/Net/HTTPSession.h"
 #include "Poco/Net/HTTPSessionFactory.h"
 #include "Poco/Net/Net.h"
@@ -46,16 +48,19 @@ namespace Net
     /// specify the server's host name and port number.
     ///
     /// Then create a HTTPRequest object, fill it accordingly,
-    /// and pass it as argument to the sendRequest() method.
+    /// and pass it as argument to the sendRequestHeaders() method.
     ///
-    /// sendRequest() will return an output stream that can
-    /// be used to send the request body, if there is any.
+    /// sendRequestHeaders() returns how the request body, if there
+    /// is any, has to be framed. It is written with HTTPRequestBodyWriter.
     ///
     /// After you are done sending the request body, create
-    /// a HTTPResponse object and pass it to receiveResponse().
+    /// a HTTPResponse object and pass it to receiveResponseHeaders().
     ///
-    /// This will return an input stream that can be used to
-    /// read the response body.
+    /// This returns how the response body is framed.
+    /// It is read with HTTPResponseBodyReader.
+    ///
+    /// (ClickHouse has its own `WriteBuffer` and `ReadBuffer` for the two bodies,
+    /// see `sendHTTPRequest` and `receiveHTTPResponse`.)
     ///
     /// See RFC 2616 <http://www.faqs.org/rfcs/rfc2616.html> for more
     /// information about the HTTP protocol.
@@ -81,7 +86,7 @@ namespace Net
             /// If tunnel option is 'false' request will be send directly to proxy without CONNECT request.
             std::string username;
             /// Proxy server username.
-            std::string password;
+            std::vector<char, NoDumpAllocator<char>> password;
             /// Proxy server password.
             std::string nonProxyHosts;
             /// A regular expression defining hosts for which the proxy should be bypassed,
@@ -137,7 +142,8 @@ namespace Net
         /// Returns the port number of the target HTTP server.
 
         std::string getResolvedAddress() const;
-        /// Returns the resolved host name and port of the target HTTP server.
+        /// Returns the host:port of the last connect attempt (the proxy when one is used),
+        /// or the target host:port before the first connect.
 
         void setProxy(
             const std::string & host,
@@ -185,7 +191,7 @@ namespace Net
         /// Sets the password for proxy authentication.
         /// Only Basic authentication is supported.
 
-        const std::string & getProxyPassword() const;
+        std::string_view getProxyPassword() const [[clang::lifetimebound]];
         /// Returns the password for proxy authentication.
 
         void setProxyConfig(const ProxyConfig & config);
@@ -226,81 +232,89 @@ namespace Net
         /// Returns the current fraction of keep alive timeout when connection is considered safe to use
         /// It helps to avoid situation when a client uses nearly expired connection and receives NoMessageException
 
-        virtual std::ostream & sendRequest(HTTPRequest & request, uint64_t * connect_time, uint64_t * first_byte_time);
-        /// Sends the header for the given HTTP request to
-        /// the server.
+        enum class BodyEncoding
+        {
+            NoBody, /// There is no message body at all.
+            ContentLength, /// The body is exactly `content_length` bytes long.
+            Chunked, /// The body uses chunked transfer encoding.
+            UntilEOF, /// The body ends when the connection is closed.
+        };
+
+        struct BodyInfo
+        {
+            BodyEncoding encoding = BodyEncoding::NoBody;
+            Poco::UInt64 content_length = 0;
+        };
+
+        virtual BodyInfo sendRequestHeaders(HTTPRequest & request, uint64_t * connect_time, uint64_t * first_byte_time);
+        /// Sends the request line and the headers of the given request to the server,
+        /// and returns how the request body has to be framed by the caller.
         ///
         /// The HTTPClientSession will set the request's
         /// Host and Keep-Alive headers accordingly.
         ///
-        /// The returned output stream can be used to write
-        /// the request body. The stream is valid until
-        /// receiveResponse() is called or the session
-        /// is destroyed.
+        /// The caller writes the body itself, applying the returned framing: with
+        /// `HTTPRequestBodyWriter`, or with `writeAllRaw`. It has to report the completion
+        /// of the body with `setRequestBodyComplete`, so that connection reuse can tell
+        /// a fully sent request from an interrupted one.
         ///
-        /// In case a network or server failure happens
-        /// while writing the request body to the returned stream,
-        /// the stream state will change to bad or fail. In this
-        /// case, reset() should be called if the session will
-        /// be reused and persistent connections are enabled
-        /// to ensure a new connection will be set up
+        /// In case a network or server failure happens while the request is sent,
+        /// reset() should be called if the session will be reused and persistent
+        /// connections are enabled, to ensure a new connection will be set up
         /// for the next request.
-
-        std::ostream & sendRequest(HTTPRequest & request) { return sendRequest(request, nullptr, nullptr); }
-
-        virtual std::istream & receiveResponse(HTTPResponse & response);
-        /// Receives the header for the response to the previous
-        /// HTTP request.
         ///
-        /// The returned input stream can be used to read
-        /// the response body. The stream is valid until
-        /// sendRequest() is called or the session is
-        /// destroyed.
+        /// A request with `Expect: 100-continue` is rejected with `NotImplementedException`:
+        /// the session has no way to wait for `100 Continue` before the body.
+
+        BodyInfo sendRequestHeaders(HTTPRequest & request) { return sendRequestHeaders(request, nullptr, nullptr); }
+
+        BodyInfo receiveResponseHeaders(HTTPResponse & response);
+        /// Receives the header of the response to the previous HTTP request with
+        /// `responseParser`, and returns how the response body is framed.
+        /// Interim `1xx` responses are skipped.
         ///
-        /// It must be ensured that the response stream
-        /// is fully consumed before sending a new request
-        /// and persistent connections are enabled. Otherwise,
-        /// the unread part of the response body may be treated as
+        /// The caller reads the body itself, applying the returned framing, with
+        /// `HTTPResponseBodyReader`. It must be ensured that the body is fully consumed
+        /// before sending a new request and persistent connections are enabled.
+        /// Otherwise, the unread part of the response body may be treated as
         /// part of the next request's response header, resulting
         /// in a Poco::Net::MessageException being thrown.
         ///
-        /// In case a network or server failure happens
-        /// while reading the response body from the returned stream,
-        /// the stream state will change to bad or fail. In this
-        /// case, reset() should be called if the session will
-        /// be reused and persistent connections are enabled
-        /// to ensure a new connection will be set up
-        /// for the next request.
+        /// When the header cannot be received or parsed, the connection is closed
+        /// and the exception is thrown: the network exception of the session
+        /// if there is one. A header that the end of the connection cuts off
+        /// is a MessageException, also when only its last empty line is missing.
 
-        virtual bool peekResponse(HTTPResponse & response);
-        /// If the request contains a "Expect: 100-continue" header,
-        /// (see HTTPRequest::setExpectContinue()) this method can be
-        /// used to check whether the server has sent a 100 Continue response
-        /// before continuing with the request, i.e. sending the request body,
-        /// after calling sendRequest().
+        BodyInfo onResponseHeadersReceived(const HTTPResponse & response);
+        /// Performs the keep-alive bookkeeping that follows the parsing of a response
+        /// header, and returns how the response body is framed.
         ///
-        /// Returns true if the server has responded with 100 Continue,
-        /// otherwise false. The HTTPResponse object contains the
-        /// response sent by the server.
-        ///
-        /// In any case, receiveResponse() must be called afterwards as well in
-        /// order to complete the request. The same HTTPResponse object
-        /// passed to peekResponse() must also be passed to receiveResponse().
-        ///
-        /// This method should only be called if the request contains
-        /// a "Expect: 100-continue" header.
+        /// This is the second half of `receiveResponseHeaders`, for callers that parse
+        /// the response header themselves. The caller has to
+        /// report the completion of the body with `setResponseBodyComplete`.
+        /// Throws `IllegalStateException` and closes the connection for an interim `1xx` response.
 
-        bool receiveEarlyResponse(HTTPResponse & response);
-        /// After sending the request failed, drops the rest of it and reads the response header the
-        /// server has already sent. If true, receiveResponse() must be called with the same response.
+        bool isRequestBodyComplete() const { return _requestBodyComplete; }
+        /// Whether the body of the last request was transferred to the end. A connection with a
+        /// half-sent request must not be reused: the rest of the body would be taken for the
+        /// beginning of the next request.
 
-        virtual void flushRequest();
-        /// Flushes the request stream.
-        ///
-        /// Normally this method does not need to be called.
-        /// It can be used to ensure the request has been
-        /// fully sent if receiveResponse() is not called, e.g.,
-        /// because the underlying socket will be detached.
+        void setRequestBodyComplete(bool value) { _requestBodyComplete = value; }
+        /// Reports the completion of a request body written by the caller of `sendRequestHeaders`.
+
+        HTTPResponseParser & responseParser() { return _responseParser; }
+        /// The parser of the response to the current request, reset with the default limits by
+        /// `sendRequestHeaders`. The response reader continues it until the
+        /// final response header is complete.
+
+        bool isResponseBodyComplete() const { return _responseBodyComplete; }
+        /// Whether the body of the last response was read to the end. A connection with an
+        /// unread response body must not be reused: the rest of the body would be taken for the
+        /// beginning of the next response.
+
+        void setResponseBodyComplete(bool value) { _responseBodyComplete = value; }
+        /// Reports the completion of a response body read by the caller of
+        /// `receiveResponseHeaders` or `onResponseHeadersReceived`.
 
         virtual void reset();
         /// Resets the session and closes the socket.
@@ -309,10 +323,9 @@ namespace Net
         /// even if persistent connections are enabled.
         ///
         /// This should be called whenever something went
-        /// wrong when sending a request (e.g., sendRequest()
-        /// or receiveResponse() throws an exception, or
-        /// the request or response stream changes into
-        /// fail or bad state, but not eof state).
+        /// wrong when sending a request (e.g., sendRequestHeaders()
+        /// or receiveResponseHeaders() throws an exception, or
+        /// writing the request body or reading the response body fails).
 
         virtual bool secure() const;
         /// Return true iff the session uses SSL or TLS,
@@ -337,6 +350,7 @@ namespace Net
         int write(const char * buffer, std::streamsize length);
         /// Tries to re-connect if keep-alive is on.
 
+        std::string originScheme() const;
         virtual std::string proxyRequestPrefix() const;
         /// Returns the prefix prepended to the URI for proxy requests
         /// (e.g., "http://myhost.com").
@@ -352,12 +366,12 @@ namespace Net
         /// Sets the proxy credentials (Proxy-Authorization header), if
         /// proxy username and password have been set.
 
-        StreamSocket proxyConnect();
-        /// Sends a CONNECT request to the proxy server and returns
-        /// a StreamSocket for the resulting connection.
+        StreamSocket proxyConnect(const SocketAddress * resolvedProxyAddress = nullptr);
+        /// Sends a CONNECT request to the proxy server (using `resolvedProxyAddress`
+        /// when given) and returns a StreamSocket for the resulting connection.
 
         void proxyTunnel();
-        /// Calls proxyConnect() and attaches the resulting StreamSocket
+        /// Calls `proxyConnect` and attaches the resulting StreamSocket
         /// to the HTTPClientSession.
 
         void setLastRequest(Poco::Timestamp time);
@@ -374,6 +388,7 @@ namespace Net
     private:
         std::string _host;
         std::string _resolved_host;
+        std::string _connect_address;
         Poco::UInt16 _port;
         ProxyConfig _proxyConfig;
         Poco::Timespan _keepAliveTimeout;
@@ -383,17 +398,15 @@ namespace Net
         bool _reconnect;
         bool _mustReconnect;
         bool _expectResponseBody;
-        bool _responseReceived;
-        Poco::SharedPtr<std::ostream> _pRequestStream;
-        Poco::SharedPtr<std::istream> _pResponseStream;
+        bool _requestBodyComplete = true;
+        HTTPResponseParser _responseParser;
+        bool _responseBodyComplete = true;
 
         static const double _defaultKeepAliveReliabilityLevel;
         static ProxyConfig _globalProxyConfig;
 
         HTTPClientSession(const HTTPClientSession &);
         HTTPClientSession & operator=(const HTTPClientSession &);
-
-        friend class WebSocket;
     };
 
 
@@ -403,6 +416,8 @@ namespace Net
 
     inline std::string HTTPClientSession::getResolvedAddress() const
     {
+        if (!_connect_address.empty())
+            return _connect_address;
         return (_resolved_host.empty() ? _host : _resolved_host) + ':' + std::to_string(_port);
     }
 
@@ -449,9 +464,9 @@ namespace Net
     }
 
 
-    inline const std::string & HTTPClientSession::getProxyPassword() const
+    inline std::string_view HTTPClientSession::getProxyPassword() const
     {
-        return _proxyConfig.password;
+        return {_proxyConfig.password.data(), _proxyConfig.password.size()};
     }
 
 

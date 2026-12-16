@@ -91,7 +91,7 @@ public:
         return has_in_with_subquery || calls_sql_user_defined_function_with_in || (exists_is_rewritten_to_in && has_exists_with_subquery);
     }
 
-    bool shouldReplaceWithClusterAlternatives() const
+    [[nodiscard]] bool shouldReplaceWithClusterAlternatives() const
     {
         return subquery_count <= 1 && !has_join && ((table_count + table_function_count) == 1 || (table_function_count == 0));
     }

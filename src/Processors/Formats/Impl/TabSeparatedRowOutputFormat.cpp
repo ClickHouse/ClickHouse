@@ -21,7 +21,7 @@ TabSeparatedRowOutputFormat::TabSeparatedRowOutputFormat(
 {
 }
 
-void TabSeparatedRowOutputFormat::writeLine(const std::vector<String> & values)
+void TabSeparatedRowOutputFormat::writeLine(std::span<const String> values)
 {
     for (size_t i = 0; i < values.size(); ++i)
     {
@@ -46,6 +46,20 @@ void TabSeparatedRowOutputFormat::writePrefix()
         writeLine(header.getDataTypeNames());
 }
 
+
+/// The body of `IRowOutputFormat::write`: in a final class the calls below are direct, without a virtual call per value.
+void TabSeparatedRowOutputFormat::write(const Columns & columns, size_t row_num)
+{
+    for (size_t i = 0; i < num_columns; ++i)
+    {
+        if (i != 0)
+            writeFieldDelimiter();
+
+        writeField(*columns[i], *serializations[i], row_num);
+    }
+
+    writeRowEndDelimiter();
+}
 
 void TabSeparatedRowOutputFormat::writeField(const IColumn & column, const ISerialization & serialization, size_t row_num)
 {
