@@ -7,6 +7,7 @@ SET engine_file_truncate_on_insert = 1;
 SET output_format_parquet_use_custom_encoder = 1;
 SET input_format_parquet_use_native_reader_v3 = 1;
 SET max_parser_depth = 64;
+SET output_format_parquet_json_as_variant = 1;
 
 INSERT INTO FUNCTION file(currentDatabase() || '04113_parquet_variant_read_depth_residual.parquet', Parquet)
 SELECT materialize('{"a":{"a":{"a":{"a":{"a":{"a":{"a":1}}}}}}}')::JSON(max_dynamic_paths=0) AS json;
@@ -29,8 +30,6 @@ FROM file(
     'json Dynamic')
 SETTINGS max_parser_depth = 5
 FORMAT Null; -- { serverError TOO_DEEP_RECURSION }
-
-SET output_format_parquet_json_as_variant = 1;
 
 INSERT INTO FUNCTION file(currentDatabase() || '04113_parquet_variant_read_depth_direct_scalar.parquet', Parquet)
 SELECT CAST('{"a":1}' AS JSON(max_dynamic_paths=0, a UInt64)) AS json;

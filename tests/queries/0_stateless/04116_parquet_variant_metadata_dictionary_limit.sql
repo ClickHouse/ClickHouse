@@ -9,7 +9,7 @@ SET output_format_parquet_json_as_variant = 1;
 SET input_format_parquet_use_native_reader_v3 = 1;
 
 INSERT INTO FUNCTION file(currentDatabase() || '04116_parquet_variant_metadata_dictionary_limit.parquet', Parquet)
-SELECT materialize('{"a":1,"b":2,"c":3,"d":4,"e":5,"f":6}')::JSON(max_dynamic_paths=0) AS json;
+SELECT materialize('{"a":1,"b":2,"c":{"d":3,"e":4,"f":5}}')::JSON(max_dynamic_paths=0) AS json;
 
 SELECT json
 FROM file(
