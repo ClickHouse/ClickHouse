@@ -1043,7 +1043,14 @@ void StorageSimpleReplicatedMergeTree::drop()
 
         LOG_INFO(log, "Removing the replica {} from Keeper", replica_path);
         zookeeper->tryRemoveRecursive(replica_path);
-        removeTableFromKeeperIfNoReplicas(zookeeper, zookeeper_path, log.load());
+
+        /// A replica on read-only disks removes only its own node: it must not change the common state of the table,
+        /// see `assertCanWrite`, so even as the last replica it leaves the table in Keeper to the replicas that write to it.
+        if (isStaticStorage())
+            LOG_INFO(log, "The replica is on static storage, so the table is not removed from Keeper at {} even if it has no replicas left",
+                zookeeper_path);
+        else
+            removeTableFromKeeperIfNoReplicas(zookeeper, zookeeper_path, log.load());
     }
 
     zookeeper_info.dropAncestorZnodesIfNeeded(zookeeper);
