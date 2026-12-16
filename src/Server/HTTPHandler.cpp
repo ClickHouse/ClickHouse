@@ -619,7 +619,7 @@ void HTTPHandler::processQuery(
             connection_registration->handle.setIdle();
     });
 
-    /// Before the check, which drops the changes that keep the current value.
+    /// Read before `checkSettingsConstraints`, which drops a change equal to the current value.
     const bool http_response_headers_from_request = settings_changes.tryGet("http_response_headers") != nullptr;
     context->checkSettingsConstraints(settings_changes, SettingSource::QUERY);
     context->applySettingsChanges(settings_changes);
