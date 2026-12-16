@@ -1650,7 +1650,7 @@ You can only use sampling with the tables in the [MergeTree](/reference/engines/
 
 Since version 27.1, `SAMPLE` written on a view applies to the table that each `SELECT` of the view reads. That table must support sampling, as above. A view does not support sampling if:
 
-- a `SELECT` of the view has a `JOIN`, a subquery, its own `SAMPLE`, or no table;
+- a `SELECT` of the view has a `JOIN`, a subquery in `FROM`, its own `SAMPLE`, or no table;
 - the view uses `INTERSECT` or `EXCEPT`;
 - the view is `SQL SECURITY NONE`, or `SQL SECURITY DEFINER` and read by a user other than its definer.
 

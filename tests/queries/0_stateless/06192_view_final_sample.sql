@@ -115,10 +115,15 @@ GRANT SELECT ON v_s_definer TO {CLICKHOUSE_DATABASE:Identifier};
 SELECT (SELECT (count(), sum(id)) FROM v_s_definer SAMPLE 1/2) = (SELECT (count(), sum(id)) FROM t_s SAMPLE 1/2);
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT count() FROM v_s_definer;
 EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT count() FROM v_s_definer SAMPLE 1/2; -- { serverError SAMPLING_NOT_SUPPORTED }
+CREATE VIEW v_s_definer_policy DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT id FROM t_s;
+CREATE ROW POLICY p_06192 ON v_s_definer_policy USING id % 2 = 0 TO ALL;
+SELECT (SELECT count() FROM v_s_definer_policy SAMPLE 1/2) = (SELECT countIf(id % 2 = 0) FROM t_s SAMPLE 1/2);
+DROP ROW POLICY p_06192 ON v_s_definer_policy;
 CREATE VIEW v_s_invoker SQL SECURITY INVOKER AS SELECT count() AS c FROM t_s;
 SELECT c = (SELECT count() FROM t_s SAMPLE 1/2) FROM v_s_invoker SAMPLE 1/2;
 
 DROP VIEW v_s_invoker;
+DROP VIEW v_s_definer_policy;
 DROP VIEW v_s_definer;
 DROP VIEW v_s_none_proj;
 DROP VIEW v_s_none;
