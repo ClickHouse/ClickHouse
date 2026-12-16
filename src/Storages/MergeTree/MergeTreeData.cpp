@@ -15288,6 +15288,25 @@ std::shared_ptr<const MergeTreeData> MergeTreeData::tryGetSourceTableWithDiffere
     return source_data;
 }
 
+/// The types are `equals`, so the elements of tuples match by position.
+static bool haveSameSimpleAggregateFunctions(const DataTypePtr & lhs, const DataTypePtr & rhs)
+{
+    const auto * lhs_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(lhs->getCustomName());
+    const auto * rhs_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(rhs->getCustomName());
+    if (lhs_simple && rhs_simple)
+        return lhs_simple->getFunctionName() == rhs_simple->getFunctionName() && lhs_simple->getParameters() == rhs_simple->getParameters();
+
+    const auto * lhs_tuple = Nested::tryGetFlattenableTuple(lhs);
+    const auto * rhs_tuple = Nested::tryGetFlattenableTuple(rhs);
+    if (!lhs_tuple || !rhs_tuple)
+        return true;
+
+    for (size_t i = 0; i < lhs_tuple->getElements().size(); ++i)
+        if (!haveSameSimpleAggregateFunctions(lhs_tuple->getElements()[i], rhs_tuple->getElements()[i]))
+            return false;
+    return true;
+}
+
 MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     IStorage & source_table, const StorageMetadataPtr & src_snapshot, const StorageMetadataPtr & my_snapshot,
     bool allow_different_partition_key) const
@@ -15301,6 +15320,16 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
 
     if (my_snapshot->getColumns().getAllPhysical().sizeOfDifference(src_snapshot->getColumns().getAllPhysical()))
         throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Tables have different structure");
+
+    const auto & src_columns = src_snapshot->getColumns();
+    for (const auto & column : my_snapshot->getColumns().getAllPhysical())
+    {
+        DataTypePtr src_type = src_columns.getPhysical(column.name).type;
+        if (!haveSameSimpleAggregateFunctions(column.type, src_type))
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS,
+                "Tables have different structure: column {} is {} in the source table and {} in the destination table",
+                backQuote(column.name), src_type->getName(), column.type->getName());
+    }
 
     /// The definitions are compared as text, so the text must not depend on whether the user has
     /// written redundant parentheses: `PARTITION BY (a)` and `PARTITION BY a` are the same key.
