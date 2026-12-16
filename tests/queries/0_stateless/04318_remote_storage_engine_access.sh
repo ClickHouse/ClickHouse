@@ -19,9 +19,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The `Remote` tables connect as `default` to this server: the test covers the path on which the local shard is read
-# in-process, under the caller. With `prefer_localhost_replica = 0` the queries would go through a connection of the
-# server to itself as `default` on behalf of the user, which is refused.
+# The `Remote` tables connect to this server as `default`, which is refused over TCP for another user, so the local
+# shard is read in-process, under the caller.
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --prefer_localhost_replica 1"
 
 db=${CLICKHOUSE_DATABASE}

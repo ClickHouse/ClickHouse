@@ -10,10 +10,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # read or write its data, so the caller's own `SELECT`/`INSERT` rights on the underlying table must
 # be enforced (like the `remote` table function does for a local target).
 
-# The test covers the path on which a `Remote` database over this server reads and writes the local
-# tables directly, under the caller, which needs `prefer_localhost_replica = 1`. With
-# `prefer_localhost_replica = 0` the queries would go through a connection of the server to itself as
-# the user of the engine credentials, which is refused for a query of another user.
+# Over TCP the server would connect to itself as the user of the engine credentials on behalf of another user, which
+# is refused, so the local tables are read and written in-process, under the caller.
 CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --prefer_localhost_replica 1"
 
 REMOTE_DB="${CLICKHOUSE_DATABASE}_remote"

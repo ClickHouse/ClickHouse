@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# The case of a remote source moved to `test_dictionaries_ddl/test.py::test_clickhouse_remote_invalidate_query_sparse_column`: a load from this server itself as another user is refused.
+# A remote source is covered in `test_dictionaries_ddl`: a load from this server itself as another user is refused.
 
 $CLICKHOUSE_CLIENT --query "
 CREATE TABLE dict_src (id UInt64, val String, tag String, pair Tuple(String, UInt64))

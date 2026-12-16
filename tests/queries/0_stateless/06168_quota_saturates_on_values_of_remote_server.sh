@@ -312,11 +312,8 @@ query 10 "SELECT sum(number + dictGetOrDefault('${CLICKHOUSE_DATABASE}.dict_peer
 usage 10 "$SELECTED_ROWS_USAGE"
 refused_query 10 "SELECT sum(number) FROM numbers(1)"
 
-# In the last three cases the peer is queried by an intermediate server, which is this server reached
-# over TCP (`prefer_localhost_replica = 0`). In the first two, it sends its progress once, at the end of the query.
-# The intermediate server runs as `default`, with credentials from a cluster of the server configuration: with
-# `remote` it would have to run as the user of the query (a connection of the server to itself is refused when it
-# authenticates as another user), and would charge the quota itself.
+# In the last three cases the peer is queried by this server reached over TCP as `default` of a configured cluster, so it
+# does not charge the quota itself. In the first two, it sends its progress once, at the end of the query.
 
 echo "-- 11: the rows read by a peer, added by an intermediate server to the rows it read itself, wrap around"
 create_user 11 "read_rows = 100"

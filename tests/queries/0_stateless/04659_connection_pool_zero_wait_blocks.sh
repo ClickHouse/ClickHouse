@@ -15,9 +15,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # counted with this run's.
 QUERY_PREFIX="04659_${CLICKHOUSE_DATABASE}_$(random_str 8)"
 
-# The pool is keyed on host, port, user and pool size, so a user of its own keeps concurrent runs out
-# of each other's pool. The queries that use the pool run as this user too: a connection of the server to itself
-# is refused when it authenticates as a user other than the user of the query.
+# The pool is keyed on host, port, user and pool size, so a user of its own keeps concurrent runs out of each other's
+# pool. The queries run as this user too, as the server refuses to connect to itself as another user.
 POOL_USER="u_${QUERY_PREFIX}"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${POOL_USER} IDENTIFIED WITH no_password"
 ${CLICKHOUSE_CLIENT} --query "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${POOL_USER}"

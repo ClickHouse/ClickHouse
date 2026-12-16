@@ -29,10 +29,8 @@ ${CLICKHOUSE_CLIENT} --query "GRANT REMOTE, CREATE TEMPORARY TABLE ON *.* TO ${u
 ${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_04758_dialect (x UInt64) ENGINE = MergeTree ORDER BY x"
 ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_04758_dialect VALUES (1)"
 
-# The distributed queries run as that user: a connection of the server to itself is refused when it authenticates as a
-# user other than the user of the query. The initiator speaks ClickHouse-SQL only because the client sets `dialect`
-# explicitly; the senders used to clear the `changed` flag of their override, which dropped it from the wire whatever the
-# initiator had.
+# The queries run as that user, as the server refuses to connect to itself as another user, with `dialect` set
+# explicitly so that the initiator parses ClickHouse-SQL.
 # `remote()` SELECT through both senders. Two addresses, so two shards of one row each. A `Distributed`
 # table is deliberately not covered: it connects as the cluster's configured user, whose `dialect` is
 # the default one, so it cannot reach a shard that parses differently.

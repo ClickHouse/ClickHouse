@@ -28,11 +28,8 @@ ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U}"
 ${CLICKHOUSE_CLIENT} -q "GRANT INSERT, SELECT ON ${CLICKHOUSE_DATABASE}.t_05442 TO ${U}"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} FOR INTERVAL 100 year MAX FailedInsertQuery = 100 TO ${U}"
 
-# The remote server runs the query as `default`, the user of the cluster in the server config, not under the quota:
-# a connection of the server to itself is refused when it authenticates with credentials from the query as a user
-# other than the user of the query, and as the user of the quota the remote server would charge it itself.
-# With `prefer_localhost_replica = 0` the data goes over the network even to the local replica of `test_shard_localhost`,
-# and the constraint is checked by the remote server only.
+# A cluster of the server config runs the remote query as `default`, outside the quota (`remote` as `default` is refused).
+# With `prefer_localhost_replica = 0` the constraint is checked by the remote server only.
 ${CLICKHOUSE_CLIENT} --prefer_localhost_replica 0 --user "${U}" --async_insert 0 -q "INSERT INTO FUNCTION cluster('test_shard_localhost', ${CLICKHOUSE_DATABASE}.t_05442) VALUES (1), (100)" 2>&1 | grep -o -m1 "VIOLATED_CONSTRAINT"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM t_05442"
 ${CLICKHOUSE_CLIENT} -q "SELECT profile_events['FailedInsertQuery'] FROM system.quotas_usage WHERE quota_name = '${Q}'"

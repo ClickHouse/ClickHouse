@@ -209,9 +209,8 @@ private:
         SecretString cluster_password;
         SecretString cluster_secret;
         bool cluster_secure_connection{false};
-        /// The credentials come from a named collection of the server configuration, not from a user: without
-        /// `collection_name` the cluster connects as `default`, and a collection created with SQL is written by a user.
-        /// See `Connection::setCredentialsFromServerConfig`.
+        /// Only a named collection of the server configuration counts: neither the implicit `default` user nor a collection
+        /// created with SQL does. See `Connection::setCredentialsFromServerConfig`.
         bool credentials_from_server_config{false};
     } cluster_auth_info;
 

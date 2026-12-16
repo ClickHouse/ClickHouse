@@ -248,10 +248,8 @@ public:
     /// (see `ServerHelloNonce`). Known once the connection is established.
     bool isConnectionToThisServer() const { return is_connection_to_this_server; }
 
-    /// Throws `ACCESS_DENIED` if the connection leads to this server, authenticates with credentials that came from a
-    /// query, and its user is not `query_user`. The connection comes from an address of this server, so it satisfies
-    /// the allowed hosts of its user (`HOST LOCAL`, `<networks>`), and the query would run here under that user,
-    /// whoever sent it. A connection with the cluster secret authenticates as the user of the query, so it passes.
+    /// Throws `ACCESS_DENIED` if the connection leads to this server with credentials from a query for a user other than
+    /// `query_user`: it comes from a local address, so it would bypass the allowed hosts (`HOST LOCAL`) of that user.
     void checkCanSendQueryOnBehalfOf(const String & query_user) const;
 
     /// The user on whose behalf a query with `client_info` is sent: the user of the query, or, for a server-internal

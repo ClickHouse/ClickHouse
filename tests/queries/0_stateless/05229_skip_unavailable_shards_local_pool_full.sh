@@ -13,11 +13,8 @@ CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # code paths (HedgedConnectionsFactory and PoolWithFailoverBase) and each interprets a zero minimum
 # entry count on its own.
 
-# The pool is keyed on host, port, credentials and pool size, so a run gets a pool of its own by
-# connecting as a user of its own. That is what lets concurrent copies of this test hold their own
-# connection instead of queueing behind one, which is what no-parallel would otherwise be for.
-# The queries that use the pool run as this user too: a connection of the server to itself is refused when it
-# authenticates as a user other than the user of the query.
+# The pool is keyed on host, port, credentials and pool size, so a user of its own gives each concurrent run its own pool.
+# The queries run as this user too, as the server refuses to connect to itself as another user.
 USER="u_${CLICKHOUSE_DATABASE}"
 
 ${CLICKHOUSE_CLIENT} --query "DROP USER IF EXISTS ${USER}"

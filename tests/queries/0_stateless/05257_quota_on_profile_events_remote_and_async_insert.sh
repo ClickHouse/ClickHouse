@@ -25,11 +25,8 @@ cleanup
 ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U1}"
 ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U2}"
 
-# The remote server runs the query as `default`, the user of the cluster in the server config, not under the quota:
-# a connection of the server to itself is refused when it authenticates with credentials from the query as a user
-# other than the user of the query, and as the user of the quota the remote server would charge it itself.
-# With `prefer_localhost_replica = 0` the query goes over the network even to the local replica of `test_shard_localhost`,
-# and the table is read by the remote server only: the initiator selects no parts itself.
+# A cluster of the server config runs the remote query as `default`, outside the quota (`remote` as `default` is refused).
+# With `prefer_localhost_replica = 0` the table is read by the remote server only: the initiator selects no parts itself.
 # `SelectedRows` is also incremented on the initiator from the progress the remote server
 # reports, and must not be counted twice.
 echo "-- remote: SelectedParts of the remote server are charged to the initiator"

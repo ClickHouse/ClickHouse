@@ -197,21 +197,8 @@ def test_insert_clamps_settings():
 
 
 def test_aggregation_method_pinned_by_remote_user():
-    # Two-level aggregation numbers its buckets by the hash of the method of the key, and the initiator of a
-    # distributed query merges the buckets of all servers by their numbers. The initiator passes the settings that
-    # choose the method, `enable_packed_string_keys_in_aggregation` and
-    # `enable_fixed_and_packed_string_keys_in_aggregation`, to the remote servers. A remote server whose settings
-    # constraints keep another value disables two-level aggregation for the query: it sends single-level blocks,
-    # and the initiator splits them into buckets with its own method.
-    #
-    # The shard 127.0.0.1 runs in the process of the initiator, with its settings. The shard `node1` runs as a
-    # user whose profile pins both settings to 0 as `READONLY`. The strings take 12 bytes, a length at which the
-    # packed and the legacy methods of a single `String` key put a key into different buckets. The two methods of
-    # fixed-width keys and one `String` key do so at any length. Each of the first two queries enables one of the
-    # settings, which the remote user cannot follow, and passes the pinned value of the other; the third one
-    # passes the pinned values of both. A key split between two buckets would be counted twice, so a query would
-    # return about 8000 groups instead of 4000. The remote server aggregates in one level only when its
-    # constraints changed a value.
+    # A remote user whose constraints pin another aggregation method must send single-level blocks, otherwise its
+    # buckets would not match those of the initiator, and about 8000 groups would be returned instead of 4000.
     user = "user_05623"
     profile = "profile_05623"
     try:
@@ -293,11 +280,8 @@ def test_aggregation_method_pinned_by_remote_user():
 
 
 def test_distributed_group_by_two_level_disabled_shard_spill():
-    # The constraint of the user of the remote shard changes an aggregation method setting of the initiator, so a
-    # secondary query of this user disables two-level aggregation and must send single-level blocks. The local shard
-    # (127.0.0.1) runs inside the initial query, with the packed method and two-level aggregation, and spills by the
-    # soft limit of the workload. The remote shard (`node1`) runs under a workload with the same limits, and neither
-    # writes a part nor reports reclaimable memory.
+    # The remote shard of a constrained user aggregates in one level, so it must neither spill nor report reclaimable
+    # memory, while the local shard spills by the soft limit of the workload.
     user = "u_05899"
     workload = "w_05899"
     created_resources = []
@@ -309,9 +293,8 @@ def test_distributed_group_by_two_level_disabled_shard_spill():
             ).strip():
                 node.query("CREATE RESOURCE memory_05899 (MEMORY RESERVATION)")
                 created_resources.append(node)
-            # `t_05899` is read in its four stored blocks: a spill request is served between blocks, and few blocks
-            # keep the spills few. The first part of `tp_05899` has no projection, the others have it.
-            # With larger granules each part of `tp_05899` is read as one block, so the spill request may come too late.
+            # A spill request is served between blocks: `t_05899` is read in four blocks to keep spills few, and
+            # small granules split each part of `tp_05899` so that the request comes in time.
             node.query(
                 """
                 CREATE TABLE t_05899 (k UInt32, s String) ENGINE = Memory;
@@ -428,9 +411,8 @@ def test_distributed_group_by_two_level_disabled_shard_spill():
 
 
 def test_async_insert_reset_setting_on_remote_user():
-    # A materialized view pushes to `remote` tables that insert into `node1` as two users, whose profiles set
-    # `async_insert` to 0 and to 1. An `async_insert = DEFAULT` of the initial insert resets the setting, so each
-    # remote user runs its insert with the value of its own profile.
+    # Materialized views insert into `node1` as two users whose profiles set `async_insert` to 0 and to 1. With
+    # `async_insert = DEFAULT` in the initial insert, each remote user runs its insert with its own profile value.
     sync_user = "sync_user_03748"
     async_user = "async_user_03748"
     try:

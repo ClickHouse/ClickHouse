@@ -245,13 +245,8 @@ namespace ActionLocks
 namespace
 {
 
-/// A `Connection` refuses to send a query to this server itself as a user other than the user of the query (see
-/// `Connection::checkCanSendQueryOnBehalfOf`). This runs the same check before anything is sent, so that `CREATE` of a
-/// `Remote` table, or an async `INSERT` that queues blocks for such a replica, fails at once instead of leaving blocks in
-/// the queue that are refused on every attempt.
-///
-/// Only the replicas whose credentials come from a query and name another user are connected to, the others pass the
-/// check anyway. A replica that cannot be connected to now is not checked here: the check runs again when a query is sent.
+/// Runs `Connection::checkCanSendQueryOnBehalfOf` before anything is sent, so that `CREATE` of a `Remote` table or an async
+/// `INSERT` fails at once. A replica that is unreachable now is checked again when a query is sent to it.
 void checkReplicasDoNotConnectToThisServerAsAnotherUser(
     const Cluster & cluster, const String & query_user, bool skip_local_replicas, const ContextPtr & context)
 {
@@ -1392,10 +1387,8 @@ SinkToStoragePtr StorageDistributed::write(const ASTPtr &, const StorageMetadata
     bool insert_sync = settings[Setting::distributed_foreground_insert] || settings[Setting::insert_shard_id] || relative_data_path.empty();
     auto timeout = settings[Setting::distributed_background_insert_timeout];
 
-    /// An async insert only queues its blocks, which the background queue sends later: check the replicas now
-    /// so that the insert fails instead of leaving blocks in the queue that are refused on every attempt.
-    /// The queue sends them on behalf of `initial_user`: `current_user` is not written into the queued blocks
-    /// (see `DistributedSink`), and it differs from `initial_user` in a secondary query without the cluster secret.
+    /// Otherwise the queue would retry refused blocks forever. It sends them on behalf of `initial_user`, because
+    /// `current_user` is not written into the queued blocks (see `DistributedSink`).
     if (!insert_sync)
         checkReplicasDoNotConnectToThisServerAsAnotherUser(
             *cluster,
@@ -3242,9 +3235,8 @@ void registerStorageRemote(StorageFactory & factory)
             args.getLocalContext()->checkAccess(AccessType::INSERT, parsed.remote_table_id);
         }
 
-        /// A replica that is this server, reached over TCP with the credentials of the engine as another user, is refused
-        /// whenever a query is sent to it. Refuse such a definition already, before anything is written into it.
-        /// A local replica is skipped: it is queried in-process under the user of the query, as checked above.
+        /// Refuse the definition now rather than on every query. A local replica is queried in-process under the user of the
+        /// query, as checked above.
         if (!loading_from_existing_metadata)
             checkReplicasDoNotConnectToThisServerAsAnotherUser(
                 *parsed.cluster,

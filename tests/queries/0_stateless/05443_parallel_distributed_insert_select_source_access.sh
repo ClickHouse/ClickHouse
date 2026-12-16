@@ -77,9 +77,8 @@ echo -n "remote database proxy "
     -q "INSERT INTO $remote_db.copy_local SELECT * FROM $remote_db.secret_local" |&
     grep 'Not enough privileges' | grep -o -m1 'ACCESS_DENIED' || echo 'NOT DENIED'
 
-# ...and works once SELECT on the underlying table is granted. This uses a `Remote` database that authenticates as
-# the caller: a connection of the server to itself is refused when it authenticates as a user other than the user of
-# the query.
+# ...and works once SELECT on the underlying table is granted, through a `Remote` database that authenticates as the
+# caller, as the server refuses to connect to itself as another user.
 remote_db_user="${CLICKHOUSE_DATABASE}_remote_user"
 $CLICKHOUSE_CLIENT -q "
     CREATE DATABASE $remote_db_user ENGINE = Remote('127.0.0.1', '$CLICKHOUSE_DATABASE', '$user', '');

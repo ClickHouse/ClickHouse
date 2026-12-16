@@ -1,11 +1,6 @@
 #!/usr/bin/env bash
-# The remote servers of a distributed query report their profile events to the initiator, which
-# charges them to quotas over profile events, even when `send_profile_events` is turned off on the
-# remote server by the `SETTINGS` clause of a query that the remote server runs as is
-# (`parallel_distributed_insert_select = 2`). The reports are not lost either when such a query fails
-# on the remote server. The case of a constraint of the remote user is in the integration test
-# `test_quota`: it needs another server, as a server refuses a connection to itself that
-# authenticates as a user other than the user of the query.
+# Remote servers report profile events, charged to quotas by the initiator, even if `send_profile_events = 0` is in the
+# `SETTINGS` of a query they run as is, or it fails there. A constraint of the remote user is covered in `test_quota`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -46,9 +41,8 @@ usage()
     ${CLICKHOUSE_CLIENT} -q "SELECT profile_events['SelectedParts'], profile_events['MergeTreeDataWriterRows'] FROM system.quotas_usage WHERE quota_name = '${Q}'"
 }
 
-# A cluster from the server configuration, which logs in as `default`, so the remote server runs the
-# queries without the quota. With `prefer_localhost_replica = 0` the queries go over the network and
-# the tables are read and written by the remote server only.
+# A cluster of the server config runs the remote queries as `default`, outside the quota. With
+# `prefer_localhost_replica = 0` the tables are read and written by the remote server only.
 REMOTE_SRC="cluster('test_shard_localhost', ${CLICKHOUSE_DATABASE}.src_05450)"
 REMOTE_DST="cluster('test_shard_localhost', ${CLICKHOUSE_DATABASE}.dst_05450)"
 REMOTE_DST_CONSTRAINT="cluster('test_shard_localhost', ${CLICKHOUSE_DATABASE}.dst_constraint_05450)"

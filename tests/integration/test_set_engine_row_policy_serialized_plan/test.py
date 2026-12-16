@@ -83,10 +83,8 @@ def test_worker_checks_set_row_policy(started_cluster):
 
 
 def test_worker_checks_table_access_of_serialized_plan(started_cluster):
-    # A shard which executes a query, serialized as a plan or not, must check the access of its own user to
-    # the tables it reads. The initiator runs as `default` with full access, so only the worker can refuse.
-    # The worker runs as another user, which needs a separate server: a server refuses a connection to
-    # itself which authenticates as a user other than the user of the query.
+    # A shard must check the access of its own user to the tables it reads, with or without a serialized plan.
+    # The initiator runs as `default`, so only the worker, a separate server with another user, can refuse.
     db = "spta"
     user = "spta_user"
     try:

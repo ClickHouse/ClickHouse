@@ -479,9 +479,8 @@ def test_secure_cluster_distributed_over_distributed_different_users_remote():
     )
     assert "Refusing to forward a query over the cluster secret" in error
 
-    # A real connection of remote() authenticates 'default', so initial_user==current_user=='default'
-    # and the query runs as 'default'. It goes to n2 because a connection of n1 to itself as
-    # 'default' on behalf of new_user is refused.
+    # `remote` authenticates as `default`, so the query runs as `default`. It goes to n2, because n1 refuses
+    # to connect to itself as `default` on behalf of `new_user`.
     n1.query(
         "SELECT * FROM remote('n2', currentDatabase(), dist_secure)",
         user="new_user",

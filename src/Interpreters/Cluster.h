@@ -200,9 +200,8 @@ public:
         /// The replica is this server, also when `default_database` keeps it from being `is_local` (it is then queried over TCP).
         bool is_this_server = false;
         bool user_specified = false;
-        /// `user` and `password` come from the configuration of the server (`remote_servers`, cluster discovery,
-        /// a `Replicated` database), not from a query (`remote`, the `Remote` table engine).
-        /// See `Connection::setCredentialsFromServerConfig`.
+        /// `user` and `password` come from the server configuration (`remote_servers`, cluster discovery, a `Replicated`
+        /// database), not from a query (`remote`, the `Remote` engine). See `Connection::setCredentialsFromServerConfig`.
         bool credentials_from_server_config = false;
 
         Protocol::Compression compression = Protocol::Compression::Enable;

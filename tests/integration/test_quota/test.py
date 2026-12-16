@@ -1889,10 +1889,8 @@ def test_quota_on_profile_events_from_users_xml():
 
 
 def test_quota_on_profile_events_charges_remote_reports_clamped_by_remote_user():
-    # The settings of a secondary query are clamped to the constraints of the user under which the
-    # remote server runs it, so a `send_profile_events = 0 CONST` constraint of that user turns the
-    # setting off. The remote server still reports its profile events to the initiator, which charges
-    # them to the quota of the initiating user.
+    # A `send_profile_events = 0 CONST` constraint of the remote user turns the setting off, but the remote
+    # server still reports its profile events, and the initiator charges them to the quota of its user.
     remote_instance.query("CREATE TABLE src (a UInt32) ENGINE = MergeTree ORDER BY a")
     remote_instance.query("INSERT INTO src SELECT number FROM numbers(10)")
     remote_instance.query("OPTIMIZE TABLE src FINAL")

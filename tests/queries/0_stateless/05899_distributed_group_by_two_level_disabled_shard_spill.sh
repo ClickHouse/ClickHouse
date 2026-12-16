@@ -3,9 +3,7 @@
 # The singleton memory reservation resource is shared with the other workload tests.
 # The oracles observe the shards' own aggregation, which parallel replicas would move to replica queries.
 # The paced reads take longer than the fast test allows a no-parallel test.
-# The cases of a remote shard of a constrained user are in the integration test
-# `test_settings_constraints_distributed`: a server refuses a connection to itself that authenticates as a user
-# other than the user of the query.
+# A remote shard of a constrained user needs another server: see `test_settings_constraints_distributed`.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

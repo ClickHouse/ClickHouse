@@ -5,9 +5,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# `remote('127.0.0.2', ...)` makes the server connect to itself. A connection of the server to itself is
-# not checked against the allowed hosts of the user that it authenticates as, so the server refuses to send
-# a query to itself as a user other than the user of the query.
+# `remote('127.0.0.2', ...)` makes the server connect to itself, bypassing the allowed hosts of the user it authenticates
+# as, so the server refuses to send a query to itself as a user other than the user of the query.
 
 svc="svc_${CLICKHOUSE_DATABASE}"
 bob="bob_${CLICKHOUSE_DATABASE}"

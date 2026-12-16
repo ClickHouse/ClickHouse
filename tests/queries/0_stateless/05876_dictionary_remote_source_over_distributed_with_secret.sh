@@ -15,9 +15,8 @@ INSERT INTO data VALUES (1, 'a');
 CREATE TABLE dist AS data ENGINE = Distributed(test_cluster_interserver_secret, currentDatabase(), data);
 "
 
-# The dictionary is in `clickhouse-local`, so its source is a remote server for it: a dictionary of the server itself
-# that reached the server over TCP would be refused, as a connection of the server to itself that authenticates as a
-# user other than the user of the query.
+# The dictionary is in `clickhouse-local`, so the server is a remote source for it: a dictionary of the server itself
+# would be refused, as it would connect to the server as a user other than the user of the query.
 $CLICKHOUSE_LOCAL --query "
 CREATE DICTIONARY dict (key UInt64, value String)
 PRIMARY KEY key

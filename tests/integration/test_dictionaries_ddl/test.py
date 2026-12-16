@@ -906,10 +906,8 @@ def test_clickhouse_remote_invalidate_query(started_cluster):
 
 
 def test_clickhouse_remote_invalidate_query_sparse_column(started_cluster):
-    # The result of an invalidate query is not always a full column: a column of a `MergeTree` table with many
-    # default values is read as a sparse column. The result was written to text by the serialization of the type,
-    # which works only with a full column, and the first periodic check of the dictionary ended in a segmentation
-    # fault. Here the invalidate query is sent to another server through `RemoteQueryExecutor`.
+    # A sparse column returned by an invalidate query was serialized as a full one, and the first periodic check
+    # crashed. Here the query is sent to another server through `RemoteQueryExecutor`.
     as_default = {"user": "default", "password": "default"}
     dict_info = "FROM system.dictionaries WHERE database = 'test' AND name = 'sparse_invalidate_dict'"
 
@@ -928,7 +926,6 @@ def test_clickhouse_remote_invalidate_query_sparse_column(started_cluster):
             "(if(number = 0, 'first', ''), 0) FROM numbers(1000)",
             **as_default,
         )
-        # The column `tag` is sparse.
         assert (
             node4.query(
                 "SELECT serialization_kind FROM system.parts_columns WHERE database = 'test' "
@@ -955,8 +952,8 @@ def test_clickhouse_remote_invalidate_query_sparse_column(started_cluster):
             == "v1\n"
         )
 
-        # The first periodic check always reloads: there is no previous response of the invalidate query to compare
-        # with. The reloaded dictionary is a new object, so its `query_count` is 0 again (the `dictGet` above made it 1).
+        # The first periodic check always reloads, as there is no previous response to compare with. The reloaded
+        # dictionary is a new object, so its `query_count` is 0 again (the `dictGet` above made it 1).
         assert_eq_with_retry(
             node3, f"SELECT query_count {dict_info}", "0", **DICTIONARY_UPDATE_RETRIES
         )
