@@ -64,4 +64,29 @@ SET dialect = 'clickhouse';
 SELECT 'done';
 " | cut -f1,3
 
+echo "-- a leading PromQL #comment does not skip the query"
+promql_client -q $'#comment\nup{instance="host1"}' | cut -f1,3
+
+echo "-- multiple leading PromQL #comments, with semicolons inside"
+promql_client -q $'  #first; ignored\n\t#second\nup{instance="host2"}' | cut -f1,3
+
+echo "-- a PromQL #comment between statements"
+promql_client -m -q $'up{instance="host1"};\n#between; ignored\nup{instance="host2"}' | cut -f1,3
+
+echo "-- a trailing PromQL #comment at EOF"
+promql_client -m -q $'up{instance="host1"};\n#last' | cut -f1,3
+
+echo "-- only PromQL #comments at EOF"
+promql_client -q $'#first\n \t#second' && echo "comment-only input skipped"
+
+echo "-- malformed PromQL after a #comment is rejected"
+if promql_client -q $'#comment\nup{' >/dev/null 2>&1; then
+    echo "unexpected success"
+else
+    echo "malformed PromQL rejected"
+fi
+
+echo "-- a standard SQL # comment is unchanged"
+$CLICKHOUSE_CLIENT -q $'# comment\nSELECT 1'
+
 $CLICKHOUSE_CLIENT -q "DROP TABLE ts"

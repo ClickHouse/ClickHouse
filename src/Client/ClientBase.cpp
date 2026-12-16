@@ -4041,6 +4041,22 @@ MultiQueryProcessingStage ClientBase::analyzeMultiQueryText(
                 /// Malformed input (e.g. an unterminated string): let the parser report it properly.
             }
         }
+        else if (client_context->getSettingsRef()[Setting::dialect] == Dialect::promql)
+        {
+            /// The SQL lexer rejects PromQL comments without a space after '#'.
+            /// Check for comment-only input using PromQL's line comment rules,
+            /// but let the PromQL parser handle any other SQL lexer errors.
+            const char * pos = this_query_begin;
+            while (pos < all_queries_end)
+            {
+                while (pos < all_queries_end && isWhitespaceASCII(*pos))
+                    ++pos;
+                if (pos == all_queries_end || *pos != '#')
+                    break;
+                pos = find_first_symbols<'\r', '\n'>(pos, all_queries_end);
+            }
+            only_comments_left = token_iterator->isEnd() || pos == all_queries_end;
+        }
         if (only_comments_left)
             return MultiQueryProcessingStage::QUERIES_END;
     }

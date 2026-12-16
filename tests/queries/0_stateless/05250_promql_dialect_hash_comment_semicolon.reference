@@ -23,3 +23,18 @@ Max query size exceeded
 {'__name__':'up','instance':'host1'}	5
 {'instance':'host1'}	10
 done
+-- a leading PromQL #comment does not skip the query
+{'__name__':'up','instance':'host1'}	30
+-- multiple leading PromQL #comments, with semicolons inside
+{'__name__':'up','instance':'host2'}	10
+-- a PromQL #comment between statements
+{'__name__':'up','instance':'host1'}	30
+{'__name__':'up','instance':'host2'}	10
+-- a trailing PromQL #comment at EOF
+{'__name__':'up','instance':'host1'}	30
+-- only PromQL #comments at EOF
+comment-only input skipped
+-- malformed PromQL after a #comment is rejected
+malformed PromQL rejected
+-- a standard SQL # comment is unchanged
+1
