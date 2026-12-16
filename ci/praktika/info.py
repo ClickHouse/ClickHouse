@@ -1,14 +1,11 @@
-import hashlib
 import json
 import os
-import tempfile
 import traceback
-import urllib.parse
+import urllib
 from pathlib import Path
 from typing import Optional
 
 from .settings import Settings
-from .workflow import Workflow
 
 class Info:
 
@@ -48,30 +45,12 @@ class Info:
         return self.env.EVENT_TIME
 
     @property
-    def workflow_start_time(self):
-        """When this workflow run started, as a Unix timestamp.
-
-        The same value in every job of the run, and a rerun keeps it, unlike
-        the per-job start time.
-        """
-        return self.env.WORKFLOW_START_TIME
-
-    @property
-    def event_action(self):
-        return self.env.EVENT_ACTION
-
-    @property
     def job_config(self):
         return self.env.JOB_CONFIG
 
     @property
     def job_name(self):
         return self.env.JOB_NAME
-
-    @property
-    def rerun_count(self):
-        """How many times this job was manually re-run (0 = first attempt)."""
-        return self.env.RERUN_COUNT
 
     @property
     def pr_body(self):
@@ -142,16 +121,8 @@ class Info:
         return self.env.RUN_ID
 
     @property
-    def run_attempt(self):
-        return self.env.RUN_ATTEMPT
-
-    @property
     def pr_labels(self):
         return self.env.PR_LABELS
-
-    @property
-    def pr_is_draft(self):
-        return self.env.PR_IS_DRAFT
 
     @property
     def instance_type(self):
@@ -159,10 +130,7 @@ class Info:
 
     @property
     def is_merge_queue_event(self):
-        # EVENT_TYPE always holds a Workflow.Event value, never GitHub's event
-        # name: the GitHub event is called "merge_group", praktika's value is
-        # "merge_queue". Compare against the enum so the two cannot drift.
-        return self.env.EVENT_TYPE == Workflow.Event.MERGE_QUEUE
+        return self.env.EVENT_TYPE == "merge_group"
 
     @property
     def is_push_event(self):
@@ -222,8 +190,8 @@ class Info:
         else:
             assert branch
             ref_param = f"REF={branch}"
-        path = Settings.S3_REPORT_BUCKET
-        for bucket, endpoint in (Settings.S3_BUCKET_TO_HTTP_ENDPOINT or {}).items():
+        path = Settings.HTML_S3_PATH
+        for bucket, endpoint in Settings.S3_BUCKET_TO_HTTP_ENDPOINT.items():
             if bucket in path:
                 path = path.replace(bucket, endpoint)
                 break
@@ -242,8 +210,8 @@ class Info:
         else:
             assert branch
             ref_param = f"REF={branch}"
-        path = Settings.S3_REPORT_BUCKET
-        for bucket, endpoint in (Settings.S3_BUCKET_TO_HTTP_ENDPOINT or {}).items():
+        path = Settings.HTML_S3_PATH
+        for bucket, endpoint in Settings.S3_BUCKET_TO_HTTP_ENDPOINT.items():
             if bucket in path:
                 path = path.replace(bucket, endpoint)
                 break
@@ -264,29 +232,6 @@ class Info:
             print(f"ERROR: Exception, while reading workflow input [{e}]")
         return None
 
-    @staticmethod
-    def set_workflow_inputs(inputs: dict) -> None:
-        """Persist workflow_dispatch inputs for jobs to read via
-        `get_workflow_input_value`.
-
-        Mirrors the heredoc the YAML generator emits in CI; used by the
-        praktika `--workflow-input` CLI flag for local job runs.
-        """
-        from .settings import _Settings
-
-        os.makedirs(_Settings.TEMP_DIR, exist_ok=True)
-        with open(_Settings.WORKFLOW_INPUTS_FILE, "w", encoding="utf8") as f:
-            json.dump(inputs, f)
-
-    def set_pr_labels(self, labels, reset=False):
-        self.env.set_pr_labels(labels, reset=reset)
-
-    def add_pr_label(self, label):
-        self.env.add_pr_label(label)
-
-    def remove_pr_label(self, label):
-        self.env.remove_pr_label(label)
-
     def store_kv_data(self, key, value):
         print(f"Store workflow kv data: key [{key}], value [{value}]")
         self.env.JOB_KV_DATA[key] = value
@@ -301,114 +246,13 @@ class Info:
     def get_changed_files(self):
         return self.get_kv_data().get("changed_files", None)
 
-    def get_changed_file_statuses(self):
-        return self.get_kv_data().get("changed_file_statuses", None)
-
-    def get_added_files(self):
-        return self.get_kv_data().get("added_files", None)
-
-    # Object with the run's change diff under the run's S3 prefix, see `store_change_diff`.
-    CHANGE_DIFF_FILE_NAME = "change_diff.json"
-    # kv data key under which the Config Workflow caches the change diff hash, see
-    # `change_diff_hash` and `_store_change_diff` in `native_jobs.py`.
-    CHANGE_DIFF_HASH_KV_KEY = "change_diff_hash"
-
-    def _change_diff_s3_path(self):
-        return f"{Settings.S3_ARTIFACT_BUCKET}/{self.env.get_s3_prefix()}/{self.CHANGE_DIFF_FILE_NAME}"
-
-    def store_change_diff(self, change_diff):
-        """Publish the change diff of a run (see `GH.get_change_diff`) next to its
-        artifacts, for `get_change_diff` in the jobs of the run."""
-        from .s3 import S3
-
-        local_path = f"{Settings.TEMP_DIR}/{self.CHANGE_DIFF_FILE_NAME}"
-        with open(local_path, "w", encoding="utf8") as f:
-            json.dump(change_diff, f)
-        S3.copy_file_to_s3(
-            s3_path=self._change_diff_s3_path(),
-            local_path=local_path,
-            tags={"retention": "default"},
-        )
-
-    def get_change_diff(self):
-        """The change diff of the pull request under test, as the Config Workflow stored
-        it for a workflow with `ext={"enable_change_diff": True}`: the unified diff as
-        `diff`, and the commits it is between as `head_sha`, `base_sha` and
-        `merge_base_sha`. None if the run did not store it."""
-        from .s3 import S3
-
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            if not S3.copy_file_from_s3(
-                s3_path=self._change_diff_s3_path(), local_path=tmp_dir, no_strict=True
-            ):
-                return None
-            with open(
-                Path(tmp_dir) / self.CHANGE_DIFF_FILE_NAME, "r", encoding="utf8"
-            ) as f:
-                return json.load(f)
-
-    @staticmethod
-    def hash_change_diff(change_diff):
-        """A stable hash of a change diff (as `get_change_diff` returns it), or None.
-
-        Keyed on the merge-base..head unified diff: commit messages, dates and SHAs are
-        not part of a diff, so the hash identifies the change itself. GitHub returns the
-        same diff for the same commit pair, so an empty merge or a rebase that does not
-        touch the change produces the same diff and the same hash; any content change -
-        including of a binary file, which shows up only as its `index` blob line - gives
-        a different one. So it tells whether this exact change was seen before without
-        depending on the commit SHA (worst case, an unrelated diff shift just re-reviews).
-        """
-        if not change_diff or not change_diff.get("diff"):
-            return None
-        return hashlib.sha256(change_diff["diff"].encode("utf-8")).hexdigest()[:16]
-
-    def change_diff_hash(self):
-        """The hash of the change under test (see `hash_change_diff`), or None.
-
-        The Config Workflow computes it once when it stores the diff
-        (`_store_change_diff`) and caches it in kv under `CHANGE_DIFF_HASH_KV_KEY`, so
-        every later call reads it from kv instead of fetching the diff from S3 and
-        re-hashing. Falls back to computing it if the run did not store it."""
-        kv = self.get_kv_data()
-        if self.CHANGE_DIFF_HASH_KV_KEY in kv:
-            return kv[self.CHANGE_DIFF_HASH_KV_KEY]
-        return self.hash_change_diff(self.get_change_diff())
-
     def store_traceback(self):
         self.env.TRACEBACKS.append(traceback.format_exc())
         self.env.dump()
 
-    def add_workflow_warning(self, message):
-        """
-        Add a warning visible on both the job report page and the workflow
-        report page.
-
-        The message is stored as ``{"message": str, "from": str}`` in both the
-        current job's ``Result.ext["warnings"]`` and the workflow-level
-        ``Result.ext["warnings"]``.  If the same message is posted by multiple
-        jobs, the report page groups them into a single entry at render time.
-
-        Unlike ``Result.add_warning``, which only affects the specific result
-        it is called on, this method ensures the message appears at both levels.
-        """
-        self.env.add_workflow_warning(message)
-
-    def add_workflow_error(self, message):
-        """
-        Add an error visible on both the job and workflow report pages.
-
-        See ``add_workflow_warning`` for propagation semantics.
-        """
-        self.env.add_workflow_error(message)
-
-    def add_workflow_note(self, message):
-        """
-        Add a note visible on both the job and workflow report pages.
-
-        See ``add_workflow_warning`` for propagation semantics.
-        """
-        self.env.add_workflow_note(message)
+    def add_workflow_report_message(self, message):
+        self.env.add_info(message)
+        self.env.dump()
 
     def is_workflow_ok(self):
         """

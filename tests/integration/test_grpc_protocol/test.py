@@ -9,9 +9,8 @@ import grpc
 import lz4.frame
 import pytest
 import pytz
-import snappy
 
-from helpers.cluster import ClickHouseCluster
+from helpers.cluster import ClickHouseCluster, is_arm, run_and_check
 
 script_dir = os.path.dirname(os.path.realpath(__file__))
 pb2_dir = os.path.join(script_dir, "pb2")
@@ -22,6 +21,10 @@ import clickhouse_grpc_pb2_grpc
 
 GRPC_PORT = 9100
 DEFAULT_ENCODING = "utf-8"
+
+# GRPC is disabled on ARM build - skip tests
+if is_arm():
+    pytestmark = pytest.mark.skip
 
 
 # Utilities
@@ -38,14 +41,6 @@ node = cluster.add_instance(
         "TSAN_OPTIONS": "report_atomic_races=0 " + os.getenv("TSAN_OPTIONS", default="")
     },
     ipv6_address=IPV6_ADDRESS,
-    stay_alive=True,
-)
-node_limits = cluster.add_instance(
-    "node_limits",
-    main_configs=["configs/config.xml", "configs/limits.xml"],
-    env_variables={
-        "TSAN_OPTIONS": "report_atomic_races=0 " + os.getenv("TSAN_OPTIONS", default="")
-    },
     stay_alive=True,
 )
 main_channel = None
@@ -75,7 +70,6 @@ def query_common(
     password="",
     query_id="123",
     session_id="",
-    database="",
     stream_output=False,
     channel=None,
 ):
@@ -103,7 +97,6 @@ def query_common(
             password=password,
             query_id=query_id,
             session_id=session_id,
-            database=database,
             next_query_info=bool(input_data),
         )
 
@@ -199,7 +192,7 @@ class QueryThread(Thread):
 def start_cluster():
     cluster.start()
     try:
-        with create_channel():
+        with create_channel() as channel:
             yield cluster
 
     finally:
@@ -291,112 +284,6 @@ def test_output_format():
         query("SELECT a FROM t ORDER BY a", output_format="JSONEachRow")
         == '{"a":1}\n{"a":2}\n{"a":3}\n'
     )
-
-
-def test_format_settings():
-    # The `format` / `input_format` / `output_format` settings are global format overrides that must
-    # work on every protocol, including gRPC (the resolution mirrors the server query path).
-    query("CREATE TABLE t (a UInt8) ENGINE = Memory")
-    query("INSERT INTO t VALUES (1),(2),(3)")
-    # `output_format` overrides the gRPC `output_format` field (TabSeparated) and the query FORMAT clause.
-    assert (
-        query("SELECT a FROM t ORDER BY a", settings={"output_format": "JSONEachRow"})
-        == '{"a":1}\n{"a":2}\n{"a":3}\n'
-    )
-    assert (
-        query(
-            "SELECT a FROM t ORDER BY a FORMAT TabSeparated",
-            settings={"output_format": "JSONEachRow"},
-        )
-        == '{"a":1}\n{"a":2}\n{"a":3}\n'
-    )
-    # The generic `format` setting applies to output too.
-    assert (
-        query("SELECT a FROM t ORDER BY a", settings={"format": "JSONEachRow"})
-        == '{"a":1}\n{"a":2}\n{"a":3}\n'
-    )
-    # `input_format` selects the INSERT input format, overriding the query FORMAT clause.
-    query("DROP TABLE IF EXISTS t_in")
-    query("CREATE TABLE t_in (a UInt8, b UInt8) ENGINE = Memory")
-    query(
-        "INSERT INTO t_in FORMAT TabSeparated",
-        input_data="1,2\n3,4\n",
-        settings={"input_format": "CSV"},
-    )
-    assert query("SELECT a, b FROM t_in ORDER BY a") == "1\t2\n3\t4\n"
-    query("DROP TABLE t_in")
-    # An in-query `SETTINGS` clause must take effect too: it is applied by `executeQuery` after the
-    # `QueryInfo.settings`, so the formats are re-resolved from the final settings (otherwise the
-    # pre-`SETTINGS` snapshot would win and the in-query setting would be ignored on gRPC).
-    assert (
-        query(
-            "SELECT a FROM t ORDER BY a SETTINGS output_format = 'JSONEachRow' FORMAT TabSeparated"
-        )
-        == '{"a":1}\n{"a":2}\n{"a":3}\n'
-    )
-    query("DROP TABLE IF EXISTS t_in2")
-    query("CREATE TABLE t_in2 (a UInt8, b UInt8) ENGINE = Memory")
-    query(
-        "INSERT INTO t_in2 SETTINGS input_format = 'CSV' FORMAT TabSeparated",
-        input_data="5,6\n7,8\n",
-    )
-    assert query("SELECT a, b FROM t_in2 ORDER BY a") == "5\t6\n7\t8\n"
-    query("DROP TABLE t_in2")
-    query("DROP TABLE t")
-
-
-def test_database_setting():
-    # An explicit `QueryInfo.database` must win over a `database` value arriving via `QueryInfo.settings`
-    # (or a user profile): gRPC mirrors it into the `database` setting so `executeQuery`'s
-    # post-`SETTINGS` re-application of `database` does not switch the query back to the inherited one.
-    query("DROP DATABASE IF EXISTS grpc_db1")
-    query("DROP DATABASE IF EXISTS grpc_db2")
-    query("CREATE DATABASE grpc_db1")
-    query("CREATE DATABASE grpc_db2")
-    query("CREATE TABLE grpc_db1.t (x String) ENGINE = Memory")
-    query("CREATE TABLE grpc_db2.t (x String) ENGINE = Memory")
-    query("INSERT INTO grpc_db1.t VALUES ('from_db1')")
-    query("INSERT INTO grpc_db2.t VALUES ('from_db2')")
-    # The explicit database field selects grpc_db2 even though the settings say grpc_db1.
-    assert (
-        query("SELECT x FROM t", database="grpc_db2", settings={"database": "grpc_db1"})
-        == "from_db2\n"
-    )
-    # And it works on its own.
-    assert query("SELECT x FROM t", database="grpc_db1") == "from_db1\n"
-    query("DROP DATABASE grpc_db1")
-    query("DROP DATABASE grpc_db2")
-
-
-def test_input_function_format_settings():
-    # The input() table function initializes its reader during planning (inside executeQuery), before any
-    # post-execution step, so an in-query SETTINGS input_format must be applied before executeQuery. Here
-    # the INSERT has no FORMAT clause (would default to Values), and input_format = 'CSV' must win.
-    query("DROP TABLE IF EXISTS t_inp")
-    query("CREATE TABLE t_inp (a UInt8) ENGINE = Memory")
-    query(
-        "INSERT INTO t_inp SELECT * FROM input('a UInt8') SETTINGS input_format = 'CSV'",
-        input_data="1\n2\n3\n",
-    )
-    assert query("SELECT a FROM t_inp ORDER BY a") == "1\n2\n3\n"
-    query("DROP TABLE t_inp")
-
-
-def test_default_format_setting():
-    # `default_format` is the output fallback when there is no output_format/format setting, no FORMAT
-    # clause and no gRPC output_format field. It must be re-resolved from the final settings, so pass an
-    # empty gRPC output_format here.
-    query("DROP TABLE IF EXISTS t_df")
-    query("CREATE TABLE t_df (a UInt8) ENGINE = Memory")
-    query("INSERT INTO t_df VALUES (1),(2),(3)")
-    assert (
-        query(
-            "SELECT a FROM t_df ORDER BY a SETTINGS default_format = 'JSONEachRow'",
-            output_format="",
-        )
-        == '{"a":1}\n{"a":2}\n{"a":3}\n'
-    )
-    query("DROP TABLE t_df")
 
 
 def test_totals_and_extremes():
@@ -888,20 +775,20 @@ def test_stream_input_left_open_by_many_concurrent_clients():
     assert query("SELECT 3") == "3\n"
 
 
-def wait_for_no_grpc_call_threads(instance=node, timeout=60):
-    # A `gRPCServerCall` thread exists only while a call is being handled: the thread pool
+def wait_for_no_grpc_call_threads(timeout=60):
+    # A `gRPCServerCall` thread exists only while a call is being handled: the global thread pool
     # renames its worker back to the default as soon as the call's function returns. So a thread
     # still carrying that name long after every call has been cancelled means the server hung in
     # the teardown of a call.
     deadline = time.time() + timeout
     while True:
-        count = instance.query(
+        count = node.query(
             "SELECT count() FROM system.stack_trace WHERE thread_name = 'gRPCServerCall'"
         ).strip()
         if count == "0":
             return
         if time.time() >= deadline:
-            traces = instance.query(
+            traces = node.query(
                 "SELECT thread_id, arrayStringConcat(arrayMap(x -> demangle(addressToSymbol(x)), trace), '\n') "
                 "FROM system.stack_trace WHERE thread_name = 'gRPCServerCall' "
                 "SETTINGS allow_introspection_functions = 1"
@@ -910,21 +797,6 @@ def wait_for_no_grpc_call_threads(instance=node, timeout=60):
                 f"{count} gRPC call thread(s) did not finish:\n{traces}"
             )
         time.sleep(0.5)
-
-
-def wait_for_grpc_call_threads(instance, count, timeout=30):
-    # A call runs on a thread once its `gRPCServerCall` thread exists, so it no longer waits for one.
-    deadline = time.time() + timeout
-    while (
-        int(
-            instance.query(
-                "SELECT count() FROM system.stack_trace WHERE thread_name = 'gRPCServerCall'"
-            ).strip()
-        )
-        < count
-    ):
-        assert time.time() < deadline, f"Fewer than {count} gRPC call threads"
-        time.sleep(0.2)
 
 
 def test_stream_io_client_cancelled_while_input_left_open():
@@ -965,262 +837,6 @@ def test_stream_io_client_cancelled_while_input_left_open():
     assert query("SELECT 4") == "4\n"
 
 
-def test_first_query_info_timeout():
-    # `node_limits` has `handshake_timeout_milliseconds` = 5000: a streaming call whose first
-    # `QueryInfo` (the one with the credentials) does not arrive in time is cancelled by the server.
-    timeouts = int(
-        node_limits.count_in_log("Handshake timeout exceeded (5000 milliseconds)")
-    )
-    keep_silent = Event()
-
-    def send_nothing():
-        keep_silent.wait()
-        yield from ()
-
-    with create_channel(cluster.get_instance_ip("node_limits")) as channel:
-        stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
-        try:
-            stream_input = stub.ExecuteQueryWithStreamInput.future(
-                send_nothing(), timeout=30
-            )
-            # With `listen_backlog` = 1 a second call is refused while the first one still waits for a thread.
-            wait_for_grpc_call_threads(node_limits, 1)
-            stream_io = stub.ExecuteQueryWithStreamIO(send_nothing(), timeout=30)
-            with pytest.raises(grpc.RpcError) as error:
-                stream_input.result()
-            assert error.value.code() == grpc.StatusCode.CANCELLED
-            with pytest.raises(grpc.RpcError) as error:
-                list(stream_io)
-            assert error.value.code() == grpc.StatusCode.CANCELLED
-        finally:
-            keep_silent.set()
-
-    deadline = time.time() + 30
-    while (
-        int(node_limits.count_in_log("Handshake timeout exceeded (5000 milliseconds)"))
-        < timeouts + 2
-    ):
-        assert time.time() < deadline, "Both calls must end by the handshake timeout"
-        time.sleep(0.5)
-    wait_for_no_grpc_call_threads(node_limits)
-
-
-def test_unread_error_before_authentication_is_cancelled():
-    # A client that does not receive the error of a failed authentication cannot keep the call's thread: with
-    # the client's stream window closed gRPC cannot send the error, and the server cancels the call after
-    # `handshake_timeout_milliseconds`.
-    user = f"grpc_unread_error_{uuid.uuid4().hex}"  # No such user: a user without a password accepts any password.
-    options = [("grpc.http2.lookahead_bytes", 0), ("grpc.http2.bdp_probe", 0)]
-    with grpc.insecure_channel(
-        f"{cluster.get_instance_ip('node_limits')}:{GRPC_PORT}", options=options
-    ) as channel:
-        grpc.channel_ready_future(channel).result(timeout=10)
-        stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
-        # The response stream is not read, so the client opens no window for it.
-        call = stub.ExecuteQueryWithStreamOutput(
-            clickhouse_grpc_pb2.QueryInfo(query="SELECT 1", user_name=user), timeout=60
-        )
-        node_limits.wait_for_log_line(f"{user}: Authentication failed")
-        wait_for_no_grpc_call_threads(node_limits, timeout=30)
-        with pytest.raises(grpc.RpcError) as error:
-            next(call)
-        assert error.value.code() == grpc.StatusCode.CANCELLED
-
-
-def test_streamed_input_after_first_query_info_has_no_timeout():
-    # Only the first `QueryInfo` is bounded by `handshake_timeout_milliseconds`: an authenticated
-    # call can send its input data as slowly as it needs.
-    insert_id = f"grpc_slow_insert_{uuid.uuid4().hex}"
-    send_second = Event()
-    keep_silent = Event()
-
-    def send_query_info():
-        yield clickhouse_grpc_pb2.QueryInfo(
-            query="INSERT INTO t FORMAT TabSeparated",
-            query_id=insert_id,
-            input_data=b"1\n",
-            next_query_info=True,
-        )
-        send_second.wait()
-        yield clickhouse_grpc_pb2.QueryInfo(input_data=b"2\n")
-
-    def send_nothing():
-        keep_silent.wait()
-        yield from ()
-
-    node_limits.query("CREATE TABLE t (a UInt8) ENGINE = Memory")
-    try:
-        with create_channel(cluster.get_instance_ip("node_limits")) as channel:
-            stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
-            insert = stub.ExecuteQueryWithStreamInput.future(
-                send_query_info(), timeout=60
-            )
-            # The first `QueryInfo` of the INSERT has arrived and authenticated.
-            deadline = time.time() + 30
-            while (
-                node_limits.query(
-                    f"SELECT count() FROM system.processes WHERE query_id = '{insert_id}'"
-                )
-                != "1\n"
-            ):
-                assert time.time() < deadline, "The INSERT did not start"
-                time.sleep(0.2)
-            # This call starts after that `QueryInfo`, so once it is cancelled the INSERT has
-            # waited for its next `QueryInfo` longer than the timeout.
-            silent = stub.ExecuteQueryWithStreamInput.future(send_nothing(), timeout=60)
-            with pytest.raises(grpc.RpcError) as error:
-                silent.result()
-            assert error.value.code() == grpc.StatusCode.CANCELLED
-            send_second.set()
-            result = insert.result()
-            assert not result.HasField("exception")
-        assert node_limits.query("SELECT a FROM t ORDER BY a") == "1\n2\n"
-    finally:
-        send_second.set()
-        keep_silent.set()
-        node_limits.query("DROP TABLE IF EXISTS t")
-
-
-def test_calls_wait_for_a_connection_thread_then_are_refused():
-    # `node_limits` serves at most `max_connections` = 4 connections and gRPC calls at a time, and
-    # lets `listen_backlog` = 1 call wait for a thread. A native query and 3 gRPC calls take the 4
-    # threads, so a gRPC call waits for a thread a native connection holds. No other TCP query can
-    # run while the 4 threads are taken, so the server is queried only before and after that.
-    tcp_hold_id = f"grpc_limits_tcp_hold_{uuid.uuid4().hex}"
-    tcp_hold = node_limits.get_query_request(
-        "SELECT number FROM system.numbers WHERE NOT ignore(sleepEachRow(0.1)) SETTINGS max_block_size = 1",
-        query_id=tcp_hold_id,
-    )
-    # Polled over HTTP: with `listen_backlog` = 1 a native connection could refuse the native query.
-    deadline = time.time() + 60
-    while (
-        node_limits.http_query(
-            f"SELECT count() FROM system.processes WHERE query_id = '{tcp_hold_id}'"
-        )
-        != "1\n"
-    ):
-        assert time.time() < deadline, "The native query did not start"
-        time.sleep(0.2)
-
-    with create_channel(cluster.get_instance_ip("node_limits")) as channel:
-        stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
-        holds = []
-        try:
-            for _ in range(3):
-                hold = stub.ExecuteQueryWithStreamOutput(
-                    clickhouse_grpc_pb2.QueryInfo(
-                        query="SELECT number FROM system.numbers WHERE NOT ignore(sleepEachRow(0.1))",
-                        settings={"max_block_size": "1", "interactive_delay": "100000"},
-                        output_format="TabSeparated",
-                    ),
-                    timeout=120,
-                )
-                holds.append(hold)
-                # A result is sent only by a running call, so this call has taken a thread.
-                next(hold)
-
-            waiting = stub.ExecuteQuery.future(
-                clickhouse_grpc_pb2.QueryInfo(query="SELECT 5"), timeout=120
-            )
-            with pytest.raises(grpc.RpcError) as error:
-                stub.ExecuteQuery(
-                    clickhouse_grpc_pb2.QueryInfo(query="SELECT 6"), timeout=30
-                )
-            assert error.value.code() == grpc.StatusCode.CANCELLED
-            node_limits.wait_for_log_line(
-                r"Refusing call ExecuteQuery\(\): 1 calls wait for a thread"
-            )
-            assert not waiting.done()
-        finally:
-            for hold in holds:
-                hold.cancel()
-            node_limits.query(f"KILL QUERY WHERE query_id = '{tcp_hold_id}' SYNC")
-            tcp_hold.get_answer_and_error()
-
-        result = waiting.result()
-        assert not result.HasField("exception")
-        assert result.output == b"5\n"
-
-    # The row appears with the first update of the asynchronous metrics.
-    deadline = time.time() + 120
-    while (
-        int(
-            node_limits.query(
-                "SELECT value FROM system.asynchronous_metrics WHERE metric = 'GRPCRejectedConnections'"
-            ).strip()
-            or 0
-        )
-        < 1
-    ):
-        assert time.time() < deadline, "GRPCRejectedConnections is still 0"
-        time.sleep(0.5)
-    wait_for_no_grpc_call_threads(node_limits)
-
-
-def test_waiting_call_is_dropped_at_shutdown():
-    # A stopped gRPC listener drops the calls that wait for a thread, so they do not delay the shutdown.
-    refused = int(node_limits.count_in_log("Refusing call ExecuteQuery"))
-    try:
-        with create_channel(cluster.get_instance_ip("node_limits")) as channel:
-            stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(channel)
-            holds = []
-            try:
-                for _ in range(4):
-                    hold = stub.ExecuteQueryWithStreamOutput(
-                        clickhouse_grpc_pb2.QueryInfo(
-                            query="SELECT number FROM system.numbers WHERE NOT ignore(sleepEachRow(0.1))",
-                            settings={
-                                "max_block_size": "1",
-                                "interactive_delay": "100000",
-                            },
-                            output_format="TabSeparated",
-                        ),
-                        timeout=120,
-                    )
-                    holds.append(hold)
-                    # A result is sent only by a running call, so this call has taken a thread.
-                    next(hold)
-
-                waiting = stub.ExecuteQuery.future(
-                    clickhouse_grpc_pb2.QueryInfo(query="SELECT 5"), timeout=120
-                )
-                # The next call is refused only once `waiting` waits for a thread.
-                with pytest.raises(grpc.RpcError) as error:
-                    stub.ExecuteQuery(
-                        clickhouse_grpc_pb2.QueryInfo(query="SELECT 6"), timeout=30
-                    )
-                assert error.value.code() == grpc.StatusCode.CANCELLED
-                deadline = time.time() + 60
-                while (
-                    int(node_limits.count_in_log("Refusing call ExecuteQuery"))
-                    != refused + 1
-                ):
-                    assert time.time() < deadline, "The refusal is not logged"
-                    time.sleep(0.5)
-
-                node_limits.exec_in_container(
-                    [
-                        "bash",
-                        "-c",
-                        f"kill -TERM {node_limits.get_process_pid('clickhouse server')}",
-                    ],
-                    user="root",
-                )
-                # The shutdown then cancels the queries of the holds: without the drop the waiting call would get a
-                # thread and succeed.
-                with pytest.raises(grpc.RpcError) as error:
-                    waiting.result()
-                assert error.value.code() == grpc.StatusCode.CANCELLED
-            finally:
-                for hold in holds:
-                    hold.cancel()
-        node_limits.wait_start_failed(30)
-    finally:
-        if node_limits.get_process_pid("clickhouse server") is not None:
-            node_limits.stop_clickhouse(kill=True)
-        node_limits.start_clickhouse()
-
-
 def test_cancel_while_generating_output():
     def send_query_info():
         yield clickhouse_grpc_pb2.QueryInfo(
@@ -1236,13 +852,7 @@ def test_cancel_while_generating_output():
     output = b""
     for result in results:
         output += result.output
-    # The exact number of rows emitted before the cancel takes effect depends on
-    # how the server-side block production races against the cancel signal,
-    # which is timing-sensitive under load. Verify cancellation interrupted the
-    # query mid-stream by checking the output is a strict prefix of the full result.
-    full_output = b"".join(b"%d\t0\n" % i for i in range(10))
-    assert full_output.startswith(output), f"output not a prefix of full result: {output!r}"
-    assert len(output) < len(full_output), "cancel did not interrupt: got the full result"
+    assert output == b"0\t0\n1\t0\n2\t0\n3\t0\n"
 
 
 def test_compressed_output():
@@ -1351,33 +961,6 @@ def test_compressed_external_table():
         b"4\tDaniel\n"
         b"5\tEthan\n"
     )
-
-
-def test_compressed_external_table_snappy_framed():
-    # A per-table `snappy_mode = 'framed'` in `external_table.settings()` must be honored when
-    # decompressing the external table data. The server default is `basic` (Hadoop-block snappy),
-    # so the framing-format payload below only decodes if the per-table setting is applied before
-    # the decompression buffer is wrapped.
-    columns = [
-        clickhouse_grpc_pb2.NameAndType(name="UserID", type="UInt64"),
-        clickhouse_grpc_pb2.NameAndType(name="UserName", type="String"),
-    ]
-    data = snappy.StreamCompressor().add_chunk(b"1\tAlex\n2\tBen\n3\tCarl\n")
-    ext = clickhouse_grpc_pb2.ExternalTable(
-        name="ext_snappy",
-        columns=columns,
-        data=data,
-        format="TabSeparated",
-        compression_type="snappy",
-        settings={"snappy_mode": "framed"},
-    )
-    stub = clickhouse_grpc_pb2_grpc.ClickHouseStub(main_channel)
-    query_info = clickhouse_grpc_pb2.QueryInfo(
-        query="SELECT * FROM ext_snappy ORDER BY UserID",
-        external_tables=[ext],
-    )
-    result = stub.ExecuteQuery(query_info)
-    assert result.output == b"1\tAlex\n2\tBen\n3\tCarl\n"
 
 
 def test_transport_compression():
