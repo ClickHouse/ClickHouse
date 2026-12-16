@@ -21,7 +21,8 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The tables have unsigned integers of the size of the numbers: only the bytes matter, and pco has a type that
 # ClickHouse does not have, the half precision floating point numbers.
 
-URL="${CLICKHOUSE_URL}&decompress=1&http_native_compression_disable_checksumming_on_decompress=1"
+# PCO is a gated codec, so its frames are accepted from a client only with `allow_experimental_codecs_in_received_data`.
+URL="${CLICKHOUSE_URL}&decompress=1&http_native_compression_disable_checksumming_on_decompress=1&allow_experimental_codecs_in_received_data=1"
 
 ${CLICKHOUSE_CLIENT} --query "
     CREATE TABLE numbers_1 (x UInt8) ENGINE = Memory;
