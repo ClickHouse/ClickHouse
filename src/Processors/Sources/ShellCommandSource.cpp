@@ -1,3 +1,43 @@
+/// Reads a child process's stdout and stderr and writes its stdin, multiplexing the three with
+/// `poll`. Windows has no `poll` for pipes - the nearest thing is `WaitForMultipleObjects` on
+/// handles - and, more to the point, `ShellCommand` cannot start a child there at all, so nothing
+/// can reach this. The two out-of-line members are defined so that the executable table function
+/// and dictionaries, which do get built, still link.
+#if defined(OS_WINDOWS)
+
+#include <Processors/Sources/ShellCommandSource.h>
+
+#include <Common/Exception.h>
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int NOT_IMPLEMENTED;
+}
+
+ShellCommandSourceCoordinator::ShellCommandSourceCoordinator(const Configuration & configuration_)
+    : configuration(configuration_)
+{
+}
+
+Pipe ShellCommandSourceCoordinator::createPipe(
+    const std::string & command,
+    const VectorWithMemoryTracking<std::string> & arguments,
+    Pipes && input_pipes,
+    Block sample_block,
+    ContextPtr context,
+    const ShellCommandSourceConfiguration & source_configuration)
+{
+    UNUSED(arguments, input_pipes, sample_block, context, source_configuration);
+    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Running external commands is not implemented on Windows (command: {})", command);
+}
+
+}
+
+#else
+
 #include <Processors/Sources/ShellCommandSource.h>
 
 #include <poll.h>
@@ -309,7 +349,7 @@ public:
 
         if (bytes_read > 0)
         {
-            working_buffer = internal_buffer;
+            setWorkingBufferFromInternal();
             working_buffer.resize(bytes_read);
         }
         else
@@ -361,10 +401,10 @@ public:
     }
 
     /// Check if stderr was accumulated (for THROW mode)
-    bool hasStderr() const { return stderr_full_output.has_value(); }
+    [[nodiscard]] bool hasStderr() const { return stderr_full_output.has_value(); }
 
     /// Get accumulated stderr content (for THROW mode)
-    const String & getStderr() const { return *stderr_full_output; }
+    [[nodiscard]] const String & getStderr() const { return *stderr_full_output; }
 
     /// Get buffered stderr content from circular buffer (for LOG_FIRST/LOG_LAST modes)
     /// Clears the buffer to prevent duplicate logging in destructor
@@ -533,14 +573,10 @@ namespace
                 context_for_reading->setSetting("input_format_custom_detect_header", false);
                 context = context_for_reading;
 
-                auto thread_group = CurrentThread::getGroup();
-
                 for (auto && send_data_task : send_data_tasks)
                 {
-                    send_data_threads.emplace_back([thread_group, task = std::move(send_data_task), this]() mutable
+                    send_data_threads.emplace_back(attachedJob(ThreadName::SEND_TO_SHELL_CMD, [task = std::move(send_data_task), this]() mutable
                     {
-                        ThreadGroupSwitcher switcher(thread_group, ThreadName::SEND_TO_SHELL_CMD);
-
                         try
                         {
                             task();
@@ -558,7 +594,7 @@ namespace
                         // For completed execution, the task reset allows to account
                         // memory deallocation in sending data thread group.
                         task = {};
-                    });
+                    }));
                 }
                 size_t max_block_size = configuration.max_block_size;
 
@@ -659,7 +695,11 @@ namespace
 
             if (command_holder && process_pool)
             {
-                bool valid_command = configuration.read_fixed_number_of_rows && current_read_rows >= configuration.number_of_rows_to_read;
+                /// The default row count is not final until the output header has been read.
+                /// `prepare` intentionally keeps the old check: it must not wait on a live pooled worker.
+                bool valid_command = configuration.read_fixed_number_of_rows
+                    && (!configuration.read_number_of_rows_from_process_output || executor)
+                    && current_read_rows >= configuration.number_of_rows_to_read;
 
                 LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
 
@@ -737,7 +777,8 @@ namespace
                                   "Executable generates stderr: {}", timeout_command_out.getStderr());
                 }
 
-                if (check_exit_code)
+                /// Do not wait for a command whose output was not read to the end: it may never exit while its pipes stay open.
+                if (check_exit_code && finished)
                 {
                     try
                     {
@@ -1025,3 +1066,5 @@ Pipe ShellCommandSourceCoordinator::createPipe(
 }
 
 }
+
+#endif

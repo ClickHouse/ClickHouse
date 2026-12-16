@@ -1,5 +1,6 @@
 #include <Common/FieldBinaryEncoding.h>
 #include <Common/checkStackSize.h>
+#include <Core/DecimalFunctions.h>
 #include <IO/WriteHelpers.h>
 #include <IO/ReadHelpers.h>
 
@@ -11,6 +12,7 @@ namespace ErrorCodes
 {
     extern const int UNSUPPORTED_METHOD;
     extern const int INCORRECT_DATA;
+    extern const int ARGUMENT_OUT_OF_BOUND;
 }
 
 namespace
@@ -40,6 +42,9 @@ enum class FieldBinaryTypeIndex: uint8_t
     Bool = 0x13,
     Object = 0x14,
     AggregateFunctionState = 0x15,
+    Decimal512 = 0x16,
+    UInt512 = 0x17,
+    Int512 = 0x18,
 
     NegativeInfinity = 0xFE,
     PositiveInfinity = 0xFF,
@@ -52,9 +57,11 @@ public:
     void operator() (const UInt64 & x, WriteBuffer & buf) const;
     void operator() (const UInt128 & x, WriteBuffer & buf) const;
     void operator() (const UInt256 & x, WriteBuffer & buf) const;
+    void operator() (const UInt512 & x, WriteBuffer & buf) const;
     void operator() (const Int64 & x, WriteBuffer & buf) const;
     void operator() (const Int128 & x, WriteBuffer & buf) const;
     void operator() (const Int256 & x, WriteBuffer & buf) const;
+    void operator() (const Int512 & x, WriteBuffer & buf) const;
     void operator() (const UUID & x, WriteBuffer & buf) const;
     void operator() (const IPv4 & x, WriteBuffer & buf) const;
     void operator() (const IPv6 & x, WriteBuffer & buf) const;
@@ -68,6 +75,7 @@ public:
     void operator() (const DecimalField<Decimal64> & x, WriteBuffer & buf) const;
     void operator() (const DecimalField<Decimal128> & x, WriteBuffer & buf) const;
     void operator() (const DecimalField<Decimal256> & x, WriteBuffer & buf) const;
+    void operator() (const DecimalField<Decimal512> & x, WriteBuffer & buf) const;
     void operator() (const AggregateFunctionStateData & x, WriteBuffer & buf) const;
     [[noreturn]] void operator() (const CustomType & x, WriteBuffer & buf) const;
     [[noreturn]] void operator() (const NumberLiteral & x, WriteBuffer & buf) const;
@@ -132,6 +140,18 @@ void FieldVisitorEncodeBinary::operator() (const Int256 & x, WriteBuffer & buf) 
     writeBinaryLittleEndian(x, buf);
 }
 
+void FieldVisitorEncodeBinary::operator() (const UInt512 & x, WriteBuffer & buf) const
+{
+    writeBinary(UInt8(FieldBinaryTypeIndex::UInt512), buf);
+    writeBinaryLittleEndian(x, buf);
+}
+
+void FieldVisitorEncodeBinary::operator() (const Int512 & x, WriteBuffer & buf) const
+{
+    writeBinary(UInt8(FieldBinaryTypeIndex::Int512), buf);
+    writeBinaryLittleEndian(x, buf);
+}
+
 void FieldVisitorEncodeBinary::operator() (const UUID & x, WriteBuffer & buf) const
 {
     writeBinary(UInt8(FieldBinaryTypeIndex::UUID), buf);
@@ -174,6 +194,13 @@ void FieldVisitorEncodeBinary::operator() (const DecimalField<Decimal128> & x, W
 void FieldVisitorEncodeBinary::operator() (const DecimalField<Decimal256> & x, WriteBuffer & buf) const
 {
     writeBinary(UInt8(FieldBinaryTypeIndex::Decimal256), buf);
+    writeVarUInt(x.getScale(), buf);
+    writeBinaryLittleEndian(x.getValue(), buf);
+}
+
+void FieldVisitorEncodeBinary::operator() (const DecimalField<Decimal512> & x, WriteBuffer & buf) const
+{
+    writeBinary(UInt8(FieldBinaryTypeIndex::Decimal512), buf);
     writeVarUInt(x.getScale(), buf);
     writeBinaryLittleEndian(x.getValue(), buf);
 }
@@ -269,6 +296,13 @@ DecimalField<T> decodeDecimal(ReadBuffer & buf)
 {
     UInt32 scale = 0;
     readVarUInt(scale, buf);
+    /// The scale comes from the data (a `Dynamic` value or an `AggregateFunction` type parameter
+    /// carries its own binary-encoded Field); an out-of-range value later overruns a fixed-size
+    /// buffer in the decimal text writer, so reject it here, matching `readDecimalFieldBinary`
+    /// and `DataTypeDecimalBase`.
+    if (scale > DecimalUtils::max_precision<T>)
+        throw Exception(ErrorCodes::ARGUMENT_OUT_OF_BOUND, "Scale {} is out of bounds (max scale: {})",
+                        scale, DecimalUtils::max_precision<T>);
     T value{};
     readBinaryLittleEndian(value, buf);
     return DecimalField<T>(value, scale);
@@ -334,6 +368,10 @@ Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexi
             return decodeBigInteger<Int256>(buf);
         case FieldBinaryTypeIndex::UInt256:
             return decodeBigInteger<UInt256>(buf);
+        case FieldBinaryTypeIndex::Int512:
+            return decodeBigInteger<Int512>(buf);
+        case FieldBinaryTypeIndex::UInt512:
+            return decodeBigInteger<UInt512>(buf);
         case FieldBinaryTypeIndex::Float64:
             return decodeValueLittleEndian<Float64>(buf);
         case FieldBinaryTypeIndex::Decimal32:
@@ -344,10 +382,12 @@ Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexi
             return decodeDecimal<Decimal128>(buf);
         case FieldBinaryTypeIndex::Decimal256:
             return decodeDecimal<Decimal256>(buf);
+        case FieldBinaryTypeIndex::Decimal512:
+            return decodeDecimal<Decimal512>(buf);
         case FieldBinaryTypeIndex::String:
         {
             String value;
-            readStringBinary(value, buf);
+            readStringBinaryGrowing(value, buf);
             return value;
         }
         case FieldBinaryTypeIndex::UUID:
@@ -392,7 +432,7 @@ Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexi
             for (size_t i = 0; i != size; ++i)
             {
                 String name;
-                readStringBinary(name, buf);
+                readStringBinaryGrowing(name, buf);
                 value[name] = decodeFieldImpl(buf, complexity, max_complexity);
             }
             return value;
@@ -400,9 +440,9 @@ Field decodeFieldImpl(ReadBuffer & buf, size_t & complexity, size_t max_complexi
         case FieldBinaryTypeIndex::AggregateFunctionState:
         {
             String name;
-            readStringBinary(name, buf);
+            readStringBinaryGrowing(name, buf);
             String data;
-            readStringBinary(data, buf);
+            readStringBinaryGrowing(data, buf);
             return AggregateFunctionStateData{.name = name, .data = data};
         }
     }
