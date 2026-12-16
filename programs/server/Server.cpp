@@ -546,6 +546,8 @@ namespace ServerSetting
     extern const ServerSettingsBool skip_check_for_incorrect_settings;
     extern const ServerSettingsUInt64 query_cache_max_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entries;
+    extern const ServerSettingsUInt64 partial_aggregate_cache_max_size_in_bytes;
+    extern const ServerSettingsUInt64 partial_aggregate_cache_max_entries;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
     extern const ServerSettingsString logger_log;
@@ -2679,6 +2681,15 @@ try
     }
     global_context->setQueryResultCache(query_result_cache_max_size_in_bytes, query_result_cache_max_entries, query_result_cache_max_entry_size_in_bytes, query_result_cache_max_entry_size_in_rows);
 
+    size_t partial_aggregate_cache_max_size = server_settings[ServerSetting::partial_aggregate_cache_max_size_in_bytes];
+    size_t partial_aggregate_cache_max_entries = server_settings[ServerSetting::partial_aggregate_cache_max_entries];
+    if (partial_aggregate_cache_max_size > max_cache_size)
+    {
+        partial_aggregate_cache_max_size = max_cache_size;
+        LOG_INFO(log, "Lowered partial aggregate cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(partial_aggregate_cache_max_size));
+    }
+    global_context->setPartialAggregateCache(partial_aggregate_cache_max_size, partial_aggregate_cache_max_entries);
+
 #if USE_EMBEDDED_COMPILER
     size_t compiled_expression_cache_max_size_in_bytes = server_settings[ServerSetting::compiled_expression_cache_size];
     size_t compiled_expression_cache_max_elements = server_settings[ServerSetting::compiled_expression_cache_elements_size];
@@ -3286,6 +3297,7 @@ try
                 global_context->updateTextIndexPostingsCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateMMappedFileCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryResultCacheConfiguration(config(), max_cache_size_in_bytes);
+                global_context->updatePartialAggregateCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateQueryConditionCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateAICallResultCacheConfiguration(config(), max_cache_size_in_bytes);
                 global_context->updateEncryptionHeaderCacheConfiguration(config(), max_cache_size_in_bytes);

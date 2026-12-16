@@ -2325,6 +2325,8 @@ Configured as `named_collections_storage.type` (`<named_collections_storage><typ
     DECLARE(UInt64, query_cache_max_entries, 1024, R"(The maximum number of SELECT query results stored in the cache.)", 0, "query_cache.max_entries") \
     DECLARE(UInt64, query_cache_max_entry_size_in_bytes, 1048576, R"(The maximum size in bytes SELECT query results may have to be saved in the cache.)", 0, "query_cache.max_entry_size_in_bytes") \
     DECLARE(UInt64, query_cache_max_entry_size_in_rows, 30000000, R"(The maximum number of rows SELECT query results may have to be saved in the cache.)", 0, "query_cache.max_entry_size_in_rows") \
+    DECLARE(UInt64, partial_aggregate_cache_max_size_in_bytes, DEFAULT_PARTIAL_AGGREGATE_CACHE_MAX_SIZE, R"(The maximum size in bytes of the partial aggregate cache (see the `use_partial_aggregate_cache` setting).)", 0, "partial_aggregate_cache.max_size_in_bytes") \
+    DECLARE(UInt64, partial_aggregate_cache_max_entries, DEFAULT_PARTIAL_AGGREGATE_CACHE_MAX_ENTRIES, R"(The maximum number of entries in the partial aggregate cache (see the `use_partial_aggregate_cache` setting).)", 0, "partial_aggregate_cache.max_entries") \
     DECLARE(String, logger_level, "trace", R"(Log level. Acceptable values: `<none>` (turn logging off), `<fatal>`, `<critical>`, `<error>`, `<warning>`, `<notice>`, `<information>`, `<debug>`, `<trace>`, `<test>`.)", 0, "logger.level") \
     DECLARE(String, logger_log, "", R"(The path to the log file.)", 0, "logger.log") \
     DECLARE(String, logger_errorlog, "", R"(The path to the error log file.)", 0, "logger.errorlog") \

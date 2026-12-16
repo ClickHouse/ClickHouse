@@ -355,6 +355,14 @@ void registerSystemCommandsCaches(SystemCommandFactory & factory)
         context.getContext()->clearQueryConditionCache();
     });
 
+    for (auto type : {Type::CLEAR_AGGREGATE_CACHE, Type::CLEAR_PARTIAL_AGGREGATE_CACHE})
+    {
+        factory.registerSimpleCommand(type, AccessType::SYSTEM_DROP_AGGREGATE_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
+        {
+            context.getContext()->clearPartialAggregateCache();
+        });
+    }
+
     factory.registerSimpleCommand(Type::CLEAR_AI_CALL_RESULT_CACHE, AccessType::SYSTEM_DROP_AI_CALL_RESULT_CACHE, [](ASTSystemQuery &, SystemCommandContext & context)
     {
         context.getContext()->clearAICallResultCache();

@@ -465,6 +465,8 @@
     M(QueryCacheEntries, "Total number of entries in the query cache") \
     M(QueryConditionCacheBytes, "Total size of the query condition cache in bytes") \
     M(QueryConditionCacheEntries, "Total number of entries in the query condition cache") \
+    M(PartialAggregateCacheBytes, "Total size of the partial aggregate cache in bytes") \
+    M(PartialAggregateCacheEntries, "Total number of entries in the partial aggregate cache") \
     M(AICallResultCacheBytes, "Total size of the AI call result cache in bytes") \
     M(AICallResultCacheCells, "Total number of entries in the AI call result cache") \
     M(EncryptionHeaderCacheBytes, "Total size of the encryption header cache in bytes") \

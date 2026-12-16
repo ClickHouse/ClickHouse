@@ -61,7 +61,10 @@ SharedHeader makeHeader()
 }
 
 std::unique_ptr<AggregatingStep> makeStep(
-    std::optional<Aggregator::Params::TopKParams> top_k, bool in_order = false, GroupingSetsParamsList grouping_sets_params = {})
+    std::optional<Aggregator::Params::TopKParams> top_k,
+    bool in_order = false,
+    GroupingSetsParamsList grouping_sets_params = {},
+    UInt64 partial_aggregate_cache_key = 0)
 {
     /// Merge-only constructor.
     Aggregator::Params merge_only_params(
@@ -78,6 +81,7 @@ std::unique_ptr<AggregatingStep> makeStep(
         ? std::move(merge_only_params)
         : merge_only_params.cloneWithKeys(merge_only_params.keys, /*only_merge_=*/false);
     params.top_k = std::move(top_k);
+    params.query_semantic_hash_for_partial_cache = partial_aggregate_cache_key;
 
     /// Input sorted by `a`, aggregated in order over `GROUP BY a, b`.
     SortDescription sort_description_for_merging;
@@ -216,7 +220,8 @@ TEST(AggregatingStepTopKSerialization, OlderPeerOmitsTopK)
 
     const UInt64 version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K - 1;
     ASSERT_EQ(stepRegistry().versionToWrite(step_name, version), 0u);
-    ASSERT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K), 1u);
+    /// Version 2 (the partial aggregate cache key) also carries top-K and may share the same global version.
+    ASSERT_GE(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_GROUP_BY_TOP_K), 1u);
 
     const String with_top_k = serializeStep(*makeStep(makeTopK(2, {-1, 1}, {-1, 1})), version);
     const String without_top_k = serializeStep(*makeStep(std::nullopt), version);
@@ -291,4 +296,35 @@ TEST(AggregatingStepTopKSerialization, TopKOnInOrderAggregationIsRejected)
     {
         EXPECT_EQ(e.code(), ErrorCodes::INCORRECT_DATA);
     }
+}
+
+/// Step version 2 carries the partial aggregate cache semantic key. A peer at the previous global version
+/// registers only step versions 0 and 1 of `Aggregating`, so it must be sent step version 1 without the key,
+/// whatever the key is.
+TEST(AggregatingStepTopKSerialization, PartialAggregateCacheKeyNegotiation)
+{
+    tryRegisterFunctions();
+    tryRegisterAggregateFunctions();
+
+    const UInt64 previous_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTIAL_AGGREGATE_CACHE_KEY - 1;
+    ASSERT_GE(previous_version, static_cast<UInt64>(DBMS_MIN_SUPPORTED_QUERY_PLAN_SERIALIZATION_VERSION));
+    EXPECT_EQ(stepRegistry().versionToWrite(step_name, previous_version), 1u);
+    EXPECT_EQ(stepRegistry().versionToWrite(step_name, DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARTIAL_AGGREGATE_CACHE_KEY), 2u);
+
+    auto with_key = makeStep(makeTopK(2, {-1, 1}, {-1, 1}), /*in_order=*/false, /*grouping_sets_params=*/{}, /*partial_aggregate_cache_key=*/0x1234567890abcdefULL);
+    auto without_key = makeStep(makeTopK(2, {-1, 1}, {-1, 1}));
+
+    /// Towards the older peer the key is omitted.
+    const String old_bytes = serializeStep(*with_key, previous_version);
+    EXPECT_EQ(old_bytes, serializeStep(*without_key, previous_version));
+    auto restored_old = deserializeStep(old_bytes, previous_version);
+    EXPECT_EQ(restored_old->getParams().query_semantic_hash_for_partial_cache, 0u);
+    ASSERT_TRUE(restored_old->getParams().top_k.has_value());
+
+    /// At the current version the key survives the round trip.
+    const UInt64 version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    const String bytes = serializeStep(*with_key, version);
+    auto restored = deserializeStep(bytes, version);
+    EXPECT_EQ(restored->getParams().query_semantic_hash_for_partial_cache, 0x1234567890abcdefULL);
+    EXPECT_EQ(serializeStep(*restored, version), bytes);
 }
