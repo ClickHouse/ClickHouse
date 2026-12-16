@@ -1,4 +1,4 @@
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p1)
   Indexes:
     PrimaryKey
@@ -11,7 +11,7 @@ Expression (((Project names + Projection) + ))
     Ranges: 1
 ReadFromMergeTree (p1)
 {"a":1,"b":"str","c":[{"d":1}]}
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p2)
   Indexes:
     PrimaryKey
@@ -24,7 +24,7 @@ Expression (((Project names + Projection) + ))
     Ranges: 1
 ReadFromMergeTree (p2)
 (1,1)
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p3)
   Indexes:
     PrimaryKey
@@ -37,7 +37,7 @@ Expression (((Project names + Projection) + ))
     Ranges: 1
 ReadFromMergeTree (p3)
 {"a":1,"b":"str","c":[{"d":1}]}
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p1)
   Indexes:
     PrimaryKey
@@ -51,7 +51,7 @@ Expression (((Project names + Projection) + ))
 ReadFromMergeTree (p1)
 {"a":1,"b":"str","c":[{"d":1}]}
 {"a":1,"b":"str","c":[{"d":1}]}
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p2)
   Indexes:
     PrimaryKey
@@ -65,7 +65,7 @@ Expression (((Project names + Projection) + ))
 ReadFromMergeTree (p2)
 (1,1)
 (1,1)
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p3)
   Indexes:
     PrimaryKey
@@ -80,7 +80,7 @@ ReadFromMergeTree (p3)
 {"a":1,"b":"str","c":[{"d":1}]}
 {"a":1,"b":"str","c":[{"d":1}]}
 ------------------------------------------------------------------
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p1)
   Indexes:
     PrimaryKey
@@ -93,7 +93,7 @@ Expression (((Project names + Projection) + ))
     Ranges: 1
 ReadFromMergeTree (p1)
 {"a":1,"b":"str","c":[{"d":1}]}
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p2)
   Indexes:
     PrimaryKey
@@ -106,7 +106,7 @@ Expression (((Project names + Projection) + ))
     Ranges: 1
 ReadFromMergeTree (p2)
 (1,1)
-Expression (((Project names + Projection) + ))
+Expression (((Project names + Projection) + (WHERE + Change column names to column identifiers)))
   ReadFromMergeTree (p3)
   Indexes:
     PrimaryKey

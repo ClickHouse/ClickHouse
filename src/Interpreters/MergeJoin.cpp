@@ -75,7 +75,7 @@ ColumnWithTypeAndName condtitionColumnToJoinable(const Block & block, const Stri
     }
 
     ColumnPtr res_col = ColumnNullable::create(std::move(data_col), std::move(null_map));
-    DataTypePtr res_col_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeUInt8>());
+    DataTypePtr res_col_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeUInt8>());
     String res_name = deriveTempName(src_column_name, block_side);
 
     if (block.has(res_name))
@@ -734,7 +734,6 @@ MergeJoin::MergeJoin(std::shared_ptr<TableJoin> table_join_, SharedHeader right_
     if (size_t max_bytes = table_join->maxBytesInLeftBuffer(); max_bytes > 0)
     {
         /// Disabled due to https://github.com/ClickHouse/ClickHouse/issues/31009
-        // left_blocks_buffer = std::make_shared<SortedBlocksBuffer>(left_sort_description, max_bytes);
         LOG_WARNING(log, "`partial_merge_join_left_table_buffer_bytes` is disabled in current version of ClickHouse");
         UNUSED(left_blocks_buffer);
     }
@@ -801,7 +800,8 @@ void MergeJoin::mergeInMemoryRightBlocks()
         /*max_bytes_in_block_before_external_sort_*/0,
         /*max_bytes_in_query_before_external_sort_*/0,
         /*tmp_data_*/nullptr,
-        /*min_free_disk_space_*/0));
+        /*min_free_disk_space_*/0,
+        /*max_external_merge_fan_in_=*/0));
 
     auto pipeline = QueryPipelineBuilder::getPipeline(std::move(builder));
     PullingPipelineExecutor executor(pipeline);
@@ -942,6 +942,11 @@ public:
 JoinResultPtr MergeJoin::joinBlock(Block block)
 {
     return std::make_unique<MergeJoinResult>(std::move(block), *this);
+}
+
+bool MergeJoin::alwaysReturnsEmptySet() const
+{
+    return isEmptyForEmptyRightSide(table_join->kind(), table_join->strictness()) && min_max_right_blocks.empty();
 }
 
 bool MergeJoin::canPreserveLeftBlockOrder() const

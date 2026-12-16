@@ -53,8 +53,9 @@ rg $@ -n --glob '*.h' --glob '*.cpp' \
     --glob '!**/StorageSystemDashboards.cpp' \
     --glob '!**/wasm-parser/shim/**' \
     --glob '!**/Prometheus/grammar/generated/**' \
-    '((\b(class|struct|namespace|enum|if|for|while|else|throw|switch)\b.*|\)(\s*const)?(\s*noexcept)?(\s*override)?\s*))\{$|^ {1,3}[^\* ]\S|^\s*\b(if|else if|if constexpr|else if constexpr|for|while|catch|switch)\b\(|\( [^\s\\]|\S \)' \
+    '(((?-u:\b)(class|struct|namespace|enum|if|for|while|else|throw|switch)(?-u:\b).*|\)(\s*const)?(\s*noexcept)?(\s*override)?\s*))\{$|^ {1,3}[^\* ]\S|^\s*(?-u:\b)(if|else if|if constexpr|else if constexpr|for|while|catch|switch)(?-u:\b)\(|\( [^\s\\]|\S \)' \
     $ROOT_PATH/{src,base,programs,utils} |
+# ASCII word boundaries: a Unicode `\b` makes ripgrep fall back to a ten times slower engine for this pattern.
 # a curly brace not in a new line, but not for the case of C++11 init or agg. initialization | number of ws not a multiple of 4, but not in the case of comment continuation | missing whitespace after for/if/while... before opening brace | whitespaces inside braces
     rg -v '//|\s+\*|\$\(\(| \)"' | $FILTER_DOCS && echo "^ style error on this line"
 # single-line comment | continuation of a multiline comment | a typical piece of embedded shell code | something like ending of raw string literal
@@ -97,6 +98,8 @@ EXTERN_TYPES_EXCLUDES=(
     ProfileEvents::ValueType
     ProfileEvents::dumpToMapColumn
     ProfileEvents::getProfileEvents
+    ProfileEvents::getSampleBlock
+    ProfileEvents::checkBlockStructure
     ProfileEvents::subtractIncrements
     ProfileEvents::ThreadIdToCountersSnapshot
     ProfileEvents::LOCAL_NAME
@@ -244,9 +247,19 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '(hardware_destructive_interference_s
 # Forbid std::filesystem::is_symlink and std::filesystem::read_symlink, because it's easy to use them incorrectly
 xargs < "$STYLE_TMPDIR/nobase_excluded" rg '::(is|read)_symlink' | grep -v "STYLE_CHECK_ALLOW_STD_FS_SYMLINK" && echo "Use DB::FS::isSymlink and DB::FS::readSymlink instead"
 
+# Forbid reading the `attach` flag of a create query in storages and databases: a full-definition ATTACH is fresh user input
+grep -E '/src/(Storages|Databases)/' "$STYLE_TMPDIR/nobase_excluded" | xargs rg '(\.|->)attach\b' | grep -vE '(\.|->)attach\s*(=[^=]|\()' | grep -vE ':[[:space:]]*(//|\*)' | grep -v "STYLE_CHECK_ALLOW_ATTACH_FLAG" && echo "Use isFreshDefinition or expectsExistingState instead of the attach flag of a create query"
+
+# Forbid comparing with `LoadingStrictnessLevel::ATTACH`: it no longer covers a full-definition ATTACH, decide in `getLoadingTraits`
+xargs < "$STYLE_TMPDIR/nobase_excluded" rg '([!=]=\s*LoadingStrictnessLevel::ATTACH\b|LoadingStrictnessLevel::ATTACH\b\s*[!=]=)' | grep -v 'src/Databases/LoadingStrictnessLevel\.' && echo "Use a predicate from LoadingStrictnessLevel.h instead of comparing with LoadingStrictnessLevel::ATTACH"
+
 # Forbid using std::shared_mutex and point to the faster alternative
 xargs < "$STYLE_TMPDIR/nobase_excluded" grep 'std::shared_mutex' | \
   xargs -I{} echo "Found std::shared_mutex '{}'. Please use DB::SharedMutex instead"
+
+# Forbid std::iota and std::ranges::iota and point to the auto-vectorized alternative (std::views::iota is a lazy range, it is fine).
+# An unqualified iota with iterators is std::iota found by argument-dependent lookup: DB::iota takes a pointer and a count.
+xargs < "$STYLE_TMPDIR/nobase_excluded" rg -n 'std::(ranges::)?iota\b|(^|[^\w:])iota\s*\([^;]*begin\s*\(' | grep -vE ':[[:space:]]*//' && echo "Use DB::iota from Common/iota.h instead of std::iota"
 } > "$O.07a" 2>&1 &
 
 # 07b: Forbidden patterns in nobase_excluded (part 2)
@@ -260,6 +273,14 @@ xargs < "$STYLE_TMPDIR/nobase_excluded" rg '(std::mt19937|std::mersenne_twister_
 # Require checking return value of close(),
 # since it can hide fd misuse and break other places.
 xargs < "$STYLE_TMPDIR/nobase_excluded" rg -e ' close\(.*fd' -e ' ::close\(' | grep -v = | grep -vE ':\s*(///?|\*)' && echo "Return value of close() should be checked"
+
+# Forbid getenv: the getenv of our libc (contrib/musl) answers that no variable is set, so that third-party libraries
+# do not read the environment behind our back. Tests and base/poco are checked as well; base/glibc-compatibility is
+# a part of another libc, and gtest_environment_variables.cpp tests what `getenv` answers.
+find $ROOT_PATH/{src,base,programs,utils} -name '*.h' -or -name '*.cpp' -or -name '*.c' 2>/dev/null | \
+    grep -v -e '/glibc-compatibility/' -e 'base/base/clickhouseGetEnv.h' -e 'src/Common/tests/gtest_environment_variables.cpp' | \
+    xargs rg -Hn '(^|[^\w.>])(std::|::)?(secure_)?getenv\s*\(' | \
+    grep -vE '^[^:]+:[0-9]+:[[:space:]]*(\*|//|/\*)' && echo "^ Use clickhouseGetEnv (from base/clickhouseGetEnv.h) instead of getenv"
 } > "$O.07b" 2>&1 &
 
 # 08: std containers lint
@@ -278,9 +299,11 @@ directories_to_lint_std_containers_usages=(
     src/Daemon
     src/Dictionaries
     src/Examples
+    src/Formats
     src/Functions
     src/IO
     src/Loggers
+    src/Parsers
     src/Processors
     src/QueryPipeline
     src/TableFunctions
@@ -315,7 +338,6 @@ std_cerr_cout_excludes=(
     src/Common/ProgressIndication.h
     src/Common/Scheduler/Debug.h
     src/Client/LineReader.h
-    src/Client/ReplxxLineReader.h
     src/Client/Suggest.cpp
     src/Client/ClientBase.h
     src/Daemon/BaseDaemon.cpp
@@ -388,8 +410,12 @@ SETTINGS_WITHOUT_DOCS=$(awk '{
     }
     print out
 }' $ROOT_PATH/src/Core/Settings.cpp)
-DIFF=$(comm -3 <(grep -o "\b$PATTERN\w*\b" <<< "$SETTINGS_WITHOUT_DOCS" | sort -u) <(grep -o -h "\b$PATTERN\w*\b" $ROOT_PATH/src/Databases/enableAllExperimentalSettings.cpp $ROOT_PATH/ci/jobs/scripts/check_style/experimental_settings_ignore.txt | sort -u));
-[ -n "$DIFF" ] && echo "$DIFF" && echo "^^ Detected 'allow_*' settings that might need to be included in src/Databases/enableAllExperimentalSettings.cpp" && echo "Alternatively, consider adding an exception to ci/jobs/scripts/check_style/experimental_settings_ignore.txt"
+# Names and aliases of the settings marked as `FEATURE_GATE`: the flags follow the docstring of the last `DECLARE`.
+FEATURE_GATES=$(awk '
+    match($0, /DECLARE(_WITH_ALIAS)?\( *[A-Za-z0-9_:]+, *[a-z0-9_]+/) { name = substr($0, RSTART, RLENGTH); sub(/.*[ ,]/, "", name) }
+    /(^|[ ,|])FEATURE_GATE([ ,)]|$)/ { print name; print }' <<< "$SETTINGS_WITHOUT_DOCS")
+DIFF=$(comm -3 <(grep -o "\b$PATTERN\w*\b" <<< "$SETTINGS_WITHOUT_DOCS" | sort -u) <( (grep -o "\b$PATTERN\w*\b" <<< "$FEATURE_GATES"; grep -o -h "\b$PATTERN\w*\b" $ROOT_PATH/ci/jobs/scripts/check_style/experimental_settings_ignore.txt) | sort -u));
+[ -n "$DIFF" ] && echo "$DIFF" && echo "^^ Detected 'allow_*' settings that might need the FEATURE_GATE flag in src/Core/Settings.cpp (see the comment there)" && echo "Alternatively, consider adding an exception to ci/jobs/scripts/check_style/experimental_settings_ignore.txt"
 } > "$O.11" 2>&1 &
 
 # 12a: NDEBUG and cast checks on nobase_all
@@ -424,7 +450,7 @@ join -v1 <(grep '\.h$' "$STYLE_TMPDIR/nobase_all" | grep -v 'utils/wasm-parser/s
 # 14: Abbreviation checks and error message style
 {
 # Wrong spelling of abbreviations, e.g. SQL is right, Sql is wrong. XMLHttpRequest is very wrong.
-xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|arrow::flight|SqlInfo|CommandGetSqlInfo|ModifySqlSecurity|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|FlightSql.pb.h|FlightSql.proto|TcpExtListenOverflows|WhenToUseJson|makeTcpConnectionFactory|TcpConnectionOptions' | $FILTER_DOCS &&
+xargs < "$STYLE_TMPDIR/all_excluded" rg -H -n 'Sql|Html|Xml|Cpu|Tcp|Udp|Http|Db|Json|Yaml' | grep -v -E 'RabbitMQ|Azure|Aws|aws|Avro|IO/S3|ai::JsonValue|IcebergWrites|compileJsonSchemaFromString|arrow::flight|google::protobuf::util|SqlInfo|CommandGetSqlInfo|ModifySqlSecurity|CommandGetDbSchemas|commandGetDbSchemas|ArrowFlightSql|FlightSql.html|FlightSql.pb.h|FlightSql.proto|TcpExtListenOverflows|WhenToUseJson|makeTcpConnectionFactory|TcpConnectionOptions' | $FILTER_DOCS &&
     echo "^ Abbreviations such as SQL, XML, HTTP, should be in all caps. For example, SQL is right, Sql is wrong. XMLHttpRequest is very wrong."
 
 xargs < "$STYLE_TMPDIR/all_excluded" grep -F -i 'ErrorCodes::LOGICAL_ERROR, "Logical error:' &&
@@ -537,12 +563,25 @@ find $ROOT_PATH/src/Parsers $ROOT_PATH/src/Access $ROOT_PATH/base/poco \( -name 
 # functional and brace forms: (IntervalKind::Kind)x, IntervalKind::Kind(x), IntervalKind::Kind{x}.
 # Naming an enumerator, declaring a variable or parameter of that type, and magic_enum::enum_cast are fine.
 {
-result=$(xargs < "$STYLE_TMPDIR/all_excluded" grep -P -Hn '\b(static_cast|bit_cast|reinterpret_cast)\s*<\s*(DB::)?IntervalKind::Kind\s*>|\(\s*(DB::)?IntervalKind::Kind\s*\)\s*(?!(const|override|noexcept|final)\b)[\w(]|(^|[^\w])(DB::)?IntervalKind::Kind\s*(\(|\{[^}])' 2>/dev/null)
+# Every alternative contains `IntervalKind::Kind`: the fixed-string prefilter spares `grep -P` from reading every file.
+result=$(xargs < "$STYLE_TMPDIR/all_excluded" rg -l -F 'IntervalKind::Kind' | xargs -r grep -P -Hn '\b(static_cast|bit_cast|reinterpret_cast)\s*<\s*(DB::)?IntervalKind::Kind\s*>|\(\s*(DB::)?IntervalKind::Kind\s*\)\s*(?!(const|override|noexcept|final)\b)[\w(]|(^|[^\w])(DB::)?IntervalKind::Kind\s*(\(|\{[^}])' 2>/dev/null)
 if [ -n "$result" ]; then
     echo "$result"
     echo "^ Do not cast integers to IntervalKind::Kind: name the enumerator, or use IntervalKind::fromBinary for a byte read from the wire"
 fi
 } > "$O.21" 2>&1 &
+
+# 22: No Boost.Geometry. The geometry is in `src/Common/Geometry` (namespace `DB::Geo`): it gives the same results,
+# works on the data in place and is several times faster. Including Boost.Geometry again would bring back
+# its compile time and two implementations whose results have to agree.
+{
+xargs < "$STYLE_TMPDIR/all_excluded" rg -Hn '#[[:space:]]*include[[:space:]]*[<"]boost/geometry' |
+    grep . &&
+    echo "Do not include Boost.Geometry: use the geometry kernel in src/Common/Geometry (namespace DB::Geo). See check 22 in ci/jobs/scripts/check_style/check_cpp.sh"
+} > "$O.22" 2>&1 &
+
+# 23: Casts to a storage engine whose table can be deferred behind `StorageTableProxy` must use `castStorage`.
+(cd "$ROOT_PATH" && python3 ci/jobs/scripts/check_style/check_storage_casts.py) > "$O.23" 2>&1 &
 
 # Wait for all parallel checks to complete, then output results in order
 
