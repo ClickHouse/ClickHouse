@@ -1,7 +1,10 @@
 #include <Access/RowPolicy.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
+#include <Core/Defines.h>
 #include <Interpreters/ExpressionContainsArrayJoin.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Parsers/parseQuery.h>
 #include <boost/range/algorithm/equal.hpp>
 
 
@@ -18,6 +21,21 @@ void checkRowPolicyFilterExpression(const ASTPtr & expression)
     /// `arrayJoin` changes the number of rows, while a row policy filter must yield one verdict per row.
     if (expressionContainsArrayJoin(expression))
         throw Exception(ErrorCodes::ILLEGAL_PREWHERE, "arrayJoin is not allowed in a row policy filter expression");
+}
+
+ASTPtr parseRowPolicyFilter(const String & policy_name, RowPolicyFilterType filter_type, const String & filter)
+{
+    try
+    {
+        /// An exception is recorded into `system.errors` when it is constructed, so keep the one quoting the filter out of it.
+        Exception::SuppressErrorCodesScope suppress_error_codes;
+        ParserExpression parser;
+        return parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    }
+    catch (const Exception & e)
+    {
+        throw Exception(e.code(), "Cannot parse {} of row policy {}", RowPolicyFilterTypeInfo::get(filter_type).name, backQuote(policy_name));
+    }
 }
 
 
