@@ -1,12 +1,10 @@
 #include <AggregateFunctions/AggregateFunctionQuantile.h>
-#include <base/arithmeticOverflow.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Helpers.h>
 #include <DataTypes/DataTypeDate.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <Core/Field.h>
 #include <cmath>
-#include <Common/NaNUtils.h>
 #include <Common/RadixSort.h>
 #include <IO/WriteBuffer.h>
 #include <IO/ReadBuffer.h>
@@ -23,7 +21,6 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
-    extern const int TOO_LARGE_ARRAY_SIZE;
 }
 
 namespace
@@ -35,9 +32,9 @@ class ApproxSampler
 public:
     struct Stats
     {
-        T value{};     // The sampled value
-        Int64 g{};     // The minimum rank jump from the previous value's minimum rank
-        Int64 delta{}; // The maximum span of the rank
+        T value;     // The sampled value
+        Int64 g;     // The minimum rank jump from the previous value's minimum rank
+        Int64 delta; // The maximum span of the rank
 
         Stats() = default;
         Stats(T value_, Int64 g_, Int64 delta_) : value(value_), g(g_), delta(delta_) { }
@@ -70,7 +67,7 @@ public:
     {
     }
 
-    [[nodiscard]] bool isCompressed() const { return compressed; }
+    bool isCompressed() const { return compressed; }
     void setCompressed() { compressed = true; }
 
     void insert(T x)
@@ -142,10 +139,6 @@ public:
         if (other.count == 0)
             return;
 
-        /// Only deserialized states can come close to the bound, see `read`.
-        if (count + other.count > max_count)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Too large count {} of merged quantileGK states", count + other.count);
-
         /// NOLINTBEGIN(readability-else-after-return)
         if (count == 0)
         {
@@ -205,7 +198,7 @@ public:
                 const Stats & other_sample = other.sampled[other_idx];
 
                 // Detect next sample
-                Stats next_sample{};
+                Stats next_sample;
                 Int64 additional_delta = 0;
                 if (self_sample.value < other_sample.value)
                 {
@@ -264,9 +257,6 @@ public:
         }
     }
 
-    /// No real data comes close to this count, which bounds every rank by a small multiple of it.
-    static constexpr size_t max_count = size_t(1) << 60;
-
     void read(ReadBuffer & buf)
     {
         readBinaryLittleEndian(compress_threshold, buf);
@@ -279,61 +269,31 @@ public:
 
         readBinaryLittleEndian(relative_error, buf);
         readBinaryLittleEndian(count, buf);
-        /// The relative error is `1 / accuracy` for a positive accuracy, and the ranks below are sums of counts: keeping
-        /// them in these bounds keeps the rank arithmetic of `merge`, `compress` and `query` within `Int64`.
-        if (!(relative_error > 0 && relative_error <= 1))
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid relative error {} in quantileGK deserialization", relative_error);
-        if (count > max_count)
-            throw Exception(ErrorCodes::INCORRECT_DATA, "Too large count {} in quantileGK deserialization", count);
 
         size_t sampled_len = 0;
         readBinaryLittleEndian(sampled_len, buf);
-        /// The constant is arbitrary (matches `windowFunnel`).
-        if (sampled_len > 100'000'000)
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
-                "Too large array size ({}) in quantileGK deserialization", sampled_len);
 
         static constexpr size_t serialized_stats_size = sizeof(T) + sizeof(Int64) + sizeof(Int64);
         sampled.clear();
         /// The loop appends, so reserving is only an optimization: derive it from payload that arrived.
         sampled.reserve_exact(std::min(sampled_len, buf.available() / serialized_stats_size));
 
-        UInt64 sum_of_g = 0;
-        UInt64 nan_g = 0;
         for (size_t i = 0; i < sampled_len; ++i)
         {
             Stats stats;
             readBinaryLittleEndian(stats.value, buf);
             readBinaryLittleEndian(stats.g, buf);
             readBinaryLittleEndian(stats.delta, buf);
-            /// `g` of the samples sum to the count, and `delta` is at most `2 * relative_error` times the count.
-            if (stats.g < 0 || stats.delta < 0 || static_cast<UInt64>(stats.delta) > 2 * count
-                || common::addOverflow(sum_of_g, static_cast<UInt64>(stats.g), sum_of_g) || sum_of_g > count)
-                throw Exception(ErrorCodes::INCORRECT_DATA, "Invalid ranks of a sample in quantileGK deserialization");
-            /// States of older versions can hold NaN samples, which break the order `merge` and `query` rely on.
-            if (isNaN(stats.value))
-            {
-                nan_g += stats.g;
-                continue;
-            }
             if (sampled.size() == sampled.capacity())
                 sampled.reserve_exact(std::min(sampled_len, std::max<size_t>(2 * sampled.capacity(), 1)));
             sampled.push_back(stats);
         }
-        /// Older versions could write a state with NaN whose other samples are unsorted and whose `g` sum to less than the count.
-        /// `delta` is kept within the bound checked above for the corrected count, so that the state reads back.
-        count = sum_of_g - nan_g;
-        for (auto & stats : sampled)
-            stats.delta = std::min(stats.delta, static_cast<Int64>(2 * count));
-        auto by_value = [](const Stats & lhs, const Stats & rhs) { return lhs.value < rhs.value; };
-        if (!std::is_sorted(sampled.begin(), sampled.end(), by_value))
-            ::stableSort(sampled.begin(), sampled.end(), by_value);
         /// A valid state holds the capacity it serialized, whatever the payload arrived in.
         chassert(sampled.capacity() <= sampled_len);
     }
 
 private:
-    [[nodiscard]] QueryResult findApproxQuantile(size_t index, Int64 min_rank_at_index, double target_error, double percentile) const
+    QueryResult findApproxQuantile(size_t index, Int64 min_rank_at_index, double target_error, double percentile) const
     {
         Stats curr_sample = sampled[index];
         Int64 rank = static_cast<Int64>(std::ceil(percentile * static_cast<Float64>(count)));
@@ -361,12 +321,6 @@ private:
         bool use_radix_sort = head_sampled.size() >= 256 && (is_arithmetic_v<T> && !is_big_int_v<T>);
         if (use_radix_sort)
             RadixSort<RadixSortNumTraits<T>>::executeLSD(head_sampled.data(), head_sampled.size());
-        else if constexpr (std::is_floating_point_v<T>)
-        {
-            /// `-0` and `0` are equal under `<` but are written differently: order them as the radix sort does.
-            ::sort(head_sampled.begin(), head_sampled.end(),
-                [](T l, T r) { return l < r || (l == r && std::signbit(l) && !std::signbit(r)); });
-        }
         else
             ::sort(head_sampled.begin(), head_sampled.end());
 
@@ -389,7 +343,7 @@ private:
 
             // If it is the first one to insert, of if it is the last one
             ++current_count;
-            Int64 delta = 0;
+            Int64 delta;
             if (backup_sampled.empty() || (sample_idx == sampled.size() && ops_idx == (head_sampled.size() - 1)))
                 delta = 0;
             else
@@ -417,7 +371,7 @@ private:
         // Start for the last element, which is always part of the set.
         // The head contains the current new head, that may be merged with the current element.
         Stats head = sampled.back();
-        ssize_t i = static_cast<ssize_t>(sampled.size()) - 2;
+        ssize_t i = sampled.size() - 2;
 
         // Do not compress the last element
         while (i >= 1)
@@ -452,10 +406,10 @@ private:
         std::swap(sampled, backup_sampled);
     }
 
-    double relative_error{};
-    size_t compress_threshold{};
-    size_t count{};
-    bool compressed{};
+    double relative_error;
+    size_t compress_threshold;
+    size_t count;
+    bool compressed;
 
     PaddedPODArray<Stats> sampled;
     PaddedPODArray<Stats> backup_sampled;
@@ -477,12 +431,7 @@ public:
 
     explicit QuantileGK(size_t accuracy) : data(1.0 / static_cast<double>(accuracy)) { }
 
-    void add(const Value & x)
-    {
-        /// We must skip NaNs as they are not compatible with comparison sorting.
-        if (!isNaN(x))
-            data.insert(x);
-    }
+    void add(const Value & x) { data.insert(x); }
 
     template <typename Weight>
     void add(const Value &, const Weight &)
@@ -532,7 +481,7 @@ public:
         if (!data.isCompressed())
             data.compress();
 
-        Value res{};
+        Value res;
         size_t indice = 0;
         data.query(&level, &indice, 1, &res);
         return res;
@@ -559,8 +508,8 @@ public:
     }
 };
 
-template <typename Value, bool _> using FuncQuantileGK = AggregateFunctionQuantileCreator<Value, QuantileGK<Value>, NameQuantileGK, void, void, false, true>;
-template <typename Value, bool _> using FuncQuantilesGK = AggregateFunctionQuantileCreator<Value, QuantileGK<Value>, NameQuantilesGK, void, void, true, true>;
+template <typename Value, bool _> using FuncQuantileGK = AggregateFunctionQuantile<Value, QuantileGK<Value>, NameQuantileGK, void, void, false, true>;
+template <typename Value, bool _> using FuncQuantilesGK = AggregateFunctionQuantile<Value, QuantileGK<Value>, NameQuantilesGK, void, void, true, true>;
 
 template <template <typename, bool> class Function>
 AggregateFunctionPtr createAggregateFunctionQuantile(
@@ -574,26 +523,23 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
 
 #define DISPATCH(TYPE) \
     if (which.idx == TypeIndex::TYPE) \
-        return Function<TYPE, true>::create(argument_types, params);
+        return std::make_shared<Function<TYPE, true>>(argument_types, params);
     FOR_BASIC_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
 
-    if (which.idx == TypeIndex::Date) return Function<DataTypeDate::FieldType, false>::create(argument_types, params);
-    if (which.idx == TypeIndex::DateTime) return Function<DataTypeDateTime::FieldType, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Date) return std::make_shared<Function<DataTypeDate::FieldType, false>>(argument_types, params);
+    if (which.idx == TypeIndex::DateTime) return std::make_shared<Function<DataTypeDateTime::FieldType, false>>(argument_types, params);
 
-    if (which.idx == TypeIndex::Decimal32) return Function<Decimal32, false>::create(argument_types, params);
-    if (which.idx == TypeIndex::Decimal64) return Function<Decimal64, false>::create(argument_types, params);
-    if (which.idx == TypeIndex::Decimal128) return Function<Decimal128, false>::create(argument_types, params);
-    if (which.idx == TypeIndex::Decimal256) return Function<Decimal256, false>::create(argument_types, params);
-    if (which.idx == TypeIndex::Decimal512) return Function<Decimal512, false>::create(argument_types, params);
-    if (which.idx == TypeIndex::DateTime64) return Function<DateTime64, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::Decimal32) return std::make_shared<Function<Decimal32, false>>(argument_types, params);
+    if (which.idx == TypeIndex::Decimal64) return std::make_shared<Function<Decimal64, false>>(argument_types, params);
+    if (which.idx == TypeIndex::Decimal128) return std::make_shared<Function<Decimal128, false>>(argument_types, params);
+    if (which.idx == TypeIndex::Decimal256) return std::make_shared<Function<Decimal256, false>>(argument_types, params);
+    if (which.idx == TypeIndex::DateTime64) return std::make_shared<Function<DateTime64, false>>(argument_types, params);
 
-    if (which.idx == TypeIndex::Int128) return Function<Int128, true>::create(argument_types, params);
-    if (which.idx == TypeIndex::UInt128) return Function<UInt128, true>::create(argument_types, params);
-    if (which.idx == TypeIndex::Int256) return Function<Int256, true>::create(argument_types, params);
-    if (which.idx == TypeIndex::UInt256) return Function<UInt256, true>::create(argument_types, params);
-    if (which.idx == TypeIndex::Int512) return Function<Int512, true>::create(argument_types, params);
-    if (which.idx == TypeIndex::UInt512) return Function<UInt512, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int128) return std::make_shared<Function<Int128, true>>(argument_types, params);
+    if (which.idx == TypeIndex::UInt128) return std::make_shared<Function<UInt128, true>>(argument_types, params);
+    if (which.idx == TypeIndex::Int256) return std::make_shared<Function<Int256, true>>(argument_types, params);
+    if (which.idx == TypeIndex::UInt256) return std::make_shared<Function<UInt256, true>>(argument_types, params);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     argument_type->getName(), name);
@@ -601,11 +547,10 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
 
 }
 
-void registerAggregateFunctionsQuantileApprox(AggregateFunctionFactory & factory);
 void registerAggregateFunctionsQuantileApprox(AggregateFunctionFactory & factory)
 {
     /// For aggregate functions returning array we cannot return NULL on empty set.
-    AggregateFunctionProperties properties = { .returns_default_when_only_null = true, .variant_arguments_conversion = VariantArgumentsConversion::All};
+    AggregateFunctionProperties properties = { .returns_default_when_only_null = true };
 
     FunctionDocumentation::Description description = R"(
 Computes the [`quantile`](https://en.wikipedia.org/wiki/Quantile) of a numeric data sequence using the [Greenwald-Khanna](http://infolab.stanford.edu/~datar/courses/cs361a/papers/quantiles.pdf) algorithm.
@@ -622,13 +567,13 @@ It is also highly accurate, providing an approximate quantile value with high pr
 quantileGK(accuracy, level)(expr)
     )";
     FunctionDocumentation::Arguments arguments = {
-        {"expr", "Expression over the column values resulting in numeric data types, `Date`, `DateTime` or `DateTime64`.", {"(U)Int*", "Int128", "UInt128", "Int256", "UInt256", "Float*", "Decimal*", "Date", "DateTime", "DateTime64"}}
+        {"expr", "Expression over the column values resulting in numeric data types, Date or DateTime.", {"(U)Int*", "Float*", "Decimal*", "Date", "DateTime"}}
     };
     FunctionDocumentation::Parameters parameters = {
         {"accuracy", "Accuracy of quantile. Constant positive integer. Larger accuracy value means less error. For example, if the accuracy argument is set to 100, the computed quantile will have an error no greater than 1% with high probability. There is a trade-off between the accuracy of the computed quantiles and the computational complexity of the algorithm. A larger accuracy requires more memory and computational resources to compute the quantile accurately, while a smaller accuracy argument allows for a faster and more memory-efficient computation but with a slightly lower accuracy.", {"UInt*"}},
         {"level", "Optional. Level of quantile. Constant floating-point number from 0 to 1. Default value: 0.5. At `level=0.5` the function calculates median.", {"Float*"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value = {"Returns the quantile of the specified level and accuracy. For numeric data types the output format matches the input format.", {"(U)Int*", "Int128", "UInt128", "Int256", "UInt256", "Float*", "Decimal*", "Date", "DateTime", "DateTime64"}};
+    FunctionDocumentation::ReturnedValue returned_value = {"Returns the quantile of the specified level and accuracy.", {"Float64", "Date", "DateTime"}};
     FunctionDocumentation::Examples examples = {
     {
         "Computing quantile with different accuracy levels",
@@ -657,12 +602,12 @@ SELECT quantileGK(100, 0.25)(number + 1) FROM numbers(1000);
     FunctionDocumentation::Category category = FunctionDocumentation::Category::AggregateFunction;
     FunctionDocumentation documentation = {description, syntax, arguments, parameters, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction(NameQuantileGK::name, {createAggregateFunctionQuantile<FuncQuantileGK>, documentation, {.variant_arguments_conversion = VariantArgumentsConversion::All}});
+    factory.registerFunction(NameQuantileGK::name, {createAggregateFunctionQuantile<FuncQuantileGK>, documentation});
 
     FunctionDocumentation::Description description_quantiles = R"(
 Computes multiple [quantiles](https://en.wikipedia.org/wiki/Quantile) of a numeric data sequence at different levels simultaneously using the [Greenwald-Khanna](http://infolab.stanford.edu/~datar/courses/cs361a/papers/quantiles.pdf) algorithm.
 
-This function works similarly with [`quantileGK`](/reference/functions/aggregate-functions/quantileGK) but allows computing multiple quantile levels in a single pass, which is more efficient than calling individual quantile functions.
+This function works similarly with [`quantileGK`](/sql-reference/aggregate-functions/reference/quantileGK) but allows computing multiple quantile levels in a single pass, which is more efficient than calling individual quantile functions.
 
 The Greenwald-Khanna algorithm is an algorithm used to compute quantiles on a stream of data in a highly efficient manner.
 It was introduced by Michael Greenwald and Sanjeev Khanna in 2001.
@@ -673,13 +618,13 @@ It is also highly accurate, providing approximate quantile values with controlla
 quantilesGK(accuracy, level1, level2, ...)(expr)
     )";
     FunctionDocumentation::Arguments arguments_quantiles = {
-        {"expr", "Expression over the column values resulting in numeric data types, `Date`, `DateTime` or `DateTime64`.", {"(U)Int*", "Int128", "UInt128", "Int256", "UInt256", "Float*", "Decimal*", "Date", "DateTime", "DateTime64"}}
+        {"expr", "Expression over the column values resulting in numeric data types, Date or DateTime.", {"(U)Int*", "Float*", "Decimal*", "Date", "DateTime"}}
     };
     FunctionDocumentation::Parameters parameters_quantiles = {
         {"accuracy", "Accuracy of quantiles. Constant positive integer. Larger accuracy value means less error. For example, if the accuracy argument is set to 100, the computed quantiles will have an error no greater than 1% with high probability. There is a trade-off between the accuracy of the computed quantiles and the computational complexity of the algorithm.", {"UInt*"}},
         {"level", "Levels of quantiles. One or more constant floating-point numbers from 0 to 1.", {"Float*"}}
     };
-    FunctionDocumentation::ReturnedValue returned_value_quantiles = {"Array of quantiles of the specified levels in the same order as the levels were specified. For numeric data types the output format matches the input format.", {"Array((U)Int*)", "Array(Int128)", "Array(UInt128)", "Array(Int256)", "Array(UInt256)", "Array(Float*)", "Array(Decimal*)", "Array(Date)", "Array(DateTime)", "Array(DateTime64)"}};
+    FunctionDocumentation::ReturnedValue returned_value_quantiles = {"Array of quantiles of the specified levels in the same order as the levels were specified.", {"Array(Float64)", "Array(Date)", "Array(DateTime)"}};
     FunctionDocumentation::Examples examples_quantiles = {
     {
         "Computing multiple quantiles with GK algorithm",
@@ -688,7 +633,7 @@ SELECT quantilesGK(1, 0.25, 0.5, 0.75)(number + 1) FROM numbers(1000);
         )",
         R"(
 ┌─quantilesGK(1, 0.25, 0.5, 0.75)(plus(number, 1))─┐
-│ [1,1,1]                                          │
+│ [1, 1, 1]                                        │
 └──────────────────────────────────────────────────┘
         )"
     },
@@ -699,7 +644,7 @@ SELECT quantilesGK(100, 0.25, 0.5, 0.75)(number + 1) FROM numbers(1000);
         )",
         R"(
 ┌─quantilesGK(100, 0.25, 0.5, 0.75)(plus(number, 1))─┐
-│ [251,498,741]                                      │
+│ [251, 498, 741]                                    │
 └────────────────────────────────────────────────────┘
         )"
     }

@@ -1,6 +1,8 @@
 #include <Storages/System/IStorageSystemOneBlock.h>
-#include <DataTypes/DataTypeLowCardinality.h>
-#include <DataTypes/DataTypeString.h>
+// #include <Core/NamesAndAliases.h>
+// #include <DataTypes/DataTypeString.h>
+// #include <Storages/ColumnsDescription.h>
+// #include <Storages/IStorage.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/System/getQueriedColumnsMaskAndHeader.h>
 #include <Storages/VirtualColumnUtils.h>
@@ -16,7 +18,7 @@ namespace DB
 class ReadFromSystemOneBlock : public SourceStepWithFilter
 {
 public:
-    [[nodiscard]] std::string getName() const override { return "ReadFromSystemOneBlock"; }
+    std::string getName() const override { return "ReadFromSystemOneBlock"; }
     void initializePipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &) override;
 
     ReadFromSystemOneBlock(
@@ -46,7 +48,7 @@ private:
     std::optional<ActionsDAG> filter;
 };
 
-void IStorageSystemOneBlock::readImpl(
+void IStorageSystemOneBlock::read(
     QueryPlan & query_plan,
     const Names & column_names,
     const StorageSnapshotPtr & storage_snapshot,
@@ -57,7 +59,7 @@ void IStorageSystemOneBlock::readImpl(
     size_t /*num_streams*/)
 {
     storage_snapshot->check(column_names);
-    Block sample_block = storage_snapshot->metadata->getSampleBlockWithVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader);
+    Block sample_block = storage_snapshot->metadata->getSampleBlockWithVirtuals(getVirtualsList());
     std::vector<UInt8> columns_mask;
 
     if (supportsColumnsMask())
@@ -108,14 +110,6 @@ void ReadFromSystemOneBlock::applyFilters(ActionDAGNodes added_filter_nodes)
     /// Must prepare sets here, initializePipeline() would be too late, see comment on FutureSetFromSubquery.
     if (filter)
         VirtualColumnUtils::buildSetsForDAG(*filter, context);
-}
-
-VirtualColumnsDescription IStorageSystemOneBlock::createVirtuals()
-{
-    VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    return desc;
 }
 
 }

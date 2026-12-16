@@ -24,12 +24,12 @@
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 
-static DB::StoragePtr createStorage(DB::DiskPtr & disk)
+DB::StoragePtr createStorage(DB::DiskPtr & disk)
 {
     using namespace DB;
 
     NamesAndTypesList names_and_types;
-    names_and_types.emplace_back("a", DB::make_intrusive<DataTypeUInt64>());
+    names_and_types.emplace_back("a", std::make_shared<DataTypeUInt64>());
 
     StoragePtr table = std::make_shared<StorageLog>(
         "Log", disk, "table/", StorageID("test", "test"), ColumnsDescription{names_and_types},
@@ -66,10 +66,10 @@ private:
 
 
 // Returns data written to table in Values format.
-static std::string writeData(int rows, DB::StoragePtr & table, const DB::ContextPtr context)
+std::string writeData(int rows, DB::StoragePtr & table, const DB::ContextPtr context)
 {
     using namespace DB;
-    auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+    auto metadata_snapshot = table->getInMemoryMetadataPtr();
 
     std::string data;
 
@@ -106,10 +106,10 @@ static std::string writeData(int rows, DB::StoragePtr & table, const DB::Context
 }
 
 // Returns all table data in Values format.
-static std::string readData(DB::StoragePtr & table, const DB::ContextPtr context)
+std::string readData(DB::StoragePtr & table, const DB::ContextPtr context)
 {
     using namespace DB;
-    auto metadata_snapshot = table->getInMemoryMetadataPtr(context, false);
+    auto metadata_snapshot = table->getInMemoryMetadataPtr();
     auto storage_snapshot = table->getStorageSnapshot(metadata_snapshot, context);
 
     Names column_names;
@@ -128,7 +128,7 @@ static std::string readData(DB::StoragePtr & table, const DB::ContextPtr context
     Block sample;
     {
         ColumnWithTypeAndName col;
-        col.type = DB::make_intrusive<DataTypeUInt64>();
+        col.type = std::make_shared<DataTypeUInt64>();
         col.name = "a";
         sample.insert(std::move(col));
     }
@@ -143,6 +143,7 @@ static std::string readData(DB::StoragePtr & table, const DB::ContextPtr context
 
     CompletedPipelineExecutor executor(pipeline);
     executor.execute();
+    // output->flush();
 
     out_buf.finalize();
     return out_buf.str();
