@@ -4,26 +4,13 @@
 #include <DataTypes/DataTypeString.h>
 #include <Core/NamesAndTypes.h>
 #include <Access/ContextAccess.h>
-#include <base/find_symbols.h>
 #include <Common/Macros.h>
-#include <Core/ServerSettings.h>
 #include <Interpreters/Context.h>
 #include <Storages/System/StorageSystemMacros.h>
-
-#include <boost/algorithm/string/trim.hpp>
 
 
 namespace DB
 {
-
-Strings StorageSystemMacros::getPublicMacros(const ContextPtr & context)
-{
-    Strings public_macros;
-    splitInto<','>(public_macros, ServerSettings::getPublicMacros(context->getConfigRef()));
-    for (auto & macro : public_macros)
-        boost::algorithm::trim(macro);
-    return public_macros;
-}
 
 bool StorageSystemMacros::canReadAllMacros(const ContextPtr & context, const Strings & columns)
 {
@@ -39,20 +26,26 @@ ColumnsDescription StorageSystemMacros::getColumnsDescription()
     };
 }
 
-void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
+void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8> columns_mask) const
 {
     auto macros = context->getMacros();
-    /// A grant on either column shows all the rows, and the access check of the query applies to the columns it reads.
-    const bool can_read_all = canReadAllMacros(context, {"macro"}) || canReadAllMacros(context, {"substitution"});
-    const Strings public_macros = getPublicMacros(context);
+    Strings columns;
+    if (columns_mask[0])
+        columns.push_back("macro");
+    if (columns_mask[1] || columns.empty())
+        columns.push_back("substitution");
+    const bool can_read_all = canReadAllMacros(context, columns);
 
     for (const auto & macro : macros->getMacroMap())
     {
-        if (!can_read_all && std::ranges::find(public_macros, macro.first) == public_macros.end())
+        if (!can_read_all && !macros->isPublic(macro.first))
             continue;
 
-        res_columns[0]->insert(macro.first);
-        res_columns[1]->insert(macro.second);
+        size_t res_index = 0;
+        if (columns_mask[0])
+            res_columns[res_index++]->insert(macro.first);
+        if (columns_mask[1])
+            res_columns[res_index++]->insert(macro.second);
     }
 }
 

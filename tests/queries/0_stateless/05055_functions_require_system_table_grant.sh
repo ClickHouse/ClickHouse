@@ -57,10 +57,11 @@ run_as_user "SELECT getMacro(toNullable('replica')) = (SELECT substitution FROM 
 run_as_user "SELECT getMacro((SELECT 'replica')) = (SELECT substitution FROM system.macros WHERE macro = 'replica')"
 run_as_user "SELECT getMacro(toNullable('test'))"
 
-# A grant on one of the two columns shows all the names in the table, but `getMacro` reads both.
+# A grant on some columns shows all the rows to the queries reading only those columns, and `getMacro` reads both.
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(macro) ON system.macros TO $column_user_name"
 
 run_as_column_user "SELECT count() FROM system.macros WHERE macro = 'test'"
+run_as_column_user "SELECT count() FROM system.macros WHERE macro = 'test' AND substitution != ''"
 run_as_column_user "SELECT getMacro('test')"
 
 # A grant on the columns the mirrored query reads is enough, exactly as it is for the table itself.

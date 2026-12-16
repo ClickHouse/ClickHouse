@@ -34,7 +34,6 @@ private:
     MultiVersion<Macros>::Version macros;
     bool is_distributed;
     FunctionAccessCheck access_check;
-    Strings public_macros;
     bool can_read_all_macros;
 
 public:
@@ -48,7 +47,6 @@ public:
         : macros(context->getMacros())
         , is_distributed(context->isDistributed())
         , access_check(context)
-        , public_macros(StorageSystemMacros::getPublicMacros(context))
         , can_read_all_macros(StorageSystemMacros::canReadAllMacros(context, {"macro", "substitution"}))
     {
     }
@@ -97,7 +95,7 @@ public:
         const std::string_view macro_name = arg_string->getDataAt(0);
 
         /// Everyone can read `system.macros`, but it shows a user without the grant on it only the public macros.
-        if (!can_read_all_macros && std::ranges::find(public_macros, macro_name) == public_macros.end())
+        if (!can_read_all_macros && !macros->isPublic(macro_name))
             throw Exception(ErrorCodes::ACCESS_DENIED,
                 "Not enough privileges. To read a macro that is not in the server setting `public_macros`, "
                 "it's necessary to have the grant SELECT(macro, substitution) ON system.macros");
