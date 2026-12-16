@@ -6,7 +6,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cstring>
 #include <limits>
 
 
@@ -18,8 +17,9 @@ namespace
 
 /// A block of 64 bytes of text that answers which of its bytes are equal to a character, as a bit mask:
 /// the bit `i` is for the byte `i`.
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 
+/// AArch64 has no instruction that gathers a bit of every byte, so the masks are added up instead.
 struct TextBlock
 {
     UInt8x16 parts[4];
@@ -54,47 +54,20 @@ struct TextBlock
     }
 };
 
-#elif __BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__
-
-struct TextBlock
-{
-    using Bytes = UInt8 __attribute__((vector_size(64)));
-    using Bits = bool __attribute__((ext_vector_type(64)));
-
-    Bytes bytes;
-
-    explicit TextBlock(const char * p)
-    {
-        memcpy(&bytes, p, sizeof(bytes));
-    }
-
-    /// The vectors are not compared with `==`: it is an error of the AltiVec dialect of some targets.
-    /// The pattern is not made by a conversion of the character to a vector: it is a warning for `char8_t`.
-    [[nodiscard]] ALWAYS_INLINE UInt64 equal(char c) const
-    {
-        Bytes pattern;
-        memset(&pattern, c, sizeof(pattern));
-        return ~__builtin_bit_cast(UInt64, __builtin_convertvector(bytes ^ pattern, Bits));
-    }
-};
-
 #else
 
 struct TextBlock
 {
-    const char * data;
+    UInt8x64 bytes;
 
     explicit TextBlock(const char * p)
-        : data(p)
     {
+        SIMD::load(bytes, p);
     }
 
-    [[nodiscard]] UInt64 equal(char c) const
+    [[nodiscard]] ALWAYS_INLINE UInt64 equal(char c) const
     {
-        UInt64 res = 0;
-        for (size_t i = 0; i < 64; ++i)
-            res |= static_cast<UInt64>(data[i] == c) << i;
-        return res;
+        return SIMD::bitMask(SIMD::equal(bytes, UInt8x64{} + static_cast<uint8_t>(c)));
     }
 };
 
