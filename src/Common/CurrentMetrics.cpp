@@ -10,7 +10,7 @@
     M(ASTFuzzerAccumulatedFragments, "Number of AST fragments accumulated by the server-side AST fuzzer for use in future mutations.") \
     M(QueryNonInternal, "Number of executing non-internal queries (queries initiated by users, excluding internal queries from ClickHouse)") \
     M(WaitingQuery, "Number of queries waiting for asynchronous loading or startup to finish, limited by the 'max_waiting_queries' server setting") \
-    M(Merge, "Number of executing background merges") \
+    M(Merge, "Number of background merges and mutations listed in `system.merges`: the ones being executed and the ones that wait for a free slot of the background pool") \
     M(MergeParts, "Number of source parts participating in current background merges") \
     M(Move, "Number of currently executing moves") \
     M(PartMutation, "Number of mutations (ALTER DELETE/UPDATE)") \
@@ -59,6 +59,10 @@
     M(TemporaryFilesForSet, "Number of temporary files created for `IN` sets in external memory") \
     M(TemporaryFilesForDistinct, "Number of temporary files created for external DISTINCT") \
     M(TemporaryFilesForLimitBy, "Number of temporary files created for external LIMIT BY") \
+    M(DistributedQueryTemporaryFilesPendingRemoval, "Number of temporary files of distributed queries that wait for removal in background threads") \
+    M(DistributedQueryTemporaryFilesRemoverThreads, "Number of threads that remove temporary files of distributed queries.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsActive, "Number of threads that remove temporary files of distributed queries and run a task.") \
+    M(DistributedQueryTemporaryFilesRemoverThreadsScheduled, "Number of queued or active jobs that remove temporary files of distributed queries.") \
     M(TemporaryFilesForMerge, "Number of temporary files for vertical merge") \
     M(TemporaryFilesForPackedParts, "Number of temporary files with the buffered data of packed data parts being written") \
     M(TemporaryFilesForBackupPacks, "Number of temporary files with the pack objects of a packed backup downloaded by RESTORE") \
@@ -641,15 +645,18 @@
     M(ExchangeServerThreads, "Number of threads in the distributed exchange server handshake thread pool.") \
     M(ExchangeServerThreadsActive, "Number of threads in the distributed exchange server handshake thread pool running a task.") \
     M(ExchangeServerThreadsScheduled, "Number of queued or active jobs in the distributed exchange server handshake thread pool.") \
-    M(TCPServerThreads, "Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`.") \
-    M(TCPServerThreadsActive, "Number of threads in the thread pool of the TCP-based listeners serving a connection.") \
-    M(TCPServerThreadsScheduled, "Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection, or ends at once if its listener stopped before it started.") \
+    M(TCPServerThreads, "Number of threads in the thread pool that serves the connections of the TCP-based listeners: native, HTTP, MySQL, PostgreSQL, interserver, Keeper and the other servers built on `TCPServer`, and the calls of the gRPC server.") \
+    M(TCPServerThreadsActive, "Number of threads in the thread pool of the TCP-based listeners serving a connection or a gRPC call.") \
+    M(TCPServerThreadsScheduled, "Number of queued or active jobs in the thread pool of the TCP-based listeners. A job serves one connection or one gRPC call, or ends at once if its listener stopped before it started.") \
     M(StreamingExchangeSinksWithFullSendQueue, "Number of streaming exchange sinks that take no chunks because their queue of packets waiting for the socket is full.") \
     M(ReadonlyDisks, "Number of disks that were marked as readonly during disk check.") \
     M(BrokenDisks, "Number of disks that were marked as broken during disk check.") \
     M(TaskTrackerThreads, "Number of threads used by the distributed query remote task tracker.") \
     M(TaskTrackerThreadsActive, "Number of threads in the distributed query remote task tracker thread pool running a task.") \
     M(TaskTrackerThreadsScheduled, "Number of queued or active jobs in the distributed query remote task tracker thread pool.") \
+    M(DistributedPlanTaskDispatchThreads, "Number of threads that send the `start_tasks` batches of distributed queries to the stateless workers.") \
+    M(DistributedPlanTaskDispatchThreadsActive, "Number of threads sending a `start_tasks` batch of a distributed query to a stateless worker.") \
+    M(DistributedPlanTaskDispatchThreadsScheduled, "Number of queued or active jobs sending the `start_tasks` batches of distributed queries to the stateless workers.") \
     M(DropDistributedCacheThreads, "Number of threads in the threadpool for drop distributed cache query.") \
     M(DropDistributedCacheThreadsActive, "Number of active threads in the threadpool for drop distributed cache query.") \
     M(DropDistributedCacheThreadsScheduled, "Number of queued or active jobs in the threadpool for drop distributed cache.") \

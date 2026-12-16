@@ -28,7 +28,7 @@ import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/Exp
 
 収集対象となるのは、アナライザ (`enable_analyzer = 1`、デフォルト) で実行された `SELECT` クエリのみで、さらにその行自体が書き込まれる場合に限られます。そのため、[`log_queries`](/ja/reference/settings/session-settings/log-queries#log_queries) も有効にする必要があります。実行中に失敗したクエリは、実行中だったプランとともに収集されますが、統計は含まれません。`QueryStart` 行では、書き込み時点でまだプランが存在しないため、このカラムは空になります。
 
-プランは、`query` カラムと同様に、サーバーの [`query_masking_rules`](/ja/reference/settings/server-settings/settings/query#query_masking_rules) によってマスキングされます。クエリのテキストまたはクエリパラメータでいずれかのルールに一致したクエリについては、プランは保存されません。定数畳み込みによって、マスキング対象のテキストがどのルールにも一致しない形でプランに入り込む可能性があるためです。それ以外の場合は、フィルター条件、`IN` リスト、出力カラム名など、プランに含まれるすべてのテキストが保存前にマスキングされます。`encrypt` のキーのようなシークレット引数を含むクエリも、プラン内でそれらを確実に隠すことができないため、プランは保存されません。
+プランは、`query` カラムと同様に、サーバーの [`query_masking_rules`](/ja/reference/settings/server-settings/settings/query#query_masking_rules) によってマスキングされます。クエリのテキストまたはクエリパラメータでいずれかのルールに一致したクエリについては、プランは保存されません。定数畳み込みによって、マスキング対象のテキストがどのルールにも一致しない形でプランに入り込む可能性があるためです。それ以外の場合は、フィルター条件、`IN` リスト、出力カラム名など、プランに含まれるすべてのテキストが保存前にマスキングされ、URL に含まれるものなどの認証情報も `query` カラムと同様に隠されます。`encrypt` のキーのようなシークレット引数を含むクエリも、プラン内でそれらを確実に隠すことができないため、プランは保存されません。
 
 この設定を有効にすると、収集対象のクエリではプロセッサーごとのタイミングが収集されます。これは [`log_processors_profiles`](/ja/reference/settings/session-settings/log#log_processors_profiles) が使用するものと同じインストルメンテーションであり、オーバーヘッドが発生します。収集対象外のクエリには影響しません。クエリのランダムなサンプルのみを収集するには、[`log_query_plans_probability`](/ja/reference/settings/session-settings/log-query#log_query_plans_probability) を使用してください。
 

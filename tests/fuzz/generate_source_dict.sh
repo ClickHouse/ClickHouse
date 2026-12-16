@@ -239,9 +239,9 @@ done >> "$LABEL_FRAGMENTS_FILE"
     # Every identifier-shaped string literal in the initializer is taken,
     # except the compile-time name fragments collected above. Three declaration
     # shapes carry no registered names and are dropped whole: map-typed lookup
-    # tables (their literals are labels keyed by something else, e.g.
-    # capnp_simple_type_names in src/Formats/CapnProtoSchema.cpp maps Cap'n
-    # Proto type enums to "Data" / "Interface" / "AnyPointer"), initializers
+    # tables (their literals are labels keyed by something else, e.g. a map
+    # from the type enum of a foreign schema language to the names of its
+    # types, such as "Data" / "Interface" / "AnyPointer"), initializers
     # composing the name with + (their literals are fragments, e.g.
     # std::string("L") + FuncLabel::name + "Normalize" in
     # src/Functions/vectorFunctions.cpp; the composed names live in the
