@@ -16,6 +16,7 @@
 #include <Storages/StorageURL.h>
 #include <TableFunctions/ITableFunction.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <Common/Hex.h>
 #include <Common/StringUtils.h>
 #include <Common/filesystemHelpers.h>
 #include <Common/parseGlobs.h>
@@ -24,7 +25,6 @@
 #include <Common/quoteString.h>
 
 #include <Poco/String.h>
-#include <Poco/URI.h>
 
 #include <filesystem>
 #include <mutex>
@@ -84,11 +84,21 @@ std::optional<URLLocation> splitURLLocation(const String & url)
 }
 
 /// The segments of `path` as a server may resolve them: percent-decoded, with `\` taken as a separator.
-/// Nothing if a segment is `..`.
+/// Nothing if a segment is `..`. A `%` that does not start an escape is a literal character.
 std::optional<Strings> splitPathSegments(const String & path)
 {
     String decoded;
-    Poco::URI::decode(path, decoded);
+    decoded.reserve(path.size());
+    for (size_t i = 0; i < path.size(); ++i)
+    {
+        if (path[i] == '%' && i + 2 < path.size() && isHexDigit(path[i + 1]) && isHexDigit(path[i + 2]))
+        {
+            decoded += static_cast<char>(unhex2(path.data() + i + 1));
+            i += 2;
+        }
+        else
+            decoded += path[i];
+    }
     std::replace(decoded.begin(), decoded.end(), '\\', '/');
 
     Strings segments;

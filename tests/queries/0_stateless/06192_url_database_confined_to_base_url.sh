@@ -37,6 +37,7 @@ query "SELECT * FROM $web_db.\`?query=SELECT+1+FORMAT+TSV\` SETTINGS use_hive_pa
 query "SELECT * FROM $file_db.\`inner.csv\`"
 query "SELECT * FROM $file_db.\`sub/nested.csv\`"
 query "EXISTS TABLE $file_db.\`inner.csv\`"
+query "EXISTS TABLE $sub_db.\`100%.tsv\`"
 
 echo '-- another authority or scheme'
 query "SELECT * FROM $web_db.\`http://localhost:${CLICKHOUSE_PORT_HTTP}/ping\`"
