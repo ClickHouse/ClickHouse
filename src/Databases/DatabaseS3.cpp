@@ -94,14 +94,8 @@ bool DatabaseS3::isInsidePrefix(const std::string & name, ContextPtr context_) c
     if (config.url_prefix.empty() || context_->getApplicationType() == Context::ApplicationType::LOCAL)
         return true;
 
-    /// A name with a root replaces the prefix in `getFullUrl`.
-    if (name.starts_with('/'))
-        return false;
-
-    /// A key is literal for S3, but a server or proxy in between may resolve a `..` segment, so the key is checked
-    /// as a path under a placeholder directory.
-    const String directory = "/prefix/";
-    return isPathPatternInsideDirectory(fs::path(directory + name).lexically_normal().string(), directory);
+    /// A name with a root would also replace the prefix in `getFullUrl`.
+    return isObjectKeyPatternRelative(name);
 }
 
 bool DatabaseS3::isTableExist(const String & name, ContextPtr context_) const

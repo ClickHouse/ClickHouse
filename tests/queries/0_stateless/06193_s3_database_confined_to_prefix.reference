@@ -1,9 +1,12 @@
 -- inside
 4
 1
+1
+1
 -- outside of the prefix
-denied
-denied
-denied
-denied
+(UNKNOWN_TABLE)
+(UNKNOWN_TABLE)
+(UNKNOWN_TABLE)
+(UNKNOWN_TABLE)
+0
 0

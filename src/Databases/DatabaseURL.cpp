@@ -129,29 +129,30 @@ bool isURLInsideBase(const String & url, const String & base, const ContextPtr &
     if (!base_location)
         return false;
 
-    const bool is_file = base_location->scheme == "file";
-    String base_directory_path;
-    if (!base_location->path.empty())
-    {
-        const String base_directory = base_location->path.substr(0, base_location->path.rfind('/') + 1);
-        base_directory_path = is_file ? getLocalPathOfFileURL("file://" + base_directory, context) : decodeURLPath(base_directory);
-    }
+    /// The delegates read a pattern differently: `file` expands its `{a,b}` groups into paths, object storage matches it
+    /// against the listed keys, and only the `url` table function generates alternatives separated by `,` and `|`.
+    const auto target = classifyURLScheme(base);
+    const String base_directory = base_location->path.substr(0, base_location->path.rfind('/') + 1);
 
     auto is_inside = [&](const String & alternative)
     {
         const auto location = splitURLLocation(alternative);
         if (!location || location->scheme != base_location->scheme || location->authority != base_location->authority)
             return false;
-        if (base_location->path.empty())
-            return true;
 
-        const String path = is_file ? getLocalPathOfFileURL(alternative, context) : decodeURLPath(location->path);
-        return isPathPatternInsideDirectory(path, base_directory_path);
+        if (target == URLSchemeTarget::File)
+            return base_location->path.empty()
+                || isPathPatternInsideDirectory(
+                    getLocalPathOfFileURL(alternative, context), getLocalPathOfFileURL("file://" + base_directory, context));
+
+        const String path = decodeURLPath(location->path);
+        const String directory = decodeURLPath(base_directory);
+        if (target != URLSchemeTarget::URL)
+            return path.starts_with(directory) && isObjectKeyPatternRelative(path.substr(directory.size()));
+        return base_location->path.empty() || isPathPatternInsideDirectory(path, directory);
     };
 
-    /// The `file` delegate expands only the `{a,b}` groups, which `isPathPatternInsideDirectory` does as well. The `url`
-    /// table function also generates alternatives separated by `,` and `|`, which can change the scheme and the authority.
-    if (is_file || !urlWithGlobs(url))
+    if (target != URLSchemeTarget::URL || !urlWithGlobs(url))
         return is_inside(url);
 
     const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];

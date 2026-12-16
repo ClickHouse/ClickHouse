@@ -10,6 +10,7 @@ SERVER_URL="http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}"
 web_db="${CLICKHOUSE_DATABASE}_web"
 sub_db="${CLICKHOUSE_DATABASE}_web_sub"
 file_db="${CLICKHOUSE_DATABASE}_file"
+s3_db="${CLICKHOUSE_DATABASE}_s3"
 
 base="${USER_FILES_PATH}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 mkdir -p "$base/db/sub" "$base/other"
@@ -21,13 +22,14 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE DATABASE $web_db ENGINE = URL('${SERVER_URL}/');
     CREATE DATABASE $sub_db ENGINE = URL('${SERVER_URL}/sub/');
     CREATE DATABASE $file_db ENGINE = URL('file://${CLICKHOUSE_TEST_UNIQUE_NAME}/db/');
+    CREATE DATABASE $s3_db ENGINE = URL('s3://bucket/base/');
 "
 
 function query()
 {
     local out
     out=$(${CLICKHOUSE_CLIENT} -q "$1" 2>&1)
-    if [[ "$out" == *"Code: "* ]]; then echo 'denied'; else echo "$out"; fi
+    if [[ "$out" == *"Code: "* ]]; then grep -o -m1 '([A-Z_][A-Z_]*)' <<< "$out" | tail -1; else echo "$out"; fi
 }
 
 echo '-- inside'
@@ -38,6 +40,15 @@ query "SELECT * FROM $file_db.\`inner.csv\`"
 query "SELECT * FROM $file_db.\`sub/nested.csv\`"
 query "EXISTS TABLE $file_db.\`inner.csv\`"
 query "EXISTS TABLE $sub_db.\`100%.tsv\`"
+
+echo '-- object keys under an s3:// base, checked without a request'
+query "EXISTS TABLE $s3_db.\`part|0001.csv\`"
+query "EXISTS TABLE $s3_db.\`part-{2..1}.csv\`"
+query "EXISTS TABLE $s3_db.\`part-{a,b}.csv\`"
+query "EXISTS TABLE $s3_db.\`../other/x.csv\`"
+query "EXISTS TABLE $s3_db.\`%2e%2e/other/x.csv\`"
+query "EXISTS TABLE $s3_db.\`{..,x}/other/x.csv\`"
+query "EXISTS TABLE $s3_db.\`s3://bucket/other/x.csv\`"
 
 echo '-- another authority or scheme'
 query "SELECT * FROM $web_db.\`http://localhost:${CLICKHOUSE_PORT_HTTP}/ping\`"
@@ -56,5 +67,5 @@ query "SELECT * FROM $file_db.\`//${base}/other/secret.csv\`"
 query "EXISTS TABLE $file_db.\`../other/secret.csv\`"
 query "EXISTS TABLE $file_db.\`../other/missing.csv\`"
 
-${CLICKHOUSE_CLIENT} -q "DROP DATABASE $web_db; DROP DATABASE $sub_db; DROP DATABASE $file_db"
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE $web_db; DROP DATABASE $sub_db; DROP DATABASE $file_db; DROP DATABASE $s3_db"
 rm -rf "$base"
