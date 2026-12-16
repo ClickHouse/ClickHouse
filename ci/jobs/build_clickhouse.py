@@ -7,7 +7,7 @@ import shutil
 import subprocess
 from concurrent.futures import ThreadPoolExecutor
 
-from ci.defs.defs import BuildTypes, ToolSet
+from ci.defs.defs import ArtifactNames, BuildTypes, ToolSet
 from ci.jobs.scripts import clang_tidy_changed_files
 from ci.jobs.scripts.clickhouse_version import CHVersion
 from ci.jobs.scripts import qemu_smoke
@@ -392,10 +392,10 @@ def thinlto_cache_name(release_type, official):
 def uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private):
     """Whether this build links with the ThinLTO cache shared through S3.
 
-    Every ThinLTO build of master and of the PRs into it does, with the cache of its own build type and flavor
-    (`thinlto_cache_name`). Only master builds publish. PR builds without debug info read the cache of the performance
-    reference builds, which build master with the PR flags. Private PR builds are official builds and read the cache
-    of the master builds.
+    Every ThinLTO build of master, of the merge queue into it and of the PRs into it does, with the cache of its own build
+    type and flavor (`thinlto_cache_name`). Only master and merge queue builds publish. PR builds without debug info read
+    the cache of the performance reference builds, which build master with the PR flags. Private PR builds are official
+    builds and read the cache of the master builds.
     """
     if info.is_local_run or "-DENABLE_THINLTO=1" not in cmake_cmd:
         return False
@@ -404,7 +404,13 @@ def uses_thinlto_cache(info, cmake_cmd, release_type, official, is_private):
     is_profile_diff_baseline = official and not is_private and release_type == BuildTypes.ARM_RELEASE
     if is_profile_diff_baseline:
         return False
-    branch = info.base_branch if info.pr_number > 0 else info.git_branch
+    if info.pr_number > 0:
+        branch = info.base_branch
+    elif info.is_merge_queue_event:
+        # The merge queue builds `gh-readonly-queue/<base branch>/pr-<number>-<sha>`, which becomes the next master commit.
+        branch = info.git_branch.removeprefix("gh-readonly-queue/").split("/pr-")[0]
+    else:
+        branch = info.git_branch
     return branch == Settings.MAIN_BRANCH
 
 
@@ -552,6 +558,13 @@ def main():
         official=official,
         is_private=is_private,
     )
+
+    # Only the jobs that publish the fuzzers keep their debug sections. Passed either
+    # way: a reused build directory would keep the cached value.
+    if build_type == BuildTypes.ARM_FUZZERS:
+        provides = (info.job_config or {}).get("provides")
+        strip = isinstance(provides, list) and ArtifactNames.ARM_FUZZERS not in provides
+        cmake_cmd += f" -DSTRIP_DEBUG_SYMBOLS_AT_LINK={int(strip)}"
 
     # PGO/BOLT profile integration for release builds.
     pgo_profile = PGO_PROFILE
