@@ -12,6 +12,7 @@ $CLICKHOUSE_CLIENT -q "
     CREATE TABLE dst_dist (x UInt64) ENGINE = Remote('127.0.0.1', currentDatabase(), dst_local);
     INSERT INTO src_local VALUES (1, [1, 2]), (2, [2, 3]), (3, [3]);
     CREATE FUNCTION ${CLICKHOUSE_DATABASE}_source_x AS () -> src_dist.x;
+    CREATE FUNCTION ${CLICKHOUSE_DATABASE}_add_x AS y -> y + src_dist.x;
 "
 
 queries=(
@@ -27,6 +28,9 @@ queries=(
     "SELECT t.* EXCEPT (arr) REPLACE (src_dist.x + 10 AS x) FROM src_dist AS t"
     "SELECT ${CLICKHOUSE_DATABASE}_source_x() FROM src_dist"
     "SELECT src_dist.x + arraySum(arrayMap(src_dist -> src_dist + 10, [toUInt64(1)])) FROM src_dist"
+    "SELECT * EXCEPT (arr) APPLY ${CLICKHOUSE_DATABASE}_add_x FROM src_dist"
+    "SELECT COLUMNS('^x\$') APPLY ${CLICKHOUSE_DATABASE}_add_x FROM src_dist"
+    "SELECT arraySum(arrayMap(${CLICKHOUSE_DATABASE}_add_x, [x])) FROM src_dist"
 )
 
 for query in "${queries[@]}"
@@ -98,11 +102,42 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE shadow_local;
 "
 
+# Two shards and a destination with a sharding key: each shard aggregates its own rows in the parallel mode
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE key_src_local (x UInt64) ENGINE = Memory;
+    CREATE TABLE key_src AS key_src_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), key_src_local, x);
+    CREATE TABLE key_dst AS dst_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), dst_local, x);
+    INSERT INTO key_src_local VALUES (1), (2);
+"
+
+key_queries=(
+    "SELECT sum(arraySum(arrayMap(key_src -> key_src.x, [tuple(42) :: Tuple(x UInt64)]))) FROM key_src"
+    "SELECT count(key_src.x) FROM key_src AS key_src"
+    "SELECT count(key_src.x) FROM key_src"
+)
+
+for query in "${key_queries[@]}"
+do
+    for mode in 1 2
+    do
+        $CLICKHOUSE_CLIENT -q "INSERT INTO key_dst $query SETTINGS parallel_distributed_insert_select = $mode, prefer_localhost_replica = 0, distributed_foreground_insert = 1"
+        $CLICKHOUSE_CLIENT -q "SELECT $mode, arraySort(groupArray(x)) FROM dst_local"
+        $CLICKHOUSE_CLIENT -q "TRUNCATE TABLE dst_local"
+    done
+done
+
+$CLICKHOUSE_CLIENT -q "
+    DROP TABLE key_dst;
+    DROP TABLE key_src;
+    DROP TABLE key_src_local;
+"
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE multi_dst_dist;
     DROP TABLE multi_src_dist;
     DROP TABLE multi_src_local;
     DROP FUNCTION ${CLICKHOUSE_DATABASE}_source_x;
+    DROP FUNCTION ${CLICKHOUSE_DATABASE}_add_x;
     DROP TABLE tpl_dist;
     DROP TABLE tpl_local;
     DROP TABLE src_dist;

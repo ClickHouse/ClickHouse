@@ -48,6 +48,7 @@
 #include <Common/setThreadName.h>
 
 #include <Parsers/ASTColumnsMatcher.h>
+#include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -1399,64 +1400,103 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 namespace
 {
 
-/// Whether the query names the source table as a qualifier (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`),
+/// Finds a qualifier that names the source table (`src.x`, `db.src.x`, `src.*`, `db.src.COLUMNS(...)`),
 /// also inside the body of a SQL user defined function. The shard reads the source by its remote name,
-/// so such a qualifier would not resolve there, with or without an alias on the source.
-bool hasSourceQualifier(const ASTPtr & ast, const String & database, const String & table, std::unordered_set<String> & visited_functions)
+/// so such a qualifier would not resolve there.
+struct SourceQualifierFinder
 {
-    if (!ast)
-        return false;
+    String database;
+    String table;
+    /// The name the shard keeps for the source (its alias), so a qualifier equal to it still resolves there.
+    String kept_name;
+    std::unordered_set<String> visited_functions;
 
-    auto is_qualifier = [&](const std::vector<String> & parts, size_t min_extra_parts)
+    bool isSourceName(const std::vector<String> & parts, size_t min_extra_parts, const std::unordered_set<String> & lambda_arguments) const
     {
+        /// The first part is a lambda argument, as in `src -> src.x`, so the name does not refer to the table.
+        if (parts.empty() || lambda_arguments.contains(parts[0]))
+            return false;
+
         String prefix;
         for (size_t i = 0; i + min_extra_parts < parts.size(); ++i)
         {
             prefix += (i ? "." : "") + parts[i];
-            if (prefix == table || prefix == database + "." + table)
+            if ((prefix == table && prefix != kept_name) || prefix == database + "." + table)
                 return true;
         }
         return false;
-    };
-
-    auto has_qualifier = [&](const ASTPtr & qualifier_ast)
-    {
-        const auto * qualifier = qualifier_ast ? qualifier_ast->as<ASTIdentifier>() : nullptr;
-        return qualifier && is_qualifier(qualifier->name_parts, 0);
-    };
-
-    if (const auto * asterisk = ast->as<ASTQualifiedAsterisk>())
-    {
-        if (has_qualifier(asterisk->qualifier))
-            return true;
-    }
-    else if (const auto * regexp_matcher = ast->as<ASTQualifiedColumnsRegexpMatcher>())
-    {
-        if (has_qualifier(regexp_matcher->qualifier))
-            return true;
-    }
-    else if (const auto * list_matcher = ast->as<ASTQualifiedColumnsListMatcher>())
-    {
-        if (has_qualifier(list_matcher->qualifier))
-            return true;
-    }
-    else if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !ast->as<ASTTableIdentifier>())
-    {
-        if (is_qualifier(identifier->name_parts, 1))
-            return true;
-    }
-    else if (const auto * function = ast->as<ASTFunction>())
-    {
-        if (visited_functions.insert(function->name).second)
-            if (auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(function->name))
-                if (const auto * create_function = user_defined_function->as<ASTCreateSQLFunctionQuery>();
-                    create_function && hasSourceQualifier(create_function->function_core, database, table, visited_functions))
-                    return true;
     }
 
-    return std::any_of(
-        ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return hasSourceQualifier(child, database, table, visited_functions); });
-}
+    bool hasInFunctionBody(const String & name)
+    {
+        if (!visited_functions.insert(name).second)
+            return false;
+        auto user_defined_function = UserDefinedSQLFunctionFactory::instance().tryGet(name);
+        const auto * create_function = user_defined_function ? user_defined_function->as<ASTCreateSQLFunctionQuery>() : nullptr;
+        /// The lambda arguments of the query do not reach the body of the function.
+        return create_function && find(create_function->function_core, {});
+    }
+
+    bool find(const ASTPtr & ast, const std::unordered_set<String> & lambda_arguments)
+    {
+        if (!ast)
+            return false;
+
+        auto has_qualifier = [&](const ASTPtr & qualifier_ast)
+        {
+            const auto * qualifier = qualifier_ast ? qualifier_ast->as<ASTIdentifier>() : nullptr;
+            return qualifier && isSourceName(qualifier->name_parts, 0, lambda_arguments);
+        };
+
+        if (const auto * asterisk = ast->as<ASTQualifiedAsterisk>())
+        {
+            if (has_qualifier(asterisk->qualifier))
+                return true;
+        }
+        else if (const auto * regexp_matcher = ast->as<ASTQualifiedColumnsRegexpMatcher>())
+        {
+            if (has_qualifier(regexp_matcher->qualifier))
+                return true;
+        }
+        else if (const auto * list_matcher = ast->as<ASTQualifiedColumnsListMatcher>())
+        {
+            if (has_qualifier(list_matcher->qualifier))
+                return true;
+        }
+        else if (const auto * identifier = ast->as<ASTIdentifier>(); identifier && !ast->as<ASTTableIdentifier>())
+        {
+            if (isSourceName(identifier->name_parts, 1, lambda_arguments))
+                return true;
+            /// A function passed by name, as in `arrayMap(f, arr)`.
+            if (!identifier->compound() && hasInFunctionBody(identifier->name()))
+                return true;
+        }
+        else if (const auto * apply = ast->as<ASTColumnsApplyTransformer>())
+        {
+            /// `APPLY f` keeps the function name out of the tree.
+            if (!apply->func_name.empty() && hasInFunctionBody(apply->func_name))
+                return true;
+        }
+        else if (const auto * function = ast->as<ASTFunction>())
+        {
+            if (function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+            {
+                auto inner_lambda_arguments = lambda_arguments;
+                if (const auto * arguments = function->arguments->children[0]->as<ASTFunction>(); arguments && arguments->arguments)
+                    for (const auto & argument : arguments->arguments->children)
+                        if (const auto * argument_identifier = argument->as<ASTIdentifier>())
+                            inner_lambda_arguments.insert(argument_identifier->name());
+                return find(function->arguments->children[1], inner_lambda_arguments);
+            }
+
+            if (hasInFunctionBody(function->name))
+                return true;
+        }
+
+        return std::any_of(
+            ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return find(child, lambda_arguments); });
+    }
+};
 
 }
 
@@ -1481,13 +1521,13 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
         /// Skip that when the regular insert cannot write to this table: the parallel mode then stays as it was.
         const bool regular_insert_possible
             = !remote_table_function_ptr && canChooseShardForInsert(settings, has_sharding_key, *getCluster());
-        std::unordered_set<String> visited_functions;
-        if (regular_insert_possible
-            && hasSourceQualifier(
-                new_select_query,
-                source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
-                source_name.table,
-                visited_functions))
+        SourceQualifierFinder finder{
+            .database = source_name.database.empty() ? local_context->getCurrentDatabase() : source_name.database,
+            .table = source_name.table,
+            /// A table function source is named by the table the query refers to, see below.
+            .kept_name = src_distributed.remote_table_function_ptr ? source_name.table : source_name.alias,
+            .visited_functions = {}};
+        if (regular_insert_possible && finder.find(new_select_query, {}))
             return {};
     }
 
