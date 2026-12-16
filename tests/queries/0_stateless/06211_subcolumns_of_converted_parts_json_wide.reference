@@ -1,0 +1,320 @@
+w mutation plain stale parts	1	0
+w mutation plain d3 e0	[(1,1),(2,2),(3,1)]	OK
+w mutation plain d3 e1	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation plain d3 pw	[(2)]	OK
+w mutation plain d3 pwx0	[(1,1),(2,2),(3,1)]	OK
+w mutation plain d3 pwx1	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation plain d3 pwsub	[(2,\'{"a":"77"}\')]	OK
+w mutation plain n1 e0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\')]	OK
+w mutation plain n1 e1	[(1,7),(2,77),(3,0)]	OK
+w mutation plain n1 e2	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation plain n1 pw	[(2)]	OK
+w mutation plain n1 pwx0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\')]	OK
+w mutation plain n1 pwx1	[(1,7),(2,77),(3,0)]	OK
+w mutation plain n1 pwx2	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation plain n1 pwsub	[(2,\'{"a":77}\')]	OK
+w mutation plain n21 e0	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation plain n21 e1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\')]	OK
+w mutation plain n21 e2	[(1,\'\'),(2,\'\'),(3,\'\')]	OK
+w mutation plain n21 pw	[]	OK
+w mutation plain n21 pwx0	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation plain n21 pwx1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\')]	OK
+w mutation plain n21 pwx2	[(1,\'\'),(2,\'\'),(3,\'\')]	OK
+w mutation plain n21 pwsub	[]	OK
+w mutation plain j2 e0	[(1,\'2024-01-02 03:04:05\'),(2,\'2023-11-14 22:13:20\'),(3,\'2000-01-01 00:00:00\')]	OK
+w mutation plain j2 e1	[(1,1704164645),(2,1700000000),(3,946684800)]	OK
+w mutation plain j2 pw	[(1)]	OK
+w mutation plain j2 pwx0	[(1,\'2024-01-02 03:04:05\'),(2,\'2023-11-14 22:13:20\'),(3,\'2000-01-01 00:00:00\')]	OK
+w mutation plain j2 pwx1	[(1,1704164645),(2,1700000000),(3,946684800)]	OK
+w mutation plain j2 pwsub	[(1,\'{"a":"2024-01-02 03:04:05"}\')]	OK
+w mutation plain j3 e0	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation plain j3 e1	[(1,1),(2,2),(3,1)]	OK
+w mutation plain j3 pw	[(2)]	OK
+w mutation plain j3 pwx0	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation plain j3 pwx1	[(1,1),(2,2),(3,1)]	OK
+w mutation plain j3 pwsub	[(2,\'{"a":{"b":"77"}}\')]	OK
+w mutation plain j4 e0	[(1,0),(2,7),(3,0)]	OK
+w mutation plain j4 pw	[(1),(3)]	OK
+w mutation plain j4 pwx0	[(1,0),(2,7),(3,0)]	OK
+w mutation plain j4 pwsub	[(1,\'{"a":0}\'),(3,\'{"a":0}\')]	OK
+w mutation plain n22 e0	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation plain n22 e1	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation plain n22 pw	[(1)]	OK
+w mutation plain n22 pwx0	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation plain n22 pwx1	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation plain n22 pwsub	[(1,\'{"a":1}\')]	OK
+w mutation omit stale parts	1	0
+w mutation omit d3 e0	[(1,1),(2,2),(3,1),(11,1),(12,1)]	OK
+w mutation omit d3 e1	[(1,\'7\'),(2,\'77\'),(3,\'0\'),(11,\'0\'),(12,\'0\')]	OK
+w mutation omit d3 pw	[(2)]	OK
+w mutation omit d3 pwx0	[(1,1),(2,2),(3,1),(11,1),(12,1)]	OK
+w mutation omit d3 pwx1	[(1,\'7\'),(2,\'77\'),(3,\'0\'),(11,\'0\'),(12,\'0\')]	OK
+w mutation omit d3 pwsub	[(2,\'{"a":"77"}\')]	OK
+w mutation omit n1 e0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\'),(11,\'Int64\'),(12,\'Int64\')]	OK
+w mutation omit n1 e1	[(1,7),(2,77),(3,0),(11,0),(12,0)]	OK
+w mutation omit n1 e2	[(1,NULL),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n1 pw	[(2)]	OK
+w mutation omit n1 pwx0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\'),(11,\'Int64\'),(12,\'Int64\')]	OK
+w mutation omit n1 pwx1	[(1,7),(2,77),(3,0),(11,0),(12,0)]	OK
+w mutation omit n1 pwx2	[(1,NULL),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n1 pwsub	[(2,\'{"a":77}\')]	OK
+w mutation omit n21 e0	[(1,NULL),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n21 e1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\'),(11,\'{}\'),(12,\'{}\')]	OK
+w mutation omit n21 e2	[(1,\'\'),(2,\'\'),(3,\'\'),(11,\'\'),(12,\'\')]	OK
+w mutation omit n21 pw	[]	OK
+w mutation omit n21 pwx0	[(1,NULL),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n21 pwx1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\'),(11,\'{}\'),(12,\'{}\')]	OK
+w mutation omit n21 pwx2	[(1,\'\'),(2,\'\'),(3,\'\'),(11,\'\'),(12,\'\')]	OK
+w mutation omit n21 pwsub	[]	OK
+w mutation omit j3 e0	[(1,\'7\'),(2,\'77\'),(3,\'0\'),(11,\'0\'),(12,\'0\')]	OK
+w mutation omit j3 e1	[(1,1),(2,2),(3,1),(11,1),(12,1)]	OK
+w mutation omit j3 pw	[(2)]	OK
+w mutation omit j3 pwx0	[(1,\'7\'),(2,\'77\'),(3,\'0\'),(11,\'0\'),(12,\'0\')]	OK
+w mutation omit j3 pwx1	[(1,1),(2,2),(3,1),(11,1),(12,1)]	OK
+w mutation omit j3 pwsub	[(2,\'{"a":{"b":"77"}}\')]	OK
+w mutation omit j4 e0	[(1,0),(2,7),(3,0),(11,0),(12,0)]	OK
+w mutation omit j4 pw	[(1),(3),(11),(12)]	OK
+w mutation omit j4 pwx0	[(1,0),(2,7),(3,0),(11,0),(12,0)]	OK
+w mutation omit j4 pwsub	[(1,\'{"a":0}\'),(3,\'{"a":0}\'),(11,\'{"a":0}\'),(12,\'{"a":0}\')]	OK
+w mutation omit n22 e0	[(1,1),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n22 e1	[(1,1),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n22 pw	[(1)]	OK
+w mutation omit n22 pwx0	[(1,1),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n22 pwx1	[(1,1),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w mutation omit n22 pwsub	[(1,\'{"a":1}\')]	OK
+w mutation patch d3 stale parts	1	0
+w mutation patch d3 e0	[(1,1),(2,2),(3,1)]	OK
+w mutation patch d3 e1	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patch d3 pw	[(2)]	OK
+w mutation patch d3 pwx0	[(1,1),(2,2),(3,1)]	OK
+w mutation patch d3 pwx1	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patch d3 pwsub	[(2,\'{"a":"77"}\')]	OK
+w mutation patch n1 stale parts	1	0
+w mutation patch n1 e0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\')]	OK
+w mutation patch n1 e1	[(1,7),(2,77),(3,0)]	OK
+w mutation patch n1 e2	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patch n1 pw	[(2)]	OK
+w mutation patch n1 pwx0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\')]	OK
+w mutation patch n1 pwx1	[(1,7),(2,77),(3,0)]	OK
+w mutation patch n1 pwx2	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patch n1 pwsub	[(2,\'{"a":77}\')]	OK
+w mutation patch n21 stale parts	1	0
+w mutation patch n21 e0	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patch n21 e1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\')]	OK
+w mutation patch n21 e2	[(1,\'\'),(2,\'\'),(3,\'\')]	OK
+w mutation patch n21 pw	[]	OK
+w mutation patch n21 pwx0	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patch n21 pwx1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\')]	OK
+w mutation patch n21 pwx2	[(1,\'\'),(2,\'\'),(3,\'\')]	OK
+w mutation patch n21 pwsub	[]	OK
+w mutation patch j2 stale parts	1	0
+w mutation patch j2 e0	[(1,\'2024-01-02 03:04:05\'),(2,\'2023-11-14 22:13:20\'),(3,\'2000-01-01 00:00:00\')]	OK
+w mutation patch j2 e1	[(1,1704164645),(2,1700000000),(3,946684800)]	OK
+w mutation patch j2 pw	[(1)]	OK
+w mutation patch j2 pwx0	[(1,\'2024-01-02 03:04:05\'),(2,\'2023-11-14 22:13:20\'),(3,\'2000-01-01 00:00:00\')]	OK
+w mutation patch j2 pwx1	[(1,1704164645),(2,1700000000),(3,946684800)]	OK
+w mutation patch j2 pwsub	[(1,\'{"a":"2024-01-02 03:04:05"}\')]	OK
+w mutation patch j3 stale parts	1	0
+w mutation patch j3 e0	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patch j3 e1	[(1,1),(2,2),(3,1)]	OK
+w mutation patch j3 pw	[(2)]	OK
+w mutation patch j3 pwx0	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patch j3 pwx1	[(1,1),(2,2),(3,1)]	OK
+w mutation patch j3 pwsub	[(2,\'{"a":{"b":"77"}}\')]	OK
+w mutation patch j4 stale parts	1	0
+w mutation patch j4 e0	[(1,0),(2,7),(3,0)]	OK
+w mutation patch j4 pw	[(1),(3)]	OK
+w mutation patch j4 pwx0	[(1,0),(2,7),(3,0)]	OK
+w mutation patch j4 pwsub	[(1,\'{"a":0}\'),(3,\'{"a":0}\')]	OK
+w mutation patch n22 stale parts	1	0
+w mutation patch n22 e0	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patch n22 e1	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patch n22 pw	[(1)]	OK
+w mutation patch n22 pwx0	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patch n22 pwx1	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patch n22 pwsub	[(1,\'{"a":1}\')]	OK
+w mutation patchx d3 stale parts	1	0
+w mutation patchx d3 e0	[(1,1),(2,2),(3,1)]	OK
+w mutation patchx d3 e1	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patchx d3 pw	[(2)]	OK
+w mutation patchx d3 pwx0	[(1,1),(2,2),(3,1)]	OK
+w mutation patchx d3 pwx1	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patchx d3 pwsub	[(2,\'{"a":"77"}\')]	OK
+w mutation patchx n1 stale parts	1	0
+w mutation patchx n1 e0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\')]	OK
+w mutation patchx n1 e1	[(1,7),(2,77),(3,0)]	OK
+w mutation patchx n1 e2	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patchx n1 pw	[(2)]	OK
+w mutation patchx n1 pwx0	[(1,\'Int64\'),(2,\'Int64\'),(3,\'Int64\')]	OK
+w mutation patchx n1 pwx1	[(1,7),(2,77),(3,0)]	OK
+w mutation patchx n1 pwx2	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patchx n1 pwsub	[(2,\'{"a":77}\')]	OK
+w mutation patchx n21 stale parts	1	0
+w mutation patchx n21 e0	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patchx n21 e1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\')]	OK
+w mutation patchx n21 e2	[(1,\'\'),(2,\'\'),(3,\'\')]	OK
+w mutation patchx n21 pw	[]	OK
+w mutation patchx n21 pwx0	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w mutation patchx n21 pwx1	[(1,\'{"c":2}\'),(2,\'{"c":3}\'),(3,\'{}\')]	OK
+w mutation patchx n21 pwx2	[(1,\'\'),(2,\'\'),(3,\'\')]	OK
+w mutation patchx n21 pwsub	[]	OK
+w mutation patchx j2 stale parts	1	0
+w mutation patchx j2 e0	[(1,\'2024-01-02 03:04:05\'),(2,\'2023-11-14 22:13:20\'),(3,\'2000-01-01 00:00:00\')]	OK
+w mutation patchx j2 e1	[(1,1704164645),(2,1700000000),(3,946684800)]	OK
+w mutation patchx j2 pw	[(1)]	OK
+w mutation patchx j2 pwx0	[(1,\'2024-01-02 03:04:05\'),(2,\'2023-11-14 22:13:20\'),(3,\'2000-01-01 00:00:00\')]	OK
+w mutation patchx j2 pwx1	[(1,1704164645),(2,1700000000),(3,946684800)]	OK
+w mutation patchx j2 pwsub	[(1,\'{"a":"2024-01-02 03:04:05"}\')]	OK
+w mutation patchx j3 stale parts	1	0
+w mutation patchx j3 e0	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patchx j3 e1	[(1,1),(2,2),(3,1)]	OK
+w mutation patchx j3 pw	[(2)]	OK
+w mutation patchx j3 pwx0	[(1,\'7\'),(2,\'77\'),(3,\'0\')]	OK
+w mutation patchx j3 pwx1	[(1,1),(2,2),(3,1)]	OK
+w mutation patchx j3 pwsub	[(2,\'{"a":{"b":"77"}}\')]	OK
+w mutation patchx j4 stale parts	1	0
+w mutation patchx j4 e0	[(1,0),(2,7),(3,0)]	OK
+w mutation patchx j4 pw	[(1),(3)]	OK
+w mutation patchx j4 pwx0	[(1,0),(2,7),(3,0)]	OK
+w mutation patchx j4 pwsub	[(1,\'{"a":0}\'),(3,\'{"a":0}\')]	OK
+w mutation patchx n22 stale parts	1	0
+w mutation patchx n22 e0	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patchx n22 e1	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patchx n22 pw	[(1)]	OK
+w mutation patchx n22 pwx0	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patchx n22 pwx1	[(1,1),(2,NULL),(3,NULL)]	OK
+w mutation patchx n22 pwsub	[(1,\'{"a":1}\')]	OK
+w lazy plain stale parts	1	0
+w lazy plain c4 e0	[(1,3),(2,1),(3,0)]	OK
+w lazy plain c4 e1	[(1,1),(2,0),(3,1)]	OK
+w lazy plain c4 e2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{})]	OK
+w lazy plain c4 e3	[(1,5),(2,NULL),(3,NULL)]	OK
+w lazy plain c4 e4	[(1,[1,2,3]),(2,[4]),(3,[])]	OK
+w lazy plain c4 pw	[(1)]	OK
+w lazy plain c4 pwx0	[(1,3),(2,1),(3,0)]	OK
+w lazy plain c4 pwx1	[(1,1),(2,0),(3,1)]	OK
+w lazy plain c4 pwx2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{})]	OK
+w lazy plain c4 pwx3	[(1,5),(2,NULL),(3,NULL)]	OK
+w lazy plain c4 pwx4	[(1,[1,2,3]),(2,[4]),(3,[])]	OK
+w lazy plain c4 pwsub	[(1,\'{"a":[1,2,3],"k":5,"m":{"k1":1,"k2":2},"n":null}\')]	OK
+w lazy plain n17 e0	[(1,NULL),(2,5),(3,NULL)]	OK
+w lazy plain n17 e1	[(1,1),(2,0),(3,1)]	OK
+w lazy plain n17 e2	[(1,7),(2,8),(3,0)]	OK
+w lazy plain n17 pw	[(2)]	OK
+w lazy plain n17 pwx0	[(1,NULL),(2,5),(3,NULL)]	OK
+w lazy plain n17 pwx1	[(1,1),(2,0),(3,1)]	OK
+w lazy plain n17 pwx2	[(1,7),(2,8),(3,0)]	OK
+w lazy plain n17 pwsub	[(2,\'{"a":8,"n":5}\')]	OK
+w lazy omit stale parts	1	0
+w lazy omit c4 e0	[(1,3),(2,1),(3,0),(11,0),(12,0)]	OK
+w lazy omit c4 e1	[(1,1),(2,0),(3,1),(11,1),(12,1)]	OK
+w lazy omit c4 e2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{}),(11,{}),(12,{})]	OK
+w lazy omit c4 e3	[(1,5),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w lazy omit c4 e4	[(1,[1,2,3]),(2,[4]),(3,[]),(11,[]),(12,[])]	OK
+w lazy omit c4 pw	[(1)]	OK
+w lazy omit c4 pwx0	[(1,3),(2,1),(3,0),(11,0),(12,0)]	OK
+w lazy omit c4 pwx1	[(1,1),(2,0),(3,1),(11,1),(12,1)]	OK
+w lazy omit c4 pwx2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{}),(11,{}),(12,{})]	OK
+w lazy omit c4 pwx3	[(1,5),(2,NULL),(3,NULL),(11,NULL),(12,NULL)]	OK
+w lazy omit c4 pwx4	[(1,[1,2,3]),(2,[4]),(3,[]),(11,[]),(12,[])]	OK
+w lazy omit c4 pwsub	[(1,\'{"a":[1,2,3],"k":5,"m":{"k1":1,"k2":2},"n":null}\')]	OK
+w lazy omit n17 e0	[(1,NULL),(2,5),(3,NULL),(11,NULL),(12,NULL)]	OK
+w lazy omit n17 e1	[(1,1),(2,0),(3,1),(11,1),(12,1)]	OK
+w lazy omit n17 e2	[(1,7),(2,8),(3,0),(11,0),(12,0)]	OK
+w lazy omit n17 pw	[(2)]	OK
+w lazy omit n17 pwx0	[(1,NULL),(2,5),(3,NULL),(11,NULL),(12,NULL)]	OK
+w lazy omit n17 pwx1	[(1,1),(2,0),(3,1),(11,1),(12,1)]	OK
+w lazy omit n17 pwx2	[(1,7),(2,8),(3,0),(11,0),(12,0)]	OK
+w lazy omit n17 pwsub	[(2,\'{"a":8,"n":5}\')]	OK
+w lazy patch c4 stale parts	1	0
+w lazy patch c4 e0	[(1,3),(2,1),(3,0)]	OK
+w lazy patch c4 e1	[(1,1),(2,0),(3,1)]	OK
+w lazy patch c4 e2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{})]	OK
+w lazy patch c4 e3	[(1,5),(2,NULL),(3,NULL)]	OK
+w lazy patch c4 e4	[(1,[1,2,3]),(2,[4]),(3,[])]	OK
+w lazy patch c4 pw	[(1)]	OK
+w lazy patch c4 pwx0	[(1,3),(2,1),(3,0)]	OK
+w lazy patch c4 pwx1	[(1,1),(2,0),(3,1)]	OK
+w lazy patch c4 pwx2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{})]	OK
+w lazy patch c4 pwx3	[(1,5),(2,NULL),(3,NULL)]	OK
+w lazy patch c4 pwx4	[(1,[1,2,3]),(2,[4]),(3,[])]	OK
+w lazy patch c4 pwsub	[(1,\'{"a":[1,2,3],"k":5,"m":{"k1":1,"k2":2},"n":null}\')]	OK
+w lazy patch n17 stale parts	1	0
+w lazy patch n17 e0	[(1,NULL),(2,5),(3,NULL)]	OK
+w lazy patch n17 e1	[(1,1),(2,0),(3,1)]	OK
+w lazy patch n17 e2	[(1,7),(2,8),(3,0)]	OK
+w lazy patch n17 pw	[(2)]	OK
+w lazy patch n17 pwx0	[(1,NULL),(2,5),(3,NULL)]	OK
+w lazy patch n17 pwx1	[(1,1),(2,0),(3,1)]	OK
+w lazy patch n17 pwx2	[(1,7),(2,8),(3,0)]	OK
+w lazy patch n17 pwsub	[(2,\'{"a":8,"n":5}\')]	OK
+w lazy patchx c4 stale parts	1	0
+w lazy patchx c4 e0	[(1,3),(2,1),(3,0)]	OK
+w lazy patchx c4 e1	[(1,1),(2,0),(3,1)]	OK
+w lazy patchx c4 e2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{})]	OK
+w lazy patchx c4 e3	[(1,5),(2,NULL),(3,NULL)]	OK
+w lazy patchx c4 e4	[(1,[1,2,3]),(2,[4]),(3,[])]	OK
+w lazy patchx c4 pw	[(1)]	OK
+w lazy patchx c4 pwx0	[(1,3),(2,1),(3,0)]	OK
+w lazy patchx c4 pwx1	[(1,1),(2,0),(3,1)]	OK
+w lazy patchx c4 pwx2	[(1,{\'k1\':1,\'k2\':2}),(2,{\'k3\':3}),(3,{})]	OK
+w lazy patchx c4 pwx3	[(1,5),(2,NULL),(3,NULL)]	OK
+w lazy patchx c4 pwx4	[(1,[1,2,3]),(2,[4]),(3,[])]	OK
+w lazy patchx c4 pwsub	[(1,\'{"a":[1,2,3],"k":5,"m":{"k1":1,"k2":2},"n":null}\')]	OK
+w lazy patchx n17 stale parts	1	0
+w lazy patchx n17 e0	[(1,NULL),(2,5),(3,NULL)]	OK
+w lazy patchx n17 e1	[(1,1),(2,0),(3,1)]	OK
+w lazy patchx n17 e2	[(1,7),(2,8),(3,0)]	OK
+w lazy patchx n17 pw	[(2)]	OK
+w lazy patchx n17 pwx0	[(1,NULL),(2,5),(3,NULL)]	OK
+w lazy patchx n17 pwx1	[(1,1),(2,0),(3,1)]	OK
+w lazy patchx n17 pwx2	[(1,7),(2,8),(3,0)]	OK
+w lazy patchx n17 pwsub	[(2,\'{"a":8,"n":5}\')]	OK
+w skip regexp 0 0 r e0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 0 0 r e1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 0 0 r e2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 0 0 r e3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 0 0 r e4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 0 0 r pw	[(1)]	OK
+w skip regexp 0 0 r pwx0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 0 0 r pwx1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 0 0 r pwx2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 0 0 r pwx3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 0 0 r pwx4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 0 0 r pwsub	[(1,\'{"a":[1,2],"c":{"b":2,"d":3}}\')]	OK
+w skip regexp 0 1 r e0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 0 1 r e1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 0 1 r e2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 0 1 r e3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 0 1 r e4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 0 1 r pw	[(1)]	OK
+w skip regexp 0 1 r pwx0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 0 1 r pwx1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 0 1 r pwx2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 0 1 r pwx3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 0 1 r pwx4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 0 1 r pwsub	[(1,\'{"a":[1,2],"c":{"b":2,"d":3}}\')]	OK
+w skip regexp 1 0 r e0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 1 0 r e1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 1 0 r e2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 1 0 r e3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 1 0 r e4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 1 0 r pw	[(1)]	OK
+w skip regexp 1 0 r pwx0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 1 0 r pwx1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 1 0 r pwx2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 1 0 r pwx3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 1 0 r pwx4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 1 0 r pwsub	[(1,\'{"a":[1,2],"c":{"b":2,"d":3}}\')]	OK
+w skip regexp 1 1 r e0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 1 1 r e1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 1 1 r e2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 1 1 r e3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 1 1 r e4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 1 1 r pw	[(1)]	OK
+w skip regexp 1 1 r pwx0	[(1,2),(2,1),(3,0)]	OK
+w skip regexp 1 1 r pwx1	[(1,2),(2,4),(3,NULL)]	OK
+w skip regexp 1 1 r pwx2	[(1,\'{"b":2,"d":3}\'),(2,\'{"b":4}\'),(3,\'{}\')]	OK
+w skip regexp 1 1 r pwx3	[(1,NULL),(2,NULL),(3,NULL)]	OK
+w skip regexp 1 1 r pwx4	[(1,[1,2]),(2,[3]),(3,[])]	OK
+w skip regexp 1 1 r pwsub	[(1,\'{"a":[1,2],"c":{"b":2,"d":3}}\')]	OK

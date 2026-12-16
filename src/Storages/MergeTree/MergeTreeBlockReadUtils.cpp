@@ -20,6 +20,7 @@
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Interpreters/inplaceBlockConversions.h>
 
 #include <algorithm>
 #include <unordered_set>
@@ -81,7 +82,8 @@ bool injectRequiredColumnsRecursively(
     const GetColumnsOptions & options,
     Names & columns,
     NameSet & required_columns,
-    NameSet & injected_columns)
+    NameSet & injected_columns,
+    SubcolumnSources * subcolumn_sources)
 {
     /// This is needed to prevent stack overflow in case of cyclic defaults or
     /// huge AST which for some reason was not validated on parsing/interpreter
@@ -113,26 +115,35 @@ bool injectRequiredColumnsRecursively(
 
         auto column_in_part = data_part_info_for_reader.getColumnsDescription().tryGetPhysical(column_name_in_part);
 
+        /// A subcolumn that cannot be read from the part as it is (see `getConvertibleSubcolumnPrefix`) is extracted from its source.
+        auto add_column_or_source = [&](const DataTypePtr & type_in_part)
+        {
+            if (!column_in_storage->isSubcolumn())
+            {
+                add_column(column_name);
+                return;
+            }
+
+            auto prefix = getConvertibleSubcolumnPrefix(type_in_part, column_in_storage->getTypeInStorage(), column_in_storage->getSubcolumnName());
+            if (prefix.isWholeSubcolumn(column_in_storage->getSubcolumnName()))
+            {
+                add_column(column_name);
+                return;
+            }
+
+            auto source = getSubcolumnSourceName(storage_snapshot, options, *column_in_storage, prefix);
+            if (subcolumn_sources)
+                (*subcolumn_sources)[column_name] = source;
+            add_column(source);
+        };
+
         if (column_in_part
             /// If the column was dropped by a pending mutation that hasn't been applied yet,
             /// the data in this part is stale. Treat it as missing so that the default value is used.
             /// This can happen if the column was dropped and then re-added with the same name.
             && !(alter_conversions && alter_conversions->isColumnDropped(column_name_in_part, share_nested)))
         {
-            /// Resolved against the serialization the part holds for the column - which it always does, the column
-            /// comes from its own list - instead of a newly built one.
-            if (!column_in_storage->isSubcolumn()
-                || column_in_part->type->tryGetSubcolumnType(
-                       column_in_storage->getSubcolumnName(), data_part_info_for_reader.getSerialization(*column_in_part)))
-            {
-                add_column(column_name);
-                return true;
-            }
-
-            /// Parent is present but the part's (older) type lacks the requested subcolumn (metadata-only
-            /// `ALTER MODIFY COLUMN T -> Nullable(T)`). Read the parent so it can be converted and the
-            /// subcolumn extracted from it, instead of being filled from the storage-type default.
-            add_column(column_in_storage->getNameInStorage());
+            add_column_or_source(column_in_part->type);
             return true;
         }
         else if (isTextIndexVirtualColumn(column_name_in_part)
@@ -148,10 +159,10 @@ bool injectRequiredColumnsRecursively(
                  && (alter_conversions->isColumnDropped(column_name_in_part, share_nested)
                      || alter_conversions->isColumnDropped(column_in_storage->getNameInStorage(), share_nested))))
         {
-            /// Filled by the reader from the marker, which is not a physical column; a subcolumn the marker type lacks is extracted from
-            /// the converted parent. A wide-part `Nested` leaf ignores the marker, so the inputs of its current default are still read.
-            if (isSubcolumnMissingFromMarkerType(data_part_info_for_reader, column_name_in_part, column_in_storage->getSubcolumnName()))
-                add_column(column_in_storage->getNameInStorage());
+            /// Filled by the reader from the marker, which is not a physical column. A wide-part `Nested` leaf ignores the marker, so
+            /// the inputs of its current default are still read.
+            if (column_in_storage->isSubcolumn())
+                add_column_or_source(DataTypeFactory::instance().get(missing->type_name));
             else
                 add_column(column_name);
         }
@@ -185,7 +196,7 @@ bool injectRequiredColumnsRecursively(
     for (const auto & identifier : identifiers)
         result |= injectRequiredColumnsRecursively(
             identifier, storage_snapshot, alter_conversions, data_part_info_for_reader, index_read_tasks,
-            options, columns, required_columns, injected_columns);
+            options, columns, required_columns, injected_columns, subcolumn_sources);
 
     return result;
 }
@@ -208,14 +219,59 @@ bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataP
     return !alter_conversions || !alter_conversions->hasPatches();
 }
 
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name)
+std::optional<ConvertibleSubcolumnPrefix> getSubcolumnPrefixInPart(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const AlterConversionsPtr & alter_conversions,
+    const NameAndTypePair & column_in_storage,
+    bool share_nested,
+    std::optional<size_t> max_prefix_size)
 {
-    if (subcolumn_name.empty())
-        return false;
-    const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
-    return missing && !missing->type_name.empty()
-        && !DataTypeFactory::instance().get(missing->type_name)->tryGetSubcolumnType(subcolumn_name);
+    if (!column_in_storage.isSubcolumn())
+        return {};
+
+    auto name_in_part = column_in_storage.getNameInStorage();
+    if (alter_conversions && alter_conversions->isColumnRenamed(name_in_part))
+        name_in_part = alter_conversions->getColumnOldName(name_in_part);
+
+    if (alter_conversions
+        && (alter_conversions->isColumnDropped(name_in_part, share_nested)
+            || alter_conversions->isColumnDropped(column_in_storage.getNameInStorage(), share_nested)))
+        return {};
+
+    DataTypePtr type_in_part;
+    if (auto column_in_part = data_part_info_for_reader.getColumnsDescription().tryGetPhysical(name_in_part))
+        type_in_part = column_in_part->type;
+    else if (const auto * missing = data_part_info_for_reader.getSerializationInfos().getMissingColumnInfo(name_in_part);
+             missing && !missing->type_name.empty())
+        type_in_part = DataTypeFactory::instance().get(missing->type_name);
+    else
+        return {};
+
+    return getConvertibleSubcolumnPrefix(type_in_part, column_in_storage.getTypeInStorage(), column_in_storage.getSubcolumnName(), max_prefix_size);
+}
+
+String getSubcolumnSourceName(
+    const StorageSnapshotPtr & storage_snapshot,
+    const GetColumnsOptions & options,
+    const NameAndTypePair & column_in_storage,
+    const ConvertibleSubcolumnPrefix & prefix)
+{
+    auto name_in_storage = column_in_storage.getNameInStorage();
+    if (prefix.in_table.empty())
+        return name_in_storage;
+
+    /// The name of the prefix may resolve to another column of the table, such as a column `j.a` next to a `JSON` column `j`.
+    auto source_name = Nested::concatenateName(name_in_storage, prefix.in_table);
+    auto source = storage_snapshot->tryGetColumn(options, source_name);
+    if (source && source->isSubcolumn() && source->getNameInStorage() == name_in_storage && source->getSubcolumnName() == prefix.in_table)
+        return source_name;
+    return name_in_storage;
+}
+
+size_t getSubcolumnSourcePrefixSize(const String & source_name, const NameAndTypePair & column_in_storage)
+{
+    const auto & name_in_storage = column_in_storage.getNameInStorage();
+    return source_name.size() > name_in_storage.size() ? source_name.size() - name_in_storage.size() - 1 : 0;
 }
 
 /** If some of the requested columns are not in the part,
@@ -228,7 +284,8 @@ NameSet injectRequiredColumns(
     const StorageSnapshotPtr & storage_snapshot,
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
-    Names & columns)
+    Names & columns,
+    SubcolumnSources * subcolumn_sources)
 {
     NameSet required_columns{std::begin(columns), std::end(columns)};
     NameSet injected_columns;
@@ -260,7 +317,8 @@ NameSet injectRequiredColumns(
             options,
             columns,
             required_columns,
-            injected_columns);
+            injected_columns,
+            subcolumn_sources);
     }
 
     /** Add a column of the minimum size.
@@ -497,6 +555,9 @@ void addPatchPartsColumns(
     if (patch_parts.empty())
         return;
 
+    auto columns_to_read = all_columns_to_read;
+    addSourcesOfSubcolumnsForPatches(result, storage_snapshot, options, patch_parts, columns_to_read);
+
     NameSet required_key_columns;
     result.patch_columns.resize(patch_parts.size());
 
@@ -507,8 +568,12 @@ void addPatchPartsColumns(
         const auto & patch_part_columns = patch_parts[i].part->getColumnsDescription();
         const auto & alter_conversions = patch_parts[i].part->getAlterConversions();
 
-        for (const auto & column_name : all_columns_to_read)
+        for (const auto & column_name : columns_to_read)
         {
+            /// Extracted from its source after the patches are applied to the source.
+            if (result.subcolumn_sources && result.subcolumn_sources->contains(column_name))
+                continue;
+
             auto column_in_storage = storage_snapshot->getColumn(options, column_name);
             auto column_name_in_patch = column_in_storage.getNameInStorage();
 
@@ -560,6 +625,73 @@ void addPatchPartsColumns(
     }
 }
 
+void addSourcesOfSubcolumnsForPatches(
+    MergeTreeReadTaskColumns & result,
+    const StorageSnapshotPtr & storage_snapshot,
+    const GetColumnsOptions & options,
+    const PatchPartsForReader & patch_parts,
+    Names & columns_to_read)
+{
+    auto sources = result.subcolumn_sources ? *result.subcolumn_sources : SubcolumnSources{};
+    bool sources_changed = false;
+    NameSet columns_to_read_set(columns_to_read.begin(), columns_to_read.end());
+
+    bool share_nested = true;
+    if (const auto * merge_tree = dynamic_cast<const MergeTreeData *>(&storage_snapshot->storage))
+        share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
+
+    for (const auto & column_name : Names(columns_to_read))
+    {
+        auto column_in_storage = storage_snapshot->getColumn(options, column_name);
+        if (!column_in_storage.isSubcolumn())
+            continue;
+
+        const auto & subcolumn_name = column_in_storage.getSubcolumnName();
+        auto it = sources.find(column_name);
+        size_t prefix_size = it == sources.end() ? subcolumn_name.size() : getSubcolumnSourcePrefixSize(it->second, column_in_storage);
+        std::optional<String> source;
+
+        /// A patch written before an `ALTER` has the old type: the subcolumn of all the rows is extracted from the same source.
+        for (const auto & patch : patch_parts)
+        {
+            auto patch_alter_conversions = patch.part->getAlterConversions();
+            auto prefix = getSubcolumnPrefixInPart(*patch.part, patch_alter_conversions, column_in_storage, share_nested, prefix_size);
+            if (!prefix || prefix->in_table.size() >= prefix_size)
+                continue;
+
+            source = getSubcolumnSourceName(storage_snapshot, options, column_in_storage, *prefix);
+            prefix_size = getSubcolumnSourcePrefixSize(*source, column_in_storage);
+        }
+
+        if (!source)
+            continue;
+
+        sources[column_name] = *source;
+        sources_changed = true;
+
+        /// The source is read by the step that reads the subcolumn, unless that step or an earlier one reads it already.
+        auto * step_columns = &result.columns;
+        bool read_before = false;
+        for (auto & pre_columns : result.pre_columns)
+        {
+            read_before = read_before || pre_columns.contains(*source);
+            if (pre_columns.contains(column_name))
+            {
+                step_columns = &pre_columns;
+                break;
+            }
+        }
+        if (!read_before && !step_columns->contains(*source))
+            step_columns->push_back(storage_snapshot->getColumn(options, *source));
+
+        if (columns_to_read_set.insert(*source).second)
+            columns_to_read.push_back(*source);
+    }
+
+    if (sources_changed)
+        result.subcolumn_sources = std::make_shared<const SubcolumnSources>(std::move(sources));
+}
+
 GetColumnsOptions getReadTaskColumnsOptions(bool with_subcolumns)
 {
     return GetColumnsOptions(GetColumnsOptions::All)
@@ -582,9 +714,11 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     MergeTreeReadTaskColumns result;
     NameSet columns_from_previous_steps;
     Names column_to_read_after_prewhere = required_columns;
+    SubcolumnSources subcolumn_sources;
 
     /// Inject columns required for defaults evaluation
-    injectRequiredColumns(data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, column_to_read_after_prewhere);
+    injectRequiredColumns(
+        data_part_info_for_reader, storage_snapshot, index_read_tasks, with_subcolumns, column_to_read_after_prewhere, &subcolumn_sources);
 
     const auto options = getReadTaskColumnsOptions(with_subcolumns);
 
@@ -619,7 +753,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
         {
             injectRequiredColumns(
                 data_part_info_for_reader, storage_snapshot,
-                index_read_tasks, with_subcolumns, step_column_names);
+                index_read_tasks, with_subcolumns, step_column_names, &subcolumn_sources);
         }
 
         /// More columns could have been added, filter them as well by the list of columns from previous steps.
@@ -667,6 +801,7 @@ MergeTreeReadTaskColumns getReadTaskColumns(
     }
 
     result.columns = storage_snapshot->getColumnsByNames(options, post_column_names);
+    result.subcolumn_sources = std::make_shared<const SubcolumnSources>(std::move(subcolumn_sources));
     return result;
 }
 

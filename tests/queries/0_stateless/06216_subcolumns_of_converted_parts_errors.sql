@@ -1,0 +1,81 @@
+-- A subcolumn of a part whose type cannot be converted to the table's fails as the whole column does (it was read from the
+-- streams of another type), an `ALTER` that changes the values of a key subcolumn is rejected, and a `Memory` table reads a
+-- subcolumn of a block of the old type as the whole column converted.
+
+SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0, enable_lightweight_update = 1;
+SET allow_experimental_nullable_tuple_type = 1;
+
+DROP TABLE IF EXISTS t_wide;
+DROP TABLE IF EXISTS t_compact;
+DROP TABLE IF EXISTS t_omitted;
+DROP TABLE IF EXISTS t_sorting_key;
+DROP TABLE IF EXISTS t_partition_key;
+DROP TABLE IF EXISTS t_not_key;
+DROP TABLE IF EXISTS t_memory;
+
+CREATE TABLE t_wide (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
+CREATE TABLE t_compact (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000, enable_block_number_column = 1, enable_block_offset_column = 1;
+CREATE TABLE t_omitted (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, serialization_info_version = 'with_missing_columns', skip_empty_columns_on_insert = 1;
+
+SYSTEM STOP MERGES t_wide;
+SYSTEM STOP MERGES t_compact;
+SYSTEM STOP MERGES t_omitted;
+
+INSERT INTO t_wide (id, v) VALUES (1, 5);
+INSERT INTO t_compact (id, v) VALUES (1, 5);
+INSERT INTO t_omitted (id) VALUES (1);
+
+ALTER TABLE t_wide MODIFY COLUMN v Array(Variant(String, UInt64));
+ALTER TABLE t_compact MODIFY COLUMN v Array(Variant(String, UInt64));
+ALTER TABLE t_omitted MODIFY COLUMN v Array(Variant(String, UInt64));
+
+SELECT v.String FROM t_wide; -- { serverError TYPE_MISMATCH }
+SELECT v.String FROM t_wide; -- { serverError TYPE_MISMATCH }
+SELECT v.String FROM t_wide; -- { serverError TYPE_MISMATCH }
+SELECT v FROM t_wide; -- { serverError TYPE_MISMATCH }
+SELECT id FROM t_wide PREWHERE length(v.String) = 1; -- { serverError TYPE_MISMATCH }
+SELECT v.String FROM t_compact; -- { serverError TYPE_MISMATCH }
+SELECT v FROM t_compact; -- { serverError TYPE_MISMATCH }
+-- The default of the omitted column converts.
+SELECT 'omitted', v.String, v FROM t_omitted;
+SELECT 'omitted', v.String FROM t_omitted;
+
+UPDATE t_wide SET k = 1 WHERE id = 1;
+UPDATE t_compact SET k = 1 WHERE id = 1;
+SELECT v.String FROM t_wide; -- { serverError TYPE_MISMATCH }
+SELECT v.String FROM t_compact; -- { serverError TYPE_MISMATCH }
+
+-- Replacing the NULLs of a column changes its key subcolumn.
+CREATE TABLE t_sorting_key (id UInt64, x Nullable(Tuple(a Nullable(UInt64), b UInt64)))
+ENGINE = MergeTree ORDER BY x.a SETTINGS allow_nullable_key = 1;
+CREATE TABLE t_partition_key (id UInt64, x Nullable(Tuple(a Nullable(UInt64), b UInt64)))
+ENGINE = MergeTree PARTITION BY x.a ORDER BY id SETTINGS allow_nullable_key = 1;
+CREATE TABLE t_not_key (id UInt64, x Nullable(Tuple(a Nullable(UInt64), b UInt64))) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_sorting_key VALUES (1, NULL), (2, (10, 20));
+INSERT INTO t_partition_key VALUES (1, NULL), (2, (10, 20));
+INSERT INTO t_not_key VALUES (1, NULL), (2, (10, 20));
+
+ALTER TABLE t_sorting_key MODIFY COLUMN x Tuple(a Nullable(UInt64), b UInt64) DEFAULT tuple(7, 8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_partition_key MODIFY COLUMN x Tuple(a Nullable(UInt64), b UInt64) DEFAULT tuple(7, 8); -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
+ALTER TABLE t_not_key MODIFY COLUMN x Tuple(a Nullable(UInt64), b UInt64) DEFAULT tuple(7, 8) SETTINGS mutations_sync = 2;
+SELECT 'not key', id, x, x.a FROM t_not_key ORDER BY id;
+SELECT 'sorting key', id, x, x.a FROM t_sorting_key ORDER BY id;
+
+-- A block of `Memory` keeps the type it was inserted with.
+CREATE TABLE t_memory (id UInt8, m Map(String, UInt8), m16 Map(String, UInt8), v Variant(UInt64, String), t Tuple(x UInt32)) ENGINE = Memory;
+INSERT INTO t_memory VALUES (1, {}, {}, 5::UInt64, tuple(7)), (2, {'k': 5}, {'k': 5}, 'bb', tuple(77));
+ALTER TABLE t_memory MODIFY COLUMN m Map(String, String), MODIFY COLUMN m16 Map(String, UInt16),
+    MODIFY COLUMN v Variant(UInt64, String, Array(UInt8)), MODIFY COLUMN t Tuple(y UInt32);
+SELECT 'memory', id, m.key_k, m['k'], m16.key_k, v.String, v.UInt64, t.y FROM t_memory ORDER BY id;
+SELECT 'memory key', id, m.key_k FROM t_memory ORDER BY id;
+
+DROP TABLE t_wide;
+DROP TABLE t_compact;
+DROP TABLE t_omitted;
+DROP TABLE t_sorting_key;
+DROP TABLE t_partition_key;
+DROP TABLE t_not_key;
+DROP TABLE t_memory;

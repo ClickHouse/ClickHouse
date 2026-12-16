@@ -60,7 +60,8 @@ MergeTreeReaderWide::MergeTreeReaderWide(
     MergeTreeReaderSettings settings_,
     ValueSizeMap avg_value_size_hints_,
     const ReadBufferFromFileBase::ProfileCallback & profile_callback_,
-    clockid_t clock_type_)
+    clockid_t clock_type_,
+    SubcolumnSourcesPtr subcolumn_sources_)
     : IMergeTreeReader(
         data_part_info_,
         columns_,
@@ -72,7 +73,8 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         mark_cache_,
         mark_ranges_,
         settings_,
-        avg_value_size_hints_)
+        avg_value_size_hints_,
+        std::move(subcolumn_sources_))
     , deserialization_prefixes_cache(deserialization_prefixes_cache_)
     , profile_callback(profile_callback_)
     , clock_type(clock_type_)
@@ -91,9 +93,10 @@ MergeTreeReaderWide::MergeTreeReaderWide(
         column_kinds.resize(columns_to_read.size());
         for (size_t i = 0; i < columns_to_read.size(); ++i)
         {
-            /// Column was dropped by a pending mutation or invalidated. Don't read stale data;
+            /// Column was dropped by a pending mutation or invalidated. Don't read stale data. A subcolumn extracted from its source
+            /// is not read either: decided before the streams are resolved, which would find the streams of the parent.
             auto & kind = column_kinds[i];
-            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i);
+            kind.skipped = isColumnDroppedByPendingMutation(i) || isSystemColumnInvalidated(i) || isExtractedFromSource(i);
             if (!kind.skipped)
                 addStreams(columns_to_read[i], serializations[i], kind);
             has_columns_read_only_from_part = has_columns_read_only_from_part || kind.read_only_from_part;
@@ -1490,7 +1493,7 @@ void MergeTreeReaderWide::deserializePrefixForAllColumnsImpl(size_t num_columns,
         DeserializeBinaryBulkStateMap deserialize_state_map;
         for (size_t pos = 0; pos < num_columns; ++pos)
         {
-            if (isColumnDroppedByPendingMutation(pos) || isSystemColumnInvalidated(pos))
+            if (column_kinds[pos].skipped)
                 continue;
 
             try
@@ -1739,6 +1742,9 @@ std::unordered_map<String, std::vector<StreamWithSizeHint>> MergeTreeReaderWide:
     std::unordered_map<String, std::vector<StreamWithSizeHint>> column_to_streams;
     for (size_t i = 0; i < columns_to_read.size(); ++i)
     {
+        if (column_kinds[i].skipped)
+            continue;
+
         const auto & name_and_type = columns_to_read[i];
         const auto & serialization = serializations[i];
         /// Under the requested name: the part may read the column under another one, as the `size0` of a Nested

@@ -36,7 +36,8 @@ public:
         MergeTreeReaderSettings settings_,
         ValueSizeMap avg_value_size_hints_ = {},
         const ReadBufferFromFileBase::ProfileCallback & profile_callback_ = {},
-        clockid_t clock_type_ = CLOCK_MONOTONIC_COARSE);
+        clockid_t clock_type_ = CLOCK_MONOTONIC_COARSE,
+        SubcolumnSourcesPtr subcolumn_sources_ = nullptr);
 
     /// Return the number of rows has been read or zero if there is no columns to read.
     /// If continue_reading is true, continue reading from last state, otherwise seek to from_mark

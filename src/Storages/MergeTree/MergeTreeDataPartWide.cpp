@@ -137,7 +137,8 @@ MergeTreeReaderPtr createMergeTreeReaderWide(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback);
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources);
 
 MergeTreeReaderPtr createMergeTreeReaderWide(
     const MergeTreeDataPartInfoForReaderPtr & read_info,
@@ -152,7 +153,8 @@ MergeTreeReaderPtr createMergeTreeReaderWide(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback)
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources)
 {
     return std::make_unique<MergeTreeReaderWide>(
         read_info,
@@ -168,7 +170,8 @@ MergeTreeReaderPtr createMergeTreeReaderWide(
         reader_settings,
         avg_value_size_hints,
         profile_callback,
-        CLOCK_MONOTONIC_COARSE);
+        CLOCK_MONOTONIC_COARSE,
+        subcolumn_sources);
 }
 
 MergeTreeDataPartWriterPtr createMergeTreeDataPartWideWriter(
@@ -981,7 +984,8 @@ std::unordered_map<String, std::vector<StreamWithSizeHint>> MergeTreeDataPartWid
         /*deserialization_prefixes_cache=*/nullptr,
         settings,
         ValueSizeMap{},
-        ReadBufferFromFileBase::ProfileCallback{});
+        ReadBufferFromFileBase::ProfileCallback{},
+        /*subcolumn_sources=*/nullptr);
 
     auto & reader_wide = assert_cast<MergeTreeReaderWide &>(*reader);
     return reader_wide.getAllColumnsSubstreams();

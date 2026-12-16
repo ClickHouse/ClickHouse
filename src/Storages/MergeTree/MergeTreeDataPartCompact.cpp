@@ -77,7 +77,8 @@ MergeTreeReaderPtr createMergeTreeReaderCompact(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback);
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources);
 
 MergeTreeReaderPtr createMergeTreeReaderCompact(
     const MergeTreeDataPartInfoForReaderPtr & read_info,
@@ -92,13 +93,14 @@ MergeTreeReaderPtr createMergeTreeReaderCompact(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback)
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources)
 {
     return std::make_unique<MergeTreeReaderCompactSingleBuffer>(
         read_info, columns_to_read, virtual_fields,
         storage_snapshot, storage_settings, uncompressed_cache, columns_cache,
         mark_cache, deserialization_prefixes_cache, mark_ranges, reader_settings,
-        avg_value_size_hints, profile_callback, CLOCK_MONOTONIC_COARSE);
+        avg_value_size_hints, profile_callback, CLOCK_MONOTONIC_COARSE, subcolumn_sources);
 }
 
 MergeTreeDataPartWriterPtr createMergeTreeDataPartCompactWriter(

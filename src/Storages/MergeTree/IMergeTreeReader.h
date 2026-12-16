@@ -12,6 +12,11 @@ namespace DB
 using VirtualFields = std::unordered_map<String, Field>;
 using ValueSizeMap = std::map<std::string, double>;
 
+/// The requested subcolumns of a part that are extracted from another column (a prefix of the subcolumn, or the whole column),
+/// by name, with the name of that column; see `getConvertibleSubcolumnPrefix`.
+using SubcolumnSources = std::unordered_map<String, String>;
+using SubcolumnSourcesPtr = std::shared_ptr<const SubcolumnSources>;
+
 /// Reads the data between pairs of marks in the same part. When reading consecutive ranges, avoids unnecessary seeks.
 /// When ranges are almost consecutive, seeks are fast because they are performed inside the buffer.
 /// Avoids loading the marks file if it is not needed (e.g. when reading the whole part).
@@ -32,7 +37,8 @@ public:
         MarkCache * mark_cache_,
         const MarkRanges & all_mark_ranges_,
         const MergeTreeReaderSettings & settings_,
-        const ValueSizeMap & avg_value_size_hints_ = ValueSizeMap{});
+        const ValueSizeMap & avg_value_size_hints_ = ValueSizeMap{},
+        SubcolumnSourcesPtr subcolumn_sources_ = nullptr);
 
     /// Return the number of rows has been read or zero if there is no columns to read.
     /// If continue_reading is true, continue reading from last state, otherwise seek to from_mark.
@@ -87,6 +93,9 @@ public:
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.
     bool mayEvaluateMissingDefaults() const;
+
+    /// The requested subcolumns that are not read from the part but extracted from their source by `evaluateMissingDefaults`.
+    const NameSet & getColumnsExtractedFromSource() const { return columns_extracted_from_source; }
 
     /// If part metadata is not equal to storage metadata,
     /// then try to perform conversions of columns.
@@ -212,6 +221,19 @@ protected:
     const ColumnsDescription & part_columns;
     /// Actual column names and types of columns in part, which may differ from table metadata.
     NamesAndTypes columns_to_read;
+
+    /// The column a requested subcolumn is extracted from, with its type in the table and the rest of the subcolumn; the name is
+    /// empty for a column read from the part.
+    struct SubcolumnSource
+    {
+        String name;
+        DataTypePtr type;
+        String rest;
+    };
+    std::vector<SubcolumnSource> sources_of_columns;
+    NameSet columns_extracted_from_source;
+
+    static ColumnPtr extractSubcolumnFromSource(const Block & block, const NameAndTypePair & requested_column, const SubcolumnSource & source);
     /// Actual serialization of columns in part.
     Serializations serializations;
     SerializationByName serializations_of_full_columns;
@@ -259,6 +281,9 @@ protected:
 
     /// Returns true if the column at position @pos in columns_to_read is a system column that was invalidated.
     [[nodiscard]] bool isSystemColumnInvalidated(size_t pos) const;
+
+    /// Returns true if the subcolumn at position @pos is extracted from its source instead of being read from the part.
+    [[nodiscard]] bool isExtractedFromSource(size_t pos) const { return !sources_of_columns[pos].name.empty(); }
 
     /// Same as `IDataType::hasSubcolumn` for the column @name_in_part of the part, but without
     /// building a serialization of it when the part already holds one.
@@ -361,7 +386,9 @@ private:
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
     /// enumeration of its parent.
-    [[nodiscard]] ColumnAndSerializationInPart getColumnAndSerializationInPart(const NameAndTypePair & required_column) const;
+    /// @subcolumn_name_in_part, when given, is the name of the subcolumn in the part, which differs for a `Tuple` element matched by position.
+    [[nodiscard]] ColumnAndSerializationInPart getColumnAndSerializationInPart(
+        const NameAndTypePair & required_column, const std::optional<String> & subcolumn_name_in_part = {}) const;
 
     /// Returns actual column name and type in part, which can differ from table metadata.
     [[nodiscard]] NameAndTypePair getColumnInPart(const NameAndTypePair & required_column) const;
@@ -432,7 +459,8 @@ MergeTreeReaderPtr createMergeTreeReader(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback);
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources = nullptr);
 
 struct IndexReadTask;
 

@@ -6,6 +6,9 @@
 #include <Common/StringHashForHeterogeneousLookup.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 
+#include <functional>
+#include <optional>
+
 
 namespace DB
 {
@@ -37,6 +40,12 @@ public:
     /// subcolumn: a hint on a typed path of the hinted type. Index and key expressions are matched by column name,
     /// so a subcolumn read with and without such a hint must have one name.
     static String removeRedundantTypeHints(const IDataType & type, std::string_view subcolumn_name);
+
+    /// The path of a prefixed subcolumn name "<prefix>`some`.path.path" (back-quoted first element, unlike a path "^path"), or nothing.
+    static std::optional<String> tryGetPrefixedSubcolumn(std::string_view subcolumn_name, char prefix);
+
+    /// Whether a typed path of this type represents structured data parsed from a JSON object (JSON, Map, Tuple), unlike a scalar.
+    static bool canParseObjectValue(const DataTypePtr & type);
 
     /// The typed paths by name; the hasher takes a string_view, so a prefix of a name is looked up without a copy.
     using TypedPathsMap = std::unordered_map<String, DataTypePtr, StringHashForHeterogeneousLookup, std::equal_to<>>;
@@ -126,8 +135,24 @@ public:
     /// Shared data has type Array(Tuple(String, String)).
     static const DataTypePtr & getTypeOfSharedData();
 
+    /// The path that the subcolumn `subcolumn_name` is read from, resolved as `getDynamicSubcolumnInfo` resolves it: a typed path
+    /// (`is_typed`) with `rest`, its subcolumn, or else a dynamic path, the name without the type hint.
+    struct SubcolumnPath
+    {
+        String path;
+        bool is_typed = false;
+        String rest;
+    };
+    SubcolumnPath getSubcolumnPath(std::string_view subcolumn_name) const;
+
 private:
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
+
+    /// The longest typed path that is a dotted prefix of `path` and whose rest of `subcolumn_name` `accepts_rest` accepts.
+    TypedPathsMap::const_iterator findTypedPathPrefix(
+        const String & path,
+        std::string_view subcolumn_name,
+        const std::function<bool(const TypedPathsMap::value_type &, String)> & accepts_rest) const;
 
     /// With `allow_dynamic_subcolumns` false, resolves only the typed paths and the subcolumns their types know.
     std::unique_ptr<SubcolumnInfo> resolveSubcolumn(

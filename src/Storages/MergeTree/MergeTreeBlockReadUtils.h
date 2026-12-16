@@ -2,6 +2,7 @@
 
 #include <Storages/MergeTree/MergeTreeReadTask.h>
 #include <Interpreters/ExpressionActionsSettings.h>
+#include <Interpreters/inplaceBlockConversions.h>
 #include <Storages/MergeTree/MergeTreeRangeReader.h>
 
 #include <algorithm>
@@ -14,12 +15,34 @@ struct MergeTreeReaderSettings;
 class IMergeTreeDataPartInfoForReader;
 struct IMergeTreeIndex;
 
+/// Adds to `subcolumn_sources` the subcolumns extracted from another column, see `getSubcolumnPrefixInPart`.
 NameSet injectRequiredColumns(
     const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
     const StorageSnapshotPtr & storage_snapshot,
     const IndexReadTasks & index_read_tasks,
     bool with_subcolumns,
-    Names & columns);
+    Names & columns,
+    SubcolumnSources * subcolumn_sources = nullptr);
+
+/// How the subcolumn `column_in_storage` is read from the part, see `getConvertibleSubcolumnPrefix`. Nothing for a column, or for a
+/// subcolumn of a column the part does not have.
+std::optional<ConvertibleSubcolumnPrefix> getSubcolumnPrefixInPart(
+    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader,
+    const AlterConversionsPtr & alter_conversions,
+    const NameAndTypePair & column_in_storage,
+    bool share_nested,
+    std::optional<size_t> max_prefix_size = {});
+
+/// The column that the subcolumn `column_in_storage` is extracted from when `prefix` is not the whole subcolumn: the subcolumn of
+/// the prefix, or the whole column.
+String getSubcolumnSourceName(
+    const StorageSnapshotPtr & storage_snapshot,
+    const GetColumnsOptions & options,
+    const NameAndTypePair & column_in_storage,
+    const ConvertibleSubcolumnPrefix & prefix);
+
+/// The size of the prefix of the subcolumn name that `source_name` is, see `getSubcolumnSourceName`.
+size_t getSubcolumnSourcePrefixSize(const String & source_name, const NameAndTypePair & column_in_storage);
 
 /// Whether the virtual columns of a text index can be read from the index in a part (direct read).
 /// Otherwise they are computed by their default expressions from the column data.
@@ -31,11 +54,16 @@ NameSet injectRequiredColumns(
 /// the default expressions on a block that does not contain the columns they refer to.
 bool canReadTextIndexInPart(const IMergeTreeIndex & index, const IMergeTreeDataPartInfoForReader & part_info);
 
-/// Whether the part omits the column `name_in_part` (a missing-column marker) whose write-time type has no subcolumn `subcolumn_name`.
-bool isSubcolumnMissingFromMarkerType(
-    const IMergeTreeDataPartInfoForReader & data_part_info_for_reader, const String & name_in_part, const String & subcolumn_name);
-
 PrewhereExprStepPtr createLightweightDeleteStep(bool remove_filter_column);
+
+/// Makes the subcolumns that a patch part cannot provide as they are extracted from a source in the main part as well, and adds
+/// the sources to `columns_to_read`.
+void addSourcesOfSubcolumnsForPatches(
+    MergeTreeReadTaskColumns & result,
+    const StorageSnapshotPtr & storage_snapshot,
+    const GetColumnsOptions & options,
+    const PatchPartsForReader & patch_parts,
+    Names & columns_to_read);
 
 void addPatchPartsColumns(
     MergeTreeReadTaskColumns & result,

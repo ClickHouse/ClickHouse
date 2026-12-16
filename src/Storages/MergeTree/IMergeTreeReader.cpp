@@ -30,6 +30,7 @@
 #include <Common/SipHash.h>
 #include <Common/typeid_cast.h>
 #include <Interpreters/inplaceBlockConversions.h>
+#include <Interpreters/castColumn.h>
 #include <Interpreters/getColumnFromBlock.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ExpressionActions.h>
@@ -66,7 +67,8 @@ IMergeTreeReader::IMergeTreeReader(
     MarkCache * mark_cache_,
     const MarkRanges & all_mark_ranges_,
     const MergeTreeReaderSettings & settings_,
-    const ValueSizeMap & avg_value_size_hints_)
+    const ValueSizeMap & avg_value_size_hints_,
+    SubcolumnSourcesPtr subcolumn_sources_)
     : data_part_info_for_read(data_part_info_for_read_)
     , avg_value_size_hints(avg_value_size_hints_)
     , part_columns(data_part_info_for_read->isWidePart()
@@ -106,9 +108,60 @@ IMergeTreeReader::IMergeTreeReader(
     }
 
     const bool share_nested_offsets_setting = (*storage_settings)[MergeTreeSetting::share_nested_offsets];
+    sources_of_columns.reserve(getColumns().size());
+    auto requested_column = original_requested_columns.begin();
     for (const auto & column : getColumns())
     {
-        auto column_and_serialization_in_part = getColumnAndSerializationInPart(column);
+        /// Decided on the requested name, as `injectRequiredColumns` decides it, not on a remapped `Nested` leaf.
+        const auto & original_column = *requested_column++;
+        std::optional<String> subcolumn_name_in_part;
+        auto & source = sources_of_columns.emplace_back();
+        if (original_column.isSubcolumn())
+        {
+            const SubcolumnSources::value_type * entry = nullptr;
+            if (subcolumn_sources_)
+                if (auto it = subcolumn_sources_->find(original_column.name); it != subcolumn_sources_->end())
+                    entry = &*it;
+
+            std::optional<size_t> max_prefix_size;
+            if (entry)
+                max_prefix_size = getSubcolumnSourcePrefixSize(entry->second, original_column);
+
+            auto prefix = getSubcolumnPrefixInPart(
+                *data_part_info_for_read,
+                data_part_info_for_read->isProjectionPart() ? nullptr : alter_conversions,
+                original_column,
+                share_nested_offsets_setting,
+                max_prefix_size);
+
+            /// The read task decides for all the readers of the part, and for its patches; a reader without one decides alone.
+            const auto & subcolumn_name = original_column.getSubcolumnName();
+            if (prefix && (subcolumn_sources_ ? entry != nullptr : !prefix->isWholeSubcolumn(subcolumn_name)))
+            {
+                auto options = GetColumnsOptions(GetColumnsOptions::AllPhysical)
+                    .withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::Reader)
+                    .withSubcolumns();
+                source.name = entry ? entry->second : getSubcolumnSourceName(storage_snapshot, options, original_column, *prefix);
+                if (source.name == original_column.getNameInStorage())
+                {
+                    source.type = original_column.getTypeInStorage();
+                    source.rest = subcolumn_name;
+                }
+                else
+                {
+                    source.type = original_column.getTypeInStorage()->getSubcolumnType(prefix->in_table);
+                    source.rest = prefix->rest;
+                }
+                columns_extracted_from_source.insert(original_column.name);
+            }
+            else if (prefix && prefix->in_part != subcolumn_name && column.name == original_column.name
+                     && column.getSubcolumnName() == subcolumn_name)
+            {
+                subcolumn_name_in_part = prefix->in_part;
+            }
+        }
+
+        auto column_and_serialization_in_part = getColumnAndSerializationInPart(column, subcolumn_name_in_part);
         const auto & column_to_read = columns_to_read.emplace_back(std::move(column_and_serialization_in_part.column));
         auto & serialization = column_and_serialization_in_part.serialization;
 
@@ -116,7 +169,7 @@ IMergeTreeReader::IMergeTreeReader(
         const bool dropped = alter_conversions
             && (alter_conversions->isColumnDropped(column_to_read.getNameInStorage(), share_nested_offsets_setting)
                 || alter_conversions->isColumnDropped(column.getNameInStorage(), share_nested_offsets_setting));
-        if (column_and_serialization_in_part.frozen && !dropped)
+        if (column_and_serialization_in_part.frozen && !dropped && source.name.empty())
         {
             /// The subcolumn is taken from one row, so the whole frozen type is never materialized. A marker stands for
             /// `insert(getDefault())`, the value the writer checks before skipping; for `JSON` it differs from
@@ -352,7 +405,8 @@ void IMergeTreeReader::fillMissingColumns(
                 storage_snapshot,
                 frozen_column_names,
                 share_nested,
-                previous_step_columns);
+                previous_step_columns,
+                columns_extracted_from_source);
 
             should_evaluate_missing_defaults
                 = std::any_of(res_columns.begin(), res_columns.end(), [](const auto & column) { return column == nullptr; });
@@ -418,6 +472,7 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         /// Defaults should be executed on full columns to get correct values for subcolumns.
         /// TODO: rewrite with columns interface. It will be possible after changes in ExpressionActions.
 
+        NameSet sources;
         auto it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
@@ -429,6 +484,13 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
                 additional_columns.insert({res_columns[pos], it->type, it->name});
             }
+            else if (isExtractedFromSource(pos))
+            {
+                const auto & source = sources_of_columns[pos];
+                if (full_requested_columns_set.emplace(source.name).second)
+                    full_requested_columns.emplace_back(source.name, source.type);
+                sources.insert(source.name);
+            }
             else
             {
                 /// If column or subcolumn is missed, request full column for correct evaluation of defaults of subcolumns.
@@ -436,6 +498,13 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
                 if (full_requested_columns_set.emplace(name_in_storage).second)
                     full_requested_columns.emplace_back(name_in_storage, it->getTypeInStorage());
             }
+        }
+
+        /// The source was read by this step or an earlier one, its default must not be taken for its value.
+        for (const auto & source : sources)
+        {
+            if (!additional_columns.has(source))
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} to extract a subcolumn from is not read", source);
         }
 
         auto context_copy = createContextForDefaultExpressions();
@@ -459,6 +528,12 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         it = original_requested_columns.begin();
         for (size_t pos = 0; pos < num_columns; ++pos, ++it)
         {
+            if (!res_columns[pos] && isExtractedFromSource(pos))
+            {
+                res_columns[pos] = extractSubcolumnFromSource(additional_columns, *it, sources_of_columns[pos]);
+                continue;
+            }
+
             if (additional_columns.has(it->name))
             {
                 res_columns[pos] = additional_columns.getByName(it->name).column;
@@ -493,6 +568,33 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             + " of type " + part_storage->getDiskType() + ")");
         throw;
     }
+}
+
+ColumnPtr IMergeTreeReader::extractSubcolumnFromSource(
+    const Block & block, const NameAndTypePair & requested_column, const SubcolumnSource & source)
+{
+    /// The whole column: converted to its type in the table if an earlier step did not convert it.
+    if (source.name == requested_column.getNameInStorage())
+    {
+        auto column = tryGetSubcolumnFromBlock(block, requested_column.getTypeInStorage(), requested_column);
+        if (!column)
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot extract subcolumn {} from column {}", requested_column.name, source.name);
+        return column;
+    }
+
+    const auto & source_in_block = block.getByName(source.name);
+    auto column = recursiveRemoveSparse(source_in_block.column->decompress()->convertToFullColumnIfConst());
+    column = castColumn({column, source_in_block.type, source.name}, source.type);
+
+    if (source.rest.empty())
+        return castColumn({column, source.type, source.name}, requested_column.type);
+
+    auto subcolumn_type = source.type->tryGetSubcolumnType(source.rest);
+    auto subcolumn = subcolumn_type ? source.type->tryGetSubcolumn(source.rest, column) : nullptr;
+    if (!subcolumn)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot extract subcolumn {} from column {}", requested_column.name, source.name);
+
+    return castColumn({subcolumn, subcolumn_type, requested_column.name}, requested_column.type);
 }
 
 bool IMergeTreeReader::isSubcolumnOffsetsOfNested(const String & name_in_storage, const NameAndTypePair & required_column) const
@@ -773,10 +875,13 @@ SerializationPtr IMergeTreeReader::tryGetSerializationFromPart(const NameAndType
     return serialization->supportsPooling() ? serialization : nullptr;
 }
 
-IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSerializationInPart(const NameAndTypePair & required_column) const
+IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSerializationInPart(
+    const NameAndTypePair & required_column, const std::optional<String> & subcolumn_name_in_part) const
 {
     std::optional<String> nested_leaf_in_part;
     auto name_pair = getStorageAndSubcolumnNameInPart(required_column, &nested_leaf_in_part);
+    if (subcolumn_name_in_part)
+        name_pair.second = *subcolumn_name_in_part;
     const bool requested_as_nested = isNested(required_column.getTypeInStorage());
     auto column_in_part = tryGetColumnInPart(name_pair.first, name_pair.second, requested_as_nested, nested_leaf_in_part);
 
@@ -800,11 +905,15 @@ IMergeTreeReader::ColumnAndSerializationInPart IMergeTreeReader::getColumnAndSer
         DataTypePtr type_in_part = required_column.getTypeInStorage();
         DataTypePtr requested_type_in_part = required_column.type;
         bool frozen = false;
-        /// A subcolumn the marker type lacks is extracted from the converted parent, see `injectRequiredColumnsRecursively`.
-        if (const auto * missing = infos.getMissingColumnInfo(name_pair.first); missing && !missing->type_name.empty()
-            && !isSubcolumnMissingFromMarkerType(*data_part_info_for_read, name_pair.first, name_pair.second))
+        /// A subcolumn that cannot be read from the marker type is extracted from its source, see `injectRequiredColumnsRecursively`.
+        const auto * missing = infos.getMissingColumnInfo(name_pair.first);
+        DataTypePtr marker_type = missing && !missing->type_name.empty() ? DataTypeFactory::instance().get(missing->type_name) : nullptr;
+        if (marker_type
+            && (name_pair.second.empty() || subcolumn_name_in_part
+                || getConvertibleSubcolumnPrefix(marker_type, required_column.getTypeInStorage(), name_pair.second)
+                       .isWholeSubcolumn(name_pair.second)))
         {
-            type_in_part = DataTypeFactory::instance().get(missing->type_name);
+            type_in_part = marker_type;
             requested_type_in_part = name_pair.second.empty()
                 ? type_in_part
                 : type_in_part->getSubcolumnType(name_pair.second);
@@ -1245,7 +1354,8 @@ MergeTreeReaderPtr createMergeTreeReaderCompact(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback);
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources);
 
 MergeTreeReaderPtr createMergeTreeReaderWide(
     const MergeTreeDataPartInfoForReaderPtr & read_info,
@@ -1260,7 +1370,8 @@ MergeTreeReaderPtr createMergeTreeReaderWide(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback);
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources);
 
 MergeTreeReaderPtr createMergeTreeReader(
     const MergeTreeDataPartInfoForReaderPtr & read_info,
@@ -1275,7 +1386,8 @@ MergeTreeReaderPtr createMergeTreeReader(
     DeserializationPrefixesCache * deserialization_prefixes_cache,
     const MergeTreeReaderSettings & reader_settings,
     const ValueSizeMap & avg_value_size_hints,
-    const ReadBufferFromFileBase::ProfileCallback & profile_callback)
+    const ReadBufferFromFileBase::ProfileCallback & profile_callback,
+    const SubcolumnSourcesPtr & subcolumn_sources)
 {
     if (read_info->isCompactPart())
         return createMergeTreeReaderCompact(
@@ -1291,7 +1403,8 @@ MergeTreeReaderPtr createMergeTreeReader(
             deserialization_prefixes_cache,
             reader_settings,
             avg_value_size_hints,
-            profile_callback);
+            profile_callback,
+            subcolumn_sources);
 
     if (read_info->isWidePart())
         return createMergeTreeReaderWide(
@@ -1307,7 +1420,8 @@ MergeTreeReaderPtr createMergeTreeReader(
             deserialization_prefixes_cache,
             reader_settings,
             avg_value_size_hints,
-            profile_callback);
+            profile_callback,
+            subcolumn_sources);
 
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown part type");
 }

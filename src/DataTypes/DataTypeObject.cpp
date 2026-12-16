@@ -4,6 +4,8 @@
 #include <DataTypes/DataTypeObject.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/NestedUtils.h>
@@ -70,6 +72,27 @@ namespace ErrorCodes
 String DataTypeObject::getCombinedSubcolumnName(const String & key)
 {
     return String(1, COMBINED_SUBCOLUMN_PREFIX) + backQuote(key);
+}
+
+std::optional<String> DataTypeObject::tryGetPrefixedSubcolumn(std::string_view subcolumn_name, char prefix)
+{
+    if (subcolumn_name.size() < 2 || subcolumn_name[0] != prefix || subcolumn_name[1] != '`')
+        return std::nullopt;
+
+    ReadBufferFromMemory buf(subcolumn_name.substr(1));
+    String path;
+    /// Try to read back-quoted first path element.
+    if (!tryReadBackQuotedString(path, buf))
+        return std::nullopt;
+
+    /// Add remaining path elements if any.
+    return path + String(buf.position(), buf.available());
+}
+
+bool DataTypeObject::canParseObjectValue(const DataTypePtr & type)
+{
+    auto id = removeNullable(removeLowCardinality(type))->getTypeId();
+    return id == TypeIndex::Object || id == TypeIndex::Map || id == TypeIndex::Tuple;
 }
 
 DataTypeObject::DataTypeObject(
@@ -496,25 +519,6 @@ PathAndSubcolumn splitPathAndDynamicTypeSubcolumn(std::string_view subcolumn_nam
     return {String(subcolumn_name.substr(0, pos)), std::move(type_hint), std::move(remaining)};
 }
 
-/// Prefixed subcolumn in JSON path always looks like "<prefix>`some`.path.path"
-/// (e.g. "^`some`.path" for sub-object, "@`some`.path" for combined).
-/// We back-quote the first path element after the prefix so we can distinguish
-/// prefixed subcolumns from regular path elements like "^path" or "$path".
-std::optional<String> tryGetPrefixedSubcolumn(std::string_view subcolumn_name, char prefix)
-{
-    if (subcolumn_name.size() < 2 || subcolumn_name[0] != prefix || subcolumn_name[1] != '`')
-        return std::nullopt;
-
-    ReadBufferFromMemory buf(subcolumn_name.substr(1));
-    String path;
-    /// Try to read back-quoted first path element.
-    if (!tryReadBackQuotedString(path, buf))
-        return std::nullopt;
-
-    /// Add remaining path elements if any.
-    return path + String(buf.position(), buf.available());
-}
-
 /// Extracts the literal (Dynamic) column for the given path from a ColumnObject.
 /// Checks typed paths first, then dynamic paths, then falls back to shared data.
 ColumnPtr extractLiteralColumn(const ColumnObject & object_column, const String & path, size_t max_dynamic_types)
@@ -728,6 +732,45 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::getKnownDynamicSubcolu
     return resolveSubcolumn(subcolumn_name, data, initial_array_level, /*throw_if_null=*/ false, /*allow_dynamic_subcolumns=*/ false);
 }
 
+DataTypeObject::TypedPathsMap::const_iterator DataTypeObject::findTypedPathPrefix(
+    const String & path,
+    std::string_view subcolumn_name,
+    const std::function<bool(const TypedPathsMap::value_type &, String)> & accepts_rest) const
+{
+    for (auto [typed_path, _] : Nested::getAllColumnAndSubcolumnPairs(path) | std::views::reverse)
+    {
+        auto candidate = typed_paths.find(typed_path);
+        if (candidate != typed_paths.end() && accepts_rest(*candidate, String(subcolumn_name.substr(typed_path.size() + 1))))
+            return candidate;
+    }
+    return typed_paths.end();
+}
+
+DataTypeObject::SubcolumnPath DataTypeObject::getSubcolumnPath(std::string_view subcolumn_name) const
+{
+    auto split = splitPathAndDynamicTypeSubcolumn(subcolumn_name, getTypeOfNestedObjects()->getName());
+    if (auto it = typed_paths.find(split.path); it != typed_paths.end())
+    {
+        if (split.type_hint.empty())
+            return {split.path, true, {}};
+        bool redundant_hint = removeJSONTypeParameters(split.type_hint) == removeJSONTypeParameters(it->second->getName());
+        return {split.path, true, redundant_hint ? split.remaining : split.fullSubcolumn()};
+    }
+
+    String rest;
+    auto candidate = findTypedPathPrefix(split.path, subcolumn_name, [&](const TypedPathsMap::value_type & typed_path, String candidate_subcolumn)
+    {
+        if (!typed_path.second->tryGetSubcolumnType(candidate_subcolumn))
+            return false;
+        rest = std::move(candidate_subcolumn);
+        return true;
+    });
+
+    if (candidate != typed_paths.end())
+        return {candidate->first, true, std::move(rest)};
+    return {split.path, false, {}};
+}
+
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
     std::string_view subcolumn_name,
     const SubstreamData & data,
@@ -772,24 +815,23 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeObject::resolveSubcolumn(
         /// The whole name is the path for a dynamic path, whose subcolumns always carry a hint, but under a typed
         /// path the name is the path followed by its subcolumn, hint included. Take the longest typed path prefix
         /// whose remainder is a subcolumn of its type; a name no typed path resolves stays a dynamic path.
-        for (auto [typed_path, _] : Nested::getAllColumnAndSubcolumnPairs(split.path) | std::views::reverse)
+        auto candidate = findTypedPathPrefix(split.path, subcolumn_name, [&](const TypedPathsMap::value_type & typed_path, String candidate_subcolumn)
         {
-            auto candidate = typed_paths.find(typed_path);
-            if (candidate == typed_paths.end())
-                continue;
-
-            String candidate_subcolumn(subcolumn_name.substr(typed_path.size() + 1));
-            auto candidate_data = SubstreamData(typed_paths_serializations.at(candidate->first)).withType(candidate->second);
+            auto candidate_data = SubstreamData(typed_paths_serializations.at(typed_path.first)).withType(typed_path.second);
             if (data.column)
-                candidate_data.column = extractLiteralColumn(assert_cast<const ColumnObject &>(*data.column), candidate->first, max_dynamic_types);
+                candidate_data.column = extractLiteralColumn(assert_cast<const ColumnObject &>(*data.column), typed_path.first, max_dynamic_types);
             nested_info = IDataType::getSubcolumnInfo(candidate_subcolumn, candidate_data, initial_array_level, false, allow_dynamic_subcolumns);
             if (!nested_info)
-                continue;
+                return false;
 
+            path_subcolumn = std::move(candidate_subcolumn);
+            return true;
+        });
+
+        if (candidate != typed_paths.end())
+        {
             typed_it = candidate;
             path = candidate->first;
-            path_subcolumn = std::move(candidate_subcolumn);
-            break;
         }
     }
 

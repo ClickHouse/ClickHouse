@@ -2144,6 +2144,18 @@ static std::optional<size_t> estimateReadBytes(
                 continue;
             }
 
+            /// A subcolumn of a part with another type of its column may be extracted from a prefix or the whole column
+            /// (see `getConvertibleSubcolumnPrefix`), whose size is not the one of the subcolumn.
+            if (col->isSubcolumn())
+            {
+                const auto col_in_storage = storage_snapshot->tryGetColumn(storage_options, col_name);
+                const auto parent_in_part = data_part.getColumnsDescription().tryGetPhysical(col->getNameInStorage());
+                if (col_in_storage && col_in_storage->isSubcolumn() && parent_in_part
+                    && !getConvertibleSubcolumnPrefix(parent_in_part->type, col_in_storage->getTypeInStorage(), col_in_storage->getSubcolumnName())
+                            .isWholeSubcolumn(col_in_storage->getSubcolumnName()))
+                    return std::nullopt;
+            }
+
             /// Per-column sizes are stored for the whole part, so they can only be scaled down for a
             /// partial read when the size really is proportional to the number of rows.
             if (selected_rows < data_part.rows_count && !canScaleSizeBySelectedRows(*col->type))

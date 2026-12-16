@@ -111,6 +111,8 @@ private:
     /// For every reader, the names of the columns produced by the previous steps of the chain.
     /// They don't change between blocks, so they are collected once.
     std::vector<NameSet> previous_steps_columns;
+    /// The subcolumns that the readers extract from their sources instead of reading them, see `IMergeTreeReader`.
+    NameSet columns_extracted_from_source;
 
     /// The last reader that may evaluate defaults of columns missing in the part, 0 if none.
     /// Only the steps before it keep the columns they project out.

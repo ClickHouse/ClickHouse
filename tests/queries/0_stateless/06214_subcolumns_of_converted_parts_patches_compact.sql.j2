@@ -1,0 +1,86 @@
+-- Tags: long
+-- long: many statements, over the time limit of the flaky check under sanitizers.
+
+-- The same as 06210_subcolumns_of_converted_parts with a patch part (of another column, and of the column itself) in Compact parts.
+
+SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0;
+SET allow_experimental_nullable_tuple_type = 1, allow_suspicious_low_cardinality_types = 1, enable_lightweight_update = 1;
+
+{% set cases = [
+    ('c1', 'LowCardinality(String)', 'String', ["'a'", "'bb'", "''"], ['length(@)'], 'length(@) = 2'),
+    ('c2', 'Nullable(String)', "String DEFAULT 'abc'", ['NULL', "'bb'", "''"], ['@', 'length(@)'], 'length(@) = 3'),
+    ('c3', 'Map(String, UInt8)', 'Map(String, String)', ['{}', "{'k': 5}", "{'j': 1}"], ['@.key_k', "@['k']"], "@.key_k = ''"),
+    ('d1', 'Tuple(a UInt32)', 'Tuple(a String)', ['tuple(7)', 'tuple(77)', 'tuple(0)'], ['length(@.a)'], 'length(@.a) = 2'),
+    ('d2', 'Tuple(x UInt32)', 'Tuple(y UInt32)', ['tuple(7)', 'tuple(77)', 'tuple(0)'], ['@.y'], '@.y = 77'),
+    ('n2', 'Tuple(a UInt32)', 'Tuple(a UInt32, b String)', ['tuple(7)', 'tuple(77)', 'tuple(0)'], ['@.b', '@.a', 'length(@.b)'], "@.b = ''"),
+    ('n3', 'UInt32', 'Nullable(UInt32)', ['0', '77', '5'], ['@.null'], '@.null = 0'),
+    ('n4', 'LowCardinality(Nullable(String))', "String DEFAULT 'abc'", ['NULL', "'bb'", "''"], ['length(@)', '@'], 'length(@) = 3'),
+    ('n5', 'Map(String, UInt8)', 'Map(String, Nullable(UInt8))', ['{}', "{'k': 5}", "{'j': 1}"], ['@.key_k', "@['k']"], '@.key_k IS NULL'),
+    ('n6', 'Variant(UInt64, String)', 'Variant(UInt64, String, Array(UInt8))', ['5::UInt64', "'bb'", 'NULL'], ['@.String', '@.UInt64'], '@.UInt64 = 5'),
+    ('n7', 'Dynamic', 'Dynamic(max_types = 1)', ['5::UInt64', "'bb'", '[1]::Array(UInt8)'], ['@.String', '@.UInt64', '@.`Array(UInt8)`.size0'], "@.String = 'bb'"),
+    ('n8', 'Array(Tuple(x UInt32))', 'Array(Tuple(y UInt32))', ['[tuple(7)]', '[tuple(77)]', '[]'], ['@.y'], 'has(@.y, 77)'),
+    ('n11', 'Tuple(a LowCardinality(String))', 'Tuple(a String)', ["tuple('a')", "tuple('bb')", "tuple('')"], ['length(@.a)'], 'length(@.a) = 2'),
+    ('n12', 'Variant(String)', 'String', ["'a'", "'bb'", 'NULL'], ['length(@)'], 'length(@) = 2'),
+    ('n20', 'Nullable(Tuple(a UInt32))', 'Tuple(a UInt32) DEFAULT tuple(9)', ['NULL', 'tuple(77)', 'tuple(0)'], ['@.a'], '@.a = 9'),
+    ('n23', 'String', 'Dynamic', ["'a'", "'bb'", "''"], ['@.String', 'length(@.String)'], "@.String = 'bb'"),
+    ('n24', 'Array(UInt32)', 'Array(Nullable(UInt32))', ['[0, 1]', '[77]', '[]'], ['@.null', '@.size0'], 'has(@.null, 0)'),
+    ('n27', 'Array(Tuple(a UInt32))', 'Array(Tuple(a UInt32, b String))', ['[tuple(7)]', '[tuple(77), tuple(78)]', '[]'], ['@.b', '@.a', 'length(@.b)'], 'length(@.b) = 2'),
+    ('n28', 'Map(String, UInt8)', 'Map(String, UInt16)', ['{}', "{'k': 5}", "{'j': 1}"], ['@.key_k'], '@.key_k = 0'),
+    ('n29', 'Array(LowCardinality(String))', 'Array(String)', ["['a']", "['bb', 'c']", '[]'], ['@.size0', 'length(@)'], 'length(@) = 2'),
+    ('n30', 'Tuple(a UInt32, b UInt32)', 'Tuple(b UInt32, c UInt32)', ['tuple(1, 2)', 'tuple(3, 4)', 'tuple(0, 0)'], ['@.b', '@.c'], '@.b = 4'),
+] %}
+
+{% macro q(label, name, before, after, select, prewhere) -%}
+SELECT '{{ label }} {{ name }}', a, if(b = a, 'OK', concat('DIFF ', b))
+FROM (SELECT toString(groupArray(tuple(*))) AS b FROM (SELECT {{ select }} FROM {{ before }} {% if prewhere %}PREWHERE {{ prewhere }} {% endif %}ORDER BY id)),
+     (SELECT toString(groupArray(tuple(*))) AS a FROM (SELECT {{ select }} FROM {{ after }} {% if prewhere %}PREWHERE {{ prewhere }} {% endif %}ORDER BY id));
+{% endmacro %}
+
+{#- The same data in two tables: `before` keeps its part of the old type, the part of `after` is rewritten to the table's type. -#}
+{% macro setup(t, kind_settings, variant, side, columns) -%}
+DROP TABLE IF EXISTS {{ t }};
+CREATE TABLE {{ t }} (id UInt8, k UInt8 DEFAULT 0{% for c in columns %}, x_{{ c[0] }} {{ c[1] }}{% endfor %})
+ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1{% if variant == 'omit' %}, serialization_info_version = 'with_missing_columns', skip_empty_columns_on_insert = 1{% endif %};
+{% if side == 'before' %}SYSTEM STOP MERGES {{ t }};{% endif %}
+{% if variant == 'omit' %}INSERT INTO {{ t }} (id) VALUES (11), (12);{% endif %}
+INSERT INTO {{ t }} (id{% for c in columns %}, x_{{ c[0] }}{% endfor %}) VALUES {% for i in range(3) %}{% if i %}, {% endif %}({{ i + 1 }}{% for c in columns %}, {{ c[3][i] }}{% endfor %}){% endfor %};
+ALTER TABLE {{ t }} {% for c in columns %}{% if not loop.first %}, {% endif %}MODIFY COLUMN x_{{ c[0] }} {{ c[2] }}{% endfor %} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+{% if variant == 'patch' %}UPDATE {{ t }} SET k = 1 WHERE id = 1;{% endif %}
+{% if variant == 'patchx' %}UPDATE {{ t }} SET {% for c in columns %}{% if not loop.first %}, {% endif %}x_{{ c[0] }} = x_{{ c[0] }}{% endfor %} WHERE id = 2;{% endif %}
+{% if side == 'after' %}OPTIMIZE TABLE {{ t }} FINAL;{% endif %}
+{%- endmacro %}
+
+{#- Both tables are expected to keep their part types: the old ones in `before`, the table's in `after`. -#}
+{% macro check_parts(label, before, after) -%}
+SELECT '{{ label }} stale parts', countIf(p.table = '{{ before }}') > 0, countIf(p.table = '{{ after }}')
+FROM system.parts_columns AS p INNER JOIN system.columns AS c ON p.database = c.database AND p.table = c.table AND p.column = c.name
+WHERE p.database = currentDatabase() AND p.active AND p.table IN ('{{ before }}', '{{ after }}') AND p.column LIKE 'x\\_%' AND p.type != c.type
+    AND NOT startsWith(p.name, 'patch');
+{%- endmacro %}
+
+{% macro queries(label, c, before, after) -%}
+{% set x = 'x_' ~ c[0] %}
+{% for e in c[4] %}{{ q(label ~ ' ' ~ c[0], 'e' ~ loop.index0, before, after, 'id, ' ~ e.replace('@', x) ~ ' AS v', '') }}{% endfor %}
+{{ q(label ~ ' ' ~ c[0], 'pw', before, after, 'id', c[5].replace('@', x)) }}
+{% for e in c[4] %}{{ q(label ~ ' ' ~ c[0], 'pwx' ~ loop.index0, before, after, 'id, ' ~ e.replace('@', x) ~ ' AS v', 'length(toString(' ~ x ~ ')) >= 0') }}{% endfor %}
+{{ q(label ~ ' ' ~ c[0], 'pwsub', before, after, 'id, toString(' ~ x ~ ') AS v', c[5].replace('@', x)) }}
+{%- endmacro %}
+
+{% set kinds = [('c', "min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000")] %}
+
+{% for kind, kind_settings in kinds %}
+{#- Patch parts are applied with one pending `MODIFY COLUMN` only: a table per column. -#}
+{% for variant in ['patch', 'patchx'] %}
+{% set label = kind ~ ' ' ~ variant %}
+{% for c in cases %}
+{{ setup('t_before', kind_settings, variant, 'before', [c]) }}
+{{ setup('t_after', kind_settings, variant, 'after', [c]) }}
+{{ check_parts(label ~ ' ' ~ c[0], 't_before', 't_after') }}
+{{ queries(label, c, 't_before', 't_after') }}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+
+DROP TABLE t_before;
+DROP TABLE t_after;

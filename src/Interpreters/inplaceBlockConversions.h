@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/Names.h>
+#include <DataTypes/IDataType_fwd.h>
 #include <Interpreters/Context_fwd.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Common/COW.h>
@@ -8,6 +9,8 @@
 
 #include <functional>
 #include <memory>
+#include <optional>
+#include <string_view>
 
 namespace DB
 {
@@ -48,6 +51,31 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     bool save_unneeded_columns = true,
     bool null_as_default = false);
 
+/// Whether the conversion of a column from `type_from` to `type_to` replaces its NULL values with the default.
+bool conversionReplacesNullsWithDefault(const DataTypePtr & type_from, const DataTypePtr & type_to);
+
+/// The longest prefix of a subcolumn of a column of type `type_in_table`, stored as `type_in_part`, that can be read from the
+/// part and converted to its type in the table with `CAST` on its own: the subcolumn then has the value it has in the whole
+/// column converted by `performRequiredConversions`. The rest of the subcolumn is extracted from the converted prefix.
+struct ConvertibleSubcolumnPrefix
+{
+    /// The prefix of the subcolumn name in the table. Empty: the whole column is read and converted.
+    String in_table;
+    /// The same prefix in the part; it differs for a `Tuple` element matched by position.
+    String in_part;
+    /// The subcolumn of the prefix. Empty: the prefix is the requested subcolumn.
+    String rest;
+
+    bool isWholeSubcolumn(std::string_view subcolumn_name) const { return in_table == subcolumn_name; }
+};
+
+/// `max_prefix_size` limits the prefix to one not longer than it, to read the subcolumn of all parts from the same prefix.
+ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
+    const DataTypePtr & type_in_part,
+    const DataTypePtr & type_in_table,
+    std::string_view subcolumn_name,
+    std::optional<size_t> max_prefix_size = {});
+
 /// Tries to convert columns in block to required_columns
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context,
     const ColumnDefaults & column_defaults, bool forbid_default_defaults = false);
@@ -73,7 +101,8 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns = {},
     bool share_nested_offsets = true,
-    const NameSet & additional_available_columns = {});
+    const NameSet & additional_available_columns = {},
+    const NameSet & columns_extracted_from_source = {});
 
 /// Whether `fillMissingColumns` may leave `column` unfilled for `evaluateMissingDefaults`.
 bool mayLeaveColumnToMissingDefaults(const StorageSnapshotPtr & storage_snapshot, const NameAndTypePair & column);

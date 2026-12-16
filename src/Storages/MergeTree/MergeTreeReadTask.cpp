@@ -211,7 +211,8 @@ MergeTreeReadTask::Readers MergeTreeReadTask::createReaders(
             is_prewhere ? nullptr : read_info->deserialization_prefixes_cache.get(),
             extras.reader_settings,
             extras.value_size_map,
-            extras.profile_callback);
+            extras.profile_callback,
+            read_info->task_columns.subcolumn_sources);
     };
 
     new_readers.main = create_reader(read_info->task_columns.columns, false);

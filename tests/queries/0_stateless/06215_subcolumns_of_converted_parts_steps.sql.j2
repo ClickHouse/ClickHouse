@@ -1,0 +1,97 @@
+-- Tags: long
+-- long: many statements, over the time limit of the flaky check under sanitizers.
+
+-- Subcolumns of parts with another type of the column, read by a reader chain with steps before `PREWHERE`: a pending
+-- on-fly mutation, followed by a patch part of a newer version, and the fallback of a text index. Compared with the same
+-- reads of a table whose parts were rewritten.
+
+SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0;
+SET enable_lightweight_update = 1, apply_mutations_on_fly = 1;
+
+{% set cases = [
+    ('c1', 'LowCardinality(String)', 'String', ["'a'", "'bb'", "''"], ['length(@)'], 'length(@) = 2', "'zzz'", 0),
+    ('c2', 'Nullable(String)', "String DEFAULT 'abc'", ['NULL', "'bb'", "''"], ['@', 'length(@)'], 'length(@) = 3', "'zzzz'", 0),
+    ('d1', 'Tuple(a UInt32)', 'Tuple(a String)', ['tuple(7)', 'tuple(77)', 'tuple(0)'], ['length(@.a)'], 'length(@.a) = 2', "tuple('zzz')", 0),
+    ('n3', 'UInt32', 'Nullable(UInt32)', ['0', '77', '5'], ['@.null'], '@.null = 0', 'NULL', 0),
+    ('c4', 'JSON', 'JSON(a Array(UInt32), n Nullable(UInt32), m Map(String, UInt32))',
+        ["'{\"a\": [1, 2, 3], \"m\": {\"k1\": 1}, \"k\": 5}'", "'{\"a\": [4], \"n\": 5}'", "'{}'"],
+        ['@.a.size0', '@.n.null', '@.m', '@.k'], '@.a.size0 = 3', "'{\"a\": [9, 9], \"n\": 1}'", 1),
+    ('n17', 'JSON', 'JSON(n Nullable(UInt32), a UInt32)', ["'{\"a\": 7}'", "'{\"n\": 5, \"a\": \"8\"}'", "'{}'"],
+        ['@.n', '@.n.null', '@.a'], '@.n.null = 0', "'{\"n\": 6}'", 1),
+] %}
+
+{% macro q(label, name, before, after, select, prewhere) -%}
+SELECT '{{ label }} {{ name }}', a, if(b = a, 'OK', concat('DIFF ', b))
+FROM (SELECT toString(groupArray(tuple(*))) AS b FROM (SELECT {{ select }} FROM {{ before }} {% if prewhere %}PREWHERE {{ prewhere }} {% endif %}ORDER BY id)),
+     (SELECT toString(groupArray(tuple(*))) AS a FROM (SELECT {{ select }} FROM {{ after }} {% if prewhere %}PREWHERE {{ prewhere }} {% endif %}ORDER BY id));
+{% endmacro %}
+
+{% macro queries(label, c, before, after) -%}
+{% set x = 'x_' ~ c[0] %}
+{% for e in c[4] %}{{ q(label ~ ' ' ~ c[0], 'e' ~ loop.index0, before, after, 'id, ' ~ e.replace('@', x) ~ ' AS v', '') }}{% endfor %}
+{{ q(label ~ ' ' ~ c[0], 'pw', before, after, 'id', c[5].replace('@', x)) }}
+{% for e in c[4] %}{{ q(label ~ ' ' ~ c[0], 'pwx' ~ loop.index0, before, after, 'id, ' ~ e.replace('@', x) ~ ' AS v', 'length(toString(' ~ x ~ ')) >= 0') }}{% endfor %}
+{{ q(label ~ ' ' ~ c[0], 'pwsub', before, after, 'id, toString(' ~ x ~ ') AS v', c[5].replace('@', x)) }}
+{%- endmacro %}
+
+{% set kinds = [('w', "min_bytes_for_wide_part = 0"), ('c', "min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000")] %}
+
+{% for kind, kind_settings in kinds %}
+{% for c in cases %}
+{% for variant in ['onfly', 'onfly_patch'] %}
+{% set x = 'x_' ~ c[0] %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt8, k UInt8 DEFAULT 0, {{ x }} {{ c[1] }}) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1;
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} (id, {{ x }}) VALUES (1, {{ c[3][0] }}), (2, {{ c[3][1] }}), (3, {{ c[3][2] }});
+ALTER TABLE t_{{ side }} MODIFY COLUMN {{ x }} {{ c[2] }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }}, enable_json_lazy_type_hints = {{ c[7] }};
+ALTER TABLE t_{{ side }} UPDATE k = 1 WHERE {{ c[5].replace('@', x) }} SETTINGS mutations_sync = {{ 2 if side == 'after' else 0 }};
+{% if variant == 'onfly_patch' %}UPDATE t_{{ side }} SET {{ x }} = {{ c[6] }} WHERE id = 2;{% endif %}
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' ' ~ variant %}
+{{ queries(label, c, 't_before', 't_after') }}
+{{ q(label ~ ' ' ~ c[0], 'k', 't_before', 't_after', 'id, k', '') }}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+
+DROP TABLE t_before;
+DROP TABLE t_after;
+
+-- The fallback of a text index reads the column of the index like a read step: a lazy type hint, and a subcolumn extracted from
+-- the whole column of a part with a pending `MODIFY COLUMN`.
+SET allow_experimental_nullable_tuple_type = 1;
+
+DROP TABLE IF EXISTS t_text_index_hint;
+DROP TABLE IF EXISTS t_text_index_tuple;
+
+CREATE TABLE t_text_index_hint (id UInt64, doc JSON(a String)) ENGINE = MergeTree PARTITION BY id < 1000 ORDER BY id;
+INSERT INTO t_text_index_hint SELECT number, if(number < 100, '{"a" : "actor003"}', '{"a" : "actor004"}') FROM numbers(200);
+ALTER TABLE t_text_index_hint MODIFY COLUMN doc JSON(a FixedString(8)) SETTINGS enable_json_lazy_type_hints = 1;
+ALTER TABLE t_text_index_hint ADD INDEX idx doc.a TYPE text(tokenizer = array) GRANULARITY 100000000;
+INSERT INTO t_text_index_hint VALUES (1000, '{"a" : "actor003"}');
+ALTER TABLE t_text_index_hint MATERIALIZE INDEX idx SETTINGS mutations_sync = 2;
+
+CREATE TABLE t_text_index_tuple (id UInt64, t Nullable(Tuple(a String))) ENGINE = MergeTree PARTITION BY id < 1000 ORDER BY id;
+SYSTEM STOP MERGES t_text_index_tuple;
+INSERT INTO t_text_index_tuple SELECT number, if(number < 50, NULL, tuple(if(number < 100, 'actor003', 'actor004'))) FROM numbers(200);
+ALTER TABLE t_text_index_tuple MODIFY COLUMN t Tuple(a String) DEFAULT tuple('actor003x');
+ALTER TABLE t_text_index_tuple ADD INDEX idx t.a TYPE text(tokenizer = array) GRANULARITY 100000000;
+INSERT INTO t_text_index_tuple VALUES (1000, tuple('actor003'));
+
+SELECT 'text index hint', count(), sum(id) FROM t_text_index_hint WHERE doc.a LIKE '%actor003%'
+SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1,
+    use_text_index_like_evaluation_by_dictionary_scan = 1, text_index_like_min_pattern_length = 1, text_index_like_max_postings_to_read = 0;
+SELECT 'text index hint', count(), sum(id) FROM t_text_index_hint WHERE doc.a LIKE '%actor003%' SETTINGS use_skip_indexes = 0;
+SELECT 'text index tuple', count(), sum(id) FROM t_text_index_tuple WHERE t.a LIKE '%actor003%'
+SETTINGS use_skip_indexes = 1, use_skip_indexes_on_data_read = 1, query_plan_direct_read_from_text_index = 1, query_plan_text_index_add_hint = 1,
+    use_text_index_like_evaluation_by_dictionary_scan = 1, text_index_like_min_pattern_length = 1, text_index_like_max_postings_to_read = 0;
+SYSTEM START MERGES t_text_index_tuple;
+OPTIMIZE TABLE t_text_index_tuple FINAL;
+SELECT 'text index tuple', count(), sum(id) FROM t_text_index_tuple WHERE t.a LIKE '%actor003%' SETTINGS use_skip_indexes = 0;
+
+DROP TABLE t_text_index_hint;
+DROP TABLE t_text_index_tuple;

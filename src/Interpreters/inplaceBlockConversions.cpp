@@ -42,11 +42,14 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/NestedUtils.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
+#include <Functions/CastOverloadResolver.h>
 #include <Functions/FunctionFactory.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Storages/StorageDummy.h>
 #include <Common/checkStackSize.h>
+#include <Common/re2.h>
+#include <Common/typeid_cast.h>
 #include <Common/quoteString.h>
 
 #include <Planner/CollectTableExpressionData.h>
@@ -621,7 +624,7 @@ ASTPtr convertRequiredExpressions(Block & block, const NamesAndTypesList & requi
 
         /// Converting a column from nullable to non-nullable may cause 'Cannot convert column' error when NULL values exist.
         /// Users should specify DEFAULT expression in ALTER MODIFY COLUMN statement to replace NULL values.
-        if (isNullableOrLowCardinalityNullable(column_in_block.type) && !isNullableOrLowCardinalityNullable(required_column.type))
+        if (conversionReplacesNullsWithDefault(column_in_block.type, required_column.type))
         {
             /// Before executing ALTER we explicitly check that user provided DEFAULT value to make it a conscious decision.
             /// However, we may still need to use type's default value in some cases
@@ -727,6 +730,337 @@ std::optional<ActionsDAG> createExpressionsAnalyzer(
 
     return actions;
 }
+}
+
+bool conversionReplacesNullsWithDefault(const DataTypePtr & type_from, const DataTypePtr & type_to)
+{
+    return isNullableOrLowCardinalityNullable(type_from) && !isNullableOrLowCardinalityNullable(type_to);
+}
+
+namespace
+{
+
+bool isPathUnder(std::string_view path, std::string_view prefix)
+{
+    return path.size() > prefix.size() && path.starts_with(prefix) && path[prefix.size()] == '.';
+}
+
+/// A component of `name` that is one of `names` (the longest one), followed by the end of the name or a dot.
+std::optional<size_t> findLongestComponent(std::string_view name, const Strings & names)
+{
+    std::optional<size_t> result;
+    for (size_t i = 0; i < names.size(); ++i)
+    {
+        const auto & component = names[i];
+        if ((name == component || isPathUnder(name, component)) && (!result || component.size() > names[*result].size()))
+            result = i;
+    }
+    return result;
+}
+
+bool canHoldJSONObject(const DataTypePtr & type)
+{
+    auto nested = removeNullable(removeLowCardinality(type));
+    if (DataTypeObject::canParseObjectValue(nested) || nested->getTypeId() == TypeIndex::Dynamic)
+        return true;
+    if (const auto * variant = typeid_cast<const DataTypeVariant *>(nested.get()))
+        return std::ranges::any_of(variant->getVariants(), canHoldJSONObject);
+    return false;
+}
+
+/// Whether the types have the same typed paths under `prefix` (and `prefix` itself if `with_prefix`).
+bool haveSameTypedPathsUnder(const DataTypeObject & lhs, const DataTypeObject & rhs, std::string_view prefix, bool with_prefix)
+{
+    auto is_subset = [&](const DataTypeObject & from, const DataTypeObject & to)
+    {
+        for (const auto & [path, type] : from.getTypedPaths())
+        {
+            if (!isPathUnder(path, prefix) && !(with_prefix && path == prefix))
+                continue;
+            auto it = to.getTypedPaths().find(path);
+            if (it == to.getTypedPaths().end() || !it->second->equals(*type))
+                return false;
+        }
+        return true;
+    };
+    return is_subset(lhs, rhs) && is_subset(rhs, lhs);
+}
+
+/// Whether a typed path of `type` is `path`, is under it, or `path` is under it.
+bool hasTypedPathOverlapping(const DataTypeObject & type, std::string_view path)
+{
+    return std::ranges::any_of(type.getTypedPaths(), [&](const auto & typed_path)
+    {
+        return typed_path.first == path || isPathUnder(path, typed_path.first) || isPathUnder(typed_path.first, path);
+    });
+}
+
+/// Whether a `SKIP REGEXP` of `type` removes `path` under any match mode: `CAST` tests the root path and every ancestor of the path.
+bool canBeSkippedByRegexp(const DataTypeObject & type, std::string_view path)
+{
+    for (const auto & regexp_string : type.getPathRegexpsToSkip())
+    {
+        re2::RE2 regexp(regexp_string);
+        if (!regexp.ok())
+            return true;
+
+        /// A full match is a partial match as well.
+        auto matches = [&](std::string_view prefix) { return RE2::PartialMatch(re2::StringPiece(prefix.data(), prefix.size()), regexp); };
+        if (matches({}))
+            return true;
+
+        for (size_t pos = 0;;)
+        {
+            size_t dot = path.find('.', pos);
+            if (matches(path.substr(0, dot)))
+                return true;
+            if (dot == std::string_view::npos)
+                break;
+            pos = dot + 1;
+        }
+    }
+    return false;
+}
+
+}
+
+ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
+    const DataTypePtr & type_in_part,
+    const DataTypePtr & type_in_table,
+    std::string_view subcolumn_name,
+    std::optional<size_t> max_prefix_size)
+{
+    /// A prefix of the name that is read from the part and converted: its size in the name in the table, the name in the part,
+    /// and the subcolumn extracted after it when it is not the rest of the name.
+    struct Boundary
+    {
+        size_t size = 0;
+        String in_part;
+        std::optional<String> rest;
+    };
+
+    std::vector<Boundary> boundaries{Boundary{}};
+    /// The boundary from which the rest of the name is read as it is: the types are equal there, or the rest is readable as is.
+    std::optional<Boundary> accepted;
+
+    DataTypePtr part = type_in_part;
+    DataTypePtr table = type_in_table;
+    size_t array_level = 0;
+
+    auto rest_of_name = [&](size_t size)
+    {
+        if (size == 0)
+            return subcolumn_name;
+        if (size >= subcolumn_name.size())
+            return std::string_view{};
+        return subcolumn_name.substr(size + 1);
+    };
+
+    auto join = [](const String & prefix, std::string_view component)
+    {
+        return prefix.empty() ? String(component) : prefix + "." + String(component);
+    };
+
+    auto consume = [&](size_t component_size, std::string_view component_in_part, DataTypePtr new_part, DataTypePtr new_table, std::optional<String> rest = {})
+    {
+        const auto & last = boundaries.back();
+        size_t size = last.size == 0 ? component_size : last.size + 1 + component_size;
+        boundaries.push_back(Boundary{size, join(last.in_part, component_in_part), std::move(rest)});
+        part = std::move(new_part);
+        table = std::move(new_table);
+        array_level = 0;
+    };
+
+    while (true)
+    {
+        const auto & current = boundaries.back();
+        auto rest = rest_of_name(current.size);
+
+        if (rest.empty() || part->equals(*table))
+        {
+            accepted = current;
+            break;
+        }
+
+        if (const auto * part_array = typeid_cast<const DataTypeArray *>(part.get()))
+        {
+            const auto * table_array = typeid_cast<const DataTypeArray *>(table.get());
+            if (!table_array)
+                break;
+            if (rest == "size" + std::to_string(array_level))
+            {
+                accepted = current;
+                break;
+            }
+            part = part_array->getNestedType();
+            table = table_array->getNestedType();
+            ++array_level;
+            continue;
+        }
+
+        if (const auto * part_nullable = typeid_cast<const DataTypeNullable *>(part.get()))
+        {
+            const auto * table_nullable = typeid_cast<const DataTypeNullable *>(table.get());
+            if (!table_nullable)
+                break;
+            if (rest == "null")
+            {
+                accepted = current;
+                break;
+            }
+            part = part_nullable->getNestedType();
+            table = table_nullable->getNestedType();
+            continue;
+        }
+
+        if (const auto * part_tuple = typeid_cast<const DataTypeTuple *>(part.get()))
+        {
+            const auto * table_tuple = typeid_cast<const DataTypeTuple *>(table.get());
+            if (!table_tuple)
+                break;
+            auto element = findLongestComponent(rest, table_tuple->getElementNames());
+            if (!element)
+                break;
+            auto positions = tryGetTupleCastElementPositions(*part_tuple, *table_tuple);
+            if (!positions || !(*positions)[*element])
+                break;
+            size_t part_element = *(*positions)[*element];
+            consume(
+                table_tuple->getElementNames()[*element].size(),
+                part_tuple->getElementNames()[part_element],
+                part_tuple->getElement(part_element),
+                table_tuple->getElement(*element));
+            continue;
+        }
+
+        if (const auto * part_map = typeid_cast<const DataTypeMap *>(part.get()))
+        {
+            const auto * table_map = typeid_cast<const DataTypeMap *>(table.get());
+            if (!table_map || !part_map->getKeyType()->equals(*table_map->getKeyType()))
+                break;
+            /// The keys, the values and the sizes are the elements of the nested `Array(Tuple(keys, values))`; a key subcolumn is
+            /// not one of them, so it is extracted from the whole column.
+            part = part_map->getNestedType();
+            table = table_map->getNestedType();
+            continue;
+        }
+
+        if (const auto * part_variant = typeid_cast<const DataTypeVariant *>(part.get()))
+        {
+            const auto * table_variant = typeid_cast<const DataTypeVariant *>(table.get());
+            if (!table_variant)
+                break;
+
+            Strings table_variant_names;
+            for (const auto & variant : table_variant->getVariants())
+                table_variant_names.push_back(variant->getName());
+
+            auto variant_in_table = findLongestComponent(rest, table_variant_names);
+            bool part_variants_in_table = std::ranges::all_of(part_variant->getVariants(), [&](const auto & variant)
+            {
+                return table_variant->tryGetVariantDiscriminator(variant->getName()).has_value();
+            });
+
+            if (variant_in_table && part_variants_in_table && part_variant->tryGetVariantDiscriminator(table_variant_names[*variant_in_table]))
+                accepted = current;
+            break;
+        }
+
+        if (const auto * part_object = typeid_cast<const DataTypeObject *>(part.get()))
+        {
+            const auto * table_object = typeid_cast<const DataTypeObject *>(table.get());
+            /// The other parameters change only by a mutation, while it is pending the whole column is read.
+            if (!table_object || part_object->getSchemaFormat() != table_object->getSchemaFormat()
+                || part_object->getMaxDynamicPaths() != table_object->getMaxDynamicPaths()
+                || part_object->getMaxDynamicTypes() != table_object->getMaxDynamicTypes()
+                || part_object->getPathsToSkip() != table_object->getPathsToSkip()
+                || part_object->getPathRegexpsToSkip() != table_object->getPathRegexpsToSkip())
+                break;
+
+            if (rest == DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION)
+                break;
+
+            auto sub_object = DataTypeObject::tryGetPrefixedSubcolumn(rest, DataTypeObject::SUB_OBJECT_SUBCOLUMN_PREFIX);
+            auto combined = DataTypeObject::tryGetPrefixedSubcolumn(rest, DataTypeObject::COMBINED_SUBCOLUMN_PREFIX);
+            if (sub_object || combined)
+            {
+                if (table_object->getPathRegexpsToSkip().empty()
+                    && haveSameTypedPathsUnder(*part_object, *table_object, sub_object ? *sub_object : *combined, combined.has_value()))
+                    accepted = current;
+                break;
+            }
+
+            auto path = table_object->getSubcolumnPath(rest);
+            if (canBeSkippedByRegexp(*table_object, path.path))
+                break;
+
+            if (!path.is_typed)
+            {
+                /// A dynamic path of the table is read as the same dynamic path of the part, unless one of the types has a typed path there.
+                if (!hasTypedPathOverlapping(*table_object, path.path) && !hasTypedPathOverlapping(*part_object, path.path))
+                    accepted = current;
+                break;
+            }
+
+            if (!haveSameTypedPathsUnder(*part_object, *table_object, path.path, /*with_prefix=*/ false))
+                break;
+
+            const auto & type_in_table_of_path = table_object->getTypedPaths().at(path.path);
+            auto part_path = part_object->getTypedPaths().find(path.path);
+            if (part_path != part_object->getTypedPaths().end())
+            {
+                if (part_path->second->equals(*type_in_table_of_path))
+                {
+                    accepted = current;
+                    break;
+                }
+                consume(path.path.size(), path.path, part_path->second, type_in_table_of_path, path.rest);
+                break;
+            }
+
+            /// A type hint on a dynamic path of the part: the path is read as `Dynamic` and cast to the hinted type, unless the part
+            /// keeps a part of the value elsewhere (in a typed path around it) or the hinted type takes an object, which the path
+            /// does not hold.
+            if (hasTypedPathOverlapping(*part_object, path.path) || canHoldJSONObject(type_in_table_of_path))
+                break;
+            consume(path.path.size(), path.path, part_object->getDynamicType(), type_in_table_of_path, path.rest);
+            break;
+        }
+
+        break;
+    }
+
+    auto make_result = [&](size_t size, String in_part, std::optional<String> rest)
+    {
+        ConvertibleSubcolumnPrefix result;
+        result.in_table = String(subcolumn_name.substr(0, size));
+        result.in_part = std::move(in_part);
+        result.rest = rest ? std::move(*rest) : String(rest_of_name(size));
+        return result;
+    };
+
+    size_t max_size = max_prefix_size.value_or(subcolumn_name.size());
+
+    /// From the accepted boundary on, every component boundary of the name can be read: the rest is the same in both types.
+    if (accepted && max_size >= accepted->size)
+    {
+        size_t size = std::min(max_size, subcolumn_name.size());
+        if (size > accepted->size)
+        {
+            /// The cap comes from the same table type and name, so it is a component boundary.
+            auto in_part = accepted->size == 0
+                ? String(subcolumn_name.substr(0, size))
+                : accepted->in_part + String(subcolumn_name.substr(accepted->size, size - accepted->size));
+            return make_result(size, std::move(in_part), {});
+        }
+        return make_result(accepted->size, accepted->in_part, accepted->rest);
+    }
+
+    for (auto it = boundaries.rbegin(); it != boundaries.rend(); ++it)
+        if (it->size <= max_size)
+            return make_result(it->size, it->in_part, it->rest);
+
+    return {};
 }
 
 void performRequiredConversions(Block & block, const NamesAndTypesList & required_columns, ContextPtr context, const ColumnDefaults & column_defaults, bool forbid_default_defaults)
@@ -1056,7 +1390,8 @@ void fillMissingColumns(
     StorageSnapshotPtr storage_snapshot,
     const NameSet & missing_columns,
     bool share_nested_offsets,
-    const NameSet & additional_available_columns)
+    const NameSet & additional_available_columns,
+    const NameSet & columns_extracted_from_source)
 {
     size_t num_columns = requested_columns.size();
     if (num_columns != res_columns.size())
@@ -1090,7 +1425,8 @@ void fillMissingColumns(
         /// Subcolumn missing from the part's (older) type but whose parent is available (read here
         /// or produced by an earlier step): defer to evaluateMissingDefaults instead of default-
         /// filling. Needs a storage_snapshot, i.e. a caller that runs that pass (not Memory engine).
-        if (isSubcolumnOfAvailableColumn(storage_snapshot, *requested_column, requested_columns, additional_available_columns))
+        if (columns_extracted_from_source.contains(requested_column->name)
+            || isSubcolumnOfAvailableColumn(storage_snapshot, *requested_column, requested_columns, additional_available_columns))
             continue;
 
         std::vector<ColumnPtr> current_offsets;
