@@ -12,21 +12,31 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int NOT_IMPLEMENTED;
+    extern const int SYNTAX_ERROR;
 }
 
 ASTPtr parseRowPolicyFilter(const String & policy_name, RowPolicyFilterType filter_type, const String & filter)
 {
+    /// An exception is recorded into `system.errors` when it is constructed, so the syntax error that quotes the filter is
+    /// taken as a message from `tryParseQuery` instead of an exception from `parseQuery`, and dropped.
+    String error_message;
+    ASTPtr ast;
     try
     {
-        /// An exception is recorded into `system.errors` when it is constructed, so keep the one quoting the filter out of it.
-        Exception::SuppressErrorCodesScope suppress_error_codes;
         ParserExpression parser;
-        return parseQuery(parser, filter, 0, DBMS_DEFAULT_MAX_PARSER_DEPTH, DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+        const char * pos = filter.data();
+        ast = tryParseQuery(
+            parser, pos, filter.data() + filter.size(), error_message, /* hilite = */ false, /* description = */ "",
+            /* allow_multi_statements = */ false, /* max_query_size = */ 0, DBMS_DEFAULT_MAX_PARSER_DEPTH,
+            DBMS_DEFAULT_MAX_PARSER_BACKTRACKS, /* skip_insignificant = */ true);
     }
     catch (const Exception & e)
     {
         throw Exception(e.code(), "Cannot parse {} of row policy {}", RowPolicyFilterTypeInfo::get(filter_type).name, backQuote(policy_name));
     }
+    if (!ast)
+        throw Exception(ErrorCodes::SYNTAX_ERROR, "Cannot parse {} of row policy {}", RowPolicyFilterTypeInfo::get(filter_type).name, backQuote(policy_name));
+    return ast;
 }
 
 
