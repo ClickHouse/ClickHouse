@@ -1,6 +1,7 @@
 #pragma once
 
 #include <array>
+#include <cstddef>
 #include <cstdint>
 
 
@@ -10,6 +11,10 @@ namespace DB
 /// The request headers that make a write conditional. Lowercase, because Poco and the AWS SDK look up header names in any
 /// case. GCS ignores `If-None-Match` on a `PUT` and enforces only `x-goog-if-generation-match`.
 inline constexpr std::array<const char *, 3> CONDITIONAL_WRITE_HEADERS = {"if-none-match", "if-match", "x-goog-if-generation-match"};
+
+/// The length of the random idempotency token that a writer stamps into the metadata of an object, not of the metadata
+/// key: 22 characters drawn from `a`-`z`, about 103 bits. It only has to be unique among the writers racing for one key.
+inline constexpr size_t IDEMPOTENCY_ID_LENGTH = 22;
 
 /// The outcome of a write, decided by the answers to its attempts.
 enum class WriteOutcome : uint8_t

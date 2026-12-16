@@ -14,6 +14,7 @@
 #include <Common/ThreadPoolTaskTracker.h>
 #include <Common/BufferAllocationPolicy.h>
 #include <Common/BlobStorageLogWriter.h>
+#include <Common/WriteOutcome.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/AzureBlobStorage/AzureObjectStorage.h>
 
 namespace Poco

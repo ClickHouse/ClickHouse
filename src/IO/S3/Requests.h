@@ -245,10 +245,6 @@ public:
 /// Custom object metadata key under which a writer stamps the id identifying itself.
 static constexpr auto IDEMPOTENCY_ID_METADATA_KEY = "clickhouse-idempotency-id";
 
-/// 22 characters drawn from `a`-`z`, about 103 bits. It only has to be unique among the writers
-/// racing for one key.
-static constexpr size_t IDEMPOTENCY_ID_LENGTH = 22;
-
 /// The id the writer stamped in the object's metadata. Set it and the client accepts a failure whose
 /// object carries it. Left empty, the client asks nothing.
 class RequestWithIdempotencyId

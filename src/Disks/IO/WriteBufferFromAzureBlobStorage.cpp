@@ -46,7 +46,6 @@ struct WriteBufferFromAzureBlobStorage::PartData
 
 /// Azure allows only C# identifiers as metadata names, so not the name of S3.
 static constexpr auto IDEMPOTENCY_ID_METADATA_KEY = "clickhouse_idempotency_id";
-static constexpr size_t IDEMPOTENCY_ID_LENGTH = 22;
 
 static BufferAllocationPolicyPtr createBufferAllocationPolicy(const AzureBlobStorage::RequestSettings & settings)
 {
