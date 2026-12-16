@@ -315,6 +315,8 @@ struct FormatSettings : FormatSettingsEnums
     bool allow_special_bool_values_inside_variant = false;
     /// Whether the non-throwing readers of an integer into `Time` and `Time64` saturate an out-of-range value instead of failing.
     bool saturate_time_on_overflow = true;
+    /// If not null, those readers set it to true when they fail on an out-of-range value.
+    bool * time_overflow_refused = nullptr;
 
     using CSV = CSVFormatSettings;
     CSV csv{};

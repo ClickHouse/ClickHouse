@@ -27,9 +27,9 @@ namespace
 {
 
 /// An integer token is a number of ticks; an out-of-range value saturates to the `Time64` range
-/// or, when `saturate_on_overflow` is false, fails.
+/// or, when `settings` disable FormatSettings::saturate_time_on_overflow, fails.
 template <typename ReturnType>
-ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, bool saturate_on_overflow = true)
+ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, const FormatSettings * settings = nullptr)
 {
     Int128 ticks = 0;
     if constexpr (std::is_same_v<ReturnType, void>)
@@ -39,8 +39,12 @@ ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, bool
     const Int128 max_ticks = maxTicksForTime64(DecimalUtils::scaleMultiplier<Time64::NativeType>(scale));
     if constexpr (!std::is_same_v<ReturnType, void>)
     {
-        if (!saturate_on_overflow && (ticks < -max_ticks || ticks > max_ticks))
+        if (settings && !settings->saturate_time_on_overflow && (ticks < -max_ticks || ticks > max_ticks))
+        {
+            if (settings->time_overflow_refused)
+                *settings->time_overflow_refused = true;
             return false;
+        }
     }
     x = static_cast<Int64>(std::clamp(ticks, -max_ticks, max_ticks));
     return ReturnType(true);
@@ -221,7 +225,7 @@ bool SerializationTime64::tryDeserializeTextQuoted(IColumn & column, ReadBuffer 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr, settings.saturate_time_on_overflow))
+        if (!readTime64TicksText<bool>(x, scale, istr, &settings))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x); /// It's important to do this at the end - for exception safety.
@@ -261,7 +265,7 @@ bool SerializationTime64::tryDeserializeTextJSON(IColumn & column, ReadBuffer & 
     }
     else
     {
-        if (!readTime64TicksText<bool>(x, scale, istr, settings.saturate_time_on_overflow))
+        if (!readTime64TicksText<bool>(x, scale, istr, &settings))
             return false;
     }
     assert_cast<ColumnType &>(column).getData().push_back(x);

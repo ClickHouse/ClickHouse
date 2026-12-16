@@ -27,9 +27,9 @@ namespace
 constexpr Int128 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
 
 /// An integer token is a number of seconds; an out-of-range value saturates to the `Time` range
-/// or, when `saturate_on_overflow` is false, fails.
+/// or, when `settings` disable FormatSettings::saturate_time_on_overflow, fails.
 template <typename ReturnType>
-ReturnType readTimeSecondsText(time_t & x, ReadBuffer & istr, bool saturate_on_overflow = true)
+ReturnType readTimeSecondsText(time_t & x, ReadBuffer & istr, const FormatSettings * settings = nullptr)
 {
     Int128 seconds = 0;
     if constexpr (std::is_same_v<ReturnType, void>)
@@ -38,8 +38,12 @@ ReturnType readTimeSecondsText(time_t & x, ReadBuffer & istr, bool saturate_on_o
     {
         if (!readIntText128Saturating<bool>(seconds, istr))
             return false;
-        if (!saturate_on_overflow && (seconds < -max_time_seconds || seconds > max_time_seconds))
+        if (settings && !settings->saturate_time_on_overflow && (seconds < -max_time_seconds || seconds > max_time_seconds))
+        {
+            if (settings->time_overflow_refused)
+                *settings->time_overflow_refused = true;
             return false;
+        }
     }
     x = static_cast<time_t>(std::clamp(seconds, -max_time_seconds, max_time_seconds));
     return ReturnType(true);
@@ -153,7 +157,7 @@ bool SerializationTime::tryDeserializeTextQuoted(IColumn & column, ReadBuffer & 
     }
     else
     {
-        if (!readTimeSecondsText<bool>(x, istr, settings.saturate_time_on_overflow))
+        if (!readTimeSecondsText<bool>(x, istr, &settings))
             return false;
     }
 
@@ -195,7 +199,7 @@ bool SerializationTime::tryDeserializeTextJSON(IColumn & column, ReadBuffer & is
     }
     else
     {
-        if (!readTimeSecondsText<bool>(x, istr, settings.saturate_time_on_overflow))
+        if (!readTimeSecondsText<bool>(x, istr, &settings))
             return false;
     }
 

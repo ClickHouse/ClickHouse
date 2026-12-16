@@ -1120,35 +1120,30 @@ VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTex
     return order;
 }
 
-VectorWithMemoryTracking<std::pair<size_t, bool>> SerializationVariant::getVariantsDeserializeTextAttempts(const DataTypes & variant_types, bool saturate_time_on_overflow)
+VectorWithMemoryTracking<SerializationVariant::DeserializeTextAttempt> SerializationVariant::getVariantsDeserializeTextAttempts(const DataTypes & variant_types, bool saturate_time_on_overflow)
 {
-    VectorWithMemoryTracking<std::pair<size_t, bool>> attempts;
+    VectorWithMemoryTracking<DeserializeTextAttempt> attempts;
     VectorWithMemoryTracking<size_t> time_variants;
+    size_t depth = 0;
     auto retry_time_variants = [&]
     {
         for (size_t global_discr : time_variants)
-            attempts.emplace_back(global_discr, true);
+            attempts.push_back({global_discr, true, depth});
         time_variants.clear();
     };
 
     const auto & priority_map = getTypesTextDeserializePriorityMap();
-    size_t depth = 0;
-    bool depth_has_time = false;
     for (size_t global_discr : getVariantsDeserializeTextOrder(variant_types))
     {
         size_t variant_depth = std::get<0>(getTypeTextDeserializePriority(variant_types[global_discr], 0, 0, priority_map));
         if (variant_depth != depth)
         {
-            if (depth_has_time && !saturate_time_on_overflow)
-                break;
             retry_time_variants();
             depth = variant_depth;
-            depth_has_time = false;
         }
 
         bool has_time = hasTimeType(*variant_types[global_discr]);
-        depth_has_time |= has_time;
-        attempts.emplace_back(global_discr, saturate_time_on_overflow && !has_time);
+        attempts.push_back({global_discr, saturate_time_on_overflow && !has_time, depth});
         if (has_time && saturate_time_on_overflow)
             time_variants.push_back(global_discr);
     }
@@ -1167,8 +1162,15 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
     const auto & attempts = settings.saturate_time_on_overflow ? deserialize_text_attempts : deserialize_text_attempts_without_saturation;
-    for (const auto & [global_discr, saturate_time_on_overflow] : attempts)
+    bool time_overflow_refused = false;
+    modified_settings.time_overflow_refused = settings.saturate_time_on_overflow ? nullptr : &time_overflow_refused;
+    for (size_t i = 0; i != attempts.size(); ++i)
     {
+        const auto & [global_discr, saturate_time_on_overflow, depth] = attempts[i];
+        /// Once an out-of-range value was refused, the shallower variants are left to the caller's saturating retry,
+        /// so that the caller's other variants go first.
+        if (time_overflow_refused && depth != attempts[i - 1].depth)
+            break;
         modified_settings.saturate_time_on_overflow = saturate_time_on_overflow;
         ReadBufferFromString variant_buf(field);
         auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
@@ -1185,6 +1187,8 @@ bool SerializationVariant::tryDeserializeVariantFromField(
         }
     }
 
+    if (time_overflow_refused && settings.time_overflow_refused)
+        *settings.time_overflow_refused = true;
     return false;
 }
 
@@ -1547,8 +1551,8 @@ size_t SerializationVariant::allocatedBytes() const
     for (const auto & name : variant_names)
         bytes += name.capacity();
     bytes += variant_types.capacity() * sizeof(DataTypePtr);
-    bytes += deserialize_text_attempts.capacity() * sizeof(std::pair<size_t, bool>);
-    bytes += deserialize_text_attempts_without_saturation.capacity() * sizeof(std::pair<size_t, bool>);
+    bytes += deserialize_text_attempts.capacity() * sizeof(DeserializeTextAttempt);
+    bytes += deserialize_text_attempts_without_saturation.capacity() * sizeof(DeserializeTextAttempt);
     bytes += variant_name.capacity();
     return bytes;
 }
