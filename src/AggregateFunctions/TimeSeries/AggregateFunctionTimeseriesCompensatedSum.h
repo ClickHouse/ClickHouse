@@ -1,6 +1,5 @@
 #pragma once
 
-#include <cmath>
 #include <cstddef>
 #include <optional>
 #include <utility>
@@ -8,6 +7,7 @@
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesBase.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSlidingSum.h>
+#include <AggregateFunctions/TimeSeries/KahanBabuskaNeumaierSum.h>
 
 
 namespace DB
@@ -16,18 +16,21 @@ namespace DB
 /// Traits for `timeSeriesSumToGrid` and `timeSeriesAvgToGrid`, the ClickHouse counterparts of PromQL's
 /// `sum_over_time` and `avg_over_time`. Both keep the same compensated sum per window (in the generic
 /// `AggregateFunctionTimeseriesSlidingSum` container); avg divides it by the count.
-template <typename TimestampType_, typename IntervalType_, typename ValueType_, bool is_avg_>
+template <typename TimestampType_, typename ValueType_, bool is_avg_>
 struct AggregateFunctionTimeseriesCompensatedSumTraits
 {
     static constexpr bool is_avg = is_avg_;
-
-    using TimestampType = TimestampType_;
-    using IntervalType = IntervalType_;
+    using GridScaleTimestampType = DateTime64;
     using ValueType = ValueType_;
+    using TimestampType = TimestampType_;
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
-    using ResultType = ValueType;
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
+
+    using ResultType = Float64;
 
     static String getName()
     {
@@ -39,43 +42,27 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
     /// groups the buckets. No `unmerge`: Float64 subtraction does not undo an addition (1e18 + 2 + 3 + 5 - 1e18 gives 0).
     struct Summary
     {
-        Float64 sum = 0;
-        Float64 compensation = 0;
+        KahanBabuskaNeumaierSum sum;
         UInt64 count = 0;
 
         void add(TimestampType /*timestamp*/, ValueType value)
         {
-            addCompensated(static_cast<Float64>(value));
+            sum.add(static_cast<Float64>(value));
             ++count;
         }
 
         void merge(const Summary & added)
         {
-            addCompensated(added.sum);
-            compensation = std::isfinite(sum) ? compensation + added.compensation : 0;
+            sum.add(added.sum);
             count += added.count;
         }
 
-        Float64 getSum() const { return sum + compensation; }
-
-    private:
-        void addCompensated(Float64 value)
-        {
-            const Float64 t = sum + value;
-            /// A non-finite sum keeps no compensation: `Inf - Inf` is NaN, and Prometheus returns such a sum as is.
-            if (!std::isfinite(t))
-                compensation = 0;
-            else if (std::abs(sum) >= std::abs(value))
-                compensation += (sum - t) + value;
-            else
-                compensation += (value - t) + sum;
-            sum = t;
-        }
+        [[nodiscard]] Float64 getSum() const { return sum.get(); }
     };
 
     struct Aggregator
     {
-        AggregateFunctionTimeseriesSlidingSum<TimestampType, Summary> sliding_sum;
+        AggregateFunctionTimeseriesSlidingSum<Summary> sliding_sum;
 
         static_assert(!decltype(sliding_sum)::is_invertible);
 
@@ -84,12 +71,13 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         {
         }
 
-        void add(const Samples & samples, TimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType timestamp, ValueType value)
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
             {
-                summary.add(timestamp, value);
+                for (const auto & [timestamp, value] : samples)
+                    summary.add(timestamp, value);
             });
 
             if (summary.count == 0)
@@ -97,12 +85,12 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
             sliding_sum.add(std::move(summary), bucket_end_timestamp);
         }
 
-        void removeBefore(TimestampType cut_off)
+        void removeBefore(GridScaleTimestampType cut_off)
         {
             sliding_sum.removeBefore(cut_off);
         }
 
-        std::optional<ResultType> getResult(TimestampType /*grid_timestamp*/) const
+        [[nodiscard]] std::optional<ResultType> getResult(GridScaleTimestampType /*grid_timestamp*/) const
         {
             const Summary combined = sliding_sum.getCurrentSum();
 
@@ -117,9 +105,7 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
         }
     };
 
-    using Bucket = Samples;
-
-    static constexpr UInt16 FORMAT_VERSION = 1;
+    static constexpr UInt16 FORMAT_VERSION = 3;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 6 buckets per window and is 2x faster from 18.
@@ -130,14 +116,14 @@ struct AggregateFunctionTimeseriesCompensatedSumTraits
 
 /// Calculates the sum (`is_avg_` = false) or the average (`is_avg_` = true) of time series values on a grid;
 /// the counterparts of PromQL's `sum_over_time` and `avg_over_time`.
-template <typename TimestampType_, typename IntervalType_, typename ValueType_, bool is_avg_>
+template <typename TimestampType_, typename ValueType_, bool is_avg_>
 class AggregateFunctionTimeseriesCompensatedSum final :
     public AggregateFunctionTimeseriesBase<
-        AggregateFunctionTimeseriesCompensatedSum<TimestampType_, IntervalType_, ValueType_, is_avg_>,
-        AggregateFunctionTimeseriesCompensatedSumTraits<TimestampType_, IntervalType_, ValueType_, is_avg_>>
+        AggregateFunctionTimeseriesCompensatedSum<TimestampType_, ValueType_, is_avg_>,
+        AggregateFunctionTimeseriesCompensatedSumTraits<TimestampType_, ValueType_, is_avg_>>
 {
 public:
-    using Traits = AggregateFunctionTimeseriesCompensatedSumTraits<TimestampType_, IntervalType_, ValueType_, is_avg_>;
+    using Traits = AggregateFunctionTimeseriesCompensatedSumTraits<TimestampType_, ValueType_, is_avg_>;
     using Aggregator = typename Traits::Aggregator;
 
     using Base = AggregateFunctionTimeseriesBase<AggregateFunctionTimeseriesCompensatedSum, Traits>;
@@ -149,12 +135,12 @@ public:
     }
 };
 
-/// Each SQL function as a 3-argument template with its is_avg variant baked in, so registration names the
+/// Each SQL function as a template with its is_avg variant baked in, so registration names the
 /// function directly.
-template <typename TimestampType, typename IntervalType, typename ValueType>
-using AggregateFunctionTimeseriesSumToGrid = AggregateFunctionTimeseriesCompensatedSum<TimestampType, IntervalType, ValueType, /* is_avg_ = */ false>;
+template <typename TimestampType, typename ValueType>
+using AggregateFunctionTimeseriesSumToGrid = AggregateFunctionTimeseriesCompensatedSum<TimestampType, ValueType, /* is_avg_ = */ false>;
 
-template <typename TimestampType, typename IntervalType, typename ValueType>
-using AggregateFunctionTimeseriesAvgToGrid = AggregateFunctionTimeseriesCompensatedSum<TimestampType, IntervalType, ValueType, /* is_avg_ = */ true>;
+template <typename TimestampType, typename ValueType>
+using AggregateFunctionTimeseriesAvgToGrid = AggregateFunctionTimeseriesCompensatedSum<TimestampType, ValueType, /* is_avg_ = */ true>;
 
 }

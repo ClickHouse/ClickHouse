@@ -1,6 +1,6 @@
 ---
 description: 'Instalar ClickHouse'
-keywords: ['ClickHouse', 'instalar', 'primeros pasos', 'inicio rápido']
+keywords: ['ClickHouse', 'instalar', 'primeros pasos', 'inicio rápido', 'kubernetes']
 sidebarTitle: 'Instalar'
 slug: /install
 title: 'Guía de instalación'
@@ -9,16 +9,21 @@ doc_type: 'guide'
 
 <div className="ch-install-cloud-card">
   <span className="ch-install-cloud-badge">Recomendado</span>
-  <span className="ch-install-cloud-icon" aria-hidden="true"></span>
+
+  <span className="ch-install-cloud-icon" aria-hidden="true" />
+
   <p className="ch-install-cloud-title">ClickHouse Cloud</p>
+
   <p className="ch-install-cloud-description">
-    Empieza a crear al instante sin tener que dimensionar ni escalar tu clúster. ClickHouse Cloud se encarga del dimensionamiento, el escalado
-    , la seguridad, la fiabilidad y las actualizaciones.
+    Empieza a crear al instante sin tener que dimensionar ni escalar tu clúster. ClickHouse Cloud se encarga del dimensionamiento,
+    el escalado, la seguridad, la fiabilidad y las actualizaciones.
   </p>
+
   <div className="ch-install-cloud-actions">
     <a className="ch-install-cloud-cta" href="https://clickhouse.cloud/signUp?loc=docs-install-page-banner">
       Empieza gratis
     </a>
+
     <a className="ch-install-cloud-cta ch-install-cloud-cta-secondary" href="/es/get-started/setup/cloud">
       Lee el tutorial de inicio rápido
     </a>
@@ -26,15 +31,16 @@ doc_type: 'guide'
 </div>
 
 Si prefieres gestionarlo por tu cuenta, selecciona una de las opciones open-source de ClickHouse que aparecen a continuación.
-Usa el script de instalación rápida o la CLI `clickhousectl` para una configuración local, o instala
-ClickHouse Server desde paquetes o binarios para un despliegue en producción.
+Usa el script de instalación rápida o la CLI `clickhousectl` para una configuración local, instala
+ClickHouse Server desde paquetes o binarios para un despliegue en producción, o ejecútalo
+en Kubernetes con el ClickHouse Operator oficial.
 
 <h3 className="install-group-heading">Desarrollo local</h3>
 
 <p className="install-group-description">
   Ejecuta ClickHouse en tu propio equipo para desarrollar, probar y experimentar.
-  La instalación rápida te proporciona un único binario enseguida, o usa clickhousectl
-  para instalar y gestionar versiones y servidores locales.
+  La instalación rápida descarga un único binario (e instala clickhousectl);
+  también puedes usar clickhousectl para instalar y gestionar versiones y servidores locales.
 </p>
 
 <Columns cols={4}>
@@ -62,4 +68,21 @@ ClickHouse Server desde paquetes o binarios para un despliegue en producción.
   <Card title="NixOS" icon="/images/install/nixos.svg" href="/es/get-started/setup/self-managed/nixos" />
 
   <Card title="Otros Linux" icon="/images/install/linux.svg" href="/es/get-started/setup/self-managed/other-linux" />
+</Columns>
+
+<h3 className="install-group-heading">Kubernetes</h3>
+
+<p className="install-group-description">
+  Ejecuta clústeres de ClickHouse y ClickHouse Keeper en Kubernetes con
+  el ClickHouse Operator oficial.
+</p>
+
+<Columns cols={4}>
+  <Card title="ClickHouse Operator" icon="/images/kubernetes-logo.svg" href="/es/products/kubernetes-operator/overview" />
+
+  <Card title="Helm" icon="box-archive" href="/es/products/kubernetes-operator/install/helm" />
+
+  <Card title="kubectl" icon="terminal" href="/es/products/kubernetes-operator/install/kubectl" />
+
+  <Card title="OLM" icon="layer-group" href="/es/products/kubernetes-operator/install/olm" />
 </Columns>

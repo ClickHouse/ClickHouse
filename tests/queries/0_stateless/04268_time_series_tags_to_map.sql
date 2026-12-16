@@ -21,5 +21,28 @@ SELECT timeSeriesTagsToMap([('region', 'eu')], 'instance', NULL);
 SELECT 'An empty separate value does not conflict with the same tag in the array (the array value wins):';
 SELECT timeSeriesTagsToMap(map('__name__', 'bar', 'x', '1'), '__name__', '');
 
+SELECT 'An empty value between two identical tags does not make them conflict:';
+SELECT timeSeriesTagsToMap([('a', 'b'), ('a', '')], 'a', 'b');
+SELECT timeSeriesTagsToMap([('a', 'b'), ('a', ''), ('a', 'b')]);
+SELECT timeSeriesTagsToMap([('a', 'b')], 'a', NULL, 'a', 'b');
+SELECT timeSeriesGroupToTags(timeSeriesTagsToGroup([('a', 'b'), ('a', '')], 'a', 'b'));
+SELECT timeSeriesTagsToMap([('a', 'b'), ('a', '')], 'a', 'c'); -- { serverError BAD_ARGUMENTS }
+
 SELECT 'Empty input produces an empty map:';
 SELECT timeSeriesTagsToMap(CAST([], 'Array(Tuple(String, String))'));
+
+SELECT 'FixedString values in the tags array are normalized:';
+
+WITH
+    timeSeriesTagsToMap(
+        CAST([('a', 'x')], 'Array(Tuple(FixedString(3), FixedString(3)))')
+    ) AS from_array,
+    timeSeriesTagsToMap([], toFixedString('a', 3), toFixedString('x', 3)) AS from_arguments
+SELECT from_array = from_arguments,
+       mapContains(from_array, 'a'),
+       mapContains(from_arguments, 'a');
+
+SELECT 'Trailing zero bytes of String values are kept:';
+
+SELECT hex(timeSeriesTagsToMap([('a', concat('x', char(0)))])['a']),
+       hex(timeSeriesTagsToMap([], 'a', concat('x', char(0)))['a']);
