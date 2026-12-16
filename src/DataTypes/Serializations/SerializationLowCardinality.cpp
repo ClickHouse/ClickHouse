@@ -405,14 +405,27 @@ void SerializationLowCardinality::serializeBinaryBulkStateSuffix(
     }
 }
 
-std::optional<Columns> SerializationLowCardinality::deserializeCompleteDictionaries(ReadBuffer & keys_stream) const
+bool SerializationLowCardinality::deserializeCompleteDictionaries(
+    ReadBuffer & keys_stream, const std::function<void(const ColumnPtr &)> & callback) const
 {
     UInt64 keys_version = 0;
     readBinaryLittleEndian(keys_version, keys_stream);
     KeysSerializationVersion::checkVersion(keys_version);
 
     auto keys_type = removeNullable(dictionary_type);
-    std::vector<MutableColumnUniquePtr> dictionaries;
+
+    /// The rows use every key of the dictionaries, and also `NULL` and the default value if the flags say so.
+    /// The flags are written only after the last dictionary, so `NULL` and the default value, which every dictionary
+    /// contains, are skipped in each dictionary and passed once at the end. Each dictionary is passed as soon as it is
+    /// read and released before the next one, so only one decoded dictionary is held in memory at a time.
+    /// A function that cannot be executed on the default value is then executed only on the values of the rows,
+    /// like when the column is read, see `IExecutableFunction::executeWithoutSparseColumns`.
+    auto make_values = [&](MutableColumnUniquePtr dictionary, ColumnUInt64::MutablePtr positions)
+    {
+        ColumnPtr dictionary_ptr = std::move(dictionary);
+        ColumnPtr positions_ptr = std::move(positions);
+        return ColumnLowCardinality::create(dictionary_ptr, positions_ptr, /*is_shared=*/ false);
+    };
 
     while (!keys_stream.eof())
     {
@@ -423,46 +436,45 @@ std::optional<Columns> SerializationLowCardinality::deserializeCompleteDictionar
             break;
 
         auto keys = deserializeDictionaryKeys(*keys_type, *dict_inner_serialization, keys_stream, num_keys);
-        dictionaries.push_back(DataTypeLowCardinality::createColumnUnique(*dictionary_type, std::move(keys)));
+        auto dictionary = DataTypeLowCardinality::createColumnUnique(*dictionary_type, std::move(keys));
+
+        auto positions = ColumnUInt64::create();
+        auto & positions_data = positions->getData();
+        positions_data.reserve(dictionary->size());
+        for (size_t i = 0; i < dictionary->size(); ++i)
+        {
+            if (dictionary_type->isNullable() && i == dictionary->getNullValueIndex())
+                continue;
+            /// For a `Nullable` dictionary, the default value of the nested type is next to `NULL`.
+            if (i == dictionary->getNestedTypeDefaultValueIndex())
+                continue;
+            positions_data.push_back(i);
+        }
+
+        if (!positions_data.empty())
+            callback(make_values(std::move(dictionary), std::move(positions)));
     }
 
     if (keys_stream.eof())
-        return std::nullopt;
+        return false;
 
     UInt64 flags = 0;
     readBinaryLittleEndian(flags, keys_stream);
     if (!keys_stream.eof())
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected data after the marker of complete LowCardinality dictionaries");
 
-    /// The rows use every key of the dictionaries, and also `NULL` and the default value if the flags say so.
-    /// A function that cannot be executed on the default value is then executed only on the values of the rows,
-    /// like when the column is read, see `IExecutableFunction::executeWithoutSparseColumns`.
-    Columns result;
-    result.reserve(dictionaries.size());
-    for (auto & dictionary : dictionaries)
-    {
-        auto positions = ColumnUInt64::create();
-        auto & positions_data = positions->getData();
-        positions_data.reserve(dictionary->size());
-        for (size_t i = 0; i < dictionary->size(); ++i)
-        {
-            if (dictionary_type->isNullable() && i == dictionary->getNullValueIndex() && !(flags & COMPLETE_DICTIONARIES_HAS_NULL))
-                continue;
-            /// For a `Nullable` dictionary, the default value of the nested type is next to `NULL`.
-            if (i == dictionary->getNestedTypeDefaultValueIndex() && !(flags & COMPLETE_DICTIONARIES_HAS_DEFAULT))
-                continue;
-            positions_data.push_back(i);
-        }
+    /// A dictionary without keys contains only `NULL` (for a `Nullable` type) and the default value.
+    auto special_values = DataTypeLowCardinality::createColumnUnique(*dictionary_type);
+    auto positions = ColumnUInt64::create();
+    if (dictionary_type->isNullable() && (flags & COMPLETE_DICTIONARIES_HAS_NULL))
+        positions->getData().push_back(special_values->getNullValueIndex());
+    if (flags & COMPLETE_DICTIONARIES_HAS_DEFAULT)
+        positions->getData().push_back(special_values->getNestedTypeDefaultValueIndex());
 
-        if (positions_data.empty())
-            continue;
+    if (!positions->empty())
+        callback(make_values(std::move(special_values), std::move(positions)));
 
-        ColumnPtr dictionary_ptr = std::move(dictionary);
-        ColumnPtr positions_ptr = std::move(positions);
-        result.push_back(ColumnLowCardinality::create(dictionary_ptr, positions_ptr, /*is_shared=*/ false));
-    }
-
-    return result;
+    return true;
 }
 
 void SerializationLowCardinality::deserializeBinaryBulkStatePrefix(

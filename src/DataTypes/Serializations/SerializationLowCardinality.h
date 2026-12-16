@@ -3,6 +3,8 @@
 #include <DataTypes/DataTypePtr_fwd.h>
 #include <DataTypes/Serializations/ISerialization.h>
 
+#include <functional>
+
 namespace DB
 {
 
@@ -60,12 +62,14 @@ public:
             SubstreamsCache * cache) const override;
 
     /// Reads the whole `DictionaryKeys` stream of a top-level `LowCardinality` column of a `Wide` part.
-    /// If the stream ends with the marker written with `low_cardinality_write_complete_dictionaries_marker`,
-    /// returns a `LowCardinality` column per dictionary, which refers to the dictionary as it is, without copying
-    /// or hashing its keys again. Together they have every value of the column (`NULL` and the default value only
-    /// if the rows use them). Otherwise returns `std::nullopt`: the column can have keys that are not
-    /// in the dictionaries, or the part was written without the marker.
-    std::optional<Columns> deserializeCompleteDictionaries(ReadBuffer & keys_stream) const;
+    /// Passes to `callback` a `LowCardinality` column per dictionary as soon as the dictionary is read, which refers
+    /// to the dictionary as it is, without copying or hashing its keys again, and is not referenced by the reader
+    /// afterwards. `NULL` and the default value are passed in a separate column at the end, only if the rows use them.
+    /// Returns true if the stream ends with the marker written with `low_cardinality_write_complete_dictionaries_marker`:
+    /// then the passed columns together have every value of the column. Otherwise returns false, and what was passed
+    /// must be disregarded: the column can have keys that are not in the dictionaries, or the part was written
+    /// without the marker.
+    bool deserializeCompleteDictionaries(ReadBuffer & keys_stream, const std::function<void(const ColumnPtr &)> & callback) const;
 
     void serializeBinary(const Field & field, WriteBuffer & ostr, const FormatSettings & settings) const override;
     void deserializeBinary(Field & field, ReadBuffer & istr, const FormatSettings & settings) const override;
