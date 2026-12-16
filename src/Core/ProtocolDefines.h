@@ -179,6 +179,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
 /// Version 23 adds version 1 of the `ReadFromTable` step, which carries the row policy filter of the read.
+/// Version 23 also adds the `enable_amac_in_hash_join` plan setting. Older plans use ordinary hash join lookups.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.
@@ -337,6 +338,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// First query-plan serialization version that writes version 2 of `Join`, which carries the side of every input of its
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.

@@ -1,5 +1,5 @@
 #include <Common/DequeWithMemoryTracking.h>
-#include <Processors/Streaming/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
 #include <Processors/Streaming/Markers.h>
 
 #include <Processors/Port.h>
@@ -59,8 +59,7 @@ void CalibrateWatermarksProcessor::handleInputUpdate(InputPort * input, InputSta
     if (!input->hasData())
         return;
 
-    Chunk chunk = input->pull();
-    input->setNeeded();
+    Chunk chunk = input->pull(/*set_not_needed=*/true);
 
     if (chunk.getChunkInfos().has<IdleMarker>())
     {
@@ -206,7 +205,15 @@ IProcessor::Status CalibrateWatermarksProcessor::prepare(const UpdatedInputPorts
     }
 
     if (getPendingQueuesCount() == outputs.size() - finished_outputs.size())
+    {
+        for (auto & input : inputs)
+            input.setNotNeeded();
+
         return Status::PortFull;
+    }
+
+    for (auto & input : inputs)
+        input.setNeeded();
 
     return IProcessor::Status::NeedData;
 }
