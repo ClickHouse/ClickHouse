@@ -656,6 +656,7 @@ private:
         T sample[ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS];
 
         size_t best_size = std::numeric_limits<size_t>::max();
+        EncodingParams previous_best_params = {0, 0};
 
         /// For each sample, brute-force over all valid (exponent, fraction) pairs to find the best parameters for that sample.
         for (UInt32 i = 0; i < ALP_PARAMS_ESTIMATION_SAMPLES; ++i)
@@ -680,12 +681,17 @@ private:
             Estimation best_estimation = {{0, 0}, 0};
             size_t sample_best_size = std::numeric_limits<size_t>::max();
 
+            /// Start from the best pair of the previous sample. `+ 1` keeps an earlier pair of the same size eligible.
+            if (best_size <= ALPFloatTraits<T>::RD_SIZE_THRESHOLD_LIMIT)
+                sample_best_size = estimateEncodedSize(sample, sample_float_count, sample_max_magnitude, previous_best_params) + 1;
+
             for (UInt8 exponent = 0; exponent < ALPFloatTraits<T>::EXPONENT_COUNT; ++exponent)
             {
                 for (UInt8 fraction = 0; fraction <= exponent; ++fraction)
                 {
                     const Estimation estimation{{exponent, fraction}, 1};
-                    const size_t estimated_size = estimateEncodedSize(sample, sample_float_count, sample_max_magnitude, estimation.params);
+                    const size_t estimated_size
+                        = estimateEncodedSize(sample, sample_float_count, sample_max_magnitude, estimation.params, sample_best_size);
 
                     if (estimated_size < sample_best_size)
                     {
@@ -694,6 +700,9 @@ private:
                     }
                 }
             }
+
+            chassert(best_estimation.occurred_times == 1);
+            previous_best_params = best_estimation.params;
 
             /// Scale partial tail samples s.t. comparison against RD_SIZE_THRESHOLD_LIMIT below does not favour STD because the sample was short.
             best_size = std::min(best_size, sample_best_size * ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS / sample_float_count);
@@ -794,10 +803,11 @@ private:
     }
 
     /**
-     * The same estimate as `estimateEncodedSize`, without `Float64` <-> `Int64` conversions and branches.
+     * The same range as `findEncodedRangeImpl`, without `Float64` <-> `Int64` conversions and branches.
      * Exact only if |v * 10^e * 10^-f| < 2^51 for every value that is not NaN.
      */
-    static size_t estimateEncodedSizeFast(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    static UInt32
+    findEncodedRangeFast(const T * const source, const UInt32 float_count, const EncodingParams & params, Int64 & min, Int64 & max)
     {
         chassert(float_count <= ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
 
@@ -807,34 +817,33 @@ private:
             = tryEncodeValuesFast(reinterpret_cast<const char *>(source), float_count, params, encoded, is_exception);
         chassert(is_exact);
 
-        Int64 min = 0;
-        Int64 max = 0;
-        const UInt32 exception_count = findMinMax(encoded, is_exception, float_count, min, max);
-
-        const UInt8 bits = calculateEncodeBits(min, max);
-        return float_count * bits + exception_count * ((sizeof(UInt16) + sizeof(T)) * 8);
+        return findMinMax(encoded, is_exception, float_count, min, max);
     }
 
-    /**
-     * Estimate the encoded size in bits for a given set of parameters on a sample.
-     */
-    static ALWAYS_INLINE size_t
-    estimateEncodedSize(const T * const source, const UInt32 float_count, const Float64 max_magnitude, const EncodingParams & params)
+    /// Writes the smallest and the largest encoded value that is not an exception to `min` and `max`. Returns the number of exceptions.
+    static ALWAYS_INLINE UInt32 findEncodedRange(
+        const T * const source,
+        const UInt32 float_count,
+        const Float64 max_magnitude,
+        const EncodingParams & params,
+        Int64 & min,
+        Int64 & max)
     {
 #if USE_X86_64_MULTITARGET_CODE
         /// Faster than the bit trick below and exact for any values
         if (isArchSupported(TargetArch::x86_64_v4))
-            return estimateEncodedSizeImpl_x86_64_v4(source, float_count, params);
+            return findEncodedRangeImpl_x86_64_v4(source, float_count, params, min, max);
 #endif
 
         const Float64 max_scaled = max_magnitude * ALPFloatUtils::EXPONENTS[params.exponent] * ALPFloatUtils::FRACTIONS[params.fraction];
         if (max_scaled < ALPFloatUtils::FAST_ENCODE_LIMIT)
-            return estimateEncodedSizeFast(source, float_count, params);
+            return findEncodedRangeFast(source, float_count, params, min, max);
 
-        return estimateEncodedSizeImpl(source, float_count, params);
+        return findEncodedRangeImpl(source, float_count, params, min, max);
     }
 
-    static size_t estimateEncodedSizeImpl(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    static UInt32 findEncodedRangeImpl(
+        const T * const source, const UInt32 float_count, const EncodingParams & params, Int64 & range_min, Int64 & range_max)
     {
         Int64 min = std::numeric_limits<Int64>::max();
         Int64 max = std::numeric_limits<Int64>::min();
@@ -855,19 +864,57 @@ private:
                 ++exception_count;
         }
 
-        const UInt8 bits = calculateEncodeBits(min, max);
-        const size_t total_size = float_count * bits + exception_count * ((sizeof(UInt16) + sizeof(T)) * 8);
-        return total_size;
+        range_min = min;
+        range_max = max;
+        return exception_count;
     }
 
 #if USE_X86_64_MULTITARGET_CODE
     /// `Float64` <-> `Int64` conversions don't vectorise on AVX2, so the loop is also compiled for AVX-512.
-    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static size_t
-    estimateEncodedSizeImpl_x86_64_v4(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static UInt32 findEncodedRangeImpl_x86_64_v4(
+        const T * const source, const UInt32 float_count, const EncodingParams & params, Int64 & min, Int64 & max)
     {
-        [[clang::always_inline]] return estimateEncodedSizeImpl(source, float_count, params);
+        [[clang::always_inline]] return findEncodedRangeImpl(source, float_count, params, min, max);
     }
 #endif
+
+    /**
+     * Estimate the encoded size in bits for a given set of parameters on a sample.
+     * Returns `size_limit` if half of the sample shows that the size cannot be smaller: the range and the exceptions only grow.
+     */
+    static ALWAYS_INLINE size_t estimateEncodedSize(
+        const T * const source,
+        const UInt32 float_count,
+        const Float64 max_magnitude,
+        const EncodingParams & params,
+        const size_t size_limit = std::numeric_limits<size_t>::max())
+    {
+        static constexpr size_t EXCEPTION_BITS = (sizeof(UInt16) + sizeof(T)) * 8;
+
+        /// Half of the sample is looked at first if that many exceptions are enough to reject the pair
+        const UInt32 half_count = float_count / 2;
+        const UInt32 head_count = size_limit <= half_count * EXCEPTION_BITS ? half_count : float_count;
+
+        Int64 min = 0;
+        Int64 max = 0;
+        UInt32 exception_count = findEncodedRange(source, head_count, max_magnitude, params, min, max);
+
+        if (head_count < float_count)
+        {
+            /// No bits until a value encodes, not the 64 bits of `calculateEncodeBits`
+            const UInt8 bits_lower_bound = min <= max ? calculateEncodeBits(min, max) : 0;
+            if (float_count * bits_lower_bound + exception_count * EXCEPTION_BITS >= size_limit)
+                return size_limit;
+
+            Int64 tail_min = 0;
+            Int64 tail_max = 0;
+            exception_count += findEncodedRange(source + head_count, float_count - head_count, max_magnitude, params, tail_min, tail_max);
+            min = std::min(min, tail_min);
+            max = std::max(max, tail_max);
+        }
+
+        return float_count * calculateEncodeBits(min, max) + exception_count * EXCEPTION_BITS;
+    }
 
     NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt8 calculateEncodeBits(const Int64 min_value, const Int64 max_value)
