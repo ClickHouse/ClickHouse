@@ -3,10 +3,16 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnReplicated.h>
 #include <Common/HashTable/HashMap.h>
+#include <Common/ProfileEvents.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <Common/typeid_cast.h>
+
+namespace ProfileEvents
+{
+    extern const Event ReplicatedColumnsRepeatedRowsSkipped;
+}
 
 namespace DB
 {
@@ -311,6 +317,14 @@ ColumnPtr convertToFullColumnArray(const ColumnArray & src, const IColumn & row_
 
 }
 
+ColumnPtr ColumnReplicated::getUsedValues(size_t start, size_t length) const
+{
+    auto used = indexes.getUsedRows(start, start + length, nested_column->size());
+    if (used.is_identity)
+        return nested_column;
+    return nested_column->index(*used.rows, 0);
+}
+
 /// The generic index path (nested_column->index()) builds a UInt64 index per nested element which is inefficient for nested ColumnArray.
 /// For ColumnArray, the convertToFullColumnArray is called instead, so each array is copied once per row instead of per-element
 /// Range copying pays one virtual call to insertRangeFrom per row; the generic path pays 8 bytes of scratch memory and one write element
@@ -395,10 +409,24 @@ void ColumnReplicated::doInsertRangeFrom(const IColumn & src, size_t start, size
         {
             /// Use insertion_cache to avoid copying of values from source nested column if
             /// we already inserted them earlier and can use indexes of already inserted values.
+            /// Rows replicated by `ARRAY JOIN` come in runs of the same source row: each run is looked up once.
             auto insert_rows = [&]<typename IndexType>(PaddedSpan<const IndexType> src_indexes_data)
             {
-                for (size_t i = src_start; i != src_start + length; ++i)
-                    indexes.insertIndex(getOrInsertSourceRow(*src_replicated, src_indexes_data[i]));
+                const size_t end = src_start + length;
+                size_t i = src_start;
+                while (i != end)
+                {
+                    const IndexType src_row = src_indexes_data[i];
+                    size_t run_end = i + 1;
+                    while (run_end != end && src_indexes_data[run_end] == src_row)
+                        ++run_end;
+                    const size_t row = getOrInsertSourceRow(*src_replicated, src_row);
+                    if (run_end - i == 1)
+                        indexes.insertIndex(row);
+                    else
+                        indexes.insertManyIndexes(row, run_end - i);
+                    i = run_end;
+                }
             };
 
             if (const auto * indexes_uint8 = typeid_cast<const ColumnUInt8 *>(src_indexes))
@@ -948,6 +976,93 @@ void transformColumnsWithSharedIndex(
         transform,
         [&](ColumnPtr & col) { col = transform(col); },
         positions);
+}
+
+std::optional<ReplicatedRowsGroups> groupRowsOfReplicatedColumns(const Columns & columns, size_t num_rows, std::span<const size_t> key_positions)
+{
+    /// The groups are numbered with 32 bits.
+    if (num_rows == 0 || num_rows >= std::numeric_limits<UInt32>::max())
+        return {};
+
+    const ColumnReplicated * replicated = nullptr;
+    for (size_t position : key_positions)
+    {
+        const IColumn & column = *columns[position];
+        if (isColumnConst(column))
+            continue;
+
+        const auto * replicated_key = typeid_cast<const ColumnReplicated *>(&column);
+        if (!replicated_key)
+            return {};
+        if (replicated && replicated->getIndexesColumn().get() != replicated_key->getIndexesColumn().get())
+            return {};
+        replicated = replicated_key;
+    }
+
+    if (!replicated)
+        return {};
+
+    chassert(replicated->size() == num_rows);
+
+    if (!replicated->hasManyRepeatedRows(0, num_rows))
+        return {};
+
+    ReplicatedRowsGroups groups;
+    const auto used = replicated->getIndexes().getUsedRows(0, num_rows, replicated->getNestedColumn()->size(), &groups.group_of_row);
+    groups.num_groups = used.rows->size();
+    groups.rows_of_groups = used.rows->getPtr();
+    groups.rows_of_groups_are_identity = used.is_identity;
+    return groups;
+}
+
+ColumnPtr getKeyOfGroups(const ColumnPtr & key, const ReplicatedRowsGroups & groups)
+{
+    if (isColumnConst(*key))
+        return key->cloneResized(groups.num_groups);
+
+    const auto & nested = assert_cast<const ColumnReplicated &>(*key).getNestedColumn();
+    if (groups.rows_of_groups_are_identity && nested->size() == groups.num_groups)
+        return nested;
+    return nested->index(*groups.rows_of_groups, 0);
+}
+
+size_t filterRowsOfGroups(Columns & columns, const ReplicatedRowsGroups & groups, UInt64 max_rows_in_group)
+{
+    const size_t num_rows = groups.group_of_row.size();
+    const UInt32 * group_of_row = groups.group_of_row.data();
+
+    IColumn::Filter filter(num_rows);
+    size_t rows_left = 0;
+
+    if (max_rows_in_group == 1)
+    {
+        /// The first row of a group is the row of the next group that was not seen yet.
+        UInt32 next_group = 0;
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            const bool is_first = group_of_row[i] == next_group;
+            filter[i] = is_first;
+            next_group += is_first;
+        }
+        rows_left = groups.num_groups;
+    }
+    else
+    {
+        PaddedPODArray<UInt32> rows_in_group(groups.num_groups, 0);
+        for (size_t i = 0; i < num_rows; ++i)
+        {
+            const bool is_kept = rows_in_group[group_of_row[i]]++ < max_rows_in_group;
+            filter[i] = is_kept;
+            rows_left += is_kept;
+        }
+    }
+
+    if (rows_left == num_rows)
+        return num_rows;
+
+    transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & column) { return column->filter(filter, rows_left); });
+    ProfileEvents::increment(ProfileEvents::ReplicatedColumnsRepeatedRowsSkipped, num_rows - rows_left);
+    return rows_left;
 }
 
 namespace
