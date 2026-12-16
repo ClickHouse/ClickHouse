@@ -1928,7 +1928,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                     context,
                     child,
                     is_smallest_column_requested,
-                    column_names_to_read);
+                    column_names_to_read,
+                    common_processed_stage);
 
                 for (const auto & filter_info : pushed_down_filters)
                 {
@@ -3262,7 +3263,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
     ContextPtr local_context,
     ChildPlan & child,
     bool is_smallest_column_requested,
-    const Names & column_names_read)
+    const Names & column_names_read,
+    QueryProcessingStage::Enum processed_stage)
 {
     auto before_block_header = child.plan.getCurrentHeader();
 
@@ -3374,7 +3376,9 @@ void ReadFromMerge::convertAndFilterSourceStream(
         ActionsDAG::NodeRawConstPtrs extracted_subcolumns;
         NameSet columns_to_drop;
 
-        const TableExpressionData * outer_table_expression_data = outer_query_info.planner_context && outer_query_info.table_expression
+        /// Above `FetchColumns` the header is named by column identifiers, `table_alias.column`, at `FetchColumns` by storage names.
+        const TableExpressionData * outer_table_expression_data = processed_stage != QueryProcessingStage::FetchColumns
+                && outer_query_info.planner_context && outer_query_info.table_expression
             ? outer_query_info.planner_context->getTableExpressionDataOrNull(outer_query_info.table_expression)
             : nullptr;
         const String outer_alias = outer_query_info.table_expression ? outer_query_info.table_expression->getAlias() : String{};
@@ -3412,7 +3416,6 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 }
             }
 
-            /// Above `FetchColumns` the header is named by column identifiers, `table_alias.column`.
             const String * merge_name
                 = outer_table_expression_data ? outer_table_expression_data->getColumnNameOrNull(required_column.name) : nullptr;
             const String & required_name = merge_name ? *merge_name : required_column.name;

@@ -414,7 +414,8 @@ private:
         ContextPtr context,
         ChildPlan & child,
         bool is_smallest_column_requested,
-        const Names & column_names_read);
+        const Names & column_names_read,
+        QueryProcessingStage::Enum processed_stage);
 
     [[nodiscard]] StorageMerge::StorageListWithLocks getSelectedTables(
         ContextPtr query_context) const;
