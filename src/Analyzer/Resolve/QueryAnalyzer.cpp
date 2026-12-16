@@ -4029,7 +4029,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                         function_node && !function_node->getParameters().getNodes().empty()
                         && isGroupConcatWithSeparatorArgument(*function_node, scope.context))
                     {
-                        /// The delimiter parameter is replaced by the separator argument, as in QueryExpressionsAliasVisitor.
+                        /// The delimiter parameter is replaced by the separator argument.
                         auto & parameters_nodes = function_node->getParameters().getNodes();
                         for (size_t i = 1; i < parameters_nodes.size(); ++i)
                             changed |= replace_recursive(parameters_nodes[i]);
@@ -4040,7 +4040,7 @@ ProjectionNames QueryAnalyzer::resolveMatcher(QueryTreeNodePtr & matcher_node, I
                         && !isTableExpressionNodeType(current->getNodeType()))   /// table, table function, query, union
                     {
                         for (auto & child : current->getChildren())
-                            changed |= replace_recursive(child);   /// null children are handled at the top
+                            changed |= replace_recursive(child);
                     }
 
                     if (changed && alias_table_clone)
