@@ -31,6 +31,9 @@ orders = {
     'metadata-location': 's3://bucket/gold/orders/metadata/v1.metadata.json',
     'metadata': {
         'format-version': 2, 'table-uuid': '11111111-2222-3333-4444-555555555556', 'location': 's3://bucket/gold/orders',
+        'last-sequence-number': 0, 'last-updated-ms': 1700000000000, 'last-column-id': 2,
+        'default-spec-id': 0, 'partition-specs': [{'spec-id': 0, 'fields': []}], 'last-partition-id': 999,
+        'default-sort-order-id': 0, 'sort-orders': [{'order-id': 0, 'fields': []}],
         'current-schema-id': 0,
         'schemas': [{'type': 'struct', 'schema-id': 0, 'fields': [
             {'id': 1, 'name': 'id', 'required': True, 'type': 'long'},

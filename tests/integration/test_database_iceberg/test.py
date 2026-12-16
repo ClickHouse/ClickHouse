@@ -1,9 +1,11 @@
 import io
 import json
 import logging
+import os
 import psycopg2
 import random
 import re
+import shlex
 import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
@@ -21,7 +23,7 @@ from pyiceberg.exceptions import NamespaceAlreadyExistsError
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
 from pyiceberg.table.sorting import SortField, SortOrder
-from pyiceberg.transforms import DayTransform, IdentityTransform
+from pyiceberg.transforms import BucketTransform, DayTransform, IdentityTransform, TruncateTransform
 from pyiceberg.types import (
     DoubleType,
     LongType,
@@ -35,6 +37,7 @@ from pyiceberg.types import (
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_secret_key, minio_access_key
 from helpers.client import QueryRuntimeException
+from helpers.mock_servers import start_mock_servers
 from helpers.s3_tools import get_file_contents, list_s3_objects
 from helpers.resource_soak import QueryLog, ResourceSampler, soak_iterations
 
@@ -67,7 +70,7 @@ DEFAULT_SCHEMA = Schema(
     ),
 )
 
-DEFAULT_CREATE_TABLE = "CREATE TABLE {}.`{}.{}`\\n(\\n    `datetime` Nullable(DateTime64(6)),\\n    `symbol` Nullable(String),\\n    `bid` Nullable(Float64),\\n    `ask` Nullable(Float64),\\n    `details` Tuple(created_by Nullable(String))\\n)\\nENGINE = Iceberg(\\'http://minio1:9001/warehouse-rest/data/\\', \\'minio\\', \\'[HIDDEN]\\')\n"
+DEFAULT_CREATE_TABLE = "CREATE TABLE {}.`{}.{}`\\n(\\n    `datetime` Nullable(DateTime64(6)),\\n    `symbol` Nullable(String),\\n    `bid` Nullable(Float64),\\n    `ask` Nullable(Float64),\\n    `details` Tuple(created_by Nullable(String))\\n)\\nENGINE = Iceberg(\\'http://minio1:9001/warehouse-rest/data/\\', \\'minio\\', \\'[HIDDEN]\\')\\nPARTITION BY icebergDay(datetime)\\nORDER BY symbol\n"
 
 DEFAULT_PARTITION_SPEC = PartitionSpec(
     PartitionField(
@@ -984,7 +987,7 @@ def test_timestamps(started_cluster):
     df = pa.Table.from_pylist(data)
     table.append(df)
 
-    assert node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`") == f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`\\n(\\n    `timestamp` Nullable(DateTime64(6)),\\n    `timestamptz` Nullable(DateTime64(6, \\'UTC\\'))\\n)\\nENGINE = Iceberg(\\'http://minio1:9001/warehouse-rest/data/\\', \\'minio\\', \\'[HIDDEN]\\')\n"
+    assert node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`") == f"CREATE TABLE {CATALOG_NAME}.`{root_namespace}.{table_name}`\\n(\\n    `timestamp` Nullable(DateTime64(6)),\\n    `timestamptz` Nullable(DateTime64(6, \\'UTC\\'))\\n)\\nENGINE = Iceberg(\\'http://minio1:9001/warehouse-rest/data/\\', \\'minio\\', \\'[HIDDEN]\\')\\nPARTITION BY icebergDay(timestamp)\\nORDER BY timestamptz\n"
     assert node.query(f"SELECT * FROM {CATALOG_NAME}.`{root_namespace}.{table_name}`") == "2024-01-01 12:00:00.000000\t2024-01-01 12:00:00.000000\n"
 
     berlin_catalog = f"{CATALOG_NAME}_berlin"
@@ -2205,6 +2208,226 @@ def test_drop_table_keeps_table_at_same_location(started_cluster):
     assert node1.query(f"SELECT symbol FROM {CATALOG_NAME}.`{namespace}.{table_name_2}`") == "bbb\nbbb\nbbb\n"
 
 
+@pytest.mark.parametrize("partitioned,sorted_table", [(False, False), (True, False), (False, True), (True, True)])
+def test_show_create_current_keys(started_cluster, partitioned, sorted_table):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    namespace = f"show_keys_{uuid.uuid4().hex}"
+    catalog.create_namespace(namespace)
+    schema = Schema(
+        NestedField(field_id=1, name="event time", field_type=TimestamptzType(), required=False),
+        NestedField(field_id=2, name="@symbol", field_type=StringType(), required=False),
+        NestedField(field_id=3, name="id", field_type=LongType(), required=False),
+        NestedField(
+            field_id=4, name="details", required=False,
+            field_type=StructType(NestedField(field_id=5, name="value", field_type=LongType(), required=False)),
+        ),
+    )
+    partition = PartitionSpec(
+        PartitionField(source_id=1, field_id=1000, transform=DayTransform(), name="day"),
+        PartitionField(source_id=2, field_id=1001, transform=TruncateTransform(3), name="prefix"),
+        PartitionField(source_id=3, field_id=1002, transform=BucketTransform(8), name="bucket"),
+        PartitionField(source_id=5, field_id=1003, transform=IdentityTransform(), name="value"),
+    ) if partitioned else PartitionSpec()
+    sorting = SortOrder(
+        SortField(source_id=2, transform=IdentityTransform(), direction="asc"),
+        SortField(source_id=1, transform=DayTransform(), direction="desc"),
+    ) if sorted_table else SortOrder()
+    create_table(catalog, namespace, "keys", schema, partition, sorting)
+    create_clickhouse_iceberg_database(
+        started_cluster, node, CATALOG_NAME,
+        {"iceberg_timezone_for_timestamptz": "Europe/Amsterdam"},
+    )
+    qualified = f"{CATALOG_NAME}.`{namespace}.keys`"
+
+    definition = node.query(f"SHOW CREATE TABLE {qualified} FORMAT TabSeparatedRaw").strip()
+    assert ("PARTITION BY" in definition) == partitioned
+    assert ("ORDER BY" in definition) == sorted_table
+    if partitioned:
+        assert "PARTITION BY (icebergDay(`event time`), icebergTruncate(3, `@symbol`), icebergBucket(8, id), `details.value`)" in definition
+    if sorted_table:
+        assert "ORDER BY (`@symbol`, icebergDay(`event time`) DESC)" in definition
+    assert "NULLS" not in definition
+    assert "Nullable(DateTime64(6, 'Europe/Amsterdam'))" in definition
+    assert minio_secret_key not in definition
+    assert "[HIDDEN]" in definition
+    node.query(f"EXPLAIN AST {definition}")
+    assert definition == node.query(
+        f"SHOW CREATE TABLE {qualified} FORMAT TabSeparatedRaw",
+        settings={
+            "parallel_replicas_for_cluster_engines": 1,
+            "enable_parallel_replicas": 2,
+            "cluster_for_parallel_replicas": "cluster_simple",
+        },
+    ).strip()
+
+    if partitioned and sorted_table:
+        copy_name = f"show_keys_copy_{uuid.uuid4().hex}"
+        location = f"/var/lib/clickhouse/user_files/{copy_name}/"
+        copy_definition = re.sub(
+            r"^CREATE TABLE [^\n]+", f"CREATE TABLE default.{copy_name}", definition,
+        )
+        copy_definition = re.sub(
+            r"\nENGINE = Iceberg\([^\n]*\)", f"\nENGINE = IcebergLocal('{location}')", copy_definition,
+        )
+        try:
+            node.query(copy_definition)
+        finally:
+            node.query(f"DROP TABLE IF EXISTS default.{copy_name} SETTINGS iceberg_delete_data_on_drop = 1")
+
+
+def test_show_create_replaced_table(started_cluster):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    namespace = f"show_replaced_{uuid.uuid4().hex}"
+    catalog.create_namespace(namespace)
+    responses = []
+    for column, location in [("k", "old_data"), ("after", "new_data")]:
+        catalog.create_table(
+            identifier=f"{namespace}.{column}",
+            schema=Schema(NestedField(field_id=1, name=column, field_type=LongType(), required=False)),
+            location=f"s3://warehouse-rest/{namespace}/{location}",
+            partition_spec=PartitionSpec(PartitionField(
+                source_id=1, field_id=1000, transform=IdentityTransform(), name=column,
+            )),
+            sort_order=SortOrder(SortField(source_id=1, transform=IdentityTransform())),
+        )
+        response = requests.get(
+            f"http://localhost:{started_cluster.iceberg_rest_catalog_port}/v1/namespaces/{namespace}/tables/{column}"
+        )
+        response.raise_for_status()
+        metadata_response = response.json()
+        # Rendering uses the complete `LoadTable` response even when its metadata file is unavailable.
+        metadata_response["metadata-location"] += ".unavailable"
+        responses.append(metadata_response)
+
+    # Each `LoadTable` resolves a different table, making a repeated lookup observable.
+    port = 8182
+    start_mock_servers(
+        started_cluster, os.path.dirname(__file__),
+        [("replacement_catalog.py", "node1", port, [shlex.quote(json.dumps(responses))])],
+    )
+    database = f"show_replaced_{uuid.uuid4().hex}"
+    try:
+        node.query(
+            f"CREATE DATABASE {database} ENGINE = DataLakeCatalog('http://localhost:{port}/v1', "
+            f"'{minio_access_key}', '{minio_secret_key}') "
+            "SETTINGS catalog_type = 'rest', warehouse = 'demo', "
+            "storage_endpoint = 'http://minio1:9001/warehouse-rest'",
+            settings={"allow_database_iceberg": 1},
+        )
+        for column, location in [("k", "old_data"), ("after", "new_data")]:
+            definition = node.query(f"SHOW CREATE TABLE {database}.`ns.replace` FORMAT TSVRaw")
+            assert f"`{column}` Nullable(Int64)" in definition
+            assert f"PARTITION BY {column}\n" in definition
+            assert f"ORDER BY {column}\n" in definition
+            assert f"http://minio1:9001/warehouse-rest/{namespace}/{location}/" in definition
+        row = json.loads(node.query(
+            "SELECT engine, engine_full, create_table_query FROM system.tables "
+            f"WHERE database = '{database}' AND name = 'ns.replace' "
+            "SETTINGS show_data_lake_catalogs_in_system_tables = 1 FORMAT JSONEachRow"
+        ))
+        assert row["engine"] == "IcebergS3"
+        assert f"/{namespace}/new_data/" in row["engine_full"]
+        assert "ORDER BY after" in row["create_table_query"]
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {database}")
+        node.exec_in_container(["pkill", "-f", "^python3 /tmp/replacement_catalog.py"])
+
+
+def test_show_create_evolved_keys(started_cluster):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    namespace = f"show_evolved_keys_{uuid.uuid4().hex}"
+    catalog.create_namespace(namespace)
+    table = create_table(
+        catalog, namespace, "keys",
+        Schema(
+            NestedField(field_id=1, name="before", field_type=LongType(), required=False),
+            NestedField(field_id=2, name="legacy", field_type=LongType(), required=False),
+        ),
+        PartitionSpec(PartitionField(source_id=2, field_id=1000, transform=IdentityTransform(), name="legacy")),
+        SortOrder(SortField(source_id=2, transform=IdentityTransform())),
+    )
+    table.append(pa.table({"before": pa.array([1], type=pa.int64()), "legacy": pa.array([2], type=pa.int64())}))
+    historical_snapshot = table.metadata.current_snapshot_id
+    with table.update_schema() as update:
+        update.rename_column("before", "after")
+    with table.update_spec() as update:
+        update.remove_field("legacy")
+        update.add_identity("after")
+    response = requests.post(
+        f"http://localhost:{started_cluster.iceberg_rest_catalog_port}/v1/namespaces/{namespace}/tables/keys",
+        json={
+            "requirements": [],
+            "updates": [
+                {"action": "add-sort-order", "sort-order": {"order-id": 2, "fields": [
+                    {"source-id": 1, "transform": "identity", "direction": "desc", "null-order": "nulls-last"},
+                ]}},
+                {"action": "set-default-sort-order", "sort-order-id": -1},
+            ],
+        },
+    )
+    response.raise_for_status()
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    definition = node.query(
+        f"SHOW CREATE TABLE {CATALOG_NAME}.`{namespace}.keys` FORMAT TabSeparatedRaw",
+        settings={"iceberg_snapshot_id": historical_snapshot},
+    )
+    assert "`after` Nullable(Int64)" in definition
+    assert "before" not in definition
+    assert "PARTITION BY after" in definition
+    assert "ORDER BY after DESC" in definition
+    assert "PARTITION BY legacy" not in definition
+    assert "ORDER BY legacy" not in definition
+
+
+@pytest.mark.parametrize("key,invalid_field", [
+    ("partition-specs", {"transform": "unsupported"}),
+    ("sort-orders", {"transform": "unsupported"}),
+])
+def test_show_create_unsupported_keys(started_cluster, key, invalid_field):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    namespace = f"show_unsupported_keys_{uuid.uuid4().hex}"
+    catalog.create_namespace(namespace)
+    table = create_table(catalog, namespace, "keys")
+    bucket, path = table.metadata_location.removeprefix("s3://").split("/", 1)
+    metadata = json.loads(get_file_contents(started_cluster.minio_client, bucket, path))
+    metadata[key][-1]["fields"][0].update(invalid_field)
+    _put_s3_object_bytes(started_cluster.minio_client, bucket, path, json.dumps(metadata).encode())
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    definition = node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{namespace}.keys` FORMAT TabSeparatedRaw")
+    assert "`datetime` Nullable(DateTime64(6))" in definition
+    assert "ENGINE = Iceberg(" in definition
+    assert "PARTITION BY" not in definition
+    assert "ORDER BY" not in definition
+
+
+def test_show_create_legacy_void_partition(started_cluster):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    namespace = f"show_legacy_keys_{uuid.uuid4().hex}"
+    catalog.create_namespace(namespace)
+    table = create_table(catalog, namespace, "keys", sort_order=SortOrder())
+    bucket, path = table.metadata_location.removeprefix("s3://").split("/", 1)
+    metadata = json.loads(get_file_contents(started_cluster.minio_client, bucket, path))
+    metadata["format-version"] = 1
+    metadata["schema"] = metadata.pop("schemas")[0]
+    metadata.pop("current-schema-id")
+    metadata["partition-spec"] = metadata.pop("partition-specs")[0]["fields"]
+    metadata["partition-spec"][0]["transform"] = "void"
+    metadata.pop("default-spec-id")
+    metadata.pop("sort-orders")
+    metadata.pop("default-sort-order-id")
+    _put_s3_object_bytes(started_cluster.minio_client, bucket, path, json.dumps(metadata).encode())
+    create_clickhouse_iceberg_database(started_cluster, node, CATALOG_NAME)
+    definition = node.query(f"SHOW CREATE TABLE {CATALOG_NAME}.`{namespace}.keys` FORMAT TabSeparatedRaw")
+    assert "`datetime` Nullable(DateTime64(6))" in definition
+    assert "PARTITION BY" not in definition
+    assert "ORDER BY" not in definition
+
+
 def test_create_table_order_by(started_cluster):
     # `ORDER BY` must reach the catalog as the table's write order.
     node = started_cluster.instances["node1"]
@@ -2725,16 +2948,6 @@ def test_system_tables_metadata_unresolvable_does_not_abort_scan(started_cluster
             )
             assert int(result.strip()) >= 1, f"create_table_query default, require={require}"
 
-            ## SHOW CREATE TABLE is served by InterpreterShowCreateQuery, a different code path
-            ## from the system.tables column filler above. It answers from catalog metadata and
-            ## must not fail because the storage object cannot be opened.
-            result = node.query(
-                f"SHOW CREATE TABLE {CATALOG_NAME}.`{namespace}.{table_name}` {settings}"
-            )
-            assert table_name in result, f"SHOW CREATE TABLE, require={require}"
-            assert (
-                "Injected metadata resolution failure" not in result
-            ), f"SHOW CREATE TABLE leaked the resolution error, require={require}"
     finally:
         node.query("SYSTEM DISABLE FAILPOINT datalake_try_get_table_throw")
 
@@ -2750,6 +2963,66 @@ def test_system_tables_metadata_unresolvable_does_not_abort_scan(started_cluster
         node.query("SYSTEM DISABLE FAILPOINT datalake_try_get_table_throw")
 
     node.query(f"DROP DATABASE IF EXISTS {CATALOG_NAME}")
+
+
+def test_show_create_uses_catalog_metadata_without_storage_access(started_cluster):
+    node = started_cluster.instances["node1"]
+    catalog = load_catalog_impl(started_cluster)
+    namespace = f"show_definition_isolation_{uuid.uuid4().hex}"
+    catalog.create_namespace(namespace)
+    create_table(catalog, namespace, "keys")
+    healthy_database = f"{namespace}_healthy"
+    broken_database = f"{namespace}_broken"
+    create_clickhouse_iceberg_database(started_cluster, node, healthy_database)
+    try:
+        # The REST catalog can read its metadata, while ClickHouse cannot authenticate to S3.
+        node.query(
+            f"CREATE DATABASE {broken_database} "
+            f"ENGINE = DataLakeCatalog('{BASE_URL}', 'minio', 'invalid-secret') "
+            "SETTINGS catalog_type = 'rest', warehouse = 'demo', vended_credentials = 0, "
+            "storage_endpoint = 'http://minio1:9001/warehouse-rest'",
+            settings={"allow_database_iceberg": 1},
+        )
+        for require in (0, 1):
+            settings = {
+                "show_data_lake_catalogs_in_system_tables": 1,
+                "database_datalake_require_metadata_access": require,
+            }
+            rows = [json.loads(line) for line in node.query(
+                "SELECT database, name, engine, create_table_query, engine_full, as_select "
+                "FROM system.tables "
+                f"WHERE database IN ('{healthy_database}', '{broken_database}') "
+                f"AND name = '{namespace}.keys' FORMAT JSONEachRow",
+                settings=settings,
+            ).splitlines()]
+            assert len(rows) == 2
+            rows_by_database = {row["database"]: row for row in rows}
+            healthy = rows_by_database[healthy_database]
+            broken = rows_by_database[broken_database]
+            assert healthy["create_table_query"].startswith("CREATE TABLE")
+            assert "PARTITION BY icebergDay(datetime)" in healthy["create_table_query"]
+            assert "ORDER BY symbol" in healthy["create_table_query"]
+            assert healthy["engine_full"]
+            assert broken["engine"]
+            assert broken["create_table_query"].startswith("CREATE TABLE")
+            assert "PARTITION BY icebergDay(datetime)" in broken["create_table_query"]
+            assert "ORDER BY symbol" in broken["create_table_query"]
+            assert broken["engine_full"]
+            assert broken["as_select"] == ""
+            definition = node.query(
+                f"SHOW CREATE TABLE {broken_database}.`{namespace}.keys` FORMAT TSVRaw",
+                settings=settings,
+            ).strip()
+            assert "".join(definition.split()) == "".join(broken["create_table_query"].split())
+            assert "invalid-secret" not in definition
+            assert "[HIDDEN]" in definition
+        # Reading data still requires valid backing-storage credentials.
+        error = node.query_and_get_error(f"SELECT * FROM {broken_database}.`{namespace}.keys`")
+        assert "S3_ERROR" in error
+        assert "ACCESS_DENIED" in error
+    finally:
+        node.query(f"DROP DATABASE IF EXISTS {broken_database}")
+        node.query(f"DROP DATABASE IF EXISTS {healthy_database}")
 
 
 def test_rename_database_does_not_load_catalog_tables(started_cluster):
