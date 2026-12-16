@@ -756,7 +756,6 @@ StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadat
     const auto & columns = table_metadata.getColumns();
     auto virtuals = MergeTreeData::createVirtuals(&table_metadata.partition_key);
 
-    /// a matcher can name any column
     if (findColumnMatcherInProjectionQuery(*query_ast))
         return createProjectionQuerySource(columns, std::move(virtuals));
 
