@@ -17,8 +17,8 @@ s	SimpleAggregateFunction(sum, Nullable(UInt64))
 1	(35,20)
 0
 SimpleAggregateFunction(sum, UInt64)
-e	SimpleAggregateFunction(min, Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3, \'d\' = 4))
+e	SimpleAggregateFunction(min, Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3))
 k	UInt8
-n	SimpleAggregateFunction(max, Nullable(Enum8(\'a\' = 1, \'b\' = 2, \'c\' = 3)))
-1	a	c
+n	SimpleAggregateFunction(max, Nullable(Enum8(\'a\' = 1, \'b\' = 2)))
+1	a	b
 0

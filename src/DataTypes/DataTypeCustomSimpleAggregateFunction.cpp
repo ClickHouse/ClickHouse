@@ -283,6 +283,24 @@ for the same aggregate functions.
 ```sql
 CREATE TABLE simple (id UInt64, val SimpleAggregateFunction(sum, Double)) ENGINE=AggregatingMergeTree ORDER BY id;
 ```
+
+## Changing the type with `ALTER` {#changing-the-type-with-alter}
+
+Since version 27.1, `ALTER TABLE ... MODIFY COLUMN` refuses to change the aggregate function of a `SimpleAggregateFunction` column or its parameters.
+It fails with the `CANNOT_CONVERT_TYPE` error.
+The stored values are results of the old function, so merges with the new function would return wrong results.
+
+The following changes are allowed:
+
+- A change of only the argument types, for example from `SimpleAggregateFunction(max, UInt32)` to `SimpleAggregateFunction(max, UInt64)`. The values are converted as for the plain type.
+- A change to the plain type, for example from `SimpleAggregateFunction(sum, UInt64)` to `UInt64`, and back.
+
+A change to the plain type and then to another function is accepted too, in two `ALTER` queries or in two `MODIFY COLUMN` commands of one query.
+It does not recompute the stored values: they keep the results of the old function, and merges apply the new function to them.
+
+`MODIFY COLUMN ... ADD ENUM VALUES` is refused for a `SimpleAggregateFunction` column, since the new type would be a plain `Enum`.
+Use `MODIFY COLUMN` with the full new type instead, for example `SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3))`.
+
 ## Related Content {#related-content}
 
 - Blog: [Using Aggregate Combinators in ClickHouse](https://clickhouse.com/blog/aggregate-functions-combinators-in-clickhouse-for-arrays-maps-and-states)

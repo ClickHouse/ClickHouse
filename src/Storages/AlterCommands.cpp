@@ -995,7 +995,14 @@ void AlterCommand::apply(
                 if (data_type)
                 {
                     if (!isSecondaryDDLReplay(context))
+                    {
+                        if (add_enum_values && dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(column.type->getCustomName()))
+                            throw Exception(ErrorCodes::CANNOT_CONVERT_TYPE,
+                                "Cannot add enum values to column {} of type {}: the new type would be a plain Enum without the "
+                                "SimpleAggregateFunction. Use MODIFY COLUMN with the full SimpleAggregateFunction type instead",
+                                backQuote(target_column), column.type->getName());
                         checkSimpleAggregateFunctionsAreKept(target_column, column.type, data_type);
+                    }
                     column.type = data_type;
                     /// Update statistics data type to match the new column type
                     if (!column.statistics.empty())
@@ -2291,14 +2298,6 @@ void AlterCommands::prepare(const StorageInMemoryMetadata & metadata, bool share
                             if (eti.is_nullable)
                             {
                                 command.data_type = make_intrusive<DataTypeNullable>(command.data_type);
-                            }
-
-                            if (const auto * simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(
-                                    column_from_table.type->getCustomName()))
-                            {
-                                DataTypes argument_types = simple->getArgumentsDataTypes();
-                                argument_types[0] = command.data_type;
-                                command.data_type = createSimpleAggregateFunctionType(simple->getFunction(), argument_types, simple->getParameters());
                             }
 
                             /// Advance the working snapshot so that a subsequent command in the same

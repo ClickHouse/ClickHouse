@@ -75,14 +75,16 @@ SELECT type FROM system.columns WHERE database = currentDatabase() AND table = '
 DROP TABLE t_saf_alias;
 DROP TABLE t_saf_replicated;
 
--- `ADD ENUM VALUES` keeps the function.
+-- `ADD ENUM VALUES` would build a plain `Enum`, which drops the function. The full type keeps it.
 DROP TABLE IF EXISTS t_saf_enum;
 CREATE TABLE t_saf_enum (k UInt8, e SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2)),
     n SimpleAggregateFunction(max, Nullable(Enum8('a' = 1, 'b' = 2)))) ENGINE = AggregatingMergeTree ORDER BY k;
 INSERT INTO t_saf_enum VALUES (1, 'b', 'a');
-ALTER TABLE t_saf_enum MODIFY COLUMN e ADD ENUM VALUES ('c' = 3), MODIFY COLUMN e ADD ENUM VALUES ('d' = 4);
-ALTER TABLE t_saf_enum MODIFY COLUMN n ADD ENUM VALUES ('c' = 3);
-INSERT INTO t_saf_enum VALUES (1, 'd', 'c');
+ALTER TABLE t_saf_enum MODIFY COLUMN e ADD ENUM VALUES ('c' = 3); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf_enum MODIFY COLUMN e ADD ENUM VALUES ('c' = 3), MODIFY COLUMN e ADD ENUM VALUES ('d' = 4); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf_enum MODIFY COLUMN n ADD ENUM VALUES ('c' = 3); -- { serverError CANNOT_CONVERT_TYPE }
+ALTER TABLE t_saf_enum MODIFY COLUMN e SimpleAggregateFunction(min, Enum8('a' = 1, 'b' = 2, 'c' = 3));
+INSERT INTO t_saf_enum VALUES (1, 'c', 'b');
 INSERT INTO t_saf_enum VALUES (1, 'a', 'b');
 OPTIMIZE TABLE t_saf_enum FINAL;
 SELECT name, type FROM system.columns WHERE database = currentDatabase() AND table = 't_saf_enum' ORDER BY name;
