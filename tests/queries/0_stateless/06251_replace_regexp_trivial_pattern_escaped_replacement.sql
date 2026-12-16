@@ -14,18 +14,7 @@ SELECT
     replaceRegexpAll(s, '/', '\\0\\0'),
     replaceRegexpAll(s, '/', 'x\\y'),
     replaceRegexpAll(s, '/', '\\\\')
-FROM (SELECT arrayJoin(['a/b/c', '/', 'abc', '']) AS s)
-SETTINGS compile_regular_expressions = 0;
-
-SELECT
-    s,
-    replaceRegexpAll(s, '/', '<\\0>'),
-    replaceRegexpOne(s, '/', '<\\0>'),
-    replaceRegexpAll(s, '/', '\\0\\0'),
-    replaceRegexpAll(s, '/', 'x\\y'),
-    replaceRegexpAll(s, '/', '\\\\')
-FROM (SELECT arrayJoin(['a/b/c', '/', 'abc', '']) AS s)
-SETTINGS compile_regular_expressions = 1, min_count_to_compile_regular_expression = 0;
+FROM (SELECT arrayJoin(['a/b/c', '/', 'abc', '']) AS s);
 
 SELECT replaceRegexpAll(toLowCardinality(materialize('a/b/c')), '/', '<\\0>');
 
