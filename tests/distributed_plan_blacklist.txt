@@ -1691,3 +1691,6 @@
 06155_group_concat_empty_strings
 06156_group_concat_state_revision
 06186_group_concat_scalar_subqueries
+
+    A join executed in a distributed plan does not record its hash table sizes, so the statistics of the next query are empty, https://github.com/ClickHouse/ClickHouse/issues/142600
+06017_join_order_hash_table_stats_outer_runtime_filter

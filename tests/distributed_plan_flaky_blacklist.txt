@@ -7,11 +7,16 @@
 01455_opentelemetry_distributed
 01702_system_query_log
 01763_long_ttl_group_by
+02345_implicit_transaction
 02421_simple_queries_for_opentelemetry
+02423_ddl_for_opentelemetry
+02423_insert_stats_behaviour
 02439_merge_selecting_partitions
 02494_query_cache_query_log
 02703_row_policy_for_database
 02796_calculate_text_stack_trace
+02941_variant_type_2
+02941_variant_type_3
 02981_vertical_merges_memory_usage
 03036_dynamic_read_shared_subcolumns_wide_merge_tree
 03036_dynamic_read_subcolumns_compact_merge_tree
@@ -22,8 +27,10 @@
 04633_async_insert_select_fallback_keeps_sparse
 04869_opentelemetry_async_remote_query_spans
 05183_prewhere_statistics_pruned_parts
+05210_ttl_delete_vertical_merge_replacing
 05241_vector_search_quantize_codec_read_task_subcolumn
 05453_text_index_merge_delete_only_replacing
+05458_text_index_merge_delete_only_equals_rebuild
 05480_iceberg_filter_on_name_of_another_column_in_old_file
 05832_object_storage_join_runtime_filter_row_group_pruning
 05836_parquet_filesystem_cache_local_seek
@@ -92,6 +99,7 @@
 05293_window_functions_block_boundaries_partitions
 05293_window_functions_block_boundaries_range
 05293_window_functions_block_boundaries_rows
+05294_incremental_refreshable_mv_source_rename_database
 05298_sql_compatible_division_for_integers_optimizer
 05331_async_insert_quota_keyed_by_address
 05366_adaptive_aggregator_sequence_next_node
@@ -100,6 +108,7 @@
 05441_window_functions_general_block_sizes
 05445_window_functions_stateful_parallel_partitions
 05472_grouped_uniq_exact_repeated_rows
+05484_grpc_client_gone_before_final_result
 05498_window_functions_aggregate_block_sizes
 05509_window_functions_partition_readers_block_sizes
 05564_window_functions_peer_groups_block_sizes
@@ -152,6 +161,7 @@
 
     A query without `ORDER BY`, or with ties in its `ORDER BY` key, gets its rows in the order in which the tasks finish, and `LIMIT`, `any` and `result_overflow_mode = 'break'` keep other rows
 00057_join_aliases
+00105_shard_collations
 01268_mergine_sorted_limit
 01881_join_on_conditions_hash
 02481_analyzer_optimize_aggregation_arithmetics
@@ -182,3 +192,12 @@
     A read of the day's `system.processors_profile_log` can exceed the `max_rows_to_read` of the CI limits: the tasks log their processors too
 05507_lazy_materialization_object_storage_parallel_readers
 05507_lazy_materialization_object_storage_parallel_readers_vortex
+
+    Each task has its own memory limit, so the query does not always throw the expected `MEMORY_LIMIT_EXCEEDED`
+01600_remerge_sort_lowered_memory_bytes_ratio
+
+    The tasks run without the user of the query, so the memory of the user drifts while the tasks run, https://github.com/ClickHouse/ClickHouse/issues/141894
+05332_columns_cache_memory_owned_by_server
+
+    A task that fails before the coordinator polls its status reports `EXCHANGE_PEER_DISCONNECTED` instead of its own error, https://github.com/ClickHouse/ClickHouse/issues/142601
+01332_join_type_syntax_position
