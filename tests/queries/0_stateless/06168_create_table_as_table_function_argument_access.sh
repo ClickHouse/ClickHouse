@@ -80,9 +80,10 @@ ${CLICKHOUSE_CLIENT} --query "ATTACH TABLE ${db}.ok_values"
 ${CLICKHOUSE_CLIENT} --user "$user_a" --query "SELECT count() FROM ${db}.ok_readable"
 ${CLICKHOUSE_CLIENT} --user "$user_a" --query "SELECT * FROM ${db}.ok_values"
 
-# A local database, so that the table is built on this server from the values evaluated as $user_b.
+# A local database, so that the table is built on this server from the values evaluated as $user_b; a Memory one, so
+# that a restart never loads `ok_rp`, whose definition reads ${db}.secret, if the test stops before its DROP.
 echo "--- the row policy of the creating user applies ---"
-${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${db_local} ENGINE = Atomic"
+${CLICKHOUSE_CLIENT} --query "CREATE DATABASE ${db_local} ENGINE = Memory"
 ${CLICKHOUSE_CLIENT} --query "CREATE USER $user_b NOT IDENTIFIED"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT ON ${db}.secret TO $user_b"
 ${CLICKHOUSE_CLIENT} --query "GRANT CREATE TABLE ON ${db_local}.* TO $user_b"
