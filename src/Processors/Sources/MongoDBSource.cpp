@@ -11,6 +11,8 @@
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypesDecimal.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -199,6 +201,13 @@ Int64 elementAsDateTime(const BSON::Element & value, const String & name)
     return value.getDateTime();
 }
 
+/// BSON keeps a datetime in milliseconds.
+DateTime64 elementAsDateTime64(const BSON::Element & value, const DataTypePtr & type, const String & name)
+{
+    const auto scale = assert_cast<const DataTypeDateTime64 &>(*type).getScale();
+    return convertDecimals<DataTypeDateTime64, DataTypeDateTime64>(DateTime64(elementAsDateTime(value, name)), 3, scale);
+}
+
 UUID elementAsUUID(const BSON::Element & value, const String & name)
 {
     if (value.type() != BSONType::BINARY)
@@ -306,7 +315,7 @@ Array elementAsArray(
                 arr.emplace_back(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
                 break;
             case TypeIndex::DateTime64:
-                arr.emplace_back(static_cast<Decimal64>(elementAsDateTime(value, name)));
+                arr.emplace_back(elementAsDateTime64(value, type, name));
                 break;
             case TypeIndex::UUID:
                 arr.emplace_back(elementAsUUID(value, name));
@@ -382,7 +391,7 @@ void MongoDBSource::insertValue(IColumn & column, size_t idx, const DataTypePtr 
             assert_cast<ColumnUInt32 &>(column).insertValue(static_cast<UInt32>(elementAsDateTime(value, name) / 1000));
             break;
         case TypeIndex::DateTime64:
-            assert_cast<ColumnDecimal<DateTime64> &>(column).insertValue(elementAsDateTime(value, name));
+            assert_cast<ColumnDecimal<DateTime64> &>(column).insertValue(elementAsDateTime64(value, type, name));
             break;
         case TypeIndex::UUID:
             assert_cast<ColumnUUID &>(column).insertValue(elementAsUUID(value, name));
