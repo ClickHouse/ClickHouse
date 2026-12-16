@@ -2,6 +2,7 @@
 #include <Formats/FormatFactory.h>
 #include <IO/ReadBufferFromFileBase.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Storages/ObjectStorage/ReadBufferIterator.h>
 #include <Storages/ObjectStorage/StorageObjectStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
@@ -72,8 +73,16 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
     if (!query_settings.schema_inference_use_cache || !isCompressionMethodHintAuto(configuration->compression_method))
         return std::nullopt;
 
+    /// If format is unknown, we can iterate through all possible input formats
+    /// and check if we have an entry with this format and this file in schema cache.
+    /// If we have such entry for some format, we can use this format to read the file.
+    auto keys = getKeysForSchemaCacheLookup(format, format_settings, getContext());
+    const auto query_status = getContext()->getProcessListElementSafe();
     for (auto it = begin; it < end; ++it)
     {
+        if (query_status && !query_status->checkTimeLimit())
+            return std::nullopt;
+
         const auto & object_info = (*it);
         /// A cached schema is served without reading the object, so a hit is authorized first (once per object, as the
         /// callback runs only on a hit), see `authorizeObjectRead`.
@@ -113,26 +122,15 @@ std::optional<ColumnsDescription> ReadBufferIterator::tryGetColumnsFromCache(
             return std::optional<time_t>(metadata->last_modified.epochTime());
         };
 
-        if (format)
+        const auto source = StorageObjectStorageSource::getUniqueStoragePathIdentifier(*configuration, *object_info);
+        for (auto & key : keys)
         {
-            const auto cache_key = getKeyForSchemaCache(*object_info, *format);
-            if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
-                return columns;
-        }
-        else
-        {
-            /// If format is unknown, we can iterate through all possible input formats
-            /// and check if we have an entry with this format and this file in schema cache.
-            /// If we have such entry for some format, we can use this format to read the file.
-            for (const auto & format_name : FormatFactory::instance().getAllInputFormats())
+            key.source = source;
+            if (auto columns = schema_cache.tryGetColumns(key, get_last_mod_time))
             {
-                const auto cache_key = getKeyForSchemaCache(*object_info, format_name);
-                if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
-                {
-                    /// Now format is known. It should be the same for all files.
-                    format = format_name;
-                    return columns;
-                }
+                /// Now format is known. It should be the same for all files.
+                format = key.format;
+                return columns;
             }
         }
     }

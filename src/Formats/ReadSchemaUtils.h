@@ -133,6 +133,9 @@ std::pair<ColumnsDescription, String> detectFormatAndReadSchema(
 
 SchemaCache::Key getKeyForSchemaCache(const String & source, const String & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
 SchemaCache::Keys getKeysForSchemaCache(const Strings & sources, const String & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
+/// The keys of `format`, or of every input format if it is unknown, with an empty source: only the source part of a
+/// key depends on the source, so a lookup of many sources builds them once and sets the source of each.
+SchemaCache::Keys getKeysForSchemaCacheLookup(const std::optional<String> & format, const std::optional<FormatSettings> & format_settings, const ContextPtr & context);
 
 /// The hash of the column names of `header` to store with the number of rows of a source read with them (see
 /// `SchemaCache::addNumRows`), or `std::nullopt` for the formats whose number of rows does not depend on them.

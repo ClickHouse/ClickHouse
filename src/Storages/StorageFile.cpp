@@ -21,6 +21,7 @@
 #include <Interpreters/InterpreterSelectQuery.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Interpreters/ClusterFunctionReadTask.h>
+#include <Interpreters/ProcessList.h>
 
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTSelectQuery.h>
@@ -1510,9 +1511,18 @@ namespace
 
             /// Check if the cache contains one of the paths.
             auto & schema_cache = StorageFile::getSchemaCache(context);
+            /// If format is unknown, we can iterate through all possible input formats
+            /// and check if we have an entry with this format and this file in schema cache.
+            /// If we have such entry for some format, we can use this format to read the file.
+            auto keys = getKeysForSchemaCacheLookup(format, format_settings, context);
+            const auto query_status = context->getProcessListElementSafe();
             struct stat file_stat{};
             for (const auto & path : paths_)
             {
+                /// In `break` mode the lookup stops, and the schema is read from a file as if nothing was cached.
+                if (query_status && !query_status->checkTimeLimit())
+                    return std::nullopt;
+
                 auto get_last_mod_time = [&]() -> std::optional<time_t>
                 {
                     if (0 != platformStat(path, file_stat))
@@ -1521,26 +1531,14 @@ namespace
                     return file_stat.st_mtime;
                 };
 
-                if (format)
+                for (auto & key : keys)
                 {
-                    auto cache_key = getKeyForSchemaCache(path, *format, format_settings, context);
-                    if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
-                        return columns;
-                }
-                else
-                {
-                    /// If format is unknown, we can iterate through all possible input formats
-                    /// and check if we have an entry with this format and this file in schema cache.
-                    /// If we have such entry for some format, we can use this format to read the file.
-                    for (const auto & format_name : FormatFactory::instance().getAllInputFormats())
+                    key.source = path;
+                    if (auto columns = schema_cache.tryGetColumns(key, get_last_mod_time))
                     {
-                        auto cache_key = getKeyForSchemaCache(path, format_name, format_settings, context);
-                        if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
-                        {
-                            /// Now format is known. It should be the same for all files.
-                            format = format_name;
-                            return columns;
-                        }
+                        /// Now format is known. It should be the same for all files.
+                        format = key.format;
+                        return columns;
                     }
                 }
             }
@@ -1579,15 +1577,15 @@ namespace
             /// If we have cached columns, next() won't be called again.
             if (is_first && getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::DEFAULT)
             {
-                for (const auto & archive : archive_info.paths_to_archives)
+                auto get_entry_cache_key = [&](const std::string & archive)
                 {
-                    auto cache_key = getArchiveEntryCacheKey(
+                    return getArchiveEntryCacheKey(
                         fmt::format("{}::{}", archive, archive_info.path_in_archive),
                         std::nullopt,
                         chooseCompressionMethod(archive_info.path_in_archive, compression_method));
-                    if (auto cached_schema = tryGetSchemaFromCache(archive, cache_key))
-                        return {nullptr, cached_schema, format};
-                }
+                };
+                if (auto cached_schema = tryGetSchemaFromCache(archive_info.paths_to_archives, get_entry_cache_key))
+                    return {nullptr, cached_schema, format};
             }
 
             std::unique_ptr<ReadBuffer> read_buf;
@@ -1651,7 +1649,7 @@ namespace
                     last_read_file_cache_key = getArchiveEntryCacheKey(last_read_file_path, std::nullopt, method);
                     is_first = false;
 
-                    if (auto cached_schema = tryGetSchemaFromCache(archive, last_read_file_cache_key))
+                    if (auto cached_schema = tryGetSchemaFromCache({archive}, [&](const std::string &) { return last_read_file_cache_key; }))
                         return {nullptr, cached_schema, format};
 
                     decompressArchiveEntryReadBuffer(read_buf, archive_entry_read_buffer, method, getContext());
@@ -1711,7 +1709,7 @@ namespace
                             format = format_from_file;
                     }
 
-                    if (auto cached_schema = tryGetSchemaFromCache(archive, last_read_file_cache_key))
+                    if (auto cached_schema = tryGetSchemaFromCache({archive}, [&](const std::string &) { return last_read_file_cache_key; }))
                     {
                         /// For union mode next() will be called again even if we found cached columns,
                         /// so we need to remember last_read_buffer to continue iterating through files in archive.
@@ -1805,40 +1803,41 @@ namespace
         }
 
     private:
-        std::optional<ColumnsDescription> tryGetSchemaFromCache(const std::string & archive_path, const std::string & full_path)
+        std::optional<ColumnsDescription> tryGetSchemaFromCache(
+            const std::vector<std::string> & archive_paths, const std::function<std::string(const std::string &)> & get_entry_cache_key)
         {
             auto context = getContext();
             if (!context->getSettingsRef()[Setting::schema_inference_use_cache_for_file])
                 return std::nullopt;
 
-            struct stat file_stat{};
             auto & schema_cache = StorageFile::getSchemaCache(context);
-            auto get_last_mod_time = [&]() -> std::optional<time_t>
+            /// If format is unknown, we can iterate through all possible input formats
+            /// and check if we have an entry with this format and this file in schema cache.
+            /// If we have such entry for some format, we can use this format to read the file.
+            auto keys = getKeysForSchemaCacheLookup(format, format_settings, context);
+            const auto query_status = context->getProcessListElementSafe();
+            struct stat file_stat{};
+            for (const auto & archive_path : archive_paths)
             {
-                if (0 != platformStat(archive_path, file_stat))
+                if (query_status && !query_status->checkTimeLimit())
                     return std::nullopt;
 
-                return file_stat.st_mtime;
-            };
-
-            if (format)
-            {
-                auto cache_key = getKeyForSchemaCache(full_path, *format, format_settings, context);
-                if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
-                    return columns;
-            }
-            else
-            {
-                /// If format is unknown, we can iterate through all possible input formats
-                /// and check if we have an entry with this format and this file in schema cache.
-                /// If we have such entry for some format, we can use this format to read the file.
-                for (const auto & format_name : FormatFactory::instance().getAllInputFormats())
+                auto get_last_mod_time = [&]() -> std::optional<time_t>
                 {
-                    auto cache_key = getKeyForSchemaCache(full_path, format_name, format_settings, context);
-                    if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
+                    if (0 != platformStat(archive_path, file_stat))
+                        return std::nullopt;
+
+                    return file_stat.st_mtime;
+                };
+
+                const auto entry_cache_key = get_entry_cache_key(archive_path);
+                for (auto & key : keys)
+                {
+                    key.source = entry_cache_key;
+                    if (auto columns = schema_cache.tryGetColumns(key, get_last_mod_time))
                     {
                         /// Now format is known. It should be the same for all files.
-                        format = format_name;
+                        format = key.format;
                         return columns;
                     }
                 }

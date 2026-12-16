@@ -1777,7 +1777,7 @@ namespace
 
                 if (getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::UNION)
                 {
-                    if (auto cached_schema = tryGetColumnsFromCache(url_options_to_check[current_index]))
+                    if (auto cached_schema = tryGetColumnsFromCache(current_index, current_index + 1))
                     {
                         ++current_index;
                         return {nullptr, cached_schema, format};
@@ -1936,17 +1936,15 @@ namespace
             }
 
             std::optional<ColumnsDescription> cached_columns;
-            if (getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::DEFAULT)
-            {
-                for (size_t i = scanned_options; i < url_options_to_check.size() && !cached_columns; ++i)
-                    cached_columns = tryGetColumnsFromCache(url_options_to_check[i]);
-            }
+            if (scanned_options < url_options_to_check.size()
+                && getContext()->getSettingsRef()[Setting::schema_inference_mode] == SchemaInferenceMode::DEFAULT)
+                cached_columns = tryGetColumnsFromCache(scanned_options, url_options_to_check.size());
 
             scanned_options = url_options_to_check.size();
             return cached_columns;
         }
 
-        std::optional<ColumnsDescription> tryGetColumnsFromCache(const Strings & urls)
+        std::optional<ColumnsDescription> tryGetColumnsFromCache(size_t begin, size_t end)
         {
             auto context = getContext();
             if (!context->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
@@ -1955,36 +1953,35 @@ namespace
                 return std::nullopt;
 
             auto & schema_cache = StorageURL::getSchemaCache(getContext());
-            for (const auto & url : urls)
+            /// If format is unknown, we can iterate through all possible input formats
+            /// and check if we have an entry with this format and this file in schema cache.
+            /// If we have such entry for some format, we can use this format to read the file.
+            auto keys = getKeysForSchemaCacheLookup(format, format_settings, context);
+            const auto query_status = context->getProcessListElementSafe();
+            for (size_t i = begin; i < end; ++i)
             {
-                auto get_last_mod_time = [&]() -> std::optional<time_t>
+                for (const auto & url : url_options_to_check[i])
                 {
-                    auto last_mod_time = StorageURL::tryGetLastModificationTime(url, headers, credentials, context, check_redirect_access);
-                    /// Some URLs could not have Last-Modified header, in this case we cannot be sure that
-                    /// data wasn't changed after adding it's schema to cache. Use schema from cache only if
-                    /// special setting for this case is enabled.
-                    if (!last_mod_time && !getContext()->getSettingsRef()[Setting::schema_inference_cache_require_modification_time_for_url])
-                        return 0;
-                    return last_mod_time;
-                };
+                    if (query_status && !query_status->checkTimeLimit())
+                        return std::nullopt;
 
-                if (format)
-                {
-                    auto cache_key = getKeyForSchemaCache(url, *format, format_settings, context);
-                    if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
-                        return columns;
-                }
-                else
-                {
-                    /// If format is unknown, we can iterate through all possible input formats
-                    /// and check if we have an entry with this format and this file in schema cache.
-                    /// If we have such entry for some format, we can use this format to read the file.
-                    for (const auto & format_name : FormatFactory::instance().getAllInputFormats())
+                    auto get_last_mod_time = [&]() -> std::optional<time_t>
                     {
-                        auto cache_key = getKeyForSchemaCache(url, format_name, format_settings, context);
-                        if (auto columns = schema_cache.tryGetColumns(cache_key, get_last_mod_time))
+                        auto last_mod_time = StorageURL::tryGetLastModificationTime(url, headers, credentials, context, check_redirect_access);
+                        /// Some URLs could not have Last-Modified header, in this case we cannot be sure that
+                        /// data wasn't changed after adding it's schema to cache. Use schema from cache only if
+                        /// special setting for this case is enabled.
+                        if (!last_mod_time && !getContext()->getSettingsRef()[Setting::schema_inference_cache_require_modification_time_for_url])
+                            return 0;
+                        return last_mod_time;
+                    };
+
+                    for (auto & key : keys)
+                    {
+                        key.source = url;
+                        if (auto columns = schema_cache.tryGetColumns(key, get_last_mod_time))
                         {
-                            format = format_name;
+                            format = key.format;
                             return columns;
                         }
                     }
