@@ -2686,6 +2686,25 @@ public:
                 return true;
         }
 
+        constexpr std::string_view name_view = Name::name;
+        /// A negative shift count and a bit position out of range throw for some rows only.
+        if constexpr (name_view == "bitShiftLeft" || name_view == "bitShiftRight")
+        {
+            if (!arguments[1].is_const && isNativeInt(removeNullable(recursiveRemoveLowCardinality(arguments[1].type))))
+                return true;
+        }
+        else if constexpr (name_view == "bitTest")
+        {
+            /// Big integers and `IPv6` are rejected for every row.
+            auto is_native = [](const DataTypePtr & type)
+            {
+                auto nested = removeNullable(recursiveRemoveLowCardinality(type));
+                return isNativeInteger(nested) || isIPv4(nested);
+            };
+            if (!arguments[1].is_const && is_native(arguments[0].type) && is_native(arguments[1].type))
+                return true;
+        }
+
         /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
         /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
         return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
