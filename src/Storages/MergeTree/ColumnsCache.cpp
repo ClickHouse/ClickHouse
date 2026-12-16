@@ -659,6 +659,14 @@ size_t ColumnsCache::setManyImpl(
             on_residency_checked_for_test();
     }
 
+    /// An invalidation that has evicted every entry of the batch before the loop above is not seen
+    /// by it: no callback runs for an entry the shard does not hold. Nothing was admitted then.
+    if (!stale)
+    {
+        std::lock_guard lock(index_mutex);
+        stale = currentGeneration(table_uuid) != expected_table_generation;
+    }
+
     if (stale)
     {
         removeStaleEntries(keys, to_store);
