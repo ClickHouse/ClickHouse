@@ -379,7 +379,9 @@ public:
         /// Consequently, it allows to treat higher order functions with constant arrays and constant captured columns
         /// as constant expressions.
         /// Consequently, it allows its usage in contexts requiring constants, such as the right hand side of IN.
+        /// A body that is not suitable for constant folding is not folded here either, like in `FunctionCapture`.
         bool constant_folding = capture->allow_constant_folding
+            && isLambdaBodySuitableForConstantFolding(*expression_actions)
             && std::all_of(arguments.begin(), arguments.end(),
             [](const auto & arg) { return arg.column->isConst(); });
 
