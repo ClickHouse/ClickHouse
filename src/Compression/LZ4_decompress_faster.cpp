@@ -2,6 +2,7 @@
 
 #include <base/defines.h>
 #include <base/MemorySanitizer.h>
+#include <base/simd.h>
 #include <base/types.h>
 #include <base/unaligned.h>
 #include <Common/Stopwatch.h>
@@ -12,7 +13,7 @@
 #include <tmmintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
+#if CH_SIMD_ARM
 #include <arm_neon.h>
 #endif
 
@@ -193,7 +194,7 @@ template <>
 
     match += masks[offset];
 
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
 
     /// Single `vtbl1_u8` is a native 8-byte D-register operation on ARM — measured 6% faster
     /// than the scalar fallback on Graviton 4 (geo mean 0.940x across test.hits columns).
@@ -433,7 +434,7 @@ template <>
             _mm_load_si128(reinterpret_cast<const __m128i *>(boot_masks<16>.boot[offset]))));
     __msan_unpoison(op, 16);
     match += boot_masks<16>.shift[offset];
-#elif defined(__aarch64__) && defined(__ARM_NEON)
+#elif CH_SIMD_ARM
     /// A non-branchless `vqtbl1q_u8` copyOverlap<16> was previously measured on Graviton 4 to be no
     /// better than the scalar fallback (geo mean 1.0000x on test.hits): the `offset < 16` branch it
     /// still carried was the bottleneck, not the copy. This branchless variant removes that branch, so
@@ -459,7 +460,7 @@ template <>
 #endif
 }
 
-template <size_t copy_amount, bool branchless = false>
+template <size_t copy_amount, bool branchless = false, bool short_pairs = false>
 bool NO_INLINE decompressImpl(const char * const source, char * const dest, size_t source_size, size_t dest_size)
 {
     const UInt8 * ip = reinterpret_cast<const UInt8 *>(source);
@@ -491,6 +492,30 @@ bool NO_INLINE decompressImpl(const char * const source, char * const dest, size
         length = token >> 4;
 
         UInt8 * copy_end = nullptr;
+
+        if constexpr (short_pairs)
+        {
+            /// Decode a short literal/match pair with one set of buffer bounds checks.
+            /// Keep small offsets and extended lengths on the existing overlap-copy path.
+            /// The margins cover 14 literals plus the offset, and 14 literals plus a match of up to 18 bytes.
+            if (length < 15 && (token & 0x0F) < 15 && input_end - ip >= 16 && output_end - op >= 32)
+            {
+                const size_t offset = LZ4_readLE16(ip + length);
+                if (offset >= 8 && offset <= static_cast<size_t>(op - output_begin) + length)
+                {
+                    __builtin_memcpy(op, ip, 16);
+                    ip += length + 2;
+                    op += length;
+                    const UInt8 * match = op - offset;
+                    /// Separate copies preserve matches whose offset is between 8 and 17.
+                    __builtin_memcpy(op, match, 8);
+                    __builtin_memcpy(op + 8, match + 8, 8);
+                    __builtin_memcpy(op + 16, match + 16, 2);
+                    op += (token & 0x0F) + 4;
+                    continue;
+                }
+            }
+        }
 
         /// It might be true fairly often for well-compressed columns.
         /// ATST it may hurt performance in other cases because this condition is hard to predict (especially if the number of zeros is ~50%).
@@ -574,7 +599,7 @@ bool NO_INLINE decompressImpl(const char * const source, char * const dest, size
         /// The check is done before forming `match`, so `op - offset` is never computed for a malformed
         /// offset that would point before `output_begin` (which would be out-of-range pointer arithmetic).
         const size_t produced = static_cast<size_t>(op - output_begin);
-        if (unlikely(offset - 1 >= produced))
+        if (unlikely(offset == 0 || offset > produced))
             return false;
 
         UInt8 * match = op - offset;
@@ -602,7 +627,7 @@ bool NO_INLINE decompressImpl(const char * const source, char * const dest, size
           * The worst case when offset = 1 and length = 4
           */
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
         if constexpr (branchless && copy_amount == 16)
             /// Unconditional branchless overlap copy: clamp the index here (one `cmov`) so that
             /// `copyOverlap<16>` selects the identity shuffle for offset >= 16, dropping the
@@ -712,6 +737,9 @@ bool decompress(
     /// (AMD 7950X3D), sweeping it from 0 to 32K changes the oracle total by only 0.003%,
     /// because variant 0 is available in the bandit anyway and would be selected for
     /// the same files. The threshold is purely a noise-reduction measure.
+    /// Avoid the extra short-pair checks for tiny blocks and highly compressed runs.
+    if (dest_size >= 1024 && source_size >= dest_size / 2)
+        return decompressImpl<8, false, true>(source, dest, source_size, dest_size);
     return decompressImpl<8>(source, dest, source_size, dest_size);
 }
 

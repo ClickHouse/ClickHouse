@@ -33,6 +33,9 @@ namespace
 template <typename Value>
 struct QuantileReservoirSamplerDeterministic
 {
+    /// The second argument is a determinator of the sampling, not a weight: only its low 64 bits are hashed.
+    static constexpr bool second_argument_is_determinator = true;
+
     using Data = ReservoirSamplerDeterministic<Value, ReservoirSamplerDeterministicOnEmpty::RETURN_NAN_OR_ZERO>;
     Data data;
 
@@ -115,8 +118,8 @@ struct QuantileReservoirSamplerDeterministic
 };
 
 
-template <typename Value, bool float_return> using FuncQuantileDeterministic = AggregateFunctionQuantile<Value, QuantileReservoirSamplerDeterministic<Value>, NameQuantileDeterministic, UInt64, std::conditional_t<float_return, Float64, void>, false, false>;
-template <typename Value, bool float_return> using FuncQuantilesDeterministic = AggregateFunctionQuantile<Value, QuantileReservoirSamplerDeterministic<Value>, NameQuantilesDeterministic, UInt64, std::conditional_t<float_return, Float64, void>, true, false>;
+template <typename Value, bool float_return> using FuncQuantileDeterministic = AggregateFunctionQuantileCreator<Value, QuantileReservoirSamplerDeterministic<Value>, NameQuantileDeterministic, UInt64, std::conditional_t<float_return, Float64, void>, false, false>;
+template <typename Value, bool float_return> using FuncQuantilesDeterministic = AggregateFunctionQuantileCreator<Value, QuantileReservoirSamplerDeterministic<Value>, NameQuantilesDeterministic, UInt64, std::conditional_t<float_return, Float64, void>, true, false>;
 
 template <template <typename, bool> class Function>
 AggregateFunctionPtr createAggregateFunctionQuantile(
@@ -129,16 +132,18 @@ AggregateFunctionPtr createAggregateFunctionQuantile(
     WhichDataType which(argument_type);
 
 #define DISPATCH(TYPE) \
-    if (which.idx == TypeIndex::TYPE) return std::make_shared<Function<TYPE, true>>(argument_types, params);
+    if (which.idx == TypeIndex::TYPE) return Function<TYPE, true>::create(argument_types, params);
     FOR_BASIC_NUMERIC_TYPES(DISPATCH)
 #undef DISPATCH
-    if (which.idx == TypeIndex::Date) return std::make_shared<Function<DataTypeDate::FieldType, false>>(argument_types, params);
-    if (which.idx == TypeIndex::DateTime) return std::make_shared<Function<DataTypeDateTime::FieldType, false>>(argument_types, params);
+    if (which.idx == TypeIndex::Date) return Function<DataTypeDate::FieldType, false>::create(argument_types, params);
+    if (which.idx == TypeIndex::DateTime) return Function<DataTypeDateTime::FieldType, false>::create(argument_types, params);
 
-    if (which.idx == TypeIndex::Int128) return std::make_shared<Function<Int128, true>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt128) return std::make_shared<Function<UInt128, true>>(argument_types, params);
-    if (which.idx == TypeIndex::Int256) return std::make_shared<Function<Int256, true>>(argument_types, params);
-    if (which.idx == TypeIndex::UInt256) return std::make_shared<Function<UInt256, true>>(argument_types, params);
+    if (which.idx == TypeIndex::Int128) return Function<Int128, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt128) return Function<UInt128, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int256) return Function<Int256, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt256) return Function<UInt256, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::Int512) return Function<Int512, true>::create(argument_types, params);
+    if (which.idx == TypeIndex::UInt512) return Function<UInt512, true>::create(argument_types, params);
 
     throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of argument for aggregate function {}",
                     argument_type->getName(), name);

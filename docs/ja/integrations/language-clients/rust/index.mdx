@@ -39,12 +39,12 @@ clickhouse = { version = "0.12.2", features = ["test-util"] }
 
 ## Cargo の機能 {#cargo-features}
 
-* `lz4` (既定で有効) — `Compression::Lz4` および `Compression::Lz4Hc(_)` バリアントを有効にします。有効にすると、v26.9 より前の ClickHouse でのみ受け付けられる `WATCH` を除くすべてのクエリで、既定で `Compression::Lz4` が使用されます。
+* `lz4` (既定で有効) — `Compression::Lz4` および `Compression::Lz4Hc(_)` バリアントを有効にします。有効にすると、`WATCH` を除くすべてのクエリで既定で `Compression::Lz4` が使用されます。
 * `native-tls` — OpenSSL にリンクする `hyper-tls` を介して、`HTTPS` スキームの URL をサポートします。
 * `rustls-tls` — OpenSSL にリンクしない `hyper-rustls` を介して、`HTTPS` スキームの URL をサポートします。
 * `inserter` — `client.inserter()` を有効にします。
 * `test-util` — モックを追加します。[例](https://github.com/ClickHouse/clickhouse-rs/tree/main/examples/mock.rs) を参照してください。使用は `dev-dependencies` のみにしてください。
-* `watch` — `client.watch` 機能を有効にします。これは `WATCH` クエリを発行しますが、`WATCH` は `WINDOW VIEW` とともに ClickHouse v26.9 で削除されたため、古いサーバーに対してのみ機能します。
+* `watch` — `client.watch` 機能を有効にします。詳細は該当する節を参照してください。
 * `uuid` — [uuid](https://docs.rs/uuid) クレートと連携するために `serde::uuid` を追加します。
 * `time` — [time](https://docs.rs/time) クレートと連携するために `serde::time` を追加します。
 
@@ -143,7 +143,7 @@ while let Some(row) = cursor.next().await? { .. }
 * 先頭の行またはすべての行を取得するには、それぞれ便利な `fetch_one::<Row>()` メソッドと `fetch_all::<Row>()` メソッドを使用できます。
 * テーブル名をバインドするには `sql::Identifier` を使用できます。
 
-注意: レスポンス全体がストリーミングされるため、カーソルは一部の行を返した後でもエラーを返すことがあります。ユースケースによっては、この問題を回避するために `query(...).with_option("wait_end_of_query", "1")` を試し、サーバー側でレスポンスバッファリングを有効にできます。[詳細はこちら](/ja/concepts/features/interfaces/http#response-buffering)。`buffer_size` オプションも有用です。
+注意: レスポンス全体がストリーミングされるため、カーソルは一部の行を返した後でもエラーを返すことがあります。ユースケースによっては、この問題を回避するために `query(...).with_option("wait_end_of_query", "1")` を試し、サーバー側でレスポンスバッファリングを有効にできます。[詳細はこちら](/ja/concepts/features/connect-to-clickhouse/protocols/http#response-buffering)。`buffer_size` オプションも有用です。
 
 <Warning>
   行を選択する際に `wait_end_of_query` を使用する場合は注意してください。サーバー側のメモリ消費が増加し、全体的なパフォーマンスが低下する可能性があります。
@@ -169,7 +169,7 @@ insert.end().await?;
 
 * `end()` が呼び出されない場合、`INSERT` は中止されます。
 * ネットワーク負荷を分散するため、行はストリームとして順次送信されます。
-* ClickHouse がバッチをアトミックに挿入するのは、すべての行が同じパーティションに収まり、その数が [`max_insert_block_size`](/ja/reference/settings/session-settings#max_insert_block_size) 未満の場合に限られます。
+* ClickHouse がバッチをアトミックに挿入するのは、すべての行が同じパーティションに収まり、その数が [`max_insert_block_size`](/ja/reference/settings/session-settings/max-insert#max_insert_block_size) 未満の場合に限られます。
 
 ### 非同期 INSERT (サーバー側バッチ処理) {#async-insert-server-side-batching}
 
@@ -516,7 +516,7 @@ struct MyRow {
 
 ## モック化 {#mocking}
 
-このクレートには、CHサーバーをモック化し、DDL、`SELECT`、`INSERT`、`WATCH` クエリをテストするためのユーティリティが用意されています (`WATCH` はv26.9より前のClickHouseでのみ受け付けられます) 。この機能は `test-util` feature で有効にできます。**必ず**開発用依存関係としてのみ使用してください。
+このクレートには、CHサーバーをモック化し、DDL、`SELECT`、`INSERT`、`WATCH` クエリをテストするためのユーティリティが用意されています。この機能は `test-util` feature で有効にできます。**必ず**開発用依存関係としてのみ使用してください。
 
 [サンプル](https://github.com/ClickHouse/clickhouse-rs/tree/main/examples/mock.rs) を参照してください。
 
@@ -561,7 +561,6 @@ struct EventLog {
 ## 既知の制限事項 {#known-limitations}
 
 * `Variant`、`Dynamic`、 (新しい) `JSON` データ型は、まだサポートされていません。
-* サーバー側のパラメータバインドは、まだサポートされていません。追跡状況については、[この issue](https://github.com/ClickHouse/clickhouse-rs/issues/142) を参照してください。
 
 ## お問い合わせ {#contact-us}
 

@@ -6,6 +6,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <IO/Operators.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 namespace Poco::JSON { class Object; }
 
@@ -22,14 +23,14 @@ public:
         ASTPtr database;
         ASTPtr table;
 
-        String getDatabase() const
+        [[nodiscard]] String getDatabase() const
         {
             String name;
             tryGetIdentifierNameInto(database, name);
             return name;
         }
 
-        String getTable() const
+        [[nodiscard]] String getTable() const
         {
             String name;
             tryGetIdentifierNameInto(table, name);
@@ -44,7 +45,7 @@ public:
         bool if_exists{false};   /// If this directive is used, one will not get an error if the table/database/dictionary to be renamed/exchanged doesn't exist.
     };
 
-    using Elements = std::vector<Element>;
+    using Elements = VectorWithMemoryTracking<Element>;
 
     bool exchange{false};   /// For EXCHANGE TABLES
     bool database{false};   /// For RENAME DATABASE
@@ -83,6 +84,16 @@ public:
                 elem.to.database = make_intrusive<ASTIdentifier>(database_name);
                 children.push_back(elem.to.database);
             }
+        }
+    }
+
+    void resetDatabases()
+    {
+        chassert(!database);
+        for (auto & elem : elements)
+        {
+            reset(elem.from.database);
+            reset(elem.to.database);
         }
     }
 

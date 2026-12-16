@@ -56,6 +56,7 @@ DATA_PARTS = {
     "/data/auth_failover/part1.tsv": "23\n",
     "/data/apache_sort/subdir/part1.tsv": "7\n",
     "/data/apache_sort/subdir/part2.tsv": "11\n",
+    "/data/dictionary/data.tsv": "1\tone\n",
 }
 
 SHARD_0_ARCHIVE = make_zip_file([("value.tsv", "101\n")])
@@ -69,10 +70,12 @@ class RequestHandler(BaseHTTPRequestHandler):
     def log_message(self, format, *args):
         pass
 
-    @classmethod
-    def _record_request(cls, method, path):
+    def _record_request(self, method, path):
         key = f"{method} {path}"
-        cls.request_counts[key] = cls.request_counts.get(key, 0) + 1
+        self.request_counts[key] = self.request_counts.get(key, 0) + 1
+        # The requests that carry the header, for the tests of `http_forbid_headers`.
+        if "Authorization" in self.headers:
+            self.request_counts["Authorization"] = self.request_counts.get("Authorization", 0) + 1
 
     def _handle_control(self):
         if self.path == "/__stats__":
@@ -596,6 +599,32 @@ class RequestHandler(BaseHTTPRequestHandler):
 
         self.send_response(404)
         self.end_headers()
+
+    def do_POST(self):
+        # The `DIRECT` and `CACHE` layouts of an `HTTP` dictionary send the requested keys in the request body.
+        self._read_body()
+        path = urlparse(self.path).path
+        self._record_request("POST", path)
+        if path != "/data/dictionary/data.tsv":
+            self.send_response(404)
+            self.end_headers()
+            return
+        body = DATA_PARTS[path].encode("utf-8")
+        self.send_response(200)
+        self.send_header("Content-Type", "text/plain")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def _read_body(self):
+        # ClickHouse sends the body with chunked transfer encoding (`ReadWriteBufferFromHTTP::prepareRequest`).
+        if self.headers.get("Transfer-Encoding", "").lower() == "chunked":
+            while True:
+                size = int(self.rfile.readline().split(b";")[0].strip(), 16)
+                self.rfile.read(size + 2)
+                if size == 0:
+                    return
+        self.rfile.read(int(self.headers.get("Content-Length", 0)))
 
     def _send_html(self, body):
         self.send_response(200)

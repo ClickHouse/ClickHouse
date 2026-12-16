@@ -1,4 +1,6 @@
 #include <Planner/PlannerCorrelatedSubqueries.h>
+#include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 
@@ -15,6 +17,7 @@
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
 
+#include <DataTypes/DataTypeCustomSimpleAggregateFunction.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
@@ -86,6 +89,7 @@ namespace Setting
 extern const SettingsBool correlated_subqueries_substitute_equivalent_expressions;
 extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
 extern const SettingsBool join_use_nulls;
+extern const SettingsBool make_distributed_plan;
 extern const SettingsBool use_variant_as_common_type;
 extern const SettingsDecorrelationJoinKind correlated_subqueries_default_join_kind;
 extern const SettingsMaxThreads max_threads;
@@ -199,6 +203,14 @@ struct DecorrelationContext
     /// Whether the optimizer will turn the referenced input subplan into an in-memory ChunkBuffer.
     /// Decided once here (see decorrelateQueryPlan); buildLogicalJoin uses it to pick the join kind.
     bool uses_in_memory_buffer = false;
+    /// Whether the correlated columns of the decorrelated plan may come from the distinct outer values, where `NULL`
+    /// is a value. Otherwise they are equal inner columns, which the retained `equals` filter never lets be `NULL`.
+    bool uses_correlated_domain = false;
+    /// Whether a scalar subquery adds the missing groups of its aggregates (see canRestoreEmptyGroupsOfScalarSubquery).
+    bool restores_empty_groups_of_scalar_subquery = false;
+    /// The aggregation whose result is the result of the scalar subquery, whose missing groups are filled after the JOIN
+    /// to generate result stream instead of being restored (see findCountingAggregateOfScalarSubqueryResult).
+    const QueryPlan::Node * aggregate_filled_after_result_join = nullptr;
 };
 
 /// How to convert an equivalent column to exactly the correlated column type.
@@ -239,7 +251,8 @@ std::optional<SubstitutionConversion> classifySubstitutionConversion(const DataT
     /// assume; the cross-base cast is unfaithful too (`accurateCastOrNull` into `Bool` maps every
     /// non-zero value to `true`). The custom name is load-bearing: reconstruction into `Bool`
     /// requires a `Bool` member.
-    if (isBool(correlated_base) && !isBool(member_base))
+    if ((isBool(correlated_base) || isSimpleAggregateFunctionOfBool(*correlated_base))
+        && member_base->getName() != correlated_base->getName())
         return std::nullopt;
 
     /// `IDataType::equals` compares the storage type and ignores semantically significant
@@ -302,7 +315,7 @@ const ActionsDAG::Node & addAccurateCastOrNull(
     auto type_name = target_type->getName();
     auto type_name_column = DataTypeString().createColumnConst(0, type_name);
     /// The name is prefixed to avoid a collision with a column of the subplan header.
-    const auto & type_name_node = dag.addColumn(std::move(type_name_column), std::make_shared<DataTypeString>(), "__correlated_cast_type_" + type_name);
+    const auto & type_name_node = dag.addColumn(std::move(type_name_column), make_intrusive<DataTypeString>(), "__correlated_cast_type_" + type_name);
     return dag.addFunction(FunctionFactory::instance().get("accurateCastOrNull", query_context), {&node, &type_name_node}, {});
 }
 
@@ -408,6 +421,22 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
         || (top_level_context->hasQueryContext() && would_buffer(top_level_context->getQueryContext()->getSettingsRef()));
 }
 
+/// Whether the referenced outer input is certainly read once from an in-memory buffer by every reference, in either
+/// context. Otherwise a reference may clone and execute the outer plan again, which can produce different rows
+/// (`rand`) or fail for a source that cannot be cloned.
+bool referencedInputAlwaysUsesInMemoryBuffer(const DecorrelationContext & context)
+{
+    auto buffers = [](const Settings & settings_to_check)
+    {
+        return settings_to_check[Setting::correlated_subqueries_use_in_memory_buffer]
+            && settings_to_check[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT
+            && !settings_to_check[Setting::make_distributed_plan];
+    };
+    const auto top_level_context = context.planner_context->getQueryContext();
+    return buffers(top_level_context->getSettingsRef())
+        && (!top_level_context->hasQueryContext() || buffers(top_level_context->getQueryContext()->getSettingsRef()));
+}
+
 /// The distinct values of the correlated columns in the outer plan (the domain of the correlated subquery),
 /// read through a reference to the outer plan. Simulates the Duplicate Eliminating Join. Runs with the
 /// default-constructed step settings: internal unbounded limits, so that a user's `max_rows_in_distinct` /
@@ -415,6 +444,7 @@ bool referencedInputUsesInMemoryBuffer(const DecorrelationContext & context)
 QueryPlan buildCorrelatedDomainPlan(DecorrelationContext & context)
 {
     context.uses_in_memory_buffer = referencedInputUsesInMemoryBuffer(context);
+    context.uses_correlated_domain = true;
     context.query_plan.addStep(std::make_unique<CommonSubplanStep>(context.query_plan.getCurrentHeader()));
 
     auto buffer_header = std::make_shared<Block>();
@@ -489,7 +519,7 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
             else
                 new_outputs.push_back(input);
         }
-        auto marker_type = std::make_shared<DataTypeUInt8>();
+        auto marker_type = make_intrusive<DataTypeUInt8>();
         new_outputs.push_back(&dag.materializeNode(dag.addColumn(marker_type->createColumnConst(0, 1u), marker_type, marker_name)));
         dag.getOutputs() = std::move(new_outputs);
 
@@ -522,10 +552,10 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         lhs_plan_header->getColumnsWithTypeAndName(),
         rhs_plan_header->getColumnsWithTypeAndName());
 
-    std::vector<JoinActionRef> predicates;
+    VectorWithMemoryTracking<JoinActionRef> predicates;
     for (const auto & column_name : correlated_columns)
     {
-        std::vector<JoinActionRef> eq_arguments;
+        VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
         eq_arguments.push_back(join_expression_actions.findNode(get_rhs_column_name(column_name), /* is_input= */ true));
         /// The keys identify a correlated domain tuple, where `NULL` is a value like any other (`DISTINCT` and
@@ -537,6 +567,10 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
     output_columns.insert_range(lhs_plan_header->getNames());
     output_columns.insert_range(rhs_plan_header->getNames());
 
+    /// The sorts of a merge join must not drop rows: a dropped group would be restored as an empty one.
+    SortingStep::Settings sorting_settings(settings);
+    sorting_settings.size_limits = {};
+
     /// `use_nulls` is false regardless of `join_use_nulls`: the filler rows must get the default `0` in the
     /// marker column, and their other inner columns are never read by the `-If` aggregates.
     auto domain_join = std::make_unique<JoinStepLogical>(
@@ -545,19 +579,156 @@ QueryPlan addMissingCorrelatedGroupsToAggregateInput(
         JoinOperator(join_kind, JoinStrictness::All, JoinLocality::Unspecified, std::move(predicates)),
         std::move(join_expression_actions),
         output_columns,
-        std::unordered_map<String, const ActionsDAG::Node *>{},
+        UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*use_nulls_=*/false,
         JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        std::move(sorting_settings));
     domain_join->setStepDescription("JOIN to restore the empty groups of the correlated aggregate");
     makeInternalDecorrelationJoinUnbounded(*domain_join);
+    /// An internal join, so the user's `join_algorithm` list must not decide whether it can run (like in buildLogicalJoin).
+    auto & domain_join_settings = domain_join->getJoinSettings();
+    if (!JoinCommon::canBeExecutedByEnabledAlgorithm(domain_join_settings, join_kind, JoinStrictness::All))
+        domain_join_settings.join_algorithms = {JoinAlgorithm::HASH};
 
     QueryPlan result_plan;
-    std::vector<QueryPlanPtr> plans;
+    QueryPlanPtrs plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
     result_plan.unitePlans(std::move(domain_join), {std::move(plans)});
     return result_plan;
+}
+
+/// An aggregate that counts (`count`, `uniq`, which `aggregate_functions_null_for_empty` keeps non-Nullable) into a
+/// number, which is 0, the default of its type, over an empty input (`quantiles` gives an array `[nan]`).
+bool countsToDefaultOverEmptyInput(const AggregateDescription & aggregate)
+{
+    if (!isNumber(aggregate.function->getResultType()))
+        return false;
+    auto properties = AggregateFunctionFactory::instance().tryGetProperties(
+        aggregate.function->getName(), NullsAction::EMPTY, aggregate.function->getArgumentTypes());
+    if (properties && properties->returns_default_when_only_null)
+        return true;
+
+    /// `uniqCombined*` (targets of `count_distinct_implementation`, also under combinators like `-If`) lack the
+    /// property, because it would change their result type for a Nullable argument, but also count 0 over an empty input.
+    auto base_function = aggregate.function;
+    while (base_function->getNestedFunction())
+        base_function = base_function->getNestedFunction();
+    return base_function->getName() == "uniqCombined" || base_function->getName() == "uniqCombined64";
+}
+
+/// For a scalar subquery the missing groups are added after the aggregation, so the domain join reads the groups
+/// instead of the input rows. A missing group gets the type defaults as its aggregate values.
+QueryPlan addMissingCorrelatedGroupsToAggregateResult(DecorrelationContext & context, QueryPlan aggregate_plan)
+{
+    auto header = aggregate_plan.getCurrentHeader();
+    String marker_name = "__correlated_aggregate_result_marker_" + context.correlated_subquery.action_node_name;
+    auto result_plan = addMissingCorrelatedGroupsToAggregateInput(context, std::move(aggregate_plan), marker_name);
+
+    ActionsDAG dag(result_plan.getCurrentHeader()->getNamesAndTypesList());
+    ActionsDAG::NodeRawConstPtrs outputs;
+    for (const auto & column : *header)
+        outputs.push_back(&dag.findInOutputs(column.name));
+    dag.getOutputs() = std::move(outputs);
+
+    auto step = std::make_unique<ExpressionStep>(result_plan.getCurrentHeader(), std::move(dag));
+    step->setStepDescription("Keep the columns of the correlated aggregate");
+    result_plan.addStep(std::move(step));
+    return result_plan;
+}
+
+/// Every correlated aggregate without keys must count: a missing row of any other one would change the input of an
+/// aggregate above it, which the restore would then evaluate over the wrong rows. The restore joins the groups with the
+/// domain of the outer rows, so the outer input must be buffered: a clone of the outer plan could read other rows.
+bool canRestoreEmptyGroupsOfScalarSubquery(const DecorrelationContext & context)
+{
+    if (!referencedInputAlwaysUsesInMemoryBuffer(context))
+        return false;
+    for (const auto & [node, is_correlated] : context.correlated_plan_steps)
+    {
+        const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
+        if (!is_correlated || !aggregating_step)
+            continue;
+        const auto & params = aggregating_step->getAggregatorParameters();
+        if (params.keys.empty() && !params.empty_result_for_aggregation_by_empty_set
+            && !std::ranges::all_of(params.aggregates, countsToDefaultOverEmptyInput))
+            return false;
+    }
+    return true;
+}
+
+/// The keyless correlated aggregation whose counting aggregate is the result of the scalar subquery as is: only aliases
+/// (and the final cast to Nullable) are above it, so no step can drop or change its row. Its missing group then needs no
+/// restore join: an outer row without a group gets `NULL` from the JOIN to generate result stream, which a count never
+/// yields otherwise, so it is replaced by the empty-input value 0 after that join (see fillEmptyGroupAfterResultJoin).
+/// This avoids buffering the outer input for the domain and a second join for the most common shape, `(SELECT count() ...)`.
+const QueryPlan::Node * findCountingAggregateOfScalarSubqueryResult(DecorrelationContext & context)
+{
+    const auto & plan = context.correlated_query_plan;
+    const auto & header = *plan.getCurrentHeader();
+    if (header.columns() != 1)
+        return nullptr;
+
+    String column_name = header.getByPosition(0).name;
+    QueryPlan::Node * node = plan.getRootNode();
+    while (const auto * expression_step = typeid_cast<const ExpressionStep *>(node->step.get()))
+    {
+        /// An `arrayJoin` in the step can drop the row of a nonempty group, whose result must then stay `NULL`.
+        if (expression_step->getExpression().hasArrayJoin())
+            return nullptr;
+        const auto * output = expression_step->getExpression().tryFindInOutputs(column_name);
+        if (!output)
+            return nullptr;
+        while (true)
+        {
+            if (output->type == ActionsDAG::ActionType::ALIAS)
+                output = output->children.front();
+            else if (output->type == ActionsDAG::ActionType::FUNCTION && output->function_base
+                && output->function_base->getName() == "_CAST" && !output->children.empty()
+                && removeNullable(output->result_type)->equals(*output->children.front()->result_type))
+                output = output->children.front();
+            else
+                break;
+        }
+        if (output->type != ActionsDAG::ActionType::INPUT || node->children.size() != 1)
+            return nullptr;
+        column_name = output->result_name;
+        node = node->children.front();
+    }
+
+    const auto * aggregating_step = typeid_cast<const AggregatingStep *>(node->step.get());
+    if (!aggregating_step || !context.correlated_plan_steps[node] || aggregating_step->isGroupingSets())
+        return nullptr;
+    const auto & params = aggregating_step->getAggregatorParameters();
+    if (!params.keys.empty() || params.empty_result_for_aggregation_by_empty_set)
+        return nullptr;
+    for (const auto & aggregate : params.aggregates)
+        if (aggregate.column_name == column_name)
+            return countsToDefaultOverEmptyInput(aggregate) ? node : nullptr;
+    return nullptr;
+}
+
+/// Replace the `NULL` of an outer row without a group of the counting aggregate (see
+/// findCountingAggregateOfScalarSubqueryResult) by its empty-input value, the default of its type.
+void fillEmptyGroupAfterResultJoin(QueryPlan & query_plan, const CorrelatedSubquery & correlated_subquery, const ContextPtr & query_context)
+{
+    ActionsDAG dag(query_plan.getCurrentHeader()->getNamesAndTypesList());
+    auto & outputs = dag.getOutputs();
+    auto it = std::ranges::find_if(outputs, [&](const auto * output) { return output->result_name == correlated_subquery.action_node_name; });
+    if (it == outputs.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Result column '{}' of the scalar subquery is not found", correlated_subquery.action_node_name);
+
+    const auto * result_node = *it;
+    auto result_type = result_node->result_type;
+    auto nested_type = removeNullable(result_type);
+    const auto * default_node = &dag.addColumn(
+        nested_type->createColumnConstWithDefaultValue(1), nested_type, "__correlated_count_of_empty_group");
+    const auto * filled_node = &dag.addFunction(FunctionFactory::instance().get("ifNull", query_context), {result_node, default_node}, {});
+    *it = &dag.addCast(*filled_node, result_type, correlated_subquery.action_node_name, query_context);
+
+    auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(dag));
+    step->setStepDescription("Fill the count of the empty correlated group");
+    query_plan.addStep(std::move(step));
 }
 
 QueryPlan decorrelateQueryPlan(DecorrelationContext & context, QueryPlan::Node * node);
@@ -760,7 +931,7 @@ QueryPlan decorrelateQueryPlan(
         if (lhs_plan.getCurrentHeader()->columns() == 0)
         {
             ActionsDAG marker_dag(lhs_plan.getCurrentHeader()->getNamesAndTypesList());
-            auto marker_type = std::make_shared<DataTypeUInt8>();
+            auto marker_type = make_intrusive<DataTypeUInt8>();
             auto marker_column = marker_type->createColumnConst(0, 0u);
             row_marker_name = "__correlated_subquery_row_marker_" + context.correlated_subquery.action_node_name;
             marker_dag.getOutputs() = { &marker_dag.materializeNode(marker_dag.addColumn(std::move(marker_column), marker_type, *row_marker_name)) };
@@ -793,7 +964,7 @@ QueryPlan decorrelateQueryPlan(
             JoinOperator(JoinKind::Cross),
             std::move(join_expression_actions),
             output_columns,
-            std::unordered_map<String, const ActionsDAG::Node *>{},
+            UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
             settings[Setting::join_use_nulls],
             JoinSettings(settings, context.planner_context->getQueryContext()->getJoinAnalyzeMode()),
             SortingStep::Settings(settings));
@@ -803,7 +974,7 @@ QueryPlan decorrelateQueryPlan(
         /// Add CROSS JOIN to combine data streams from left and right plans.
         QueryPlan result_plan;
 
-        std::vector<QueryPlanPtr> plans;
+        QueryPlanPtrs plans;
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
         plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
 
@@ -1013,7 +1184,7 @@ QueryPlan decorrelateQueryPlan(
 
         /// A UnionStep can have any number of inputs; every arm must be decorrelated.
         SharedHeaders query_plans_headers;
-        std::vector<QueryPlanPtr> child_plans;
+        QueryPlanPtrs child_plans;
         query_plans_headers.reserve(node->children.size());
         child_plans.reserve(node->children.size());
         for (auto * child : node->children)
@@ -1072,11 +1243,14 @@ QueryPlan decorrelateQueryPlan(
         /// An aggregate without user keys yields one row per outer row even over an empty input (see
         /// addMissingCorrelatedGroupsToAggregateInput). With `empty_result_for_aggregation_by_empty_set` the
         /// user asked for no row over an empty input, which is what the plain `GROUP BY correlated_columns`
-        /// already produces. Only `LATERAL` joins restore the groups: for a scalar subquery the missing
-        /// group is rendered as NULL and for `EXISTS` as false, and that behaviour predates this code.
-        bool restore_empty_groups = context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN
-            && original_aggregator_params.keys.empty()
+        /// already produces. A scalar subquery restores them only when all its aggregates count; otherwise the missing
+        /// group stays NULL, like it stays false for `EXISTS`.
+        bool yields_row_over_empty_input = original_aggregator_params.keys.empty()
             && !original_aggregator_params.empty_result_for_aggregation_by_empty_set;
+        bool restore_empty_groups = context.correlated_subquery.kind == CorrelatedSubqueryKind::LATERAL_JOIN
+            && yields_row_over_empty_input;
+        bool restore_empty_groups_after_aggregation = context.restores_empty_groups_of_scalar_subquery && yields_row_over_empty_input
+            && node != context.aggregate_filled_after_result_join;
         if (restore_empty_groups)
         {
             String marker_name = "__correlated_aggregate_input_marker_" + context.correlated_subquery.action_node_name;
@@ -1090,13 +1264,16 @@ QueryPlan decorrelateQueryPlan(
             const auto * marker_node = &filter_dag.findInOutputs(marker_name);
             bool has_folded_filters = false;
 
-            auto marker_type = std::make_shared<DataTypeUInt8>();
+            auto marker_type = make_intrusive<DataTypeUInt8>();
             for (size_t aggregate_index = 0; aggregate_index < new_aggregates.size(); ++aggregate_index)
             {
                 auto & aggregate = new_aggregates[aggregate_index];
                 if (aggregate.function->getName().ends_with("If") && !aggregate.argument_names.empty())
                 {
                     const auto & filter_type = aggregate.function->getArgumentTypes().back();
+                    /// A `Nullable(Nothing)` condition passes no row, the filler rows included.
+                    if (filter_type->onlyNull())
+                        continue;
                     const auto & filter_node = filter_dag.findInOutputs(aggregate.argument_names.back());
                     const auto * combined = &filter_dag.addFunction(
                         FunctionFactory::instance().get("and", query_context), {&filter_node, marker_node}, {});
@@ -1113,15 +1290,44 @@ QueryPlan decorrelateQueryPlan(
                 DataTypes argument_types = aggregate.function->getArgumentTypes();
                 argument_types.push_back(marker_type);
                 AggregateFunctionProperties properties;
-                aggregate.function = AggregateFunctionFactory::instance().get(
+                auto function_with_marker = AggregateFunctionFactory::instance().get(
                     aggregate.function->getName() + "If", NullsAction::EMPTY, argument_types, aggregate.parameters, properties);
-                aggregate.argument_names.push_back(marker_name);
+                if (function_with_marker->getResultType()->equals(*aggregate.function->getResultType()))
+                {
+                    aggregate.function = std::move(function_with_marker);
+                    aggregate.argument_names.push_back(marker_name);
+                    continue;
+                }
+
+                /// The -If form can put the Nullable adapter outside of the function (e.g. outside of -State), which
+                /// changes the result type. The -Array form nests the function itself: a filler row passes empty arrays.
+                DataTypes array_argument_types;
+                for (size_t argument_index = 0; argument_index < aggregate.argument_names.size(); ++argument_index)
+                {
+                    const auto & argument_node = filter_dag.findInOutputs(aggregate.argument_names[argument_index]);
+                    const auto & array_node = filter_dag.addFunction(
+                        FunctionFactory::instance().get("arrayWithConstant", query_context),
+                        {marker_node, &argument_node},
+                        fmt::format("{}_{}_{}", marker_name, aggregate_index, argument_index));
+                    filter_dag.getOutputs().push_back(&array_node);
+                    aggregate.argument_names[argument_index] = array_node.result_name;
+                    array_argument_types.push_back(array_node.result_type);
+                }
+                auto array_function = AggregateFunctionFactory::instance().get(
+                    aggregate.function->getName() + "Array", NullsAction::EMPTY, array_argument_types, aggregate.parameters, properties);
+                if (!array_function->getResultType()->equals(*aggregate.function->getResultType()))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR,
+                        "The -Array form of aggregate function {} has result type {} instead of {}",
+                        aggregate.function->getName(), array_function->getResultType()->getName(),
+                        aggregate.function->getResultType()->getName());
+                aggregate.function = std::move(array_function);
+                has_folded_filters = true;
             }
 
             if (has_folded_filters)
             {
                 auto filter_step = std::make_unique<ExpressionStep>(input_header, std::move(filter_dag));
-                filter_step->setStepDescription("Fold the correlated aggregate input marker into -If filters");
+                filter_step->setStepDescription("Apply the correlated aggregate input marker to the aggregate arguments");
                 decorrelated_query_plan.addStep(std::move(filter_step));
                 input_header = decorrelated_query_plan.getCurrentHeader();
             }
@@ -1176,6 +1382,9 @@ QueryPlan decorrelateQueryPlan(
         result_step->setStepDescription(*aggeregating_step);
 
         decorrelated_query_plan.addStep(std::move(result_step));
+
+        if (restore_empty_groups_after_aggregation)
+            decorrelated_query_plan = addMissingCorrelatedGroupsToAggregateResult(context, std::move(decorrelated_query_plan));
 
         return decorrelated_query_plan;
     }
@@ -1237,6 +1446,7 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
+            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             limit_step->getLimit(),
             limit_step->getOffset(),
             std::move(limit_by_columns),
@@ -1263,6 +1473,7 @@ QueryPlan decorrelateQueryPlan(
 
         auto result_step = std::make_unique<LimitByStep>(
             input_header,
+            LimitByStep::Settings::forInternalStep(context.planner_context->getQueryContext()->getSettingsRef()),
             std::numeric_limits<UInt64>::max(),
             offset_step->getOffset(),
             std::move(limit_by_columns));
@@ -1373,7 +1584,7 @@ void buildExistsResultExpression(
 )
 {
     ActionsDAG dag(query_plan.getCurrentHeader()->getNamesAndTypesList());
-    auto result_type = std::make_shared<DataTypeUInt8>();
+    auto result_type = make_intrusive<DataTypeUInt8>();
     auto column = result_type->createColumnConst(0, 1);
     const auto * exists_result = &dag.materializeNode(dag.addColumn(std::move(column), result_type, correlated_subquery.action_node_name));
 
@@ -1540,10 +1751,10 @@ QueryPlan buildLogicalJoinForLateral(
         lhs_plan_header->getColumnsWithTypeAndName(),
         rhs_plan_header->getColumnsWithTypeAndName());
 
-    std::vector<JoinActionRef> predicates;
+    VectorWithMemoryTracking<JoinActionRef> predicates;
     for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
     {
-        std::vector<JoinActionRef> eq_arguments;
+        VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
         eq_arguments.push_back(join_expression_actions.findNode(get_rhs_column_name(column_name), /* is_input= */ true));
         /// The keys match an outer row to its correlated domain tuple, not the user's `=` predicate: an outer row
@@ -1570,7 +1781,7 @@ QueryPlan buildLogicalJoinForLateral(
         JoinOperator(join_kind_to_use, JoinStrictness::All, JoinLocality::Unspecified, std::move(predicates)),
         std::move(join_expression_actions),
         output_columns,
-        std::unordered_map<String, const ActionsDAG::Node *>{},
+        UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         use_nulls,
         JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
         SortingStep::Settings(settings));
@@ -1602,7 +1813,7 @@ QueryPlan buildLogicalJoinForLateral(
 
     QueryPlan result_plan;
 
-    std::vector<QueryPlanPtr> plans;
+    QueryPlanPtrs plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
 
@@ -1615,7 +1826,8 @@ QueryPlan buildLogicalJoin(
     QueryPlan input_stream_plan,
     QueryPlan decorrelated_plan,
     const CorrelatedSubquery & correlated_subquery,
-    bool uses_in_memory_buffer
+    bool uses_in_memory_buffer,
+    bool uses_correlated_domain
 )
 {
     auto lhs_plan_header = decorrelated_plan.getCurrentHeader();
@@ -1672,17 +1884,26 @@ QueryPlan buildLogicalJoin(
         lhs_plan_header->getColumnsWithTypeAndName(),
         rhs_plan_header->getColumnsWithTypeAndName());
 
-    std::vector<JoinActionRef> predicates;
+    VectorWithMemoryTracking<JoinActionRef> predicates;
     for (const auto & column_name : correlated_subquery.correlated_column_identifiers)
     {
-        std::vector<JoinActionRef> eq_arguments;
+        VectorWithMemoryTracking<JoinActionRef> eq_arguments;
         eq_arguments.push_back(join_expression_actions.findNode(get_lhs_column_name(column_name), /* is_input= */ true));
         eq_arguments.push_back(join_expression_actions.findNode(get_rhs_column_name(column_name), /* is_input= */ true));
-        auto eq_node = JoinActionRef::transform(eq_arguments, JoinActionRef::AddFunction(JoinConditionOperator::Equals));
+        /// A `NULL` domain value has its own evaluation of the subquery, which must match the outer rows with `NULL`.
+        auto key_operator = uses_correlated_domain && isNullableOrLowCardinalityNullable(eq_arguments.front().getType())
+            ? JoinConditionOperator::NullSafeEquals
+            : JoinConditionOperator::Equals;
+        auto eq_node = JoinActionRef::transform(eq_arguments, JoinActionRef::AddFunction(key_operator));
         predicates.push_back(std::move(eq_node));
     }
 
     auto join_kind_to_use = (uses_in_memory_buffer || settings[Setting::correlated_subqueries_default_join_kind] == DecorrelationJoinKind::RIGHT) ? JoinKind::Right : JoinKind::Left;
+
+    /// The sorts of a merge join must not drop rows: an outer row would lose its subquery result, and a dropped group
+    /// of a counting aggregate would be filled as an empty one (see fillEmptyGroupAfterResultJoin).
+    SortingStep::Settings sorting_settings(settings);
+    sorting_settings.size_limits = {};
 
     /// Add ANY OUTER JOIN
     auto result_join = std::make_unique<JoinStepLogical>(
@@ -1691,10 +1912,10 @@ QueryPlan buildLogicalJoin(
         JoinOperator(join_kind_to_use, JoinStrictness::Any, JoinLocality::Unspecified, std::move(predicates)),
         std::move(join_expression_actions),
         output_columns,
-        std::unordered_map<String, const ActionsDAG::Node *>{},
+        UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *>{},
         /*join_use_nulls=*/false,
         JoinSettings(settings, planner_context->getQueryContext()->getJoinAnalyzeMode()),
-        SortingStep::Settings(settings));
+        std::move(sorting_settings));
     result_join->setStepDescription("JOIN to generate result stream");
     makeInternalDecorrelationJoinUnbounded(*result_join);
 
@@ -1729,7 +1950,7 @@ QueryPlan buildLogicalJoin(
 
     QueryPlan result_plan;
 
-    std::vector<QueryPlanPtr> plans;
+    QueryPlanPtrs plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(lhs_plan)));
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(rhs_plan)));
 
@@ -1861,6 +2082,9 @@ void buildQueryPlanForCorrelatedSubquery(
                 .scope_stack = { DecorrelationScope{} }
             };
 
+            context.restores_empty_groups_of_scalar_subquery = canRestoreEmptyGroupsOfScalarSubquery(context);
+            if (context.restores_empty_groups_of_scalar_subquery)
+                context.aggregate_filled_after_result_join = findCountingAggregateOfScalarSubqueryResult(context);
             auto decorrelated_plan = decorrelateQueryPlan(context, context.correlated_query_plan.getRootNode());
             buildRenamingForScalarSubquery(decorrelated_plan, correlated_subquery);
 
@@ -1870,7 +2094,10 @@ void buildQueryPlanForCorrelatedSubquery(
                 std::move(context.query_plan),
                 std::move(decorrelated_plan),
                 correlated_subquery,
-                context.uses_in_memory_buffer);
+                context.uses_in_memory_buffer,
+                context.uses_correlated_domain);
+            if (context.aggregate_filled_after_result_join)
+                fillEmptyGroupAfterResultJoin(query_plan, correlated_subquery, planner_context->getQueryContext());
             break;
         }
         case CorrelatedSubqueryKind::EXISTS:
@@ -1883,7 +2110,7 @@ void buildQueryPlanForCorrelatedSubquery(
             /// It may also result in non-correlated subquery plan
             /// Example:
             /// SELECT * FROM numbers(1) WHERE EXISTS (SELECT a = number FROM table)
-            if (optimizePlanForExists(correlated_query_plan))
+            if (optimizePlanForExists(correlated_query_plan, /*is_correlated=*/true))
             {
                 /// Subquery always produces at least 1 row.
                 buildExistsResultExpression(query_plan, correlated_subquery, /*project_only_correlated_columns=*/false);
@@ -1920,7 +2147,8 @@ void buildQueryPlanForCorrelatedSubquery(
                 std::move(context.query_plan),
                 std::move(decorrelated_plan),
                 correlated_subquery,
-                context.uses_in_memory_buffer);
+                context.uses_in_memory_buffer,
+                context.uses_correlated_domain);
             break;
         }
         case CorrelatedSubqueryKind::LATERAL_JOIN:

@@ -1,0 +1,22 @@
+Offset
+[2,3]
+[2,3]
+[2,3]
+[2,3]
+QBit(Float32, 2)
+Negative offset
+[3]
+[2,3]
+[1,2,3]
+Length
+[1,2]
+[1]
+[1,2]
+Narrow integer types and Bool
+[3]
+[2]
+[1,2,3]
+Table column
+1	[2]
+2	[5]
+Out of the Int64 range
