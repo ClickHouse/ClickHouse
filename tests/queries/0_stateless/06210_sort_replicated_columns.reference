@@ -1,0 +1,113 @@
+-- one key, with a limit
+value_0
+value_0
+value_0
+value_9
+value_9
+value_9
+unique_0
+unique_0
+unique_0
+unique_999
+unique_999
+unique_999
+unique_1
+unique_1
+unique_1
+unique_683
+unique_683
+unique_683
+value_7
+value_7
+value_7
+unique_1
+unique_1
+unique_1
+unique_549
+unique_549
+unique_549
+position_500
+position_500
+position_500
+position_499
+position_499
+position_499
+position_501	19577
+position_501	18577
+position_501	17577
+-- one key, all rows
+20000	8965403197853402225
+20000	14030724572078980923
+20000	13773481167361212649
+10000	16585426500977312092
+20000	5466021763056637077
+-- NULL and NaN
+n_0
+n_0
+\N
+\N
+n_6
+n_6
+n_6
+n_6
+20000	12971967166933989921
+20000	8396347920647266687
+-inf
+-inf
+5
+5
+\N
+nan
+nan
+5
+20000	11724482909391268919
+20000	15222032201853492882
+-- several keys
+value_0	0
+value_0	50
+value_0	100
+value_9	19987
+value_9	19937
+value_9	19887
+value_1	unique_159	17243
+value_1	unique_159	18243
+value_1	unique_159	19243
+0	value_9	87
+0	value_9	237
+0	value_9	387
+\N	value_0	18000
+\N	value_0	18150
+\N	value_0	18300
+['a_4','b_2']	-5	19869
+['a_4','b_2']	-5	19704
+['a_4','b_2']	-5	19539
+20000	4956337309178549747
+20000	10294542156052609267
+10000	6526103028601446027
+-- after a filter
+unique_0	0
+unique_0	7000
+unique_0	14000
+unique_995	11615
+unique_987	9999
+unique_979	8383
+6667	4149486487479828797
+-- ARRAY JOIN
+unique_999	0
+unique_999	1
+unique_999	2
+value_24
+value_24
+position_500
+position_500
+position_499	2
+position_498	0
+1500	15493403438907071409
+10000	7503286921443839225
+-- window functions and LIMIT BY
+value_0	19000	400
+value_1	843	1
+value_1	1843	2
+value_9	37
+value_8	44
+value_7	1
