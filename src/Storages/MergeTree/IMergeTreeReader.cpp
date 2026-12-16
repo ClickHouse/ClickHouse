@@ -455,7 +455,6 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
         if (dag)
         {
             /// A default may read a subcolumn of which only the parent column is in the block, see `injectRequiredColumnsRecursively`.
-            /// A column that is not converted to the table's type yet is not extracted from.
             Block parents;
             for (const auto & column : additional_columns)
                 if (column.column && !unconverted_names.contains(column.name))

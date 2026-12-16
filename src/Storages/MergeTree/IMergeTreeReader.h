@@ -83,8 +83,7 @@ public:
         Columns & res_columns, bool & should_evaluate_missing_defaults, size_t num_rows,
         const NameSet & previous_step_columns = {}) const;
     /// Evaluate defaulted columns if necessary.
-    /// `unconverted_columns` are the names in storage (as in `getColumns()`) of the read columns that the caller has not
-    /// converted to the table's type yet: a default does not extract a subcolumn from them.
+    /// `unconverted_columns`: names in storage of the read columns not converted to the table's type yet.
     void evaluateMissingDefaults(Block additional_columns, Columns & res_columns, const NameSet & unconverted_columns) const;
 
     /// Whether `fillMissingColumns` may leave a requested column to `evaluateMissingDefaults`.

@@ -822,8 +822,8 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (has_missing_key_columns)
         {
-            /// `readPatches` runs before `executeActionsBeforePrewhere`, so the defaults are evaluated over a converted copy.
-            /// As there, a column stays unconverted if the first step skips its conversion or a patch is applied to it first.
+            /// Runs from `readPatches`, before `executeActionsBeforePrewhere` converts the read columns. The columns it skips
+            /// stay unconverted here, and so do the columns a patch is applied to before conversions.
             auto & first_reader = range_readers.front();
             const auto * first_step = first_reader.getPrewhereInfo();
 
