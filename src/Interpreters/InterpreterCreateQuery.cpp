@@ -2971,11 +2971,12 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     const bool database_supports_uuids = !target_database || target_database->getUUID() != UUIDHelpers::Nil;
 
     /// A user-written `COLUMN_UUID` is accepted only while the feature is enabled. A stored definition keeps
-    /// the UUIDs it carries: `ATTACH` from metadata, from a path, a DDL replay and a backup stay loadable
-    /// after the server is restarted with the setting disabled.
+    /// the UUIDs it carries: metadata read back from disk, a DDL replay and a backup stay loadable after the
+    /// server is restarted with the setting disabled. `ATTACH ... FROM '<path>'` supplies a fresh declaration
+    /// for data whose directory does not encode identities, so it is validated like `CREATE`.
     if (!create.isTemporary() && create.columns_list && create.columns_list->columns
         && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal() && !create.has_attach_from_path
+        && !getContext()->isDDLOrOnClusterInternal()
         && !enable_column_uuids)
     {
         for (const auto & child : create.columns_list->columns->children)
@@ -2994,7 +2995,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// silently treating it as a request to generate a fresh identity.
     if (!create.isTemporary() && create.columns_list && create.columns_list->columns
         && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal() && !create.has_attach_from_path)
+        && !getContext()->isDDLOrOnClusterInternal())
     {
         for (const auto & child : create.columns_list->columns->children)
         {
@@ -3012,7 +3013,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// they carry a duplicate. A `Nested` declaration's UUID counts as well, before its elements are flattened.
     if (!create.isTemporary() && create.columns_list && create.columns_list->columns
         && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal() && !create.has_attach_from_path)
+        && !getContext()->isDDLOrOnClusterInternal())
     {
         std::map<UUID, String> columns_by_uuid;
         for (const auto & child : create.columns_list->columns->children)
@@ -3059,7 +3060,7 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// After normalization the list contains the physical columns (`Nested` declarations are flattened and their
     /// identities derived), so check the final identities as well as the declarations checked above.
     if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal() && !create.has_attach_from_path)
+        && !getContext()->isDDLOrOnClusterInternal())
         properties.columns.validateColumnUUIDsUnique();
 
     /// Only here is an engine inherited through `AS` known, and nothing is enqueued or created yet.
