@@ -205,7 +205,7 @@ $CLICKHOUSE_CLIENT --user "$USER" -q "DROP HANDLER \`hx_${DB}\`" 2>&1 | grep -o 
 $CLICKHOUSE_CLIENT -q "GRANT ALTER HANDLER ON *.* TO \`$USER\`"
 $CLICKHOUSE_CLIENT --user "$USER" -q "ALTER HANDLER \`hx_${DB}\` AS SELECT 2" && echo "alter with grant ok"
 
-# The `password` URL parameter is a credential for this server, so it is hidden in the request URL that
+# Credentials in the query string (`password` and other credential-like names) are hidden in the request URL that
 # the query sees and that is sent to remote servers. The other parameters are returned as sent.
 normalize() { sed -e "s|${P}|/P|g" -e "s|${RUSER}|RUSER|g"; }
 
@@ -215,8 +215,11 @@ ${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?user=${RUSER}&password=pw&max_block_size
 echo "=== currentRequestURL() hides the password parameter also when its name is percent-encoded ==="
 ${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?user=${RUSER}&pass%77ord=pw" | normalize
 
-echo "=== currentRequestURL() returns a URL without a password unchanged ==="
-${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?max_block_size=100&param_key=k" | normalize
+echo "=== currentRequestURL() hides other parameters with credential-like names ==="
+${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?param_api_key=k&max_block_size=100" | normalize
+
+echo "=== currentRequestURL() returns a URL without credentials unchanged ==="
+${CLICKHOUSE_CURL} -sS "${BASE}${P}/url?max_block_size=100&param_n=5" | normalize
 
 echo "=== the password parameter is hidden from remote servers too (SQL SECURITY DEFINER handler) ==="
 ${CLICKHOUSE_CURL} -sS "${BASE}${P}/urldef?user=${RUSER}&password=pw" | normalize

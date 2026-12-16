@@ -55,7 +55,8 @@ REGISTER_FUNCTION(CurrentRequestURL)
     FunctionDocumentation::Description description = R"(
 Returns the HTTP request URL (path and query string) that invoked the query.
 Returns an empty string if the query was not invoked through HTTP.
-The value of the `password` parameter is replaced with `[HIDDEN]`.
+The values of parameters that can carry credentials (`password`, or a name that contains `key`, `token`, `secret`
+and the like) are replaced with `[HIDDEN]`.
 
 Useful, in combination with SQL-defined HTTP handlers (`CREATE HANDLER`), to extract parameters
 embedded in the request path.

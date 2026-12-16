@@ -535,9 +535,8 @@ void HTTPHandler::processQuery(
 
     /// Expose the HTTP request URL and the SQL-defined handler name (if any) to the query
     /// via `currentRequestURL()` / `currentHandler()` and the query_log.
-    /// The caller's `password` parameter is a credential for this server, not an input of the query.
-    context->setHTTPRequestURL(hideQueryParametersInURI(
-        request.getURI(), [](const String & name) { return equalsCaseInsensitive(name, "password"); }));
+    /// Credentials in the query string are hidden: this URL is also sent to remote servers.
+    context->setHTTPRequestURL(maskSensitiveQueryParametersInURI(request.getURI()));
     if (!introspection_handler_name.empty())
     {
         context->setHTTPHandlerName(introspection_handler_name);

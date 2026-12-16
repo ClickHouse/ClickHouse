@@ -34,26 +34,18 @@ constexpr std::array sensitive_exact_names{
     std::string_view{"sig"},
 };
 
-char asciiToLower(char c)
-{
-    return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
-}
-
-String toLowerASCII(String name)
-{
-    for (char & c : name)
-        c = asciiToLower(c);
-    return name;
-}
-
 /// The name as a peer interprets it: percent-decoded and in lower case.
 String normalizeParameterName(std::string_view raw_name)
 {
-    return toLowerASCII(decodeQueryComponent(raw_name));
+    String name = decodeQueryComponent(raw_name);
+    toLowerASCII(name);
+    return name;
 }
 
-bool isSensitiveNormalizedParameterName(const String & lower)
+bool isSensitiveParameterName(std::string_view raw_name)
 {
+    const String lower = normalizeParameterName(raw_name);
+
     for (auto needle : sensitive_exact_names)
     {
         if (lower == needle)
@@ -66,11 +58,6 @@ bool isSensitiveNormalizedParameterName(const String & lower)
             return true;
     }
     return false;
-}
-
-bool isSensitiveParameterName(std::string_view raw_name)
-{
-    return isSensitiveNormalizedParameterName(normalizeParameterName(raw_name));
 }
 
 }
@@ -100,14 +87,6 @@ String decodeQueryComponent(std::string_view name)
 }
 
 String maskSensitiveQueryParametersInURI(const String & uri, const std::function<bool(const String &)> & is_hidden_parameter)
-{
-    return hideQueryParametersInURI(
-        uri,
-        [&](const String & name)
-        { return isSensitiveNormalizedParameterName(toLowerASCII(name)) || (is_hidden_parameter && is_hidden_parameter(name)); });
-}
-
-String hideQueryParametersInURI(const String & uri, const std::function<bool(const String &)> & is_hidden_parameter)
 {
     const auto question = uri.find('?');
     if (question == String::npos)
@@ -143,7 +122,7 @@ String hideQueryParametersInURI(const String & uri, const std::function<bool(con
             const std::string_view name = pair.substr(0, eq);
             result.append(name.data(), name.size());
             result += '=';
-            if (is_hidden_parameter(decodeQueryComponent(name)))
+            if (isSensitiveParameterName(name) || (is_hidden_parameter && is_hidden_parameter(decodeQueryComponent(name))))
                 result.append(HIDDEN_SECRET);
             else
                 result.append(pair.data() + eq + 1, pair.size() - eq - 1);
