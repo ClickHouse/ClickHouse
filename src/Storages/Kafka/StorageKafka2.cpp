@@ -248,6 +248,7 @@ StorageKafka2::~StorageKafka2()
 void StorageKafka2::partialShutdown()
 {
     // This is called in a background task within a catch block, thus this function shouldn't throw
+    std::lock_guard shutdown_lock(partial_shutdown_mutex);
     LOG_TRACE(log, "Cancelling streams");
     for (auto & task : tasks)
     {
@@ -630,7 +631,7 @@ void StorageKafka2::startup()
             try
             {
                 consumers[i] = std::make_shared<KeeperHandlingConsumer>(
-                    createKafkaConsumer(i), getZooKeeper(), fs_keeper_path, replica_name, i, log, num_consumers, partition_shard_num, shard_count);
+                    createKafkaConsumer(i), getZooKeeper(), fs_keeper_path, replica_name, i, log, num_consumers, replica_holds_tmp_lock, partition_shard_num, shard_count);
                 ++num_created_consumers;
             }
             catch (...)
@@ -660,6 +661,13 @@ void StorageKafka2::shutdown(bool)
     LOG_TRACE(log, "Closing consumers");
     closeConsumers();
     LOG_TRACE(log, "Consumers closed");
+}
+
+void StorageKafka2::stopBackgroundWrites()
+{
+    auto component_guard = Coordination::setCurrentComponent("StorageKafka2::stopBackgroundWrites");
+    activating_task->deactivate();
+    partialShutdown();
 }
 
 void StorageKafka2::drop()

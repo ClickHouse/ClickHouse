@@ -942,13 +942,13 @@ void decodeOOXMLEscapes(String & str)
 DataTypePtr resolveImplicitTimeZones(const DataTypePtr & type)
 {
     if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(type.get()))
-        return std::make_shared<DataTypeNullable>(resolveImplicitTimeZones(nullable_type->getNestedType()));
+        return make_intrusive<DataTypeNullable>(resolveImplicitTimeZones(nullable_type->getNestedType()));
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
-        return std::make_shared<DataTypeLowCardinality>(resolveImplicitTimeZones(low_cardinality_type->getDictionaryType()));
+        return make_intrusive<DataTypeLowCardinality>(resolveImplicitTimeZones(low_cardinality_type->getDictionaryType()));
     if (const auto * date_time_type = typeid_cast<const DataTypeDateTime *>(type.get()); date_time_type && !date_time_type->hasExplicitTimeZone())
-        return std::make_shared<DataTypeDateTime>(DateLUT::instance().getTimeZone());
+        return make_intrusive<DataTypeDateTime>(DateLUT::instance().getTimeZone());
     if (const auto * date_time64_type = typeid_cast<const DataTypeDateTime64 *>(type.get()); date_time64_type && !date_time64_type->hasExplicitTimeZone())
-        return std::make_shared<DataTypeDateTime64>(date_time64_type->getScale(), DateLUT::instance().getTimeZone());
+        return make_intrusive<DataTypeDateTime64>(date_time64_type->getScale(), DateLUT::instance().getTimeZone());
     return type;
 }
 
@@ -1060,23 +1060,23 @@ DataTypePtr ColumnTypeInferrer::getType(const FormatSettings & format_settings) 
     DataTypePtr type;
     size_t kinds = has_string + has_bool + (has_integer || has_float) + (has_date || has_date_time);
     if (kinds != 1 || has_string)
-        type = std::make_shared<DataTypeString>();
+        type = make_intrusive<DataTypeString>();
     else if (has_bool)
         type = DataTypeFactory::instance().get("Bool");
     else if (has_date_time)
-        type = std::make_shared<DataTypeDateTime64>(3);
+        type = make_intrusive<DataTypeDateTime64>(3);
     else if (has_date)
-        type = std::make_shared<DataTypeDate32>();
+        type = make_intrusive<DataTypeDate32>();
     else if (has_float || !format_settings.try_infer_integers)
-        type = std::make_shared<DataTypeFloat64>();
+        type = make_intrusive<DataTypeFloat64>();
     else
-        type = std::make_shared<DataTypeInt64>();
+        type = make_intrusive<DataTypeInt64>();
 
     /// 0 - never `Nullable`, 2 - `Nullable` if there are empty cells, 1 and 3 - always `Nullable` (the format has no metadata about nullability).
     bool make_nullable = format_settings.schema_inference_make_columns_nullable == 1 || format_settings.schema_inference_make_columns_nullable == 3
         || (format_settings.schema_inference_make_columns_nullable == 2 && (has_empty || kinds == 0));
     if (make_nullable)
-        type = std::make_shared<DataTypeNullable>(type);
+        type = make_intrusive<DataTypeNullable>(type);
     return type;
 }
 
