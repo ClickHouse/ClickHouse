@@ -3,8 +3,10 @@
 #include <functional>
 #include <iterator>
 #include <span>
+#include <base/sort.h>
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
+#include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <Analyzer/ConstantNode.h>
 #include <Analyzer/ColumnNode.h>
 #include <Analyzer/FunctionNode.h>
@@ -25,9 +27,13 @@
 #include <Columns/getLeastSuperColumn.h>
 #include <Core/QueryProcessingStage.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/Utils.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <DataTypes/IDataType.h>
@@ -43,6 +49,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TreeRewriter.h>
+#include <Planner/AnalyzeExpression.h>
 #include <Interpreters/addTypeConversionToAST.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/getHeaderForProcessingStage.h>
@@ -63,6 +70,7 @@
 #include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/CreatingSetsStep.h>
 #include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/ArrayJoinStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/MaterializingCTEStep.h>
@@ -104,6 +112,8 @@
 #include <Core/NamesAndTypes.h>
 #include <Functions/FunctionFactory.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
 
 
 namespace DB
@@ -550,6 +560,85 @@ std::optional<NameSet> StorageMerge::supportedPrewhereColumns() const
 namespace
 {
 
+/// The pairs of a column and its subcolumn that `column_name` may name in the `Merge` table. A name that the `Merge`
+/// table resolves to a subcolumn has only the pair of that resolution: next to a `JSON` column `a` and a `Tuple`
+/// column `a.x`, `a.x.y` is the element `y` of `a.x`, never the path `x.y` of `a` - also in a child that has `a`
+/// but not `a.x`.
+std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const String & column_name, const ColumnsDescription & merge_columns)
+{
+    std::vector<std::pair<String, String>> pairs;
+    if (auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name); merge_column && merge_column->isSubcolumn())
+    {
+        pairs.emplace_back(merge_column->getNameInStorage(), merge_column->getSubcolumnName());
+        return pairs;
+    }
+
+    for (auto [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+        pairs.emplace_back(String(name_in_storage), String(subcolumn_name));
+    return pairs;
+}
+
+/// Whether the child resolves `column_name` to a subcolumn of another column than the `Merge` table does. Such a
+/// subcolumn of the child is not the one the query asks for: a child with a `JSON` column `a` but without the
+/// `Tuple` column `a.x` of the `Merge` table offers the path `x.y` of `a` under the name `a.x.y`, and a child with
+/// an `Array` column `a` offers its sizes under the name `a.size0`, which may be a column of the `Merge` table next
+/// to its own column `a`. A physical column `a.b` of a `Merge` table without a column `a` is served by the subcolumn
+/// `a.b` of the child (a `Tuple` column `a`), as the child has nothing else to offer for it.
+/// The same holds for a subcolumn of an `ALIAS` column of the child, which `ColumnsDescription` does not register.
+/// The names that the child reads only for its own `ALIAS` columns or row policy are names of the child, not of the
+/// `Merge` table, so they are not checked here.
+bool childResolvesSubcolumnToAnotherColumn(
+    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+{
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    if (!merge_column)
+        return false;
+
+    String child_name_in_storage;
+    if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
+    {
+        if (!child_column->isSubcolumn())
+            return false;
+        child_name_in_storage = child_column->getNameInStorage();
+    }
+    else if (auto alias_subcolumn = tryGetSubcolumnOfAliasColumn(child_columns, column_name))
+    {
+        child_name_in_storage = alias_subcolumn->first;
+    }
+    else
+    {
+        return false;
+    }
+
+    if (!merge_column->isSubcolumn())
+        return merge_columns.has(child_name_in_storage);
+
+    return child_name_in_storage != merge_column->getNameInStorage();
+}
+
+/// The `ALIAS` column of the child that the `Merge` table gives `column_name` as a subcolumn of, when the child resolves
+/// the name to a subcolumn of another column (see `childResolvesSubcolumnToAnotherColumn`). `ColumnsDescription` does not
+/// register the subcolumns of an `ALIAS` column, so next to a `JSON` column `a` and an `ALIAS` column `a.x Tuple(y UInt64)`
+/// the child resolves `a.x.y` to the path `x.y` of `a`, while the `Merge` table gives it as the element `y` of `a.x`. Such
+/// a subcolumn is extracted from the whole `ALIAS` column, which the child evaluates.
+std::optional<String> getChildAliasColumnOwningSubcolumn(
+    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+{
+    auto merge_column = merge_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name);
+    if (!merge_column || !merge_column->isSubcolumn())
+        return {};
+
+    const auto & parent_name = merge_column->getNameInStorage();
+    const auto * child_parent = child_columns.tryGet(parent_name);
+    if (!child_parent || child_parent->default_desc.kind != ColumnDefaultKind::Alias)
+        return {};
+
+    if (!childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns))
+        return {};
+
+    return parent_name;
+}
+
 /// The column a child table should be read through to serve `column_name`, a name the child cannot
 /// resolve on its own. A subcolumn of a column whose type differs between the child and the `Merge`
 /// table exists only in the `Merge` type: `Merge` derives `seed Variant(String, UInt8)` from children
@@ -567,11 +656,11 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
     if (merge_columns.has(column_name))
         return {};
 
-    for (auto [name_in_storage, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
+    for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(column_name, merge_columns))
     {
-        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, String(name_in_storage));
-        if (merge_column && merge_column->type->tryGetSubcolumnType(subcolumn_name) && child_columns.has(String(name_in_storage)))
-            return String(name_in_storage);
+        auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::All, name_in_storage);
+        if (merge_column && merge_column->type->tryGetSubcolumnType(subcolumn_name) && child_columns.has(name_in_storage))
+            return name_in_storage;
     }
 
     return {};
@@ -582,9 +671,15 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
 /// `getColumnToReadInsteadOfSubcolumn`). Empty if the child does not read anything for it, then it gets a default.
 /// Both the read and the access check of a child use it, so the check authorizes exactly the column that is read.
 std::optional<String> getChildColumnToRead(
-    const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
+    const String & column_name,
+    const ColumnsDescription & child_columns,
+    const ColumnsDescription & merge_columns,
+    bool is_child_dependency = false)
 {
-    if (child_columns.has(column_name) || child_columns.hasSubcolumn(GetColumnsOptions::All, column_name))
+    if (child_columns.has(column_name))
+        return column_name;
+    if (child_columns.hasSubcolumn(GetColumnsOptions::All, column_name)
+        && (is_child_dependency || !childResolvesSubcolumnToAnotherColumn(column_name, child_columns, merge_columns)))
         return column_name;
     return getColumnToReadInsteadOfSubcolumn(column_name, child_columns, merge_columns);
 }
@@ -596,6 +691,256 @@ bool isSubcolumnOfDefaultValue(const NameAndTypePair & column)
     const auto & type = column.getTypeInStorage();
     return !type->getCustomSerialization()
         || DataTypeFactory::instance().get(type->getName())->hasSubcolumn(column.getSubcolumnName());
+}
+
+std::pair<DataTypePtr, DataTypePtr> nameTupleElementsByPositionImpl(const DataTypePtr & from, const DataTypePtr & to, bool & renamed)
+{
+    if (from->equals(*to))
+        return {from, to};
+
+    const auto * from_nullable = typeid_cast<const DataTypeNullable *>(from.get());
+    const auto * to_nullable = typeid_cast<const DataTypeNullable *>(to.get());
+    if (from_nullable || to_nullable)
+    {
+        const auto & from_nested = from_nullable ? from_nullable->getNestedType() : from;
+        const auto & to_nested = to_nullable ? to_nullable->getNestedType() : to;
+        auto [new_from_nested, new_to_nested] = nameTupleElementsByPositionImpl(from_nested, to_nested, renamed);
+        return {
+            new_from_nested == from_nested ? from : (from_nullable ? make_intrusive<DataTypeNullable>(new_from_nested) : new_from_nested),
+            new_to_nested == to_nested ? to : (to_nullable ? make_intrusive<DataTypeNullable>(new_to_nested) : new_to_nested)};
+    }
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to.get());
+    if (from_array && to_array)
+    {
+        auto [from_nested, to_nested] = nameTupleElementsByPositionImpl(from_array->getNestedType(), to_array->getNestedType(), renamed);
+        return {
+            from_nested == from_array->getNestedType() ? from : make_intrusive<DataTypeArray>(from_nested),
+            to_nested == to_array->getNestedType() ? to : make_intrusive<DataTypeArray>(to_nested)};
+    }
+
+    const auto * from_map = typeid_cast<const DataTypeMap *>(from.get());
+    const auto * to_map = typeid_cast<const DataTypeMap *>(to.get());
+    if (from_map && to_map)
+    {
+        auto [from_key, to_key] = nameTupleElementsByPositionImpl(from_map->getKeyType(), to_map->getKeyType(), renamed);
+        auto [from_value, to_value] = nameTupleElementsByPositionImpl(from_map->getValueType(), to_map->getValueType(), renamed);
+        return {
+            from_key == from_map->getKeyType() && from_value == from_map->getValueType() ? from : make_intrusive<DataTypeMap>(from_key, from_value),
+            to_key == to_map->getKeyType() && to_value == to_map->getValueType() ? to : make_intrusive<DataTypeMap>(to_key, to_value)};
+    }
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from.get());
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to.get());
+    if (!from_tuple || !to_tuple || from_tuple->getElements().empty() || to_tuple->getElements().empty())
+        return {from, to};
+
+    DataTypes from_elements = from_tuple->getElements();
+    DataTypes to_elements = to_tuple->getElements();
+    const auto & to_names = to_tuple->getElementNames();
+
+    std::unordered_map<std::string_view, size_t> from_positions;
+    if (from_tuple->hasExplicitNames() && to_tuple->hasExplicitNames())
+    {
+        const auto & from_names = from_tuple->getElementNames();
+        from_positions.reserve(from_names.size());
+        for (size_t i = 0; i < from_names.size(); ++i)
+            from_positions.emplace(from_names[i], i);
+    }
+
+    const bool by_name = std::ranges::any_of(to_names, [&](const auto & name) { return from_positions.contains(name); });
+    const bool rename = !from_tuple->hasExplicitNames() && !to_tuple->hasExplicitNames() && from_elements.size() != to_elements.size();
+    if (!by_name && !rename && from_elements.size() != to_elements.size())
+        return {from, to};
+
+    if (by_name)
+    {
+        for (size_t i = 0; i < to_elements.size(); ++i)
+            if (auto it = from_positions.find(to_names[i]); it != from_positions.end())
+                std::tie(from_elements[it->second], to_elements[i])
+                    = nameTupleElementsByPositionImpl(from_elements[it->second], to_elements[i], renamed);
+    }
+    else
+    {
+        for (size_t i = 0; i < std::min(from_elements.size(), to_elements.size()); ++i)
+            std::tie(from_elements[i], to_elements[i]) = nameTupleElementsByPositionImpl(from_elements[i], to_elements[i], renamed);
+    }
+
+    renamed |= rename;
+    auto rebuild = [&](const DataTypePtr & type, const DataTypeTuple & tuple, const DataTypes & elements) -> DataTypePtr
+    {
+        if (rename)
+            return make_intrusive<DataTypeTuple>(elements, tuple.getElementNames());
+        if (elements == tuple.getElements())
+            return type;
+        if (tuple.hasExplicitNames())
+            return make_intrusive<DataTypeTuple>(elements, tuple.getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
+    };
+    return {rebuild(from, *from_tuple, from_elements), rebuild(to, *to_tuple, to_elements)};
+}
+
+/// Elements of two unnamed tuples are paired by position: missing trailing elements get default values and extra ones
+/// are dropped, as for missing and extra columns. Returns copies of both types in which such tuples are named by position.
+std::optional<std::pair<DataTypePtr, DataTypePtr>> nameTupleElementsByPosition(const DataTypePtr & from, const DataTypePtr & to)
+{
+    bool renamed = false;
+    auto named = nameTupleElementsByPositionImpl(from, to, renamed);
+    if (!renamed)
+        return {};
+    return named;
+}
+
+const ActionsDAG::Node & addCastWithTupleElementsByPosition(
+    ActionsDAG & dag, const ActionsDAG::Node & node, const DataTypePtr & to, ContextPtr context)
+{
+    const auto named = nameTupleElementsByPosition(node.result_type, to);
+    if (!named)
+        return dag.addCast(node, to, {}, context);
+
+    const auto & from_named = dag.addCast(node, named->first, {}, context);
+    const auto & to_named = dag.addCast(from_named, named->second, {}, context);
+    return dag.addCast(to_named, to, {}, context);
+}
+
+using MergeColumnTypes = UnorderedMapWithMemoryTracking<String, std::pair<DataTypePtr, DataTypePtr>>;
+
+/// Wraps every reference to a column of `table_expression` named in `types` into a cast to its `Merge` type. Subqueries are other scopes.
+void castColumnsToMergeTypes(
+    QueryTreeNodePtr & node,
+    const TableExpressionNodePtr & table_expression,
+    const MergeColumnTypes & types,
+    const ContextPtr & context,
+    UnorderedSetWithMemoryTracking<const IQueryTreeNode *> & casts)
+{
+    if (casts.contains(node.get()))
+        return;
+
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        auto it = column->getColumnSourceOrNull() == table_expression ? types.find(column->getColumnName()) : types.end();
+        if (it != types.end())
+        {
+            auto child_column = std::make_shared<ColumnNode>(NameAndTypePair{it->first, it->second.first}, table_expression);
+            node = buildCastFunction(child_column, it->second.second, context);
+            casts.insert(node.get());
+        }
+        return;
+    }
+
+    for (auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION)
+            castColumnsToMergeTypes(child, table_expression, types, context, casts);
+}
+
+/// Whether the tree passes a column of `table_expression` named in `types` to `_CAST` with its `Merge` type as target.
+bool castsColumnToMergeType(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
+{
+    if (const auto * function = node->as<FunctionNode>(); function && function->getFunctionName() == "_CAST")
+    {
+        const auto & arguments = function->getArguments().getNodes();
+        if (!arguments.empty())
+            if (const auto * column = arguments[0]->as<ColumnNode>(); column && column->getColumnSourceOrNull() == table_expression)
+                if (auto it = types.find(column->getColumnName());
+                    it != types.end() && function->getResultType()->equals(*it->second.second))
+                    return true;
+    }
+
+    for (const auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
+            && castsColumnToMergeType(child, table_expression, types))
+            return true;
+    return false;
+}
+
+/// Whether the tree reads a column of `table_expression` named in `types`. Subqueries are other scopes.
+bool readsColumn(const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types)
+{
+    checkStackSize();
+
+    if (const auto * column = node->as<ColumnNode>())
+        return column->getColumnSourceOrNull() == table_expression && types.contains(column->getColumnName());
+
+    for (const auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
+            && readsColumn(child, table_expression, types))
+            return true;
+    return false;
+}
+
+/// The type of `node` when the columns of `table_expression` named in `types` have their child types, as the child resolves it,
+/// or nullptr when `node` is not built of columns of `table_expression`, constants and `FunctionFactory` functions.
+DataTypePtr getChildResultType(
+    const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types, const ContextPtr & context)
+{
+    if (const auto * column = node->as<ColumnNode>())
+    {
+        if (column->getColumnSourceOrNull() != table_expression)
+            return nullptr;
+        auto it = types.find(column->getColumnName());
+        return it != types.end() ? it->second.first : column->getColumnType();
+    }
+    if (const auto * constant = node->as<ConstantNode>())
+        return constant->hasSourceExpression() && readsColumn(constant->getSourceExpression(), table_expression, types)
+            ? nullptr : node->getResultType();
+
+    const auto * function = node->as<FunctionNode>();
+    if (!function || !function->isOrdinaryCall())
+        return nullptr;
+    const auto resolver = FunctionFactory::instance().tryGet(function->getFunctionName(), context);
+    if (!resolver)
+        return nullptr;
+    auto arguments = function->getArgumentColumns();
+    const auto & argument_nodes = function->getArguments().getNodes();
+    for (size_t i = 0; i < arguments.size(); ++i)
+    {
+        auto type = getChildResultType(argument_nodes[i], table_expression, types, context);
+        if (!type)
+            return nullptr;
+        if (!argument_nodes[i]->as<ConstantNode>())
+            arguments[i].type = std::move(type);
+    }
+    return resolver->build(arguments)->getResultType();
+}
+
+/// Whether an aggregate function over a column of `table_expression` named in `types` has no state over the child types, or one that
+/// does not convert to its state over the `Merge` types (see `FunctionCast::createAggregateFunctionWrapper`). An aggregate with an
+/// argument `getChildResultType` cannot resolve is not probed.
+bool hasUnconvertibleAggregateState(
+    const QueryTreeNodePtr & node, const QueryTreeNodePtr & table_expression, const MergeColumnTypes & types, const ContextPtr & context)
+{
+    if (const auto * function = node->as<FunctionNode>();
+        function && function->isAggregationCall() && readsColumn(function->getArgumentsNode(), table_expression, types))
+    {
+        try
+        {
+            DataTypes child_types;
+            for (const auto & argument : function->getArguments().getNodes())
+                if (auto type = getChildResultType(argument, table_expression, types, context))
+                    child_types.push_back(std::move(type));
+            if (child_types.size() == function->getArguments().getNodes().size())
+            {
+                const auto aggregate = function->getAggregateFunction();
+                AggregateFunctionProperties properties;
+                const auto child_aggregate = AggregateFunctionFactory::instance().get(
+                    function->getFunctionName(), function->getNullsAction(), child_types, aggregate->getParameters(), properties);
+                if (!child_aggregate->haveSameStateRepresentation(*aggregate))
+                    return true;
+            }
+        }
+        catch (const Exception &)
+        {
+            /// The child cannot build the aggregate or an argument over its own types, so it runs only with the casts.
+            return true;
+        }
+    }
+
+    for (const auto & child : node->getChildren())
+        if (child && child->getNodeType() != QueryTreeNodeType::QUERY && child->getNodeType() != QueryTreeNodeType::UNION
+            && hasUnconvertibleAggregateState(child, table_expression, types, context))
+            return true;
+    return false;
 }
 
 }
@@ -704,8 +1049,8 @@ VirtualColumnsDescription StorageMerge::createVirtuals()
 {
     VirtualColumnsDescription desc;
 
-    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
-    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Reader);
 
     return desc;
 }
@@ -919,6 +1264,47 @@ void ReadFromMerge::addFilter(FilterDAGInfo filter)
     pushed_down_filters.push_back(std::move(filter));
 }
 
+/// Mirrors the `passed_residual_cpu_step` check that `optimizeReadInOrder` does for a direct
+/// `ReadFromMergeTree`, but for the child plans of a `Merge` table. The residual filter of the outer
+/// query is pushed *into* the child plan, above the child read, where `PrefetchingConcatProcessor`
+/// would collapse the streams and serialize it. The outer pass cannot see those steps - it only sees
+/// `ReadFromMerge` - so the check has to happen here.
+static void preferMultipleStreamsForResidualCPUWork(QueryPlan::Node * node, bool passed_residual_cpu_step)
+{
+    if (auto * read_from_merge_tree = typeid_cast<ReadFromMergeTree *>(node->step.get()))
+    {
+        if (passed_residual_cpu_step)
+            read_from_merge_tree->setPreferMultipleStreams();
+        return;
+    }
+
+    /// Unlike `findReadingStep`, a non-trivial `ExpressionStep` is NOT counted here: only filters
+    /// of the outer query are pushed into the child plans, while its expressions (e.g. a monotonic
+    /// `ORDER BY` key) stay above `ReadFromMerge`, where `findReadingStep` sees them and forwards
+    /// the opt-out via `ReadFromMerge::setPreferMultipleStreams`. The child plans do contain
+    /// `ExpressionStep`s, but those are `ReadFromMerge`'s own plumbing added by
+    /// `convertAndFilterSourceStream` (header conversion with `materialize` / casts, alias
+    /// materialization, missing defaults) - counting them would disable
+    /// `PrefetchingConcatProcessor` for every `Merge` table read.
+    passed_residual_cpu_step = passed_residual_cpu_step
+        || typeid_cast<FilterStep *>(node->step.get()) != nullptr
+        || typeid_cast<ArrayJoinStep *>(node->step.get()) != nullptr;
+
+    /// Follow only the ordered pipeline that reaches the sort. The children of a `UnionStep` all
+    /// belong to it, but for any other step with several children (a set-creating step, a join) only
+    /// the first one does: the others build sets or the right side of a join from unrelated reads,
+    /// which the residual work of the main pipeline does not run on.
+    if (typeid_cast<UnionStep *>(node->step.get()))
+    {
+        for (auto * child : node->children)
+            preferMultipleStreamsForResidualCPUWork(child, passed_residual_cpu_step);
+    }
+    else if (!node->children.empty())
+    {
+        preferMultipleStreamsForResidualCPUWork(node->children.front(), passed_residual_cpu_step);
+    }
+}
+
 namespace
 {
 
@@ -1002,6 +1388,15 @@ void ReadFromMerge::initializePipeline(QueryPipelineBuilder & pipeline, const Bu
         pipeline.init(Pipe(std::make_shared<NullSource>(output_header)));
         return;
     }
+
+    /// Residual per-row work of the outer query is pushed *into* the child plans, above the child
+    /// reads, where `PrefetchingConcatProcessor` would collapse the streams and serialize it. Only
+    /// here are the child plans final (filter push-down runs after `requestReadingInOrder`), so this
+    /// is the earliest point at which the check can see those steps.
+    if (order_info)
+        for (const auto & child_plan : *child_plans)
+            if (child_plan.plan.isInitialized())
+                preferMultipleStreamsForResidualCPUWork(child_plan.plan.getRootNode(), /* passed_residual_cpu_step */ false);
 
     QueryPlanResourceHolder resources;
     VectorWithMemoryTracking<std::unique_ptr<QueryPipelineBuilder>> pipelines;
@@ -1184,6 +1579,34 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
     QueryStatusPtr query_status = context->getProcessListElementSafe();
 
+    /// Decided per query: if any child would return an unconvertible aggregate state, every child casts all its drifted columns.
+    bool cast_drifted_columns = false;
+    if (common_processed_stage == QueryProcessingStage::WithMergeableState && query_info.query_tree && query_info.table_expression)
+    {
+        const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+        MergeColumnTypes all_drifted;
+        for (const auto & table : selected_tables)
+        {
+            /// The metadata the stage was chosen from; the loop below takes the planning snapshot per child, after `checkTimeLimit`.
+            StorageMetadataPtr metadata = std::get<StorageMetadataPtr>(table);
+            if (!metadata)
+            {
+                const auto metadata_handle = std::get<1>(table)->getInMemoryMetadataPtr(context, false);
+                metadata = metadata_handle;
+            }
+            MergeColumnTypes drifted;
+            for (const auto & child_column : metadata->getColumns().getAllPhysical())
+                if (auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysical, child_column.name); merge_column
+                    && !recursiveRemoveLowCardinality(child_column.type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
+                    drifted.emplace(child_column.name, std::pair{child_column.type, merge_column->type});
+            if (!cast_drifted_columns && !drifted.empty())
+                cast_drifted_columns = hasUnconvertibleAggregateState(query_info.query_tree, query_info.table_expression, drifted, context);
+            all_drifted.insert(drifted.begin(), drifted.end());
+        }
+        cast_drifted_columns = cast_drifted_columns
+            && !castsColumnToMergeType(query_info.query_tree, query_info.table_expression, all_drifted);
+    }
+
     /// Settings will be modified when planning children tables.
     for (const auto & table : selected_tables)
     {
@@ -1203,6 +1626,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
         try
         {
             auto modified_context = Context::createCopy(context);
+            /// A child is read by its bound identity: names generated for it and its stored definitions are read as written.
+            modified_context->setAllowCompoundTableIdentifierQualification(false);
             /// See `getChildPlanOptimizationSettings`: a child plan must never use parallel
             /// replicas. The setting is cleared in the context as well, because the
             /// parallel-replicas conversion re-checks `canUseParallelReplicasOnInitiator` against
@@ -1309,6 +1734,9 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// We should remember it to not include this column in the result.
             bool is_smallest_column_requested = false;
 
+            /// The columns that only the row policy of the child reads, see `childResolvesSubcolumnToAnotherColumn`.
+            NameSet child_dependency_names;
+
             auto row_policy_filter_ptr = getEffectiveRowPolicyFilter(*storage, modified_context);
             if (row_policy_filter_ptr)
             {
@@ -1319,6 +1747,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
 
                 row_policy_data_opt = RowPolicyData(row_policy_filter_ptr, storage_metadata_snapshot, modified_context);
                 row_policy_data_opt->extendNames(real_column_names);
+                for (auto & required_column : row_policy_data_opt->getRequiredColumnsNames())
+                    child_dependency_names.insert(std::move(required_column));
             }
 
             SelectQueryInfo modified_query_info;
@@ -1328,9 +1758,10 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             ///  - the non-analyzer path: getModifiedQueryInfo rewrites _table and _database
             ///    directly into the cloned AST, so sharing it across tables is incorrect;
             ///  - tables with row policies (they extend real_column_names differently);
-            ///  - Merge/Distributed/View storages (they interpret table_expression for
-            ///    query routing and nested plan building, so sharing a representative's
-            ///    table_expression would route reads to the wrong table);
+            ///  - storages whose read uses the query tree (`readRequiresAnalyzedQuery`: Merge,
+            ///    remote storages and wrappers over either) and views (they interpret
+            ///    table_expression for query routing and nested plan building, so sharing a
+            ///    representative's table_expression would route reads to the wrong table);
             ///  - when processed_stage > FetchColumns, because createPlanForTable will
             ///    either convert query_tree->toAST() (analyzer path, referencing the wrong
             ///    table) or call replaceDatabaseAndTable on the shared AST (non-analyzer
@@ -1341,8 +1772,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             bool can_cache = query_info.table_expression
                 && !row_policy_data_opt
                 && common_processed_stage == QueryProcessingStage::FetchColumns
-                && !std::dynamic_pointer_cast<StorageMerge>(storage)
-                && !std::dynamic_pointer_cast<StorageDistributed>(storage)
+                && !storage->readRequiresAnalyzedQuery()
                 && !storage->isView();
             auto structure_key = can_cache
                 ? (std::get<0>(table) + "\n" + storage_metadata_snapshot->getColumns().toString(false))
@@ -1389,7 +1819,16 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             else
             {
                 modified_query_info
-                    = getModifiedQueryInfo(modified_context, table, nested_storage_snapshot, real_column_names, column_names_as_aliases, is_smallest_column_requested, aliases);
+                    = getModifiedQueryInfo(
+                        modified_context,
+                        table,
+                        nested_storage_snapshot,
+                        real_column_names,
+                        column_names_as_aliases,
+                        is_smallest_column_requested,
+                        aliases,
+                        cast_drifted_columns,
+                        child_dependency_names);
 
                 if (can_cache)
                 {
@@ -1419,7 +1858,10 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 modified_query_info.row_level_filter = std::move(row_level_filter_copy);
             }
 
-            Names column_names_to_read = column_names_as_aliases.empty() ? std::move(real_column_names) : std::move(column_names_as_aliases);
+            /// The columns read for the `ALIAS` columns of the child are the inputs of their expressions, and the columns
+            /// that the query reads from the `Merge` table that the child resolves (see `getModifiedQueryInfo`).
+            const bool read_through_aliases = !column_names_as_aliases.empty();
+            Names column_names_to_read = read_through_aliases ? std::move(column_names_as_aliases) : std::move(real_column_names);
 
             /// A name the child declares neither as a column nor as a subcolumn is dropped here and
             /// filled with the default value by `convertAndFilterSourceStream`. The exception is a
@@ -1436,7 +1878,8 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 const bool child_supports_subcolumns = storage->supportsSubcolumns();
                 for (auto & column_name : column_names_to_read)
                 {
-                    auto name_to_read = getChildColumnToRead(column_name, child_columns, merge_columns);
+                    auto name_to_read = getChildColumnToRead(
+                        column_name, child_columns, merge_columns, read_through_aliases || child_dependency_names.contains(column_name));
                     /// The subcolumn is extracted from the whole column in `convertAndFilterSourceStream`.
                     if (name_to_read && !child_supports_subcolumns && !child_columns.has(*name_to_read))
                         if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, *name_to_read);
@@ -1559,20 +2002,26 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
     TableExpressionNodePtr original_table_expression,
     TableExpressionNodePtr replacement_table_expression,
     const ContextPtr & context,
-    const Names & required_column_names)
+    const Names & required_column_names,
+    bool select_only_required_columns)
 {
     auto * query_node = query->as<QueryNode>();
     auto join_tree_type = query_node->getJoinTreeNode()->getNodeType();
     auto modified_query = query_node->cloneAndReplace(original_table_expression, replacement_table_expression);
 
-    // For the case when join tree is just a table or a table function we don't need to do anything more.
-    if (join_tree_type == QueryTreeNodeType::TABLE || join_tree_type == QueryTreeNodeType::TABLE_FUNCTION)
+    const bool is_single_table
+        = join_tree_type == QueryTreeNodeType::TABLE || join_tree_type == QueryTreeNodeType::TABLE_FUNCTION;
+
+    // For the case when join tree is just a table or a table function we don't need to do anything more,
+    // unless only the required columns must be selected.
+    if (is_single_table && !select_only_required_columns)
         return modified_query;
 
     // JOIN needs to be removed because StorageMerge should produce not joined data.
     // GROUP BY should be removed as well.
 
     auto * modified_query_node = modified_query->as<QueryNode>();
+    query_node = modified_query_node;
 
     /// An `ARRAY JOIN` result column is produced above the table, so a filter over it is not a filter
     /// over the table's own columns, and the child must not be asked to read it: `StorageMerge` reads
@@ -1592,18 +2041,21 @@ QueryTreeNodePtr replaceTableExpressionAndRemoveJoin(
                 modified_query_node->getWhere(), replacement_table_expression, context);
     }
 
-    // Remove the JOIN statement. As a result query will have a form like: SELECT * FROM <table> ...
-    modified_query = modified_query->cloneAndReplace(modified_query_node->getJoinTreeNodeTyped(), replacement_table_expression);
-    modified_query_node = modified_query->as<QueryNode>();
+    if (!is_single_table)
+    {
+        // Remove the JOIN statement. As a result query will have a form like: SELECT * FROM <table> ...
+        modified_query = modified_query->cloneAndReplace(modified_query_node->getJoinTreeNodeTyped(), replacement_table_expression);
+        modified_query_node = modified_query->as<QueryNode>();
 
-    query_node = modified_query->as<QueryNode>();
+        query_node = modified_query->as<QueryNode>();
 
-    // For backward compatibility we need to leave all filters related to this table.
-    // It may lead to some incorrect result.
-    if (query_node->hasPrewhere())
-        removeExpressionsThatDoNotDependOnTableIdentifiers(query_node->getPrewhere(), replacement_table_expression, context);
-    if (query_node->hasWhere())
-        removeExpressionsThatDoNotDependOnTableIdentifiers(query_node->getWhere(), replacement_table_expression, context);
+        // For backward compatibility we need to leave all filters related to this table.
+        // It may lead to some incorrect result.
+        if (query_node->hasPrewhere())
+            removeExpressionsThatDoNotDependOnTableIdentifiers(query_node->getPrewhere(), replacement_table_expression, context);
+        if (query_node->hasWhere())
+            removeExpressionsThatDoNotDependOnTableIdentifiers(query_node->getWhere(), replacement_table_expression, context);
+    }
 
     query_node->getGroupBy().getNodes().clear();
     /// A GROUP BY modifier must not outlive its clause: with no GROUP BY keys and no aggregate
@@ -1708,7 +2160,9 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     Names required_column_names,
     Names & column_names_as_aliases,
     bool & is_smallest_column_requested,
-    Aliases & aliases) const
+    Aliases & aliases,
+    bool cast_drifted_columns,
+    const NameSet & child_dependency_names) const
 {
     const auto & [database_name, storage, storage_lock, table_name, _] = storage_with_lock_and_name;
     const StorageID current_storage_id = storage->getStorageID();
@@ -1716,6 +2170,8 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
     SelectQueryInfo modified_query_info = query_info;
 
     modified_query_info.initial_storage_snapshot = merge_storage_snapshot;
+    /// `convertAndFilterSourceStream` materializes the columns of the child reads.
+    modified_query_info.trivial_count_without_arguments = false;
 
     if (modified_query_info.planner_context)
         modified_query_info.planner_context = std::make_shared<PlannerContext>(modified_context, modified_query_info.planner_context);
@@ -1727,7 +2183,18 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
         if (query_info.table_expression_modifiers)
             replacement_table_expression->setTableExpressionModifiers(*query_info.table_expression_modifiers);
 
-        modified_query_info.query_tree = replaceTableExpressionAndRemoveJoin(modified_query_info.query_tree, modified_query_info.table_expression, replacement_table_expression, modified_context, required_column_names);
+        /// A remote child (`isRemote`, also behind a wrapper or a `Merge`) builds the query it sends from this tree,
+        /// so at `FetchColumns` it must ask for the columns to read and nothing else. A `Merge` with only local tables
+        /// also reads this tree (`readRequiresAnalyzedQuery`) but sends no query, so it gets the tree as is.
+        const bool select_only_required_columns
+            = common_processed_stage == QueryProcessingStage::FetchColumns && storage->isRemote();
+        modified_query_info.query_tree = replaceTableExpressionAndRemoveJoin(
+            modified_query_info.query_tree,
+            modified_query_info.table_expression,
+            replacement_table_expression,
+            modified_context,
+            required_column_names,
+            select_only_required_columns);
         modified_query_info.table_expression = replacement_table_expression;
         modified_query_info.planner_context->getOrCreateTableExpressionData(replacement_table_expression);
 
@@ -1745,11 +2212,20 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             if (column_name_to_node.contains(column_name))
                 continue;
 
-            if (storage_snapshot_->tryGetColumn(get_column_options, column_name))
+            /// A subcolumn of another column of the child (see `childResolvesSubcolumnToAnotherColumn`) is missing as well.
+            const bool resolves_to_another_column
+                = childResolvesSubcolumnToAnotherColumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns());
+            if (storage_snapshot_->tryGetColumn(get_column_options, column_name) && !resolves_to_another_column)
                 continue;
 
             /// The child can produce this value, so it must not be replaced by a default.
-            if (isSubcolumnOfAliasColumn(storage_columns, column_name))
+            if (isSubcolumnOfAliasColumn(storage_columns, column_name) && !resolves_to_another_column)
+                continue;
+
+            /// The subcolumn is taken from the expression of the `ALIAS` column of the child that the `Merge` table
+            /// gives it (see `getChildAliasColumnOwningSubcolumn`), which the loop over the `ALIAS` columns below builds.
+            if (resolves_to_another_column
+                && getChildAliasColumnOwningSubcolumn(column_name, storage_columns, merge_storage_snapshot->metadata->getColumns()))
                 continue;
 
             auto merge_column = merge_storage_snapshot->tryGetColumn(
@@ -1809,6 +2285,22 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             {
                 String column = required_column_name;
 
+                /// A column of the `Merge` table that the child resolves to a subcolumn of another column is filled from
+                /// its default (see `childResolvesSubcolumnToAnotherColumn`). A column that the row policy of the child
+                /// reads is a column of the child.
+                /// A subcolumn of an `ALIAS` column of the child is extracted from the whole `ALIAS` column after the read
+                /// (see `getChildAliasColumnOwningSubcolumn` and `convertAndFilterSourceStream`), so that column is read.
+                bool is_subcolumn_of_owning_alias = false;
+                if (!child_dependency_names.contains(column)
+                    && childResolvesSubcolumnToAnotherColumn(column, storage_columns, merge_storage_snapshot->metadata->getColumns()))
+                {
+                    auto alias_column = getChildAliasColumnOwningSubcolumn(column, storage_columns, merge_storage_snapshot->metadata->getColumns());
+                    if (!alias_column)
+                        continue;
+                    column = std::move(*alias_column);
+                    is_subcolumn_of_owning_alias = true;
+                }
+
                 /// Try to resolve column, including subcolumns (e.g. JSON sub-paths like json.x).
                 auto resolved_pair = storage_snapshot_->tryGetColumn(get_column_options, column);
 
@@ -1836,6 +2328,51 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 if (!resolved_pair && !is_subcolumn_of_alias)
                     continue;
 
+                /// An `ALIAS` column is computed once, also when it is read both as itself and for its subcolumn.
+                const bool is_alias_added = is_alias && column_name_to_node.contains(column)
+                    && std::ranges::any_of(aliases, [&](const auto & alias) { return alias.name == column; });
+
+                /// A child that runs the query above `FetchColumns` (e.g. `Distributed`) evaluates the query tree itself,
+                /// where it would resolve the name of the subcolumn to the other column, so the subcolumn is extracted from
+                /// the expression of the `ALIAS` column. The expression has no alias here: the name of the `ALIAS` column
+                /// may be given to the expression of the column itself, if the query reads it too.
+                auto add_subcolumn_of_owning_alias = [&]
+                {
+                    if (!is_subcolumn_of_owning_alias)
+                        return;
+                    QueryTreeNodePtr argument = column_name_to_node.at(column)->clone();
+                    argument->removeAlias();
+                    /// The `Merge` table gives the subcolumn of its own type of the column, which may have elements that
+                    /// the type of the `ALIAS` column of the child lacks, so the column is converted to that type first,
+                    /// as `convertAndFilterSourceStream` does for the columns that are read as a whole.
+                    auto merge_parent = merge_storage_snapshot->metadata->getColumns().tryGetColumn(GetColumnsOptions::All, column);
+                    if (!merge_parent)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} of the subcolumn {} is not found in the Merge table", column, required_column_name);
+                    /// Unnamed tuples of different sizes are converted by position, as in `addCastWithTupleElementsByPosition`.
+                    if (!argument->getResultType()->equals(*merge_parent->type))
+                    {
+                        if (const auto named = nameTupleElementsByPosition(argument->getResultType(), merge_parent->type))
+                        {
+                            argument = buildCastFunction(argument, named->first, modified_context);
+                            argument = buildCastFunction(argument, named->second, modified_context);
+                        }
+                        argument = buildCastFunction(argument, merge_parent->type, modified_context);
+                    }
+                    auto get_subcolumn_node = std::make_shared<FunctionNode>("getSubcolumn");
+                    auto & arguments = get_subcolumn_node->getArguments().getNodes();
+                    arguments.push_back(std::move(argument));
+                    arguments.push_back(std::make_shared<ConstantNode>(required_column_name.substr(column.size() + 1)));
+                    get_subcolumn_node->resolveAsFunction(
+                        FunctionFactory::instance().get("getSubcolumn", modified_context)->build(get_subcolumn_node->getArgumentColumns()));
+                    column_name_to_node.emplace(required_column_name, std::move(get_subcolumn_node));
+                };
+
+                if (is_alias_added)
+                {
+                    add_subcolumn_of_owning_alias();
+                    continue;
+                }
+
                 QueryTreeNodePtr column_node;
 
                 // Replace all references to ALIAS columns in the query by expressions.
@@ -1860,6 +2397,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
 
                     column_name_to_node.emplace(column, column_node);
                     aliases.push_back({ .name = column, .type = column_type, .expression = column_node->toAST() });
+                    add_subcolumn_of_owning_alias();
                 }
                 else
                 {
@@ -1870,7 +2408,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
                 /// `PlannerActionsVisitor` resolves `IN` through it.
                 collectSets(column_node, *modified_query_info.planner_context);
 
-                ColumnNodePtrWithHashSet empty_correlated_columns_set;
+                ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
                 PlannerActionsVisitor actions_visitor(modified_query_info.planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
                 actions_visitor.visit(*filter_actions_dag, column_node);
             }
@@ -1879,6 +2417,28 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             {
                 column_names_as_aliases.push_back(ExpressionActions::getSmallestColumn(storage_snapshot_->metadata->getColumns().getAllPhysical()).name);
                 is_smallest_column_requested = true;
+            }
+        }
+
+        /// A query with an aggregate over a drifted column as is (see `createChildrenPlans`) is computed in the `Merge` types.
+        if (cast_drifted_columns)
+        {
+            const auto & merge_columns = merge_storage_snapshot->metadata->getColumns();
+            MergeColumnTypes types;
+            for (const auto & column_name : required_column_names)
+            {
+                if (column_name_to_node.contains(column_name))
+                    continue;
+                auto child_column = storage_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
+                auto merge_column = merge_columns.tryGetColumn(GetColumnsOptions::AllPhysical, column_name);
+                if (child_column && merge_column
+                    && !recursiveRemoveLowCardinality(child_column->type)->equals(*recursiveRemoveLowCardinality(merge_column->type)))
+                    types.emplace(column_name, std::pair{child_column->type, merge_column->type});
+            }
+            if (!types.empty())
+            {
+                UnorderedSetWithMemoryTracking<const IQueryTreeNode *> casts;
+                castColumnsToMergeTypes(modified_query_info.query_tree, replacement_table_expression, types, modified_context, casts);
             }
         }
 
@@ -2178,6 +2738,41 @@ void replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(ASTPtr & ast, const Columns
         replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(child, columns, lambda_arguments);
 }
 
+/// Whether `name` occurs in `ast` as an identifier that is not rooted at an argument of an enclosing lambda.
+/// `RequiredSourceColumnsVisitor` masks only identifiers that are exactly a lambda argument, so it reports
+/// a field of a lambda argument (`z.v` in `arrayExists(z -> z.v = 'a', arr)`) as a required column.
+bool occursOutsideLambdaArguments(const ASTPtr & ast, const String & name, const NameSet & lambda_arguments)
+{
+    if (const auto * identifier = ast->as<ASTIdentifier>())
+    {
+        if (identifier->name() != name || lambda_arguments.contains(name))
+            return false;
+
+        for (auto [prefix, _] : Nested::getAllColumnAndSubcolumnPairs(name))
+            if (lambda_arguments.contains(String(prefix)))
+                return false;
+
+        return true;
+    }
+
+    if (ast->as<ASTSubquery>())
+        return false;
+
+    if (const auto * function = ast->as<ASTFunction>(); function && function->name == "lambda")
+    {
+        NameSet body_lambda_arguments = lambda_arguments;
+        for (auto & argument_name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
+            body_lambda_arguments.insert(std::move(argument_name));
+        return occursOutsideLambdaArguments(function->arguments->children[1], name, body_lambda_arguments);
+    }
+
+    for (const auto & child : ast->children)
+        if (occursOutsideLambdaArguments(child, name, lambda_arguments))
+            return true;
+
+    return false;
+}
+
 }
 
 ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter_ptr,
@@ -2199,8 +2794,8 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
     /// `generateFilterActions` in `InterpreterSelectQuery` clones for the same reason.
     ASTPtr expr = row_policy_filter_ptr->expression->clone();
 
-    /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column.
-    TreeRewriterResultPtr syntax_result;
+    /// A read cannot produce `ALIAS` columns or their subcolumns: expand them, unless the expansion reads a virtual column
+    /// (an `ALIAS` such as `concat(_table, ':', tenant)`). Then the policy reads the `ALIAS` column and is applied above the read.
     if (!storage_columns.getAliases().empty())
     {
         ColumnsDescription columns_with_virtuals = storage_columns;
@@ -2212,20 +2807,24 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
         replaceSubcolumnsOfAliasColumnsWithGetSubcolumn(expanded_expr, storage_columns, {});
         replaceAliasColumnsInQuery(expanded_expr, columns_with_virtuals, {}, local_context);
 
-        syntax_result = TreeRewriter(local_context, /* no_throw = */ true).analyze(expanded_expr, needed_columns);
-        if (syntax_result)
+        RequiredSourceColumnsVisitor::Data required_columns_data;
+        RequiredSourceColumnsVisitor(required_columns_data).visit(expanded_expr);
+        const auto required_columns = required_columns_data.requiredColumns();
+        bool reads_only_storage_columns = std::ranges::all_of(required_columns, [&](const auto & column_name)
+        {
+            return storage_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, column_name)
+                || !occursOutsideLambdaArguments(expanded_expr, column_name, {});
+        });
+
+        if (reads_only_storage_columns)
             expr = std::move(expanded_expr);
     }
 
-    if (!syntax_result)
-        syntax_result = TreeRewriter(local_context).analyze(expr, needed_columns);
-    auto expression_analyzer = ExpressionAnalyzer{expr, syntax_result, local_context};
-
-    actions_dag = expression_analyzer.getActionsDAG(false /* add_aliases */, false /* project_result */);
-
-    /// Keep the analyzer's set registry: it is the only list of the predicate's IN-subqueries,
-    /// and addFilterTransform needs it to plant the step that builds them.
-    prepared_sets = expression_analyzer.getPreparedSets();
+    /// Leave the predicate's `IN (subquery)` sets unbuilt and keep them: `addFilterTransform` plants
+    /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
+    /// `addStorageFilter` build it as an ordered set and prune granules.
+    actions_dag = analyzeExpressionToActionsDAG(
+        expr, needed_columns, local_context, /* add_aliases */ false, /* project_result */ true, /* build_subquery_sets */ false, &subquery_sets);
 
     /// The filter column is dropped from the stream after filtering, so it must be a dedicated
     /// column that does not coincide with a data column. Wrap the policy predicate in a
@@ -2240,10 +2839,32 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
     /// Keep only the source (input) columns and the alias as outputs. This drops the raw predicate
     /// output regardless of query_plan_enable_optimizations, so a single table does not leak it and
     /// a Merge over children with different policies keeps matching headers in Pipe::unitePipes.
-    ActionsDAG::NodeRawConstPtrs new_outputs;
+    ///
+    /// The source columns are listed in `needed_columns` (table) order: `PlannerActionsVisitor`
+    /// registers DAG inputs in first-use order, so for a bare-column policy such as `USING b` over
+    /// `[a, b, c]` the predicate input `b` comes first in the outputs. `ActionsDAG::updateHeader`
+    /// materializes the result block in output order, so keeping that order would reorder the
+    /// stream header behind the filter.
+    ActionsDAG::NodeRawConstPtrs source_outputs;
     for (const auto * output : actions_dag.getOutputs())
         if (output->type == ActionsDAG::ActionType::INPUT)
-            new_outputs.push_back(output);
+            source_outputs.push_back(output);
+
+    std::unordered_map<std::string_view, size_t> column_positions;
+    for (const auto & column : needed_columns)
+        column_positions.emplace(column.name, column_positions.size());
+
+    ::sort(source_outputs.begin(), source_outputs.end(), [&](const auto * lhs, const auto * rhs)
+    {
+        auto position = [&](const auto * node)
+        {
+            auto it = column_positions.find(node->result_name);
+            return it == column_positions.end() ? column_positions.size() : it->second;
+        };
+        return position(lhs) < position(rhs);
+    });
+
+    ActionsDAG::NodeRawConstPtrs new_outputs = std::move(source_outputs);
     new_outputs.push_back(&alias_node);
     actions_dag.getOutputs() = std::move(new_outputs);
 
@@ -2269,6 +2890,11 @@ void ReadFromMerge::RowPolicyData::extendNames(Names & names) const
     }
 }
 
+Names ReadFromMerge::RowPolicyData::getRequiredColumnsNames() const
+{
+    return filter_actions->getRequiredColumns();
+}
+
 void ReadFromMerge::RowPolicyData::addStorageFilter(SourceStepWithFilter * step) const
 {
     step->addFilter(actions_dag.clone(), filter_column_name);
@@ -2286,7 +2912,7 @@ void ReadFromMerge::RowPolicyData::addCreatingSetsStep(QueryPlan & plan, Context
 {
     /// No other path builds these sets for every engine and for FINAL: addStorageFilter is only an
     /// additional pushdown. No subquery adds no step.
-    addDelayedCreatingSetsStep(plan, prepared_sets, local_context);
+    addDelayedCreatingSetsStep(plan, subquery_sets, local_context);
 }
 
 StorageMetadataPtr ReadFromMerge::getChildMetadataSnapshot(const StoragePtr & storage, const ContextPtr & query_context) const
@@ -2379,16 +3005,29 @@ StorageMerge::StorageListWithLocks ReadFromMerge::getSelectedTables(
     StorageListWithLocks res;
     DatabaseTablesIterators database_table_iterators = assert_cast<StorageMerge &>(*storage_merge).getDatabaseIterators(query_context);
 
-    std::function<bool(const String&,const String&)> table_filter;
-    if (filter_actions_dag && merge_storage_snapshot->metadata->isVirtualColumn("_database") && merge_storage_snapshot->metadata->isVirtualColumn("_table"))
+    /// Before `applyFilters`, the filters already pushed down to this step exclude tables too: every child applies them.
+    std::optional<ActionsDAG> pushed_down_filters_dag;
+    const ActionsDAG * filter_dag = filter_actions_dag.get();
+    if (!filter_dag && !pushed_down_filters.empty())
     {
-        auto lc_string_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+        ActionsDAG::NodeRawConstPtrs filter_nodes;
+        for (const auto & filter_info : pushed_down_filters)
+            filter_nodes.push_back(&filter_info.actions.findInOutputs(filter_info.column_name));
+        pushed_down_filters_dag = ActionsDAG::buildFilterActionsDAG(filter_nodes);
+        if (pushed_down_filters_dag)
+            filter_dag = &*pushed_down_filters_dag;
+    }
+
+    std::function<bool(const String&,const String&)> table_filter;
+    if (filter_dag && merge_storage_snapshot->metadata->isVirtualColumn("_database") && merge_storage_snapshot->metadata->isVirtualColumn("_table"))
+    {
+        auto lc_string_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
         Block sample_block = {
             ColumnWithTypeAndName(lc_string_type, "_database"),
             ColumnWithTypeAndName(lc_string_type, "_table")
         };
         // Extract predicate part, that could be evaluated only with _database and _table columns
-        auto table_filter_dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_actions_dag->getOutputs().at(0), &sample_block, query_context);
+        auto table_filter_dag = VirtualColumnUtils::splitFilterDagForAllowedInputs(filter_dag->getOutputs().at(0), &sample_block, query_context);
         if (table_filter_dag)
         {
             auto filter_expression = VirtualColumnUtils::buildFilterExpression(std::move(*table_filter_dag), query_context);
@@ -2637,13 +3276,19 @@ void ReadFromMerge::convertAndFilterSourceStream(
             QueryTreeNodePtr query_tree = buildQueryTree(alias.expression, local_context);
             query_tree->setAlias(alias.name);
 
-            QueryAnalysisPass query_analysis_pass(modified_query_info.table_expression);
+            /// `ALIAS` expressions are stored SQL: read table names in them as written.
+            QueryAnalysisPass query_analysis_pass(
+                modified_query_info.table_expression,
+                /*only_analyze_=*/ false,
+                /*replaced_storage_=*/ nullptr,
+                /*view_source_in_subqueries_=*/ false,
+                /*allow_compound_table_identifier_qualification_=*/ false);
             query_analysis_pass.run(query_tree, local_context);
 
             /// On the query info cache path nothing registered this expression's sets.
             collectSets(query_tree, *modified_query_info.planner_context);
 
-            ColumnNodePtrWithHashSet empty_correlated_columns_set;
+            ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
             PlannerActionsVisitor actions_visitor(modified_query_info.planner_context, empty_correlated_columns_set, false /*use_column_identifier_as_action_node_name*/);
             const auto & [nodes, _] = actions_visitor.visit(actions_dag, query_tree);
 
@@ -2659,6 +3304,30 @@ void ReadFromMerge::convertAndFilterSourceStream(
     /// This is the filter for the individual source table, that's why filtering has to be done before all structure adaptations.
     if (row_policy_data_opt && !child.applies_row_policy)
         row_policy_data_opt->addFilterTransform(child.plan, local_context);
+
+    /** A column that the child reads only for its `ALIAS` columns or its row policy (`a.size0` of its `Array` column `a`)
+      * may have the name of a column of the `Merge` table that the child resolves to a subcolumn of another column
+      * (`a.size0` next to the columns `a` of the `Merge` table, see `childResolvesSubcolumnToAnotherColumn`). It is not
+      * that column, which is filled from its default below.
+      */
+    if (!aliases.empty() || row_policy_data_opt)
+    {
+        const auto child_columns = snapshot->getAllColumnsDescription();
+        auto current_header_ptr = child.plan.getCurrentHeader();
+        NameSet columns_to_drop;
+        for (const auto & column : *current_header_ptr)
+            if (header.has(column.name) && childResolvesSubcolumnToAnotherColumn(column.name, child_columns, merge_columns))
+                columns_to_drop.insert(column.name);
+
+        if (!columns_to_drop.empty())
+        {
+            ActionsDAG drop_columns_dag(current_header_ptr->getColumnsWithTypeAndName());
+            std::erase_if(drop_columns_dag.getOutputs(), [&](const auto * output) { return columns_to_drop.contains(output->result_name); });
+            auto drop_columns_step = std::make_unique<ExpressionStep>(current_header_ptr, std::move(drop_columns_dag));
+            drop_columns_step->setStepDescription("Remove the columns read for the child that the Merge table resolves otherwise");
+            child.plan.addStep(std::move(drop_columns_step));
+        }
+    }
 
     /** Output headers may differ from what StorageMerge expects in some cases.
       * When the child table engine produces a query plan for the stage after FetchColumns,
@@ -2718,12 +3387,13 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 auto child_column = snapshot->tryGetColumn(
                     GetColumnsOptions(GetColumnsOptions::All).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All),
                     required_column.name);
-                if (child_column && child_column->isSubcolumn() && child_header.has(child_column->getNameInStorage()))
+                if (child_column && child_column->isSubcolumn() && child_header.has(child_column->getNameInStorage())
+                    && !childResolvesSubcolumnToAnotherColumn(required_column.name, snapshot->getAllColumnsDescription(), merge_columns))
                 {
                     /// Extracted with the child's type; the converting actions below cast it to the `Merge` type.
                     const String parent_name = child_column->getNameInStorage();
                     const String subcolumn_name = child_column->getSubcolumnName();
-                    auto subcolumn_name_type = std::make_shared<DataTypeString>();
+                    auto subcolumn_name_type = make_intrusive<DataTypeString>();
                     auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
                     const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
                         std::move(subcolumn_name_column), std::move(subcolumn_name_type), "'" + subcolumn_name + "'");
@@ -2740,11 +3410,8 @@ void ReadFromMerge::convertAndFilterSourceStream(
             if (merge_columns.has(required_column.name))
                 continue;
 
-            for (auto [name_in_storage_view, subcolumn_name_view] : Nested::getAllColumnAndSubcolumnPairs(required_column.name))
+            for (const auto & [name_in_storage, subcolumn_name] : getMergeColumnAndSubcolumnPairs(required_column.name, merge_columns))
             {
-                String name_in_storage(name_in_storage_view);
-                String subcolumn_name(subcolumn_name_view);
-
                 if (!child_header.has(name_in_storage))
                     continue;
 
@@ -2754,10 +3421,10 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
                 auto [it, inserted] = converted_columns.emplace(name_in_storage, nullptr);
                 if (inserted)
-                    it->second = &extract_subcolumns_dag.addCast(
-                        extract_subcolumns_dag.findInOutputs(name_in_storage), merge_column->type, {}, local_context);
+                    it->second = &addCastWithTupleElementsByPosition(
+                        extract_subcolumns_dag, extract_subcolumns_dag.findInOutputs(name_in_storage), merge_column->type, local_context);
 
-                auto subcolumn_name_type = std::make_shared<DataTypeString>();
+                auto subcolumn_name_type = make_intrusive<DataTypeString>();
                 auto subcolumn_name_column = subcolumn_name_type->createColumnConst(0, subcolumn_name);
                 const auto & subcolumn_name_node = extract_subcolumns_dag.addColumn(
                     std::move(subcolumn_name_column), std::move(subcolumn_name_type), "'" + subcolumn_name + "'");
@@ -2836,6 +3503,29 @@ void ReadFromMerge::convertAndFilterSourceStream(
         }
     }
 
+    {
+        ActionsDAG tuple_elements_dag(current_step_columns);
+        auto & outputs = tuple_elements_dag.getOutputs();
+        bool has_tuple_elements_by_position = false;
+        for (size_t i = 0; i < size; ++i)
+        {
+            if (!nameTupleElementsByPosition(current_step_columns[i].type, converted_columns[i].type))
+                continue;
+
+            const auto & cast_node = addCastWithTupleElementsByPosition(tuple_elements_dag, *outputs[i], converted_columns[i].type, local_context);
+            outputs[i] = &tuple_elements_dag.addAlias(cast_node, current_step_columns[i].name);
+            has_tuple_elements_by_position = true;
+        }
+
+        if (has_tuple_elements_by_position)
+        {
+            auto tuple_elements_step = std::make_unique<ExpressionStep>(child.plan.getCurrentHeader(), std::move(tuple_elements_dag));
+            tuple_elements_step->setStepDescription("Convert tuples with different numbers of elements to the Merge table types");
+            child.plan.addStep(std::move(tuple_elements_step));
+            current_step_columns = child.plan.getCurrentHeader()->getColumnsWithTypeAndName();
+        }
+    }
+
     auto convert_actions_dag = ActionsDAG::makeConvertingActions(
         current_step_columns,
         converted_columns,
@@ -2885,10 +3575,12 @@ void ReadFromMerge::convertAndFilterSourceStream(
         if (has_subcolumns_of_missing_columns)
         {
             auto extract_subcolumns_dag = createSubcolumnsExtractionActions(
-                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context);
+                Block(adding_missing_defaults_dag.getResultColumns()), header.getNames(), local_context, &merge_columns);
             adding_missing_defaults_dag = ActionsDAG::merge(std::move(adding_missing_defaults_dag), std::move(extract_subcolumns_dag));
-            adding_missing_defaults_dag.removeUnusedActions(header.getNames(), false);
         }
+
+        /// `columns_to_fill` has each name once, but the header repeats a column the query selects twice.
+        adding_missing_defaults_dag.removeUnusedActions(header.getNames(), false);
 
         auto adding_missing_defaults_step = std::make_unique<ExpressionStep>(child.plan.getCurrentHeader(), std::move(adding_missing_defaults_dag));
         child.plan.addStep(std::move(adding_missing_defaults_step));
@@ -2951,6 +3643,19 @@ bool ReadFromMerge::requestReadingInOrder(InputOrderInfoPtr order_info_, size_t 
     if (!canReadInOrder(*order_info_, /*allow_shorter_read_key=*/ true))
         return false;
 
+    /// The same for the prefix: it is computed from the tables the `Merge` selected, but it is handed to every
+    /// reading step of the child plans, and a step whose sorting key is shorter refuses it.
+    const size_t prefix_size = order_info_->used_prefix_of_sorting_key_size;
+    auto can_read_in_order_with_prefix = [prefix_size](ReadFromMergeTree & read_from_merge_tree)
+    {
+        return read_from_merge_tree.canReadInOrderWithPrefix(prefix_size);
+    };
+
+    for (const auto & child_plan : *child_plans)
+        if (child_plan.plan.isInitialized()
+            && !recursivelyApplyToReadingSteps(child_plan.plan.getRootNode(), can_read_in_order_with_prefix))
+            return false;
+
     auto request_read_in_order = [order_info_, query_limit](ReadFromMergeTree & read_from_merge_tree)
     {
         return read_from_merge_tree.requestReadingInOrder(
@@ -2968,6 +3673,34 @@ bool ReadFromMerge::requestReadingInOrder(InputOrderInfoPtr order_info_, size_t 
     order_info = order_info_;
     query_info.input_order_info = order_info;
     return true;
+}
+
+void ReadFromMerge::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
+{
+    if (common_processed_stage != QueryProcessingStage::FetchColumns)
+        throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+            "PREWHERE cannot be moved to the tables of {}, because they process the query themselves",
+            storage_merge->getStorageID().getNameForLogs());
+
+    /// The tables are read with the `PREWHERE` of this step, see `createChildrenPlans`.
+    SourceStepWithFilter::updatePrewhereInfo(prewhere_info_value);
+    common_header = output_header;
+    resetChildPlans();
+}
+
+void ReadFromMerge::setPreferMultipleStreams()
+{
+    filterTablesAndCreateChildrenPlans();
+
+    /// The opt-out has to reach the child `ReadFromMergeTree` steps: it is their
+    /// `PrefetchingConcatProcessor` that would otherwise collapse a single-part filtered read into
+    /// a single stream and serialize the per-stream work above the `Merge` table. Only the reads of
+    /// the ordered pipeline are affected: `preferMultipleStreamsForResidualCPUWork` follows all
+    /// branches of a `UnionStep` but only the first child of a join or a set-creating step, so the
+    /// build side of a join or the source of a set keeps `PrefetchingConcatProcessor`.
+    for (const auto & child_plan : *child_plans)
+        if (child_plan.plan.isInitialized())
+            preferMultipleStreamsForResidualCPUWork(child_plan.plan.getRootNode(), /* passed_residual_cpu_step */ true);
 }
 
 void ReadFromMerge::applyFilters(ActionDAGNodes added_filter_nodes)
@@ -3323,13 +4056,11 @@ void registerStorageMerge(StorageFactory & factory)
         /// With an explicit column list, `CREATE` (or a full-definition `ATTACH`, which is CREATE-like user input)
         /// does not need schema inference and would not read the source tables, so the unusable table definition
         /// would be stored; deny it right away, the same way as reading does, see `DatabaseNameOrRegexp::getDatabaseIterator`.
-        /// Only fresh user-supplied definitions are denied. Loads of previously stored metadata (server startup,
-        /// short-syntax `ATTACH`) and replays of definitions that already exist elsewhere (`SECONDARY_CREATE`:
-        /// replicated-database DDL replay, backup `RESTORE`) stay loadable, so a table created before this check
-        /// existed can still be restored or materialized on a new replica. Reading from such a table is denied
-        /// anyway, so unlike `StorageDistributed` there is nothing a restoring user could reach through it.
-        bool fresh_user_definition = args.mode == LoadingStrictnessLevel::CREATE
-            || (args.mode == LoadingStrictnessLevel::ATTACH && !args.query.attach_short_syntax);
+        /// Only fresh user-supplied definitions (including a backup `RESTORE`) are denied. Loads of previously stored
+        /// metadata (server startup, short-syntax `ATTACH`) and replays of definitions that already exist elsewhere
+        /// (`SECONDARY_CREATE`: replicated-database DDL replay) stay loadable, so a table created before this check
+        /// existed can still be materialized on a new replica. Reading from such a table is denied anyway.
+        bool fresh_user_definition = isFreshDefinition(args.mode);
         if (!is_regexp && source_database_name_or_regexp == DatabaseCatalog::TEMPORARY_DATABASE
             && fresh_user_definition)
             throw Exception(
@@ -3343,7 +4074,8 @@ void registerStorageMerge(StorageFactory & factory)
     },
     SecretArgumentsSpec{},
     {
-        .supports_schema_inference = true
+        .supports_schema_inference = true,
+        .supports_quantized_codec = true,
     },
     Documentation{
         .description = R"DOCS_MD(

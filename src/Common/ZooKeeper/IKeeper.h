@@ -143,6 +143,9 @@ bool isUserError(Error code);
 
 const char * errorMessage(Error code);
 
+/// Strips the chroot `root_path` from a path received from the server; `root_path` itself becomes "/".
+void removeRootPath(String & path, const String & root_path);
+
 struct Request;
 using RequestPtr = std::shared_ptr<Request>;
 using Requests = std::vector<RequestPtr>;
@@ -377,7 +380,7 @@ struct SetWatchesRequest : virtual Request
     std::vector<String> exist_watches;
     std::vector<String> data_watches;
 
-    [[nodiscard]] String getPath() const override { return data_watches[0]; }
+    [[nodiscard]] String getPath() const override { return data_watches.empty() ? String{} : data_watches[0]; }
     void addRootPath(const String &) override {}
     [[nodiscard]] size_t bytesSize() const override
     {
@@ -409,7 +412,7 @@ struct SetWatches2Request : virtual SetWatchesRequest
     std::vector<String> persistent_watches;
     std::vector<String> persistent_recursive_watches;
 
-    [[nodiscard]] String getPath() const override { return data_watches[0]; }
+    [[nodiscard]] String getPath() const override { return data_watches.empty() ? String{} : data_watches[0]; }
     void addRootPath(const String &) override {}
     [[nodiscard]] size_t bytesSize() const override
     {
@@ -712,7 +715,7 @@ struct ReconfigRequest : virtual Request
     String new_members;
     int32_t version{};
 
-    [[nodiscard]] String getPath() const final { return keeper_config_path; }
+    [[nodiscard]] String getPath() const final { return String(keeper_config_path); }
 
     [[nodiscard]] size_t bytesSize() const final
     {
