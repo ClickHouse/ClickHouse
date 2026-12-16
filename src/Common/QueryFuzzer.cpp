@@ -117,6 +117,7 @@
 #include <Parsers/Access/ASTCreateSettingsProfileQuery.h>
 #include <Parsers/Access/ASTCreateUserQuery.h>
 #include <Parsers/Access/ASTDropAccessEntityQuery.h>
+#include <Parsers/Access/ASTExecuteAsQuery.h>
 #include <Parsers/Access/ASTGrantQuery.h>
 #include <Parsers/Access/ASTRolesOrUsersSet.h>
 #include <Parsers/Access/ASTSetRoleQuery.h>
@@ -5439,7 +5440,11 @@ void QueryFuzzer::fuzzExplainQuery(ASTExplainQuery & explain)
         /// Fuzzing other child like Explain Query
         else
         {
+            /// The explained query can be replaced (e.g. DELETE by ALTER), keep the `query` member on it
+            const bool is_explained_query = child == explain.getExplainedQuery();
             fuzz(child);
+            if (is_explained_query && child != explain.getExplainedQuery())
+                explain.replaceExplainedQuery(child);
         }
     }
 
@@ -11564,6 +11569,11 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     else if (auto * copy_query = typeid_cast<ASTCopyQuery *>(ast.get()))
     {
         fuzzChildrenWithAlias(*copy_query, copy_query->subquery_ast);
+    }
+    else if (auto * execute_as = typeid_cast<ASTExecuteAsQuery *>(ast.get()))
+    {
+        /// The subquery can be replaced, e.g. EXPLAIN by its SELECT, or ALTER by a lightweight DELETE
+        fuzzChildrenWithAlias(*execute_as, execute_as->subquery);
     }
     else if (auto * drop_function = typeid_cast<ASTDropFunctionQuery *>(ast.get()))
     {
