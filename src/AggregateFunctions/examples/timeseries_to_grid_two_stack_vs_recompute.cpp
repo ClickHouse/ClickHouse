@@ -1,7 +1,7 @@
 /// Measures the two constants a non-invertible `timeSeries*ToGrid` function uses to choose between recomputing
 /// each window and the sliding two-stack queue:
 ///   - `AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS`: the crossover - the smallest number of populated buckets in a
-///     window at which two-stacks beats recompute. `getStackSizeForTwoStacksImpl` compares the AVERAGE populated buckets per
+///     window at which two-stacks beats recompute. `getStackSizeForTwoStacks` compares the AVERAGE populated buckets per
 ///     window (`buckets_per_window * density`) against it, so it is the right value for roughly uniform data.
 ///   - `BPW_TO_FORCE_TWO_STACKS`: a cap on `buckets_per_window` above which two-stacks is used regardless of
 ///     average density. The average can hide a locally dense window (density is not uniform), and a fully dense
@@ -11,12 +11,10 @@
 /// Run:   `clickhouse-examples timeseries_to_grid_two_stack_vs_recompute`
 
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesCompensatedSum.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesIntegralToGrid.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesLinearRegression.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesMax.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesMin.h>
 #include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesSamples.h>
-#include <AggregateFunctions/TimeSeries/AggregateFunctionTimeseriesVariance.h>
 
 #include <Common/DateLUT.h>
 #include <Common/DateLUTImpl.h>
@@ -30,8 +28,6 @@
 #include <algorithm>
 #include <ctime>
 #include <limits>
-#include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace
@@ -53,17 +49,8 @@ constexpr int REPEATS = 3;
 constexpr size_t WINDOWS[]
     = {2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24, 28, 32, 36, 40};
 
-/// Timestamp of grid point `grid_index`.
-DateTime64 gridPoint(size_t grid_index)
-{
-    return DateTime64(static_cast<Int64>(grid_index) * STEP);
-}
-
-/// The raw samples of a bucket, passed to the aggregators that take ranges of sorted samples.
-using RawSamples = AggregateFunctionTimeseriesSamples<DateTime64, Float64>;
-
-/// One bucket map per series. The bucket type is per aggregator family: most keep raw samples
-/// (`RawSamples`), while the maximum stores its `Summary` directly.
+/// One bucket map per series. The bucket type is per aggregator family: most store raw samples
+/// (`AggregateFunctionTimeseriesSamples`), while the maximum stores its `Summary` directly.
 template <typename Bucket>
 using Dataset = std::vector<UnorderedMapWithMemoryTracking<size_t, Bucket>>;  /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 
@@ -79,50 +66,34 @@ Dataset<Bucket> buildDataset()
         for (size_t k = 0; k < BASE_GRID; ++k)
         {
             Bucket bucket;
-            bucket.add(gridPoint(k), static_cast<Float64>((k * 7 + series * 3) % 101));
+            bucket.add(static_cast<UInt32>(static_cast<Int64>(k) * STEP), static_cast<Float64>((k * 7 + series * 3) % 101));
             buckets.emplace(k, std::move(bucket));
         }
     }
     return dataset;
 }
 
-/// `timeSeriesIntegralToGrid` reads the result with a strategy: the adapter asks for the trapezoidal one, the default of PromQL.
-using IntegralTraits = AggregateFunctionTimeseriesIntegralToGridTraits</* TimestampType */ DateTime64, /* ValueType */ Float64>;
-struct IntegralAggregator
-{
-    IntegralTraits::Aggregator aggregator;
-
-    void add(const IntegralTraits::Bucket & bucket, DateTime64 bucket_end) { aggregator.add(bucket, bucket_end); }
-    void removeBefore(DateTime64 cut_off) { aggregator.removeBefore(cut_off); }
-    [[nodiscard]] auto getResult(DateTime64 grid_point) const { return aggregator.getResult(grid_point, /* strategy_value */ 2); }
-};
-
 /// Returns the best (minimum over REPEATS) ns per grid point for sliding a window of `buckets_per_window` buckets.
 /// `stack_size` controls whether it's two-stack (stack_size > 0) or recompute algorithm (stack_size == 0).
 template <typename Bucket, typename MakeAggregator>
-Float64 measureNanoseconds(size_t buckets_per_window, size_t stack_size, Dataset<Bucket> & dataset,
+Float64 measureNanoseconds(size_t buckets_per_window, size_t stack_size, const Dataset<Bucket> & dataset,
     const MakeAggregator & make_aggregator, Float64 & checksum)
 {
     Float64 best = std::numeric_limits<Float64>::infinity();
     for (int r = 0; r < REPEATS; ++r)
     {
         Stopwatch stopwatch;
-        for (auto & buckets : dataset)
+        for (const auto & buckets : dataset)
         {
             auto aggregator = make_aggregator(stack_size);
             for (size_t i = 0; i < BASE_GRID; ++i)
             {
                 const auto it = buckets.find(i);
                 if (it != buckets.end())
-                {
-                    if constexpr (std::is_same_v<Bucket, RawSamples>)
-                        aggregator.add(it->second.getSortedSamples(), gridPoint(i));
-                    else
-                        aggregator.add(it->second, gridPoint(i));
-                }
+                    aggregator.add(it->second, static_cast<UInt32>(static_cast<Int64>(i) * STEP));
                 if (i >= buckets_per_window)
-                    aggregator.removeBefore(gridPoint(i - buckets_per_window));
-                const auto result = aggregator.getResult(gridPoint(i));
+                    aggregator.removeBefore(static_cast<UInt32>((static_cast<Int64>(i) - static_cast<Int64>(buckets_per_window)) * STEP));
+                const auto result = aggregator.getResult(static_cast<UInt32>(static_cast<Int64>(i) * STEP));
                 if (result)
                     checksum += static_cast<Float64>(*result);     /// read the result so the work cannot be optimised away
             }
@@ -136,7 +107,7 @@ Float64 measureNanoseconds(size_t buckets_per_window, size_t stack_size, Dataset
 /// Finds AVG_POPULATED_BPW_TO_ENABLE_TWO_STACKS and BPW_TO_FORCE_TWO_STACKS
 /// for a specified aggregator.
 template <typename Bucket, typename MakeAggregator>
-void runFunction(const char * name, Dataset<Bucket> dataset, const MakeAggregator & make_aggregator, Float64 & checksum)
+void runFunction(const char * name, const Dataset<Bucket> & dataset, const MakeAggregator & make_aggregator, Float64 & checksum)
 {
     fmt::println("\n{}: two-stacks vs recompute, ns per grid point ({} series x {} buckets).\n",
         name, NUM_SERIES, BASE_GRID);
@@ -172,39 +143,28 @@ int mainEntryExampleTimeSeriesToGridTwoStackVsRecompute(int, char **)
 
     /// Linear regression (`timeSeriesDerivToGrid` / `timeSeriesPredictLinearToGrid` share the same `Summary`, so
     /// one measurement covers both).
-    using LinearRegressionTraits = AggregateFunctionTimeseriesLinearRegressionTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, TimeseriesLinearRegressionReturnKind::Slope>;
-    runFunction("timeSeriesDerivToGrid", buildDataset<RawSamples>(),
-        [](size_t stack_size) { return LinearRegressionTraits::Aggregator{stack_size, /* grid_start */ DateTime64(0), /* predict_offset */ Float64(0), /* column_to_grid_multiplier */ 1, /* column_ticks_per_second */ 1}; },
+    using LinearRegressionTraits = AggregateFunctionTimeseriesLinearRegressionTraits<UInt32, /* IntervalType */ Int32, /* ValueType */ Float64, /* is_predict */ false>;
+    runFunction("timeSeriesDerivToGrid", buildDataset<AggregateFunctionTimeseriesSamples<UInt32, Float64>>(),
+        [](size_t stack_size) { return LinearRegressionTraits::Aggregator{stack_size, /* base */ UInt32(0), /* predict_offset */ Float64(0), /* timestamp_scale_multiplier */ UInt32(1)}; },
         checksum);
 
     /// Compensated sum (`timeSeriesSumToGrid` / `timeSeriesAvgToGrid` share the same `Summary`, so one measurement
     /// covers both).
-    using CompensatedSumTraits = AggregateFunctionTimeseriesCompensatedSumTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* is_avg */ false>;
-    runFunction("timeSeriesSumToGrid", buildDataset<RawSamples>(),
+    using CompensatedSumTraits = AggregateFunctionTimeseriesCompensatedSumTraits<UInt32, /* IntervalType */ Int32, /* ValueType */ Float64, /* is_avg */ false>;
+    runFunction("timeSeriesSumToGrid", buildDataset<typename CompensatedSumTraits::Bucket>(),
         [](size_t stack_size) { return CompensatedSumTraits::Aggregator{stack_size}; },
         checksum);
 
     /// Maximum (`timeSeriesMaxToGrid` / `timeSeriesTimestampOfMaxToGrid` differ only in the result; the buckets are summaries).
-    using MaxTraits = AggregateFunctionTimeseriesMaxTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* return_timestamp */ false>;
+    using MaxTraits = AggregateFunctionTimeseriesMaxTraits<UInt32, /* IntervalType */ Int32, /* ValueType */ Float64, /* return_timestamp */ false>;
     runFunction("timeSeriesMaxToGrid", buildDataset<typename MaxTraits::Bucket>(),
-        [](size_t stack_size) { return typename MaxTraits::Aggregator{stack_size}; },
+        [](size_t stack_size) { return typename MaxTraits::Aggregator{stack_size, /* timestamp_scale_multiplier */ UInt32(1)}; },
         checksum);
 
     /// Minimum (`timeSeriesMinToGrid` / `timeSeriesTimestampOfMinToGrid` differ only in the result; the buckets are raw samples).
-    using MinTraits = AggregateFunctionTimeseriesMinTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* return_timestamp */ false>;
-    runFunction("timeSeriesMinToGrid", buildDataset<RawSamples>(),
-        [](size_t stack_size) { return typename MinTraits::Aggregator{stack_size}; },
-        checksum);
-
-    /// Variance (`timeSeriesStdvarToGrid` / `timeSeriesStddevToGrid` differ only in the result; the buckets are raw samples).
-    using VarianceTraits = AggregateFunctionTimeseriesVarianceTraits</* TimestampType */ DateTime64, /* ValueType */ Float64, /* is_stddev */ false>;
-    runFunction("timeSeriesStdvarToGrid", buildDataset<RawSamples>(),
-        [](size_t stack_size) { return typename VarianceTraits::Aggregator{stack_size}; },
-        checksum);
-
-    /// Integral (the buckets are raw samples).
-    runFunction("timeSeriesIntegralToGrid", buildDataset<RawSamples>(),
-        [](size_t stack_size) { return IntegralAggregator{{stack_size, /* column_ticks_per_second */ 1}}; },
+    using MinTraits = AggregateFunctionTimeseriesMinTraits<UInt32, /* IntervalType */ Int32, /* ValueType */ Float64, /* return_timestamp */ false>;
+    runFunction("timeSeriesMinToGrid", buildDataset<typename MinTraits::Bucket>(),
+        [](size_t stack_size) { return typename MinTraits::Aggregator{stack_size, /* timestamp_scale_multiplier */ UInt32(1)}; },
         checksum);
 
     /// Add other non-invertible functions here.

@@ -170,13 +170,13 @@ DataTypePtr convertYTDecimal(const Poco::JSON::Object::Ptr & json)
     auto precision = precision_var.extract<size_t>();
     auto scale = scale_var.extract<size_t>();
     if (precision <=  DataTypeDecimalBase<Decimal32>::maxPrecision())
-        data_type_ptr = make_intrusive<DataTypeDecimal<Decimal32>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
+        data_type_ptr = std::make_shared<DataTypeDecimal<Decimal32>>(precision, scale);
     else if (precision <= DataTypeDecimalBase<Decimal64>::maxPrecision())
-        data_type_ptr = make_intrusive<DataTypeDecimal<Decimal64>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
+        data_type_ptr = std::make_shared<DataTypeDecimal<Decimal64>>(precision, scale);
     else if (precision <= DataTypeDecimalBase<Decimal128>::maxPrecision())
-        data_type_ptr = make_intrusive<DataTypeDecimal<Decimal128>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
+        data_type_ptr = std::make_shared<DataTypeDecimal<Decimal128>>(precision, scale);
     else if (precision <= DataTypeDecimalBase<Decimal256>::maxPrecision())
-        data_type_ptr = make_intrusive<DataTypeDecimal<Decimal256>>(static_cast<UInt32>(precision), static_cast<UInt32>(scale));
+        data_type_ptr = std::make_shared<DataTypeDecimal<Decimal256>>(precision, scale);
     return data_type_ptr;
 }
 
@@ -203,12 +203,12 @@ DataTypePtr convertYTOptional(const Poco::JSON::Object::Ptr & json)
                 throw Exception(ErrorCodes::INCORRECT_DATA, "Couldn't parse 'optional' type from YT(incorrect nested type)");
         }
     }
-    return make_intrusive<DataTypeNullable>(nested_type);
+    return std::make_shared<DataTypeNullable>(nested_type);
 }
 
 DataTypePtr convertYTList(const Poco::JSON::Object::Ptr & json)
 {
-    return make_intrusive<DataTypeArray>(convertYTItemType(json->get("item")));
+    return std::make_shared<DataTypeArray>(convertYTItemType(json->get("item")));
 }
 
 DataTypePtr convertYTTuple(const Poco::JSON::Object::Ptr & json)
@@ -221,7 +221,7 @@ DataTypePtr convertYTTuple(const Poco::JSON::Object::Ptr & json)
         const auto & element_json = tuple_type.extract<Poco::JSON::Object::Ptr>();
         types.push_back(convertYTItemType(element_json->get("type")));
     }
-    return make_intrusive<DataTypeTuple>(types);
+    return std::make_shared<DataTypeTuple>(types);
 }
 
 DataTypePtr convertYTDict(const Poco::JSON::Object::Ptr &json)
@@ -229,7 +229,7 @@ DataTypePtr convertYTDict(const Poco::JSON::Object::Ptr &json)
     auto key = convertYTItemType(json->get("key"));
     auto value = convertYTItemType(json->get("value"));
     DataTypes types = {key, value};
-    return make_intrusive<DataTypeMap>(key, value);
+    return std::make_shared<DataTypeMap>(key, value);
 }
 
 DataTypePtr convertYTVariant(const Poco::JSON::Object::Ptr &json)
@@ -246,7 +246,7 @@ DataTypePtr convertYTVariant(const Poco::JSON::Object::Ptr &json)
         const auto & element_json = element.extract<Poco::JSON::Object::Ptr>();
         types.push_back(convertYTItemType(element_json->get("type")));
     }
-    return make_intrusive<DataTypeVariant>(types);
+    return std::make_shared<DataTypeVariant>(types);
 }
 
 DataTypePtr convertYTStruct(const Poco::JSON::Object::Ptr &json)
@@ -270,7 +270,7 @@ DataTypePtr convertYTStruct(const Poco::JSON::Object::Ptr &json)
         types.push_back(convertYTItemType(member_json->get("type")));
         names.push_back(member_json->get("name"));
     }
-    return make_intrusive<DB::DataTypeTuple>(types, names);
+    return std::make_shared<DB::DataTypeTuple>(types, names);
 }
 
 DataTypePtr convertYTTagged(const Poco::JSON::Object::Ptr & json)
@@ -363,7 +363,7 @@ DataTypePtr convertYTSchema(const Poco::JSON::Object::Ptr & json)
                 }
             }
 
-            auto nullable_data_type_ptr = make_intrusive<DataTypeNullable>(std::move(data_type_ptr));
+            auto nullable_data_type_ptr = std::make_shared<DataTypeNullable>(std::move(data_type_ptr));
             return nullable_data_type_ptr;
         }
     }
@@ -396,7 +396,7 @@ DataTypePtr convertYTSchema(const Poco::JSON::Object::Ptr & json)
     }
 }
 
-bool isYTSaurusTypesCompatible(DataTypePtr ch_type, DataTypePtr yt_type, bool allow_nullable)
+bool isYTSaurusTypesCompatible(std::shared_ptr<const IDataType> ch_type, std::shared_ptr<const IDataType> yt_type, bool allow_nullable)
 {
     return yt_type->getColumnType() == TypeIndex::Dynamic ||
         ch_type->getColumnType() == TypeIndex::Dynamic ||

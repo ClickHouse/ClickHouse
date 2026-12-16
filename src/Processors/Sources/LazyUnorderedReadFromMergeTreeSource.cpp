@@ -1,4 +1,3 @@
-#include <Common/VectorWithMemoryTracking.h>
 #include <Processors/Port.h>
 #include <Processors/Sources/LazyUnorderedReadFromMergeTreeSource.h>
 #include <Processors/Transforms/LazyMaterializingTransform.h>
@@ -84,7 +83,7 @@ IProcessor::Status LazyUnorderedReadFromMergeTreeSource::prepare()
     return Status::NeedData;
 }
 
-void LazyUnorderedReadFromMergeTreeSource::updatePipeline(PipelineUpdate & update)
+IProcessor::PipelineUpdate LazyUnorderedReadFromMergeTreeSource::updatePipeline()
 {
     if (!lazy_materializing_rows)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "LazyUnorderedReadFromMergeTreeSource: No lazy materializing rows");
@@ -98,12 +97,12 @@ void LazyUnorderedReadFromMergeTreeSource::updatePipeline(PipelineUpdate & updat
     /// that includes processors whose first output is already connected internally. Iterating
     /// over all processors and calling `connect` on their first output would then fail with
     /// `Port is already connected`. Instead, connect only the pipe's real output ports.
-    VectorWithMemoryTracking<OutputPort *> pipe_outputs;
+    std::vector<OutputPort *> pipe_outputs;
     pipe_outputs.reserve(pipe.numOutputPorts());
     for (size_t i = 0; i < pipe.numOutputPorts(); ++i)
         pipe_outputs.push_back(pipe.getOutputPort(i));
 
-    update.to_add = Pipe::detachProcessors(std::move(pipe));
+    auto processors = Pipe::detachProcessors(std::move(pipe));
 
     for (auto * proc_output : pipe_outputs)
     {
@@ -111,6 +110,8 @@ void LazyUnorderedReadFromMergeTreeSource::updatePipeline(PipelineUpdate & updat
         connect(*proc_output, inputs.back());
         inputs.back().setNeeded();
     }
+
+    return PipelineUpdate{.to_add = std::move(processors), .to_remove = {}};
 }
 
 Pipe LazyUnorderedReadFromMergeTreeSource::buildPipe()
