@@ -153,5 +153,9 @@ SELECT if(number < 2, toUInt64(0), toUInt64(number - 1)) AS k, count() FROM numb
 SETTINGS max_threads = 1, max_block_size = 2, max_rows_to_group_by = 1, group_by_overflow_mode = 'any',
     group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 0, max_bytes_before_external_group_by = 1,
     max_bytes_ratio_before_external_group_by = 0, max_untracked_memory = 0, enable_adaptive_aggregator = 0;
+SELECT if(number < 2, toUInt64(0), toUInt64(number - 1)) AS k, count() FROM numbers(20) GROUP BY k WITH TOTALS ORDER BY k
+SETTINGS max_threads = 1, max_block_size = 2, max_rows_to_group_by = 1, group_by_overflow_mode = 'any', totals_mode = 'before_having',
+    group_by_two_level_threshold = 1, group_by_two_level_threshold_bytes = 0, max_bytes_before_external_group_by = 0,
+    max_bytes_ratio_before_external_group_by = 0, max_untracked_memory = 0, enable_adaptive_aggregator = 0;
 
 DROP TABLE t_zero_keys;

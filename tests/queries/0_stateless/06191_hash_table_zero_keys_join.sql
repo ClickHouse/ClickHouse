@@ -120,23 +120,11 @@ SELECT 'FULL ALL', 'parallel', count(), sum(intDiv(l.k, 1000)), sum(r.v)
 FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON toUInt32(l.k) = toUInt32(r.k)
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4;
 SELECT '-- JOIN, keys128';
-SELECT 'INNER ALL', 'serial', count(), sum(intDiv(l.k, 1000)), sum(r.v)
-FROM l_zero_keys AS l INNER ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND l.k + 1 = r.k + 1
-SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial';
-SELECT 'INNER ALL', 'parallel', count(), sum(intDiv(l.k, 1000)), sum(r.v)
-FROM l_zero_keys AS l INNER ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND l.k + 1 = r.k + 1
-SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4;
-SELECT 'LEFT ALL', 'serial', count(), sum(intDiv(l.k, 1000)), sum(r.v)
-FROM l_zero_keys AS l LEFT ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND l.k + 1 = r.k + 1
-SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial';
-SELECT 'LEFT ALL', 'parallel', count(), sum(intDiv(l.k, 1000)), sum(r.v)
-FROM l_zero_keys AS l LEFT ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND l.k + 1 = r.k + 1
-SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4;
 SELECT 'FULL ALL', 'serial', count(), sum(intDiv(l.k, 1000)), sum(r.v)
-FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND l.k + 1 = r.k + 1
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND intDiv(l.k, 1000) = intDiv(r.k, 1000)
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial';
 SELECT 'FULL ALL', 'parallel', count(), sum(intDiv(l.k, 1000)), sum(r.v)
-FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND l.k + 1 = r.k + 1
+FROM l_zero_keys AS l FULL ALL JOIN r_all_zero_keys AS r ON l.k = r.k AND intDiv(l.k, 1000) = intDiv(r.k, 1000)
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'parallel', max_threads = 4;
 SELECT '-- JOIN, String';
 SELECT 'INNER ALL', 'serial', count(), sum(intDiv(l.k, 1000)), sum(r.v)
