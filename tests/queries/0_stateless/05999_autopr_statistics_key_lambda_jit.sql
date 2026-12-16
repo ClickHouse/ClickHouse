@@ -29,18 +29,18 @@ SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_p
     automatic_parallel_replicas_min_bytes_per_replica = 1, max_threads = 16, use_query_condition_cache = 0,
     automatic_parallel_replicas_undecided_retry_after_executions = 0;
 
-SELECT k % 10 AS g, count() FROM t_filter WHERE arrayExists(x -> x > k AND (v * 3 + k * 5) % 11 > 2, [k + 1]) GROUP BY g
+SELECT k % 10 AS g, count() FROM t_filter WHERE arrayExists(x -> x > k AND (x * 3 + v) % 11 > 2, [k + 1]) GROUP BY g
 FORMAT Null SETTINGS optimize_move_to_prewhere = 0, automatic_parallel_replicas_mode = 2, compile_expressions = 0, log_comment = '05999_key_filter_collect';
-SELECT k % 10 AS g, count() FROM t_filter WHERE arrayExists(x -> x > k AND (v * 3 + k * 5) % 11 > 2, [k + 1]) GROUP BY g
+SELECT k % 10 AS g, count() FROM t_filter WHERE arrayExists(x -> x > k AND (x * 3 + v) % 11 > 2, [k + 1]) GROUP BY g
 FORMAT Null SETTINGS optimize_move_to_prewhere = 0, automatic_parallel_replicas_mode = 1, compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05999_key_filter_compiled';
-SELECT k % 10 AS g, count() FROM t_filter WHERE arrayExists(x -> x > k AND (v * 3 + k * 5) % 11 > 2, [k + 1]) GROUP BY g
+SELECT k % 10 AS g, count() FROM t_filter WHERE arrayExists(x -> x > k AND (x * 3 + v) % 11 > 2, [k + 1]) GROUP BY g
 FORMAT Null SETTINGS optimize_move_to_prewhere = 0, automatic_parallel_replicas_mode = 1, compile_expressions = 0, log_comment = '05999_key_filter_interpreted';
 
-SELECT k % 10 AS g, sum(w) FROM t_prewhere WHERE arrayExists(x -> x > k AND (v * 3 + k * 5) % 11 > 2, [k + 1]) GROUP BY g
+SELECT k % 10 AS g, sum(w) FROM t_prewhere WHERE arrayExists(x -> x > k AND (x * 3 + v) % 11 > 2, [k + 1]) GROUP BY g
 FORMAT Null SETTINGS optimize_move_to_prewhere = 1, automatic_parallel_replicas_mode = 2, compile_expressions = 0, log_comment = '05999_key_prewhere_collect';
-SELECT k % 10 AS g, sum(w) FROM t_prewhere WHERE arrayExists(x -> x > k AND (v * 3 + k * 5) % 11 > 2, [k + 1]) GROUP BY g
+SELECT k % 10 AS g, sum(w) FROM t_prewhere WHERE arrayExists(x -> x > k AND (x * 3 + v) % 11 > 2, [k + 1]) GROUP BY g
 FORMAT Null SETTINGS optimize_move_to_prewhere = 1, automatic_parallel_replicas_mode = 1, compile_expressions = 1, min_count_to_compile_expression = 0, log_comment = '05999_key_prewhere_compiled';
-SELECT k % 10 AS g, sum(w) FROM t_prewhere WHERE arrayExists(x -> x > k AND (v * 3 + k * 5) % 11 > 2, [k + 1]) GROUP BY g
+SELECT k % 10 AS g, sum(w) FROM t_prewhere WHERE arrayExists(x -> x > k AND (x * 3 + v) % 11 > 2, [k + 1]) GROUP BY g
 FORMAT Null SETTINGS optimize_move_to_prewhere = 1, automatic_parallel_replicas_mode = 1, compile_expressions = 0, log_comment = '05999_key_prewhere_interpreted';
 
 SELECT k % 10 AS g, count() FROM t_folded WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v]) GROUP BY g
