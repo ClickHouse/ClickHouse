@@ -16,7 +16,7 @@ import requests
 import urllib3
 from pyiceberg.catalog import load_catalog
 from pyiceberg.schema import Schema
-from pyiceberg.types import LongType, NestedField, StringType
+from pyiceberg.types import ListType, LongType, NestedField, StringType
 
 from helpers.cluster import ClickHouseCluster
 from helpers.config_cluster import minio_access_key, minio_secret_key
@@ -307,6 +307,24 @@ def rename_table(source_ns, source, dest_ns, dest, expected_code=204, auth=None)
     )
 
 
+def register_table(ns, name, metadata_location, expected_code=200, auth=None, headers=None, **extra):
+    body = {"name": name, "metadata-location": metadata_location, **extra}
+    return catalog_request(
+        "POST",
+        f"/v1/my_warehouse/namespaces/{ns}/register",
+        json=body,
+        expected_code=expected_code,
+        auth=auth,
+        headers=headers,
+    )
+
+
+def unregister_table(ns, table, expected_code=200, auth=None):
+    return catalog_request(
+        "POST", tables_url(ns, table) + "/unregister", expected_code=expected_code, auth=auth
+    )
+
+
 def metadata_key(metadata_location):
     prefix = f"s3://{BUCKET}/"
     assert metadata_location.startswith(prefix), metadata_location
@@ -460,6 +478,8 @@ def test_config(started_cluster):
         "HEAD /v1/{prefix}/namespaces/{namespace}/tables/{table}",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}",
         "DELETE /v1/{prefix}/namespaces/{namespace}/tables/{table}",
+        "POST /v1/{prefix}/namespaces/{namespace}/register",
+        "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/unregister",
         "POST /v1/{prefix}/namespaces/{namespace}/tables/{table}/metrics",
     ]
 
@@ -687,7 +707,7 @@ def test_malformed_create_namespace(started_cluster):
 
 def test_not_implemented(started_cluster):
     response = catalog_request(
-        "POST", "/v1/my_warehouse/namespaces/sales/register", expected_code=406
+        "POST", "/v1/my_warehouse/namespaces/sales/tables/t/plan", expected_code=406
     )
     assert_error_shape(response, "UnsupportedOperationException")
 
@@ -724,7 +744,7 @@ def test_error_response_keeps_connection_usable(started_cluster):
     try:
         for path, expected_code in [
             ("/v1/other_warehouse/namespaces/ns/tables", 404),
-            ("/v1/my_warehouse/namespaces/ns/register", 406),
+            ("/v1/my_warehouse/namespaces/ns/tables/t/plan", 406),
         ]:
             connection.request(
                 "POST", path, body=body, headers={"Content-Type": "application/json"}
@@ -891,16 +911,28 @@ def test_table_ddl_rejects_readonly(started_cluster):
         assert_error_shape(response, "ForbiddenException")
         response = rename_table([ns], "existing", [ns], "renamed", auth=auth, expected_code=403)
         assert_error_shape(response, "ForbiddenException")
+        response = register_table(
+            ns, "forbidden", f"{BASE_LOCATION}/x/metadata/v1.metadata.json", auth=auth, expected_code=403
+        )
+        assert_error_shape(response, "ForbiddenException")
+        response = unregister_table(ns, "existing", auth=auth, expected_code=403)
+        assert_error_shape(response, "ForbiddenException")
 
     response = commit_table(ns, "existing", [], [], auth=("readonly_user", ""), expected_code=403)
     assert_error_shape(response, "ForbiddenException")
-    # A commit is a data change, so `allow_ddl = 0` does not block it.
+    # A commit without schema updates is a data change, so `allow_ddl = 0` does not block it.
     commit_table(ns, "existing", [], [], auth=("no_ddl_user", ""))
 
     change = [table_change(ns, "existing", [], [])]
     response = commit_transaction(change, auth=("readonly_user", ""), expected_code=403)
     assert_error_shape(response, "ForbiddenException")
     commit_transaction(change, auth=("no_ddl_user", ""))
+
+    # A schema update changes the columns, so `allow_ddl = 0` blocks it.
+    schema_update = [{"action": "set-current-schema", "schema-id": 0}]
+    commit_table(ns, "existing", [], schema_update, auth=("no_ddl_user", ""), expected_code=403)
+    change = [table_change(ns, "existing", [], schema_update)]
+    commit_transaction(change, auth=("no_ddl_user", ""), expected_code=403)
 
     assert list_tables(ns) == ["existing"]
 
@@ -1590,6 +1622,15 @@ def test_pyiceberg_client(started_cluster):
     assert catalog.list_tables(ns) == []
     assert not catalog.table_exists(f"{ns}.renamed")
 
+    # The drop keeps the files, so the same metadata file can be registered again.
+    registered = catalog.register_table(f"{ns}.copy", table.metadata_location)
+    assert registered.metadata_location == table.metadata_location
+    assert registered.schema().as_struct() == schema.as_struct()
+    assert catalog.list_tables(ns) == [(ns, "copy")]
+
+    catalog.drop_table(f"{ns}.copy")
+    assert catalog.list_tables(ns) == []
+
     catalog.drop_namespace(ns)
     assert (ns,) not in catalog.list_namespaces()
 
@@ -1803,7 +1844,7 @@ def test_warehouse_management_access(started_cluster):
     response = catalog_request("GET", WAREHOUSES_URL, auth=("default", "wrong"), expected_code=401)
     assert_error_shape(response, "NotAuthorizedException")
 
-    # Reading is allowed for everyone who can log in. Changes follow `readonly` and `allow_ddl`.
+    # Users from `users.xml` hold all grants. Changes follow `readonly` and `allow_ddl`.
     create_warehouse(warehouse, base_location)
     for user in ["readonly_user", "no_ddl_user"]:
         auth = (user, "")
@@ -1819,6 +1860,87 @@ def test_warehouse_management_access(started_cluster):
     delete_warehouse(warehouse)
 
 
+def test_warehouse_management_grants(started_cluster):
+    warehouse = f"grants_{uuid.uuid4().hex[:8]}"
+    base_location = f"s3://{BUCKET}/{warehouse}"
+    warehouse_url = f"{WAREHOUSES_URL}/{warehouse}"
+    credential_url = f"{warehouse_url}/credential"
+    user = f"user_{uuid.uuid4().hex[:8]}"
+    auth = (user, "")
+    create_query = (
+        f"CREATE ICEBERG WAREHOUSE {warehouse} SETTINGS base_location = '{base_location}', role_arn = '{CREDENTIAL['role_arn']}', "
+        f"external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'"
+    )
+    drop_query = f"DROP ICEBERG WAREHOUSE {warehouse}"
+
+    def assert_sql_denied(query):
+        assert "ACCESS_DENIED" in node.query_and_get_error(query, user=user)
+
+    def assert_rest_denied(response):
+        assert_error_shape(response, "ForbiddenException")
+
+    # A user created by SQL starts with no grants.
+    node.query(f"CREATE USER {user}")
+    assert_sql_denied(create_query)
+    assert_rest_denied(create_warehouse(warehouse, base_location, auth=auth, expected_code=403))
+    assert_rest_denied(catalog_request("GET", WAREHOUSES_URL, auth=auth, expected_code=403))
+    assert_rest_denied(catalog_request("GET", warehouse_url, auth=auth, expected_code=403))
+
+    # Each operation has its own grant.
+    node.query(f"GRANT CREATE ICEBERG WAREHOUSE, SHOW ICEBERG WAREHOUSES ON *.* TO {user}")
+    node.query(create_query, user=user)
+    catalog_request("GET", WAREHOUSES_URL, auth=auth)
+    catalog_request("GET", warehouse_url, auth=auth)
+    assert_rest_denied(catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=403))
+    assert_sql_denied(drop_query)
+    assert_rest_denied(delete_warehouse(warehouse, auth=auth, expected_code=403))
+
+    # The group grants all four.
+    node.query(f"GRANT ICEBERG WAREHOUSE ADMIN ON *.* TO {user}")
+    catalog_request("PUT", credential_url, json={"credential": CREDENTIAL}, auth=auth, expected_code=204)
+    node.query(drop_query, user=user)
+
+    node.query(f"DROP USER {user}")
+
+
+def test_warehouse_sql(started_cluster):
+    warehouse = f"sql_{uuid.uuid4().hex[:8]}"
+    base_location = f"s3://{BUCKET}/{warehouse}"
+    warehouse_url = f"{WAREHOUSES_URL}/{warehouse}"
+    settings = (
+        f"base_location = '{base_location}', role_arn = '{CREDENTIAL['role_arn']}', "
+        f"external_id = '{EXTERNAL_ID}', role_session_name = '{ROLE_SESSION_NAME}'"
+    )
+    create_query = f"CREATE ICEBERG WAREHOUSE {warehouse} SETTINGS {settings}"
+    drop_query = f"DROP ICEBERG WAREHOUSE {warehouse}"
+
+    # A warehouse created by SQL is served by REST. Keeper holds all four settings.
+    node.query(create_query)
+    catalog_request("GET", warehouse_url)
+    stored = stored_warehouse_definition(warehouse)
+    assert stored == warehouse_definition(base_location, stored["uuid"])
+
+    # `IF NOT EXISTS` accepts an existing warehouse.
+    assert "already exists" in node.query_and_get_error(create_query)
+    node.query(f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS {settings}")
+
+    # Settings of an existing warehouse are not used. A location that overlaps another warehouse is accepted.
+    node.query(
+        f"CREATE ICEBERG WAREHOUSE IF NOT EXISTS {warehouse} SETTINGS base_location = '{BASE_LOCATION}', role_arn = '{CREDENTIAL['role_arn']}'"
+    )
+    assert stored_warehouse_definition(warehouse) == stored
+
+    # Settings are checked.
+    assert "Unknown setting" in node.query_and_get_error(f"CREATE ICEBERG WAREHOUSE other SETTINGS {settings}, foo = 'bar'")
+    assert "'role_arn' is required" in node.query_and_get_error(f"CREATE ICEBERG WAREHOUSE other SETTINGS base_location = '{base_location}'")
+
+    # A dropped warehouse is gone from REST. `IF EXISTS` accepts a missing warehouse.
+    node.query(drop_query)
+    catalog_request("GET", warehouse_url, expected_code=404)
+    assert "does not exist" in node.query_and_get_error(drop_query)
+    node.query(f"DROP ICEBERG WAREHOUSE IF EXISTS {warehouse}")
+
+
 def test_bucket_root_base_location(started_cluster):
     # The warehouse of node_aux has a base location of `s3://warehouse/`.
     # Verify that for a bucket root with a trailing slash, tables land directly under the bucket, with no extra slash.
@@ -1831,6 +1953,14 @@ def test_bucket_root_base_location(started_cluster):
     assert result.status_code == 200, result.text
     metadata = result.json()["metadata"]
     assert metadata["location"] == f"s3://{BUCKET}/{TABLES_DIRECTORY}/{metadata['table-uuid']}"
+
+    # A metadata file under the bucket root is inside the warehouse, so it registers again.
+    metadata_location = result.json()["metadata-location"]
+    assert requests.post(f"{tables}/events/unregister").status_code == 200
+    register = catalog_url(f"/v1/my_warehouse/namespaces/{ns}/register", node_aux)
+    result = requests.post(register, json={"name": "events2", "metadata-location": metadata_location})
+    assert result.status_code == 200, result.text
+    assert result.json()["metadata-location"] == metadata_location
 
 
 def test_auxiliary_keeper(started_cluster):
@@ -1888,6 +2018,126 @@ def test_commit_append(started_cluster):
     assert len(list_metadata_files(location)) == 3
 
 
+def test_register_and_unregister_table(started_cluster):
+    ns = f"register_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    created = create_table(ns, "t").json()
+    table_uuid = created["metadata"]["table-uuid"]
+    location = created["metadata"]["location"]
+    committed = commit_table(
+        ns,
+        "t",
+        [{"type": "assert-ref-snapshot-id", "ref": "main"}],
+        append_updates(fake_snapshot(100, 1)),
+    ).json()
+    loc1 = committed["metadata-location"]
+
+    # Unregister returns the final metadata and frees the location.
+    result = unregister_table(ns, "t").json()
+    assert result["metadata-location"] == loc1
+    assert result["metadata"]["current-snapshot-id"] == 100
+    assert not table_exists(ns, "t")
+    zk = get_keeper()
+    assert not zk.exists(location_node(location))
+
+    # Unregister kept the files, so the same file registers under a new name. The table keeps its uuid and history.
+    registered = register_table(ns, "t2", loc1).json()
+    assert registered["metadata-location"] == loc1
+    assert registered["metadata"]["table-uuid"] == table_uuid
+    assert_no_credentials(registered)
+    assert list_tables(ns) == ["t2"]
+    assert zk.exists(location_node(location))
+
+    # The registered table accepts commits like a created one.
+    second = commit_table(ns, "t2", assert_main_at(100), append_updates(fake_snapshot(200, 2))).json()
+    assert second["metadata"]["current-snapshot-id"] == 200
+
+    # Other writers omit optional fields or write null, as Iceberg Java does for the current snapshot of an empty table.
+    foreign = create_table(ns, "foreign").json()
+    unregister_table(ns, "foreign")
+    metadata = foreign["metadata"]
+    metadata["current-snapshot-id"] = None
+    for key in ["properties", "snapshots", "snapshot-log", "metadata-log", "refs"]:
+        del metadata[key]
+    data = json.dumps(metadata).encode()
+    foreign_location = f"{metadata['location']}/metadata/00000-{uuid.uuid4()}.metadata.json"
+    cluster.minio_client.put_object(BUCKET, metadata_key(foreign_location), io.BytesIO(data), len(data))
+    register_table(ns, "foreign", foreign_location)
+    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(300, 1))).json()
+    assert committed["metadata"]["current-snapshot-id"] == 300
+    assert committed["metadata"]["metadata-log"][0]["metadata-file"] == foreign_location
+
+    # Some catalogs name the metadata file with a uuid only. A commit on top of it starts at version 0.
+    unregister_table(ns, "foreign")
+    # An all-digit first group of a uuid reads as a version. A leading letter prevents that.
+    uuid_location = f"{metadata['location']}/metadata/a{str(uuid.uuid4())[1:]}.metadata.json"
+    cluster.minio_client.put_object(BUCKET, metadata_key(uuid_location), io.BytesIO(data), len(data))
+    register_table(ns, "foreign", uuid_location)
+    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(400, 1))).json()
+    assert committed["metadata-location"].startswith(f"{metadata['location']}/metadata/v0-")
+
+    # Old tables have the gzip suffix after `.metadata.json`.
+    unregister_table(ns, "foreign")
+    gzip_data = gzip.compress(data)
+    gzip_location = f"{metadata['location']}/metadata/00000-{uuid.uuid4()}.metadata.json.gz"
+    cluster.minio_client.put_object(BUCKET, metadata_key(gzip_location), io.BytesIO(gzip_data), len(gzip_data))
+    registered = register_table(ns, "foreign", gzip_location).json()
+    assert registered["metadata"]["table-uuid"] == metadata["table-uuid"]
+    committed = commit_table(ns, "foreign", assert_main_at(None), append_updates(fake_snapshot(500, 1))).json()
+    assert committed["metadata"]["current-snapshot-id"] == 500
+
+    response = unregister_table(ns, "missing", expected_code=404)
+    assert_error_shape(response, "NoSuchTableException")
+
+
+def test_register_table_rejects_bad_requests(started_cluster):
+    ns = f"register_bad_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    created = create_table(ns, "t").json()
+    loc1 = created["metadata-location"]
+
+    def assert_refused(metadata_location, message, error_type="BadRequestException", **extra):
+        response = register_table(ns, "t3", metadata_location, expected_code=400, **extra)
+        assert_error_shape(response, error_type)
+        assert message in response.json()["error"]["message"]
+
+    response = register_table(ns, "t", loc1, expected_code=409)
+    assert_error_shape(response, "TableAlreadyExistsException")
+
+    # The metadata file must be inside the warehouse, exist, and hold Iceberg metadata.
+    assert_refused(f"s3://{BUCKET}/outside/{ns}/metadata/v1.metadata.json", "is outside base location")
+    assert_refused(f"{BASE_LOCATION}/{ns}/missing/metadata/v1.metadata.json", "does not exist")
+    key = f"my_warehouse/{ns}/json/metadata/v1.metadata.json"
+    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(b'{"a": 1}'), 8)
+    assert_refused(f"s3://{BUCKET}/{key}", "table-uuid")
+
+    # Commits maintain version 2 metadata only, so other versions are refused.
+    data = json.dumps({**created["metadata"], "format-version": 3}).encode()
+    key = f"my_warehouse/{ns}/v3/metadata/v1.metadata.json"
+    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
+    assert_refused(f"s3://{BUCKET}/{key}", "Only format-version 2", error_type="UnsupportedOperationException")
+
+    # The table location in the file must be inside the warehouse and outside the reserved directory.
+    for name, location, message in [
+        ("outside", f"s3://{BUCKET}/outside/{ns}", "is outside base location"),
+        ("reserved", f"{BASE_LOCATION}/{ns}/{TABLES_DIRECTORY}/x", "contains reserved path component"),
+    ]:
+        data = json.dumps({**created["metadata"], "location": location}).encode()
+        key = f"my_warehouse/{ns}/{name}/metadata/v1.metadata.json"
+        cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
+        assert_refused(f"s3://{BUCKET}/{key}", message)
+
+    # Load and commit compute the table location from the metadata location, so the file must be in `<location>/metadata/`.
+    data = json.dumps({**created["metadata"], "location": f"{BASE_LOCATION}/{ns}/elsewhere"}).encode()
+    key = f"my_warehouse/{ns}/moved/metadata/v1.metadata.json"
+    cluster.minio_client.put_object(BUCKET, key, io.BytesIO(data), len(data))
+    assert_refused(f"s3://{BUCKET}/{key}", "is not in")
+
+    # Two tables cannot share a location, so the same file cannot be registered twice.
+    assert_refused(loc1, "overlaps")
+    assert_refused(loc1, "overwrite is not supported", error_type="UnsupportedOperationException", overwrite=True)
+
+
 def test_commit_empty(started_cluster):
     ns = f"commit_empty_{uuid.uuid4().hex[:8]}"
     create_namespace([ns])
@@ -1929,7 +2179,7 @@ def test_commit_rejected(started_cluster):
 
     bad_updates = [
         ({"action": "no-such-action"}, "BadRequestException"),
-        ({"action": "add-schema", "schema": DEFAULT_SCHEMA}, "UnsupportedOperationException"),
+        ({"action": "add-spec", "spec": {"fields": []}}, "UnsupportedOperationException"),
         # Snapshot id 100 is taken.
         ({"action": "add-snapshot", "snapshot": fake_snapshot(100, 2)}, "BadRequestException"),
         # Optional snapshot fields keep their spec types.
@@ -2143,6 +2393,18 @@ def test_pyiceberg_append(started_cluster):
     table.transaction().set_properties(owner="alice").commit_transaction()
     assert catalog.load_table(f"{ns}.events").properties["owner"] == "alice"
 
+    # Add a column, then a row that has it. The four rows from before read the new column as null.
+    with table.update_schema() as update:
+        update.add_column("age", LongType())
+    table.append(pa.Table.from_pylist([{"id": 3, "name": "c", "age": 30}], schema=table.schema().as_arrow()))
+    ages = table.scan().to_arrow().sort_by("id").column("age").to_pylist()
+    assert ages == [None, None, None, None, 30]
+
+    # A list column has two field ids: one for the column, and one for its element. PyIceberg assigns 4 and 5.
+    with table.update_schema() as update:
+        update.add_column("tags", ListType(element_id=0, element_type=StringType(), element_required=False))
+    assert catalog.load_table(f"{ns}.events").metadata.last_column_id == 5
+
 
 def test_pyiceberg_transaction_history(started_cluster):
     ns = f"pyiceberg_txn_{uuid.uuid4().hex[:8]}"
@@ -2271,6 +2533,153 @@ def test_clickhouse_expire_snapshots(started_cluster):
         assert [s["snapshot-id"] for s in metadata["snapshots"]] == [snapshots[2]["snapshot-id"]]
         assert metadata["current-snapshot-id"] == snapshots[2]["snapshot-id"]
         assert node.query(f"SELECT count() FROM {table}") == "3\n"
+    finally:
+        node.query("DROP DATABASE IF EXISTS rest_tables_db")
+
+
+def test_commit_schema_evolution(started_cluster):
+    ns = f"commit_schema_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+
+    # The table starts with schema 0. It has columns `id` and `name`, with field ids 1 and 2.
+    old_schema = load_table(ns, "events")["metadata"]["schemas"][0]
+    id_column, name_column = old_schema["fields"]
+    age = {"id": 3, "name": "age", "required": False, "type": "int"}
+
+    def schema_of(*columns):
+        return old_schema | {"fields": list(columns)}
+
+    def add_schema(schema):
+        return {"action": "add-schema", "schema": schema}
+
+    def set_current_schema(schema_id):
+        return {"action": "set-current-schema", "schema-id": schema_id}
+
+    # Adds a schema and makes it current.
+    def commit_schema(schema, table="events", expected_code=200):
+        return commit_table(ns, table, [], [add_schema(schema), set_current_schema(-1)], expected_code=expected_code)
+
+    def assert_schema_rejected(schema, table="events"):
+        response = commit_schema(schema, table, expected_code=400)
+        assert_error_shape(response, "BadRequestException")
+
+    # Returns (current-schema-id, ids of all schemas, last-column-id).
+    def schema_state():
+        metadata = load_table(ns, "events")["metadata"]
+        schema_ids = [schema["schema-id"] for schema in metadata["schemas"]]
+        return metadata["current-schema-id"], schema_ids, metadata["last-column-id"]
+
+    assert schema_state() == (0, [0], 2)
+
+    # Add column `age`. The catalog assigns schema id 1 and ignores the id from the client.
+    commit_schema(schema_of(id_column, name_column, age) | {"schema-id": 7})
+    assert schema_state() == (1, [0, 1], 3)
+
+    # Widen `age` from `int` to `long`.
+    commit_schema(schema_of(id_column, name_column, age | {"type": "long"}))
+    assert schema_state() == (2, [0, 1, 2], 3)
+
+    # Send the old schema again. The table already has it, so `-1` has no schema to refer to.
+    assert_schema_rejected(old_schema)
+
+    # Schema 1 has `age` as `int`. Data files can store `age` as `long` now, so schema 1 cannot become current again.
+    response = commit_table(ns, "events", [], [set_current_schema(1)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+    assert schema_state() == (2, [0, 1, 2], 3)
+
+    # Select the old schema by its id. The catalog does not add it again, and `last-column-id` does not decrease.
+    commit_table(ns, "events", [], [add_schema(old_schema), set_current_schema(0)])
+    assert schema_state() == (0, [0, 1, 2], 3)
+
+    # Schema 1 would bring `age` back as `int`. Schema 2 has `age` as `long`, so data files can store it as `long`.
+    response = commit_table(ns, "events", [], [set_current_schema(1)], expected_code=400)
+    assert_error_shape(response, "BadRequestException")
+
+    # Invalid schemas. The current schema has `id` and `name`, and `last-column-id` is 3.
+    # Field id 1 is used twice.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 1}))
+    # Data files store `name` as a string.
+    assert_schema_rejected(schema_of(id_column, name_column | {"type": "int"}))
+    # Field id 3 belonged to `age`.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"name": "height"}))
+    # Existing rows have no value for a new column, so it cannot be required.
+    assert_schema_rejected(schema_of(id_column, name_column, age | {"id": 4, "required": True}))
+    # Existing rows can have null in `name`, so it cannot become required.
+    assert_schema_rejected(schema_of(id_column, name_column | {"required": True}))
+    # Data files store `name` at the top level, so it cannot move into a new struct.
+    struct_with_name = {"id": 4, "name": "s", "required": False, "type": {"type": "struct", "fields": [name_column]}}
+    assert_schema_rejected(schema_of(id_column, struct_with_name))
+    # Readers use `initial-default` for existing rows, so a default changes values of `name` in rows already written.
+    assert_schema_rejected(schema_of(id_column, name_column | {"initial-default": "x"}))
+    assert_schema_rejected(schema_of(id_column, name_column | {"write-default": "x"}))
+
+    # Add list column `tags`. Its elements have field id 5.
+    tags_type = {"type": "list", "element-id": 5, "element-required": False, "element": "string"}
+    tags = {"id": 4, "name": "tags", "required": False, "type": tags_type}
+    # Add the schema in one commit and select it by its id in the next commit.
+    commit_table(ns, "events", [], [add_schema(schema_of(id_column, name_column, tags))])
+    assert schema_state() == (0, [0, 1, 2, 3], 5)
+    commit_table(ns, "events", [], [set_current_schema(3)])
+    assert schema_state() == (3, [0, 1, 2, 3], 5)
+    # Data files store elements of `tags` with field id 5, so the elements cannot get field id 6.
+    assert_schema_rejected(schema_of(id_column, name_column, tags | {"type": tags_type | {"element-id": 6}}))
+
+    # Invalid schema ids. `-1` needs a schema added in the same commit, and schema 5 does not exist.
+    for schema_id in [-1, 5]:
+        response = commit_table(ns, "events", [], [set_current_schema(schema_id)], expected_code=400)
+        assert_error_shape(response, "BadRequestException")
+
+    # Add map column `points`. Its key is a struct with columns `a` and `b`.
+    point_a = {"id": 9, "name": "a", "required": True, "type": "int"}
+    point_b = {"id": 10, "name": "b", "required": True, "type": "int"}
+    point_c = {"id": 11, "name": "c", "required": False, "type": "int"}
+
+    def points_with_key(*key_columns):
+        key = {"type": "struct", "fields": list(key_columns)}
+        points_type = {"type": "map", "key-id": 7, "key": key, "value-id": 8, "value": "string", "value-required": False}
+        return {"id": 6, "name": "points", "required": False, "type": points_type}
+
+    commit_schema(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b)))
+    # Data files store whole key of `points`, so the key cannot lose, get or change a column.
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a)))
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b, point_c)))
+    assert_schema_rejected(schema_of(id_column, name_column, tags, points_with_key(point_a, point_b | {"type": "long"})))
+    # A schema without `points` is valid. The key goes away with its map.
+    commit_schema(schema_of(id_column, tags))
+
+    # Column `id` has field id 1. One table is partitioned by `id`, and one table is sorted by `id`.
+    partition_by_id = {"fields": [{"source-id": 1, "name": "id_p", "transform": "identity"}]}
+    sort_by_id = {"fields": [{"source-id": 1, "transform": "identity", "direction": "asc", "null-order": "nulls-first"}]}
+    create_table(ns, "partitioned", **{"partition-spec": partition_by_id})
+    create_table(ns, "sorted", **{"write-order": sort_by_id})
+
+    # Both tables still use `id`, so the catalog rejects a schema without `id`.
+    assert_schema_rejected(schema_of(name_column), "partitioned")
+    assert_schema_rejected(schema_of(name_column), "sorted")
+
+
+def test_clickhouse_add_column(started_cluster):
+    ns = f"chalter_{uuid.uuid4().hex[:8]}"
+    create_namespace([ns])
+    create_table(ns, "events")
+    table = f"rest_tables_db.`{ns}.events`"
+    settings = {"allow_insert_into_iceberg": 1}
+
+    node.query(create_database_query())
+    try:
+        node.query(f"INSERT INTO {table} VALUES (1, 'a')", settings=settings)
+        node.query(f"ALTER TABLE {table} ADD COLUMN age Nullable(Int32)", settings=settings)
+        node.query(f"INSERT INTO {table} VALUES (2, 'b', 20)", settings=settings)
+
+        # The row from before the alter reads the new column as NULL.
+        assert node.query(f"SELECT id, name, age FROM {table} ORDER BY id") == "1\ta\t\\N\n2\tb\t20\n"
+
+        # ClickHouse cannot add a column of a complex type, or change a column to a complex type.
+        error = node.query_and_get_error(f"ALTER TABLE {table} ADD COLUMN tags Array(String)", settings=settings)
+        assert "BAD_ARGUMENTS" in error
+        error = node.query_and_get_error(f"ALTER TABLE {table} MODIFY COLUMN name Array(String)", settings=settings)
+        assert "BAD_ARGUMENTS" in error
     finally:
         node.query("DROP DATABASE IF EXISTS rest_tables_db")
 
@@ -2439,8 +2848,8 @@ def test_stage_create_conflicts(started_cluster):
         response = commit_table(ns, "t", ASSERT_CREATE, updates, expected_code=400)
         assert_error_shape(response, "UnsupportedOperationException")
 
-    # The structural updates still apply only to a create.
-    response = commit_table(ns, "existing", [], create_updates[2:4], expected_code=400)
+    # The partition spec and sort order updates still apply only to a create.
+    response = commit_table(ns, "existing", [], create_updates[4:6], expected_code=400)
     assert_error_shape(response, "UnsupportedOperationException")
 
     # Access.
@@ -2574,6 +2983,10 @@ def test_vended_credentials(started_cluster):
     committed = commit_table(ns, "events", [], [], headers=VENDING_HEADERS).json()
     assert "config" not in committed
     assert "storage-credentials" not in committed
+
+    # Register gives credentials, because clients use its response as a loaded table.
+    metadata_location = unregister_table(ns, "events").json()["metadata-location"]
+    assert_vended_credentials(register_table(ns, "registered", metadata_location, headers=VENDING_HEADERS).json())
 
 
 def test_vended_credentials_need_header(started_cluster):
