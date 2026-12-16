@@ -2,6 +2,7 @@
 
 #include <Core/BaseSettingsFwdMacros.h>
 #include <Core/Field.h>
+#include <Core/SettingFieldColumnNameList.h>
 #include <Core/SettingsEnums.h>
 #include <Core/SettingsFields.h>
 #include <Core/SettingsTierType.h>
@@ -44,6 +45,7 @@ struct MutableColumnsAndConstraints;
     M(CLASS_NAME, Bool) \
     M(CLASS_NAME, BoolAuto) \
     M(CLASS_NAME, CleanDeletedRows) \
+    M(CLASS_NAME, ColumnNameList) \
     M(CLASS_NAME, DeduplicateMergeProjectionMode) \
     M(CLASS_NAME, Float) \
     M(CLASS_NAME, Int64) \

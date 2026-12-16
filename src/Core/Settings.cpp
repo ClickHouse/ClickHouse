@@ -2672,7 +2672,7 @@ See also [exclude_materialize_statistics_on_insert](#exclude_materialize_statist
 Only build and store column statistics for newly inserted parts (see `materialize_statistics_on_insert`) for tables whose current size plus the block being written, does not exceed this value. `0` means no size limit.
 )", 0, \
         {"26.8", 0, 26843545600, "New setting."}) \
-    DECLARE(String, exclude_materialize_statistics_on_insert, "", R"(
+    DECLARE(ColumnNameList, exclude_materialize_statistics_on_insert, "", R"(
 Excludes specified columns from having statistics built and stored during INSERTs. The excluded columns' statistics will still be built and stored [during merges](/reference/settings/merge-tree-settings/materialize#materialize_statistics_on_merge) or by an explicit
 [MATERIALIZE STATISTICS](/reference/statements/alter/statistics) query.
 
@@ -2686,9 +2686,8 @@ INSERTs of the profile's users. Set it in the `SETTINGS` clause of the INSERTs i
 The value is a comma-separated list of column names. Names are case-sensitive. Write a name that contains
 special characters, such as a comma or a space, in backquotes or as a string literal. A column of a
 [Nested](/reference/data-types/nested-data-structures/index) structure is written as `n.x`. Names that are not
-columns of the table being inserted into are ignored. A value that is not such a list makes INSERTs into tables
-with statistics fail, even if [materialize_statistics_on_insert_max_table_size](#materialize_statistics_on_insert_max_table_size)
-skips building the statistics.
+columns of the table being inserted into are ignored. A value that is not such a list is rejected when it is set,
+by `SET`, in a `SETTINGS` clause or in a settings profile.
 
 Has no effect if [materialize_statistics_on_insert](#materialize_statistics_on_insert) is false, or on tables larger than
 [materialize_statistics_on_insert_max_table_size](#materialize_statistics_on_insert_max_table_size), because INSERTs build

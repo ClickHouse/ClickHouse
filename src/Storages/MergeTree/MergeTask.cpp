@@ -181,7 +181,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsMergeTreeStringSerializationVersion string_serialization_version;
     extern const MergeTreeSettingsMergeTreeNullableSerializationVersion nullable_serialization_version;
     extern const MergeTreeSettingsBool materialize_statistics_on_merge;
-    extern const MergeTreeSettingsString exclude_materialize_statistics_on_merge;
+    extern const MergeTreeSettingsColumnNameList exclude_materialize_statistics_on_merge;
     extern const MergeTreeSettingsBool propagate_types_serialization_versions_to_nested_types;
     extern const MergeTreeSettingsMergeTreeMapSerializationVersion map_serialization_version;
     extern const MergeTreeSettingsBool merge_text_indexes_and_projections_on_delete_only_merges;
@@ -1110,15 +1110,13 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             addGatheringColumn(global_ctx, BlockOffsetColumn::name, BlockOffsetColumn::type);
     }
 
-    /// The exclusion list is parsed only if there are statistics to build, so that it cannot affect
-    /// the merges of a table without statistics.
+    /// A table without statistics has nothing to build, so the exclusion list is not even parsed for its merges.
+    /// The list is valid: the setting checks it when it is set.
     if ((*merge_tree_settings)[MergeTreeSetting::materialize_statistics_on_merge] && global_ctx->metadata_snapshot->hasStatistics())
     {
         global_ctx->gathered_data.statistics = collectStatisticsToMaterialize(
             global_ctx->metadata_snapshot->getColumns(),
-            parseColumnNameList(
-                (*merge_tree_settings)[MergeTreeSetting::exclude_materialize_statistics_on_merge].value,
-                "exclude_materialize_statistics_on_merge"));
+            parseColumnNameList((*merge_tree_settings)[MergeTreeSetting::exclude_materialize_statistics_on_merge].value));
     }
 
     if (global_ctx->rows_reduction != RowsReduction::None)

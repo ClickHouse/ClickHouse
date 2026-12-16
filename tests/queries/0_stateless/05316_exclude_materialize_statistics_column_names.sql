@@ -22,16 +22,17 @@ SETTINGS
 
 SET materialize_statistics_on_insert = 1;
 
--- Not a list of column names: rejected, not read as a prefix of the list ('a b' as 'a').
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'a b'; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'a,'; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = ',a'; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'a;b'; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = '1+1'; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'n.'; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'n.1'; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = '\'\''; -- { serverError CANNOT_PARSE_TEXT }
-INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = '`a'; -- { serverError CANNOT_PARSE_TEXT }
+-- Not a list of column names: rejected, not read as a prefix of the list ('a b' as 'a'). The client checks the SETTINGS
+-- clause of a query before it sends the query.
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'a b'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'a,'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = ',a'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'a;b'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = '1+1'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'n.'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = 'n.1'; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = '\'\''; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT 1, [1], [1], 1, 1, 1 SETTINGS exclude_materialize_statistics_on_insert = '`a'; -- { clientError CANNOT_PARSE_TEXT }
 SELECT 'Rows inserted with an invalid list', count() FROM tab;
 
 -- An empty list, also with only whitespace or a comment, excludes nothing.

@@ -18,19 +18,24 @@ SETTINGS
     enable_block_offset_column = 0,
     auto_statistics_types = 'basic';
 
+-- An invalid list is rejected when it is set: the client checks the SETTINGS clause of a query before it sends the
+-- query, and the server checks SET.
 INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
-SETTINGS exclude_materialize_statistics_on_insert = '!@#$^#$&#$$%$,,.,3.45,45.'; -- { serverError CANNOT_PARSE_TEXT }
+SETTINGS exclude_materialize_statistics_on_insert = '!@#$^#$&#$$%$,,.,3.45,45.'; -- { clientError CANNOT_PARSE_TEXT }
 INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
-SETTINGS exclude_materialize_statistics_on_insert = 'b c'; -- { serverError CANNOT_PARSE_TEXT }
--- The list is checked also when the table is too large to build statistics on INSERT.
+SETTINGS exclude_materialize_statistics_on_insert = 'b c'; -- { clientError CANNOT_PARSE_TEXT }
+SET exclude_materialize_statistics_on_insert = 'b c'; -- { serverError CANNOT_PARSE_TEXT }
+-- Also when the INSERT would not build statistics, because the table is too large or it is disabled.
 INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
-SETTINGS exclude_materialize_statistics_on_insert = 'b c', materialize_statistics_on_insert_max_table_size = 1; -- { serverError CANNOT_PARSE_TEXT }
+SETTINGS exclude_materialize_statistics_on_insert = 'b c', materialize_statistics_on_insert_max_table_size = 1; -- { clientError CANNOT_PARSE_TEXT }
+INSERT INTO tab SELECT number, number, toString(number) FROM numbers(100)
+SETTINGS exclude_materialize_statistics_on_insert = 'b c', materialize_statistics_on_insert = 0; -- { clientError CANNOT_PARSE_TEXT }
 SELECT 'Rows inserted with an invalid list', count() FROM tab;
 
--- A table without statistics does not use the list, so an invalid one does not affect INSERTs into it.
+-- And when the table has no statistics, so that it would not use the list.
 DROP TABLE IF EXISTS tab_no_stats;
 CREATE TABLE tab_no_stats (a UInt64, b UInt64) ENGINE = MergeTree ORDER BY a SETTINGS auto_statistics_types = '';
-INSERT INTO tab_no_stats SELECT number, number FROM numbers(10) SETTINGS exclude_materialize_statistics_on_insert = 'b c';
+INSERT INTO tab_no_stats SELECT number, number FROM numbers(10) SETTINGS exclude_materialize_statistics_on_insert = 'b c'; -- { clientError CANNOT_PARSE_TEXT }
 SELECT 'Rows inserted into a table without statistics', count() FROM tab_no_stats;
 DROP TABLE tab_no_stats;
 

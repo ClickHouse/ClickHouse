@@ -13,7 +13,6 @@
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTSetQuery.h>
-#include <Parsers/parseIdentifierOrStringLiteral.h>
 #include <Storages/System/MutableColumnsAndConstraints.h>
 #include <Common/Exception.h>
 #include <Common/FieldVisitorToString.h>
@@ -928,7 +927,7 @@ statistics for all columns.
 See also [exclude_materialize_statistics_on_merge](#exclude_materialize_statistics_on_merge) for more fine-grained control.
 )", 0, \
         {"26.1", true, true, "New setting"}) \
-    DECLARE(String, exclude_materialize_statistics_on_merge, "", R"(
+    DECLARE(ColumnNameList, exclude_materialize_statistics_on_merge, "", R"(
 Excludes provided comma delimited list of columns from having statistics built and stored during merges. Has no effect if
 [materialize_statistics_on_merge](#materialize_statistics_on_merge) is false.
 
@@ -955,8 +954,8 @@ for it.
 The value is a comma-separated list of column names. Names are case-sensitive. Write a name that contains
 special characters, such as a comma or a space, in backquotes or as a string literal. A column of a
 [Nested](/reference/data-types/nested-data-structures/index) structure is written as `n.x`. Names that are not
-columns of the table are ignored. `CREATE TABLE` and `ALTER TABLE` reject a value that is not such a list, and so
-does the server at startup if it is set in the `merge_tree` section of the configuration.
+columns of the table are ignored. A value that is not such a list is rejected when it is set, by `CREATE TABLE` or
+`ALTER TABLE`, and by the server at startup if it is set in the `merge_tree` section of the configuration.
 
 The setting refers to columns by name, and `ALTER TABLE ... RENAME COLUMN` and `DROP COLUMN` do not change it. After
 column `b` is renamed to `b2`, merges build statistics for `b2` again, and a column that is added as `b` later is
@@ -3641,11 +3640,6 @@ void MergeTreeSettingsImpl::sanityCheck(size_t background_pool_tasks, bool backg
         (void)CompressionCodecFactory::instance().get(codec);
     if (auto codec = (*this)[MergeTreeSetting::default_compression_codec].value; !codec.empty())
         (void)CompressionCodecFactory::instance().get(codec);
-
-    /// Merges parse the list. Reject an invalid one when the table metadata is created or altered, or the
-    /// server starts with it in the `merge_tree` config section, instead of letting every merge fail.
-    parseColumnNameList(
-        (*this)[MergeTreeSetting::exclude_materialize_statistics_on_merge].value, "exclude_materialize_statistics_on_merge");
 }
 
 void MergeTreeColumnSettings::validate(const SettingsChanges & changes)

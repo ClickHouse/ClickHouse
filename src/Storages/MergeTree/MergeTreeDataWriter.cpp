@@ -88,7 +88,7 @@ namespace Setting
     extern const SettingsBool materialize_skip_indexes_on_insert;
     extern const SettingsString exclude_materialize_skip_indexes_on_insert;
     extern const SettingsBool materialize_statistics_on_insert;
-    extern const SettingsString exclude_materialize_statistics_on_insert;
+    extern const SettingsColumnNameList exclude_materialize_statistics_on_insert;
     extern const SettingsUInt64 materialize_statistics_on_insert_max_table_size;
     extern const SettingsBool optimize_on_insert;
     extern const SettingsBool throw_on_max_partitions_per_insert_block;
@@ -989,14 +989,9 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     }
 
     ColumnsStatistics statistics;
+    /// A table without statistics has nothing to build, so it skips the size check and the exclusion list below.
     if (global_settings[Setting::materialize_statistics_on_insert] && metadata_snapshot->hasStatistics())
     {
-        /// Parse the exclusion list before the table size check below, so that an invalid value fails
-        /// the INSERT into every table with statistics, not only into the small ones. It is parsed for every
-        /// written part, but the default empty value costs nothing.
-        const NameSet exclude_columns = parseColumnNameList(
-            global_settings[Setting::exclude_materialize_statistics_on_insert].value, "exclude_materialize_statistics_on_insert");
-
         const UInt64 max_table_size = global_settings[Setting::materialize_statistics_on_insert_max_table_size];
         /// Skip building statistics on INSERT for large tables (e.g. fact tables): they materialize
         /// statistics during merges instead, avoiding per-insert overhead.
@@ -1005,7 +1000,10 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterStatisticsCalculationMicroseconds);
             const auto & all_columns = metadata_snapshot->getColumns();
-            statistics = collectStatisticsToMaterialize(all_columns, exclude_columns);
+            /// The list is valid: the setting checks it when it is set. It is parsed for every written part, but the
+            /// default empty value costs nothing.
+            statistics = collectStatisticsToMaterialize(
+                all_columns, parseColumnNameList(global_settings[Setting::exclude_materialize_statistics_on_insert].value));
             /// A non-physical column is never present in a written block, so `build` below would
             /// reject it. Every other absence stays an error.
             std::erase_if(statistics, [&](const auto & entry) { return !all_columns.hasPhysical(entry.first); });
