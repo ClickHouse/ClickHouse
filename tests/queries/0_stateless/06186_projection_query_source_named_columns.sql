@@ -2,6 +2,8 @@
 
 DROP TABLE IF EXISTS t_projection_query_source;
 DROP TABLE IF EXISTS t_projection_query_source_subcolumns;
+DROP TABLE IF EXISTS t_projection_query_source_dropped;
+DROP TABLE IF EXISTS t_projection_query_source_dropped_late;
 
 CREATE TABLE t_projection_query_source
 (
@@ -80,5 +82,34 @@ ALTER TABLE t_projection_query_source_subcolumns ADD PROJECTION p_json (SELECT k
 SELECT k % 3 AS g, max(tup.q), sum(tup.p) FROM t_projection_query_source_subcolumns GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1;
 SELECT k % 3 AS g, sum(j.a::Int64) FROM t_projection_query_source_subcolumns GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1;
 
+-- analysis drops some columns that the stored query names: the unused argument of a lambda, `NULL IN (b, 1)`
+CREATE TABLE t_projection_query_source_dropped
+(
+    k UInt64,
+    a UInt8,
+    b UInt8,
+    al ALIAS a + (NULL IN (b, 1)),
+    PROJECTION p_lambda (WITH (x, y) -> x AS f SELECT k % 3 AS g, sum(f(a, b)) GROUP BY g),
+    PROJECTION p_where (SELECT k, a WHERE (a + (NULL IN (b, 1))) IS NULL ORDER BY a),
+    PROJECTION p_alias (SELECT k, a WHERE al IS NULL ORDER BY a)
+)
+ENGINE = MergeTree ORDER BY k;
+
+INSERT INTO t_projection_query_source_dropped SELECT number, number % 7, number % 11 FROM numbers(100);
+
+SELECT k % 3 AS g, sum(a) FROM t_projection_query_source_dropped GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1;
+WITH (x, y) -> x AS f SELECT k % 3 AS g, sum(f(a, b)) FROM t_projection_query_source_dropped GROUP BY g ORDER BY g SETTINGS optimize_use_projections = 1, force_optimize_projection_name = 'p_lambda';
+SELECT count(), sum(k), sum(a) FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source_dropped', 'p_where');
+SELECT count(), sum(k), sum(a) FROM mergeTreeProjection(currentDatabase(), 't_projection_query_source_dropped', 'p_alias');
+
+-- the parts do not have this projection, the optimizer analyzes it for each aggregation
+CREATE TABLE t_projection_query_source_dropped_late (k UInt64, a UInt8, b UInt8) ENGINE = MergeTree ORDER BY k;
+INSERT INTO t_projection_query_source_dropped_late SELECT number, number % 7, number % 11 FROM numbers(100);
+ALTER TABLE t_projection_query_source_dropped_late ADD PROJECTION p_lambda (WITH (x, y) -> x AS f SELECT sum(f(a, b)));
+SELECT sum(a) FROM t_projection_query_source_dropped_late SETTINGS optimize_use_projections = 1;
+SELECT sum(a) FROM t_projection_query_source_dropped_late SETTINGS optimize_use_projections = 0;
+
 DROP TABLE t_projection_query_source;
 DROP TABLE t_projection_query_source_subcolumns;
+DROP TABLE t_projection_query_source_dropped;
+DROP TABLE t_projection_query_source_dropped_late;

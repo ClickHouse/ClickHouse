@@ -759,7 +759,18 @@ StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadat
     if (findColumnMatcherInProjectionQuery(*query_ast))
         return createProjectionQuerySource(columns, std::move(virtuals));
 
-    /// `required_columns` has each stored column that the query names; the query can also name the columns a part does not store
+    /// analysis drops some named columns from `required_columns` (an unused lambda argument, `NULL IN (b, 1)`), so a column is also kept
+    /// when the first piece of its name is a piece of an identifier of the query or of an ALIAS: the analyzer binds identifiers by that piece
+    IdentifierNameSet identifier_names;
+    query_ast->collectIdentifierNames(identifier_names);
+    for (const auto & column : columns)
+        if (column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression)
+            column.default_desc.expression->collectIdentifierNames(identifier_names);
+    UnorderedSetWithMemoryTracking<String> identifier_pieces;
+    for (const auto & identifier_name : identifier_names)
+        for (const auto piece : std::views::split(identifier_name, '.'))
+            identifier_pieces.emplace(piece.begin(), piece.end());
+
     UnorderedSetWithMemoryTracking<String> source_column_names;
     for (const auto & column_name : required_columns)
         if (auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
@@ -767,7 +778,7 @@ StoragePtr ProjectionDescription::createQuerySource(const StorageInMemoryMetadat
 
     ColumnsDescription source_columns;
     for (const auto & column : columns)
-        if (source_column_names.contains(column.name)
+        if (source_column_names.contains(column.name) || identifier_pieces.contains(column.name.substr(0, column.name.find('.')))
             || column.default_desc.kind == ColumnDefaultKind::Alias || column.default_desc.kind == ColumnDefaultKind::Ephemeral)
             source_columns.add(column);
 

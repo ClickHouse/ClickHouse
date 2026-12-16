@@ -180,7 +180,7 @@ struct ProjectionDescription
         ContextPtr context,
         const IColumnPermutation * perm_ptr = nullptr) const;
 
-    /// the table that `query_ast` is resolved against after the description: the columns that the query can name (`required_columns` and the columns a part does not store), all columns if it has a matcher
+    /// the table that `query_ast` is resolved against after the description: the columns that the query can name, all columns if it has a matcher
     /// it is not kept in the description, because each table has at least one projection
     [[nodiscard]] StoragePtr createQuerySource(const StorageInMemoryMetadata & table_metadata) const;
 
