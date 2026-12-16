@@ -143,7 +143,7 @@ for name, request in CASES:
             print('result:', match.group(0).decode() if match else 'none')
         elif status != 'none':
             error = body.decode(errors='replace').strip()
-            print('error:', re.sub(r'^Code: \d+\. DB::Exception: | \(version [^)]*\)$', '', error))
+            print('error:', re.sub(r'^Code: \d+\. DB::Exception: | \(version .*\)$', '', error))
         try:
             sock.sendall(SECOND)
             second = conn.read_to_eof()
