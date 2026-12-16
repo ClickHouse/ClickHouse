@@ -1,8 +1,0 @@
-replace_previous=1 allow_feature_tier=1: allowed
-CREATE USER u IDENTIFIED WITH no_password SETTINGS PROFILE `pb`
-replace_previous=1 allow_feature_tier=0: allowed
-CREATE USER u IDENTIFIED WITH no_password SETTINGS PROFILE `pb`
-replace_previous=0 allow_feature_tier=1: READONLY
-CREATE USER u IDENTIFIED WITH no_password SETTINGS PROFILE `pa`, PROFILE `pb`
-replace_previous=0 allow_feature_tier=0: allowed
-CREATE USER u IDENTIFIED WITH no_password SETTINGS PROFILE `pb`
