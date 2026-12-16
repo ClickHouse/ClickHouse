@@ -92,8 +92,9 @@ SETTINGS max_threads = 4, read_in_order_use_virtual_row_per_block = 1;
 
 SELECT '--- key (a, b): the parts which begin with `a = 1` far from the result are not read';
 
-SELECT b FROM t_fixed_key WHERE a = 1 ORDER BY a, b LIMIT 5 FORMAT Null SETTINGS log_comment = '05620_virtual_row';
-SELECT b FROM t_fixed_key WHERE a = 1 ORDER BY a, b LIMIT 5 FORMAT Null SETTINGS read_in_order_use_virtual_row = 0, log_comment = '05620_no_virtual_row';
+-- Without the sliced pool: it works only with the virtual row and reads a part by slices, so `read_rows` does not compare.
+SELECT b FROM t_fixed_key WHERE a = 1 ORDER BY a, b LIMIT 5 FORMAT Null SETTINGS read_in_order_use_sliced_pool = 0, log_comment = '05620_virtual_row';
+SELECT b FROM t_fixed_key WHERE a = 1 ORDER BY a, b LIMIT 5 FORMAT Null SETTINGS read_in_order_use_sliced_pool = 0, read_in_order_use_virtual_row = 0, log_comment = '05620_no_virtual_row';
 SYSTEM FLUSH LOGS query_log;
 -- system.query_log holds every other test's queries: read it in default-size blocks.
 SET max_block_size = DEFAULT;

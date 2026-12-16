@@ -35,17 +35,18 @@ INSERT INTO tab_pre_post SELECT number, if(number < 6, concat('Text', toString(n
 INSERT INTO tab_pre SELECT number, if(number < 6, concat('Text', toString(number), ' tail'), NULL) FROM numbers(8);
 
 SELECT '-- preprocessor and postprocessor';
-SELECT id FROM tab_pre_post WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
-SELECT id FROM tab_pre_post WHERE NOT hasAnyTokens(CAST(s, 'String'), 'text5') ORDER BY id; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
-SELECT id FROM tab_pre_post WHERE NOT hasToken(s::String, 'text5') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
-SELECT id FROM tab_pre_post WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id SETTINGS use_skip_indexes = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+-- `FORMAT Null` in the queries that throw: a read in order can return the granules before the NULL one first.
+SELECT id FROM tab_pre_post WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id FORMAT Null; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT id FROM tab_pre_post WHERE NOT hasAnyTokens(CAST(s, 'String'), 'text5') ORDER BY id FORMAT Null; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT id FROM tab_pre_post WHERE NOT hasToken(s::String, 'text5') ORDER BY id FORMAT Null SETTINGS query_plan_direct_read_from_text_index = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT id FROM tab_pre_post WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id FORMAT Null SETTINGS use_skip_indexes = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 -- The granule with NULL is skipped.
 SELECT id FROM tab_pre_post WHERE hasToken(CAST(s, 'String'), 'TEXT5') ORDER BY id;
 SELECT id FROM tab_pre_post WHERE hasAnyTokens(CAST(s, 'String'), 'TEXT1 TEXT5') ORDER BY id;
 
 SELECT '-- preprocessor that maps NULL to a string';
-SELECT id FROM tab_pre WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
-SELECT id FROM tab_pre WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id SETTINGS query_plan_direct_read_from_text_index = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT id FROM tab_pre WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id FORMAT Null; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
+SELECT id FROM tab_pre WHERE NOT hasToken(CAST(s, 'String'), 'text5') ORDER BY id FORMAT Null SETTINGS query_plan_direct_read_from_text_index = 0; -- { serverError CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN }
 SELECT id FROM tab_pre WHERE hasToken(CAST(s, 'String'), 'TEXT5') ORDER BY id;
 
 DROP TABLE tab_pre_post;
