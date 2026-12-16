@@ -224,7 +224,7 @@ void DatabaseAtomic::dropTableImpl(ContextPtr local_context, const String & tabl
 
         db_disk->createDirectories(pathToGenericString(pathFromString(table_metadata_path_drop).parent_path()));
 
-        /// If the server restarts before the data is removed, `DatabaseCatalog::enqueueDroppedTableCleanup` restores
+        /// If the server restarts before the data is removed, `DatabaseCatalog::dropTableFinally` restores
         /// the decision of `prepareForDrop` from this marker. Removal clears a marker left by an incomplete drop.
         const String delete_data_marker_path = DatabaseCatalog::getPathForDroppedTableDeleteDataMarker(table_metadata_path_drop);
         if (table->deletesDataOnDrop())
