@@ -3,6 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnTuple.h>
 #include <Columns/ColumnsCommon.h>
 #include <Columns/ColumnsNumber.h>
 #include <Interpreters/HashJoin/JoinKeySketch.h>
@@ -74,31 +75,14 @@ ALWAYS_INLINE UInt64 sketchHash(const Key & key)
 }
 
 /// The bytes that a key getter reads for the key of a row: the values of each key column of fixed-size values and the chars of
-/// each `String` key column.
+/// each `String` key column, also inside a `Tuple` or a `Nullable`, as a null-safe key has them.
 class RawKeyColumns
 {
 public:
     explicit RawKeyColumns(std::span<const IColumn * const> key_columns)
     {
-        size_t row_bytes = 1;
         for (const IColumn * column : key_columns)
-        {
-            if (const auto * string_column = typeid_cast<const ColumnString *>(column))
-            {
-                columns.push_back(
-                    {reinterpret_cast<const char *>(string_column->getChars().data()), 0, string_column->getOffsets().data()});
-                row_bytes = std::max(row_bytes, string_column->getChars().size() / std::max<size_t>(1, string_column->size()));
-            }
-            else if (column->isFixedAndContiguous() && !isColumnConst(*column))
-            {
-                const size_t width = column->sizeOfValueIfFixed();
-                const char * values = column->getRawData().data();
-                columns.push_back({values, width, nullptr});
-                row_bytes = std::max(row_bytes, width);
-            }
-            else
-                covers_all_columns = false;
-        }
+            add(*column, nullptr);
         line_rows = std::bit_floor(std::max<size_t>(1, line_bytes / row_bytes));
     }
 
@@ -115,13 +99,15 @@ public:
     }
 
     /// The hash of the key of `row` for `JoinKeySketch`, if `coversAllColumns`: XXH3 of the bytes of each column in turn, seeded
-    /// with the hash of the columns before it.
+    /// with the hash of the columns before it. A `NULL` takes the hash of no bytes under the inverted seed.
     [[nodiscard]] ALWAYS_INLINE UInt64 hash(size_t row) const
     {
         UInt64 res = 0;
         for (const auto & column : columns)
         {
-            if (column.offsets)
+            if (column.null_map && column.null_map[row])
+                res = XXH_INLINE_XXH3_64bits_withSeed(nullptr, 0, ~res);
+            else if (column.offsets)
                 res = XXH_INLINE_XXH3_64bits_withSeed(
                     column.data + column.offsets[ssize_t(row) - 1], column.offsets[row] - column.offsets[ssize_t(row) - 1], res);
             else
@@ -138,9 +124,40 @@ private:
         const char * data;
         size_t width;
         const IColumn::Offset * offsets;
+        const UInt8 * null_map;
     };
+
+    void add(const IColumn & column, const UInt8 * null_map)
+    {
+        if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column); tuple && !null_map)
+        {
+            for (const auto & element : tuple->getColumns())
+                add(*element, nullptr);
+        }
+        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column); nullable && !null_map)
+        {
+            const auto * nullable_map = nullable->tryGetNullMapColumn();
+            add(nullable->getNestedColumn(), nullable_map ? nullable_map->getData().data() : nullptr);
+        }
+        else if (const auto * string_column = typeid_cast<const ColumnString *>(&column))
+        {
+            columns.push_back(
+                {reinterpret_cast<const char *>(string_column->getChars().data()), 0, string_column->getOffsets().data(), null_map});
+            row_bytes = std::max(row_bytes, string_column->getChars().size() / std::max<size_t>(1, string_column->size()));
+        }
+        else if (column.isFixedAndContiguous() && !isColumnConst(column))
+        {
+            const size_t width = column.sizeOfValueIfFixed();
+            columns.push_back({column.getRawData().data(), width, nullptr, null_map});
+            row_bytes = std::max(row_bytes, width);
+        }
+        else
+            covers_all_columns = false;
+    }
+
     absl::InlinedVector<Column, 4> columns;
     bool covers_all_columns = true;
+    size_t row_bytes = 1;
     size_t line_rows = 0;
 };
 #pragma clang diagnostic pop
