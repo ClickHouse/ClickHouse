@@ -10,27 +10,9 @@
 #include <Common/ZooKeeper/KeeperException.h>
 #include <Common/escapeForFileName.h>
 
-#include <algorithm>
-
 
 namespace DB
 {
-
-namespace
-{
-    /// Claims node `path` by creating it with `value`, which must identify the claimant, and returns whether the claim succeeded.
-    /// An existing node is ours only if it holds our `value`, so a retry recognizes the node that an earlier attempt created
-    /// before the Keeper response was lost. With a `value` shared by several claimants all of them would become owners.
-    bool claimNode(Coordination::ZooKeeperWithFaultInjection::Ptr zk, const String & path, const String & value)
-    {
-        auto code = zk->tryCreate(path, value, zkutil::CreateMode::Persistent);
-        if (code == Coordination::Error::ZOK)
-            return true;
-        if (code == Coordination::Error::ZNODEEXISTS)
-            return zk->get(path) == value;
-        throw zkutil::KeeperException::fromPath(code, path);
-    }
-}
 
 RestoreCoordinationOnCluster::RestoreCoordinationOnCluster(
     const UUID & restore_uuid_,
@@ -86,8 +68,6 @@ void RestoreCoordinationOnCluster::createRootNodes()
             zk->createIfNotExists(zookeeper_path + "/repl_access_storages_acquired", "");
             zk->createIfNotExists(zookeeper_path + "/repl_sql_objects_acquired", "");
             zk->createIfNotExists(zookeeper_path + "/repl_workload_entities_acquired", "");
-            zk->createIfNotExists(zookeeper_path + "/repl_named_collections_acquired", "");
-            zk->createIfNotExists(zookeeper_path + "/repl_named_collections", "");
             zk->createIfNotExists(zookeeper_path + "/keeper_map_tables", "");
             zk->createIfNotExists(zookeeper_path + "/rocksdb_tables", "");
             zk->createIfNotExists(zookeeper_path + "/table_uuids", "");
@@ -162,14 +142,25 @@ ZooKeeperRetriesInfo RestoreCoordinationOnCluster::getOnClusterInitializationKee
 bool RestoreCoordinationOnCluster::acquireCreatingSharedDatabase(const String & database_name)
 {
     bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireCreatingSharedDatabase");
+    auto holder = with_retries.createRetriesControlHolder("acquireCreatingTableInReplicatedDatabase");
     holder.retries_ctl.retryLoop(
         [&, &zk = holder.faulty_zookeeper]()
         {
             with_retries.renewZooKeeper(zk);
 
             String path = fs::path(zookeeper_path) / "shared_databases_acquired" / escapeForFileName(database_name);
-            result = claimNode(zk, path, toString(current_host_index));
+            auto code = zk->tryCreate(path, toString(current_host_index), zkutil::CreateMode::Persistent);
+            if ((code != Coordination::Error::ZOK) && (code != Coordination::Error::ZNODEEXISTS))
+                throw zkutil::KeeperException::fromPath(code, path);
+
+            if (code == Coordination::Error::ZOK)
+            {
+                result = true;
+                return;
+            }
+
+            /// We need to check who created that node
+            result = zk->get(path) == toString(current_host_index);
         });
     return result;
 }
@@ -187,7 +178,18 @@ bool RestoreCoordinationOnCluster::acquireCreatingTableInReplicatedDatabase(cons
             zk->createIfNotExists(path, "");
 
             path += "/" + escapeForFileName(table_name);
-            result = claimNode(zk, path, toString(current_host_index));
+            auto code = zk->tryCreate(path, toString(current_host_index), zkutil::CreateMode::Persistent);
+            if ((code != Coordination::Error::ZOK) && (code != Coordination::Error::ZNODEEXISTS))
+                throw zkutil::KeeperException::fromPath(code, path);
+
+            if (code == Coordination::Error::ZOK)
+            {
+                result = true;
+                return;
+            }
+
+            /// We need to check who created that node
+            result = zk->get(path) == toString(current_host_index);
         });
     return result;
 }
@@ -202,7 +204,18 @@ bool RestoreCoordinationOnCluster::acquireInsertingDataIntoReplicatedTable(const
             with_retries.renewZooKeeper(zk);
 
             String path = zookeeper_path + "/repl_tables_data_acquired/" + escapeForFileName(table_zk_path);
-            result = claimNode(zk, path, toString(current_host_index));
+            auto code = zk->tryCreate(path, toString(current_host_index), zkutil::CreateMode::Persistent);
+            if ((code != Coordination::Error::ZOK) && (code != Coordination::Error::ZNODEEXISTS))
+                throw zkutil::KeeperException::fromPath(code, path);
+
+            if (code == Coordination::Error::ZOK)
+            {
+                result = true;
+                return;
+            }
+
+            /// We need to check who created that node
+            result = zk->get(path) == toString(current_host_index);
         });
     return result;
 }
@@ -218,7 +231,18 @@ bool RestoreCoordinationOnCluster::acquireReplicatedAccessStorage(const String &
             with_retries.renewZooKeeper(zk);
 
             String path = zookeeper_path + "/repl_access_storages_acquired/" + escapeForFileName(access_storage_zk_path);
-            result = claimNode(zk, path, toString(current_host_index));
+            auto code = zk->tryCreate(path, toString(current_host_index), zkutil::CreateMode::Persistent);
+            if ((code != Coordination::Error::ZOK) && (code != Coordination::Error::ZNODEEXISTS))
+                throw zkutil::KeeperException::fromPath(code, path);
+
+            if (code == Coordination::Error::ZOK)
+            {
+                result = true;
+                return;
+            }
+
+            /// We need to check who created that node
+            result = zk->get(path) == toString(current_host_index);
         });
     return result;
 }
@@ -244,7 +268,18 @@ bool RestoreCoordinationOnCluster::acquireReplicatedSQLObjects(const String & lo
                     break;
             }
 
-            result = claimNode(zk, path, toString(current_host_index));
+            auto code = zk->tryCreate(path, "", zkutil::CreateMode::Persistent);
+            if ((code != Coordination::Error::ZOK) && (code != Coordination::Error::ZNODEEXISTS))
+                throw zkutil::KeeperException::fromPath(code, path);
+
+            if (code == Coordination::Error::ZOK)
+            {
+                result = true;
+                return;
+            }
+
+            /// We need to check who created that node
+            result = zk->get(path) == toString(current_host_index);
         });
     return result;
 }
@@ -265,68 +300,23 @@ bool RestoreCoordinationOnCluster::acquireReplicatedWorkloadEntities(const Strin
             /// exists. Acquiring separately per entity type could let different replicas win the two types and
             /// break such references.
             String path = zookeeper_path + "/repl_workload_entities_acquired/" + escapeForFileName(loader_zk_path);
-            result = claimNode(zk, path, toString(current_host_index));
-        });
-    return result;
-}
 
-bool RestoreCoordinationOnCluster::acquireReplicatedNamedCollections(const String & replication_id)
-{
-    auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::acquireReplicatedNamedCollections");
-    bool result = false;
-    auto holder = with_retries.createRetriesControlHolder("acquireReplicatedNamedCollections");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
-        {
-            with_retries.renewZooKeeper(zk);
+            /// Record current_host_index as the node value so that a host which creates the node but loses the
+            /// Keeper response can still recognize itself as the owner on retry (sees ZNODEEXISTS, reads the value).
+            auto code = zk->tryCreate(path, toString(current_host_index), zkutil::CreateMode::Persistent);
+            if ((code != Coordination::Error::ZOK) && (code != Coordination::Error::ZNODEEXISTS))
+                throw zkutil::KeeperException::fromPath(code, path);
 
-            String path = zookeeper_path + "/repl_named_collections_acquired/" + escapeForFileName(replication_id);
-            result = claimNode(zk, path, toString(current_host_index));
-        });
-    return result;
-}
-
-void RestoreCoordinationOnCluster::addReplicatedNamedCollectionsDir(const String & replication_id, const String & dir_path)
-{
-    auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::addReplicatedNamedCollectionsDir");
-    auto holder = with_retries.createRetriesControlHolder("addReplicatedNamedCollectionsDir");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
-        {
-            with_retries.renewZooKeeper(zk);
-            String path = zookeeper_path + "/repl_named_collections/" + escapeForFileName(replication_id);
-            zk->createIfNotExists(path, "");
-            path += "/" + current_host;
-            zk->createIfNotExists(path, dir_path);
-        });
-}
-
-Strings RestoreCoordinationOnCluster::getReplicatedNamedCollectionsDirs(const String & replication_id) const
-{
-    auto component_guard = Coordination::setCurrentComponent("RestoreCoordinationOnCluster::getReplicatedNamedCollectionsDirs");
-    Strings dirs;
-    auto holder = with_retries.createRetriesControlHolder("getReplicatedNamedCollectionsDirs");
-    holder.retries_ctl.retryLoop(
-        [&, &zk = holder.faulty_zookeeper]()
-        {
-            dirs.clear();
-            with_retries.renewZooKeeper(zk);
-            String path = zookeeper_path + "/repl_named_collections/" + escapeForFileName(replication_id);
-            if (!zk->exists(path))
-                return; /// No host sharing this storage found named collections in the backup.
-            for (const String & host_id : zk->getChildren(path))
+            if (code == Coordination::Error::ZOK)
             {
-                String dir = zk->get(path + "/" + host_id);
-                if (std::find(dirs.begin(), dirs.end(), dir) == dirs.end())
-                    dirs.push_back(dir);
+                result = true;
+                return;
             }
-        });
-    return dirs;
-}
 
-bool RestoreCoordinationOnCluster::doesInitiatorCheckNamedCollectionsRestoreRights() const
-{
-    return stage_sync.doesInitiatorTakeNamedCollectionsAccessDecisions();
+            /// The node already exists - this replica owns the restore only if it is the one that created the node.
+            result = zk->get(path) == toString(current_host_index);
+        });
+    return result;
 }
 
 bool RestoreCoordinationOnCluster::acquireInsertingDataForKeeperMap(const String & root_zk_path, const String & table_unique_id)
@@ -342,7 +332,18 @@ bool RestoreCoordinationOnCluster::acquireInsertingDataForKeeperMap(const String
             auto normalized_root_zk_path = root_zk_path.substr(1);
             std::string restore_lock_path = fs::path(zookeeper_path) / "keeper_map_tables" / escapeForFileName(normalized_root_zk_path);
             zk->createAncestors(restore_lock_path);
-            lock_acquired = claimNode(zk, restore_lock_path, table_unique_id);
+            auto code = zk->tryCreate(restore_lock_path, table_unique_id, zkutil::CreateMode::Persistent);
+
+            if (code == Coordination::Error::ZOK)
+            {
+                lock_acquired = true;
+                return;
+            }
+
+            if (code == Coordination::Error::ZNODEEXISTS)
+                lock_acquired = table_unique_id == zk->get(restore_lock_path);
+            else
+                zkutil::KeeperException::fromPath(code, restore_lock_path);
         });
     return lock_acquired;
 }
@@ -420,7 +421,7 @@ void RestoreCoordinationOnCluster::generateUUIDForTable(ASTCreateQuery & create_
                 return;
             }
 
-            throw zkutil::KeeperException::fromPath(res, path);
+            zkutil::KeeperException::fromPath(res, path);
         });
 }
 

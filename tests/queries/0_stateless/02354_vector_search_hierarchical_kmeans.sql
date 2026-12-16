@@ -58,7 +58,7 @@ SELECT length(hierarchicalKMeansMerge(4)(st)) FROM (
 
 SELECT '-- errors';
 SELECT hierarchicalKMeans(2)(v) FROM (SELECT 1.0::Float32 AS v); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-SELECT hierarchicalKMeans(2)([1000, 2000]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT hierarchicalKMeans(2)([1, 2]); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT hierarchicalKMeans(2)(['a', 'b']); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 -- Parameters themselves must be sane.
 SELECT hierarchicalKMeans(-1)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
@@ -96,7 +96,7 @@ SELECT hierarchicalKMeans(1, 16, 20, 1000000, 0, 1)([0, 0]::Array(Float32)); -- 
 SELECT hierarchicalKMeans(0)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
 SELECT hierarchicalKMeans(4, 16, 20, 0)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
 SELECT hierarchicalKMeans(4)(v, v) FROM blobs; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
-SELECT hierarchicalKMeans(4, 16, 20, 1000000, 0, 1, 'f32', 999)(v) FROM blobs; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
+SELECT hierarchicalKMeans(4, 16, 20, 1000000, 0, 1, 999)(v) FROM blobs; -- { serverError NUMBER_OF_ARGUMENTS_DOESNT_MATCH }
 -- Invalid parameters are rejected, not silently clamped to something the caller did not ask for.
 SELECT hierarchicalKMeans(256, 1)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }
 SELECT hierarchicalKMeans(256, 16, 0)(v) FROM blobs; -- { serverError BAD_ARGUMENTS }

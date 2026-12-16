@@ -1,5 +1,3 @@
-#include <algorithm>
-#include <limits>
 #include <utility>
 #include <chrono>
 #include <thread>
@@ -10,6 +8,7 @@
 #include <Storages/RabbitMQ/RabbitMQConnection.h>
 #include <IO/ReadBufferFromMemory.h>
 #include <Common/logger_useful.h>
+#include <Poco/Timer.h>
 #include <amqpcpp.h>
 
 namespace DB
@@ -31,8 +30,6 @@ RabbitMQConsumer::RabbitMQConsumer(
         , queues(queues_)
         , channel_base(channel_base_)
         , channel_id_base(channel_id_base_)
-        , prefetch_count(static_cast<UInt16>(std::clamp<size_t>(
-              queue_size_ / std::max<size_t>(queues_.size(), 1), 1, std::numeric_limits<UInt16>::max())))
         , log(log_)
         , received(queue_size_)
 {
@@ -42,16 +39,6 @@ void RabbitMQConsumer::stop()
 {
     stopped = true;
     cv.notify_one();
-    notifyReceivedSpace();
-}
-
-void RabbitMQConsumer::notifyReceivedSpace()
-{
-    /// Lock and unlock before notifying, so that a callback that has just seen a full queue under the mutex is already waiting.
-    {
-        std::lock_guard lock(channel_mutex);
-    }
-    received_space_cv.notify_all();
 }
 
 void RabbitMQConsumer::wakeUp()
@@ -62,85 +49,43 @@ void RabbitMQConsumer::wakeUp()
 
 void RabbitMQConsumer::closeConnections()
 {
-    if (!consumer_channel)
-        return;
-
-    auto closing = std::make_shared<ChannelCloseState>();
-    close_state = closing;
-
-    consumer_channel->close()
-    .onSuccess([this, closing]()
-    {
-        if (closing->abandoned)
-            return;
-        LOG_TRACE(log, "Consumer channel {} is closed", channel_id);
-        closing->completed = true;
-        event_handler.stopBlockingLoop();
-    })
-    .onError([this, closing](const char * message)
-    {
-        if (closing->abandoned)
-            return;
-        LOG_ERROR(log, "Failed to close consumer channel {}: {}", channel_id, message);
-        /// An error also completes the wait: a channel that could not be closed is not going to
-        /// keep holding the queue, and treating it as outstanding would burn the whole timeout.
-        closing->completed = true;
-        event_handler.stopBlockingLoop();
-    });
+    if (consumer_channel)
+        consumer_channel->close();
 }
 
-void RabbitMQConsumer::subscribe(UInt64 generation)
+void RabbitMQConsumer::subscribe()
 {
     for (const auto & queue_name : queues)
     {
         consumer_channel->consume(queue_name)
-        .onSuccess([this, generation, &queue_name](const std::string & /* consumer_tag */)
+        .onSuccess([&](const std::string & /* consumer_tag */)
         {
-            std::lock_guard lock(channel_mutex);
-            if (!isCurrentChannel(generation))
-                return;
             LOG_TRACE(
                 log, "Consumer on channel {} ({}/{}) is subscribed to queue {}",
                 channel_id, subscriptions_num, queues.size(), queue_name);
         })
-        .onReceived([this, generation](const AMQP::Message & message, uint64_t delivery_tag, bool redelivered)
+        .onReceived([&](const AMQP::Message & message, uint64_t delivery_tag, bool redelivered)
         {
-            /// Empty messages are queued too: they hold a prefetch slot until acked.
-            /// The generation is checked and the delivery is pushed under `channel_mutex`, so `updateChannel` cannot
-            /// replace the channel and clear the queue in between. The mutex is released while waiting for space:
-            /// the queue is drained only by the streaming thread, which may be about to call `updateChannel`.
-            std::unique_lock lock(channel_mutex);
-            received_space_cv.wait(lock, [&]
+            if (message.bodySize())
             {
-                return !isCurrentChannel(generation) || stopped || received.size() < received.maxFill();
-            });
+                String message_received = std::string(message.body(), message.body() + message.bodySize());
 
-            /// A late delivery of a replaced channel can no longer be acked, the broker redelivers it.
-            /// The same holds for a delivery to a stopped consumer: it is not going to be read.
-            if (stopped || !isCurrentChannel(generation) || received.size() >= received.maxFill())
-                return;
+                MessageData result{
+                    .message = message_received,
+                    .message_id = message.hasMessageID() ? message.messageID() : "",
+                    .timestamp = message.hasTimestamp() ? message.timestamp() : 0,
+                    .redelivered = redelivered,
+                    .delivery_tag = delivery_tag,
+                    .channel_id = channel_id};
 
-            MessageData result{
-                .message = std::string(message.body(), message.body() + message.bodySize()),
-                .message_id = message.hasMessageID() ? message.messageID() : "",
-                .timestamp = message.hasTimestamp() ? message.timestamp() : 0,
-                .redelivered = redelivered,
-                .delivery_tag = delivery_tag,
-                .channel_id = channel_id};
+                if (!received.push(std::move(result)))
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not push to received queue");
 
-            /// Only this callback pushes and it holds the mutex, so there is space.
-            if (!received.tryPush(std::move(result)))
-                throw Exception(ErrorCodes::LOGICAL_ERROR, "Could not push to received queue");
-
-            lock.unlock();
-            cv.notify_one();
+                cv.notify_one();
+            }
         })
-        .onError([this, generation](const char * message)
+        .onError([&](const char * message)
         {
-            std::lock_guard lock(channel_mutex);
-            if (!isCurrentChannel(generation))
-                return;
-
             /* End up here either if channel ends up in an error state (then there will be resubscription)
              * or consume call error, which arises from queue settings mismatch or queue level error,
              * which should not happen as no one else is supposed to touch them
@@ -171,7 +116,6 @@ bool RabbitMQConsumer::ackMessages(const CommitInfo & commit_info)
 
     for (const auto & delivery_tag : commit_info.failed_delivery_tags)
     {
-        last_rejected_delivery_tag = std::max(last_rejected_delivery_tag, delivery_tag);
         if (consumer_channel->reject(delivery_tag))
             LOG_TRACE(
                 log, "Consumer rejected message with deliveryTag {} on channel {}",
@@ -227,7 +171,6 @@ bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue
     const int failed_flags = requeue ? AMQP::requeue : 0;
     for (const auto & delivery_tag : commit_info.failed_delivery_tags)
     {
-        last_rejected_delivery_tag = std::max(last_rejected_delivery_tag, delivery_tag);
         if (consumer_channel->reject(delivery_tag, failed_flags))
             LOG_TRACE(
                 log, "Consumer did {} message with deliveryTag {} on channel {}",
@@ -252,7 +195,6 @@ bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue
             log, "Consumer did {} messages with deliveryTags from {} to {} on channel {}",
             verb, last_commited_delivery_tag, commit_info.delivery_tag, channel_id);
 
-        last_commited_delivery_tag = commit_info.delivery_tag;
         return true;
     }
 
@@ -267,31 +209,12 @@ bool RabbitMQConsumer::nackMessages(const CommitInfo & commit_info, bool requeue
 
 void RabbitMQConsumer::updateChannel(RabbitMQConnection & connection)
 {
-    UInt64 generation = 0;
-    {
-        /// A callback of the old channel either completes before this or sees the new generation and does nothing,
-        /// also if it is still running in the background loop, which is not waited for.
-        std::lock_guard lock(channel_mutex);
-        state = State::INITIALIZING;
-        last_commited_delivery_tag = 0;
-        last_rejected_delivery_tag = 0;
-        current = {};
-        /// Abandon the callbacks of the old channel first, so that a late delivery cannot refill the queue after it is cleared.
-        generation = ++channel_generation;
-        /// Deliveries of the old channel can no longer be acked and the broker redelivers them.
-        /// Keeping them would insert duplicates and mix delivery tags of two channels in one commit.
-        received.clear();
-    }
-    /// Wake a callback of the old channel that waits for space in the queue.
-    received_space_cv.notify_all();
+    state = State::INITIALIZING;
+    last_commited_delivery_tag = 0;
 
     consumer_channel = connection.createChannel();
-    consumer_channel->onReady([this, generation]()
+    consumer_channel->onReady([&]()
     {
-        std::lock_guard lock(channel_mutex);
-        if (!isCurrentChannel(generation))
-            return;
-
         try
         {
             /// 1. channel_id_base - indicates current consumer buffer.
@@ -303,8 +226,7 @@ void RabbitMQConsumer::updateChannel(RabbitMQConnection & connection)
             LOG_TRACE(log, "Channel {} is successfully created", channel_id);
 
             subscriptions_num = 0;
-            consumer_channel->setQos(prefetch_count);
-            subscribe(generation);
+            subscribe();
 
             state = State::OK;
         }
@@ -315,12 +237,8 @@ void RabbitMQConsumer::updateChannel(RabbitMQConnection & connection)
         }
     });
 
-    consumer_channel->onError([this, generation](const char * message)
+    consumer_channel->onError([&](const char * message)
     {
-        std::lock_guard lock(channel_mutex);
-        if (!isCurrentChannel(generation))
-            return;
-
         LOG_ERROR(
             log, "Channel {} received an error: {} (usable: {}, connected: {})",
             channel_id, message, consumer_channel->usable(), consumer_channel->connected());
@@ -333,17 +251,6 @@ void RabbitMQConsumer::updateChannel(RabbitMQConnection & connection)
 }
 
 
-bool RabbitMQConsumer::isWindowFull() const
-{
-    /// Delivery tags count up from 1 per channel and messages are read in delivery order.
-    return current.delivery_tag > last_commited_delivery_tag && current.delivery_tag - last_commited_delivery_tag >= prefetch_count;
-}
-
-bool RabbitMQConsumer::isWindowHeld() const
-{
-    return !stopped && isWindowFull() && current.delivery_tag > last_rejected_delivery_tag;
-}
-
 bool RabbitMQConsumer::needChannelUpdate()
 {
     chassert(consumer_channel);
@@ -355,8 +262,6 @@ ReadBufferPtr RabbitMQConsumer::consume()
 {
     if (stopped || !received.tryPop(current))
         return nullptr;
-
-    notifyReceivedSpace();
 
     return std::make_shared<ReadBufferFromMemory>(current.message);
 }
