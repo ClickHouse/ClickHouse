@@ -10,6 +10,7 @@
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <base/IPv4andIPv6.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Common/CPUID.h>
 #include <Common/CacheLine.h>
@@ -19,7 +20,6 @@
 #include <openssl/evp.h>
 
 #include <algorithm>
-#include <bit>
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -118,23 +118,26 @@ private:
 
 constexpr size_t batch_size = 8;
 
-using Bytes8 = uint8_t __attribute__((vector_size(8)));
-using Bytes64 = uint8_t __attribute__((vector_size(64)));
-
 /// Writes the padded last one or two blocks of a row and returns how many. The tail is built in a register and stored whole,
 /// so that the loads in the assembly are forwarded from one store.
 template <size_t... i>
-size_t padTail(std::string_view row, Bytes64 * blocks, std::index_sequence<i...>)
+size_t padTail(std::string_view row, UInt8x64 * blocks, std::index_sequence<i...>)
 {
-    constexpr Bytes64 index = {static_cast<uint8_t>(i)...};
+    constexpr UInt8x64 index = {static_cast<UInt8>(i)...};
     const size_t rem = row.size() % 64;
-    Bytes64 tail = {};
+    UInt8x64 tail = {};
     if (rem)
-        memcpy(&tail, row.data() + row.size() / 64 * 64, 64);
-    const Bytes64 rem_vec = Bytes64{} + static_cast<uint8_t>(rem);
-    tail = (tail & static_cast<Bytes64>(index < rem_vec)) | (static_cast<Bytes64>(index == rem_vec) & 0x80);
-    const Bytes8 bits = std::bit_cast<Bytes8>(__builtin_bswap64(static_cast<UInt64>(row.size()) * 8));
-    const Bytes64 length_bytes = __builtin_shufflevector(bits, bits, (i % 8)...) & static_cast<Bytes64>(index >= 56);
+        SIMD::load(tail, row.data() + row.size() / 64 * 64);
+    const UInt8x64 rem_vec = UInt8x64{} + static_cast<uint8_t>(rem);
+    UInt8x64 data_lanes;
+    UInt8x64 end_lane;
+    UInt8x64 length_lanes;
+    SIMD::maskToLanes(SIMD::less(index, rem_vec), data_lanes);
+    SIMD::maskToLanes(SIMD::equal(index, rem_vec), end_lane);
+    SIMD::maskToLanes(SIMD::greaterOrEqual(index, UInt8x64{} + static_cast<uint8_t>(56)), length_lanes);
+    tail = (tail & data_lanes) | (end_lane & 0x80);
+    const UInt8x8 bits = __builtin_bit_cast(UInt8x8, __builtin_bswap64(static_cast<UInt64>(row.size()) * 8));
+    const UInt8x64 length_bytes = __builtin_shufflevector(bits, bits, (i % 8)...) & length_lanes;
     if (rem < 56)
     {
         blocks[0] = tail | length_bytes;
@@ -145,7 +148,7 @@ size_t padTail(std::string_view row, Bytes64 * blocks, std::index_sequence<i...>
     return 2;
 }
 
-size_t padTail(std::string_view row, Bytes64 * blocks)
+size_t padTail(std::string_view row, UInt8x64 * blocks)
 {
     return padTail(row, blocks, std::make_index_sequence<64>{});
 }
@@ -155,7 +158,7 @@ size_t padTail(std::string_view row, Bytes64 * blocks)
 template <typename Variant>
 void hashBatch(const std::string_view * rows, size_t count, unsigned char * out)
 {
-    alignas(CH_CACHE_LINE_SIZE) Bytes64 tails[batch_size][2];
+    alignas(CH_CACHE_LINE_SIZE) UInt8x64 tails[batch_size][2];
     SHA256MultiBlockState ctx;
     for (size_t k = 0; k < 8; ++k)
     {
@@ -247,7 +250,7 @@ void hashOne(std::string_view row, unsigned char * out)
 
     alignas(CH_CACHE_LINE_SIZE) uint32_t state[8];
     memcpy(state, Variant::initial_state, sizeof(state));
-    alignas(CH_CACHE_LINE_SIZE) Bytes64 blocks[max_copied_blocks + 2];
+    alignas(CH_CACHE_LINE_SIZE) UInt8x64 blocks[max_copied_blocks + 2];
 
     const size_t full = row.size() / 64;
     size_t count = 0;
@@ -258,7 +261,7 @@ void hashOne(std::string_view row, unsigned char * out)
     else
     {
         for (; count < full; ++count)
-            memcpy(&blocks[count], row.data() + count * 64, 64);
+            SIMD::load(blocks[count], row.data() + count * 64);
     }
     count += padTail(row, blocks + count);
     sha256_block_data_order(state, blocks, count);

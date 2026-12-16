@@ -5460,7 +5460,8 @@ ASTExplainQuery::ExplainKind QueryFuzzer::fuzzExplainKind(ASTExplainQuery::Expla
            ASTExplainQuery::ExplainKind::QueryEstimates,
            ASTExplainQuery::ExplainKind::TableOverride,
            ASTExplainQuery::ExplainKind::CurrentTransaction,
-           ASTExplainQuery::ExplainKind::WhatIf};
+           ASTExplainQuery::ExplainKind::WhatIf,
+           ASTExplainQuery::ExplainKind::Substrait};
     return explain_kinds[fuzz_rand() % explain_kinds.size()];
 }
 
@@ -5522,7 +5523,8 @@ void QueryFuzzer::fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuer
           "fragments"}},
         {ASTExplainQuery::ExplainKind::TableOverride, {}},
         {ASTExplainQuery::ExplainKind::CurrentTransaction, {}},
-        {ASTExplainQuery::ExplainKind::WhatIf, {"empirical", "projection_scan_budget_rows", "index_scan_budget_rows"}}};
+        {ASTExplainQuery::ExplainKind::WhatIf, {"empirical", "projection_scan_budget_rows", "index_scan_budget_rows"}},
+        {ASTExplainQuery::ExplainKind::Substrait, {}}};
 
     const auto & settings = settings_by_kind.at(kind);
     if (fuzz_rand() % 50 == 0 && !changes.empty())
@@ -8875,16 +8877,20 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             fn->arguments && !fn->arguments->children.empty() && !fn->parameters && !fn->isWindowFunction()
             && fn->getNullsAction() == NullsAction::EMPTY && fuzz_rand() % 50 == 0 && AggregateUtils::isAggregateFunction(*fn))
         {
+            /// Rewritten in place: a parent can keep a raw pointer to this node, e.g. `ASTCreateQuery::as_table_function`.
             const bool in_ranges = fuzz_rand() % 3 == 0;
-            auto reduce = makeASTFunction(in_ranges ? "arrayReduceInRanges" : "arrayReduce", make_intrusive<ASTLiteral>(fn->name));
+            ASTs args;
+            args.swap(fn->arguments->children);
+            auto & new_args = fn->arguments->children;
+            new_args.push_back(make_intrusive<ASTLiteral>(fn->name));
+            fn->name = in_ranges ? "arrayReduceInRanges" : "arrayReduce";
             if (in_ranges)
             {
                 const UInt64 start = 1 + fuzz_rand() % 3;
-                reduce->arguments->children.push_back(make_intrusive<ASTLiteral>(Array{Tuple{start, UInt64(fuzz_rand() % 5)}}));
+                new_args.push_back(make_intrusive<ASTLiteral>(Array{Tuple{start, UInt64(fuzz_rand() % 5)}}));
             }
-            for (const auto & arg : fn->arguments->children)
-                reduce->arguments->children.push_back(makeASTFunction("groupArray", arg));
-            ast = reduce;
+            for (const auto & arg : args)
+                new_args.push_back(makeASTFunction("groupArray", arg));
         }
     }
     else if (auto * aj = typeid_cast<ASTArrayJoin *>(ast.get()))
