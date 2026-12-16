@@ -52,6 +52,11 @@ run_as_user "SELECT getMacro('shard') = (SELECT substitution FROM system.macros 
 run_as_user "SELECT getMacro('test')"
 run_as_user "SELECT getMacro('nonexistent_macro_05055')"
 
+# The name is checked as `getMacro` reads it, so any constant expression naming a public macro works.
+run_as_user "SELECT getMacro(toNullable('replica')) = (SELECT substitution FROM system.macros WHERE macro = 'replica')"
+run_as_user "SELECT getMacro((SELECT 'replica')) = (SELECT substitution FROM system.macros WHERE macro = 'replica')"
+run_as_user "SELECT getMacro(toNullable('test'))"
+
 # A grant on one of the two columns is not enough to read the other macros.
 $CLICKHOUSE_CLIENT -q "GRANT SELECT(macro) ON system.macros TO $column_user_name"
 
