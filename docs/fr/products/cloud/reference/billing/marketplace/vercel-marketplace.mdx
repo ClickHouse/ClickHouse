@@ -44,15 +44,15 @@ Vous choisissez la région lors de la création d’une ressource. ClickHouse es
   </Step>
 
   <Step title="Connecter un projet" id="clickhouse-connect-project">
-    Connectez la ressource à un projet Vercel. Vercel ajoute alors les variables d’environnement suivantes au projet :
+    Connectez la ressource à un projet Vercel. Vercel ajoute alors la variable d’environnement suivante au projet :
 
-    | Variable              | Valeur                                                                                   |
-    | --------------------- | ---------------------------------------------------------------------------------------- |
-    | `CLICKHOUSE_HOST`     | L’URL complète du service, par exemple `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
-    | `CLICKHOUSE_USER`     | Le nom d’utilisateur                                                                     |
-    | `CLICKHOUSE_PASSWORD` | Le mot de passe                                                                          |
+    | Variable          | Valeur                                                                                   |
+    | ----------------- | ---------------------------------------------------------------------------------------- |
+    | `CLICKHOUSE_HOST` | L’URL complète du service, par exemple `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
 
-    Pour les utiliser en local, liez le répertoire à votre projet Vercel, puis récupérez les variables :
+    Vercel n’ajoute aucun mot de passe : un déploiement se connecte avec un jeton à courte durée de vie (voir [Se connecter avec un jeton à courte durée de vie](#connect-with-a-token)).
+
+    Pour l’utiliser en local, liez le répertoire à votre projet Vercel, puis récupérez les variables. Le jeton nécessite le jeton OIDC du projet ; il ne fonctionne donc que sur Vercel ou dans un répertoire lié au projet :
 
     ```bash
     npx vercel link
@@ -61,31 +61,29 @@ Vous choisissez la région lors de la création d’une ressource. ClickHouse es
   </Step>
 
   <Step title="Interroger ClickHouse depuis Next.js" id="clickhouse-nextjs">
-    Installez le [client JavaScript officiel](/fr/integrations/language-clients/js/index) :
+    Installez le [client JavaScript officiel](/fr/integrations/language-clients/js/index) et [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations) :
 
     ```bash
-    npm install @clickhouse/client
+    npm install @clickhouse/client @vercel/integrations
     ```
 
-    Utilisez-le dans un Server Component. Avec `connection()`, la requête est exécutée au moment de la requête HTTP, et non lors du build :
+    Utilisez-le dans un Server Component. Avec `connection()`, la requête est exécutée au moment de la requête HTTP, et non lors de la construction. Demandez le jeton à chaque requête : `getIntegrationToken` le met en cache et le renouvelle avant son expiration.
 
     ```tsx
     // app/page.tsx
     import { createClient } from '@clickhouse/client';
+    import { getIntegrationToken } from '@vercel/integrations';
     import { connection } from 'next/server';
     import { Suspense } from 'react';
 
-    const client = createClient({
-      url: process.env.CLICKHOUSE_HOST,
-      username: process.env.CLICKHOUSE_USER,
-      password: process.env.CLICKHOUSE_PASSWORD,
-    });
+    const client = createClient({ url: process.env.CLICKHOUSE_HOST });
 
     async function Version() {
       await connection();
       const result = await client.query({
         query: 'SELECT version() AS version',
         format: 'JSONEachRow',
+        auth: { access_token: await getIntegrationToken('clickhouse') },
       });
       const rows = await result.json<{ version: string }>();
       return <p>ClickHouse {rows[0].version}</p>;
@@ -120,46 +118,44 @@ Son bouton **Deploy with Vercel** provisionne un service et déploie un compteur
   <Step title="Connecter un projet" id="postgres-connect-project">
     Connectez la ressource à un projet Vercel. Vercel ajoute au projet les variables d’environnement suivantes, toutes destinées à la connexion directe à la base de données :
 
-    | Variable          | Valeur                                                                                                                                       |
-    | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
-    | `DATABASE_URL`    | La chaîne de connexion                                                                                                                       |
-    | `PGHOST`          | L&#39;hôte                                                                                                                                   |
-    | `PGPORT`          | Le port                                                                                                                                      |
-    | `PGUSER`          | Le nom d&#39;utilisateur                                                                                                                     |
-    | `PGPASSWORD`      | Le mot de passe                                                                                                                              |
-    | `PGDATABASE`      | Le nom de la base de données                                                                                                                 |
-    | `PGUSER_READONLY` | L&#39;utilisateur en lecture seule, qui se connecte avec un jeton (voir [Se connecter avec un jeton de courte durée](#connect-with-a-token)) |
-    | `PGUSER_ADMIN`    | L&#39;utilisateur administrateur, qui se connecte avec un jeton (voir [Se connecter avec un jeton de courte durée](#connect-with-a-token))   |
+    | Variable          | Valeur                             |
+    | ----------------- | ---------------------------------- |
+    | `PGHOST`          | L&#39;hôte                         |
+    | `PGPORT`          | Le port                            |
+    | `PGDATABASE`      | Le nom de la base de données       |
+    | `PGUSER_READONLY` | L&#39;utilisateur en lecture seule |
+    | `PGUSER_ADMIN`    | L&#39;utilisateur administrateur   |
 
-    Les fonctions sans serveur peuvent ouvrir de nombreuses connexions de courte durée. Pour les mutualiser, utilisez [PgBouncer](/fr/products/managed-postgres/connection#pgbouncer) : copiez depuis la console la chaîne de connexion avec l&#39;option **via PgBouncer** activée, enregistrez-la dans le projet sous une variable personnalisée, par exemple `DATABASE_POOLED_URL`, puis lisez cette variable à la place de `DATABASE_URL` dans l&#39;extrait ci-dessous.
+    Vercel n&#39;ajoute aucun mot de passe : un déploiement se connecte sous l&#39;identité de l&#39;un des deux utilisateurs à l&#39;aide d&#39;un jeton à courte durée de vie (voir [Se connecter avec un jeton à courte durée de vie](#connect-with-a-token)).
   </Step>
 
   <Step title="Interroger depuis Next.js" id="postgres-nextjs">
-    Installez [`pg`](https://node-postgres.com), ses types et [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package) :
+    Installez [`pg`](https://node-postgres.com), ses types, [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package) et [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations) :
 
     ```bash
-    npm install pg @vercel/functions
+    npm install pg @vercel/functions @vercel/integrations
     npm install -D @types/pg
     ```
 
     Pour une exécution en local, récupérez les variables comme dans le démarrage rapide ClickHouse.
 
-    Cet exemple l&#39;utilise dans un Server Component. Il se connecte avec `sslmode=require` au sens de `libpq` (`uselibpqcompat=true`) : la connexion est chiffrée, mais le certificat serveur n&#39;est pas vérifié. Pour les autres options TLS, consultez [Configuration TLS](/fr/products/managed-postgres/connection#tls).
+    Cet exemple l&#39;utilise dans un Server Component et se connecte en tant qu&#39;utilisateur en lecture seule. Le pool demande un jeton pour chaque nouvelle connexion. La connexion est chiffrée, mais le certificat serveur n&#39;est pas vérifié. Pour les autres options TLS, consultez [Configuration TLS](/fr/products/managed-postgres/connection#tls).
 
     ```tsx
     // app/page.tsx
     import { attachDatabasePool } from '@vercel/functions';
+    import { getIntegrationToken } from '@vercel/integrations';
     import { connection } from 'next/server';
     import { Pool } from 'pg';
     import { Suspense } from 'react';
 
-    const url = new URL(process.env.DATABASE_URL!);
-    url.searchParams.delete('sslrootcert');
-    url.searchParams.set('sslmode', 'require');
-    url.searchParams.set('uselibpqcompat', 'true');
-
     const pool = new Pool({
-      connectionString: url.toString(),
+      host: process.env.PGHOST,
+      port: Number(process.env.PGPORT),
+      database: process.env.PGDATABASE,
+      user: process.env.PGUSER_READONLY,
+      password: () => getIntegrationToken('clickhouse-postgres'),
+      ssl: { rejectUnauthorized: false },
     });
 
     // Un client inactif peut être déconnecté par le serveur, par exemple lors d'un basculement.
@@ -192,15 +188,11 @@ Pour partir d&#39;une application fonctionnelle, utilisez le
 [modèle `vercel-postgres`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
 Son bouton **Deploy with Vercel** provisionne une base de données et déploie une application de liste de tâches.
 
-## Se connecter avec un jeton de courte durée {#connect-with-a-token}
+## Se connecter avec un jeton à courte durée de vie {#connect-with-a-token}
 
-Au lieu d&#39;un mot de passe, une Vercel Function peut s&#39;authentifier à l&#39;aide d&#39;un jeton de courte durée que Vercel émet pour la ressource. Récupérez ce jeton avec `getIntegrationToken` depuis [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). Celui-ci s&#39;appuie sur le [jeton OIDC Vercel](https://vercel.com/docs/oidc) du déploiement : la ressource doit donc être connectée au projet dans l&#39;environnement cible de votre déploiement. Les variables de mot de passe restent utilisables en parallèle.
+Vercel ne reçoit aucun mot de passe pour une ressource. Une Vercel Function s&#39;authentifie à l&#39;aide d&#39;un jeton à courte durée de vie que Vercel émet pour la ressource. Récupérez ce jeton avec `getIntegrationToken` depuis [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). Celui-ci s&#39;appuie sur le [jeton OIDC Vercel](https://vercel.com/docs/oidc) du déploiement : la ressource doit donc être connectée au projet dans l&#39;environnement cible de votre déploiement.
 
-```bash
-npm install @vercel/integrations
-```
-
-Le premier argument de `getIntegrationToken` désigne la ressource : son identifiant de ressource Vercel (`store_…` ou `ir_…`), ou l’alias du produit suivi du préfixe de la variable d’environnement. Consultez le [README du paquet](https://www.npmjs.com/package/@vercel/integrations).
+Le premier argument de `getIntegrationToken` désigne la ressource : l’alias du produit (`clickhouse` ou `clickhouse-postgres`) pour une connexion sans préfixe de variable d’environnement, l’alias suivi du préfixe pour une connexion qui en possède un (par exemple `clickhouse/ANALYTICS`), ou son identifiant de ressource Vercel (`store_…` ou `ir_…`). Consultez le [README du paquet](https://www.npmjs.com/package/@vercel/integrations).
 
 Chaque ressource dispose de deux rôles. Un jeton demandé sans `role` reçoit le rôle en lecture seule :
 
@@ -213,58 +205,11 @@ Chaque ressource dispose de deux rôles. Un jeton demandé sans `role` reçoit l
 
 ### ClickHouse {#token-clickhouse}
 
-Transmettez le jeton au client via `access_token`. Demandez-le à chaque requête : `getIntegrationToken` met le jeton en cache et le renouvelle avant son expiration.
-
-```ts
-import { createClient } from '@clickhouse/client';
-import { getIntegrationToken } from '@vercel/integrations';
-
-const client = createClient({ url: process.env.CLICKHOUSE_HOST });
-
-export async function readVersion(): Promise<string> {
-  const result = await client.query({
-    query: 'SELECT version() AS version',
-    format: 'JSONEachRow',
-    auth: { access_token: await getIntegrationToken('<resource ID>') },
-  });
-  const rows = await result.json<{ version: string }>();
-  return rows[0].version;
-}
-```
-
-Pour l&#39;accès en écriture, demandez le rôle `readwrite` : `getIntegrationToken('<resource ID>', { role: 'readwrite' })`.
+Transmettez le jeton au client via `access_token`, comme dans le [démarrage rapide](#clickhouse-nextjs). Pour l&#39;accès en écriture, demandez le rôle `readwrite` : `getIntegrationToken('clickhouse', { role: 'readwrite' })`.
 
 ### Postgres {#token-postgres}
 
-Connectez-vous en tant que `PGUSER_READONLY` ou `PGUSER_ADMIN`, avec un jeton du même rôle comme mot de passe. `PGPASSWORD` est uniquement le mot de passe de `PGUSER` : avec les utilisateurs à jeton, la connexion échoue avec l&#39;erreur `PAM authentication failed`.
-
-Comme dans le démarrage rapide, la connexion est chiffrée, mais le certificat serveur n&#39;est pas vérifié.
-
-```ts
-import { attachDatabasePool } from '@vercel/functions';
-import { getIntegrationToken } from '@vercel/integrations';
-import { Pool } from 'pg';
-
-const pool = new Pool({
-  host: process.env.PGHOST,
-  port: Number(process.env.PGPORT),
-  database: process.env.PGDATABASE,
-  user: process.env.PGUSER_READONLY,
-  password: () => getIntegrationToken('<resource ID>'),
-  ssl: { rejectUnauthorized: false },
-});
-
-// An idle client can be disconnected by the server, for example during a failover.
-// Without this handler, the error would crash the process.
-pool.on('error', (err) => {
-  console.error('Idle client error:', err.message);
-});
-
-// Closes idle connections before Vercel suspends the function, so they don't leak.
-attachDatabasePool(pool);
-```
-
-Pour vous connecter en tant qu&#39;utilisateur administrateur, définissez `user` sur `process.env.PGUSER_ADMIN` et demandez le rôle correspondant : `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
+Connectez-vous en tant que `PGUSER_READONLY` ou `PGUSER_ADMIN`, avec un jeton du même rôle comme mot de passe, comme dans le [démarrage rapide](#postgres-nextjs). Pour vous connecter en tant qu&#39;utilisateur administrateur, définissez `user` sur `process.env.PGUSER_ADMIN` et demandez le rôle correspondant : `getIntegrationToken('clickhouse-postgres', { role: 'chpg_jwt_admin' })`.
 
 ## Gestion dans Vercel et dans la Console ClickHouse Cloud {#managed-in-vercel-and-console}
 
@@ -285,7 +230,7 @@ L&#39;intégration propose les plans Basic, Scale et Enterprise. Un plan s&#39;a
 
 ## Changer de plan {#change-plan}
 
-Changez de plan dans Vercel, depuis **Installation Settings** &gt; **Update Billing Plan** dans l’intégration. Le changement s’applique directement à l’installation existante, sans réinstallation.
+Changez de plan dans Vercel, depuis **Installation Settings** &gt; **Change Plan** dans l’intégration. Le changement s’applique directement à l’installation existante, sans réinstallation.
 
 Un passage à un plan inférieur peut être refusé si l’organisation utilise des fonctionnalités du plan supérieur. Dans ce cas, Vercel en indique la raison et fournit l’adresse de la page des plans dans la Console ClickHouse Cloud.
 
@@ -307,7 +252,7 @@ Si une facture reste impayée, ClickHouse peut arrêter les ressources, que Verc
 
 ### La connexion échoue juste après la création {#connection-after-creation}
 
-Vercel indique immédiatement qu&#39;une nouvelle ressource ClickHouse est prête, alors que le service est encore en cours de démarrage. Une nouvelle ressource Postgres reste en attente jusqu&#39;à ce que la base de données soit opérationnelle. Dans les deux cas, les premières connexions peuvent échouer pendant quelques minutes, par exemple tant que le nouveau nom d’hôte n&#39;est pas encore résolu, et un déploiement qui tente de se connecter pendant ce laps de temps peut renvoyer des erreurs. Patientez quelques minutes, puis réessayez.
+Une nouvelle ressource reste en attente dans Vercel pendant son démarrage : une ressource ClickHouse jusqu’à ce que son nom d’hôte soit résolu et que le service réponde aux requêtes, une ressource Postgres jusqu’à ce que la base de données soit opérationnelle. Un déploiement qui s’y connecte pendant cette période peut renvoyer des erreurs. Même une fois la ressource prête, les premières connexions peuvent encore échouer pendant quelques minutes, par exemple tant que votre résolveur DNS ne résout pas encore le nouveau nom d’hôte. Patientez quelques minutes, puis réessayez.
 
 ### Je ne parviens pas à réinstaller l&#39;intégration {#reinstall-blocked}
 
@@ -317,7 +262,7 @@ Tant que l&#39;ancienne installation est en cours de suppression, il se peut que
 
 Vérifiez que la ressource est bien connectée au projet et que les variables sont activées pour l’environnement cible du déploiement. Redéployez ensuite : un déploiement n’a accès qu’aux variables qui existaient au moment de sa construction.
 
-Sans ces variables, le client ClickHouse se connecte à `localhost:8123` et l’extrait Postgres échoue avec l’erreur `Invalid URL`.
+Sans ces variables, le client ClickHouse se connecte à `localhost:8123` et le client Postgres à `localhost`. Si la ressource n’est pas connectée dans cet environnement, `getIntegrationToken` échoue avant cela, avec l’erreur `not_found`.
 
 ### Je ne peux pas utiliser le SSO SAML ni inviter de membres {#members-and-sso}
 

@@ -44,15 +44,15 @@ hidden: true
   </Step>
 
   <Step title="Подключите проект" id="clickhouse-connect-project">
-    Подключите ресурс к проекту Vercel. Vercel добавит в проект следующие переменные окружения:
+    Подключите ресурс к проекту Vercel. Vercel добавит в проект следующую переменную окружения:
 
-    | Переменная            | Значение                                                                       |
-    | --------------------- | ------------------------------------------------------------------------------ |
-    | `CLICKHOUSE_HOST`     | Полный URL сервиса, например `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
-    | `CLICKHOUSE_USER`     | Имя пользователя                                                               |
-    | `CLICKHOUSE_PASSWORD` | Пароль                                                                         |
+    | Переменная        | Значение                                                                       |
+    | ----------------- | ------------------------------------------------------------------------------ |
+    | `CLICKHOUSE_HOST` | Полный URL сервиса, например `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
 
-    Чтобы использовать их локально, свяжите каталог с проектом Vercel, а затем загрузите переменные:
+    Пароль Vercel не добавляет: развертывание выполняет вход с помощью короткоживущего токена, см. [Подключение с помощью короткоживущего токена](#connect-with-a-token).
+
+    Чтобы использовать её локально, свяжите каталог с проектом Vercel, а затем загрузите переменные. Для получения токена требуется OIDC-токен проекта, поэтому это работает только на Vercel или в каталоге, связанном с проектом:
 
     ```bash
     npx vercel link
@@ -61,31 +61,29 @@ hidden: true
   </Step>
 
   <Step title="Выполните запрос из Next.js" id="clickhouse-nextjs">
-    Установите [официальный JavaScript-клиент](/ru/integrations/language-clients/js/index):
+    Установите [официальный JavaScript-клиент](/ru/integrations/language-clients/js/index) и [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations):
 
     ```bash
-    npm install @clickhouse/client
+    npm install @clickhouse/client @vercel/integrations
     ```
 
-    Используйте его в серверном компоненте (Server Component). Благодаря `connection()` запрос выполняется при обработке HTTP-запроса, а не во время сборки:
+    Используйте его в серверном компоненте (Server Component). Благодаря `connection()` запрос выполняется при обработке HTTP-запроса, а не во время сборки. Запрашивайте токен для каждого запроса: `getIntegrationToken` кэширует токен и заменяет его до истечения срока действия.
 
     ```tsx
     // app/page.tsx
     import { createClient } from '@clickhouse/client';
+    import { getIntegrationToken } from '@vercel/integrations';
     import { connection } from 'next/server';
     import { Suspense } from 'react';
 
-    const client = createClient({
-      url: process.env.CLICKHOUSE_HOST,
-      username: process.env.CLICKHOUSE_USER,
-      password: process.env.CLICKHOUSE_PASSWORD,
-    });
+    const client = createClient({ url: process.env.CLICKHOUSE_HOST });
 
     async function Version() {
       await connection();
       const result = await client.query({
         query: 'SELECT version() AS version',
         format: 'JSONEachRow',
+        auth: { access_token: await getIntegrationToken('clickhouse') },
       });
       const rows = await result.json<{ version: string }>();
       return <p>ClickHouse {rows[0].version}</p>;
@@ -120,46 +118,44 @@ hidden: true
   <Step title="Подключите проект" id="postgres-connect-project">
     Подключите ресурс к проекту Vercel. Vercel добавит в проект следующие переменные окружения — все они предназначены для прямого подключения к базе данных:
 
-    | Переменная        | Значение                                                                                                                       |
-    | ----------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-    | `DATABASE_URL`    | Строка подключения                                                                                                             |
-    | `PGHOST`          | Хост                                                                                                                           |
-    | `PGPORT`          | Порт                                                                                                                           |
-    | `PGUSER`          | Имя пользователя                                                                                                               |
-    | `PGPASSWORD`      | Пароль                                                                                                                         |
-    | `PGDATABASE`      | Имя базы данных                                                                                                                |
-    | `PGUSER_READONLY` | Пользователь с доступом только на чтение, входящий по токену; см. [Подключение с краткосрочным токеном](#connect-with-a-token) |
-    | `PGUSER_ADMIN`    | Пользователь с правами администратора, входящий по токену; см. [Подключение с краткосрочным токеном](#connect-with-a-token)               |
+    | Переменная        | Значение                                 |
+    | ----------------- | ---------------------------------------- |
+    | `PGHOST`          | Хост                                     |
+    | `PGPORT`          | Порт                                     |
+    | `PGDATABASE`      | Имя базы данных                          |
+    | `PGUSER_READONLY` | Пользователь с доступом только на чтение |
+    | `PGUSER_ADMIN`    | Пользователь с правами администратора    |
 
-    Бессерверные функции могут открывать множество кратковременных соединений. Чтобы объединить их в пул, используйте [PgBouncer](/ru/products/managed-postgres/connection#pgbouncer): скопируйте в консоли строку подключения с включённым параметром **via PgBouncer**, сохраните её в проекте как собственную переменную, например `DATABASE_POOLED_URL`, и считывайте в приведённом ниже фрагменте кода эту переменную вместо `DATABASE_URL`.
+    Пароль Vercel не добавляет: развёртывание входит под одним из двух пользователей по короткоживущему токену; см. [Подключение с короткоживущим токеном](#connect-with-a-token).
   </Step>
 
   <Step title="Выполните запрос из Next.js" id="postgres-nextjs">
-    Установите [`pg`](https://node-postgres.com), его типы и [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package):
+    Установите [`pg`](https://node-postgres.com), его типы, [`@vercel/functions`](https://vercel.com/docs/functions/functions-api-reference/vercel-functions-package) и [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations):
 
     ```bash
-    npm install pg @vercel/functions
+    npm install pg @vercel/functions @vercel/integrations
     npm install -D @types/pg
     ```
 
     Для локального запуска загрузите переменные так же, как в быстром старте ClickHouse.
 
-    В этом примере пул используется в серверном компоненте. Подключение выполняется с `sslmode=require` в том значении, которое этот параметр имеет в `libpq` (`uselibpqcompat=true`): соединение шифруется, но сертификат сервера не проверяется. Другие варианты TLS описаны в разделе [Настройка TLS](/ru/products/managed-postgres/connection#tls).
+    В этом примере пул используется в серверном компоненте, а вход выполняется под пользователем с доступом только на чтение. Пул запрашивает токен для каждого нового соединения. Соединение шифруется, но сертификат сервера не проверяется. Другие варианты TLS описаны в разделе [Настройка TLS](/ru/products/managed-postgres/connection#tls).
 
     ```tsx
     // app/page.tsx
     import { attachDatabasePool } from '@vercel/functions';
+    import { getIntegrationToken } from '@vercel/integrations';
     import { connection } from 'next/server';
     import { Pool } from 'pg';
     import { Suspense } from 'react';
 
-    const url = new URL(process.env.DATABASE_URL!);
-    url.searchParams.delete('sslrootcert');
-    url.searchParams.set('sslmode', 'require');
-    url.searchParams.set('uselibpqcompat', 'true');
-
     const pool = new Pool({
-      connectionString: url.toString(),
+      host: process.env.PGHOST,
+      port: Number(process.env.PGPORT),
+      database: process.env.PGDATABASE,
+      user: process.env.PGUSER_READONLY,
+      password: () => getIntegrationToken('clickhouse-postgres'),
+      ssl: { rejectUnauthorized: false },
     });
 
     // Бездействующий клиент может быть отключён сервером, например при отработке отказа.
@@ -192,79 +188,28 @@ hidden: true
 [шаблоном `vercel-postgres`](https://github.com/ClickHouse/examples/tree/main/applications/vercel-postgres).
 Кнопка **Deploy with Vercel** в нём выделяет и настраивает базу данных и разворачивает приложение со списком задач.
 
-## Подключение с помощью краткосрочного токена {#connect-with-a-token}
+## Подключение с помощью короткоживущего токена {#connect-with-a-token}
 
-Вместо пароля функция Vercel Function может выполнять вход с помощью краткосрочного токена, который Vercel выпускает для ресурса. Получите токен с помощью `getIntegrationToken` из [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). Для этого используется [OIDC-токен Vercel](https://vercel.com/docs/oidc) развертывания, поэтому ресурс должен быть подключен к проекту в той среде, в которую вы выполняете развертывание. Переменные с паролем при этом продолжают работать.
+Vercel не получает пароль для ресурса. Функция Vercel Function выполняет вход с помощью короткоживущего токена, который Vercel выпускает для ресурса. Получите токен с помощью `getIntegrationToken` из [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). Для этого используется [OIDC-токен Vercel](https://vercel.com/docs/oidc) развертывания, поэтому ресурс должен быть подключен к проекту в той среде, в которую вы выполняете развертывание.
 
-```bash
-npm install @vercel/integrations
-```
-
-Первый аргумент `getIntegrationToken` определяет ресурс: это либо идентификатор ресурса в Vercel (`store_…` или `ir_…`), либо псевдоним продукта с префиксом переменной окружения. Подробнее см. [README пакета](https://www.npmjs.com/package/@vercel/integrations).
+Первый аргумент `getIntegrationToken` определяет ресурс: это псевдоним продукта (`clickhouse` или `clickhouse-postgres`) для соединения без префикса переменной окружения, псевдоним вместе с префиксом для соединения с префиксом (например, `clickhouse/ANALYTICS`) или идентификатор ресурса в Vercel (`store_…` или `ir_…`). Подробнее см. [README пакета](https://www.npmjs.com/package/@vercel/integrations).
 
 У каждого ресурса есть две роли. Если запросить токен без указания `role`, он получит роль только для чтения:
 
 | Продукт    | Роль                               | Доступ                                                     |
 | ---------- | ---------------------------------- | ---------------------------------------------------------- |
-| ClickHouse | `readonly` (по умолчанию)          | Только для чтения                                              |
+| ClickHouse | `readonly` (по умолчанию)          | Только для чтения                                          |
 | ClickHouse | `readwrite`                        | Чтение, запись, а также управление пользователями и ролями |
-| Postgres   | `chpg_jwt_readonly` (по умолчанию) | Только для чтения                                              |
+| Postgres   | `chpg_jwt_readonly` (по умолчанию) | Только для чтения                                          |
 | Postgres   | `chpg_jwt_admin`                   | Чтение, запись, а также создание таблиц и баз данных       |
 
 ### ClickHouse {#token-clickhouse}
 
-Передайте токен клиенту в параметре `access_token`. Получайте токен перед каждым запросом: `getIntegrationToken` кэширует его и обновляет до истечения срока действия.
-
-```ts
-import { createClient } from '@clickhouse/client';
-import { getIntegrationToken } from '@vercel/integrations';
-
-const client = createClient({ url: process.env.CLICKHOUSE_HOST });
-
-export async function readVersion(): Promise<string> {
-  const result = await client.query({
-    query: 'SELECT version() AS version',
-    format: 'JSONEachRow',
-    auth: { access_token: await getIntegrationToken('<resource ID>') },
-  });
-  const rows = await result.json<{ version: string }>();
-  return rows[0].version;
-}
-```
-
-Для записи запросите роль `readwrite`: `getIntegrationToken('<resource ID>', { role: 'readwrite' })`.
+Передайте токен клиенту в параметре `access_token`, как показано в разделе [Быстрый старт](#clickhouse-nextjs). Для записи запросите роль `readwrite`: `getIntegrationToken('clickhouse', { role: 'readwrite' })`.
 
 ### Postgres {#token-postgres}
 
-Войдите как `PGUSER_READONLY` или `PGUSER_ADMIN`, указав в качестве пароля токен той же роли. `PGPASSWORD` — это пароль только для `PGUSER`: для пользователей с токенами вход завершается ошибкой `PAM authentication failed`.
-
-Как и в быстром старте, соединение шифруется, но сертификат сервера не проверяется.
-
-```ts
-import { attachDatabasePool } from '@vercel/functions';
-import { getIntegrationToken } from '@vercel/integrations';
-import { Pool } from 'pg';
-
-const pool = new Pool({
-  host: process.env.PGHOST,
-  port: Number(process.env.PGPORT),
-  database: process.env.PGDATABASE,
-  user: process.env.PGUSER_READONLY,
-  password: () => getIntegrationToken('<resource ID>'),
-  ssl: { rejectUnauthorized: false },
-});
-
-// An idle client can be disconnected by the server, for example during a failover.
-// Without this handler, the error would crash the process.
-pool.on('error', (err) => {
-  console.error('Idle client error:', err.message);
-});
-
-// Closes idle connections before Vercel suspends the function, so they don't leak.
-attachDatabasePool(pool);
-```
-
-Чтобы войти как пользователь с правами администратора, задайте для `user` значение `process.env.PGUSER_ADMIN` и запросите роль этого пользователя: `getIntegrationToken('<resource ID>', { role: 'chpg_jwt_admin' })`.
+Войдите как `PGUSER_READONLY` или `PGUSER_ADMIN`, указав в качестве пароля токен той же роли, — так же, как в [быстром старте](#postgres-nextjs). Чтобы войти как пользователь с правами администратора, задайте для `user` значение `process.env.PGUSER_ADMIN` и запросите роль этого пользователя: `getIntegrationToken('clickhouse-postgres', { role: 'chpg_jwt_admin' })`.
 
 ## Управление в Vercel и в консоли ClickHouse Cloud {#managed-in-vercel-and-console}
 
@@ -285,7 +230,7 @@ attachDatabasePool(pool);
 
 ## Изменение тарифного плана {#change-plan}
 
-Тарифный план меняется в Vercel: в настройках интеграции откройте **Installation Settings** &gt; **Update Billing Plan**. Изменение вступает в силу сразу, без переустановки интеграции.
+Тарифный план меняется в Vercel: в настройках интеграции откройте **Installation Settings** &gt; **Change Plan**. Изменение вступает в силу сразу, без переустановки интеграции.
 
 Перейти на более низкий тарифный план может не получиться, если организация использует возможности более высокого плана. В этом случае Vercel укажет причину отказа и адрес страницы тарифных планов в консоли ClickHouse Cloud.
 
@@ -307,17 +252,17 @@ Vercel выставляет вам счета на оплату за испол�
 
 ### Соединение не устанавливается сразу после создания {#connection-after-creation}
 
-Vercel сразу помечает новый ресурс ClickHouse как готовый, хотя сервис ещё запускается. Новый ресурс Postgres остаётся в состоянии ожидания, пока база данных не запустится. В обоих случаях в течение нескольких минут первые соединения могут не устанавливаться, например пока новое имя хоста ещё не резолвится, а развертывание, которое подключается в этот период, может возвращать ошибки. Подождите несколько минут и повторите попытку.
+Пока новый ресурс запускается, он находится в Vercel в состоянии ожидания: ресурс ClickHouse — до тех пор, пока его имя хоста не начнёт разрешаться, а сервис не начнёт отвечать на запросы, ресурс Postgres — пока не запустится база данных. Развертывание, которое подключается в этот период, может возвращать ошибки. Даже когда ресурс уже готов, первые соединения ещё несколько минут могут завершаться ошибкой — например, пока ваш DNS-резолвер не начал разрешать новое имя хоста. Подождите несколько минут и повторите попытку.
 
 ### Не удаётся повторно установить интеграцию {#reinstall-blocked}
 
 Пока предыдущая установка удаляется, повторно установить интеграцию может быть невозможно. Это ограничение действует до 24 часов после удаления — пока ClickHouse не выставит итоговый счёт на оплату. После этого установите интеграцию заново. См. раздел [Удаление и повторная установка](#uninstall-and-reinstall).
 
-### В проекте отсутствуют переменные окружения {#missing-environment-variables}
+### В проекте отсутствуют переменные среды {#missing-environment-variables}
 
-Убедитесь, что ресурс подключён к проекту, а переменные включены для окружения, в которое выполняется развертывание. Затем разверните проект повторно: развертыванию доступны только те переменные, которые существовали на момент его сборки.
+Убедитесь, что ресурс подключён к проекту, а переменные включены для среды, в которую выполняется развертывание. Затем разверните проект повторно: развертыванию доступны только те переменные, которые существовали на момент его сборки.
 
-Без этих переменных клиент ClickHouse подключается к `localhost:8123`, а фрагмент кода для Postgres завершается с ошибкой `Invalid URL`.
+Без этих переменных клиент ClickHouse подключается к `localhost:8123`, а клиент Postgres — к `localhost`. Если ресурс не подключён в этой среде, ещё раньше вызов `getIntegrationToken` завершится ошибкой `not_found`.
 
 ### Не удаётся использовать единый вход SAML или приглашать участников {#members-and-sso}
 
