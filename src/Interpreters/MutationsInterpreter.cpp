@@ -3,9 +3,7 @@
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Common/FailPoint.h>
-#include <Common/MemoryTrackerUtils.h>
 #include <Common/SipHash.h>
-#include <Core/Defines.h>
 #include <Core/UUID.h>
 #include <Core/Settings.h>
 #include <DataTypes/DataTypeFactory.h>
@@ -98,7 +96,6 @@
 namespace ProfileEvents
 {
     extern const Event MutationAffectedRowsUpperBound;
-    extern const Event RowMaskTypedSetUnionPrechecks;
 }
 
 namespace DB
@@ -119,7 +116,6 @@ namespace Setting
     extern const SettingsUInt64 interactive_delay;
     extern const SettingsNonZeroUInt64 max_block_size;
     extern const SettingsBool use_concurrency_control;
-    extern const SettingsUInt64 use_index_for_in_with_subqueries_max_values;
     extern const SettingsSetOperationMode union_default_mode;
     extern const SettingsSetOperationMode intersect_default_mode;
     extern const SettingsSetOperationMode except_default_mode;
@@ -446,220 +442,16 @@ std::optional<ParsedRowMaskInOperands> parseRowMaskInOperands(
     return res;
 }
 
-bool tryUniteRowMaskPrecheckSets(
-    QueryPlan & plan, const QueryTreeNodePtr & query_tree, const PlannerContext & planner_context,
-    const MergeTreeData::DataPartPtr & source_part, const StorageMetadataPtr & metadata_snapshot,
-    const ContextPtr & context, size_t max_input_rows, size_t max_input_bytes,
-    const std::function<void(const Progress &)> & check_operation_is_not_cancelled)
-{
-    const auto & query_settings = context->getSettingsRef();
-    if (max_input_rows < 2 || !max_input_bytes || !source_part || !metadata_snapshot || query_settings[Setting::make_distributed_plan])
-        return false;
-    constexpr size_t max_actions = 8192;
-    constexpr size_t max_nodes = 65536;
-    constexpr size_t max_header_columns = 65536;
-    using Node = ActionsDAG::Node;
-
-    const auto * query_node = query_tree->as<QueryNode>();
-    const auto * table_data = query_node ? planner_context.getTableExpressionDataOrNull(query_node->getJoinTreeNode()) : nullptr;
-    if (!table_data || !query_node->getWhere())
-        return false;
-
-    const auto filter_name = calculateActionNodeName(query_node->getWhere(), planner_context);
-    FilterStep * filter = nullptr;
-    size_t walked_steps = 0;
-    for (auto * node = plan.getRootNode(); node; node = node->children.empty() ? nullptr : node->children.front())
-    {
-        if (++walked_steps > max_actions || node->children.size() > 1)
-            return false;
-        if (auto * c = typeid_cast<FilterStep *>(node->step.get()); c && c->getStepDescription() == "WHERE" && c->getFilterColumnName() == filter_name)
-        {
-            if (filter)
-                return false;
-            filter = c;
-        }
-    }
-    if (!filter || filter->getInputHeaders().size() != 1)
-        return false;
-
-    const auto & dag = filter->getExpression();
-    const auto & input_header = *filter->getInputHeaders().front();
-    if (dag.getNodes().size() > max_nodes || input_header.columns() > max_header_columns
-        || dag.getOutputs().size() > max_header_columns - input_header.columns()
-        || dag.hasArrayJoin() || dag.hasCorrelatedColumns() || dag.hasNonDeterministic() || dag.hasNonDeterministicOrStatefulFunctions())
-        return false;
-
-    const Node * condition = nullptr;
-    for (const auto * output : dag.getOutputs())
-    {
-        if (output->result_name == filter_name)
-        {
-            if (condition || !Set::sameExactKeyType(output->result_type, RowExistsColumn::type))
-                return false;
-            condition = output->getWithoutAlias();
-        }
-        else if (!isIdentityInputOutput(output))
-            return false;
-    }
-    if (!condition || !isDAGFunction(condition, "or", condition->children.size()) || condition->children.size() < 2
-        || !allNonInputNodesCovered(dag, nullptr, max_nodes))
-        return false;
-
-    const auto is_valid_precheck_key = [&](const String & key_name, const DataTypePtr & key_type)
-    {
-        const auto * physical_name = table_data->getColumnNameOrNull(key_name);
-        return physical_name && !table_data->hasAliasColumn(*physical_name)
-            && isValidPhysicalRowMaskColumn(source_part, metadata_snapshot, nullptr, *physical_name, key_type);
-    };
-
-    size_t input_rows = 0;
-    size_t unique_rows = 0;
-    size_t inspected_edges = 1;
-    std::optional<ParsedRowMaskInOperands> first_in;
-    VectorWithMemoryTracking<const FutureSetFromTuple *> literal_sets;
-    VectorWithMemoryTracking<const Node *> pending{condition};
-    while (!pending.empty())
-    {
-        const auto * node = pending.back()->getWithoutAlias();
-        pending.pop_back();
-        if (isDAGFunction(node, "or", node->children.size()) && node->children.size() >= 2)
-        {
-            if (!Set::sameExactKeyType(node->result_type, RowExistsColumn::type) || node->children.size() > max_nodes - inspected_edges)
-                return false;
-            inspected_edges += node->children.size();
-            pending.insert(pending.end(), node->children.begin(), node->children.end());
-            continue;
-        }
-        auto parsed_in = parseRowMaskInOperands(node, is_valid_precheck_key);
-        if (!parsed_in || !parsed_in->literal)
-            return false;
-        const auto * literal = parsed_in->literal;
-        if (first_in)
-        {
-            if (literal->get()->transformNullIn() != first_in->literal->get()->transformNullIn()
-                || literal->get()->limits != first_in->literal->get()->limits
-                || !Set::sameExactKeyType(first_in->lhs_type, parsed_in->lhs_type)
-                || first_in->keys.size() != parsed_in->keys.size() || static_cast<bool>(first_in->tuple_function) != static_cast<bool>(parsed_in->tuple_function))
-                return false;
-            for (size_t i = 0; i < first_in->keys.size(); ++i)
-                if (first_in->keys[i].name != parsed_in->keys[i].name || !Set::sameExactKeyType(first_in->keys[i].type, parsed_in->keys[i].type))
-                    return false;
-        }
-        else
-            first_in = std::move(parsed_in);
-
-        const auto rows = literal->getInputRowCount();
-        const auto set_rows = literal->get()->getTotalRowCount();
-        /// `getKeyColumns` materializes an entire literal. Bound the work between cancellation
-        /// checks even when the configured window is much larger than a block.
-        if (rows > DEFAULT_BLOCK_SIZE || rows > max_input_rows - input_rows || set_rows > max_input_rows - unique_rows
-            || input_rows + rows > max_input_bytes / first_in->key_bytes)
-            return false;
-        input_rows += rows;
-        unique_rows += set_rows;
-        literal_sets.push_back(literal);
-    }
-
-    const size_t index_limit = query_settings[Setting::use_index_for_in_with_subqueries_max_values];
-    const size_t cell_bytes = first_in->keys.size() > 1 ? std::max<size_t>(first_in->key_bytes, sizeof(UInt128)) : first_in->key_bytes;
-    const size_t headroom = std::max<size_t>(512 * 1024, (input_rows * cell_bytes + unique_rows * first_in->key_bytes + 4096) * 16);
-    if (literal_sets.size() < 2 || (index_limit && input_rows > index_limit))
-        return false;
-    const auto & first_set = *literal_sets.front()->get();
-    size_t max_rows_in_set = query_settings[Setting::max_rows_in_set];
-    if (first_set.limits.max_rows && (!max_rows_in_set || first_set.limits.max_rows < max_rows_in_set))
-        max_rows_in_set = first_set.limits.max_rows;
-    size_t max_bytes_in_set = query_settings[Setting::max_bytes_in_set];
-    if (first_set.limits.max_bytes && (!max_bytes_in_set || first_set.limits.max_bytes < max_bytes_in_set))
-        max_bytes_in_set = first_set.limits.max_bytes;
-    if ((max_rows_in_set && unique_rows > max_rows_in_set)
-        || (max_bytes_in_set && first_set.getTotalByteCount() > max_bytes_in_set))
-        return false;
-    if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && *available < headroom)
-        return false;
-
-    ActionsDAG united;
-    UnorderedMapWithMemoryTracking<std::string_view, const Node *> inputs;
-    UnorderedSetWithMemoryTracking<std::string_view> names;
-    for (const auto & node : dag.getNodes())
-        names.insert(node.result_name);
-    for (const auto & column : input_header)
-    {
-        if (!inputs.emplace(column.name, &united.addInput(column)).second)
-            return false;
-        names.insert(column.name);
-    }
-    ColumnsWithTypeAndName set_header;
-    ActionsDAG::NodeRawConstPtrs united_keys;
-    for (const auto & key : first_in->keys)
-    {
-        const auto it = inputs.find(key.name);
-        if (it == inputs.end() || !Set::sameExactKeyType(it->second->result_type, key.type))
-            return false;
-        united_keys.push_back(it->second);
-        set_header.emplace_back(key.type->createColumn(), key.type, key.name);
-    }
-    for (const auto * output : dag.getOutputs())
-    {
-        if (output->result_name == filter_name)
-            continue;
-        const auto * value = output->getWithoutAlias();
-        const auto it = inputs.find(value->result_name);
-        if (it == inputs.end() || !Set::sameExactKeyType(it->second->result_type, value->result_type))
-            return false;
-    }
-
-    auto union_set = std::make_shared<Set>(SizeLimits(max_input_rows, 0, OverflowMode::THROW), 0, first_set.transformNullIn());
-    union_set->setHeader(set_header);
-    if (!union_set->canGrowWithinLimits(unique_rows, max_bytes_in_set, unique_rows * first_in->key_bytes))
-        return false;
-    union_set->fillSetElements();
-    for (const auto * literal : literal_sets)
-    {
-        check_operation_is_not_cancelled(Progress{});
-        auto cols = literal->getKeyColumns();
-        if (!cols.empty() && !cols.front()->empty())
-            union_set->insertFromColumns(cols);
-    }
-    check_operation_is_not_cancelled(Progress{});
-    union_set->finishInsert();
-
-    if ((max_rows_in_set && union_set->getTotalRowCount() > max_rows_in_set)
-        || (max_bytes_in_set && union_set->getTotalByteCount() > max_bytes_in_set))
-        return false;
-
-    size_t name_index = 0;
-    const auto new_name = [&] { return nextUniqueRowMaskName("__row_mask_precheck_union_", name_index, [&](std::string_view n) { return names.contains(n); }); };
-    const auto * united_condition = addPrivateSetInNode(united, united_keys, first_in->tuple_function, first_in->in_function, std::move(union_set), new_name, filter_name);
-    for (const auto * output : dag.getOutputs())
-    {
-        if (output->result_name == filter_name)
-            united.getOutputs().push_back(united_condition);
-        else
-        {
-            const auto * input = inputs.at(output->getWithoutAlias()->result_name);
-            united.getOutputs().push_back(output->result_name == input->result_name ? input : &united.addAlias(*input, output->result_name));
-        }
-    }
-    if (!blocksHaveEqualStructure(united.clone().updateHeader(input_header), dag.clone().updateHeader(input_header)))
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "United row-mask precheck changed the filter header");
-    filter->getExpression() = std::move(united);
-    return true;
-}
-
 /// Executes the query for the rows affected by the commands and returns its block of one row, or an empty block if the
 /// query returns no rows.
 Block executeQueryAffected(
     const QueryTreeNodePtr & select_query_tree,
     ContextPtr context,
     const std::function<void(const Progress & value)> & check_operation_is_not_cancelled,
-    const std::function<void()> & on_exception,
-    const std::function<void(InterpreterSelectQueryAnalyzer &)> & prepare_interpreter = {})
+    const std::function<void()> & on_exception)
 {
     InterpreterSelectQueryAnalyzer interpreter(
         select_query_tree, context, SelectQueryOptions().ignoreLimits().allowCompoundTableIdentifierQualification(false));
-    if (prepare_interpreter)
-        prepare_interpreter(interpreter);
     BlockIO io = interpreter.execute();
 
     PullingAsyncPipelineExecutor executor(io.pipeline);
@@ -761,14 +553,11 @@ ColumnDependencies getAllColumnDependencies(
 IsStorageTouched isStorageTouchedByMutations(
     MergeTreeData::DataPartPtr source_part,
     MergeTreeData::MutationsSnapshotPtr mutations_snapshot,
-    const StorageMetadataPtr & metadata_snapshot,
+    const StorageMetadataPtr & /*metadata_snapshot*/,
     const std::vector<MutationCommand> & commands,
     ContextPtr context,
     std::function<void(const Progress & value)> check_operation_is_not_cancelled,
-    std::function<void()> on_exception,
-    bool unite_row_mask_sets,
-    UInt64 max_row_mask_set_union_source_rows,
-    UInt64 max_row_mask_set_union_source_key_bytes)
+    std::function<void()> on_exception)
 {
     static constexpr IsStorageTouched no_rows = {.any_rows_affected = false, .all_rows_affected = false};
     static constexpr IsStorageTouched all_rows = {.any_rows_affected = true, .all_rows_affected = true};
@@ -837,19 +626,7 @@ IsStorageTouched isStorageTouchedByMutations(
         return no_rows;
 
     auto select_query_tree = prepareQueryAffectedQueryTree(commands, storage_from_part, context);
-    bool united_precheck = false;
-    const Block block = executeQueryAffected(
-        select_query_tree, context, check_operation_is_not_cancelled, on_exception,
-        [&](InterpreterSelectQueryAnalyzer & interpreter)
-        {
-            if (unite_row_mask_sets)
-                united_precheck = tryUniteRowMaskPrecheckSets(
-                    interpreter.getQueryPlan(), select_query_tree, *interpreter.getPlanner().getPlannerContext(),
-                    source_part, metadata_snapshot, context, max_row_mask_set_union_source_rows, max_row_mask_set_union_source_key_bytes,
-                    check_operation_is_not_cancelled);
-        });
-    if (united_precheck)
-        ProfileEvents::increment(ProfileEvents::RowMaskTypedSetUnionPrechecks);
+    const Block block = executeQueryAffected(select_query_tree, context, check_operation_is_not_cancelled, on_exception);
     if (!block.rows())
         return no_rows;
 

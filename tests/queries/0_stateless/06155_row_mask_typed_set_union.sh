@@ -141,9 +141,6 @@ SELECT 'matrix_parity',
        (SELECT sum(affected_rows) FROM system.mutations WHERE database = currentDatabase() AND table = 't_matrix_1') = 22);
 
 SELECT 'matrix_events',
-    (SELECT sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_matrix_0' AND event_type = 'MutatePart') = 0,
-    (SELECT sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_matrix_1' AND event_type = 'MutatePart')
-        >= if((SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_matrix_1') LIKE '%Shared%', 1, 2),
     (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_matrix_0' AND event_type = 'MutatePart') = 0,
     (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_matrix_1' AND event_type = 'MutatePart')
         >= if((SELECT engine FROM system.tables WHERE database = currentDatabase() AND name = 't_matrix_1') LIKE '%Shared%', 3, 4);
@@ -182,7 +179,6 @@ SELECT 'guard_throw_skipped',
 SELECT 'non_mask_update_events',
     (SELECT groupArray((id, payload)) FROM (SELECT id, payload FROM t_non_mask_update ORDER BY id)) = [(1, 10), (2, 10), (3, 20), (4, 20), (5, 0), (6, 0)],
     (SELECT count() FROM system.part_log WHERE database = currentDatabase() AND table = 't_non_mask_update' AND event_type = 'MutatePart' AND error = 0) >= 1,
-    (SELECT sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_non_mask_update' AND event_type = 'MutatePart') = 0,
     (SELECT sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) FROM system.part_log WHERE database = currentDatabase() AND table = 't_non_mask_update' AND event_type = 'MutatePart') = 0;
 
 DROP TABLE t_matrix_0, t_matrix_1, t_win_0, t_win_1, t_agg_0, t_agg_1, t_guard_throw_0, t_guard_throw_1, t_non_mask_update;
@@ -192,7 +188,7 @@ local_mt_engine="Merge""Tree"
 local_agg_engine="Aggregating${local_mt_engine}"
 local_mem_engine="Mem""ory"
 $CLICKHOUSE_LOCAL --enable_named_columns_in_function_tuple 1 --multiquery <<SQL
-CREATE TABLE ev_snap (step String, batches UInt64, prechecks UInt64) ENGINE = ${local_mem_engine};
+CREATE TABLE ev_snap (step String, batches UInt64) ENGINE = ${local_mem_engine};
 CREATE TABLE t_named_cnt1_0 (id UInt64, a UInt64, b UInt64, s AggregateFunction(sum, UInt64)) ENGINE = ${local_agg_engine} ORDER BY (id, a, b)
 SETTINGS index_granularity = 1024, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
          enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 0, count_affected_rows_in_mutations = 1;
@@ -224,7 +220,7 @@ INSERT INTO t_named_lit_0 SELECT * FROM t_named_cnt1_0 WHERE a < 100;
 INSERT INTO t_named_lit_1 SELECT * FROM t_named_lit_0;
 INSERT INTO t_named_lit_same_1 SELECT * FROM t_named_lit_0;
 
-INSERT INTO ev_snap SELECT 's0', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+INSERT INTO ev_snap SELECT 's0', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') FROM system.events;
 ALTER TABLE t_named_cnt1_0
     UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
     UPDATE _row_exists = 0 WHERE tuple(a, b) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
@@ -235,7 +231,7 @@ ALTER TABLE t_named_cnt1_1
     UPDATE _row_exists = 0 WHERE tuple(a, b) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
     UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
     SETTINGS mutations_sync = 2;
-INSERT INTO ev_snap SELECT 's1', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+INSERT INTO ev_snap SELECT 's1', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') FROM system.events;
 
 ALTER TABLE t_named_cnt0_0
     UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
@@ -247,7 +243,7 @@ ALTER TABLE t_named_cnt0_1
     UPDATE _row_exists = 0 WHERE tuple(a, b) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
     UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
     SETTINGS mutations_sync = 2;
-INSERT INTO ev_snap SELECT 's2', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+INSERT INTO ev_snap SELECT 's2', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') FROM system.events;
 
 ALTER TABLE t_named_same_0
     UPDATE _row_exists = 0 WHERE id IN (SELECT toUInt64(90000)),
@@ -259,7 +255,7 @@ ALTER TABLE t_named_same_1
     UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(10) AS x, toUInt64(20) AS y)),
     UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (SELECT tuple(toUInt64(1) AS x, toUInt64(2) AS y))
     SETTINGS mutations_sync = 2;
-INSERT INTO ev_snap SELECT 's3', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+INSERT INTO ev_snap SELECT 's3', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') FROM system.events;
 
 ALTER TABLE t_named_lit_0
     UPDATE _row_exists = 0 WHERE tuple(a, b) IN (tuple(toUInt64(10) AS x, toUInt64(20) AS y), tuple(toUInt64(99) AS x, toUInt64(99) AS y)),
@@ -269,13 +265,13 @@ ALTER TABLE t_named_lit_1
     UPDATE _row_exists = 0 WHERE tuple(a, b) IN (tuple(toUInt64(10) AS x, toUInt64(20) AS y), tuple(toUInt64(99) AS x, toUInt64(99) AS y)),
     UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (tuple(toUInt64(1) AS x, toUInt64(2) AS y), tuple(toUInt64(1) AS x, toUInt64(2) AS y))
     SETTINGS mutations_sync = 2;
-INSERT INTO ev_snap SELECT 's4', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+INSERT INTO ev_snap SELECT 's4', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') FROM system.events;
 
 ALTER TABLE t_named_lit_same_1
     UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (tuple(toUInt64(10) AS x, toUInt64(20) AS y), tuple(toUInt64(99) AS x, toUInt64(99) AS y)),
     UPDATE _row_exists = 0 WHERE tuple(a AS y, b AS x) IN (tuple(toUInt64(1) AS x, toUInt64(2) AS y), tuple(toUInt64(1) AS x, toUInt64(2) AS y))
     SETTINGS mutations_sync = 2;
-INSERT INTO ev_snap SELECT 's5', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches'), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') FROM system.events;
+INSERT INTO ev_snap SELECT 's5', sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') FROM system.events;
 
 SELECT 'named_tuple_parity',
     (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_cnt1_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (20, 10)],
@@ -293,8 +289,8 @@ SELECT 'named_tuple_events',
     (SELECT batches FROM ev_snap WHERE step = 's1') = (SELECT batches FROM ev_snap WHERE step = 's0'),
     (SELECT batches FROM ev_snap WHERE step = 's2') = (SELECT batches FROM ev_snap WHERE step = 's1'),
     (SELECT batches FROM ev_snap WHERE step = 's3') > (SELECT batches FROM ev_snap WHERE step = 's2'),
-    (SELECT prechecks FROM ev_snap WHERE step = 's4') = (SELECT prechecks FROM ev_snap WHERE step = 's3'),
-    (SELECT prechecks FROM ev_snap WHERE step = 's5') > (SELECT prechecks FROM ev_snap WHERE step = 's4');
+    (SELECT batches FROM ev_snap WHERE step = 's4') = (SELECT batches FROM ev_snap WHERE step = 's3'),
+    (SELECT batches FROM ev_snap WHERE step = 's5') > (SELECT batches FROM ev_snap WHERE step = 's4');
 SQL
 
 # The first command covers the part, so the precheck can short-circuit. During
@@ -317,46 +313,4 @@ for mode in 0 1; do
     fi
     [[ "$result" == *"Code: 341."*"Code: 48."*"CAST AS FixedString"* ]] || { echo "$result" >&2; exit 1; }
     echo "named_tuple_cast_error_${mode}"
-done
-
-# Each source has 80 keys, but their union has only 81. Checking only the final
-# Set would accept both tight limits. Admission must budget for all 160 keys
-# (including growth past the initial hash table's 128-key capacity).
-check_precheck_limits()
-{
-    local label=$1 rows=$2 bytes=$3
-    $CLICKHOUSE_LOCAL --max_rows_in_set "$rows" --max_bytes_in_set "$bytes" --multiquery <<SQL
-CREATE TABLE t (n UInt64) ENGINE = ${local_mt_engine} ORDER BY n
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
-         enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1;
-INSERT INTO t SELECT number FROM numbers(1, 82);
-ALTER TABLE t
-    UPDATE _row_exists = 0 WHERE n IN range(1, 81),
-    UPDATE _row_exists = 0 WHERE n IN range(2, 82)
-    SETTINGS mutations_sync = 2;
-SELECT '$label', (SELECT groupArray(n) FROM t), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') > 0
-FROM system.events;
-SQL
-}
-
-check_precheck_limits precheck_fits 160 65536
-check_precheck_limits precheck_rows 81 65536
-check_precheck_limits precheck_bytes 160 8192
-
-# Same total and same union. Only the second split requires materializing
-# more than one block in a single uninterruptible getKeyColumns call.
-for split in 40000 79998; do
-    $CLICKHOUSE_LOCAL --multiquery <<SQL
-CREATE TABLE t (n UInt64) ENGINE = ${local_mt_engine} ORDER BY n
-SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
-         enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1,
-         max_row_mask_typed_set_union_source_rows = 80000, max_row_mask_typed_set_union_source_key_bytes = 640000;
-INSERT INTO t VALUES (1), (80000);
-ALTER TABLE t
-    UPDATE _row_exists = 0 WHERE n IN range(0, ${split}),
-    UPDATE _row_exists = 0 WHERE n IN range(${split}, 80000)
-    SETTINGS mutations_sync = 2;
-SELECT 'precheck_split_${split}', (SELECT groupArray(n) FROM t), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') > 0
-FROM system.events;
-SQL
 done

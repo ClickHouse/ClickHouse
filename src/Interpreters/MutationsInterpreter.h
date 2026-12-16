@@ -51,10 +51,7 @@ IsStorageTouched isStorageTouchedByMutations(
     const std::vector<MutationCommand> & commands,
     ContextPtr context,
     std::function<void(const Progress & value)> check_operation_is_not_cancelled,
-    std::function<void()> on_exception,
-    bool unite_row_mask_sets = false,
-    UInt64 max_row_mask_set_union_source_rows = 0,
-    UInt64 max_row_mask_set_union_source_key_bytes = 0
+    std::function<void()> on_exception
 );
 
 /// Counts the rows deleted by each command, for a part whose rows are all deleted. A row is counted for the first command

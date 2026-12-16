@@ -83,7 +83,6 @@ namespace ProfileEvents
     extern const Event MutationExecuteMilliseconds;
     extern const Event MutationAllPartColumns;
     extern const Event MutationSomePartColumns;
-    extern const Event MutateTaskPrecheckMicroseconds;
     extern const Event MutateTaskProjectionsCalculationMicroseconds;
 }
 
@@ -5533,25 +5532,21 @@ bool MutateTask::prepare()
     }
 
     /// Inspect the original command stream before `splitAndModifyMutationCommands` strips metadata-only barriers.
-    const auto inspect_row_mask_commands = [](const MutationCommands & commands) -> std::pair<bool, bool>
+    const auto has_batchable_row_mask_updates = [](const MutationCommands & commands)
     {
-        bool all_row_mask_updates = true;
         size_t row_mask_updates = 0;
         for (const auto & command : commands)
         {
             const bool allowed_readonly = command.type == MutationCommand::MATERIALIZE_INDEX
                 || command.type == MutationCommand::MATERIALIZE_PROJECTION || command.type == MutationCommand::MATERIALIZE_STATISTICS;
             if (command.has_partition || (command.type != MutationCommand::UPDATE && !allowed_readonly))
-                return {false, false};
+                return false;
 
             const auto alter = command.ast();
             if ((command.type == MutationCommand::UPDATE && !alter) || (alter && (alter->partition || alter->partitions)))
-                return {false, false};
+                return false;
             if (command.type != MutationCommand::UPDATE)
-            {
-                all_row_mask_updates = false;
                 continue;
-            }
             const auto * assignment = (alter->update_assignments && alter->update_assignments->children.size() == 1)
                 ? alter->update_assignments->children[0]->as<ASTAssignment>()
                 : nullptr;
@@ -5560,35 +5555,28 @@ bool MutateTask::prepare()
                 && assigned_value && assigned_value->value == Field(UInt64(0)) && assigned_value->tryGetAlias().empty();
             if (is_row_mask_update)
                 ++row_mask_updates;
-            else
-                all_row_mask_updates = false;
         }
-        return {all_row_mask_updates && row_mask_updates >= 2, row_mask_updates >= 2};
+        return row_mask_updates >= 2;
     };
-    bool can_unite_row_mask_precheck = false;
-    bool can_unite_row_mask_stages = false;
-    if (can_optimize_row_mask && unite_row_mask_sets && !ctx->metadata_snapshot->getColumns().hasPhysical(RowExistsColumn::name)
-        && (commands_for_execution == &ctx->commands_for_part || within_row_mask_limits(*commands_for_execution)))
-    {
-        const auto [orig_precheck, orig_stages] = inspect_row_mask_commands(ctx->commands_for_part);
-        const auto [exec_precheck, exec_stages] = (commands_for_execution == &ctx->commands_for_part)
-            ? std::pair{orig_precheck, orig_stages}
-            : inspect_row_mask_commands(*commands_for_execution);
-        can_unite_row_mask_precheck = orig_precheck && exec_precheck;
-        can_unite_row_mask_stages = orig_stages && exec_stages;
-    }
+    const bool coalesced = commands_for_execution != &ctx->commands_for_part;
+    const bool can_unite_row_mask_stages = can_optimize_row_mask && unite_row_mask_sets
+        && !ctx->metadata_snapshot->getColumns().hasPhysical(RowExistsColumn::name)
+        && (!coalesced || within_row_mask_limits(*commands_for_execution))
+        && has_batchable_row_mask_updates(ctx->commands_for_part)
+        && (!coalesced || has_batchable_row_mask_updates(*commands_for_execution));
 
     const auto check_operation_is_not_cancelled = [&my_ctx = *ctx](const Progress &) { my_ctx.checkOperationIsNotCanceled(); };
     const auto cancel_mutate_entry = [&my_ctx = *ctx] { (*my_ctx.mutate_entry)->is_cancelled.store(true, std::memory_order_relaxed); };
 
-    IsStorageTouched is_storage_touched;
-    {
-        ProfileEventTimeIncrement<Microseconds> precheck_watch(ProfileEvents::MutateTaskPrecheckMicroseconds);
-        is_storage_touched = isStorageTouchedByMutations(
-            ctx->source_part, mutations_snapshot, ctx->metadata_snapshot, *commands_for_execution,
-            context_for_reading, check_operation_is_not_cancelled, cancel_mutate_entry,
-            can_unite_row_mask_precheck, max_set_union_source_rows, max_set_union_source_key_bytes);
-    }
+    auto is_storage_touched = isStorageTouchedByMutations(
+        ctx->source_part,
+        mutations_snapshot,
+        ctx->metadata_snapshot,
+        *commands_for_execution,
+        context_for_reading,
+        check_operation_is_not_cancelled,
+        cancel_mutate_entry
+    );
 
     ctx->changes_storage_type = ctx->source_part->getDataPartStorage().getType() != ctx->future_part->part_format.storage_type;
 
@@ -5737,7 +5725,7 @@ bool MutateTask::prepare()
             ctx->context);
     }
 
-    if (commands_for_execution != &ctx->commands_for_part)
+    if (coalesced)
     {
         ctx->for_interpreter.clear();
         MutationCommands unused_file_renames;

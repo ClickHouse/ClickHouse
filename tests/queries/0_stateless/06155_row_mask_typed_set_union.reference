@@ -1,17 +1,12 @@
 matrix_parity	1	1	1
-matrix_events	1	1	1	1
+matrix_events	1	1
 window_parity	1	1
 window_batches	1	1
 agg_multiblock_parity	1	1	1	1
 agg_multiblock_events	1	1	1	1
 guard_throw_skipped	1	1
-non_mask_update_events	1	1	1	1
+non_mask_update_events	1	1	1
 named_tuple_parity	1	1	1	1	1	1	1	1	1
 named_tuple_events	1	1	1	1	1
 named_tuple_cast_error_0
 named_tuple_cast_error_1
-precheck_fits	[82]	1
-precheck_rows	[82]	0
-precheck_bytes	[82]	0
-precheck_split_40000	[80000]	1
-precheck_split_79998	[80000]	0

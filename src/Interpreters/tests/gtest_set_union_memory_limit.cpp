@@ -130,18 +130,12 @@ TEST(SetMemoryLimit, AvailableMemoryAndTightHardLimitSkips)
         ASSERT_NE(united, nullptr);
         EXPECT_EQ(united->getTotalRowCount(), 2 * rows_per_source);
 
-        auto empty_u64 = std::make_shared<Set>(SizeLimits{}, 0, false);
-        empty_u64->setHeader(makeKeyHeader(u64));
-        EXPECT_TRUE(empty_u64->canGrowWithinLimits(64, 0, 0));
-        EXPECT_FALSE(empty_u64->canGrowWithinLimits(64, 1, 0));
-        auto empty_str = std::make_shared<Set>(SizeLimits{}, 0, false);
-        empty_str->setHeader(makeKeyHeader(make_intrusive<DataTypeString>()));
-        EXPECT_FALSE(empty_str->canGrowWithinLimits(16, 0, 0));
-        CurrentThread::flushUntrackedMemory();
-        tracker.setHardLimit(tracker.get() + 64 * 1024);
-        CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
-        EXPECT_TRUE(empty_u64->canGrowWithinLimits(16, 0, 0));
-        EXPECT_FALSE(empty_u64->canGrowWithinLimits(16, 0, 64 * 1024));
+        /// The inputs overlap completely, but the admission budget must cover both.
+        const std::array overlap{u64_sets[0], u64_sets[0]};
+        EXPECT_EQ(Set::tryUniteReadyFixedWidthSets(overlap, makeKeyHeader(u64), 2 * rows_per_source, 0, u64_sets[0]->getTotalByteCount()), nullptr);
+        auto deduplicated = Set::tryUniteReadyFixedWidthSets(overlap, makeKeyHeader(u64), 2 * rows_per_source, 0, 0);
+        ASSERT_NE(deduplicated, nullptr);
+        EXPECT_EQ(deduplicated->getTotalRowCount(), rows_per_source);
     });
 }
 
@@ -197,6 +191,7 @@ TEST(SetMemoryLimit, SpillCapableAndTypeSafetyChecks)
     EXPECT_TRUE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeDecimal<Decimal64>>(18, 2)));
     EXPECT_TRUE(Set::isDiscreteFixedWidthKeyType(bool_type));
     EXPECT_FALSE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeFloat64>()));
+    EXPECT_FALSE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeString>()));
     EXPECT_FALSE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeUInt512>()));
     EXPECT_FALSE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeFixedString>(33)));
     EXPECT_FALSE(Set::isDiscreteFixedWidthKeyType(make_intrusive<DataTypeNullable>(u64)));

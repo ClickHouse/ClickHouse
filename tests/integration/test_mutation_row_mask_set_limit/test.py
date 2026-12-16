@@ -391,13 +391,12 @@ def test_typed_set_union_respects_background_set_limit():
         """
         SYSTEM FLUSH LOGS part_log;
         SELECT count() >= 2,
-               sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']),
                sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches'])
         FROM system.part_log
         WHERE table_uuid = (SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't_typed_union_limit')
           AND event_type = 'MutatePart' AND error = 0
         """,
-        "1\t0\t0\n",
+        "1\t0\n",
     )
 
 

@@ -459,45 +459,6 @@ bool Set::sameExactKeyType(const DataTypePtr & lhs, const DataTypePtr & rhs)
     return lhs && rhs && lhs->equals(*rhs) && lhs->getName() == rhs->getName();
 }
 
-bool Set::canGrowWithinLimits(size_t additional_rows, size_t max_result_bytes, size_t extra_bytes) const
-{
-    std::shared_lock lock(rwlock);
-    if (!data || data->empty())
-        return false;
-
-    using Type = SetVariants::Type;
-    switch (data->type)
-    {
-        case Type::key8:
-        case Type::key16:
-        case Type::key32:
-        case Type::key64:
-        case Type::keys32:
-        case Type::keys64:
-        case Type::keys128:
-        case Type::keys256:
-        case Type::hashed:
-            break;
-        default:
-            return false;
-    }
-
-    const size_t growth_bytes = data->estimateGrowthMemory({}, 0, additional_rows);
-    if (auto available = getCurrentQueryAvailableMemoryForAllocation())
-    {
-        const size_t budget = *available / 2;
-        if (growth_bytes > budget || extra_bytes > budget - growth_bytes)
-            return false;
-    }
-    if (max_result_bytes)
-    {
-        const size_t initial_bytes = data->getTotalByteCount();
-        if (initial_bytes > max_result_bytes || growth_bytes > max_result_bytes - initial_bytes)
-            return false;
-    }
-    return true;
-}
-
 std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
     std::span<const std::shared_ptr<Set>> sets, const ColumnsWithTypeAndName & header,
     size_t max_rows, size_t max_result_rows, size_t max_result_bytes)
@@ -596,7 +557,13 @@ std::shared_ptr<Set> Set::tryUniteReadyFixedWidthSets(
     if (united->data->type != expected_type || united->key_sizes != expected_key_sizes)
         return {};
 
-    if (!united->canGrowWithinLimits(input_rows, max_result_bytes))
+    /// The destination is private and uses one of the fixed-width methods checked above.
+    /// Budget for all source keys before copying, even if the sets overlap.
+    const size_t growth_bytes = united->data->estimateGrowthMemory({}, 0, input_rows);
+    const size_t initial_bytes = united->data->getTotalByteCount();
+    if (max_result_bytes && (initial_bytes > max_result_bytes || growth_bytes > max_result_bytes - initial_bytes))
+        return {};
+    if (auto available = getCurrentQueryAvailableMemoryForAllocation(); available && growth_bytes > *available / 2)
         return {};
 
     const auto copy_keys = [&](auto member)
