@@ -178,11 +178,12 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
-/// Version 22 also adds version 1 of the `ReadFromTable` step, which carries the row-level filter of a plan built for
+/// Version 23 adds the `enable_amac_in_hash_join` plan setting. Older plans use ordinary hash join lookups.
+/// Version 23 also adds version 1 of the `ReadFromTable` step, which carries the row-level filter of a plan built for
 /// the query plan cache. A peer below it receives version 0, and a step with such a filter is not sent to it.
 ///
 /// Rules for this version:
-/// - Bump it once in every release, on master right after the previous release is cut: 26.12 is 22, the next release 23.
+/// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.
 ///   Every change of the release cycle uses that value. Whoever bumps it also updates the "Last bumped for release" line
 ///   below. A release branch never changes it, so the formats of a released version never change.
 /// - It is the version of everything an initiator and its stateless workers exchange: the plan, the task and the data of
@@ -206,8 +207,8 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// - The task carries `compatibility` set to the initiator's release, so a newer worker resets the setting defaults changed
 ///   after it. A change of behaviour needs a setting whose history record keeps the old value.
 ///
-/// Last bumped for release 26.12.
-static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 22;
+/// Last bumped for release 27.1.
+static constexpr auto DBMS_QUERY_PLAN_SERIALIZATION_VERSION = 23;
 /// The oldest query-plan serialization version that can be written or read. Below it, the step settings were
 /// encoded in a binary form that is not supported anymore. A plan is not serialized for such a peer, and a plan
 /// from such a peer is not deserialized. Raise it only when the releases that write a lower version are end of life,
@@ -319,7 +320,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_LI
 /// First global query-plan version that writes version 1 of `ReadFromTable`, which carries the row-level filter
 /// of a plan built for the query plan cache. Below it, a `ReadFromTable` step with a row-level filter is refused
 /// rather than sent without the filter.
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER = 22;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_FROM_TABLE_ROW_LEVEL_FILTER = 23;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_MIN_BYTES_BEFORE_EXTERNAL_GROUP_BY = 21;
 /// First query-plan serialization version that carries the `hash_join_layout` plan setting. Gates writing it in
 /// `JoinSettings::updatePlanSettings`.
@@ -339,6 +340,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 /// First query-plan serialization version that writes version 2 of `Join`, which carries the side of every input of its
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
@@ -486,6 +488,10 @@ static constexpr auto DBMS_MIN_REVISION_WITH_HTTP_HOST_AND_TLS_SNI_IN_CLIENT_INF
 /// Preserve empty strings in unlimited `groupConcat` states with a non-empty separator.
 static constexpr auto DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING = 54501;
 
+/// The interserver secret hash of a `Query` packet length-prefixes each of its fields, and the salt of the
+/// initiator starts with `INTERSERVER_SALT_MARKER_V3`.
+static constexpr auto DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V3 = 54502;
+
 /// Version of ClickHouse TCP protocol.
 ///
 /// Should be incremented manually on protocol changes.
@@ -493,7 +499,7 @@ static constexpr auto DBMS_MIN_REVISION_WITH_GROUP_CONCAT_EMPTY_STRING = 54501;
 /// NOTE: DBMS_TCP_PROTOCOL_VERSION has nothing common with VERSION_REVISION,
 /// later is just a number for server version (one number instead of commit SHA)
 /// for simplicity (sometimes it may be more convenient in some use cases).
-static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54501;
+static constexpr auto DBMS_TCP_PROTOCOL_VERSION = 54502;
 
 /// The `Native` revision of exchange data, its temporary files and runtime filter sets in a distributed plan. Fixed, so a bump of
 /// `DBMS_TCP_PROTOCOL_VERSION` does not change them. Before raising it, see the rules above
