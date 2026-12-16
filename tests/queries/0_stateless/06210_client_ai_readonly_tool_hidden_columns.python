@@ -281,6 +281,11 @@ def verdict(answer):
     # The content of a tool message is the JSON the tool returned.
     result = json.loads(answer)
     if result.get("success"):
+        # The tool also succeeds when the server rejects the query, and then reports an `Error:` line
+        # (for example, an unknown table when a temporary table could not be created).
+        text = str(result.get("result", ""))
+        if "\nError: " in text:
+            return "QUERY FAILED " + text[text.index("\nError: ") + 1 :].splitlines()[0][:200]
         return "OK"
     error = str(result.get("error", answer))
     for reason, marker in REASONS:
