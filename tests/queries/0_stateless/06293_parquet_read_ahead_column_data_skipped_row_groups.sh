@@ -3,12 +3,11 @@
 # Tag no-fasttest: starts a python3 HTTP server and reads Parquet over the url() table function.
 
 # Read-ahead of Parquet column data (ReadManager::readAheadColumnData) runs only on a remote
-# filesystem, so the file is read over url(). Two of its paths are driven: a row group that PREWHERE
-# fully matches reads no column at the filter step (input_format_parquet_skip_prewhere_for_matching_
-# row_groups in docs/en/operations/settings/settings-formats.md), so read-ahead finds nothing to
-# prefetch for it; and a row group whose requests do not continue the current run of adjacent
-# requests starts its own read instead of extending the run. How the reader groups its reads must
-# not change the result: both runs below print the same sum, which the data definition also gives.
+# filesystem, hence url(). Two of its paths are driven: a row group that PREWHERE fully matches
+# reads no column at the filter step (input_format_parquet_skip_prewhere_for_matching_row_groups in
+# docs/en/operations/settings/settings-formats.md), so read-ahead finds nothing to prefetch for it;
+# and a row group whose requests do not continue the current run of adjacent requests starts its own
+# read. Grouping must not change the result: both runs print the same sum, as does the data.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -105,9 +104,10 @@ READ_SETTINGS="
     input_format_parquet_enable_row_group_prefetch = 1,
     input_format_parquet_memory_high_watermark = 4294967296,
     remote_read_min_bytes_for_seek = 4194304, use_page_cache_for_object_storage = 0,
-    remote_filesystem_read_method = 'threadpool'"
+    remote_filesystem_read_method = 'threadpool', parallel_replicas_for_cluster_engines = 0"
 
 # One parsing thread and a low memory watermark leave a free read-ahead slot after admission.
+# parallel_replicas_for_cluster_engines = 0: the cluster wrapper of url() does not accept PREWHERE.
 echo -n 'read ahead '
 ${CLICKHOUSE_CLIENT} --query "
     SELECT sum(v) FROM url('http://127.0.0.1:${HTTP_PORT}/data.parquet', Parquet) PREWHERE p < 20000
