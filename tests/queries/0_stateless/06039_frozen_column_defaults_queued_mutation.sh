@@ -110,6 +110,8 @@ wait_for_all_mutations "t_frozen_q2"
 wait_for_all_mutations "t_frozen_q3"
 
 $CLICKHOUSE_CLIENT --query "
+    -- The new part of q2 is not merged with the mutated one, so the parts below are both counted.
+    SYSTEM STOP MERGES t_frozen_q2;
     INSERT INTO t_frozen_q1 (x) VALUES (2);
     INSERT INTO t_frozen_q2 (x) VALUES (2);
     INSERT INTO t_frozen_q3 (x) VALUES (2);

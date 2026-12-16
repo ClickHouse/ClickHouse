@@ -19,18 +19,20 @@ $CLICKHOUSE_CLIENT --query "
     DROP TABLE IF EXISTS t_frozen_p2 SYNC;
 "
 
-# With `max_replicated_mutations_in_queue = 0`, mutations are not assigned while merges are.
+# With `max_replicated_mutations_in_queue = 0`, mutations are not assigned while merges are. With
+# `max_bytes_to_merge_at_max_space_in_pool = 0`, no merge is assigned in the background, only by `OPTIMIZE ... FINAL`,
+# so the parts counted below are not merged behind the back of the test.
 $CLICKHOUSE_CLIENT --query "
     SELECT '-- The mutation is not executed';
 
     CREATE TABLE t_frozen_p1 (p UInt8, x UInt8)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_p', 'r1') PARTITION BY p ORDER BY x
     SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 0,
-        merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
+        max_bytes_to_merge_at_max_space_in_pool = 0, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
     CREATE TABLE t_frozen_p2 (p UInt8, x UInt8)
     ENGINE = ReplicatedMergeTree('/clickhouse/tables/{database}/t_frozen_p', 'r2') PARTITION BY p ORDER BY x
     SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, max_replicated_mutations_in_queue = 0,
-        merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
+        max_bytes_to_merge_at_max_space_in_pool = 0, merge_selecting_sleep_ms = 100, max_merge_selecting_sleep_ms = 200;
 
     INSERT INTO t_frozen_p1 VALUES (0, 1);
     INSERT INTO t_frozen_p1 VALUES (0, 2);
