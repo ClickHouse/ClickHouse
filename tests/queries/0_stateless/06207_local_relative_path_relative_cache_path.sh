@@ -4,7 +4,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A filesystem cache with a relative `path` in clickhouse-local started with a relative `--path`.
+# clickhouse-local with a relative `--path` and a filesystem cache with a relative `path` failed with LOGICAL_ERROR.
 
 WORK_DIR="${CLICKHOUSE_TMP}/${CLICKHOUSE_TEST_UNIQUE_NAME}"
 rm -rf "${WORK_DIR}"
