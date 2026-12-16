@@ -1,0 +1,30 @@
+CSV number
+19600	195997200	587991600
+19600	195997200	587991600
+CSV date_frequent
+18000	179986000	337702000
+18000	179986000	337702000
+CSV date_rare
+19990	199899930	375047310
+19990	199899930	375047310
+TSV number
+19600	195997200	587991600
+19600	195997200	587991600
+TSV date_frequent
+18000	179986000	337702000
+18000	179986000	337702000
+TSV date_rare
+19990	199899930	375047310
+19990	199899930	375047310
+CSV_date_frequent_0	no rows in batches
+CSV_date_frequent_1	few rows in batches
+CSV_date_rare_0	no rows in batches
+CSV_date_rare_1	most rows in batches
+CSV_number_0	no rows in batches
+CSV_number_1	most rows in batches
+TSV_date_frequent_0	no rows in batches
+TSV_date_frequent_1	few rows in batches
+TSV_date_rare_0	no rows in batches
+TSV_date_rare_1	most rows in batches
+TSV_number_0	no rows in batches
+TSV_number_1	most rows in batches

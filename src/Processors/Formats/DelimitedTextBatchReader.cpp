@@ -54,7 +54,13 @@ constexpr size_t TARGET_FIELDS_IN_BATCH = 4096;
 constexpr size_t MIN_ROWS_IN_BATCH = 8;
 constexpr size_t MAX_ROWS_IN_BATCH = 1024;
 
-constexpr size_t MAX_ROWS_TO_READ_ONE_BY_ONE = 256;
+/// The most rows that are read one by one between two attempts to read a batch, see `next_rows_to_read_one_by_one`.
+constexpr size_t MAX_ROWS_TO_READ_ONE_BY_ONE = 1024;
+
+/// An exception of the reader of a field costs as much as the conversion of hundreds of fields, and the row is then read
+/// by the reader of rows, which throws it once more. The batches have paid for such an exception if they have read
+/// this number of fields since the previous one.
+constexpr size_t MIN_FIELDS_BETWEEN_EXCEPTIONS = 512;
 
 constexpr size_t MIN_LINE_FEEDS_FOR_READER = 3;
 
@@ -432,6 +438,7 @@ DelimitedTextBatchReader::DelimitedTextBatchReader(
     }
 
     batch_rows = std::clamp(TARGET_FIELDS_IN_BATCH / std::max<size_t>(file_columns.size(), 1), MIN_ROWS_IN_BATCH, MAX_ROWS_IN_BATCH);
+    next_batch_rows = batch_rows;
 }
 
 bool DelimitedTextBatchReader::hasRowsForBatches(ReadBuffer & in)
@@ -454,10 +461,10 @@ bool DelimitedTextBatchReader::hasRowsForBatches(ReadBuffer & in)
     return true;
 }
 
-size_t DelimitedTextBatchReader::rowsToReadOneByOne()
+size_t DelimitedTextBatchReader::rowsToReadOneByOne(size_t & next_rows)
 {
-    const size_t res = next_rows_to_read_one_by_one;
-    next_rows_to_read_one_by_one = std::min(next_rows_to_read_one_by_one * 2, MAX_ROWS_TO_READ_ONE_BY_ONE);
+    const size_t res = next_rows;
+    next_rows = std::min(next_rows * 2, MAX_ROWS_TO_READ_ONE_BY_ONE);
     return res;
 }
 
@@ -503,6 +510,7 @@ bool DelimitedTextBatchReader::readGeneric(IColumn & column, const FileColumn & 
         /// see the comment of the class.
         if (isMemoryException(e))
             throw;
+        field_reader_threw = true;
     }
 
     if (!ok)
@@ -858,6 +866,7 @@ size_t DelimitedTextBatchReader::checkSkippedColumn(const Fields & fields, size_
         {
             if (isMemoryException(e))
                 throw;
+            field_reader_threw = true;
         }
 
         if (!ok)
@@ -890,7 +899,7 @@ DelimitedTextBatchReader::Result DelimitedTextBatchReader::read(
     const char * end = buffer_end - BUFFER_SLACK;
 
     const size_t num_file_columns = file_columns.size();
-    max_rows = std::min(max_rows, batch_rows);
+    max_rows = std::min(max_rows, next_batch_rows);
 
     size_t rows = 0;
     switch (settings.format)
@@ -911,12 +920,13 @@ DelimitedTextBatchReader::Result DelimitedTextBatchReader::read(
     /// The index of the following rows was built in vain, so it is not built for every one of such rows.
     if (!rows)
     {
-        result.rows_to_read_one_by_one = rowsToReadOneByOne();
+        result.rows_to_read_one_by_one = rowsToReadOneByOne(next_rows_to_read_one_by_one);
         return result;
     }
 
     batch_begin = begin;
     field_buffer.reset();
+    field_reader_threw = false;
     missing.clear();
     collect_missing = missing_values != nullptr;
 
@@ -975,6 +985,13 @@ DelimitedTextBatchReader::Result DelimitedTextBatchReader::read(
             rows_read = checkSkippedColumn(fields, rows_read);
     }
 
+    /// A batch was worth trying if it has read enough rows, or all the rows it was asked for. A batch of a few rows
+    /// before a row that cannot be in a batch is not: if every batch is like that, most of the rows are read one by one.
+    if (rows_read >= MIN_ROWS_IN_BATCH || rows_read == max_rows)
+        next_rows_to_read_one_by_one = 1;
+
+    fields_since_exception += rows_read * num_file_columns;
+
     if (rows_read < rows)
     {
         /// The columns before the one with the field that ended the batch have more values.
@@ -987,10 +1004,22 @@ DelimitedTextBatchReader::Result DelimitedTextBatchReader::read(
                 column.popBack(column.size() - (rows_before + rows_read));
         }
 
-        result.rows_to_read_one_by_one = rowsToReadOneByOne();
+        if (field_reader_threw)
+        {
+            /// The same for the exceptions: if the batches do not read enough between them, most of the rows
+            /// are read one by one, so that most of the exceptions are thrown once, by the reader of rows.
+            if (fields_since_exception >= MIN_FIELDS_BETWEEN_EXCEPTIONS)
+                next_rows_to_read_one_by_one_after_exception = 1;
+            fields_since_exception = 0;
+            result.rows_to_read_one_by_one = rowsToReadOneByOne(next_rows_to_read_one_by_one_after_exception);
+        }
+        else
+            result.rows_to_read_one_by_one = rowsToReadOneByOne(next_rows_to_read_one_by_one);
+
+        next_batch_rows = std::max(rows_read, MIN_ROWS_IN_BATCH);
     }
     else
-        next_rows_to_read_one_by_one = 1;
+        next_batch_rows = std::min(next_batch_rows * 2, batch_rows);
 
     if (!rows_read)
         return result;

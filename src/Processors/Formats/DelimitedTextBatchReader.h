@@ -49,6 +49,9 @@ inline bool isCRAtEndOfRow(ReadBuffer & in)
   *   column by column, so the exception found first is not necessarily the one of the first row that has one,
   *   and it cannot be thrown from here: the rows before it would be lost, and with the settings that allow
   *   to skip the rows with errors another row would be skipped.
+  *   An exception is thrown twice then, here and by the usual way. If such rows are skipped and are frequent,
+  *   the batches between them do not pay for that, and most of the rows are read in the usual way,
+  *   see `next_rows_to_read_one_by_one_after_exception`.
   */
 class DelimitedTextBatchReader
 {
@@ -191,7 +194,8 @@ private:
     [[nodiscard]] bool isNull(const char * begin, const char * end) const;
     ReadBuffer & getFieldBuffer(const char * pos);
     void addMissing(const FileColumn & file_column, size_t row);
-    [[nodiscard]] size_t rowsToReadOneByOne();
+    /// Returns `next_rows` and doubles it, up to a limit.
+    [[nodiscard]] static size_t rowsToReadOneByOne(size_t & next_rows);
 
     const Settings settings;
     const std::unique_ptr<FieldReader> field_reader;
@@ -215,6 +219,9 @@ private:
     const char * batch_begin = nullptr;
     const char * buffer_end = nullptr;
 
+    /// The reader of a field has thrown an exception in the current batch: the batch ends before the row of that field.
+    bool field_reader_threw = false;
+
     /// The values replaced with defaults in the current batch: the index of the column in the header and the row of the batch.
     PODArray<std::pair<UInt32, UInt32>> missing;
     bool collect_missing = false;
@@ -222,7 +229,20 @@ private:
     /// After a batch that ended before the requested number of rows because of the text, the next batch is tried
     /// only after this number of rows, to bound the work lost on the index and on the fields that are converted
     /// before a batch ends, if most of the batches end like that. The caller counts the rows.
+    /// It is doubled every time, and it is one again after a batch that was worth trying, see `read`.
     size_t next_rows_to_read_one_by_one = 1;
+
+    /// The same after a batch that ended at an exception of the reader of a field: the row is read again by the reader
+    /// of rows, which throws the exception once more. It is one again when the batches have read enough fields between
+    /// two such exceptions to pay for one, so that frequent exceptions are thrown once, and rare ones do not stop the batches.
+    size_t next_rows_to_read_one_by_one_after_exception = 1;
+    size_t fields_since_exception = 0;
+
+    /// The number of rows of the next batch, at most `batch_rows`. After a batch that ended at a value that could
+    /// not be converted, it is the number of rows that the batch has read, and every batch that did not end like
+    /// that doubles it. So, if such values are frequent, the index is not built, and the columns before such a value
+    /// are not converted, for many more rows than a batch reads.
+    size_t next_batch_rows = 0;
 };
 
 }
