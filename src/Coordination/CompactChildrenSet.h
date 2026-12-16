@@ -5,11 +5,28 @@
 
 #include <cstddef>
 #include <string_view>
+#include <type_traits>
 
 namespace DB
 {
 
-using ChildrenSet = absl::flat_hash_set<std::string_view, StringViewHash>;
+/// `CRC32Hash` returns only 32 bits for names shorter than 8 bytes, but abseil takes the control byte
+/// from the top 7 bits. Copy the lower half to the upper half, as `CRC32Hash` does for longer names.
+struct ChildNameHash
+{
+    size_t operator()(std::string_view name) const
+    {
+        size_t hash = StringViewHash{}(name);
+        if constexpr (std::is_base_of_v<CRC32Hash, StringViewHash>)
+        {
+            if (name.size() < 8)
+                hash |= hash << 32;
+        }
+        return hash;
+    }
+};
+
+using ChildrenSet = absl::flat_hash_set<std::string_view, ChildNameHash>;
 
 /// A compact representation of a set of children for Keeper nodes.
 /// Uses a tagged-pointer scheme to avoid the 32-byte overhead of
