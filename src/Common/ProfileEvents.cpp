@@ -1,6 +1,7 @@
 #include <Common/ProfileEvents.h>
 #include <Common/ProfileEventsStorage.h>
 #include <Common/CacheLine.h>
+#include <Common/PackedStrings.h>
 #include <Common/PerCPU.h>
 
 #include <array>
@@ -2230,26 +2231,41 @@ extern const size_t per_cpu_stride_bytes = per_cpu_stride * sizeof(Count);
 static_assert(std::is_trivially_default_constructible_v<Count>);
 alignas(DB::CH_CACHE_LINE_SIZE) Count global_counters_storage[PerCPU::MAX_CPUS * per_cpu_stride];
 
-static const std::array<std::string_view, END> names =
-{
-#define M(NAME, DOCUMENTATION, VALUE_TYPE) #NAME,
+#pragma clang diagnostic push
+#pragma clang diagnostic ignored "-Woverlength-strings"
+
+static constexpr char names_data[] =
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) #NAME "\0"
     APPLY_FOR_EVENTS(M)
 #undef M
-};
+    "";
 
-const std::string_view & getName(Event event)
+static constexpr PackedStrings<END> names{names_data, {
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) sizeof(#NAME),
+    APPLY_FOR_EVENTS(M)
+#undef M
+}};
+
+static constexpr char docs_data[] =
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) DOCUMENTATION "\0"
+    APPLY_FOR_EVENTS(M)
+#undef M
+    "";
+
+static constexpr PackedStrings<END> docs{docs_data, {
+#define M(NAME, DOCUMENTATION, VALUE_TYPE) sizeof(DOCUMENTATION),
+    APPLY_FOR_EVENTS(M)
+#undef M
+}};
+
+#pragma clang diagnostic pop
+
+std::string_view getName(Event event)
 {
     return names[event];
 }
 
-static const std::array<std::string_view, END> docs =
-{
-#define M(NAME, DOCUMENTATION, VALUE_TYPE) DOCUMENTATION,
-    APPLY_FOR_EVENTS(M)
-#undef M
-};
-
-const std::string_view & getDocumentation(Event event)
+std::string_view getDocumentation(Event event)
 {
     return docs[event];
 }
