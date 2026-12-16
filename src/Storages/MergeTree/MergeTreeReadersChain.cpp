@@ -823,23 +823,44 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
         if (has_missing_key_columns)
         {
             /// `readPatches` runs before `executeActionsBeforePrewhere`, so the defaults are evaluated over a converted copy.
-            /// It is not converted when the first step skips conversions or a patch is applied before them.
+            /// As there, a column stays unconverted if the first step skips its conversion or a patch is applied to it first.
             auto & first_reader = range_readers.front();
             const auto * first_step = first_reader.getPrewhereInfo();
-            bool convert = (!first_step || first_step->perform_alter_conversions)
-                && std::ranges::none_of(
-                    patch_readers, [](const auto & patch_reader) { return !patch_reader->getPatchPart().perform_alter_conversions; });
+
+            NameSet patched_before_conversions;
+            for (const auto & columns_for_patch : getColumnsForPatches(result_header, read_result.columns))
+            {
+                for (const auto & column_for_patch : columns_for_patch)
+                {
+                    if (column_for_patch.order == ColumnForPatch::Order::BeforeConversions)
+                        patched_before_conversions.insert(column_for_patch.column_name);
+                }
+            }
 
             auto columns_with_defaults = read_result.columns;
+            Columns saved(columns_with_defaults.size());
             NameSet unconverted_columns;
-            if (convert)
+            size_t column_pos = 0;
+            for (const auto & column : first_reader.getReader()->getColumns())
             {
-                first_reader.getReader()->performRequiredConversions(columns_with_defaults);
+                const auto name_in_storage = column.getNameInStorage();
+                bool skipped_by_step = first_step && !first_step->perform_alter_conversions
+                    && first_step->columns_overwritten_by_chain.contains(name_in_storage)
+                    && !columns_consumed_by_chain_actions.contains(name_in_storage);
+                if (skipped_by_step || patched_before_conversions.contains(result_header.getByPosition(column_pos).name))
+                {
+                    unconverted_columns.insert(name_in_storage);
+                    saved[column_pos] = columns_with_defaults[column_pos];
+                    columns_with_defaults[column_pos] = nullptr;
+                }
+                ++column_pos;
             }
-            else
+
+            first_reader.getReader()->performRequiredConversions(columns_with_defaults);
+            for (size_t saved_pos = 0; saved_pos < saved.size(); ++saved_pos)
             {
-                for (const auto & column : first_reader.getReader()->getColumns())
-                    unconverted_columns.insert(column.getNameInStorage());
+                if (saved[saved_pos])
+                    columns_with_defaults[saved_pos] = std::move(saved[saved_pos]);
             }
 
             evaluateMissingDefaults(

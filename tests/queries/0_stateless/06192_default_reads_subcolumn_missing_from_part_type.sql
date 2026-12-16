@@ -11,6 +11,8 @@ DROP TABLE IF EXISTS t_marker;
 DROP TABLE IF EXISTS t_on_fly;
 DROP TABLE IF EXISTS t_on_fly_rename;
 DROP TABLE IF EXISTS t_patch_key;
+DROP TABLE IF EXISTS t_patch_key_alter;
+DROP TABLE IF EXISTS t_patch_key_on_fly;
 
 -- A Tuple element added by a MODIFY COLUMN whose mutation has not run yet.
 CREATE TABLE t_pending_compact (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 10000000000;
@@ -121,6 +123,33 @@ UPDATE t_patch_key SET v = 'bar' WHERE id = 1 SETTINGS enable_lightweight_update
 SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_patch_key' AND active AND name LIKE 'patch-%';
 SELECT id, e, v FROM t_patch_key ORDER BY id SETTINGS apply_patch_parts = 1;
 
+-- The same when the patch predates a pending ALTER: the patched column is converted after the patch, the others before.
+CREATE TABLE t_patch_key_alter (id UInt64, tp Tuple(p UInt64), v String) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+INSERT INTO t_patch_key_alter VALUES (1, (4), 'x'), (2, (5), '7');
+SYSTEM STOP MERGES t_patch_key_alter;
+ALTER TABLE t_patch_key_alter MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_patch_key_alter ADD COLUMN e UInt64, MODIFY ORDER BY (id, e);
+ALTER TABLE t_patch_key_alter MODIFY COLUMN e UInt64 DEFAULT tp.r + 10;
+UPDATE t_patch_key_alter SET v = '100' WHERE id = 1 SETTINGS enable_lightweight_update = 1;
+ALTER TABLE t_patch_key_alter MODIFY COLUMN v UInt64 SETTINGS mutations_sync = 0, alter_sync = 0;
+SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_patch_key_alter' AND NOT is_done;
+SELECT id, e, v FROM t_patch_key_alter ORDER BY id SETTINGS apply_patch_parts = 1;
+
+-- The same with a pending on-fly UPDATE of another column before the ALTER.
+CREATE TABLE t_patch_key_on_fly (id UInt64, tp Tuple(p UInt64), v String, y UInt8) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+INSERT INTO t_patch_key_on_fly VALUES (1, (4), 'foo', 0), (2, (5), 'foo', 0);
+SYSTEM STOP MERGES t_patch_key_on_fly;
+ALTER TABLE t_patch_key_on_fly MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_patch_key_on_fly ADD COLUMN e UInt64, MODIFY ORDER BY (id, e);
+ALTER TABLE t_patch_key_on_fly MODIFY COLUMN e UInt64 DEFAULT tp.r + 10;
+ALTER TABLE t_patch_key_on_fly UPDATE v = 'baz' WHERE id = 2 SETTINGS mutations_sync = 0;
+ALTER TABLE t_patch_key_on_fly MODIFY COLUMN y Nullable(UInt8) SETTINGS mutations_sync = 0, alter_sync = 0;
+UPDATE t_patch_key_on_fly SET v = 'bar' WHERE id = 1 SETTINGS enable_lightweight_update = 1;
+SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_patch_key_on_fly' AND active AND name LIKE 'patch-%';
+SELECT id, e, v FROM t_patch_key_on_fly ORDER BY id SETTINGS apply_patch_parts = 1, apply_mutations_on_fly = 1;
+
 DROP TABLE t_pending_compact;
 DROP TABLE t_pending_wide;
 DROP TABLE t_metadata_only;
@@ -130,6 +159,8 @@ DROP TABLE t_marker;
 DROP TABLE t_on_fly;
 DROP TABLE t_on_fly_rename;
 DROP TABLE t_patch_key;
+DROP TABLE t_patch_key_alter;
+DROP TABLE t_patch_key_on_fly;
 
 -- A part whose `a.x` lacks `y`, next to a `JSON` column `a` with the typed path `x.y` (the full `ATTACH` emulates an older version).
 SET allow_deprecated_database_ordinary = 1;
