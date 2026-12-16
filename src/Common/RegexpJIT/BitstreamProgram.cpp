@@ -30,6 +30,14 @@ constexpr size_t MAX_STEP_ALTERNATIVES = 4;
 /// Bounds the pieces of the alternatives of an alternation, which repeat the common starts that RE2 groups.
 constexpr size_t MAX_PIECES = 4 * MAX_OPS;
 
+#if defined(__aarch64__)
+/// NEON compares 16 bytes at a time and has no `movemask`: a class at a shift is moved, not compared again.
+constexpr bool MOVE_SHIFTED_CLASSES = true;
+#else
+/// x86 compares the bytes at a shift right from memory.
+constexpr bool MOVE_SHIFTED_CLASSES = false;
+#endif
+
 constexpr uint32_t MAX_CODE_POINT = 0x10FFFF;
 
 /// The UTF-8 encodings of a range of code points, as a sequence of byte ranges.
@@ -292,6 +300,8 @@ public:
     {
         if (shift && (set.count() == 0 || set.count() == 256))
             return cls(set);
+        if (shift && MOVE_SHIFTED_CLASSES)
+            return advance(cls(set), /* carry_init */ false, shift);
         auto [it, inserted] = class_ids.try_emplace({set.bitmap, shift}, 0);
         if (inserted)
         {
