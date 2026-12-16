@@ -64,6 +64,7 @@ namespace DB
 
 namespace Setting
 {
+    extern const SettingsBool prefer_column_name_to_alias;
 }
 
 namespace ErrorCodes
@@ -93,13 +94,13 @@ bool hasDeclaredSubcolumn(const DataTypePtr & type, std::string_view subcolumn_n
 
 /// Finds the column of the table that owns the subcolumn `name`, and the name of the subcolumn inside it.
 /// Several columns may own a subcolumn with the same full name, e.g. `x.n.v` is a subcolumn of both
-/// `x Tuple(n Tuple(v UInt8))` and `` `x.n` Tuple(v UInt8) ``. A subcolumn that the type of a column declares takes
-/// precedence over one that a column resolves dynamically, as in `ColumnsDescription::tryGetColumn`: next to a `JSON`
+/// `x Tuple(n Tuple(v UInt8))` and `` `x.n` Tuple(v UInt8) ``. The owner is the one that `ColumnsDescription::tryGetColumn`
+/// finds, i.e. the column that a `SELECT` from the table reads (the first of them in the table). A subcolumn that the
+/// type of a column declares takes precedence over one that a column resolves dynamically, as there: next to a `JSON`
 /// column `a` and a `Tuple` column `a.x`, `a.x.y` is the element `y` of `a.x`, not the path `x.y` of `a`. Among the
-/// columns of the same kind, the owner is the shortest prefix that names a column with such a subcolumn, as the
-/// analyzer chooses it (see `TableExpressionData::tryGetSubcolumnInfo`). The choice must not depend on the set of
-/// columns in the block or on the order of the columns in the table, otherwise the same default expression would
-/// read different columns for different inserts.
+/// dynamic ones, the owner is the shortest prefix that names a column with such a subcolumn. The choice must not depend
+/// on the set of columns in the block, otherwise the same default expression would read different columns for
+/// different inserts.
 /// An `ALIAS` column owns its subcolumns as well: it is never in the block, and it is computed by its expression as
 /// any other missing column. So does an `EPHEMERAL` column, which is an input of the default expressions.
 /// A default expression cannot depend on the column it defines, so the defined column (`defined_column`, if not empty)
@@ -109,6 +110,11 @@ bool hasDeclaredSubcolumn(const DataTypePtr & type, std::string_view subcolumn_n
 std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(
     const ColumnsDescription & columns, const String & name, const String & defined_column)
 {
+    if (auto subcolumn = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(), name);
+        subcolumn && subcolumn->isSubcolumn() && subcolumn->getNameInStorage() != defined_column)
+        return std::pair{subcolumn->getNameInStorage(), subcolumn->getSubcolumnName()};
+
+    /// The subcolumn is not declared, or the column that declares it first is the defined column.
     std::optional<std::pair<String, String>> defined_column_owner;
     for (bool declared_only : {true, false})
     {
@@ -137,10 +143,31 @@ std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(
 namespace
 {
 
+/// Whether more than one column of the table, other than `defined_column`, owns the subcolumn `name`
+/// (see `tryGetColumnOwningSubcolumn`): e.g. `x.n.v` is owned by both `x Tuple(n Tuple(v UInt8))` and
+/// `` `x.n` Tuple(v UInt8) ``.
+bool isSubcolumnOwnedBySeveralColumns(const ColumnsDescription & columns, const String & name, const String & defined_column)
+{
+    size_t owners = 0;
+    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        if (!defined_column.empty() && column_name == defined_column)
+            continue;
+
+        auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), String(column_name));
+        if (column && column->type->tryGetSubcolumnType(subcolumn_name) && ++owners > 1)
+            return true;
+    }
+    return false;
+}
+
 /// Names bound in a default expression itself, which shadow the columns of the table:
-/// aliases of expressions (visible in the whole expression) and parameters of lambdas (visible in their bodies).
+/// aliases of expressions (visible in the whole expression, or in the body of the lambda they are in)
+/// and parameters of lambdas (visible in their bodies).
 using BoundNames = std::unordered_set<String>;
 
+/// Collects the aliases of the expressions of `ast` outside of the lambdas in it: the aliases in the body of a lambda
+/// are visible only in that lambda (see `collectLambdaBodyAliases`). The alias of a lambda itself is collected.
 void collectExpressionAliases(const ASTPtr & ast, BoundNames & aliases)
 {
     /// A subquery has its own scope.
@@ -153,6 +180,10 @@ void collectExpressionAliases(const ASTPtr & ast, BoundNames & aliases)
         if (!alias.empty())
             aliases.insert(std::move(alias));
     }
+
+    if (const auto * function = ast->as<ASTFunction>();
+        function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2)
+        return;
 
     for (const auto & child : ast->children)
         collectExpressionAliases(child, aliases);
@@ -211,11 +242,13 @@ void forEachUnboundIdentifier(ASTPtr & ast, const BoundNames & bound_names, Call
     {
         if (const auto * parameters = tryGetLambdaParameters(*function))
         {
-            /// Do not visit the declarations of the parameters, and let them shadow the columns in the body.
+            /// Do not visit the declarations of the parameters, and let them and the aliases in the body
+            /// shadow the columns in the body.
             BoundNames body_bound_names = bound_names;
             for (const auto & parameter : *parameters)
                 if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
                     body_bound_names.insert(parameter_identifier->name());
+            collectExpressionAliases(function->arguments->children[1], body_bound_names);
 
             forEachUnboundIdentifier(function->arguments->children[1], body_bound_names, callback);
             return;
@@ -640,7 +673,10 @@ void replaceIdentifierWithSubcolumnExtraction(
 /// Replace the references `name` to a subcolumn in a default expression with `getSubcolumn(column_name, 'subcolumn_name')`,
 /// keeping the bindings of the other identifiers and function calls, see `replaceIdentifierWithSubcolumnExtraction`.
 /// Returns false if the expression has an alias `name`: the identifiers refer to it then, and nothing is replaced.
-bool replaceReferencesToSubcolumn(ASTPtr & expression, const String & name, const String & column_name, const String & subcolumn_name)
+/// `prefer_column_name_to_alias` is the setting of the same name: with it, an identifier outside of the lambdas
+/// refers to a column of the table rather than to an alias of the expression with the same name.
+bool replaceReferencesToSubcolumn(
+    ASTPtr & expression, const String & name, const String & column_name, const String & subcolumn_name, bool prefer_column_name_to_alias)
 {
     /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
     /// also in the bodies of the lambdas that do not bind the name themselves, so the identifiers refer to it.
@@ -652,7 +688,9 @@ bool replaceReferencesToSubcolumn(ASTPtr & expression, const String & name, cons
     /// The identifier `column_name` that the replacement brings must refer to the column: an alias with this name
     /// outside of the lambdas (`` tupleElement((tuple(7) AS a), 1) + `a.x` ``) would capture it, so it is renamed.
     /// The lambdas that bind the name are handled by `replaceIdentifierWithSubcolumnExtraction`.
-    if (expression_aliases.contains(column_name) && hasFreeReference(expression, name, {}))
+    /// With `prefer_column_name_to_alias`, the identifier `column_name` refers to the column anyway, and so do the other
+    /// identifiers `column_name` of the expression, which must not be renamed to refer to the alias.
+    if (!prefer_column_name_to_alias && expression_aliases.contains(column_name) && hasFreeReference(expression, name, {}))
     {
         NameSet callable_aliases;
         collectLambdaBodyLambdaAliases(expression, callable_aliases);
@@ -705,7 +743,7 @@ bool replaceReferencesToSubcolumn(ASTPtr & expression, const String & name, cons
 /// is renamed, so that it does not capture the column (see `replaceReferencesToSubcolumn`).
 /// `defined_column` is the column whose default expression it is: it does not own the references (see `tryGetColumnOwningSubcolumn`).
 void replaceReferencesToSubcolumnsOfMissingColumns(
-    ASTPtr & ast, const Block & block, const ColumnsDescription & columns, const String & defined_column)
+    ASTPtr & ast, const Block & block, const ColumnsDescription & columns, const String & defined_column, bool prefer_column_name_to_alias)
 {
     /// The references to replace: the name of the subcolumn, the owning column and the name of the subcolumn in it.
     MapWithMemoryTracking<String, std::pair<String, String>> references;
@@ -721,15 +759,18 @@ void replaceReferencesToSubcolumnsOfMissingColumns(
             return;
 
         /// A column with a default expression is never generated by the caller (see `addMissingDefaults`), so if it is
-        /// in the block, it was supplied, and the analyzer extracts the subcolumn from it.
-        if (block.has(owner->first) && columns.hasDefault(owner->first))
+        /// in the block, it was supplied, and the analyzer extracts the subcolumn from it, unless several columns own
+        /// the subcolumn: the analyzer may choose another one from the columns of the block then, and the reference
+        /// would read different columns depending on the columns supplied by the insert.
+        if (block.has(owner->first) && columns.hasDefault(owner->first)
+            && !isSubcolumnOwnedBySeveralColumns(columns, name, defined_column))
             return;
 
         references.emplace(name, std::move(*owner));
     });
 
     for (const auto & [name, owner] : references)
-        replaceReferencesToSubcolumn(ast, name, owner.first, owner.second);
+        replaceReferencesToSubcolumn(ast, name, owner.first, owner.second, prefer_column_name_to_alias);
 }
 
 /// Add all required expressions for missing columns calculation
@@ -740,7 +781,8 @@ void addDefaultRequiredExpressionsRecursively(
     const ColumnsDescription & columns,
     ASTPtr default_expr_list_accum,
     NameSet & added_columns,
-    bool null_as_default)
+    bool null_as_default,
+    bool prefer_column_name_to_alias)
 {
     checkStackSize();
 
@@ -759,7 +801,7 @@ void addDefaultRequiredExpressionsRecursively(
     {
         /// expressions must be cloned to prevent modification by the ExpressionAnalyzer
         auto column_default_expr = column_default->expression->clone();
-        replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns, required_column_name);
+        replaceReferencesToSubcolumnsOfMissingColumns(column_default_expr, block, columns, required_column_name, prefer_column_name_to_alias);
 
         /// Our default may depend on columns with default expr which not present in block
         /// we have to add them to block too
@@ -776,16 +818,17 @@ void addDefaultRequiredExpressionsRecursively(
             if (block.has(name) || columns.has(name))
                 continue;
 
-            /// An `EPHEMERAL` column is an input of a default expression as well.
-            auto subcolumn = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysicalAndEphemeral, name);
-            if (!subcolumn || !subcolumn->isSubcolumn())
+            /// The owner is chosen as in `replaceReferencesToSubcolumnsOfMissingColumns`, so that the reference does not
+            /// read another column when several columns own the subcolumn.
+            auto owner = tryGetColumnOwningSubcolumn(columns, name, required_column_name);
+            if (!owner)
                 continue;
 
-            auto column_name = subcolumn->getNameInStorage();
+            const auto & [column_name, subcolumn_name] = *owner;
             if (block.has(column_name))
                 continue;
 
-            if (!replaceReferencesToSubcolumn(column_default_expr, name, column_name, subcolumn->getSubcolumnName()))
+            if (!replaceReferencesToSubcolumn(column_default_expr, name, column_name, subcolumn_name, prefer_column_name_to_alias))
                 continue;
 
             required_columns_names.erase(name);
@@ -825,7 +868,7 @@ void addDefaultRequiredExpressionsRecursively(
             addDefaultRequiredExpressionsRecursively(block,
                 next_required_column_name, required_column_type,
                 columns, default_expr_list_accum, added_columns,
-                recursive_null_as_default);
+                recursive_null_as_default, prefer_column_name_to_alias);
         }
     }
     else if (columns.has(required_column_name))
@@ -848,13 +891,16 @@ void addDefaultRequiredExpressionsRecursively(
 }
 
 
-ASTPtr defaultRequiredExpressions(const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default)
+ASTPtr defaultRequiredExpressions(
+    const Block & block, const NamesAndTypesList & required_columns, const ColumnsDescription & columns, bool null_as_default, ContextPtr context)
 {
     ASTPtr default_expr_list = make_intrusive<ASTExpressionList>();
 
+    bool prefer_column_name_to_alias = context->getSettingsRef()[Setting::prefer_column_name_to_alias];
     NameSet added_columns;
     for (const auto & column : required_columns)
-        addDefaultRequiredExpressionsRecursively(block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default);
+        addDefaultRequiredExpressionsRecursively(
+            block, column.name, column.type, columns, default_expr_list, added_columns, null_as_default, prefer_column_name_to_alias);
 
     if (default_expr_list->children.empty())
         return nullptr;
@@ -1016,7 +1062,7 @@ QueryTreeNodePtr resolveMissingDefaults(
     ContextPtr context,
     bool null_as_default)
 {
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
+    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, context);
     if (!expr_list)
         return nullptr;
     return resolveExpressionList(header, expr_list, context).expression;
@@ -1033,7 +1079,7 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     if (!columns.hasDefaults() && (!null_as_default || !needConvertAnyNullToDefault(header, required_columns, columns)))
         return {};
 
-    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default);
+    ASTPtr expr_list = defaultRequiredExpressions(header, required_columns, columns, null_as_default, context);
     return createExpressionsAnalyzer(header, expr_list, save_unneeded_columns, context);
 }
 

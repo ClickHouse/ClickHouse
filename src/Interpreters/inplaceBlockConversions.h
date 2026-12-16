@@ -51,8 +51,8 @@ std::optional<ActionsDAG> evaluateMissingDefaults(
     bool save_unneeded_columns = true,
     bool null_as_default = false);
 
-/// Finds the column of `columns` that owns the subcolumn `name` (the shortest prefix of `name` naming a column whose
-/// type has the rest of `name` as a subcolumn, as the analyzer resolves it), and the name of the subcolumn inside it.
+/// Finds the column of `columns` that owns the subcolumn `name` (the column that a `SELECT` from the table reads it from,
+/// see `ColumnsDescription::tryGetColumn`), and the name of the subcolumn inside it.
 /// `ALIAS` columns are considered as well. The column `defined_column` (whose default expression contains the reference)
 /// is chosen only if no other column owns the subcolumn, because a default expression cannot depend on its own column.
 std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(

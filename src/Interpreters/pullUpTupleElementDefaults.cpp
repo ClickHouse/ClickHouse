@@ -107,9 +107,16 @@ ASTPtr makeCastToType(ASTPtr expression, const ASTPtr & type, TupleElementDefaul
     return makeASTFunction("CAST", std::move(expression), make_intrusive<ASTLiteral>(data_type->getName()));
 }
 
+bool isLambda(const IAST & ast)
+{
+    const auto * function = ast.as<ASTFunction>();
+    return function && function->name == "lambda" && function->arguments && function->arguments->children.size() == 2;
+}
+
 /// Collect the aliases of the subexpressions of an expression, e.g. `b` in `(1 AS b) + b`. An alias is
 /// visible in the whole expression, so an identifier with this name refers to the aliased subexpression,
-/// not to a column or a tuple element.
+/// not to a column or a tuple element. The aliases in the body of a lambda are visible only in that lambda,
+/// so they are not collected (the alias of a lambda itself is): `collectReferencedIdentifiers` binds them in the body.
 void collectExpressionAliases(const IAST & ast, NameSet & aliases)
 {
     /// A subquery has its own scope.
@@ -122,6 +129,9 @@ void collectExpressionAliases(const IAST & ast, NameSet & aliases)
         if (!alias.empty())
             aliases.insert(std::move(alias));
     }
+
+    if (isLambda(ast))
+        return;
 
     for (const auto & child : ast.children)
         collectExpressionAliases(*child, aliases);
@@ -157,9 +167,9 @@ bool isBoundInExpression(const ASTIdentifier & identifier, const NameSet & bound
 /// and the names currently bound by enclosing lambdas.
 void collectReferencedIdentifiers(const IAST & ast, NameSet & names, NameSet & roots, NameSet & bound)
 {
-    if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda"
-        && function->arguments && function->arguments->children.size() == 2)
+    if (isLambda(ast))
     {
+        const auto * function = ast.as<ASTFunction>();
         /// The first argument of a lambda is always a `tuple(...)` of parameter identifiers; only
         /// its second argument (the body) can reference outer names.
         Names added;
@@ -171,6 +181,13 @@ void collectReferencedIdentifiers(const IAST & ast, NameSet & names, NameSet & r
                     if (bound.insert(identifier->name()).second)
                         added.push_back(identifier->name());
         }
+
+        /// The aliases in the body of the lambda are bound in the body only.
+        NameSet body_aliases;
+        collectExpressionAliases(*function->arguments->children[1], body_aliases);
+        for (const auto & alias : body_aliases)
+            if (bound.insert(alias).second)
+                added.push_back(alias);
 
         collectReferencedIdentifiers(*function->arguments->children[1], names, roots, bound);
 
