@@ -178,19 +178,16 @@ TextIndexPhraseSearchStats::~TextIndexPhraseSearchStats()
 }
 
 TextIndexPhraseChunkMatcher::TextIndexPhraseChunkMatcher(
-    MergeTreeReaderStream & stream_,
-    const std::vector<TextIndexBlockedPositionsCodec::Directory> & dirs_,
+    std::vector<TextIndexTokenPositions> & tokens_,
     const std::vector<size_t> & term_to_unique_,
     TextIndexPhraseSearchStats & stats_)
-    : stream(stream_)
-    , data_buffer(*stream_.getDataBuffer())
-    , dirs(dirs_)
+    : tokens(tokens_)
     , term_to_unique(term_to_unique_)
     , stats(stats_)
-    , bounds(dirs_.size())
-    , lanes(dirs_.size())
-    , scratches(dirs_.size())
-    , parsed_blocks(dirs_.size(), std::numeric_limits<size_t>::max())
+    , bounds(tokens_.size())
+    , lanes(tokens_.size())
+    , scratches(tokens_.size())
+    , parsed_blocks(tokens_.size(), std::numeric_limits<size_t>::max())
 {
 }
 
@@ -200,7 +197,7 @@ void TextIndexPhraseChunkMatcher::match(
     PaddedPODArray<UInt32> & matching)
 {
     Stopwatch decode_watch;
-    for (size_t u = 0; u < dirs.size(); ++u)
+    for (size_t u = 0; u < tokens.size(); ++u)
         decodeToken(u, ranks[u]);
     stats.decode_us += decode_watch.elapsedMicroseconds();
 
@@ -211,7 +208,8 @@ void TextIndexPhraseChunkMatcher::match(
 
 void TextIndexPhraseChunkMatcher::decodeToken(size_t u, std::span<const UInt64> ranks)
 {
-    const auto & dir = dirs[u];
+    const auto & dir = tokens[u].directory;
+    auto * stream = tokens[u].stream.get();
     auto & token_bounds = bounds[u];
     auto & lane = lanes[u];
     token_bounds.clear();
@@ -237,8 +235,8 @@ void TextIndexPhraseChunkMatcher::decodeToken(size_t u, std::span<const UInt64> 
             else
             {
                 if (previous_read == std::numeric_limits<size_t>::max() || block_idx != previous_read + 1)
-                    stream.seekToMark({dir.block_offsets[block_idx], 0});
-                TextIndexBlockedPositionsCodec::readBlock(data_buffer, dir, block_idx, scratches[u]);
+                    stream->seekToMark({dir.block_offsets[block_idx], 0});
+                TextIndexBlockedPositionsCodec::readBlock(*stream->getDataBuffer(), dir, block_idx, scratches[u]);
                 previous_read = block_idx;
                 stats.bytes_read += block_bytes;
             }
@@ -308,23 +306,33 @@ std::optional<TextIndexPhraseTokens> TextIndexPhraseTokens::resolve(
 namespace
 {
 
-TextIndexBlockedPositionsCodec::Directory readPositionsDirectory(
-    MergeTreeReaderStream & stream, const TokenPostingsInfo & token_info, UInt64 expected_num_docs)
+/// Reads the directory of the token's positions, and keeps the stream for its blocks, which follow the directory.
+TextIndexTokenPositions readTokenPositions(
+    const TextIndexPhraseSources & sources, const TokenPostingsInfo & token_info, UInt64 expected_num_docs)
 {
+    TextIndexTokenPositions positions;
     if (token_info.header & PostingsSerialization::Flags::EmbeddedPositions)
     {
         ReadBufferFromMemory in(token_info.embedded_positions.data(), token_info.position_bytes);
-        auto directory = TextIndexBlockedPositionsCodec::readDirectory(in, 0, expected_num_docs, token_info.position_bytes);
-        directory.embedded = token_info.embedded_positions;
-        directory.embedded_size = token_info.position_bytes;
-        return directory;
+        positions.directory = TextIndexBlockedPositionsCodec::readDirectory(in, 0, expected_num_docs, token_info.position_bytes);
+        positions.directory.embedded = token_info.embedded_positions;
+        positions.directory.embedded_size = token_info.position_bytes;
+        return positions;
     }
+
+    positions.stream = sources.positions_file.openStream();
+    auto & stream = *positions.stream;
 
     /// Checked before seeking: an offset outside the stream would leave the buffer out of range.
     validateTokenPositions(token_info, stream.getFileSize());
+
+    /// The stream reads no further than the token's positions: a remote read requests only them,
+    /// and is not cut short by a seek to another token.
+    stream.getDataBuffer()->setReadUntilPosition(token_info.position_offset + token_info.position_bytes);
     stream.seekToMark({token_info.position_offset, 0});
-    return TextIndexBlockedPositionsCodec::readDirectory(
+    positions.directory = TextIndexBlockedPositionsCodec::readDirectory(
         *stream.getDataBuffer(), token_info.position_offset, expected_num_docs, token_info.position_bytes);
+    return positions;
 }
 
 /// One cursor per unique token. A list without a block index is read whole into a flat array, where a document's rank is its index.
@@ -431,11 +439,11 @@ std::shared_ptr<TextIndexPhraseStream> TextIndexPhraseStream::create(const TextS
     {
         /// The directory must hold as many documents as the cursor's checked posting list, which bounds every rank.
         Stopwatch directory_watch;
-        stream->directories.resize(num_tokens);
+        stream->positions.reserve(num_tokens);
         for (size_t u = 0; u < num_tokens; ++u)
         {
-            stream->directories[u] = readPositionsDirectory(sources.positions_stream, *phrase->unique_infos[u], cursors[u].numDocuments());
-            stream->stats.blocks_total += stream->directories[u].numBlocks();
+            stream->positions.push_back(readTokenPositions(sources, *phrase->unique_infos[u], cursors[u].numDocuments()));
+            stream->stats.blocks_total += stream->positions.back().directory.numBlocks();
         }
         stream->stats.directory_us = directory_watch.elapsedMicroseconds();
         sortCursorsForIntersection(leapfrog_cursors);
@@ -446,7 +454,7 @@ std::shared_ptr<TextIndexPhraseStream> TextIndexPhraseStream::create(const TextS
     stream->leapfrog_cursors = std::move(leapfrog_cursors);
     stream->ranks.resize(num_tokens);
     stream->rank_spans.resize(num_tokens);
-    stream->matcher.emplace(sources.positions_stream, stream->directories, stream->term_to_unique, stream->stats);
+    stream->matcher.emplace(stream->positions, stream->term_to_unique, stream->stats);
     return stream;
 }
 
@@ -521,14 +529,26 @@ PaddedPODArrayPtr getTextIndexPhraseChunk(
     return std::get<PaddedPODArrayPtr>(cell->value);
 }
 
-std::unique_ptr<MergeTreeReaderStream> makeTextIndexPositionsStream(
+TextIndexPositionsFile::TextIndexPositionsFile(
+    const IMergeTreeIndex & index_,
+    const IMergeTreeDataPartInfoForReader & part_info_,
+    const MergeTreeReaderSettings & settings_,
+    MergeTreeIndexSubstream substream_)
+    : index(&index_)
+    , part_info(&part_info_)
+    , settings(&settings_)
+    , substream(std::move(substream_))
+{
+}
+
+std::optional<TextIndexPositionsFile> TextIndexPositionsFile::find(
     const IMergeTreeIndex & index,
     const MergeTreeIndexFormat & index_format,
     const IMergeTreeDataPartInfoForReader & part_info,
     const MergeTreeReaderSettings & settings)
 {
     if (index_format.version != 2)
-        return nullptr;
+        return std::nullopt;
 
     const auto positions_substream = std::ranges::find_if(
         index_format.substreams,
@@ -537,15 +557,20 @@ std::unique_ptr<MergeTreeReaderStream> makeTextIndexPositionsStream(
     if (positions_substream == index_format.substreams.end())
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index format V2 has no positions substream for index `{}`", index.index.name);
 
-    /// use_page_cache_lookahead: positions are read in token order, not in file order.
-    /// The file is opened by the first read, so a reader without a phrase search does not open it.
+    return TextIndexPositionsFile(index, part_info, settings, *positions_substream);
+}
+
+std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream() const
+{
+    /// use_page_cache_lookahead: the stream reads one token's positions forward, and its read range ends with them.
+    /// The file is opened by the first read.
     return makeTextIndexInputStream(
-        part_info,
-        index.getFileName(),
-        *positions_substream,
-        settings,
+        *part_info,
+        index->getFileName(),
+        substream,
+        *settings,
         /*expected_buffer_size=*/ std::nullopt,
-        /*use_page_cache_lookahead=*/ false);
+        /*use_page_cache_lookahead=*/ true);
 }
 
 }

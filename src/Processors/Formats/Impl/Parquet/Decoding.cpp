@@ -1861,12 +1861,10 @@ void Dictionary::reset()
     mode = Mode::Uninitialized;
     data = {};
     col.reset();
-    offsets.clear();
-    offsets.shrink_to_fit();
-    decompressed_buf.clear();
-    decompressed_buf.shrink_to_fit();
-    string_value_filter_mask.clear();
-    string_value_filter_mask.shrink_to_fit();
+    /// Free the buffers without allocating: `shrink_to_fit` allocates, and this runs on cleanup paths.
+    offsets = {};
+    decompressed_buf = {};
+    string_value_filter_mask = {};
     string_value_filter = nullptr;
     string_value_filter_rows_checked = 0;
     string_value_filter_rows_replaced = 0;
