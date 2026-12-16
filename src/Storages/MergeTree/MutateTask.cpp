@@ -3905,10 +3905,10 @@ static void addSubcolumnsRefreshFromParentsTransform(QueryPipelineBuilder & buil
 
     /// Subcolumn name -> (name of its column, name of the subcolumn within it).
     std::unordered_map<String, std::pair<String, String>> stale;
+    const auto & columns = ctx->metadata_snapshot->getColumns();
     for (const auto & column : header)
     {
         /// A physical column named like a subcolumn (`a.size0` next to `a`) is a column of its own, not a subcolumn.
-        const auto & columns = ctx->metadata_snapshot->getColumns();
         if (columns.hasPhysical(column.name))
             continue;
 
