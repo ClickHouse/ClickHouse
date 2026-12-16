@@ -1,0 +1,23 @@
+--- without INSERT on the target
+ACCESS_DENIED INSERT ON db.target
+ACCESS_DENIED INSERT ON db.target
+ACCESS_DENIED INSERT ON db.target
+ACCESS_DENIED INSERT ON db.target
+--- checked before the commands are validated against the target
+ACCESS_DENIED INSERT ON db.target
+ACCESS_DENIED ALTER ON db.target
+4	40
+--- unchanged
+ACCESS_DENIED INSERT ON db.target
+ACCESS_DENIED INSERT ON db.target
+ACCESS_DENIED ALTER ON db.target
+OK
+--- with INSERT on the target
+OK
+OK
+OK
+OK
+1	10
+1	10
+2	20
+3	30
