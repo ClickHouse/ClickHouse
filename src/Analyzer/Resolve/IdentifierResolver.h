@@ -71,8 +71,6 @@ public:
 
     /// Utility functions
 
-    static QueryTreeNodePtr wrapExpressionNodeInTupleElement(QueryTreeNodePtr expression_node, IdentifierView nested_path, const ContextPtr & context);
-
     /// Whether `join_use_nulls` makes `resolved_identifier`, coming from `resolved_side` of a JOIN of `join_kind`, Nullable.
     static bool needToConvertJoinedColumnTypeToNull(
         const QueryTreeNodePtr & resolved_identifier,

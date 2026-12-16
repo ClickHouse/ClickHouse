@@ -13,6 +13,16 @@
     <fill_query>INSERT INTO big_probe SELECT number, number * 7 FROM numbers(500000000)</fill_query>
     <fill_query>INSERT INTO bands SELECT intDiv(number, 10000) * 5000000 + (number % 10000) FROM numbers(1000000)</fill_query>
 
+    <!-- With `rewrite_in_to_join = 0` the parts of `probe` are pruned by the statistics of its columns against the
+         set of the `IN`, so a query reads as much of the table as the merges have left to prune: 136 of 3663
+         granules with the parts of the insert, all of them with a single part, and anything in between while the
+         merges are running, which is different on the two servers that are compared. A single part makes the read
+         the same on both. `big_probe` is not merged: its queries select the rows by the primary key, or stop after the
+         first rows read in its order. -->
+    <fill_query>OPTIMIZE TABLE probe FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE build FINAL</fill_query>
+    <fill_query>OPTIMIZE TABLE other FINAL</fill_query>
+
     <query>SELECT * FROM probe WHERE v IN (SELECT k FROM build) FORMAT Null SETTINGS rewrite_in_to_join = 0</query>
     <query>SELECT * FROM probe WHERE v IN (SELECT k FROM build) FORMAT Null SETTINGS rewrite_in_to_join = 1</query>
 
