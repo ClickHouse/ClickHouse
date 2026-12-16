@@ -774,7 +774,15 @@ void DatabaseReplicated::fillClusterAuthInfo(const String & collection_name, con
 {
     /// The administrator chooses the default of the server configuration, so it is read with the global context, not with the grants of the user.
     const bool is_server_default = collection_name == local_context->getDatabaseReplicatedSettings()[DatabaseReplicatedSetting::collection_name].value;
-    auto collection = NamedCollectionFactory::instance().get(collection_name, is_server_default ? local_context->getGlobalContext() : local_context);
+    NamedCollectionFactory::checkAccess(collection_name, is_server_default ? local_context->getGlobalContext() : local_context);
+    /// The database reads the collection again at every start, so it is registered as a dependent of the collection,
+    /// like the databases that take a collection as an engine argument: `DROP NAMED COLLECTION` refuses to drop it
+    /// while the database (or its metadata, when the database is detached) exists. `CREATE DATABASE` removes the
+    /// entry if it fails, and `RENAME DATABASE`, `DETACH DATABASE` and `DROP DATABASE` move or remove it.
+    auto & factory = NamedCollectionFactory::instance();
+    factory.loadIfNot();
+    auto collection = factory.getAndAddDependency(
+        collection_name, /*throw_unknown_collection=*/ true, StorageID::createDatabaseOnly(getDatabaseName()));
 
     cluster_auth_info.cluster_username = collection->getOrDefault<String>("cluster_username", "");
     cluster_auth_info.cluster_password = collection->getOrDefault<SecretString>("cluster_password");
