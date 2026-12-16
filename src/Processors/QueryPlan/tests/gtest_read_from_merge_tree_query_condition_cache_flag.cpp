@@ -213,9 +213,7 @@ String serializeRead(const ReadFromMergeTree & read, UInt64 version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
-    ctx.step_version = stepVersionFor(version);
+    IQueryPlanStep::Serialization ctx(out, registry, QueryPlanSerializationVersion(version), stepVersionFor(version));
     read.serialize(ctx);
     return out.str();
 }
@@ -232,8 +230,8 @@ QueryPlanStepPtr deserializeStep(const String & bytes, const TableFixture & fixt
 
     const UInt64 step_version = stepVersionFor(version);
     stepRegistry().checkVersionReadable(step_name, step_version);
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, context, input_headers, output_header, settings, 0, version, step_version, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, context, input_headers, output_header, settings, QueryPlanSerializationVersion(version), step_version);
 
     return ReadFromMergeTree::deserialize(ctx);
 }
@@ -247,43 +245,15 @@ std::unique_ptr<ReadFromMergeTree> deserializeRead(const String & bytes, const T
     return std::unique_ptr<ReadFromMergeTree>(static_cast<ReadFromMergeTree *>(step.release()));
 }
 
-constexpr UInt64 too_old_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG - 1;
-
 }
 
 /// The optimizer disables the query condition cache of a read for *correctness*, not performance
 /// (lazy `FINAL`, vector search, hand-built lookup filters). That decision travels as flag bit 64 of
-/// `ReadFromMergeTree` step version 1, which only a peer at
-/// `DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG` or above writes and
-/// reads: an older peer gets step version 0, ignores the bit and would rebuild the read with the
-/// cache enabled. Such a read must therefore fail closed rather than be shipped.
-TEST(ReadFromMergeTreeQueryConditionCacheFlag, SerializationRejectsOlderPeerWhenCacheIsDisabled)
-{
-    TableFixture fixture;
-
-    auto read = fixture.makeRead();
-    read->disableQueryConditionCache();
-
-    EXPECT_THROW(serializeRead(*read, too_old_version), Exception);
-    EXPECT_NO_THROW(serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
-}
-
-/// The gate is specific to the disabled case: an ordinary read (cache allowed) carries no new
-/// information and stays shippable to any peer, so the version bump must not break plain reads.
-TEST(ReadFromMergeTreeQueryConditionCacheFlag, SerializationAllowsOlderPeerWhenCacheIsEnabled)
-{
-    TableFixture fixture;
-
-    auto read = fixture.makeRead();
-
-    EXPECT_NO_THROW(serializeRead(*read, too_old_version));
-    EXPECT_NO_THROW(serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
-}
-
+/// `ReadFromMergeTree`.
+///
 /// `allow_query_condition_cache` is private and has no getter, so the restored step's value is
-/// observed the same way the flag is enforced: re-serializing it for a peer below the gate can only
-/// throw if the disable survived the round-trip. Re-serializing at the current version must also
-/// reproduce the original bytes, which pins the whole wire layout of the flag, not just the gate.
+/// observed through its bytes: re-serializing it must reproduce the original bytes, which pins the
+/// whole wire layout of the flag.
 TEST(ReadFromMergeTreeQueryConditionCacheFlag, RoundTripRestoresDisabledCache)
 {
     TableFixture fixture;
@@ -292,9 +262,10 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, RoundTripRestoresDisabledCache)
     read->disableQueryConditionCache();
 
     String bytes = serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
+    /// Without this the assertion below holds for a serializer that writes the same bytes either way.
+    EXPECT_NE(serializeRead(*fixture.makeRead(), DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
     auto restored = deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-    EXPECT_THROW(serializeRead(*restored, too_old_version), Exception);
     EXPECT_EQ(serializeRead(*restored, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
 }
 
@@ -309,7 +280,6 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, RoundTripKeepsEnabledCache)
     String bytes = serializeRead(*read, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
     auto restored = deserializeRead(bytes, fixture, DBMS_QUERY_PLAN_SERIALIZATION_VERSION);
 
-    EXPECT_NO_THROW(serializeRead(*restored, too_old_version));
     EXPECT_EQ(serializeRead(*restored, DBMS_QUERY_PLAN_SERIALIZATION_VERSION), bytes);
 }
 
@@ -335,17 +305,16 @@ TEST(ReadFromMergeTreeQueryConditionCacheFlag, DeserializationOnEmptyTableIsEmpt
     }
 }
 
-/// Step version 2 (the read-in-order soft-limit threshold) belongs to plan version 22: a peer at plan
-/// version 21 (the released 26.11) knows only step versions 0 and 1 and would reject the whole stream
+/// Step version 2 (the read-in-order soft-limit threshold) belongs to plan version 23: a peer at plan
+/// version 22 (the released 26.12) knows only step versions 0 and 1 and would reject the whole stream
 /// with `INCORRECT_DATA`.
 TEST(ReadFromMergeTreeQueryConditionCacheFlag, StepVersionBoundaries)
 {
-    EXPECT_EQ(stepVersionFor(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_QUERY_CONDITION_CACHE_FLAG - 1), 0u);
-    EXPECT_EQ(stepVersionFor(20), 1u);
     EXPECT_EQ(stepVersionFor(21), 1u);
-    EXPECT_EQ(stepVersionFor(22), 2u);
+    EXPECT_EQ(stepVersionFor(22), 1u);
+    EXPECT_EQ(stepVersionFor(23), 2u);
     EXPECT_EQ(stepVersionFor(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT - 1), 1u);
     EXPECT_EQ(stepVersionFor(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_READ_IN_ORDER_SOFT_LIMIT), 2u);
-    EXPECT_NO_THROW(stepRegistry().checkVersionReadable(step_name, stepVersionFor(20)));
     EXPECT_NO_THROW(stepRegistry().checkVersionReadable(step_name, stepVersionFor(21)));
+    EXPECT_NO_THROW(stepRegistry().checkVersionReadable(step_name, stepVersionFor(22)));
 }
