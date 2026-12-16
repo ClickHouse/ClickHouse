@@ -346,6 +346,30 @@ class Client:
         response.int32()  # partition
         return response.int16()
 
+    def list_topics(self):
+        """Returns the names of all topics: a `Metadata` request without a list of topics."""
+        response = self.request(3, 1, struct.pack(">i", -1))
+        for _ in range(response.int32()):  # brokers
+            response.int32()  # node id
+            response.string()  # host
+            response.int32()  # port
+            response.string()  # rack
+        response.int32()  # controller id
+        topics = []
+        for _ in range(response.int32()):
+            response.int16()  # error
+            topics.append(response.string())
+            response.int8()  # is internal
+            for _ in range(response.int32()):  # partitions
+                response.int16()  # error
+                response.int32()  # partition
+                response.int32()  # leader
+                for _ in range(response.int32()):  # replicas
+                    response.int32()
+                for _ in range(response.int32()):  # in-sync replicas
+                    response.int32()
+        return topics
+
     def list_groups(self):
         """Returns (error, the ids of the groups)."""
         response = self.request(16, 0)

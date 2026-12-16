@@ -5,6 +5,7 @@
 #include <Common/quoteString.h>
 #include <Common/thread_local_rng.h>
 #include <Core/Block.h>
+#include <Core/Field.h>
 #include <Core/UUID.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -810,7 +811,12 @@ void commitOffsets(const String & group_id, const std::vector<CommittedOffset> &
             nextCommitTime(min_commit_time));
     }
 
-    runQueryWithData(query, make_context());
+    /// The insert is made with the settings of the user (e.g. `insert_quorum` for a replicated table), except that it is
+    /// never asynchronous: a successful `OffsetCommit` must mean that the offsets are stored and visible to the next fetch,
+    /// while with `async_insert = 1, wait_for_async_insert = 0` the insert returns before the data is written (or fails).
+    auto insert_context = make_context();
+    insert_context->setSetting("async_insert", Field(false));
+    runQueryWithData(query, insert_context);
 }
 
 std::vector<CommittedOffset> fetchCommittedOffsets(const String & group_id, const BrokerSettings & settings, const QueryContextFactory & make_context)

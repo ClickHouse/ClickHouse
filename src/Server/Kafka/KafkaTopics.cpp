@@ -69,6 +69,7 @@ namespace ErrorCodes
     extern const int BAD_ARGUMENTS;
     extern const int INCORRECT_DATA;
     extern const int NOT_IMPLEMENTED;
+    extern const int TOO_MANY_ROWS;
 }
 
 namespace Setting
@@ -515,6 +516,12 @@ std::vector<String> listTopics(const BrokerSettings & settings, ContextPtr conte
     for (auto it = database->getTablesIterator(context); it->isValid(); it->next())
     {
         if (!access->isGranted(AccessType::SHOW_TABLES, settings.database, it->name()))
+            continue;
+
+        /// A table with a dot in its name, `a.b`, is not reachable by this name as a topic if the database `a` is visible
+        /// to the user: the name means the table `b` in it then. Such a table is not listed, so that a listed topic name
+        /// always means the listed table, as in explicit requests.
+        if (topicTableId(it->name(), settings, context) != StorageID(settings.database, it->name()))
             continue;
 
         auto storage = it->table();
@@ -964,6 +971,18 @@ void produce(
         /// The index of the record of every row: a message in a format may contain any number of rows.
         std::vector<size_t> row_records;
 
+        /// The rows of a batch are inserted as one block (or several blocks, one per partition of the table), and the offset
+        /// of a record encodes its position in the block in `BLOCK_OFFSET_BITS` bits. A larger block would be committed but
+        /// could not be read back, so it is rejected before the insert.
+        auto check_rows = [&](size_t rows)
+        {
+            if (rows > MAX_BLOCK_OFFSET + 1)
+                throw Error(ErrorCode::MESSAGE_TOO_LARGE, ErrorCodes::TOO_MANY_ROWS,
+                    "A batch of records written into the topic {} has more than {} rows, the limit of rows in a block of a topic",
+                    topic.name, MAX_BLOCK_OFFSET + 1);
+        };
+        check_rows(batch.records.size());
+
         if (topic.format.empty())
         {
             row_records.resize(batch.records.size());
@@ -994,6 +1013,7 @@ void produce(
 
                 ReadBufferFromString buf(*value);
                 size_t rows = executor.execute(buf);
+                check_rows(row_records.size() + rows);
                 row_records.insert(row_records.end(), rows, i);
             }
 

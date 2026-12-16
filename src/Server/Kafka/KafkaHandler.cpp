@@ -198,18 +198,18 @@ void KafkaHandler::run()
             /// The first byte of a request has arrived: the rest of it has to arrive in a limited time.
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::milliseconds(settings.request_receive_timeout_ms);
 
-            char size_bytes[sizeof(Int32)];
-            if (!readRequestBytes(size_bytes, sizeof(size_bytes), deadline))
+            String size_bytes;
+            if (!readRequestBytes(size_bytes, sizeof(Int32), deadline))
                 return;
-            const Int32 size = Reader(size_bytes, size_bytes + sizeof(size_bytes)).int32();
+            const Int32 size = Reader(size_bytes.data(), size_bytes.data() + size_bytes.size()).int32();
             if (size < 0 || static_cast<UInt64>(size) > settings.max_request_size)
             {
                 LOG_WARNING(log, "Kafka request of size {} exceeds the limit of {} bytes, closing the connection", size, settings.max_request_size);
                 return;
             }
 
-            String request(size, '\0');
-            if (!readRequestBytes(request.data(), size, deadline))
+            String request;
+            if (!readRequestBytes(request, size, deadline))
                 return;
 
             if (expect_raw_sasl_token)
@@ -228,11 +228,15 @@ void KafkaHandler::run()
     }
 }
 
-bool KafkaHandler::readRequestBytes(char * to, size_t size, std::chrono::steady_clock::time_point deadline)
+bool KafkaHandler::readRequestBytes(String & to, size_t size, std::chrono::steady_clock::time_point deadline)
 {
     /// The data is read as it arrives, instead of a blocking read of the whole request: a client that sent
     /// a part of a request and stalled must not hold the thread forever, and must not delay the shutdown of the server.
-    while (size)
+    /// The deadline is checked after every read as well, not only while waiting, so that a client trickling the bytes
+    /// one by one cannot extend the request past it. The buffer grows with the received data instead of being allocated
+    /// by the declared size: a client has to send the bytes for the server to hold memory for them.
+    to.clear();
+    while (to.size() < size)
     {
         while (!in->poll(100000))
         {
@@ -246,11 +250,13 @@ bool KafkaHandler::readRequestBytes(char * to, size_t size, std::chrono::steady_
         if (in->eof())
             throw Exception(ErrorCodes::ATTEMPT_TO_READ_AFTER_EOF, "The connection is closed by the client in the middle of a Kafka request");
 
-        const size_t bytes = std::min(size, in->available());
-        memcpy(to, in->position(), bytes);
+        const size_t bytes = std::min(size - to.size(), in->available());
+        to.append(in->position(), bytes);
         in->position() += bytes;
-        to += bytes;
-        size -= bytes;
+
+        if (to.size() < size && std::chrono::steady_clock::now() >= deadline)
+            throw Exception(ErrorCodes::SOCKET_TIMEOUT,
+                "Timeout exceeded while receiving a Kafka request: the whole request has not arrived in {} ms", settings.request_receive_timeout_ms);
     }
     return true;
 }
