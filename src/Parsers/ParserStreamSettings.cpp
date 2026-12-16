@@ -196,6 +196,7 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
     ParserKeyword s_bounded{Keyword::BOUNDED};
     ParserKeyword s_unordered{Keyword::UNORDERED};
     ParserKeyword s_cursor{Keyword::CURSOR};
+    ParserKeyword s_tail{Keyword::TAIL};
     ParserKeyword s_watermark{Keyword::WATERMARK};
     ParserKeyword s_tumble{Keyword::TUMBLE};
     ParserKeyword s_hop{Keyword::HOP};
@@ -215,6 +216,10 @@ bool ParserStreamSettings::parseImpl(Pos & pos, ASTPtr & node, Expected & expect
             return false;
 
         stream_settings->setCursor(buildCursorTree(cursor.value()));
+    }
+    else if (s_tail.ignore(pos, expected))
+    {
+        stream_settings->setTail(true);
     }
 
     if (s_watermark.ignore(pos, expected))

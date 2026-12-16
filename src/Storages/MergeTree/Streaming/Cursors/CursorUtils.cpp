@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
+#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
 #include <DataTypes/DataTypeString.h>
@@ -16,6 +17,8 @@
 #include <Interpreters/StorageID.h>
 
 #include <Common/Exception.h>
+
+#include <algorithm>
 
 namespace DB
 {
@@ -87,6 +90,19 @@ void checkStreamingCursorTableID(const CursorTreeNodePtr & cursor, Int64 table_i
             "The cursor of the streaming read from {} was reported by another table (ID {} instead of {}), e.g. the table was "
             "dropped and created again: the positions in it do not belong to this table, and the read cannot resume from them",
             storage_id.getNameForLogs(), cursor_table_id, table_id);
+}
+
+CursorTreeNodePtr buildTailCursor(const RangesInDataParts & parts)
+{
+    std::map<String, PartitionCursor> tail_cursor;
+    for (const auto & part : parts)
+    {
+        const auto & info = part.data_part->info;
+        auto & position = tail_cursor[info.getPartitionId()];
+        position = std::max(position, PartitionCursor{info.max_block + 1, -1});
+    }
+
+    return mergeTreeCursorToCursorTree(tail_cursor);
 }
 
 FilterDAGInfo buildPartitionFilter(

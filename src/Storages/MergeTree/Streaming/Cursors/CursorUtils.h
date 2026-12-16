@@ -5,6 +5,7 @@
 
 #include <Interpreters/Context_fwd.h>
 
+#include <Storages/MergeTree/RangesInDataPart.h>
 #include <Storages/SelectQueryInfo.h>
 
 #include <map>
@@ -43,6 +44,9 @@ Int64 getStreamingCursorTableID(const MergeTreeData & storage);
 
 /// Throws if the cursor records the identity of another table than `table_id`.
 void checkStreamingCursorTableID(const CursorTreeNodePtr & cursor, Int64 table_id, const StorageID & storage_id);
+
+/// The cursor positioned after all the rows of the given parts (a `TAIL` read starts from it).
+CursorTreeNodePtr buildTailCursor(const RangesInDataParts & parts);
 
 /// Build an ActionsDAG filter for a single partition's read round slice.
 FilterDAGInfo buildPartitionFilter(

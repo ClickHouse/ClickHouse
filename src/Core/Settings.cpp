@@ -1582,6 +1582,10 @@ Since version 26.12, also reject a TTL with a part that has the name of a stored
 In CREATE TABLE statement allows specifying Variant type with similar variant types (for example, with different numeric or date types). Enabling this setting may introduce some ambiguity when working with values with similar types.
 )", FEATURE_GATE, \
         {"24.2", true, false, "Don't allow creating Variant type with suspicious variants by default"}) \
+    DECLARE(Bool, allow_suspicious_aggregate_function_version_0, false, R"(
+Allows declaring an `AggregateFunction` type with an explicit state version 0 of an aggregate function whose default state version is not 0 (for example `AggregateFunction(0, sumMap, Array(UInt8), Array(UInt8))`) in `CREATE TABLE`, `ALTER TABLE ... ADD/MODIFY COLUMN`, `CAST` and the structure argument of table functions. The type name does not keep such a version: it is printed without it and reads back as the default version, so the type does not survive a round trip through its name, for example inside a `Variant`.
+)", FEATURE_GATE, \
+        {"27.1", true, false, "New setting. An explicit state version 0 of an aggregate function whose default state version is not 0 is refused by default, because the type name does not keep it."}) \
     DECLARE(Bool, allow_suspicious_primary_key, false, R"(
 Allow suspicious `PRIMARY KEY`/`ORDER BY` for MergeTree (i.e. SimpleAggregateFunction).
 )", FEATURE_GATE, \
@@ -12613,7 +12617,7 @@ Fuel limit per WebAssembly UDF instance execution. Each WebAssembly instruction 
 )", EXPERIMENTAL, \
         {"26.3", 100'000, 100'000, "New setting to limit CPU instructions (fuel) per WebAssembly UDF instance execution."}) \
     DECLARE(UInt64, webassembly_udf_max_memory, 128_MiB, R"(
-Memory limit in bytes per WebAssembly UDF instance.
+Memory limit in bytes per WebAssembly UDF instance. It bounds each linear memory and, since version 26.12, each table of the instance.
 )", EXPERIMENTAL, \
         {"26.3", 128_MiB, 128_MiB, "New setting to limit memory per WebAssembly UDF instance."}) \
     DECLARE(UInt64, webassembly_udf_max_input_block_size, 0, R"(
