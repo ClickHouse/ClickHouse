@@ -2930,7 +2930,7 @@ void AsynchronousMetrics::update(TimePoint update_time, bool force_update)
             {"POSTGRESQL", {"PostgreSQLRejectedConnections", "Number of rejected connections for the PostgreSQL compatibility protocol."}},
             {"MONGO", {"MongoRejectedConnections", "Number of rejected connections for the MongoDB compatibility protocol (without TLS)."}},
             {"MONGO_SECURE", {"MongoSecureRejectedConnections", "Number of rejected connections for the MongoDB compatibility protocol (with TLS)."}},
-            {"GRPC", {"GRPCRejectedConnections", "Number of rejected connections for the GRPC protocol."}},
+            {"GRPC", {"GRPCRejectedConnections", "Number of rejected calls for the gRPC protocol."}},
             {"PROMETHEUS", {"PrometheusRejectedConnections", "Number of rejected connections for the Prometheus endpoint. Note: prometheus endpoints can be also used via the usual HTTP/HTTPs ports."}},
             {"keeper_server.tcp_port", {"KeeperTCPRejectedConnections", "Number of rejected connections for the Keeper TCP protocol (without TLS)."}},
             {"keeper_server.tcp_port_secure", {"KeeperTCPSecureRejectedConnections", "Number of rejected connections for the Keeper TCP protocol (with TLS)."}}
