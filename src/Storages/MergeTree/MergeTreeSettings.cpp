@@ -995,7 +995,7 @@ ALTER TABLE tab MODIFY SETTING exclude_materialize_statistics_on_merge = 'b, c';
 ALTER TABLE tab MODIFY SETTING exclude_materialize_statistics_on_merge = '';
 ```
 )", 0, \
-        {"26.12", "", "", "New setting. Excludes provided columns from statistics materialization during merges"}) \
+        {"27.1", "", "", "New setting. Excludes provided columns from statistics materialization during merges"}) \
     DECLARE(Bool, serialize_statistics_bounds_with_column_type, false, R"(
 When enabled, the minimum and maximum of `minmax` and `basic` statistics are written with the serialization
 of the column type, in statistics file format `V5`, instead of the generic `Field` encoding of `V4`.
