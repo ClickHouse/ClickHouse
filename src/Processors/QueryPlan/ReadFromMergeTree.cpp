@@ -1144,6 +1144,9 @@ Pipe ReadFromMergeTree::readFromPool(
         all_parts_are_remote &= is_remote;
     }
 
+    /// Not for merge: local reads without order evaluate per task as well, to measure them in the performance tests.
+    setEvaluateSkipIndexesPerTask(index_build_context);
+
     MergeTreeReadPoolPtr pool;
 
     bool allow_prefetched_remote = all_parts_are_remote && settings[Setting::allow_prefetched_read_pool_for_remote_filesystem]
