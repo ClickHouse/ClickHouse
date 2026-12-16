@@ -1,5 +1,4 @@
 #include <DataTypes/DataTypeDynamic.h>
-#include <Formats/FormatSettings.h>
 #include <DataTypes/Serializations/SerializationDynamic.h>
 #include <DataTypes/Serializations/SerializationDynamicElement.h>
 #include <DataTypes/Serializations/SerializationVariantElement.h>
@@ -11,7 +10,6 @@
 #include <DataTypes/NullableUtils.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypesBinaryEncoding.h>
-#include <DataTypes/TypeTree.h>
 #include <Columns/ColumnDynamic.h>
 #include <Columns/ColumnVariant.h>
 #include <Core/Field.h>
@@ -22,7 +20,6 @@
 #include <Parsers/ASTLiteral.h>
 #include <base/find_symbols.h>
 #include <IO/ReadBufferFromMemory.h>
-#include <IO/WriteHelpers.h>
 
 namespace DB
 {
@@ -71,7 +68,7 @@ SerializationPtr DataTypeDynamic::doGetSerialization(const SerializationInfoSett
 static DataTypePtr create(const ASTPtr & arguments)
 {
     if (!arguments || arguments->children.empty())
-        return make_intrusive<DataTypeDynamic>();
+        return std::make_shared<DataTypeDynamic>();
 
     if (arguments->children.size() > 1)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -101,7 +98,7 @@ static DataTypePtr create(const ASTPtr & arguments)
     if (!literal || literal->value.getType() != Field::Types::UInt64 || literal->value.safeGet<UInt64>() > ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT)
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE, "'max_types' argument for Dynamic type should be a positive integer between 0 and {}", ColumnDynamic::MAX_DYNAMIC_TYPES_LIMIT);
 
-    return make_intrusive<DataTypeDynamic>(literal->value.safeGet<UInt64>());
+    return std::make_shared<DataTypeDynamic>(literal->value.safeGet<UInt64>());
 }
 
 void registerDataTypeDynamic(DataTypeFactory & factory)
@@ -283,8 +280,6 @@ SELECT d::Nullable(Float64) FROM test;
 │                            0 │
 └──────────────────────────────┘
 ```
-
-A type that cannot be converted to the destination type causes an error only if the column contains values of this type.
 
 ### Converting a Variant column to Dynamic column {#converting-a-variant-column-to-dynamic-column}
 
@@ -892,12 +887,6 @@ std::pair<std::string_view, std::string_view> splitSubcolumnName(std::string_vie
 
 }
 
-bool DataTypeDynamic::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
-{
-    auto type_subcolumn_name = splitSubcolumnName(subcolumn_name).first;
-    return DataTypeFactory::instance().tryGet(String(type_subcolumn_name)) != nullptr;
-}
-
 std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const
 {
     auto [type_subcolumn_name, subcolumn_nested_name] = splitSubcolumnName(subcolumn_name);
@@ -973,21 +962,25 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
     }
 
     /// Extract nested subcolumn of requested dynamic subcolumn if needed.
-    /// `null` is the null map of the extracted value only when the element can be inside Nullable, as for
-    /// `variant.Type.null`; otherwise it is an ordinary subcolumn of the element, resolved below, such as the
-    /// elements' null map of `Array(Nullable(T))` or a JSON path. That null map has no Nullable type yet.
-    bool is_null_map_subcolumn = subcolumn_nested_name == "null"
-        && canExtractedSubcolumnsBeInsideNullable(subcolumn_type)
-        && !subcolumn_type->canResolveDynamicSubcolumn("null");
+    /// If requested subcolumn is null map, it's processed separately as there is no Nullable type yet.
+    bool is_null_map_subcolumn = subcolumn_nested_name == "null";
     if (is_null_map_subcolumn)
-        res->data.type = make_intrusive<DataTypeUInt8>();
+    {
+        if (!canExtractedSubcolumnsBeInsideNullable(subcolumn_type))
+        {
+            if (throw_if_null)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Dynamic type doesn't have subcolumn '{}'", subcolumn_name);
+            return nullptr;
+        }
+        res->data.type = std::make_shared<DataTypeUInt8>();
+    }
 
     /// The variant the subcolumn resolved to, which is what a read of it traverses.
     res->substreams_path.emplace_back(ISerialization::Substream::DynamicData);
     res->substreams_path.emplace_back(is_null_map_subcolumn ? ISerialization::Substream::VariantElementNullMap : ISerialization::Substream::VariantElement);
     res->substreams_path.back().variant_element_name = subcolumn_type->getName();
 
-    bool nested_selection_is_null_map = false;
+    String nested_name_to_store(subcolumn_nested_name);
 
     if (!is_null_map_subcolumn && !subcolumn_nested_name.empty())
     {
@@ -1002,8 +995,9 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
             return nullptr;
         }
 
-        nested_selection_is_null_map = !nested_info->substreams_path.empty()
-            && SerializationVariantElement::isNullMapSubstream(nested_info->substreams_path.back().type);
+        /// SerializationDynamicElement resolves this name again against the element type alone to
+        /// extract the subcolumn from a value read from the shared variant.
+        nested_name_to_store = getSubcolumnNameForZeroArrayLevel(subcolumn_nested_name, nested_info->substreams_path);
 
         res->data = std::move(nested_info->data);
         res->substreams_path.insert(
@@ -1019,22 +1013,13 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
     /// nullability it will be handed at read time is that wrapper or the requested type's own.
     bool nullable_added_by_extraction
         = !isNullableOrLowCardinalityNullable(subcolumn_type_before_wrap) && isNullableOrLowCardinalityNullable(res->data.type);
-    /// A bare `UInt8` null map read through the element is the one subcolumn whose absent value is not its
-    /// default: absence cannot be expressed as `NULL` here, so it must read 1. An element wrapped in
-    /// `Nullable` already expresses it, and an `Array` or `Map` below makes the map `Array(UInt8)`, whose [] is right.
-    const bool selected_subcolumn_is_null_map
-        = nested_selection_is_null_map && !make_subcolumn_nullable && isUInt8(subcolumn_type_before_wrap);
     res->data.serialization = SerializationDynamicElement::create(
         res->data.serialization,
         dynamic_serialization.createSerializationForType(ColumnDynamic::getSharedVariantDataType()),
         subcolumn_type->getName(),
-        /// The shared variant reader resolves the nested name again against the element type alone, at the same level.
-        String(subcolumn_nested_name),
-        initial_array_level,
+        nested_name_to_store,
         is_null_map_subcolumn,
-        nullable_added_by_extraction,
-        selected_subcolumn_is_null_map,
-        subcolumn_type_before_wrap);
+        nullable_added_by_extraction);
 
     if (data.column)
     {
@@ -1059,9 +1044,8 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
                     variant_column.localDiscriminatorByGlobal(*discriminator),
                     make_subcolumn_nullable,
                     nullptr,
-                    variant_column.getNumVariants(),
-                    selected_subcolumn_is_null_map);
-            res->data.column = creator->create(res->data.column, subcolumn_type_before_wrap);
+                    variant_column.getNumVariants());
+            res->data.column = creator->create(res->data.column);
         }
         /// Check if requested type was extracted from shared variant. In this case we should use
         /// VariantSubcolumnCreator to create full subcolumn from variant according to created null map.
@@ -1074,19 +1058,12 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
             else
             {
                 SerializationVariantElement::VariantSubcolumnCreator creator(
-                    null_map_for_variant_from_shared_variant,
-                    "",
-                    0,
-                    0,
-                    make_subcolumn_nullable,
-                    null_map_for_variant_from_shared_variant,
-                    0,
-                    selected_subcolumn_is_null_map);
-                res->data.column = creator.create(res->data.column, subcolumn_type_before_wrap);
+                    null_map_for_variant_from_shared_variant, "", 0, 0, make_subcolumn_nullable, null_map_for_variant_from_shared_variant);
+                res->data.column = creator.create(res->data.column);
             }
         }
         /// Provided Dynamic column doesn't have subcolumn of this type, just create column filled with default values.
-        else if (is_null_map_subcolumn || selected_subcolumn_is_null_map)
+        else if (is_null_map_subcolumn)
         {
             /// Fill null map with 1 when there is no such Dynamic subcolumn.
             auto column = ColumnUInt8::create();
@@ -1096,10 +1073,7 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
         else
         {
             auto column = res->data.type->createColumn();
-            if (res->data.type->isDefaultInsertTrivial())
-                column->insertManyDefaults(data.column->size());
-            else
-                res->data.type->insertManyDefaultsInto(*column, data.column->size());
+            column->insertManyDefaults(data.column->size());
             res->data.column = std::move(column);
         }
     }
@@ -1109,7 +1083,11 @@ std::unique_ptr<IDataType::SubcolumnInfo> DataTypeDynamic::getDynamicSubcolumnIn
 
 bool hasDynamicType(const DataTypePtr & type)
 {
-    return anyInTypeTree(*type, [](const IDataType & t) { return isDynamic(t); });
+    bool result = false;
+    auto check = [&](const IDataType & t) { result |= isDynamic(t); };
+    check(*type);
+    type->forEachChild(check);
+    return result;
 }
 
 }

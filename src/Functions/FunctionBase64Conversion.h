@@ -23,26 +23,6 @@ enum class Base64Variant : uint8_t
     URL
 };
 
-/// On x86 `simdutf` dispatches at runtime: call the active implementation directly.
-inline size_t simdutfBinaryToBase64(const char * input, size_t length, char * output, simdutf::base64_options options)
-{
-#if defined(__x86_64__)
-    return simdutf::get_active_implementation()->binary_to_base64(input, length, output, options);
-#else
-    return simdutf::binary_to_base64(input, length, output, options);
-#endif
-}
-
-inline simdutf::result simdutfBase64ToBinary(
-    const char * input, size_t length, char * output, simdutf::base64_options options, simdutf::last_chunk_handling_options last_chunk)
-{
-#if defined(__x86_64__)
-    return simdutf::get_active_implementation()->base64_to_binary(input, length, output, options, last_chunk);
-#else
-    return simdutf::base64_to_binary(input, length, output, options, last_chunk);
-#endif
-}
-
 template<Base64Variant variant>
 struct Base64EncodeTraits
 {
@@ -58,11 +38,11 @@ struct Base64EncodeTraits
     }
 
     /// Base64 conversion is linear in the input length, so the cancellation callback is unused.
-    static size_t perform(std::string_view src, UInt8 * dst, const std::function<void()> &, size_t &)
+    static size_t perform(std::string_view src, UInt8 * dst, const std::function<void()> & = {})
     {
         /// simdutf emits the base64url alphabet ('-' and '_') without padding for the URL variant directly.
         constexpr auto options = (variant == Base64Variant::URL) ? simdutf::base64_url : simdutf::base64_default;
-        return simdutfBinaryToBase64(src.data(), src.size(), reinterpret_cast<char *>(dst), options);
+        return simdutf::binary_to_base64(src.data(), src.size(), reinterpret_cast<char *>(dst), options);
     }
 };
 
@@ -88,7 +68,7 @@ struct Base64DecodeTraits
     }
 
     /// Base64 conversion is linear in the input length, so the cancellation callback is unused.
-    static std::optional<size_t> perform(std::string_view src, UInt8 * dst, const std::function<void()> &, size_t &)
+    static std::optional<size_t> perform(std::string_view src, UInt8 * dst, const std::function<void()> & = {})
     {
         /// The URL variant decodes the standard/base64url hybrid alphabet: the previous implementation only
         /// translated '-' and '_' before decoding and left '+' and '/' untouched, so it accepted both alphabets
@@ -98,7 +78,7 @@ struct Base64DecodeTraits
         constexpr auto options = (variant == Base64Variant::URL) ? simdutf::base64_default_or_url : simdutf::base64_default;
         constexpr auto last_chunk = (variant == Base64Variant::URL) ? simdutf::loose : simdutf::strict;
         simdutf::result res
-            = simdutfBase64ToBinary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
+            = simdutf::base64_to_binary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
         if (res.error != simdutf::SUCCESS) [[unlikely]]
         {
             if constexpr (variant == Base64Variant::Normal)
@@ -109,7 +89,7 @@ struct Base64DecodeTraits
                 /// them. This cannot accept anything else that strict rejects: BASE64_EXTRA_BITS is
                 /// only reported after the final chunk passed the completeness and padding checks.
                 if (res.error == simdutf::BASE64_EXTRA_BITS)
-                    res = simdutfBase64ToBinary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, simdutf::loose);
+                    res = simdutf::base64_to_binary(src.data(), src.size(), reinterpret_cast<char *>(dst), options, simdutf::loose);
             }
             else
             {
@@ -134,7 +114,7 @@ struct Base64DecodeTraits
                     padded_src.reserve(src.size() + 1);
                     padded_src = src;
                     padded_src += '=';
-                    res = simdutfBase64ToBinary(padded_src.data(), padded_src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
+                    res = simdutf::base64_to_binary(padded_src.data(), padded_src.size(), reinterpret_cast<char *>(dst), options, last_chunk);
                 }
             }
 

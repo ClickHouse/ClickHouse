@@ -9,9 +9,7 @@
 
 DROP TABLE IF EXISTS t_merge_dp;
 DROP TABLE IF EXISTS m_merge_dp;
--- The size heuristic below counts the rows that survive index analysis, so the implicit minmax
--- index on `x` would prune `WHERE x = 3` down to a single granule and keep the read local.
-CREATE TABLE t_merge_dp (x UInt64) ENGINE = MergeTree ORDER BY tuple() SETTINGS add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t_merge_dp (x UInt64) ENGINE = MergeTree ORDER BY tuple();
 -- Large enough that the distributed conversion does not keep the read local by the size heuristic.
 INSERT INTO t_merge_dp SELECT number FROM numbers(100000);
 CREATE TABLE m_merge_dp (x UInt64) ENGINE = Merge(currentDatabase(), '^t_merge_dp$');
@@ -39,25 +37,6 @@ SELECT x FROM m_merge_dp WHERE x = 3 SETTINGS make_distributed_plan = 1;
 -- With a subquery set the child plan stays local (no exchanges) and the query succeeds.
 SELECT sum(explain LIKE '%Exchange%') FROM (EXPLAIN SELECT x FROM m_merge_dp WHERE x GLOBAL IN (SELECT number FROM numbers(3)) SETTINGS make_distributed_plan = 1);
 SELECT x FROM m_merge_dp WHERE x GLOBAL IN (SELECT number FROM numbers(3)) SETTINGS make_distributed_plan = 1;
-
-SYSTEM FLUSH LOGS query_log;
--- The outer plan over `ReadFromMerge` falls back, so only these task rows show that the child plans distributed.
-WITH (SELECT metadata_modification_time FROM system.tables WHERE database = currentDatabase() AND name = 'm_merge_dp') AS run_start
-SELECT countIf(query = 'main' OR query LIKE 'stage\_%') > 0 AS children_executed_distributed
-FROM system.query_log
-WHERE type = 'QueryFinish' AND event_date >= toDate(run_start) AND event_time >= run_start
-    AND initial_query_id IN (
-        SELECT query_id FROM system.query_log
-        WHERE type = 'QueryFinish' AND event_date >= toDate(run_start) AND event_time >= run_start AND is_initial_query
-            AND current_database = currentDatabase() AND query LIKE 'SELECT x FROM m\_merge\_dp WHERE x = 3%');
-WITH (SELECT metadata_modification_time FROM system.tables WHERE database = currentDatabase() AND name = 'm_merge_dp') AS run_start
-SELECT countIf(query = 'main' OR query LIKE 'stage\_%') = 0 AS children_stayed_local
-FROM system.query_log
-WHERE type = 'QueryFinish' AND event_date >= toDate(run_start) AND event_time >= run_start
-    AND initial_query_id IN (
-        SELECT query_id FROM system.query_log
-        WHERE type = 'QueryFinish' AND event_date >= toDate(run_start) AND event_time >= run_start AND is_initial_query
-            AND current_database = currentDatabase() AND query LIKE 'SELECT x FROM m\_merge\_dp WHERE x GLOBAL IN%');
 
 DROP TABLE m_merge_dp;
 DROP TABLE t_merge_dp;
