@@ -1948,9 +1948,29 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
     if (!has_requested_descendants && !direct_exact_request && !dynamic_or_json_request && !implicit_dynamic_request && !can_read_wrapper_directly)
         return false;
 
+    /// This wrapper has no `metadata` child of its own: it reuses the enclosing `VARIANT`'s
+    /// dictionary. When it also sits at a deeper repetition level, its rows are elements of a
+    /// repeated group and need a parent-row mapping onto that dictionary.
+    const bool rows_deeper_than_metadata
+        = node.variant && !node.variant->metadata_levels.empty() && levels.back().rep > node.variant->metadata_levels.back().rep;
+
+    /// Requested descendants of a wrapper that is not requested itself are produced by its `typed_value` subtree.
+    /// A descendant that the subtree does not produce can still be stored in the residual `value` of this wrapper:
+    /// e.g. `a.b` when the scalar majority of `a` is shredded and `{"b":3}` stays in the residual of `a`, or when `b`
+    /// is not a shredded field of `a`. Such a descendant is read from the merged `value` and `typed_value` of this
+    /// wrapper, like the enclosing `VARIANT` reads the descendants that its `typed_value` does not cover.
+    VectorWithMemoryTracking<std::pair<size_t, String>> requested_wrapper_subcolumns;
+    if (has_requested_descendants && has_value_child && metadata_is_known && !rows_deeper_than_metadata)
+        requested_wrapper_subcolumns = collectRequestedSubcolumns(node.name);
+
     size_t primitive_start = primitive_columns.size();
+    size_t output_start = output_columns.size();
     size_t value_primitive_idx = UINT64_MAX;
     size_t typed_value_output_idx = UINT64_MAX;
+    size_t value_column_idx = UINT64_MAX;
+    size_t value_schema_idx = UINT64_MAX;
+    VectorWithMemoryTracking<LevelInfo> value_levels;
+    bool value_output_nullable = false;
 
     for (Int32 i = 0; i < node.element->num_children; ++i)
     {
@@ -1982,11 +2002,14 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         }
         else if (child.name == "value")
         {
+            value_column_idx = primitive_column_idx;
+            value_schema_idx = schema_idx;
+            value_levels = levels;
+            value_output_nullable = child.repetition_type != parq::FieldRepetitionType::REQUIRED;
             if (need_wrapper_variant_merge)
             {
-                bool output_nullable = child.repetition_type != parq::FieldRepetitionType::REQUIRED;
                 bool preserve_unexpanded_nullable = node.type_hint && node.type_hint->lowCardinality();
-                value_primitive_idx = addVariantPrimitiveColumn(child, node.name + ".value", output_nullable, preserve_unexpanded_nullable);
+                value_primitive_idx = addVariantPrimitiveColumn(child, node.name + ".value", value_output_nullable, preserve_unexpanded_nullable);
             }
             else
             {
@@ -2011,11 +2034,6 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         else
             metadata_primitive_idx = getOrAddVariantMetadataPrimitive(node, node.name + ".__variant_metadata");
 
-        /// This wrapper has no `metadata` child of its own: it reuses the enclosing `VARIANT`'s
-        /// dictionary. When it also sits at a deeper repetition level, its rows are elements of a
-        /// repeated group and need a parent-row mapping onto that dictionary.
-        const bool rows_deeper_than_metadata
-            = node.variant && !node.variant->metadata_levels.empty() && levels.back().rep > node.variant->metadata_levels.back().rep;
         const bool typed_value_requires_parent_metadata_mapping = typed_value_output_idx != UINT64_MAX && rows_deeper_than_metadata;
 
         node.output_idx = output_columns.size();
@@ -2040,6 +2058,72 @@ bool SchemaConverter::processSubtreeVariantTypedWrapper(TraversalNode & node, si
         {
             addOutputDependencies(output, output_columns.at(typed_value_output_idx));
             output.variant_preserve_empty_typed_fields = true;
+        }
+    }
+
+    VectorWithMemoryTracking<std::pair<size_t, String>> residual_wrapper_subcolumns;
+    for (const auto & [idx_in_output_block, subcolumn_name] : requested_wrapper_subcolumns)
+    {
+        bool covered_by_typed_value = false;
+        for (size_t output_idx = output_start; output_idx < output_columns.size(); ++output_idx)
+        {
+            if (output_columns[output_idx].idx_in_output_block == idx_in_output_block)
+            {
+                covered_by_typed_value = true;
+                break;
+            }
+        }
+
+        if (!covered_by_typed_value)
+            residual_wrapper_subcolumns.emplace_back(idx_in_output_block, subcolumn_name);
+    }
+
+    if (!residual_wrapper_subcolumns.empty())
+    {
+        size_t metadata_primitive_idx = getOrAddVariantMetadataPrimitive(node, node.name + ".__variant_metadata");
+
+        if (value_primitive_idx == UINT64_MAX)
+        {
+            if (value_schema_idx == UINT64_MAX || value_column_idx == UINT64_MAX)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "Missing `Parquet` `VARIANT` residual dependency for column {}", node.getNameForLogging());
+
+            value_primitive_idx = addVariantPrimitiveColumnAt(
+                file_metadata.schema.at(value_schema_idx),
+                value_column_idx,
+                value_schema_idx,
+                value_levels,
+                node.name + ".value",
+                value_output_nullable);
+        }
+
+        size_t source_idx = addVariantSource(
+            metadata_primitive_idx,
+            value_primitive_idx,
+            typed_value_output_idx,
+            /*string_output_uses_json=*/ false,
+            /*typed_value_requires_parent_metadata_mapping=*/ false,
+            /*rows_deeper_than_metadata=*/ false);
+        for (const auto & [idx_in_output_block, subcolumn_name] : residual_wrapper_subcolumns)
+        {
+            const auto & requested_column = sample_block->getByPosition(idx_in_output_block);
+
+            OutputColumnInfo & output = output_columns.emplace_back();
+            output.idx_in_output_block = idx_in_output_block;
+            output.name = requested_column.name;
+            output.primitive_start = primitive_start;
+            output.primitive_end = primitive_columns.size();
+            output.input_type = requested_column.type;
+            output.output_type = requested_column.type;
+            output.source_kind = OutputColumnInfo::SourceKind::Variant;
+            output.source_idx = source_idx;
+            output.source_subcolumn_name = subcolumn_name;
+            addPrimitiveDependency(output, metadata_primitive_idx);
+            addPrimitiveDependency(output, value_primitive_idx);
+            if (typed_value_output_idx != UINT64_MAX)
+            {
+                addOutputDependencies(output, output_columns.at(typed_value_output_idx));
+                output.variant_preserve_empty_typed_fields = output_columns.at(typed_value_output_idx).variant_preserve_empty_typed_fields;
+            }
         }
     }
 
