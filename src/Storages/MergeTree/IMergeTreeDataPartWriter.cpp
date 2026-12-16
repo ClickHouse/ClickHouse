@@ -154,7 +154,12 @@ SerializationPtr IMergeTreeDataPartWriter::getSerialization(const String & colum
     return it->second;
 }
 
-IMergeTreeDataPartWriter::~IMergeTreeDataPartWriter() = default;
+IMergeTreeDataPartWriter::~IMergeTreeDataPartWriter()
+{
+    /// The index columns are the server's (see `savePrimaryIndexRowInMemory`), also of a part that is not finished.
+    ServerOwnedMemoryScope index_columns_are_the_servers;
+    MutableColumns().swap(index_columns);
+}
 
 
 MergeTreeDataPartWriterPtr createMergeTreeDataPartCompactWriter(

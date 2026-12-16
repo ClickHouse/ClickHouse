@@ -132,9 +132,10 @@ namespace DB
     DECLARE(UInt64, window_sliding_aggregation_min_frame_rows, 0, "The smallest window frame, in rows, for which an aggregate function over a frame with a moving start is calculated from merged partial aggregation states. 0 turns it off, which is also what a plan from a peer that does not know the setting means.", 0) \
     \
     DECLARE(Bool, enable_lazy_columns_replication, false, "When enabled, replication of columns data during ARRAY JOIN and JOIN is performed lazily", 0) \
+    DECLARE(HashJoinAmacMode, enable_amac_in_hash_join, HashJoinAmacMode::AUTO, "Asynchronous memory access chaining (AMAC) for hash join lookups: `auto`, `on` or `off`. See the corresponding query setting in `Settings`.", 0) \
     DECLARE(Bool, enable_software_prefetch_in_join, true, "Enable use of software prefetch in hash join probe phase", 0) \
     DECLARE(Bool, legacy_join_size_limits_trigger_spilling, false, "Treat max_rows_in_join / max_bytes_in_join as a spill trigger instead of a hard cap", 0) \
-    DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, "Serialize String values during aggregation with zero byte at the end. Enable to keep compatibility when querying cluster of incompatible versions.", 0) \
+    DECLARE(Bool, serialize_string_in_memory_with_zero_byte, true, "Whether the initiator serializes the String values inside the keys of aggregation with a zero byte at the end. This server always serializes them without the byte and always writes `false`. On by default, which is the layout of an initiator that has the `serialize_string_in_memory_with_zero_byte` setting and does not write the name.", 0) \
     DECLARE(Bool, use_aggregation_memory_tracker, true, "Measure the size of the aggregation state compared with `group_by_two_level_threshold_bytes` with the memory tracker dedicated to the aggregation. When disabled, the size is measured as the growth of the memory usage of the whole query since the aggregation was created.", 0) \
     DECLARE(Bool, use_hash_table_stats_for_join_reordering, false, "Enable using collected hash table statistics for cardinality estimation during join reordering", 0) \
     DECLARE(Bool, enable_join_fixed_hash_table_conversion, true, R"(Enable converting the hash table to a flat array for joins when the key is a single integer with a small value range)", 0) \

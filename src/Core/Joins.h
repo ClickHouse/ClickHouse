@@ -199,6 +199,13 @@ enum class JoinRuntimeBloomFilterLazyBuild : uint8_t
     OFF,
 };
 
+enum class HashJoinAmacMode : uint8_t
+{
+    AUTO,
+    ON,
+    OFF,
+};
+
 enum class JoinAnalyzeMode : uint8_t
 {
     None = 0,

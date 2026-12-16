@@ -22,7 +22,6 @@ from ci.jobs.scripts.integration_coverage_export import IntegrationCoverageExpor
 from ci.jobs.scripts.integration_tests_configs import (
     IMAGES_ENV,
     LLVM_COVERAGE_SKIP_PREFIXES,
-    PER_TEST_COVERAGE_KEEP_PREFIXES,
     PER_TEST_COVERAGE_SKIP_PREFIXES,
     force_exclusive_modules_sequential,
     get_optimal_test_batch,
@@ -1356,18 +1355,11 @@ def get_parallel_sequential_tests_to_run(
     ]
 
     if "amd_llvm_coverage" in (job_options or ""):
-        skip_prefixes = LLVM_COVERAGE_SKIP_PREFIXES
-        if "per_test_coverage" in (job_options or ""):
-            # The targeted jobs need the per-module coverage of these modules, see
-            # `PER_TEST_COVERAGE_KEEP_PREFIXES`.
-            skip_prefixes = [
-                p for p in skip_prefixes if p not in PER_TEST_COVERAGE_KEEP_PREFIXES
-            ]
         before = len(test_files)
         test_files = [
             f
             for f in test_files
-            if not any(f.startswith(prefix) for prefix in skip_prefixes)
+            if not any(f.startswith(prefix) for prefix in LLVM_COVERAGE_SKIP_PREFIXES)
         ]
         print(
             f"LLVM coverage: skipped {before - len(test_files)} test files matching LLVM_COVERAGE_SKIP_PREFIXES"
@@ -1577,10 +1569,11 @@ def setup_ci_logs_export_env(check_start_time: float) -> None:
     """
     Enable the export of system log tables to the CI Logs cluster for the
     ClickHouse servers started by the integration tests, see
-    tests/integration/helpers/ci_logs_export.py. The credentials are passed to
-    pytest (and further into the server containers) through the process
-    environment only: they must never be materialized in files, since the
-    instance directories are collected as CI artifacts. Best effort: if the
+    tests/integration/helpers/ci_logs_export.py. The credentials are read from
+    the file the `fetch_ci_logs_credentials` pre-hook writes into `ci/tmp`, and
+    passed to pytest (and further into the server containers) through the
+    process environment only: they must never be written into the instance
+    directories, since those are collected as CI artifacts. Best effort: if the
     credentials cannot be fetched, the tests run without the export.
     """
     try:

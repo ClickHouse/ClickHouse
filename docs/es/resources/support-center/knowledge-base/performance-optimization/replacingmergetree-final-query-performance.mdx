@@ -1,0 +1,140 @@
+---
+title: 'Cómo mantener rápidas las consultas FINAL en ReplacingMergeTree'
+sidebarTitle: 'FINAL rápido en ReplacingMergeTree'
+slug: /resources/support-center/knowledge-base/performance-optimization/replacingmergetree-final-query-performance
+description: 'Haga que SELECT ... FINAL en ReplacingMergeTree lea menos datos: filtre por las primeras columnas de la clave de ordenación, incluya la clave de partición en la clave de ordenación y conozca los ajustes relacionados.'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Performance and Optimizations', 'Best Practices', 'Core Data Concepts']
+keywords: ['FINAL', 'ReplacingMergeTree', 'deduplication', 'partition pruning', 'sorting key', 'do_not_merge_across_partitions_select_final', 'max_final_threads']
+---
+
+Las fusiones en segundo plano de una tabla `ReplacingMergeTree` terminan eliminando las versiones antiguas de las filas, pero no de inmediato, por lo que en un momento dado la tabla puede contener todavía varias versiones de una misma fila. `SELECT ... FINAL` devuelve el resultado con los duplicados eliminados en el momento de la consulta. Su coste depende de cuántas filas tenga que leer y fusionar, así que, para que siga siendo rápida, la clave está en que la consulta pueda descartar datos antes de que empiece la deduplicación: filtre por las primeras columnas de la clave de ordenación e incluya la clave de partición en la clave de ordenación.
+
+## Table de ejemplo {#example-table}
+
+```sql
+CREATE TABLE orders
+(
+    customer_id UInt32,
+    created_at DateTime,
+    order_id UInt64,
+    status LowCardinality(String),
+    amount Decimal(18, 2),
+    updated_at DateTime
+)
+ENGINE = ReplacingMergeTree(updated_at)
+PARTITION BY toYYYYMM(created_at)
+ORDER BY (customer_id, created_at, order_id);
+
+-- Keep the parts as inserted, so that the numbers below are reproducible.
+SYSTEM STOP MERGES orders;
+
+-- 1,000,000 orders of 10,000 customers, spread over six months.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'new',
+    number % 500,
+    toDateTime('2026-07-01 00:00:00')
+FROM numbers(1000000);
+
+-- A newer version of every tenth order.
+INSERT INTO orders
+SELECT
+    number % 10000,
+    toDateTime('2026-01-01 00:00:00') + INTERVAL (number % 180) DAY,
+    number,
+    'shipped',
+    number % 500,
+    toDateTime('2026-07-02 00:00:00')
+FROM numbers(1000000)
+WHERE number % 10 = 0;
+```
+
+La table contiene ahora 1,100,000 filas repartidas en 12 partes (dos por mes) y `SELECT count() FROM orders FINAL` devuelve 1,000,000.
+
+## Filtrar por las columnas iniciales de la clave de ordenación {#filter-on-the-leading-sorting-key-columns}
+
+`FINAL` solo tiene que eliminar duplicados en los rangos que selecciona el índice primario. `EXPLAIN ESTIMATE` muestra cuántos datos lee una consulta. Un filtro sobre una columna que no forma parte de la clave de ordenación lee la tabla completa:
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE status = 'shipped';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬────rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 1100000 │   134 │
+   └──────────┴────────┴───────┴─────────┴───────┘
+```
+
+Un filtro sobre la primera columna de la clave de ordenación lee un gránulo por cada parte:
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE customer_id = 42;
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │    12 │ 104142 │    12 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+Elija la clave de ordenación de forma que comience por las columnas por las que filtran sus consultas `FINAL`, seguidas de las columnas que identifican cada fila.
+
+## Mantenga la clave de partición dentro de la clave de ordenación {#keep-the-partition-key-inside-the-sorting-key}
+
+En el ejemplo, la clave de partición `toYYYYMM(created_at)` utiliza únicamente una columna de la clave de ordenación. Por lo tanto, las filas con la misma clave de ordenación siempre acaban en la misma partición, y ClickHouse lo aprovecha de dos maneras.
+
+Las particiones se descartan antes de aplicar `FINAL`:
+
+```sql
+EXPLAIN ESTIMATE
+SELECT sum(amount) FROM orders FINAL WHERE created_at >= '2026-06-01 00:00:00';
+```
+
+```text
+   ┌─database─┬─table──┬─parts─┬───rows─┬─marks─┐
+1. │ default  │ orders │     2 │ 172205 │    21 │
+   └──────────┴────────┴───────┴────────┴───────┘
+```
+
+Se eliminan los duplicados de cada partición por separado en lugar de fusionar todas las partes de la tabla entre sí. Una partición formada por una sola parte fusionada se lee sin ningún trabajo de deduplicación, por lo que un mes que ya se ha fusionado en una única parte cuesta lo mismo que sin `FINAL`. ClickHouse toma esta decisión automáticamente cuando [`enable_automatic_decision_for_merging_across_partitions_for_final`](/es/reference/settings/session-settings/enable#enable_automatic_decision_for_merging_across_partitions_for_final) está activado (el valor predeterminado). Para tomarla, examina la clave primaria, no la clave de ordenación completa: si la tabla tiene una `PRIMARY KEY` explícita más corta que `ORDER BY`, las columnas de la clave de partición también deben formar parte de la `PRIMARY KEY`. Con `PRIMARY KEY customer_id` en la tabla de ejemplo, las particiones se siguen descartando, pero las partes de todas las particiones restantes se fusionan entre sí.
+
+Si la clave de partición usa una columna que no está en la clave de ordenación, no ocurre ninguna de las dos cosas. En una copia de esta tabla con `ORDER BY (customer_id, order_id)`, la consulta anterior lee las 12 partes y 1,100,000 filas: desde la versión 26.3, las particiones no se descartan con `FINAL` en una tabla de este tipo, porque dos versiones de una fila podrían estar en particiones distintas. Si sabe que todas las versiones de una fila permanecen siempre en la misma partición, puede cambiar este comportamiento manualmente:
+
+* [`do_not_merge_across_partitions_select_final = 1`](/es/reference/settings/session-settings/other#do_not_merge_across_partitions_select_final) descarta particiones y elimina los duplicados de cada partición por separado. En la copia de la tabla, la consulta vuelve a leer entonces 2 partes y 172,205 filas.
+* [`defer_partition_pruning_after_final = 0`](/es/reference/settings/session-settings/other#defer_partition_pruning_after_final) solo restablece la poda de particiones.
+
+Ambos ajustes pueden devolver duplicados o versiones obsoletas si esa suposición no se cumple. La clave de partición de una tabla existente no se puede cambiar; para reparticionar, cree una tabla nueva y copie los datos.
+
+<Warning>
+  Añada una columna de partición a la clave de ordenación solo si su valor nunca cambia entre las versiones de una fila. La clave de ordenación es lo que identifica una fila en `ReplacingMergeTree`: dos filas que difieren en cualquier columna de la clave de ordenación son filas distintas y nunca se eliminan como duplicados. Con `PARTITION BY month ORDER BY (id, month)`, un pedido que recibe una nueva versión con otro `month` aparece dos veces en el resultado de `FINAL`, una por cada mes. Con `ORDER BY id`, la consulta devuelve solo la versión más reciente.
+</Warning>
+
+## Lo que ClickHouse ya hace por usted {#what-clickhouse-already-does-for-you}
+
+La actualización suele ser la optimización más económica. Estos cambios no requieren ninguna acción, salvo que el parámetro de configuración [`compatibility`](/es/reference/settings/session-settings/compatibility#compatibility) fije una versión anterior:
+
+| Versión | Cambio                                                                                                                                                                                                                  |
+| ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 23.12   | Los rangos de partes que no se solapan con otras partes según la clave de ordenación se leen sin el paso de fusión de `FINAL`. Con pocos duplicados, una consulta con `FINAL` cuesta casi lo mismo que una sin `FINAL`. |
+| 25.6    | Los índices de omisión de datos se usan con `FINAL` (`use_skip_indexes_if_final`, `use_skip_indexes_if_final_exact_mode`).                                                                                              |
+| 25.10   | En tablas con una columna `is_deleted`, las particiones de una sola parte y los rangos de partes que no se solapan también omiten el paso de fusión de `FINAL`.                                                         |
+| 26.9    | Las consultas con `FINAL` que ordenan en sentido inverso a la clave de ordenación, como `ORDER BY key DESC LIMIT n`, leen los datos en ese orden en lugar de ordenarlos (`optimize_read_in_reverse_order_final`).       |
+| 26.10   | Las condiciones sobre columnas de la clave de ordenación se mueven a `PREWHERE` con `FINAL` (`optimize_move_to_prewhere_if_final`).                                                                                     |
+
+Conviene conocer otros dos parámetros de configuración:
+
+* [`max_final_threads`](/es/reference/settings/session-settings/max#max_final_threads) limita el número de threads que leen datos en una consulta con `FINAL`. El valor predeterminado es el número de núcleos de CPU, así que compruebe que ningún perfil de configuración lo reduzca.
+* [`query_plan_optimize_lazy_final`](/es/reference/settings/session-settings/query-plan#query_plan_optimize_lazy_final) (añadido en 26.4 y desactivado de forma predeterminada) puede beneficiar a las consultas cuya condición `WHERE` coincide con pocas filas. ClickHouse recopila primero las claves primarias de las filas que cumplen la condición, las utiliza para acotar los rangos que `FINAL` debe procesar y lee las columnas restantes solo para las filas resultantes. Si la condición no es lo bastante selectiva, recurre al `FINAL` normal como alternativa.
+
+## Páginas relacionadas {#related-pages}
+
+* [Guía de `ReplacingMergeTree`](/es/concepts/features/operations/update/replacing-merge-tree)
+* [Modificador `FINAL`](/es/reference/statements/select/from#final-modifier)
+* [¿Cuál es la diferencia entre `OPTIMIZE FINAL` y `FINAL`?](/es/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final)
