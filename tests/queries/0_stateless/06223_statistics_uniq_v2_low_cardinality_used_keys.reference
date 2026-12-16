@@ -1,4 +1,6 @@
 insert	ns	2
 insert	s	3
+insert	u	3
 delete	ns	1
 delete	s	1
+delete	u	1
