@@ -133,7 +133,7 @@ bool deserializeFieldByEscapingRule(
     const FormatSettings & format_settings)
 {
     bool read = true;
-    bool parse_as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type);
+    bool parse_as_nullable = format_settings.null_as_default && !canContainNull(*type);
     switch (escaping_rule)
     {
         case FormatSettings::EscapingRule::Escaped:
