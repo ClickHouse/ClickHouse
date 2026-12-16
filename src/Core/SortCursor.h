@@ -957,10 +957,11 @@ class SortQueueVariants
 public:
     SortQueueVariants() = default;
 
-    SortQueueVariants(const DataTypes & sort_description_types, const SortDescription & sort_description);
+    SortQueueVariants(
+        const DataTypes & sort_description_types, const SortDescription & sort_description, bool has_replicated_sort_columns = false);
 
-    SortQueueVariants(const Block & header, const SortDescription & sort_description)
-        : SortQueueVariants(extractSortDescriptionTypesFromHeader(header, sort_description), sort_description)
+    SortQueueVariants(const Block & header, const SortDescription & sort_description, bool has_replicated_sort_columns = false)
+        : SortQueueVariants(extractSortDescriptionTypesFromHeader(header, sort_description), sort_description, has_replicated_sort_columns)
     {
     }
 
