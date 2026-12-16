@@ -2786,6 +2786,10 @@ namespace
 
             insertDefaults(row_num);
 
+            /// A singular field keeps the last of its occurrences, as it does when read into a plain column.
+            if (!field_descriptor.is_repeated())
+                current_element_index = 0;
+
             if (current_element_index >= tuple_size)
             {
                 throw Exception(
