@@ -3132,7 +3132,7 @@ VectorWithMemoryTracking<JoinActionRef> JoinStepLogical::getOutputActions() cons
 
 void JoinStepLogical::serializeSettings(QueryPlanSerializationSettings & settings, UInt64 version) const
 {
-    join_settings.updatePlanSettings(settings, version, join_operator);
+    join_settings.updatePlanSettings(settings, version);
     sorting_settings.updatePlanSettings(settings, version);
 }
 
@@ -3169,7 +3169,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
 
     writeVarUInt(1, ctx.out);
     auto actions_dag = expression_actions.getActionsDAG();
-    actions_dag->serialize(ctx.out, ctx.registry);
+    actions_dag->serialize(ctx.out, ctx.actions_dag_version, ctx.registry);
 
     /// Inputs of both sides can share a name (`__join_result_dummy`), so the side cannot be inferred from it.
     if (ctx.step_version >= 2)
@@ -3206,7 +3206,7 @@ void JoinStepLogical::serialize(Serialization & ctx) const
     /// optimizer or from its read of the right side, decides from it and ignores the bit. The byte
     /// is left out of a plan cache key because it differs between the single-node and the
     /// parallel-replicas plan build, and those two builds have to hash alike.
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS && !ctx.for_cache_key)
+    if (!ctx.for_cache_key)
     {
         UInt8 optimizer_flags = 0;
         if (optimized)
@@ -3267,7 +3267,7 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
         if (num_dags != 1)
             throw Exception(ErrorCodes::INCORRECT_DATA, "JoinStepLogical deserialization expect 3 DAGs, got {}", num_dags);
 
-        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.registry, ctx.context, ctx.max_type_complexity);
+        actions_dag = ActionsDAG::deserialize(ctx.in, ctx.actions_dag_version, ctx.registry, ctx.context, ctx.max_type_complexity);
     }
     auto id_to_node = actions_dag.getIdToNode();
 
@@ -3329,19 +3329,16 @@ QueryPlanStepPtr JoinStepLogical::deserialize(Deserialization & ctx)
     /// the disjunction push-down runs a second time there and duplicates a predicate the read already
     /// applies through PREWHERE.
     step->setDisjunctionsOptimizationApplied(flags & JOIN_LOGICAL_FLAG_DISJUNCTIONS_OPTIMIZATION_APPLIED);
-    if (ctx.version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS)
-    {
-        UInt8 optimizer_flags = 0;
-        readIntBinary(optimizer_flags, ctx.in);
+    UInt8 optimizer_flags = 0;
+    readIntBinary(optimizer_flags, ctx.in);
 
-        step->optimized = bool(optimizer_flags & 1);
-        step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
-        if (optimizer_flags & 4)
-            step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
-        step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
-        step->has_runtime_filters = bool(optimizer_flags & 16);
-        step->inputs_sorted_by_key = bool(optimizer_flags & 32);
-    }
+    step->optimized = bool(optimizer_flags & 1);
+    step->runtime_filter_declined_small_probe = bool(optimizer_flags & 2);
+    if (optimizer_flags & 4)
+        step->planned_algorithm = JoinAlgorithm::FULL_SORTING_MERGE;
+    step->sender_estimated_small_right_side = bool(optimizer_flags & 8);
+    step->has_runtime_filters = bool(optimizer_flags & 16);
+    step->inputs_sorted_by_key = bool(optimizer_flags & 32);
     return step;
 }
 

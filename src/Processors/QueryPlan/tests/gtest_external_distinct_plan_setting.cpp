@@ -1,29 +1,18 @@
 #include <gtest/gtest.h>
 
-#include <algorithm>
-
 #include <Core/Block.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/SettingsQuirks.h>
 #include <DataTypes/DataTypesNumber.h>
-#include <Disks/DiskLocal.h>
-#include <Disks/SingleDiskVolume.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/WriteBufferFromString.h>
 #include <Interpreters/SetSerialization.h>
-#include <Interpreters/TemporaryDataOnDisk.h>
-#include <Processors/QueryPlan/BuildQueryPipelineSettings.h>
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/QueryPlanSerializationSettings.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
-#include <Processors/Sources/NullSource.h>
-#include <QueryPipeline/Pipe.h>
-#include <QueryPipeline/QueryPipelineBuilder.h>
 #include <Common/Exception.h>
 #include <Common/tests/gtest_global_context.h>
-
-#include <Poco/TemporaryFile.h>
 
 namespace DB
 {
@@ -40,22 +29,13 @@ namespace QueryPlanSerializationSetting
 
 using namespace DB;
 
-/// External `DISTINCT` thresholds are serialized only to peers whose plan version supports them.
-/// The reader of the step settings in an older peer rejects unknown setting names, so older peers receive
-/// neither threshold and use in-memory execution with its memory requirements.
-///
-/// Step version 1 carries the input-order flag and is introduced at the same global version. Older
-/// peers preserve input order through their in-memory execution; newer peers receive the requirement
-/// for order restoration after spilling.
-///
-/// Step version 2 carries the limit hint. Older peers run the step without it, which only reads more.
+/// External `DISTINCT` thresholds are serialized as plan settings. The step carries the input-order flag, which
+/// tells the receiver to restore the order after spilling, and the limit hint.
 /// Step version 3 carried two flags of a `DISTINCT` after a set operation run as a join. They are written as false now.
 namespace
 {
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-constexpr UInt64 pre_setting_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXTERNAL_DISTINCT - 1;
-constexpr UInt64 pre_limit_hint_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_DISTINCT_LIMIT_HINT - 1;
 
 SharedHeader makeHeader()
 {
@@ -78,7 +58,7 @@ String serializeStep(const DistinctStep & step, UInt64 version, UInt64 step_vers
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
     serialized_sets.for_cache_key = for_cache_key;
-    IQueryPlanStep::Serialization serialization{out, serialized_sets, for_cache_key, version, step_version};
+    IQueryPlanStep::Serialization serialization(out, serialized_sets, QueryPlanSerializationVersion(version), step_version, for_cache_key);
     step.serialize(serialization);
     return out.str();
 }
@@ -101,9 +81,9 @@ std::unique_ptr<DistinctStep> roundTrip(
     ReadBufferFromString in(bytes);
     DeserializedSetsRegistry deserialized_sets;
     const SharedHeaders input_headers{header};
-    IQueryPlanStep::Deserialization deserialization{
-        in, deserialized_sets, {}, getContext().context, input_headers, header, settings,
-        /*max_type_complexity=*/ 0, version, step_version, /*skipping=*/ false};
+    IQueryPlanStep::Deserialization deserialization(
+        in, deserialized_sets, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version),
+        step_version);
     QueryPlanStepRegistry registry;
     registerDistinctStep(registry);
     registry.checkVersionReadable(step.getSerializationName(), step_version);
@@ -133,18 +113,6 @@ TEST(ExternalDistinctPlanSetting, CarriedTowardsAPeerThatKnowsTheNames)
     EXPECT_TRUE(wireCarries(settings, "max_bytes_ratio_before_external_distinct"));
 }
 
-TEST(ExternalDistinctPlanSetting, NotCarriedTowardsAPeerThatPredatesTheNames)
-{
-    /// Neither name may appear towards an older peer - it would reject the whole plan.
-    DistinctStep::Settings distinct_settings;
-    distinct_settings.max_bytes_before_external_distinct = 123;
-    distinct_settings.max_bytes_ratio_before_external_distinct = 0.3;
-
-    const auto settings = serializeDistinctStep(distinct_settings, pre_setting_version);
-    EXPECT_FALSE(wireCarries(settings, "max_bytes_before_external_distinct"));
-    EXPECT_FALSE(wireCarries(settings, "max_bytes_ratio_before_external_distinct"));
-}
-
 TEST(ExternalDistinctPlanSetting, DisabledStepCarriesExplicitZerosToAPeerThatKnowsTheNames)
 {
     /// An assignment marks a plan setting as changed whatever the value, so a step with external `DISTINCT`
@@ -154,16 +122,6 @@ TEST(ExternalDistinctPlanSetting, DisabledStepCarriesExplicitZerosToAPeerThatKno
     const auto settings = serializeDistinctStep(DistinctStep::Settings{}, current_version);
     EXPECT_TRUE(wireCarries(settings, "max_bytes_before_external_distinct"));
     EXPECT_TRUE(wireCarries(settings, "max_bytes_ratio_before_external_distinct"));
-}
-
-TEST(ExternalDistinctPlanSetting, DefaultsToPreFeatureBehaviorWhenAbsent)
-{
-    /// A new worker reading a plan of an initiator that predates external `DISTINCT` does not receive the
-    /// thresholds at all. Its defaults must preserve the behavior of that initiator (no spilling) instead
-    /// of arming a mode the initiator could not have selected.
-    QueryPlanSerializationSettings settings;
-    EXPECT_EQ(settings[QueryPlanSerializationSetting::max_bytes_before_external_distinct], 0);
-    EXPECT_EQ(settings[QueryPlanSerializationSetting::max_bytes_ratio_before_external_distinct], 0.);
 }
 
 TEST(ExternalDistinctPlanSetting, TemporaryFilesBufferSizeIsClampedOnDeserialization)
@@ -210,67 +168,6 @@ TEST(ExternalDistinctPlanSetting, InputOrderFlagRoundTripsAtTheCurrentVersion)
     }
 }
 
-TEST(ExternalDistinctPlanSetting, InputOrderFlagIsNotCarriedTowardsAnOlderPeer)
-{
-    /// The older peer reads the step in its own format, without the flag; it runs the in-memory `DISTINCT`,
-    /// which keeps the input order by construction.
-    const auto header = makeHeader();
-    QueryPlanStepRegistry registry;
-    registerDistinctStep(registry);
-    for (const bool preliminary : {false, true})
-    {
-        const auto step = makeStep(header, /*preserve_input_order=*/ true, preliminary);
-        const auto step_version = registry.versionToWrite(step.getSerializationName(), pre_setting_version);
-        EXPECT_EQ(step_version, 0);
-        EXPECT_FALSE(roundTrip(step, header, pre_setting_version, step_version)->preservesInputOrder());
-    }
-}
-
-TEST(ExternalDistinctPlanSetting, VersionZeroIsReadableAtTheCurrentPlanVersion)
-{
-    /// Peers can share a global plan version while supporting different step versions. Version 0
-    /// carries no input-order flag, even when the global version supports external `DISTINCT`.
-    const auto header = makeHeader();
-    for (const bool preliminary : {false, true})
-        EXPECT_FALSE(roundTrip(
-            makeStep(header, /*preserve_input_order=*/ true, preliminary), header, current_version, /*step_version=*/ 0)
-            ->preservesInputOrder());
-}
-
-TEST(ExternalDistinctPlanSetting, StepWithoutInputOrderFlagKeepsInMemoryExecution)
-{
-    /// A release that predates the input-order flag writes the step at step version 0 and keeps its
-    /// input order by in-memory execution. The reader cannot tell whether the order matters, so it
-    /// executes the step in memory as well. Such a plan carries no spill thresholds, and only a memory
-    /// scheduler could make the step spill; the scheduler needs a running query, so a spill threshold
-    /// stands in for it here. The same step at step version 1 spills.
-    const auto header = makeHeader();
-    Poco::TemporaryFile directory;
-    directory.createDirectories();
-    auto disk = std::make_shared<DiskLocal>("external_distinct_plan_setting_tmp", directory.path() + "/");
-    BuildQueryPipelineSettings build_settings(getContext().context);
-    build_settings.temp_data_on_disk = std::make_shared<TemporaryDataOnDiskScope>(
-        TemporaryDataOnDiskSettings{}, std::make_shared<SingleDiskVolume>("external_distinct_plan_setting_tmp", disk, 0));
-
-    DistinctStep::Settings spill_settings;
-    spill_settings.max_bytes_before_external_distinct = 1;
-    const auto plan_settings = serializeDistinctStep(spill_settings, current_version);
-
-    for (const UInt64 step_version : {0, 1})
-    {
-        SCOPED_TRACE(step_version);
-        const UInt64 version = step_version == 0 ? pre_setting_version : current_version;
-        const auto step = roundTrip(makeStep(header, /*preserve_input_order=*/ false), header, version, step_version, plan_settings);
-
-        QueryPipelineBuilder pipeline;
-        pipeline.init(Pipe(std::make_shared<NullSource>(header)));
-        step->transformPipeline(pipeline, build_settings);
-        const bool spills = std::ranges::any_of(
-            pipeline.getProcessors(), [](const ProcessorPtr & processor) { return processor->getName() == "ExternalDistinctTransform"; });
-        EXPECT_EQ(spills, step_version == 1);
-    }
-}
-
 TEST(ExternalDistinctPlanSetting, UnknownStepVersionIsRejected)
 {
     QueryPlanStepRegistry registry;
@@ -289,11 +186,11 @@ TEST(ExternalDistinctPlanSetting, InputOrderFlagIsNotPartOfTheHashTableCacheKey)
     const auto without_flag = makeStep(header, /*preserve_input_order=*/ false);
 
     EXPECT_EQ(
-        serializeStep(with_flag, current_version, /*step_version=*/ 1, /*for_cache_key=*/ true),
-        serializeStep(without_flag, current_version, /*step_version=*/ 1, /*for_cache_key=*/ true));
+        serializeStep(with_flag, current_version, /*step_version=*/ 2, /*for_cache_key=*/ true),
+        serializeStep(without_flag, current_version, /*step_version=*/ 2, /*for_cache_key=*/ true));
     EXPECT_NE(
-        serializeStep(with_flag, current_version, /*step_version=*/ 1, /*for_cache_key=*/ false),
-        serializeStep(without_flag, current_version, /*step_version=*/ 1, /*for_cache_key=*/ false));
+        serializeStep(with_flag, current_version, /*step_version=*/ 2, /*for_cache_key=*/ false),
+        serializeStep(without_flag, current_version, /*step_version=*/ 2, /*for_cache_key=*/ false));
 }
 
 TEST(ExternalDistinctPlanSetting, SpillBlockByteTargetRoundTrips)
@@ -322,20 +219,6 @@ TEST(ExternalDistinctPlanSetting, LimitHintRoundTripsAtTheCurrentVersion)
         const DistinctStep step(header, DistinctStep::Settings{}, /*limit_hint_=*/ 5, Names{"k"}, preliminary);
         const auto step_version = registry.versionToWrite(step.getSerializationName(), current_version);
         EXPECT_EQ(roundTrip(step, header, current_version, step_version)->getLimitHint(), 5);
-    }
-}
-
-TEST(ExternalDistinctPlanSetting, LimitHintIsNotCarriedTowardsAnOlderPeer)
-{
-    const auto header = makeHeader();
-    QueryPlanStepRegistry registry;
-    registerDistinctStep(registry);
-    for (const bool preliminary : {false, true})
-    {
-        const DistinctStep step(header, DistinctStep::Settings{}, /*limit_hint_=*/ 5, Names{"k"}, preliminary);
-        const auto step_version = registry.versionToWrite(step.getSerializationName(), pre_limit_hint_version);
-        EXPECT_EQ(step_version, 1);
-        EXPECT_EQ(roundTrip(step, header, pre_limit_hint_version, step_version)->getLimitHint(), 0);
     }
 }
 
