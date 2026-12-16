@@ -258,4 +258,4 @@ These controls are not required. Use them as defense in depth:
 - **Principal access boundary (PAB):** a [principal access boundary policy](https://cloud.google.com/iam/docs/principal-access-boundary-policies-overview) can limit the ClickHouse service accounts to the BYOC project. It cannot limit the actions inside the project.
 - **Deny policies:** [IAM deny policies](https://cloud.google.com/iam/docs/deny-overview) can block permissions that ClickHouse Cloud does not need. Deny policy conditions support tags only, not resource names. Test a deny policy on a non-production project first, because a deny on a permission that ClickHouse Cloud uses breaks provisioning.
 
-For information about the IAM roles that ClickHouse Cloud creates by default, see the [BYOC Privilege Reference](/products/bring-your-own-cloud/reference/privilege).
+For information about the IAM roles that ClickHouse Cloud creates by default, see [BYOC privilege on GCP](/products/bring-your-own-cloud/reference/privilege-gcp).
