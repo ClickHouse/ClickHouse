@@ -638,7 +638,8 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
             std::set<String> merged_regexps_to_skip(first.getPathsToSkip()->getRegexps().begin(), first.getPathsToSkip()->getRegexps().end());
             size_t merged_max_dynamic_paths = first.getMaxDynamicPaths();
             size_t merged_max_dynamic_types = first.getMaxDynamicTypes();
-            /// The JSON text is kept only if all types have it.
+            /// The JSON text is a part of the value, so it is kept if any type has it: a value without it gets the text
+            /// of its object.
             bool merged_with_source = first.hasSource();
 
             for (size_t i = 1; i < types.size(); ++i)
@@ -688,7 +689,7 @@ DataTypePtr getLeastSupertype(const DataTypes & types)
 
                 merged_max_dynamic_paths = std::max(merged_max_dynamic_paths, current.getMaxDynamicPaths());
                 merged_max_dynamic_types = std::max(merged_max_dynamic_types, current.getMaxDynamicTypes());
-                merged_with_source = merged_with_source && current.hasSource();
+                merged_with_source = merged_with_source || current.hasSource();
             }
 
             /// A dropped typed path takes its SHARED mark with it.

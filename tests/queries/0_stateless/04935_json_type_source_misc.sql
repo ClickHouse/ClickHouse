@@ -45,10 +45,14 @@ SELECT json FROM format(JSONEachRow, 'json Nullable(JSON(with_source=1, e Enum8(
 SELECT if(number = 0, materialize('{"e" : "ok"}')::JSON(with_source=1, e Enum8('ok' = 1)), NULL) AS json FROM numbers(2);
 SELECT r.json FROM (SELECT 1 AS k) AS l LEFT JOIN (SELECT 2 AS k, '{"e" : "ok"}'::JSON(with_source=1, e Enum8('ok' = 1)) AS json) AS r USING k SETTINGS join_use_nulls = 1;
 
-SELECT 'the common type keeps the source only if all types have it';
+SELECT 'the common type keeps the source if any type has it';
 SELECT toTypeName(if(1, '{}'::JSON(with_source=1, a UInt32), '{}'::JSON(with_source=1, b UInt32)));
 SELECT toTypeName(if(1, '{}'::JSON(with_source=1, max_dynamic_paths=8), '{}'::JSON(with_source=1, max_dynamic_paths=16)));
 SELECT toTypeName(if(1, '{}'::JSON(with_source=1, a UInt32), '{}'::JSON(b UInt32)));
+SELECT toTypeName(['{}'::JSON, '{}'::JSON(with_source=1)]);
+SELECT countDistinct(x) FROM (SELECT arrayJoin([if(number = 0, '{"a":1}'::JSON(with_source=1), '{}'::JSON), if(number = 0, '{ "a" : 1 }'::JSON(with_source=1), '{}'::JSON)]) AS x FROM numbers(1));
+SELECT x, x.__source FROM (SELECT '{ "a" : 1 }'::JSON(with_source=1) AS x UNION ALL SELECT '{ "b" : 2 }'::JSON) ORDER BY x.__source;
+SELECT '{ "a" : 1 }'::JSON(with_source=1) = '{"a":1}'::JSON, '{"a":1}'::JSON(with_source=1) = '{ "a" : 1 }'::JSON;
 
 SELECT 'inside Nullable and Array';
 DROP TABLE IF EXISTS t_json_source_containers;

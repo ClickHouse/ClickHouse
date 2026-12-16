@@ -23,10 +23,15 @@ hidden default rows of a typed path whose column zero is not a value of its type
 {"e":"ok"}
 \N
 \N
-the common type keeps the source only if all types have it
+the common type keeps the source if any type has it
 JSON(with_source=1)
 JSON(with_source=1, max_dynamic_paths=16)
-JSON
+JSON(with_source=1)
+Array(JSON(with_source=1))
+2
+{"a":1}	{ "a" : 1 }
+{"b":2}	{"b":2}
+0	1
 inside Nullable and Array
 {"x" :  1}	['{"y" :  2}']
 \N	[]
