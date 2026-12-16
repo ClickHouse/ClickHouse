@@ -1211,6 +1211,29 @@ inline bool comparisonCanThrow(const DataTypePtr & left_type, const DataTypePtr 
     return true;
 }
 
+/// Whether the elements of `type` are compared as the elements of `common_type` without a conversion. `equals` is
+/// not enough: it ignores custom names, and a `UInt8` compared as a `Bool` must be converted to 0 or 1 first.
+inline bool isCompareAtTypeWithoutConversion(const DataTypePtr & type, const DataTypePtr & common_type)
+{
+    return type->equals(*common_type) && type->getName() == common_type->getName();
+}
+
+/// `argument` cast to `common_type` (e.g. the common type of `getCompareAtCommonType`), as the cast of the whole
+/// composite value to its least supertype does: a type that `equals` the common type but has another name (e.g. `UInt8`
+/// and `Bool`) is converted as well, which `castColumn` would skip.
+inline ColumnPtr castToCompareAtType(const ColumnWithTypeAndName & argument, const DataTypePtr & common_type)
+{
+    if (!argument.type->equals(*common_type) || isCompareAtTypeWithoutConversion(argument.type, common_type))
+        return castColumn(argument, common_type);
+
+    ColumnsWithTypeAndName arguments{
+        argument,
+        {DataTypeString().createColumnConst(argument.column->size(), common_type->getName()), make_intrusive<DataTypeString>(), ""}};
+    auto cast = createInternalCast(argument, common_type, CastType::nonAccurate, {}, nullptr,
+        /*fixed_string_to_string_strip_trailing_zeros_override=*/ false);
+    return cast->execute(arguments, common_type, argument.column->size(), /*dry_run=*/ false);
+}
+
 struct ComparisonParams
 {
     bool check_decimal_overflow = false;
@@ -2023,29 +2046,6 @@ private:
             && !isAlwaysNullType(left_type) && !isAlwaysNullType(right_type))
             return tryGetLeastSupertype(DataTypes{left_type, right_type});
         return nullptr;
-    }
-
-    /// Whether the elements of `type` are compared as the elements of `common_type` without a conversion. `equals` is
-    /// not enough: it ignores custom names, and a `UInt8` compared as a `Bool` must be converted to 0 or 1 first.
-    static bool isCompareAtTypeWithoutConversion(const DataTypePtr & type, const DataTypePtr & common_type)
-    {
-        return type->equals(*common_type) && type->getName() == common_type->getName();
-    }
-
-    /// `argument` cast to the common type of `getCompareAtCommonType`, as the cast of the whole array to its least
-    /// supertype does: a type that `equals` the common type but has another name (e.g. `UInt8` and `Bool`) is
-    /// converted as well, which `castColumn` would skip.
-    static ColumnPtr castToCompareAtType(const ColumnWithTypeAndName & argument, const DataTypePtr & common_type)
-    {
-        if (!argument.type->equals(*common_type) || isCompareAtTypeWithoutConversion(argument.type, common_type))
-            return castColumn(argument, common_type);
-
-        ColumnsWithTypeAndName arguments{
-            argument,
-            {DataTypeString().createColumnConst(argument.column->size(), common_type->getName()), make_intrusive<DataTypeString>(), ""}};
-        auto cast = createInternalCast(argument, common_type, CastType::nonAccurate, {}, nullptr,
-            /*fixed_string_to_string_strip_trailing_zeros_override=*/ false);
-        return cast->execute(arguments, common_type, argument.column->size(), /*dry_run=*/ false);
     }
 
     /// Order verdict of a pair of elements: 0 if they are equal, 1 if the left one comes first in the direction of the

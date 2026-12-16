@@ -326,9 +326,11 @@ public:
 
         if (left.type->equals(*right.type) || (!hasFixedString(left.type) && !hasFixedString(right.type)))
         {
+            /// `castToCompareAtType` also converts a type that `equals` the common type under another name, e.g. a `UInt8`
+            /// to a `Bool`, as the cast of the whole tuple does, so that `compareAt` sees the normalized values.
             DataTypePtr common_type = getLeastSupertype(DataTypes{left.type, right.type});
-            ColumnPtr left_converted = castColumn(left, common_type);
-            ColumnPtr right_converted = castColumn(right, common_type);
+            ColumnPtr left_converted = castToCompareAtType(left, common_type);
+            ColumnPtr right_converted = castToCompareAtType(right, common_type);
             const bool left_is_const = unwrap_const(left_converted);
             const bool right_is_const = unwrap_const(right_converted);
             for (size_t i = 0; i < input_rows_count; ++i)
