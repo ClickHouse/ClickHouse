@@ -2638,6 +2638,44 @@ static bool valueMayHaveNestedFixedString(const DataTypePtr & type, const Field 
     return anyInTypeTree(*type, [](const IDataType & t) { return isFixedString(t) || isDynamic(t) || isObject(t); });
 }
 
+/// Whether a conversion of a value of `from` to `to` (without `Nullable` and `LowCardinality` at every level) changes an
+/// aligned pair of leaves for which `leaf_changes(from_leaf, to_leaf, nested)` is true. Tuples with the same element names,
+/// arrays and maps are compared element by element, so that a `FixedString` element that stays the same does not make an
+/// unrelated element that is only widened (e.g. `UInt8` to `UInt64` in `Tuple(FixedString(2), UInt64)`) count as a change
+/// of the string bytes. A pair of different types that are not aligned this way is a leaf. `nested` is true for a leaf
+/// inside a composite type.
+template <typename LeafChanges>
+static bool conversionChangesAlignedLeaves(const DataTypePtr & from, const DataTypePtr & to, bool nested, LeafChanges && leaf_changes)
+{
+    const auto from_not_null = removeNullable(recursiveRemoveLowCardinality(from));
+    const auto to_not_null = removeNullable(recursiveRemoveLowCardinality(to));
+    if (from_not_null->equals(*to_not_null))
+        return false;
+
+    const auto * from_tuple = typeid_cast<const DataTypeTuple *>(from_not_null.get());
+    const auto * to_tuple = typeid_cast<const DataTypeTuple *>(to_not_null.get());
+    if (from_tuple && to_tuple && from_tuple->getElementNames() == to_tuple->getElementNames())
+    {
+        for (size_t i = 0; i < from_tuple->getElements().size(); ++i)
+            if (conversionChangesAlignedLeaves(from_tuple->getElement(i), to_tuple->getElement(i), true, leaf_changes))
+                return true;
+        return false;
+    }
+
+    const auto * from_array = typeid_cast<const DataTypeArray *>(from_not_null.get());
+    const auto * to_array = typeid_cast<const DataTypeArray *>(to_not_null.get());
+    if (from_array && to_array)
+        return conversionChangesAlignedLeaves(from_array->getNestedType(), to_array->getNestedType(), true, leaf_changes);
+
+    const auto * from_map = typeid_cast<const DataTypeMap *>(from_not_null.get());
+    const auto * to_map = typeid_cast<const DataTypeMap *>(to_not_null.get());
+    if (from_map && to_map)
+        return conversionChangesAlignedLeaves(from_map->getKeyType(), to_map->getKeyType(), true, leaf_changes)
+            || conversionChangesAlignedLeaves(from_map->getValueType(), to_map->getValueType(), true, leaf_changes);
+
+    return leaf_changes(from_not_null, to_not_null, nested);
+}
+
 /// A `FixedString` inside a composite type, such as `Array(FixedString(N))`, is compared with a `String` element of the
 /// other side zero-padded (`[toFixedString('a', 2)] = ['a']`), but the conversion of a value to another type keeps its
 /// padding (unless `cast_fixed_string_to_string_strip_trailing_zeros`). So a constant or a set element of such a type
@@ -2649,24 +2687,27 @@ static bool valueMayHaveNestedFixedString(const DataTypePtr & type, const Field 
 /// its name, with the trailing zero bytes of the `FixedString` removed, while the conversion of a `FixedString` to an
 /// `Enum` keeps them, and the conversion of an `Enum` to a `FixedString` pads the name: `tuple(toFixedString('a', 2))`
 /// equals `tuple('a')` of `Tuple(Enum8('a' = 1, 'a\0' = 2))`, but is converted to `tuple('a\0')`.
+/// Only the aligned elements that differ are checked (see `conversionChangesAlignedLeaves`): inside a composite type, a
+/// `FixedString` leaf counts as nested itself.
 static bool nestedFixedStringConversionChangesValues(const DataTypePtr & value_type, const DataTypePtr & input_type, const Field * value)
 {
-    auto has_nested_fixed_string = [](const DataTypePtr & type)
-    {
-        return !isFixedString(type) && anyInTypeTree(*type, [](const IDataType & t) { return isFixedString(t); });
-    };
-
     auto can_hold_string = [](const DataTypePtr & type)
     {
         return anyInTypeTree(
             *type, [](const IDataType & t) { return isStringOrFixedString(t) || isEnum(t) || isDynamic(t) || isObject(t); });
     };
 
-    const auto value_type_not_null = removeNullable(recursiveRemoveLowCardinality(value_type));
-    const auto input_type_not_null = removeNullable(recursiveRemoveLowCardinality(input_type));
-    return !value_type_not_null->equals(*input_type_not_null)
-        && ((valueMayHaveNestedFixedString(value_type_not_null, value) && can_hold_string(input_type_not_null))
-            || (has_nested_fixed_string(input_type_not_null) && can_hold_string(value_type_not_null)));
+    return conversionChangesAlignedLeaves(value_type, input_type, /*nested=*/ false,
+        [&](const DataTypePtr & value_leaf, const DataTypePtr & input_leaf, bool nested)
+        {
+            const bool value_may_have_fixed_string = nested
+                ? anyInTypeTree(*value_leaf, [](const IDataType & t) { return isFixedString(t) || isDynamic(t) || isObject(t); })
+                : valueMayHaveNestedFixedString(value_leaf, value);
+            const bool input_has_fixed_string = anyInTypeTree(*input_leaf, [](const IDataType & t) { return isFixedString(t); })
+                && (nested || !isFixedString(input_leaf));
+            return (value_may_have_fixed_string && can_hold_string(input_leaf))
+                || (input_has_fixed_string && can_hold_string(value_leaf));
+        });
 }
 
 static ColumnPtr tryCastColumnAccurateOrNull(const ColumnWithTypeAndName & column, const DataTypePtr & target_type);
@@ -6803,14 +6844,24 @@ std::optional<KeyCondition::RPNElement> KeyCondition::tryBuildComparisonAtom(
                 /// A `FixedString` inside a composite type, such as `Array(FixedString(N))`, is compared with
                 /// a `String` element of the other side zero-padded (`[toFixedString('a', 2)] = ['a']`), but
                 /// the conversion to the common type keeps its padding, so neither the key nor the constant
-                /// can be converted for a range: decline.
-                auto has_nested_fixed_string = [](const DataTypePtr & type)
-                {
-                    return !isFixedString(type) && anyInTypeTree(*type, [](const IDataType & t) { return isFixedString(t); });
-                };
-                if ((!key_expr_type_not_null->equals(*common_type) || !const_type->equals(*common_type))
-                    && (has_nested_fixed_string(key_expr_type_not_null)
-                        || valueMayHaveNestedFixedString(removeNullable(recursiveRemoveLowCardinality(const_type)), &const_value)))
+                /// can be converted for a range: decline. Only the aligned elements that the conversion changes
+                /// matter: in `Tuple(FixedString(2), UInt64)` compared with `tuple(toFixedString('a', 2), toUInt8(1))`,
+                /// only the number is widened.
+                /// The key and the constant are aligned with each other rather than with the common type: a pair of
+                /// equal elements is converted to the same type on both sides, and a pair of different ones is
+                /// compared with the semantics of the comparison, e.g. a `Tuple(String)` key converted to the `Dynamic`
+                /// common type of a constant that holds `tuple(toFixedString('a', 2))`.
+                if (conversionChangesAlignedLeaves(
+                        key_expr_type_not_null, const_type, /*nested=*/ false,
+                        [&](const DataTypePtr & key_leaf, const DataTypePtr & const_leaf, bool nested)
+                        {
+                            const bool key_has_fixed_string = anyInTypeTree(*key_leaf, [](const IDataType & t) { return isFixedString(t); })
+                                && (nested || !isFixedString(key_leaf));
+                            const bool const_may_have_fixed_string = nested
+                                ? anyInTypeTree(*const_leaf, [](const IDataType & t) { return isFixedString(t) || isDynamic(t) || isObject(t); })
+                                : valueMayHaveNestedFixedString(const_leaf, &const_value);
+                            return key_has_fixed_string || const_may_have_fixed_string;
+                        }))
                     return std::nullopt;
 
                 if (!const_type->equals(*common_type))
