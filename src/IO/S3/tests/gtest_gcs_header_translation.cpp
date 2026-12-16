@@ -15,6 +15,7 @@
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 
+#include <aws/core/http/standard/StandardHttpRequest.h>
 #include <aws/core/utils/memory/stl/AWSStringStream.h>
 
 #include <Poco/StreamCopier.h>
@@ -139,6 +140,22 @@ TEST(GCSHeaderTranslation, CreateIfAbsentBecomesGenerationZero)
 
     const auto not_a_create = DB::S3::translateHeadersToGCS({{"if-none-match", "\"etag\""}});
     EXPECT_EQ(not_a_create.count("x-goog-if-generation-match"), 0u);
+}
+
+/// GCS enforces only the generation precondition, so a write with it alone is a conditional write too.
+TEST(GCSHeaderTranslation, GenerationPreconditionMakesAConditionalWrite)
+{
+    const auto is_conditional = [](Aws::Http::HttpMethod method, const char * header)
+    {
+        Aws::Http::Standard::StandardHttpRequest request(Aws::Http::URI("http://localhost/bucket/key"), method);
+        if (header)
+            request.SetHeaderValue(header, "0");
+        return DB::S3::isConditionalWriteAttempt(request);
+    };
+    EXPECT_TRUE(is_conditional(Aws::Http::HttpMethod::HTTP_PUT, "x-goog-if-generation-match"));
+    EXPECT_TRUE(is_conditional(Aws::Http::HttpMethod::HTTP_PUT, "If-None-Match"));
+    EXPECT_FALSE(is_conditional(Aws::Http::HttpMethod::HTTP_PUT, nullptr));
+    EXPECT_FALSE(is_conditional(Aws::Http::HttpMethod::HTTP_GET, "x-goog-if-generation-match"));
 }
 
 TEST(GCSHeaderTranslation, NormalizesHeaderNames)

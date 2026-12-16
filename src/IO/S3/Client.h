@@ -104,7 +104,8 @@ bool isS3ExpressEndpoint(const std::string & endpoint);
 /// applied proves that it was not. Any other answer, or no answer, proves nothing.
 bool attemptMayHaveBeenApplied(Aws::Http::HttpResponseCode code, const Aws::String & exception_name);
 
-/// Whether an attempt on the wire is a write with a precondition: a `PUT` or a `POST` with `If-None-Match` or `If-Match`.
+/// Whether an attempt on the wire is a write with a precondition: a `PUT` or a `POST` with `If-None-Match`, `If-Match`, or
+/// the GCS `x-goog-if-generation-match`.
 bool isConditionalWriteAttempt(const Aws::Http::HttpRequest & request);
 
 struct ClientSettings
