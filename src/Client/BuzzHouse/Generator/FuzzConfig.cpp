@@ -1478,6 +1478,16 @@ String FuzzConfig::getRandomDistributedCacheServer(const uint64_t rand_val)
 
 void FuzzConfig::validateClickHouseHealth()
 {
+    /// A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    /// replica has the merged part, forever when it is the only one. The last occurrence of a setting wins
+    static const String always_fetch_merged_part_on
+        = R"(arrayElement(extractAll("engine_full", 'always_fetch_merged_part = [^ ,]+'), -1) IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true'))";
+    static const String always_fetch_merged_part_table
+        = R"(("database", "table") IN (SELECT "database", "name" FROM "system"."tables" WHERE )" + always_fetch_merged_part_on + ")";
+    /// `part_log` keeps the name a table had at the time of the event, so a table with a UUID is matched by it, which `RENAME` and
+    /// `EXCHANGE` keep
+    static const String always_fetch_merged_part_logged_table = R"(if(empty("table_uuid"), )" + always_fetch_merged_part_table
+        + R"(, "table_uuid" IN (SELECT "uuid" FROM "system"."tables" WHERE )" + always_fetch_merged_part_on + "))";
     /// Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     /// over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
     /// `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
@@ -1486,10 +1496,6 @@ void FuzzConfig::validateClickHouseHealth()
     /// is built by the merges, which fail on every retry when its expression divides by a value of the part,
     /// e.g. `modulo(365, c1)` over a row with `c1 = 0`
     static const String data_conversion_errors = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)";
-    /// A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
-    /// replica has the merged part, forever when it is the only one. The last occurrence of a setting wins
-    static const String always_fetch_merged_part_table
-        = R"(("database", "table") IN (SELECT "database", "name" FROM "system"."tables" WHERE arrayElement(extractAll("engine_full", 'always_fetch_merged_part = [^ ,]+'), -1) IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')))";
     /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
     /// from `memory_tracker_fault_probability`, which the task retries
@@ -1510,8 +1516,8 @@ void FuzzConfig::validateClickHouseHealth()
     static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
         + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
-        + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
-        + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_table + ")";
+        + " AND NOT (error = 234 AND event_type = 'MergeParts' AND " + always_fetch_merged_part_logged_table + ")"
+        + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
     /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected
     static const String not_restore_database_replica_error = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'";
 

@@ -234,6 +234,19 @@ class ElOraculoDeTablas:
                 logger.warn(message)
                 raise ValueError(message)
 
+    # A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
+    # replica has the merged part, forever when it is the only one. The last occurrence of a setting wins
+    ALWAYS_FETCH_MERGED_PART_ON = (
+        "arrayElement(extractAll(engine_full, 'always_fetch_merged_part = [^ ,]+'), -1) IN "
+        "('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')"
+    )
+    ALWAYS_FETCH_MERGED_PART_TABLE = f"(database, table) IN (SELECT database, name FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON})"
+    # `part_log` keeps the name a table had at the time of the event, so a table with a UUID is matched by it, which `RENAME` and
+    # `EXCHANGE` keep
+    ALWAYS_FETCH_MERGED_PART_LOGGED_TABLE = (
+        f"if(empty(table_uuid), {ALWAYS_FETCH_MERGED_PART_TABLE}, "
+        f"table_uuid IN (SELECT uuid FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON}))"
+    )
     # Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     # over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
     # `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
@@ -243,13 +256,6 @@ class ElOraculoDeTablas:
     # e.g. `modulo(365, c1)` over a row with `c1 = 0`
     DATA_CONVERSION_ERRORS = (
         "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)"
-    )
-    # A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
-    # replica has the merged part, forever when it is the only one. The last occurrence of a setting wins
-    ALWAYS_FETCH_MERGED_PART_TABLE = (
-        "(database, table) IN (SELECT database, name FROM system.tables WHERE "
-        "arrayElement(extractAll(engine_full, 'always_fetch_merged_part = [^ ,]+'), -1) IN "
-        "('always_fetch_merged_part = 1', 'always_fetch_merged_part = true'))"
     )
     # The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
@@ -272,8 +278,8 @@ class ElOraculoDeTablas:
         f"exception != '' AND error NOT IN (236, 710) AND error NOT IN {DATA_CONVERSION_ERRORS} "
         "AND NOT (error = 241 AND exception LIKE '%fault injected%') "
         "AND NOT (error = 900 AND exception LIKE '%no server is available%') "
-        "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%') "
-        f"AND NOT (error = 234 AND event_type = 'MergeParts' AND {ALWAYS_FETCH_MERGED_PART_TABLE})"
+        f"AND NOT (error = 234 AND event_type = 'MergeParts' AND {ALWAYS_FETCH_MERGED_PART_LOGGED_TABLE}) "
+        "AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')"
     )
 
     HEALTH_CHECKS = [
