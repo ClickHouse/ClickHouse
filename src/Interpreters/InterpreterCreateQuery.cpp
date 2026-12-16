@@ -1,5 +1,6 @@
 #include <array>
 #include <base/pathToString.h>
+#include <base/scope_guard.h>
 #include <memory>
 
 #include <filesystem>
@@ -3660,6 +3661,11 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
         }
     }
 
+    /// Until it is attached, a new storage that fails leaves no object behind, so the dependency on its definer is removed.
+    scope_guard cancel_definer_dependency;
+    if ((isFreshDefinition(mode) || !expectsExistingState(mode)) && res->getStorageID().uuid != UUIDHelpers::Nil)
+        cancel_definer_dependency = scope_guard([uuid = res->getStorageID().uuid] { DefinerDependencies::instance().cancelDependency(uuid); });
+
     validateStorage(*res, create, mode, getContext(), create.isTemporary());
     if (auto parent_table = getContext()->getParentTable())
         res->parent_table_uuid = *parent_table;
@@ -3700,6 +3706,7 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     if (has_explicit_uuid && !create.attach_short_syntax && !internal && !getContext()->isDDLOrOnClusterInternal())
         getContext()->clearCaches();
 
+    cancel_definer_dependency.release();
     database->createTable(getContext(), create.getTable(), res, query_ptr);
 
     /// Move table data to the proper place. Wo do not move data earlier to avoid situations

@@ -12,7 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 db=${CLICKHOUSE_DATABASE}
 memory_db="${CLICKHOUSE_DATABASE}_memory"
 p="u_${CLICKHOUSE_TEST_UNIQUE_NAME}"
-users="engine missing_source mv rmv rmv_grants mv_inner exists if_not_exists alter_engine alter_missing twice rmv_untracked view alter refreshable superseded final untracked untracked_alter partial on_cluster alter_on_cluster handler"
+users="engine missing_source mv rmv rmv_grants mv_inner attach attach_validate exists if_not_exists alter_engine alter_missing twice rmv_untracked view alter refreshable superseded final untracked untracked_alter partial on_cluster alter_on_cluster handler"
 
 clones()
 {
@@ -34,6 +34,7 @@ ${CLICKHOUSE_CLIENT} -q "GRANT TABLE ENGINE ON Memory TO ${p}_refreshable"
 
 ${CLICKHOUSE_CLIENT} <<EOF
 CREATE TABLE $db.t (x Int32) ENGINE = MergeTree ORDER BY x;
+CREATE TABLE $db.t_log (x String) ENGINE = Log;
 CREATE VIEW $db.v AS SELECT 1 AS x;
 CREATE VIEW $db.v2 AS SELECT 1 AS x;
 CREATE VIEW $db.v_on_cluster AS SELECT 1 AS x;
@@ -49,6 +50,8 @@ error "CREATE MATERIALIZED VIEW $db.mv ENGINE = MergeTree ORDER BY x DEFINER = $
 error "CREATE MATERIALIZED VIEW $db.rmv_failed REFRESH EVERY 1 YEAR ENGINE = Memory EMPTY DEFINER = ${p}_rmv SQL SECURITY DEFINER AS SELECT missing_column AS x"
 error "CREATE MATERIALIZED VIEW $db.rmv_grants REFRESH EVERY 1 YEAR ENGINE = Memory EMPTY DEFINER = ${p}_rmv_grants SQL SECURITY DEFINER AS SELECT 1 AS x"
 error "CREATE MATERIALIZED VIEW $db.mv_inner ENGINE = MergeTree ORDER BY y DEFINER = ${p}_mv_inner SQL SECURITY DEFINER AS SELECT 1 AS x"
+error "ATTACH MATERIALIZED VIEW $db.rmv_attach UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")' REFRESH EVERY 1 YEAR TO $db.t (x Int32) DEFINER = ${p}_attach SQL SECURITY DEFINER AS SELECT 1 AS x"
+error "ATTACH MATERIALIZED VIEW $db.mv_attach UUID '$(${CLICKHOUSE_CLIENT} -q "SELECT generateUUIDv4()")' TO $db.t_log (x JSON) DEFINER = ${p}_attach_validate SQL SECURITY DEFINER AS SELECT '{}'::JSON AS x"
 error "CREATE VIEW $db.v DEFINER = ${p}_exists SQL SECURITY DEFINER AS SELECT 1 AS x"
 error "CREATE VIEW IF NOT EXISTS $db.v DEFINER = ${p}_if_not_exists SQL SECURITY DEFINER AS SELECT 1 AS x"
 error "ALTER TABLE $db.t MODIFY SQL SECURITY DEFINER DEFINER = ${p}_alter_engine"

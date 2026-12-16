@@ -412,8 +412,9 @@ StoragePtr StorageFactory::get(
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 
     /// A new storage that fails here is never dropped, so the dependency on its definer is removed here.
+    /// A full-definition `ATTACH` builds a new storage too: no other table uses its UUID.
     scope_guard cancel_definer_dependency;
-    if (!expectsExistingState(mode) && arguments.table_id.uuid != UUIDHelpers::Nil)
+    if ((isFreshDefinition(mode) || !expectsExistingState(mode)) && arguments.table_id.uuid != UUIDHelpers::Nil)
         cancel_definer_dependency = scope_guard([uuid = arguments.table_id.uuid] { DefinerDependencies::instance().cancelDependency(uuid); });
 
     /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
