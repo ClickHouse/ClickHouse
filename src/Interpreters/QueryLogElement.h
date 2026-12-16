@@ -6,7 +6,6 @@
 #include <Interpreters/ClientInfo.h>
 #include <Parsers/IAST.h>
 #include <Storages/ColumnsDescription.h>
-#include <Storages/MergeTree/DataSkippingIndexStats.h>
 #include <Common/FlatStringMap.h>
 #include <Common/ProfileEvents.h>
 #include <Common/TransactionID.h>
@@ -75,7 +74,6 @@ struct QueryLogElement
     std::set<String> query_partitions;
     std::set<String> query_projections;
     std::set<String> used_data_skipping_indices;
-    DataSkippingIndexReadStatsByName data_skipping_indices_stats;
     std::set<String> query_views;
 
     std::unordered_set<String> used_aggregate_functions;
@@ -101,6 +99,9 @@ struct QueryLogElement
     std::vector<String> used_join_kinds;
     std::vector<String> used_join_strictness;
     std::set<String> spilled_to_disk;
+
+    /// Empty unless the query allocated workers from a Stateless Workers cluster that has a name to show.
+    String stateless_worker_cluster;
 
     Int32 exception_code{}; // because ErrorCodes are int
     String exception;
