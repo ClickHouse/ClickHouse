@@ -1493,7 +1493,7 @@ private:
         for (size_t row = 0; row < offsets.size(); ++row)
         {
             alternatives.clear();
-            if (!appendAlternativesOfRange(*element_sites, offsets[row - 1], offsets[row], alternatives)
+            if (!appendAlternativesOfRange(*element_sites, offsets[static_cast<ssize_t>(row) - 1], offsets[row], alternatives)
                 || !appendAlternativesOfRange(*needle_sites, row, row + 1, alternatives))
                 continue;
 
@@ -2298,7 +2298,7 @@ private:
                 if (!group[row])
                     continue;
 
-                const size_t begin = offsets ? (*offsets)[row - 1] : row;
+                const size_t begin = offsets ? (*offsets)[static_cast<ssize_t>(row) - 1] : row;
                 const size_t end = offsets ? (*offsets)[row] : row + 1;
                 for (size_t position = begin; position < end; ++position)
                     if (!callback(position))
@@ -2411,7 +2411,7 @@ private:
         /// The rows whose search goes on: a row leaves at its first match or at its end.
         IColumn::Filter pending(rows);
         for (size_t row = 0; row < rows; ++row)
-            pending[row] = rows_to_search[row] && offsets[row] != offsets[row - 1];
+            pending[row] = rows_to_search[row] && offsets[row] != offsets[static_cast<ssize_t>(row) - 1];
 
         auto element_selector = ColumnUInt64::create();
         auto needle_selector = ColumnUInt64::create();
@@ -2433,7 +2433,7 @@ private:
                 if (!pending[row])
                     continue;
 
-                const size_t row_begin = offsets[row - 1];
+                const size_t row_begin = offsets[static_cast<ssize_t>(row) - 1];
                 const size_t row_size = offsets[row] - row_begin;
                 if (row_size <= start)
                 {
