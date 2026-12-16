@@ -33,6 +33,10 @@ update_column_named_like_lambda_parameter
 20	6
 modify_comment_column_named_like_lambda_parameter
 update_source_of_lambda_key
+modify_comment_column_named_like_lambda_parameter_member
+update_column_named_like_lambda_parameter_member
+(7)	6
+update_source_of_lambda_member_key
 clear_source_of_default_key
 default_key_kept	[(0,2),(0,4)]
 drop_column

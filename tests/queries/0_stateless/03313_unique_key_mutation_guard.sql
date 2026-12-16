@@ -188,6 +188,21 @@ SELECT 'update_source_of_lambda_key' AS step;
 ALTER TABLE uk_mut_computed_lambda UPDATE a = [5] WHERE 1; -- { serverError SUPPORT_IS_DISABLED }
 DROP TABLE uk_mut_computed_lambda;
 
+-- A field `x.a` of the lambda parameter `x` is not a read of the tuple column `x`: red if the guard counts it as one.
+DROP TABLE IF EXISTS uk_mut_computed_lambda_member;
+CREATE TABLE uk_mut_computed_lambda_member (id UInt64, x Tuple(a UInt64), a Array(Tuple(a UInt64)), k UInt64 MATERIALIZED arraySum(arrayMap(x -> x.a * 2, a)))
+ENGINE = MergeTree ORDER BY id UNIQUE KEY (k);
+INSERT INTO uk_mut_computed_lambda_member (id, x, a) VALUES (1, tuple(10), [tuple(1), tuple(2)]);
+
+SELECT 'modify_comment_column_named_like_lambda_parameter_member' AS step;
+ALTER TABLE uk_mut_computed_lambda_member MODIFY COLUMN x COMMENT 'unrelated';
+SELECT 'update_column_named_like_lambda_parameter_member' AS step;
+ALTER TABLE uk_mut_computed_lambda_member UPDATE x = tuple(7) WHERE 1;
+SELECT x, k FROM uk_mut_computed_lambda_member;
+SELECT 'update_source_of_lambda_member_key' AS step;
+ALTER TABLE uk_mut_computed_lambda_member UPDATE a = [tuple(5)] WHERE 1; -- { serverError SUPPORT_IS_DISABLED }
+DROP TABLE uk_mut_computed_lambda_member;
+
 DROP TABLE IF EXISTS uk_mut_default_key;
 CREATE TABLE uk_mut_default_key (id UInt32, a UInt64, k UInt64 DEFAULT a * 2)
 ENGINE = MergeTree ORDER BY id UNIQUE KEY (k);
