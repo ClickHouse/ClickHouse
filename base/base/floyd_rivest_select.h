@@ -3,11 +3,11 @@
 /// Floyd-Rivest selection algorithm, adapted from `miniselect` (https://github.com/danlark1/miniselect).
 ///
 /// Copyright Danila Kutenin, 2020-.
-/// Distributed under the Boost Software License, Version 1.0.
-/// (See https://boost.org/LICENSE_1_0.txt)
+/// Distributed under the Boost Software License, Version 1.0, see `LICENSE.miniselect.md` in this directory.
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <iterator>
 #include <type_traits>
 #include <utility>
