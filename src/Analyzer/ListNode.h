@@ -26,7 +26,7 @@ public:
     explicit ListNode(QueryTreeNodes nodes);
 
     /// Get list nodes
-    [[nodiscard]] const QueryTreeNodes & getNodes() const
+    const QueryTreeNodes & getNodes() const
     {
         return children;
     }
@@ -37,22 +37,27 @@ public:
         return children;
     }
 
+    QueryTreeNodeType getNodeType() const override
+    {
+        return QueryTreeNodeType::LIST;
+    }
+
     void dumpTreeImpl(WriteBuffer & buffer, FormatState & format_state, size_t indent) const override;
 
     iterator begin() { return children.begin(); }
-    [[nodiscard]] const_iterator begin() const { return children.begin(); }
+    const_iterator begin() const { return children.begin(); }
 
     iterator end() { return children.end(); }
-    [[nodiscard]] const_iterator end() const { return children.end(); }
+    const_iterator end() const { return children.end(); }
 
 protected:
-    [[nodiscard]] bool isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const override;
+    bool isEqualImpl(const IQueryTreeNode & rhs, CompareOptions) const override;
 
     void updateTreeHashImpl(HashState &, CompareOptions) const override;
 
-    [[nodiscard]] QueryTreeNodePtr cloneImpl() const override;
+    QueryTreeNodePtr cloneImpl() const override;
 
-    [[nodiscard]] ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
+    ASTPtr toASTImpl(const ConvertToASTOptions & options) const override;
 };
 
 }
