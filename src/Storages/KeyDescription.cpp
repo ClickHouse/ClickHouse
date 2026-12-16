@@ -25,6 +25,7 @@
 #include <Common/quoteString.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Parsers/ASTOrderByElement.h>
@@ -127,6 +128,12 @@ void collectResultSettings(
 
     VectorWithMemoryTracking<const ActionsDAG::Node *> enclosing;
     size_t conditional_depth = 0;
+    /// The depth in branches of folded conditionals, which can be unreachable. The UDFs called there are not inlined.
+    size_t folded_branch_depth = 0;
+    /// The depth in bodies of UDFs passed by name without nodes, e.g. to a folded call, which can be unreachable and invalid.
+    size_t body_without_nodes_depth = 0;
+    /// The UDFs passed by name whose bodies were visited for an expression, visited once, e.g. a UDF that passes another twice.
+    SetWithMemoryTracking<std::pair<String, String>> udfs_visited_by_name;
     /// Keeps the definitions of the SQL UDFs passed by name alive while their lambdas are visited.
     VectorWithMemoryTracking<ASTPtr> udf_definitions;
 
@@ -200,7 +207,13 @@ void collectResultSettings(
             if (const auto * node_identifier = node->as<ASTIdentifier>())
             {
                 if (auto it = std::ranges::find(parameters, node_identifier->name()); it != parameters.end())
+                {
+                    /// An alias names the element, e.g. `x AS one` in `tuple(x AS one)`.
+                    const String alias = node_identifier->tryGetAlias();
                     node = arguments[it - parameters.begin()]->clone();
+                    if (!alias.empty())
+                        node->setAlias(alias);
+                }
                 return;
             }
             for (auto & child : node->children)
@@ -222,8 +235,8 @@ void collectResultSettings(
     auto visit = [&](this auto & self, const IAST & ast_node, const NodesByName * lambda_body, const ActionsDAG::Node * at_position) -> void
     {
         const auto * function = ast_node.as<ASTFunction>();
-        /// A call of a SQL UDF is its body, not in a branch of a conditional, which can be unreachable and invalid.
-        if (function && conditional_depth == 0 && !std::ranges::contains(visited_udfs, function->name) && function->arguments)
+        /// A call of a SQL UDF is its body, not in a branch of a folded conditional, which can be unreachable.
+        if (function && folded_branch_depth == 0 && !std::ranges::contains(visited_udfs, function->name) && function->arguments)
         {
             const auto * lambda = FunctionFactory::instance().hasNameOrAlias(function->name) ? nullptr : try_get_udf_lambda(function->name);
             if (ASTPtr body = lambda ? inline_call(*lambda, function->arguments->children) : nullptr)
@@ -271,10 +284,10 @@ void collectResultSettings(
             const IFunctionBase * built = call && call->type == ActionsDAG::ActionType::FUNCTION ? call->function_base.get() : nullptr;
             const auto * registered_by_name = FunctionFactory::instance().tryGetResultSettings(function->name);
             /// A call folded into a constant has no node to ask. With only literal arguments it is built again, as the analyzer
-            /// built it to fold it, and otherwise all its declared settings count. Not in a branch of a conditional, which can be
-            /// unreachable and invalid, e.g. `if(1, 'a', toDateTime())`.
+            /// built it to fold it, and otherwise all its declared settings count. Not in a branch of a conditional or in the body of
+            /// a UDF passed by name without nodes, which can be unreachable and invalid, e.g. `if(1, 'a', toDateTime())`.
             FunctionBasePtr folded;
-            if (!built && registered_by_name && conditional_depth == 0)
+            if (!built && registered_by_name && conditional_depth == 0 && body_without_nodes_depth == 0)
             {
                 folded = tryBuildCallOfLiterals(*function, context);
                 built = folded.get();
@@ -297,6 +310,7 @@ void collectResultSettings(
                 /// The first condition always runs.
                 const bool in_branch = conditional && i > 0;
                 conditional_depth += in_branch;
+                folded_branch_depth += in_branch && folded_conditional;
                 const auto * argument = arguments[i]->as<ASTFunction>();
                 /// A SQL UDF passed by name is the lambda of its definition, e.g. `arrayMap(f, a)` for `CREATE FUNCTION f AS x -> toString(x)`.
                 /// Only where a lambda is passed, so a column with the name of a UDF stays a column.
@@ -334,18 +348,22 @@ void collectResultSettings(
                     const auto * udf = folded_by_name && !registered ? try_get_udf_lambda(identifier->name()) : nullptr;
                     if (registered)
                         add_settings(*registered, nullptr, enclosing.back()->result_name);
-                    else if (udf && !std::ranges::contains(visited_udfs, identifier->name()))
+                    else if (udf && !std::ranges::contains(visited_udfs, identifier->name())
+                        && udfs_visited_by_name.emplace(identifier->name(), enclosing.back()->result_name).second)
                     {
                         const auto parameters = parameters_of(*udf);
                         visited_udfs.push_back(identifier->name());
                         lambda_parameters.insert(lambda_parameters.end(), parameters.begin(), parameters.end());
+                        ++body_without_nodes_depth;
                         self(*udf->arguments->children[1], &no_nodes, nullptr);
+                        --body_without_nodes_depth;
                         lambda_parameters.resize(lambda_parameters.size() - parameters.size());
                         visited_udfs.pop_back();
                     }
                     self(*arguments[i], lambda_body, same_arity ? call->children[i] : nullptr);
                 }
                 conditional_depth -= in_branch;
+                folded_branch_depth -= in_branch && folded_conditional;
             }
         }
         else

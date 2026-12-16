@@ -836,10 +836,10 @@ public:
             return true;
         if (setting == FunctionResultSetting(Setting::allow_simdjson))
             return !functionIgnoresAllowSimdjson<Impl>() && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
-        /// Text deeper than the limit is not parsed, and the result is the default value.
-        if (setting == FunctionResultSetting(Setting::input_format_json_max_depth)
-            && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0])))
-            return true;
+        /// A value deeper than the limit is not rendered as text, e.g. into a `String`, and the result is the default value.
+        if (setting == FunctionResultSetting(Setting::input_format_json_max_depth))
+            return isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]))
+                && anyInTypeTree(*getResultType(), [](const IDataType & type) { return isStringOrFixedString(type) || mayHoldAnyType(type); });
         /// Values are written as raw text without escaping forward slashes.
         if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes))
             return false;

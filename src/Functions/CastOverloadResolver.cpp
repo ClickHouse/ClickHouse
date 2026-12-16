@@ -52,6 +52,7 @@ namespace Setting
     extern const SettingsBool input_format_tsv_use_best_effort_in_schema_inference;
     extern const SettingsIntervalOutputFormat interval_output_format;
     extern const SettingsBool json_type_escape_dots_in_keys;
+    extern const SettingsBool json_use_optimized_type_conversion;
     JSON_WRITING_RESULT_SETTINGS(DECLARE_JSON_WRITING_RESULT_SETTING)
     extern const SettingsBool type_json_skip_null_typed_paths;
     extern const SettingsBool type_json_skip_duplicated_paths;
@@ -698,7 +699,7 @@ FunctionResultSettings getConversionResultSettings(ConversionResultKind kind)
         Setting::type_json_skip_null_typed_paths, Setting::type_json_skip_duplicated_paths,
         Setting::type_json_allow_duplicated_key_with_literal_and_nested_object, Setting::type_json_skip_duplicate_key_detection,
         Setting::input_format_json_max_depth, Setting::max_dynamic_subcolumns_in_json_type_parsing, Setting::allow_simdjson,
-        Setting::json_type_escape_dots_in_keys, Setting::date_time_output_format,
+        Setting::json_type_escape_dots_in_keys, Setting::json_use_optimized_type_conversion, Setting::date_time_output_format,
         Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
         Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
         Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,

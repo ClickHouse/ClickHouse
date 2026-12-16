@@ -4161,9 +4161,11 @@ public:
         if constexpr (std::is_same_v<Name, NameToString> || std::is_same_v<Name, NameToUnixTimestamp>)
             if (setting == FunctionResultSetting(Setting::session_timezone) && arguments.size() >= 2)
                 return false;
-        /// `toUnixTimestamp` returns a number, but parses text into a `DateTime` with the implicit time zone. A `DateTime` fits.
+        /// `toUnixTimestamp` returns a number, but parses text into a `DateTime` with the implicit time zone. A `DateTime` fits, and a
+        /// number is converted to `UInt32` as it is.
         if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
-            if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior) && isDateTime(removeLowCardinalityAndNullable(arguments[0])))
+            if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior)
+                && (isDateTime(removeLowCardinalityAndNullable(arguments[0])) || isNumber(removeLowCardinalityAndNullable(arguments[0]))))
                 return false;
         /// A `Date` is the midnight of UTC, in any time zone.
         if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)

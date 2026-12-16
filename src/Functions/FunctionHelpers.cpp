@@ -7,6 +7,7 @@
 #include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <Core/Settings.h>
 #include <DataTypes/Serializations/SerializationBool.h>
@@ -45,6 +46,7 @@ namespace Setting
     extern const SettingsBool input_format_tsv_enum_as_number;
     extern const SettingsIntervalOutputFormat interval_output_format;
     extern const SettingsBool json_type_escape_dots_in_keys;
+    extern const SettingsBool json_use_optimized_type_conversion;
     extern const SettingsBool output_format_always_write_decimal_point_in_float_and_decimal;
     extern const SettingsBool output_format_decimal_trailing_zeros;
     extern const SettingsUInt64 output_format_float_precision;
@@ -646,6 +648,10 @@ bool conversionResultDependsOnSetting(
 
     if (std::ranges::contains(inference_settings, setting))
         return anyInTypeTree(*to, mayHoldAnyType);
+    /// A `JSON` value becomes another `JSON` type by its paths, or through text, e.g. with a time in another time zone.
+    if (setting == FunctionResultSetting(Setting::json_use_optimized_type_conversion))
+        return anyInTypeTree(*from, [](const IDataType & type) { return isObject(type); })
+            && anyInTypeTree(*to, [](const IDataType & type) { return isObject(type); });
     /// A value other than text becomes `JSON` through `JSON` text, e.g. `CAST(tuple(d) AS JSON)`.
     const auto from_type = removeLowCardinalityAndNullable(from);
     const bool written_as_json = anyInTypeTree(*to, [](const IDataType & type) { return isObject(type); }) && !isStringOrFixedString(from_type);
@@ -830,6 +836,34 @@ bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, con
     /// A comparison of text with a time parses the text into the type of the time.
     return conversionResultDependsOnSetting(setting, left, right, /*creates_result_type=*/ false)
         || conversionResultDependsOnSetting(setting, right, left, /*creates_result_type=*/ false);
+}
+
+bool comparisonResultDependsOnSettingOfConstants(const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments)
+{
+    if (arguments.size() != 2)
+        return true;
+    /// A literal that names a value of the `Enum` is compared the same, validated or not.
+    auto names_enum_value = [](const ColumnWithTypeAndName & literal, const ColumnWithTypeAndName & other)
+    {
+        if (!literal.column || literal.column->empty() || !isString(literal.type))
+            return false;
+        const String name = (*literal.column)[0].safeGet<String>();
+        if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(other.type.get()))
+        {
+            Int8 value;
+            return enum8->tryGetValue(value, name);
+        }
+        if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(other.type.get()))
+        {
+            Int16 value;
+            return enum16->tryGetValue(value, name);
+        }
+        return false;
+    };
+    if (setting == FunctionResultSetting(Setting::validate_enum_literals_in_operators)
+        && (names_enum_value(arguments[0], arguments[1]) || names_enum_value(arguments[1], arguments[0])))
+        return false;
+    return comparisonResultDependsOnSetting(setting, arguments[0].type, arguments[1].type);
 }
 
 bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type)

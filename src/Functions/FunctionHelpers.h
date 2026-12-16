@@ -226,6 +226,9 @@ bool conversionResultDependsOnSetting(
 /// For `resultDependsOnSetting` of a comparison: text compared with text is not parsed, other sides convert to each other.
 bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right);
 
+/// `comparisonResultDependsOnSetting` with the arguments of the call; only the constant ones have a column.
+bool comparisonResultDependsOnSettingOfConstants(const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments);
+
 /// For `resultDependsOnSetting` of arithmetic, `least` and `greatest`: each setting applies only to the types it changes.
 bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type);
 

@@ -2043,6 +2043,14 @@ public:
         return arguments.size() != 2 || comparisonResultDependsOnSetting(setting, arguments[0], arguments[1]);
     }
 
+    [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+    [[nodiscard]] bool resultDependsOnSettingOfConstants(
+        const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return comparisonResultDependsOnSettingOfConstants(setting, arguments);
+    }
+
     [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
 
     [[nodiscard]] ComparisonOrderDomain getComparisonOrderDomain(const DataTypes & arguments) const override
