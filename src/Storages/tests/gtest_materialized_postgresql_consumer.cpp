@@ -6,7 +6,7 @@
 
 #include <Storages/PostgreSQL/MaterializedPostgreSQLConsumer.h>
 #include <Common/Exception.h>
-#include <Common/Hex.h>
+#include <base/hex.h>
 
 #include <initializer_list>
 #include <string_view>
