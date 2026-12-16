@@ -10998,7 +10998,7 @@ unioned with those of the previous version, go to a Puffin file under `_clickhou
 the `clickhouse.tableStatistics` domain of the `domainMetadata` in the same commit. Nothing is recorded if the table
 protocol has no `domainMetadata` writer feature, or the table has rows but no statistics of its latest version, for example
 after a commit by another writer.
-)", EXPERIMENTAL, \
+)", 0, \
         {"26.12", false, false, "New setting."}) \
     DECLARE(Bool, iceberg_insert_merge_manifests, true, R"(
 An `INSERT` into an Iceberg table of format version 2 merges its new manifest files with the small manifest files of the
