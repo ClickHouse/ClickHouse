@@ -41,6 +41,8 @@ SET cascades_aggregation_pushdown = 0;
 SET optimize_aggregation_in_order = 0;
 SET cascades_distinct_aggregation_split = 1;
 SET param__internal_cascades_cluster_node_count = 8;
+-- The expected plans depend on the cost model, so the test sets its values.
+SET param__internal_cascades_cost_config = '{"row_cost": 1, "network_weight": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "exchange_fixed_overhead": 3000, "task_start_overhead": 0}';
 -- The table stands in for a large one: 1 billion rows, 100 million distinct values in each column.
 SET param__internal_join_table_stat_hints = '{"t_distinct_split": {"cardinality": 1000000000, "avg_row_bytes": 40, "distinct_keys": {"x": 100000000, "n": 100000000, "s": 100000000, "f": 100000000, "k": 100000000}}}';
 
@@ -91,16 +93,16 @@ SET param__internal_cascades_cluster_node_count = 8;
 SELECT '-- 11. no hint: the distinct count comes from the statistics of the table';
 -- Without the overhead of an exchange this small table is read on all nodes.
 SET param__internal_join_table_stat_hints = '{}';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 0}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 0, "row_cost": 1, "network_weight": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "task_start_overhead": 0}';
 EXPLAIN SELECT count(DISTINCT x) FROM t_distinct_split_measured SETTINGS use_statistics = 1, min_marks_per_part_to_load_statistics = 0;
-SET param__internal_cascades_cost_config = '{}';
+SET param__internal_cascades_cost_config = '{"row_cost": 1, "network_weight": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "exchange_fixed_overhead": 3000, "task_start_overhead": 0}';
 
 SELECT '-- 12. the table of case 10 on eight nodes: the split, with a shuffle of the rows';
 SET param__internal_join_table_stat_hints = '{"t_distinct_split_narrow": {"cardinality": 1000000000, "avg_row_bytes": 12, "distinct_keys": {"x": 900000000}}}';
 EXPLAIN SELECT count(DISTINCT x) FROM t_distinct_split_narrow;
 
 SELECT '-- 13. the same when an exchange is very expensive: one node reads the table and computes uniqExact';
-SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 10000000000}';
+SET param__internal_cascades_cost_config = '{"exchange_fixed_overhead": 10000000000, "row_cost": 1, "network_weight": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "task_start_overhead": 0}';
 EXPLAIN SELECT count(DISTINCT x) FROM t_distinct_split_narrow;
 
 SELECT '-- 14. a ROLLUP finalizes the states of uniqExact, so its one row holds no values and is broadcast to the nodes of the join';
@@ -108,7 +110,7 @@ SELECT '-- 14. a ROLLUP finalizes the states of uniqExact, so its one row holds 
 -- its broadcast would cost more than the read of the other table on one node, and the join would be on one node.
 -- The join key of the other table has 10 values, so the join has many rows, and the count above it has two stages.
 SET param__internal_join_table_stat_hints = '{"t_distinct_split_narrow": {"cardinality": 10000000, "avg_row_bytes": 12, "distinct_keys": {"x": 1000000}}, "t_distinct_split": {"cardinality": 214000000, "avg_row_bytes": 40, "distinct_keys": {"k": 10}}}';
-SET param__internal_cascades_cost_config = '{"network_weight": 1000}';
+SET param__internal_cascades_cost_config = '{"network_weight": 1000, "row_cost": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "exchange_fixed_overhead": 3000, "task_start_overhead": 0}';
 EXPLAIN SELECT count() FROM t_distinct_split AS d INNER JOIN (SELECT uniqExact(x) AS v FROM t_distinct_split_narrow GROUP BY ALL WITH ROLLUP) AS a ON d.k = a.v % 10
 SETTINGS enable_join_runtime_filters = 0, query_plan_optimize_join_order_randomize = 0;
 

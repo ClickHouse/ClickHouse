@@ -32,6 +32,8 @@ SET cascades_aggregation_pushdown = 0;
 SET optimize_aggregation_in_order = 0;
 SET cascades_distinct_aggregation_split = 1;
 SET param__internal_cascades_cluster_node_count = 8;
+-- The expected plans depend on the cost model, so the test sets its values.
+SET param__internal_cascades_cost_config = '{"row_cost": 1, "network_weight": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "exchange_fixed_overhead": 3000, "task_start_overhead": 0}';
 -- The tables stand in for large ones: 1 billion rows, 100 million distinct values of `x` and of `n`.
 SET param__internal_join_table_stat_hints = '{"t_distinct_mixed": {"cardinality": 1000000000, "avg_row_bytes": 40, "distinct_keys": {"x": 100000000, "n": 100000000}}, "t_distinct_mixed_empty": {"cardinality": 1000000000, "avg_row_bytes": 40, "distinct_keys": {"x": 100000000, "n": 100000000}}}';
 

@@ -109,6 +109,8 @@ SET distributed_plan_force_shuffle_aggregation = 0;
 SET cascades_aggregation_pushdown = 0;
 SET optimize_aggregation_in_order = 0;
 SET param__internal_cascades_cluster_node_count = 4;
+-- The expected plans depend on the cost model, so the test sets its values.
+SET param__internal_cascades_cost_config = '{"row_cost": 1, "network_weight": 1, "hash_table_build_factor": 2, "filter_column_read_weight": 0, "exchange_fixed_overhead": 3000, "task_start_overhead": 0}';
 -- The tables stand in for large ones with many distinct values in every column, so the costs select the split
 -- for every type that the rule accepts.
 SET param__internal_join_table_stat_hints = '{"t_distinct_values": {"cardinality": 1000000000, "column_bytes": {"u64": 8, "i8": 1, "i128": 16, "u256": 32, "d": 2, "d32": 4, "dt": 4, "e8": 1, "e16": 2, "uuid": 16, "ip4": 4, "n": 5, "lc": 8, "lcn": 5, "saf": 8, "only_null": 2, "f64": 8, "f32": 4, "nf": 9}, "distinct_keys": {"u64": 200000000, "i8": 200000000, "i128": 200000000, "u256": 200000000, "d": 200000000, "d32": 200000000, "dt": 200000000, "e8": 200000000, "e16": 200000000, "uuid": 200000000, "ip4": 200000000, "n": 200000000, "lc": 200000000, "lcn": 200000000, "saf": 200000000, "only_null": 200000000, "f64": 200000000, "f32": 200000000, "nf": 200000000}}, "t_distinct_values_by_float": {"cardinality": 1000000000, "column_bytes": {"f": 8}, "distinct_keys": {"f": 200000000}}, "t_distinct_values_by_int": {"cardinality": 1000000000, "column_bytes": {"i": 8}, "distinct_keys": {"i": 200000000}}, "t_distinct_values_empty": {"cardinality": 1000000000, "avg_row_bytes": 16, "distinct_keys": {"u64": 200000000, "n": 200000000}}}';
