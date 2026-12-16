@@ -467,13 +467,24 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             if ((*storage_settings)[MergeTreeSetting::enable_block_number_column]
                 && (*storage_settings)[MergeTreeSetting::enable_block_offset_column])
             {
+                /// The sorting-key columns and, transitively, the columns their defaults read: an earlier step may evaluate those.
                 /// A key may name a subcolumn (`e.k`) of a column that is requested whole, and the other way round.
                 NameSet key_columns;
-                for (const auto & name : storage_snapshot->metadata->getColumnsRequiredForSortingKey())
+                Names key_columns_to_visit = storage_snapshot->metadata->getColumnsRequiredForSortingKey();
+                while (!key_columns_to_visit.empty())
                 {
-                    key_columns.insert(name);
+                    String name = std::move(key_columns_to_visit.back());
+                    key_columns_to_visit.pop_back();
+                    if (!key_columns.insert(name).second)
+                        continue;
                     if (auto column = combined_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
-                        key_columns.insert(column->getNameInStorage());
+                        key_columns_to_visit.push_back(column->getNameInStorage());
+                    if (auto column_default = combined_columns.getDefault(name))
+                    {
+                        IdentifierNameSet identifiers;
+                        column_default->expression->collectIdentifierNames(identifiers);
+                        key_columns_to_visit.insert(key_columns_to_visit.end(), identifiers.begin(), identifiers.end());
+                    }
                 }
                 NameSet missing_key_names;
                 NamesAndTypesList missing_key_columns;
