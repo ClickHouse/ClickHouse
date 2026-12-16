@@ -13,6 +13,7 @@
 #include <Interpreters/ClusterProxy/executeQuery.h>
 #include <Interpreters/Context.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
+#include <Processors/QueryPlan/ExtremesStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/LimitStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
@@ -322,14 +323,33 @@ void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes &)
 
     if (auto * limit = typeid_cast<LimitStep *>(step))
     {
-        if (auto * sorting = typeid_cast<SortingStep *>(child_node->step.get());
-            sorting && child_node->children.size() == 1)
+        /// Steps may stay between the limit and the sorting: an expression that the limit cannot be pushed below,
+        /// such as a row-dependent `rowNumberInAllBlocks` with an offset, any projection with
+        /// `query_plan_push_down_limit = 0`, or `Extremes`. They run above the sorting and keep the number of rows,
+        /// so the shards can still sort and keep their first `limit + offset` rows.
+        auto * sorting_node = child_node;
+        bool has_steps_between = false;
+        while (sorting_node->children.size() == 1)
         {
-            if (auto * placeholder = typeid_cast<ReadFromRemotePlanStep *>(child_node->children.front()->step.get()))
+            const auto * expression = typeid_cast<const ExpressionStep *>(sorting_node->step.get());
+            const bool keeps_rows = expression ? !expression->getExpression().hasArrayJoin()
+                                               : typeid_cast<const ExtremesStep *>(sorting_node->step.get()) != nullptr;
+            if (!keeps_rows)
+                break;
+            sorting_node = sorting_node->children.front();
+            has_steps_between = true;
+        }
+
+        if (auto * sorting = typeid_cast<SortingStep *>(sorting_node->step.get());
+            sorting && sorting_node->children.size() == 1)
+        {
+            if (auto * placeholder = typeid_cast<ReadFromRemotePlanStep *>(sorting_node->children.front()->step.get()))
             {
                 const auto & optimization_settings = placeholder->getPushdownSettings();
 #if defined(OS_LINUX) || defined(OS_DARWIN)
-                tryEnableDistributedLazyMaterialization(*limit, *sorting, *placeholder, optimization_settings);
+                /// The coordinated Top-K replaces the rows below the limit, so it needs the sorting right below it.
+                if (!has_steps_between)
+                    tryEnableDistributedLazyMaterialization(*limit, *sorting, *placeholder, optimization_settings);
 #endif
                 /// No-op if the coordinated Top-K above has already copied the sorting and the limit.
                 tryCopySortingAndLimitToRemotePlan(*limit, *sorting, *placeholder, optimization_settings);
