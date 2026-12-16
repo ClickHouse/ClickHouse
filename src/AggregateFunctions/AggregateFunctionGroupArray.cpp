@@ -158,18 +158,20 @@ class GroupArrayNumericImpl final
     static constexpr bool limit_num_elems = Trait::has_limit;
     UInt64 max_elems;
     std::optional<UInt64> seed;
+    bool respect_nulls;
 
 public:
     explicit GroupArrayNumericImpl(
-        const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_)
+        const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_, bool respect_nulls_ = false)
         : IAggregateFunctionDataHelper<GroupArrayNumericData<T, Trait::sampler != Sampler::NONE>, GroupArrayNumericImpl<T, Trait>>(
             {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
         , max_elems(max_elems_)
         , seed(seed_)
+        , respect_nulls(respect_nulls_)
     {
     }
 
-    [[nodiscard]] String getName() const override { return getNameByTrait<Trait>(); }
+    [[nodiscard]] String getName() const override { return respect_nulls ? "groupArray_respect_nulls" : getNameByTrait<Trait>(); }
 
     /// The sampler seeds itself from `thread_local_rng` unless the query names a seed, and then every
     /// evaluation of the same expression draws differently.
@@ -530,18 +532,31 @@ class GroupArrayGeneralImpl final
     DataTypePtr & data_type;
     UInt64 max_elems;
     std::optional<UInt64> seed;
+    bool respect_nulls;
 
 public:
-    GroupArrayGeneralImpl(const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_)
+    GroupArrayGeneralImpl(
+        const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elems_, std::optional<UInt64> seed_, bool respect_nulls_ = false)
         : IAggregateFunctionDataHelper<GroupArrayGeneralData<Node, Trait::sampler != Sampler::NONE>, GroupArrayGeneralImpl<Node, Trait>>(
             {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
         , data_type(this->argument_types[0])
         , max_elems(max_elems_)
         , seed(seed_)
+        , respect_nulls(respect_nulls_)
     {
     }
 
-    [[nodiscard]] String getName() const override { return getNameByTrait<Trait>(); }
+    [[nodiscard]] String getName() const override { return respect_nulls ? "groupArray_respect_nulls" : getNameByTrait<Trait>(); }
+
+    /// The RESPECT NULLS variant keeps the NULL rows itself.
+    [[nodiscard]] AggregateFunctionPtr getOwnNullAdapter(
+        const AggregateFunctionPtr & original_function,
+        const DataTypes & /*arguments*/,
+        const Array & /*params*/,
+        const AggregateFunctionProperties & /*properties*/) const override
+    {
+        return respect_nulls ? original_function : nullptr;
+    }
 
     /// The sampler seeds itself from `thread_local_rng` unless the query names a seed, and then every
     /// evaluation of the same expression draws differently.
@@ -807,7 +822,7 @@ bool discardOnLimitReached()
     return false;
 }
 
-template <bool Tlast>
+template <bool Tlast, bool Trespect_nulls = false>
 AggregateFunctionPtr createAggregateFunctionGroupArray(
     const std::string & name, const DataTypes & argument_types, const Array & parameters, const Settings *)
 {
@@ -841,10 +856,10 @@ AggregateFunctionPtr createAggregateFunctionGroupArray(
     {
         if (Tlast)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "groupArrayLast make sense only with max_elems (groupArrayLast(max_elems)())");
-        return createAggregateFunctionGroupArrayImpl<GroupArrayTrait</* Thas_limit= */ false, Tlast, /* Tsampler= */ Sampler::NONE>>(argument_types[0], parameters, max_elems, std::nullopt);
+        return createAggregateFunctionGroupArrayImpl<GroupArrayTrait</* Thas_limit= */ false, Tlast, /* Tsampler= */ Sampler::NONE>>(argument_types[0], parameters, max_elems, std::nullopt, Trespect_nulls);
     }
     return createAggregateFunctionGroupArrayImpl<GroupArrayTrait</* Thas_limit= */ true, Tlast, /* Tsampler= */ Sampler::NONE>>(
-        argument_types[0], parameters, max_elems, std::nullopt);
+        argument_types[0], parameters, max_elems, std::nullopt, Trespect_nulls);
 }
 
 AggregateFunctionPtr createAggregateFunctionGroupArraySample(
@@ -895,7 +910,7 @@ The second version (with the `max_size` parameter) limits the size of the result
 
 In some cases, you can still rely on the order of execution. This applies to cases when `SELECT` comes from a subquery that uses `ORDER BY` if the subquery result is small enough.
 
-The `groupArray` function will remove `NULL` values from the result.
+The `groupArray` function will remove `NULL` values from the result. Since version 27.1, `groupArray(x) RESPECT NULLS` keeps them.
     )";
     FunctionDocumentation::Syntax syntax_groupArray = R"(
 groupArray(x)
@@ -923,6 +938,17 @@ SELECT id, groupArray(10)(name) FROM ck GROUP BY id ORDER BY id;
 │  2 │ ['wangwu']           │
 └────┴──────────────────────┘
         )"
+    },
+    {
+        "Keeping NULL values",
+        R"(
+SELECT groupArray(x) AS skipped, groupArray(x) RESPECT NULLS AS kept FROM VALUES('x Nullable(Int32)', NULL, 42, NULL, 7);
+        )",
+        R"(
+┌─skipped─┬─kept─────────────┐
+│ [42,7]  │ [NULL,42,NULL,7] │
+└─────────┴──────────────────┘
+        )"
     }
     };
     FunctionDocumentation::IntroducedIn introduced_in_groupArray = {1, 1};
@@ -931,6 +957,16 @@ SELECT id, groupArray(10)(name) FROM ck GROUP BY id ORDER BY id;
 
     factory.registerFunction("groupArray", { createAggregateFunctionGroupArray<false>, documentation_groupArray, properties });
     factory.registerAlias("array_agg", "groupArray", AggregateFunctionFactory::Case::Insensitive);
+
+    AggregateFunctionProperties properties_respect_nulls
+        = {.returns_default_when_only_null = false, .is_order_dependent = true, .is_window_function = true};
+    factory.registerFunction("groupArray_respect_nulls",
+        {createAggregateFunctionGroupArray</* Tlast= */ false, /* Trespect_nulls= */ true>,
+         {.description = R"DOC(Creates an array of argument values, including NULL values (unlike groupArray, which skips NULLs).)DOC",
+          .introduced_in = {27, 1},
+          .category = FunctionDocumentation::Category::AggregateFunction},
+         properties_respect_nulls});
+    factory.registerNullsActionTransformation("groupArray", "groupArray_respect_nulls");
 
     factory.registerAliasUnchecked("array_concat_agg", "groupArrayArray", AggregateFunctionFactory::Case::Insensitive);
 
