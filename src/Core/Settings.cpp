@@ -7010,6 +7010,26 @@ Pair this with an explicit `max_insert_threads` setting: the optimization caps t
 `max_insert_threads` reading threads, which changes how many blocks the `SELECT` produces.
 )", 0, \
         {"24.7", true, false, "The optimization does not make sense in many cases."}) \
+    DECLARE(Bool, optimize_insert_select_in_order, true, R"(
+Reads the rows of `INSERT ... SELECT` in the order of the sorting key of the destination [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) table, if the `SELECT` can return them in this order without sorting. For example, in `INSERT INTO dst SELECT * FROM src`, where both tables have the same `ORDER BY`.
+
+The blocks of the `SELECT` then arrive already sorted, so they are not sorted before they are written, and the created parts do not overlap by the sorting key, which makes merging them cheaper.
+
+The optimization is applied when all of the following holds:
+- The `SELECT` can read from its table in the order of the sorting key of that table, in the same way as [optimize_read_in_order](#optimize_read_in_order) does for `ORDER BY`, and this order covers the whole sorting key of the destination table. It requires `optimize_read_in_order` to be enabled.
+- The `SELECT` returns columns of the table as they are, possibly renamed, reordered, through subqueries, and filtered in `PREWHERE` (a condition of `WHERE` is usually moved there). Functions of columns, a filter that stays in `WHERE`, `ARRAY JOIN`, `JOIN`, `GROUP BY`, `ORDER BY`, `LIMIT` and `UNION` disable the optimization: the streams that are read in order are merged into one, which would make the calculations of the query single-threaded.
+- The columns of the sorting key of the destination table are in the list of inserted columns, and the `SELECT` returns them with the same data types as in the table.
+- The destination table has no partition key, or its partition key consists of monotonic functions of the first expression of the sorting key, like in `PARTITION BY toYYYYMM(time) ORDER BY (time, id)`.
+- The rows are written by a single thread: [max_insert_threads](#max_insert_threads) is 1, or its automatic value is 1 (it is limited by the number of CPU cores and by the amount of free memory). With several insert threads the streams of the `SELECT` are not merged into one, so that the rows are read, sorted and written in parallel.
+- Neither the destination table nor the target of any materialized view over it depends on the order of inserted rows with equal sorting keys, like `ReplacingMergeTree` and `CollapsingMergeTree` do.
+- The `SELECT` does not use parallel replicas.
+
+Possible values:
+
+- 0 — Disabled.
+- 1 — Enabled.
+)", 0, \
+        {"27.1", false, true, "New setting to read the rows of INSERT SELECT in the order of the sorting key of the destination table."}) \
     DECLARE(Bool, allow_non_metadata_alters, true, R"(
 Allows `ALTER` statements that modify data on disk, not only table metadata.
 
@@ -12035,16 +12055,6 @@ On server startup, prevent scheduling of refreshable materialized views, as if w
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
-    \
-    DECLARE(Bool, enable_database_overlay, false, R"(
-Allow to create databases with `Engine = Overlay(...)`.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
-    \
-    DECLARE(Bool, enable_database_cluster, false, R"(
-Allow to create databases with `Engine = Cluster(...)`.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
