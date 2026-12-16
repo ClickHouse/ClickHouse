@@ -56,10 +56,6 @@ public:
     X509Certificate peerCertificate() const;
 #endif
 
-    /// The server name that the client asked for in the Server Name Indication (SNI) extension of the TLS
-    /// handshake of this connection. Empty if the connection is not secure or the client sent no SNI.
-    std::string getTLSServerNameIndication() const;
-
     bool canKeepAlive() const
     {
         std::lock_guard lock(get_stream_mutex);
@@ -93,6 +89,13 @@ public:
     void setConnectionRegistration(HTTPConnectionRegistration * connection_registration_) { connection_registration = connection_registration_; }
 
 private:
+    /// Limits for basic sanity checks when reading a header
+    enum Limits
+    {
+        MAX_METHOD_LENGTH = 32,
+        MAX_VERSION_LENGTH = 8,
+    };
+
     const size_t max_uri_size;
     const size_t max_fields_number;
     const size_t max_field_name_size;

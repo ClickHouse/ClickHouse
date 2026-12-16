@@ -26,9 +26,9 @@ namespace
 
 using ActionType = ActionsDAG::ActionType;
 
-const DataTypePtr u8 = make_intrusive<DataTypeUInt8>();
-const DataTypePtr u16 = make_intrusive<DataTypeUInt16>();
-const DataTypePtr u64 = make_intrusive<DataTypeUInt64>();
+const DataTypePtr u8 = std::make_shared<DataTypeUInt8>();
+const DataTypePtr u16 = std::make_shared<DataTypeUInt16>();
+const DataTypePtr u64 = std::make_shared<DataTypeUInt64>();
 
 /// Writes a node without a constant column the way `ActionsDAG::serialize` does.
 void writeNode(WriteBuffer & out, ActionType type, const String & name, const DataTypePtr & result_type,
@@ -101,7 +101,7 @@ String lambdaStream(const String & inner)
 {
     WriteBufferFromOwnString out;
     writeVarUInt(1, out);
-    writeNode(out, ActionType::FUNCTION, "lambda", make_intrusive<DataTypeFunction>(DataTypes{u8}, u16), {}, 4);
+    writeNode(out, ActionType::FUNCTION, "lambda", std::make_shared<DataTypeFunction>(DataTypes{u8}, u16), {}, 4);
     writeStringBinary("lambda", out);
     writeStringBinary("plus(x, x)", out);
     encodeDataType(u16, out);
@@ -185,8 +185,7 @@ TEST(ActionsDAGDeserialization, NestedLambda)
 {
     auto restored = deserializeDag(lambdaStream(plusStream("x", false, {1})));
     ASSERT_EQ(restored.getOutputs().size(), 1);
-    /// The stream gives the lambda the name `lambda`, but the name of a lambda is composed of its signature.
-    EXPECT_EQ(restored.getOutputs()[0]->function_base->getName(), "Capture[](UInt8) -> UInt16");
+    EXPECT_EQ(restored.getOutputs()[0]->function_base->getName(), "lambda");
 
     expectRejected(lambdaStream(plusStream("x", true, {0})));
 }

@@ -238,8 +238,6 @@ struct ResolvedExpressionList
 ResolvedExpressionList resolveExpressionList(const Block & header, const ASTPtr & expr_list, ContextPtr context)
 {
     auto execution_context = Context::createCopy(context);
-    /// Column defaults are stored SQL: read table names in them as written.
-    execution_context->setAllowCompoundTableIdentifierQualification(false);
     auto expression = buildQueryTree(expr_list, execution_context);
 
     ColumnsDescription fake_column_descriptions{};
@@ -741,25 +739,15 @@ void fillMissingColumns(
             /// getting the base type of array. Elements below the requested subcolumn belong to its own value type
             /// and must be kept, otherwise the Tuple wrapper is lost.
             const auto & requested_subcolumn_name = column_for_type.getSubcolumnName();
-            /// Substreams rather than subcolumns: an element shadowed in the subcolumn namespace still
-            /// contributes a dimension here. One element is shared by many paths, hence the dedup.
-            NameSet visited_elements;
-            serialization->enumerateStreams([&](const auto & path)
+            IDataType::forEachSubcolumn([&](const auto & path, const auto & subcolumn_name, const auto &)
             {
-                for (size_t j = 0; j < path.size(); ++j)
-                {
-                    if (path[j].type != ISerialization::Substream::TupleElement)
-                        continue;
+                if (path.back().type != ISerialization::Substream::TupleElement)
+                    return;
 
-                    auto subcolumn_name = ISerialization::getSubcolumnNameForStream(path, j + 1);
-                    if (subcolumn_name != requested_subcolumn_name
-                        && !requested_subcolumn_name.starts_with(subcolumn_name + "."))
-                        continue;
-
-                    if (visited_elements.emplace(subcolumn_name).second)
-                        tuple_elements.push_back(path[j].name_of_substream);
-                }
-            }, column_for_type.type);
+                if (subcolumn_name == requested_subcolumn_name
+                    || requested_subcolumn_name.starts_with(subcolumn_name + "."))
+                    tuple_elements.push_back(path.back().name_of_substream);
+            }, ISerialization::SubstreamData(serialization).withType(column_for_type.type));
 
             /// The number of dimensions that belongs to the array itself but not shared in Nested column.
             /// For example for column "n Nested(a UInt64, b Array(UInt64))" this value is 0 for `n.a` and 1 for `n.b`.

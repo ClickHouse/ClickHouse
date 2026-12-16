@@ -172,8 +172,7 @@ protected:
     [[nodiscard]] ColumnsDescription buildCombinedColumnsForDefaultExpressions() const;
 
     /// Returns true if requested column is a subcolumn with offsets of Array which is part of Nested column.
-    /// Throws if a column of that Nested takes the name of the offsets.
-    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const NameAndTypePair & required_column) const;
+    [[nodiscard]] bool isSubcolumnOffsetsOfNested(const String & name_in_storage, const String & subcolumn_name) const;
 
     /// Returns the string value filter to apply during deserialization of the column, or nullptr.
     /// Takes the column as it is named in the part (an element of `columns_to_read`).
@@ -293,13 +292,6 @@ protected:
     /// spelled the same way is a regular column, and not caching it costs nothing but the caching.
     static bool isColumnNotCacheable(const NameAndTypePair & column);
 
-    /// The distinct-paths subcolumn of a `JSON` column, see `isColumnNotCacheable`.
-    static bool isDistinctPathsSubcolumn(const NameAndTypePair & column);
-
-    /// Whether the subcolumn holds the value of a block in its first row and nothing in the other rows, as the
-    /// distinct-paths subcolumn does: a frozen default of it is padded with empty rows instead of being replicated.
-    static bool isOncePerBlockSubcolumn(const NameAndTypePair & column);
-
     bool columns_cache_reads_possible = false;
     bool columns_cache_writes_possible = false;
 
@@ -313,11 +305,10 @@ protected:
 
     /// Names of the result columns as the query requests them, position by position with
     /// `columns_to_read`, which holds the names in the part: for a column renamed after the part
-    /// was written, the part still knows it by its old name. Cache entries are listed under the
+    /// was written, the part still knows it by its old name. Cache entries are identified by the
     /// requested name, so `system.columns_cache` and its access checks see the column as the
-    /// current schema names it, and are identified also by the name in the part: which column of
-    /// the part a requested name reads depends on the pending renames, and `KILL MUTATION` can
-    /// drop one without changing the schema.
+    /// current schema names it. The renames themselves invalidate the table's entries, so a
+    /// name never refers to two columns within one schema identity.
     Names requested_column_names;
 
     /// Invalidation generation captured once when the reader was created, not per mark range.
@@ -344,7 +335,6 @@ private:
     {
         NameAndTypePair column;
         SerializationPtr serialization;
-        bool frozen = false; /// absent from the part, with a marker of the type whose default the values are
     };
 
     /// Resolves both at once: they share the lookup of the column in the part and, for a subcolumn, the
@@ -369,19 +359,6 @@ private:
 
     /// The same as above but with converted Arrays to subcolumns of Nested.
     NamesAndTypesList converted_requested_columns;
-
-    /// A requested column that the part omits with a frozen default (see `SerializationInfoByName::MissingColumnInfo`).
-    struct FrozenColumn
-    {
-        size_t index; /// position in `converted_requested_columns`
-        String name_in_storage; /// the current name of the column
-        ColumnPtr default_row; /// one row of the default of the requested column or subcolumn
-        bool once_per_block; /// the row is the value of a whole block, the other rows stay empty (see `isOncePerBlockSubcolumn`)
-    };
-
-    /// Resolved once per reader, from the lookup of the columns in the part: `fillMissingColumns` only replicates the
-    /// one-row defaults on every read step.
-    VectorWithMemoryTracking<FrozenColumn> frozen_columns;
 
     mutable std::optional<bool> may_evaluate_missing_defaults;
 

@@ -69,8 +69,10 @@ DistributedQueryTaskStatus makeStatus()
     return s;
 }
 
-/// The fixed part of a status, pinned here so a change to its bytes shows up as a test failure.
-void writeFixedBody(const DistributedQueryTaskStatus & s, WriteBuffer & out)
+/// The reply body exactly as a worker from before log forwarding writes it, and exactly as a
+/// coordinator from before log forwarding reads it. Pinned here so a change to the fixed body
+/// shows up as a test failure.
+void writeFixedBodyAsOldWorker(const DistributedQueryTaskStatus & s, WriteBuffer & out)
 {
     writeStringBinary(s.status, out);
     writeStringBinary(s.error_message, out);
@@ -78,10 +80,18 @@ void writeFixedBody(const DistributedQueryTaskStatus & s, WriteBuffer & out)
     writeIntBinary(s.error_code, out);
 }
 
-String serialize(const DistributedQueryTaskStatus & s)
+void readFixedBodyAsOldCoordinator(DistributedQueryTaskStatus & s, ReadBuffer & in)
+{
+    readStringBinary(s.status, in);
+    readStringBinary(s.error_message, in);
+    s.progress.read(in, DBMS_MIN_PROTOCOL_VERSION_WITH_SERVER_QUERY_TIME_IN_PROGRESS);
+    readIntBinary(s.error_code, in);
+}
+
+String serialize(const DistributedQueryTaskStatus & s, const TaskCollectors & collectors)
 {
     WriteBufferFromOwnString wb;
-    s.write(wb);
+    s.write(wb, collectors);
     wb.finalize();
     return wb.str();
 }
@@ -103,7 +113,7 @@ Block makeMetaBlock(const std::vector<std::pair<String, UInt64>> & fields)
     {
         auto col = ColumnUInt64::create();
         col->insertValue(value);
-        b.insert({std::move(col), DB::make_intrusive<DataTypeUInt64>(), name});
+        b.insert({std::move(col), std::make_shared<DataTypeUInt64>(), name});
     }
     return b;
 }
@@ -132,17 +142,35 @@ TEST(TaskCollectors, ParseAndFormat)
     EXPECT_EQ(c.toString(), "logs");
 }
 
-/// Without logs a status is the fixed part and the end tag.
-TEST(TaskStatusSerialization, WithoutLogsTheStatusEndsWithTheEndTag)
+/// A worker that was not asked to collect anything writes the fixed body and nothing else, byte for
+/// byte what a pre-logs worker writes. A pre-logs coordinator can read it.
+TEST(TaskStatusSerialization, NoCollectorsWritesOnlyTheFixedBody)
 {
     auto in = makeStatus();
-    WriteBufferFromOwnString expected;
-    writeFixedBody(in, expected);
-    writeVarUInt(TASK_STATUS_PAYLOAD_END, expected);
-    expected.finalize();
-    EXPECT_EQ(serialize(in), expected.str());
+    String bytes = serialize(in, TaskCollectors{});
 
-    auto out = deserialize(expected.str());
+    WriteBufferFromOwnString expected;
+    writeFixedBodyAsOldWorker(in, expected);
+    expected.finalize();
+    EXPECT_EQ(bytes, expected.str());
+
+    ReadBufferFromString rb(bytes);
+    DistributedQueryTaskStatus out;
+    readFixedBodyAsOldCoordinator(out, rb);
+    EXPECT_TRUE(rb.eof());
+    EXPECT_EQ(out.status, in.status);
+    EXPECT_EQ(out.error_code, in.error_code);
+}
+
+/// A pre-logs worker never appends payloads. The new reader sees the body end and reports no logs.
+TEST(TaskStatusSerialization, OldWorkerReplyReadsAsNoLogs)
+{
+    auto in = makeStatus();
+    WriteBufferFromOwnString wb;
+    writeFixedBodyAsOldWorker(in, wb);
+    wb.finalize();
+
+    auto out = deserialize(wb.str());
     EXPECT_EQ(out.status, in.status);
     EXPECT_EQ(out.error_message, in.error_message);
     EXPECT_EQ(out.error_code, in.error_code);
@@ -154,8 +182,10 @@ TEST(TaskStatusSerialization, LogsPayloadRoundTrip)
 {
     auto in = makeStatus();
     in.logs = TaskLogsPayload{.begin_offset = 250, .dropped_total = 17, .rows = makeLogRows(5)};
+    TaskCollectors collectors;
+    collectors.logs = true;
 
-    auto out = deserialize(serialize(in));
+    auto out = deserialize(serialize(in, collectors));
     EXPECT_EQ(out.status, in.status);
     EXPECT_EQ(out.error_code, in.error_code);
     expectProgressEq(out.progress, in.progress);
@@ -167,13 +197,14 @@ TEST(TaskStatusSerialization, LogsPayloadRoundTrip)
     EXPECT_EQ(out.logs->rows.getByName("query_id").column->getDataAt(0), std::string_view("q::stage_0_0"));
 }
 
-/// A logs payload without lines is still sent, so the coordinator sees the counters.
+/// While logs are collected the payload is on every reply, also when the worker has nothing to send.
 TEST(TaskStatusSerialization, EmptyLogsPayloadIsStillPresent)
 {
     auto in = makeStatus();
-    in.logs = TaskLogsPayload{};
+    TaskCollectors collectors;
+    collectors.logs = true;
 
-    auto out = deserialize(serialize(in));
+    auto out = deserialize(serialize(in, collectors));
     ASSERT_TRUE(out.logs.has_value());
     EXPECT_EQ(out.logs->begin_offset, 0u);
     EXPECT_EQ(out.logs->dropped_total, 0u);
@@ -187,7 +218,7 @@ TEST(TaskStatusSerialization, UnknownTagIsSkipped)
     in.logs = TaskLogsPayload{.begin_offset = 3, .dropped_total = 0, .rows = makeLogRows(2)};
 
     WriteBufferFromOwnString wb;
-    writeFixedBody(in, wb);
+    writeFixedBodyAsOldWorker(in, wb);
     writeTaskStatusPayloadFrame(wb, /*tag=*/ 77, "junk!");
     writeTaskLogsPayloadFrame(wb, *in.logs);
     writeVarUInt(TASK_STATUS_PAYLOAD_END, wb);
@@ -204,7 +235,7 @@ TEST(TaskStatusSerialization, MetaBlockWithExtraColumnIsRead)
 {
     auto in = makeStatus();
     WriteBufferFromOwnString wb;
-    writeFixedBody(in, wb);
+    writeFixedBodyAsOldWorker(in, wb);
     WriteBufferFromOwnString payload;
     writeNative(payload, makeMetaBlock({{"begin_offset", 11}, {"dropped_total", 5}, {"bytes_dropped", 9999}}));
     writeNative(payload, makeLogRows(1));
@@ -225,7 +256,7 @@ TEST(TaskStatusSerialization, MetaBlockWithMissingColumnDefaults)
 {
     auto in = makeStatus();
     WriteBufferFromOwnString wb;
-    writeFixedBody(in, wb);
+    writeFixedBodyAsOldWorker(in, wb);
     WriteBufferFromOwnString payload;
     writeNative(payload, makeMetaBlock({{"begin_offset", 11}}));
     writeNative(payload, makeLogRows(0));
@@ -246,7 +277,7 @@ TEST(TaskStatusSerialization, TrailingBytesInsidePayloadAreSkipped)
 {
     auto in = makeStatus();
     WriteBufferFromOwnString wb;
-    writeFixedBody(in, wb);
+    writeFixedBodyAsOldWorker(in, wb);
     WriteBufferFromOwnString payload;
     writeNative(payload, makeMetaBlock({{"begin_offset", 1}, {"dropped_total", 2}}));
     writeNative(payload, makeLogRows(1));

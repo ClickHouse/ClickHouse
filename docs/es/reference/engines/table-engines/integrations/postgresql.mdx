@@ -82,8 +82,6 @@ Los parámetros de TLS/SSL se reenvían a `libpq` y pueden establecerse como cla
 * `sslrootcert` (certificado de CA o el valor especial `system`), `sslcert` (certificado de cliente) y `sslkey` (clave privada de cliente) son rutas a archivos locales del servidor. Solo pueden especificarse en una colección con nombre definida en el archivo de configuración del servidor y no pueden sobrescribirse en una consulta: el servidor abre los archivos con sus propios privilegios.
 * `sslrootcert_pem`, `sslcert_pem` y `sslkey_pem` aceptan el contenido literal del archivo correspondiente en lugar de una ruta. Pueden especificarse en cualquier lugar —en una consulta, en una colección con nombre creada con SQL o como sobrescritura de una colección con nombre— y se ocultan en los logs y las consultas `SHOW`, como las contraseñas.
 
-A menos que se hayan configurado tanto un certificado de cliente (`sslcert` o `sslcert_pem`) como una clave de cliente (`sslkey` o `sslkey_pem`), ClickHouse envía `sslcertmode=disable`, de modo que `libpq` no se autentica con el certificado o la clave predeterminados que la cuenta de servicio obtiene del entorno (`~/.postgresql/postgresql.{crt,key}`): una conexión cuyo endpoint y usuario se definen en SQL no debe reutilizar la credencial predeterminada de la cuenta de servicio.
-
 Por ejemplo, para requerir una conexión cifrada y verificar el certificado del servidor:
 
 ```xml
@@ -109,9 +107,9 @@ ENGINE = PostgreSQL('localhost:5432', 'database', 'table', 'user', 'password',
 -----END CERTIFICATE-----');
 ```
 
-## Parámetros de configuración {#settings}
+## Configuración {#settings}
 
-El grupo de conexiones utilizado por el motor de tabla `PostgreSQL` (y la función de tabla [`postgresql`](/es/reference/functions/table-functions/postgresql)) puede configurarse para cada tabla mediante una cláusula `SETTINGS`. Cuando no se especifica ningún parámetro de configuración, se usa de forma predeterminada el valor del parámetro de configuración `postgresql_*` correspondiente a nivel de consulta. Una tabla nueva, salvo que se haya restaurado desde una copia de seguridad, añade a su `SETTINGS` los valores que obtiene de esta forma y que difieren de los del servidor (por ejemplo, los establecidos con `SET` o mediante un perfil de parámetros de configuración del usuario), de modo que los conserva tras reiniciar el servidor. Un valor igual al del servidor no se almacena, por lo que esa tabla seguirá el valor del servidor si este cambia más adelante. Un parámetro de configuración que ya establece una colección con nombre no se toma del parámetro de configuración de consulta, por lo que no se almacena nada para él. Un valor almacenado forma parte del `SETTINGS` de la tabla, por lo que sobrescribe la misma clave si se añade posteriormente a la colección con nombre y, si esa clave es `NOT OVERRIDABLE`, la tabla no se carga y se produce el error `Override not allowed`. En la cláusula `SETTINGS` de una tabla, un parámetro de configuración restablecido con `name = DEFAULT` no se toma del parámetro de configuración de consulta.
+El grupo de conexiones utilizado por el motor de tabla `PostgreSQL` (y la función de tabla [`postgresql`](/es/reference/functions/table-functions/postgresql)) puede configurarse para cada tabla mediante una cláusula `SETTINGS`. Cuando no se especifica ninguna configuración, se usa de forma predeterminada el valor de la configuración `postgresql_*` correspondiente a nivel de consulta.
 
 ### `postgresql_connection_pool_size` {#postgresql-connection-pool-size}
 

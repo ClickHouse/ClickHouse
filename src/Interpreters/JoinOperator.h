@@ -30,10 +30,6 @@ struct JoinOperator
     /// The locality of the join (e.g., LOCAL, GLOBAL)
     JoinLocality locality;
 
-    /// The set operation (`INTERSECT` or `EXCEPT`) this join executes on all columns of its inputs, compared with `<=>`.
-    /// The join removes duplicate rows itself.
-    JoinSetOperation set_operation = JoinSetOperation::None;
-
     /// An expression in ON/USING clause of a JOIN statement
     VectorWithMemoryTracking<JoinActionRef> expression = {};
     /// Additional filter after join (e.g. from WHERE clause)
@@ -57,8 +53,8 @@ struct JoinOperator
         , expression(std::move(expression_))
     {}
 
-    void serialize(WriteBuffer & out, const ActionsDAG * actions_dag_, UInt64 step_version) const;
-    static JoinOperator deserialize(ReadBuffer & in, JoinExpressionActions & expression_actions, UInt64 step_version);
+    void serialize(WriteBuffer & out, const ActionsDAG * actions_dag_) const;
+    static JoinOperator deserialize(ReadBuffer & in, JoinExpressionActions & expression_actions);
 
     [[nodiscard]] String dump() const;
 };
@@ -137,7 +133,6 @@ struct JoinSettings
     bool enable_join_fixed_hash_table_conversion;
     bool enable_join_key_only_hash_tables;
     bool enable_robin_hood_hash_for_joins;
-    bool enable_robin_hood_hash_under_memory_pressure;
     bool join_runtime_filter_from_fixed_hash_table;
     /// A deserialized plan without these names compares `String` keys exactly.
     bool enable_packed_string_keys_in_hash_join;

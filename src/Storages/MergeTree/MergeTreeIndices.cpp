@@ -487,11 +487,6 @@ MergeTreeIndexFormat IMergeTreeIndex::getPhysicalFormat(
     return getPhysicalFormat(part_info.getChecksums(), *part_info.getDataPartStorage(), relative_path_prefix);
 }
 
-MergeTreeIndexSubstreams IMergeTreeIndex::getPotentialSubstreams() const
-{
-    return MergeTreeIndexFactory::instance().getPotentialSubstreams(index.type);
-}
-
 MergeTreeIndexSubstreams IMergeTreeIndex::getAllSubstreamsInPart(
     const MergeTreeDataPartChecksums & checksums,
     const std::string & relative_path_prefix,
@@ -534,21 +529,6 @@ void MergeTreeIndexFactory::registerValidator(const std::string & index_type, Va
 {
     if (!validators.emplace(index_type, std::move(validator)).second)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the Index validator name '{}' is not unique", index_type);
-}
-
-void MergeTreeIndexFactory::registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams)
-{
-    if (!potential_substreams.emplace(index_type, std::move(substreams)).second)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "MergeTreeIndexFactory: the potential substreams of Index '{}' are not unique", index_type);
-}
-
-MergeTreeIndexSubstreams MergeTreeIndexFactory::getPotentialSubstreams(const std::string & index_type) const
-{
-    auto it = potential_substreams.find(index_type);
-    if (it != potential_substreams.end())
-        return it->second;
-
-    return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}};
 }
 
 std::vector<String> MergeTreeIndexFactory::getAllRegisteredNames() const
@@ -595,11 +575,11 @@ MergeTreeIndices MergeTreeIndexFactory::getMany(StorageMetadataPtr metadata_snap
     return result;
 }
 
-void MergeTreeIndexFactory::validate(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings) const
+void MergeTreeIndexFactory::validate(const IndexDescription & index, bool attach, const MergeTreeSettings & settings) const
 {
     /// Do not allow constant and non-deterministic expressions.
-    /// Do not throw on a stored definition for compatibility.
-    if (!is_stored_definition)
+    /// Do not throw on attach for compatibility.
+    if (!attach)
     {
         if (index.expression->hasArrayJoin())
             throw Exception(ErrorCodes::INCORRECT_QUERY, "Secondary index '{}' cannot contain array joins", index.name);
@@ -637,7 +617,7 @@ void MergeTreeIndexFactory::validate(const IndexDescription & index, bool is_sto
             );
     }
 
-    it->second(index, is_stored_definition, settings);
+    it->second(index, attach, settings);
 }
 
 MergeTreeIndexFactory::MergeTreeIndexFactory()
@@ -647,7 +627,6 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
         .syntax = "INDEX name expr TYPE minmax GRANULARITY n",
         .related = {"set"}});
     registerValidator("minmax", minmaxIndexValidator);
-    registerPotentialSubstreams("minmax", minmaxIndexPotentialSubstreams());
 
     registerCreator("set", setIndexCreator, Documentation{
         .description = "Stores up to `max_rows` distinct values of the index expression per granule (0 means unlimited), allowing granules to be skipped for equality and IN conditions.",
@@ -692,7 +671,6 @@ MergeTreeIndexFactory::MergeTreeIndexFactory()
         .syntax = "INDEX name expr TYPE text(tokenizer = splitByNonAlpha) GRANULARITY g",
         .related = {"tokenbf_v1"}});
     registerValidator("text", textIndexValidator);
-    registerPotentialSubstreams("text", textIndexPotentialSubstreams());
 
     /// Index type 'hypothesis' is no longer supported.
     /// To allow loading tables with old indexes, register a dummy index which allows attach but

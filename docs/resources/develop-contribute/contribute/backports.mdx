@@ -10,7 +10,7 @@ This document describes the ClickHouse backport policy and the automated system 
 
 ## Release Model {#release-model}
 
-ClickHouse versions follow the scheme `YY.M.patch.build-type`, where `YY` is the two-digit year, `M` is the release month (no leading zero), `patch` is the patch number within the branch, `build` is the number of commits since the previous version bump (it starts over with every patch release), and `type` is either `stable` or `lts`.
+ClickHouse versions follow the scheme `YY.M.patch.build-type`, where `YY` is the two-digit year, `M` is the release month (no leading zero), `patch` is the patch number within the branch, `build` is a monotonically increasing build number, and `type` is either `stable` or `lts`.
 
 Example: `25.3.8.23-lts` — March 2025 LTS, patch 8, build 23.
 

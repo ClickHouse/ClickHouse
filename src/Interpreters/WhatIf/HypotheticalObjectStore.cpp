@@ -1,9 +1,7 @@
 #include <Interpreters/WhatIf/HypotheticalObjectStore.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <AggregateFunctions/Combinators/AggregateFunctionCombinatorFactory.h>
 #include <Analyzer/MatcherNode.h>
-#include <Analyzer/QueryTreeBuilder.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpressionActions.h>
@@ -13,12 +11,9 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/IAST_erase.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
-
-#include <Poco/String.h>
 
 #include <fmt/ranges.h>
 
@@ -84,70 +79,17 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
         collectReads(*child, columns, names);
 }
 
-Names expand(const IAST & matcher, const ColumnsDescription & columns);
-
-/// like an identifier, a recorded matcher binds neither a lambda parameter nor a name that is not a column
-void eraseUnbound(ASTs & names, const ColumnsDescription & columns, const NameSet & masked)
-{
-    std::erase_if(
-        names,
-        [&](const ASTPtr & name)
-        {
-            const auto & column = name->as<ASTIdentifier &>().name();
-            return masked.contains(column) || !describeColumn(column, columns);
-        });
-}
-
 /// the columns that the definition names, also inside `ALIAS` columns: constant folding can remove a column
 /// from the analysis, such as `b` in `isNull(b)`, while its type decides the result;
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
-void bindNames(
-    const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context, const NameSet & masked, HypotheticalBinding & binding)
+void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameSet & masked, HypotheticalBinding & binding)
 {
-    /// the names in `EXCEPT` are not read, but `EXCEPT STRICT` and `COLUMNS(t.b) EXCEPT b` need them to exist
-    if (ast.as<ASTColumnsExceptTransformer>())
-    {
-        auto table_except = ast.clone();
-        eraseUnbound(table_except->children, columns, masked);
-        binding.expansions.emplace_back(table_except, expand(*table_except, columns));
-        return;
-    }
-    /// the names of `COLUMNS(...)` must exist, and those that the transformers discard are not read
-    if (const auto * list = ast.as<ASTColumnsListMatcher>())
-    {
-        auto table_list = ast.clone();
-        eraseUnbound(table_list->as<ASTColumnsListMatcher &>().column_list->children, columns, masked);
-        const auto matcher = buildQueryTree(table_list, context);
-        for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
-                bindNames(*name, columns, context, masked, binding);
-        binding.expansions.emplace_back(table_list, expand(*table_list, columns));
-        for (const auto & child : ast.children)
-            if (child != list->column_list)
-                bindNames(*child, columns, context, masked, binding);
-        return;
-    }
-    /// the names of `t.COLUMNS(...)` stay bound for existence, and those that the transformers discard are not read
-    if (const auto * list = ast.as<ASTQualifiedColumnsListMatcher>())
-    {
-        auto table_list = ast.clone();
-        eraseUnbound(table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children, columns, masked);
-        const auto matcher = buildQueryTree(table_list, context);
-        for (const auto & name : table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
-                bindNames(*name, columns, context, masked, binding);
-        binding.expansions.emplace_back(table_list, expand(*table_list, columns));
-        for (const auto & child : ast.children)
-            if (child != list->column_list)
-                bindNames(*child, columns, context, masked, binding);
-        return;
-    }
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
     {
         NameSet inner = masked;
         for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             inner.insert(std::move(name));
-        bindNames(*function->arguments->children[1], columns, context, inner, binding);
+        bindNames(*function->arguments->children[1], columns, inner, binding);
         return;
     }
     if (const auto * identifier = ast.as<ASTIdentifier>())
@@ -155,30 +97,18 @@ void bindNames(
         const auto & name = identifier->name();
         /// an `ALIAS` expression is written at table scope
         if (!masked.contains(name) && bindColumn(name, columns, binding) && columns.hasAlias(name))
-            bindNames(*columns.getDefault(name)->expression, columns, context, {}, binding);
+            bindNames(*columns.getDefault(name)->expression, columns, {}, binding);
     }
+    /// an `APPLY` lambda is not in `children`
+    if (const auto * apply = ast.as<ASTColumnsApplyTransformer>(); apply && apply->lambda)
+        bindNames(*apply->lambda, columns, masked, binding);
     for (const auto & child : ast.children)
-        bindNames(*child, columns, context, masked, binding);
+        bindNames(*child, columns, masked, binding);
 }
 
 /// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
 Names expand(const IAST & matcher, const ColumnsDescription & columns)
 {
-    const ASTs * listed = nullptr;
-    if (const auto * list = matcher.as<ASTColumnsListMatcher>())
-        listed = &list->column_list->children;
-    else if (const auto * qualified_list = matcher.as<ASTQualifiedColumnsListMatcher>())
-        listed = &qualified_list->column_list->children;
-    else if (matcher.as<ASTColumnsExceptTransformer>())
-        listed = &matcher.children;
-    if (listed)
-    {
-        Names names;
-        for (const auto & name : *listed)
-            if (describeColumn(name->as<ASTIdentifier &>().name(), columns))
-                names.push_back(name->as<ASTIdentifier &>().name());
-        return names;
-    }
     const auto * regexp = matcher.as<ASTColumnsRegexpMatcher>();
     MatcherNode node = regexp ? MatcherNode(regexp->getPattern()) : MatcherNode();
     Names names;
@@ -188,59 +118,27 @@ Names expand(const IAST & matcher, const ColumnsDescription & columns)
     return names;
 }
 
-/// as `resolveFunction` and `TranslateQualifiedNamesMatcher`, `*` is removed from the arguments of `count` and `countState`,
-/// also with combinators that keep the argument types, so `count(*)` reads no column
-bool removesAsterisk(const ASTFunction & function)
-{
-    String name = function.name;
-    while (const auto combinator = AggregateFunctionCombinatorFactory::instance().tryFindSuffix(name))
-    {
-        if (combinator->transformsArgumentTypes())
-            return false;
-        name.resize(name.size() - combinator->getName().size());
-    }
-    const auto lowercase = Poco::toLower(name);
-    return (lowercase == "count" || lowercase == "countstate") && Poco::toLower(function.name) != "countdistinct";
-}
-
-void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, const ContextPtr & context, HypotheticalBinding & binding)
+void bindExpansions(const ASTPtr & ast, const ColumnsDescription & columns, HypotheticalBinding & binding)
 {
     if (ast->as<ASTAsterisk>() || ast->as<ASTColumnsRegexpMatcher>())
     {
-        const auto matcher = buildQueryTree(ast, context);
         auto names = expand(*ast, columns);
         for (const auto & name : names)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name))
-                bindColumn(name, columns, binding);
+            bindColumn(name, columns, binding);
         binding.expansions.emplace_back(ast, std::move(names));
     }
-    const auto * function = ast->as<ASTFunction>();
-    const bool skip_asterisk = function && function->arguments && removesAsterisk(*function);
     for (const auto & child : ast->children)
-    {
-        if (skip_asterisk && child == function->arguments)
-        {
-            for (const auto & argument : child->children)
-                if (!argument->as<ASTAsterisk>())
-                    bindExpansions(argument, columns, context, binding);
-            continue;
-        }
-        bindExpansions(child, columns, context, binding);
-    }
+        bindExpansions(child, columns, binding);
 }
 
-HypotheticalBinding bindDefinition(
-    const ASTPtr & definition, const Names & required_columns, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
+HypotheticalBinding bindDefinition(const ASTPtr & definition, const Names & required_columns, const StorageInMemoryMetadata & metadata)
 {
     HypotheticalBinding binding;
     const auto & columns = metadata.getColumns();
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
-    bindNames(*definition, columns, context, {}, binding);
-    bindExpansions(definition, columns, context, binding);
-    for (const auto & [matcher, names] : binding.expansions)
-        for (const auto & name : names)
-            binding.expanded_columns.insert(columns.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
+    bindNames(*definition, columns, {}, binding);
+    bindExpansions(definition, columns, binding);
     if (metadata.hasSettingsChanges())
         binding.settings = metadata.getSettingsChanges()->formatWithSecretsOneLine();
     return binding;
@@ -325,23 +223,21 @@ bool eraseOrThrow(
 
 }
 
-HypotheticalBinding
-HypotheticalBinding::of(const IndexDescription & index, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
+HypotheticalBinding HypotheticalBinding::of(const IndexDescription & index, const StorageInMemoryMetadata & metadata)
 {
-    return bindDefinition(index.definition_ast, index.expression->getRequiredColumns(), metadata, context);
+    return bindDefinition(index.definition_ast, index.expression->getRequiredColumns(), metadata);
 }
 
-HypotheticalBinding
-HypotheticalBinding::of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata, const ContextPtr & context)
+HypotheticalBinding HypotheticalBinding::of(const ProjectionDescription & projection, const StorageInMemoryMetadata & metadata)
 {
-    return bindDefinition(projection.definition_ast, projection.required_columns, metadata, context);
+    return bindDefinition(projection.definition_ast, projection.required_columns, metadata);
 }
 
 String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & table_id) const
 {
     const auto & current = metadata.getColumns();
     String change;
-    NameSet names = expanded_columns;
+    NameSet names;
     for (const auto & [name, before] : columns)
     {
         names.insert(before.name_in_storage);
@@ -362,8 +258,7 @@ String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, c
         if (change.empty() && now != before)
             change = fmt::format(
                 "the columns under `{}` were ({}), now ({})", matcher->formatForErrorMessage(), fmt::join(before, ", "), fmt::join(now, ", "));
-        for (const auto & name : now)
-            names.insert(current.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
+        names.insert(now.begin(), now.end());
     }
     if (change.empty() && settings != (metadata.hasSettingsChanges() ? metadata.getSettingsChanges()->formatWithSecretsOneLine() : ""))
         change = "the table settings changed";

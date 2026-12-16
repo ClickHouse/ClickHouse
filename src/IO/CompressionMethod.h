@@ -84,8 +84,7 @@ std::unique_ptr<WriteBuffer> wrapWriteBufferWithCompressionMethod(
     size_t buf_size = DBMS_DEFAULT_BUFFER_SIZE,
     char * existing_memory = nullptr,
     size_t alignment = 0,
-    bool compress_empty = true,
-    size_t compression_threads = 1);
+    bool compress_empty = true);
 
 std::unique_ptr<WriteBuffer> wrapWriteBufferWithCompressionMethod(
     WriteBuffer * nested,
@@ -96,7 +95,6 @@ std::unique_ptr<WriteBuffer> wrapWriteBufferWithCompressionMethod(
     size_t buf_size = DBMS_DEFAULT_BUFFER_SIZE,
     char * existing_memory = nullptr,
     size_t alignment = 0,
-    bool compress_empty = true,
-    size_t compression_threads = 1);
+    bool compress_empty = true);
 
 }

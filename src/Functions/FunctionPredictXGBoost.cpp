@@ -162,7 +162,7 @@ public:
         if (feature_end < arguments.size())
             XGBoostModel::validatePredictParams(buildPredictParams(arguments.back()));
 
-        return make_intrusive<DataTypeFloat64>();
+        return std::make_shared<DataTypeFloat64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
