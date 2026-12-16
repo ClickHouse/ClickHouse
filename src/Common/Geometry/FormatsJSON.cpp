@@ -919,28 +919,38 @@ private:
             return;
         }
 
+        /// A member that is not of a geometry can be all of the text, and a single number in it can be gigabytes:
+        /// the characters between the strings are gone through in blocks, with a look at the query after each block.
         size_t depth = 0;
-        while (pos != end)
+        bool closed = false;
+        while (pos != end && !closed)
         {
-            const char c = *pos;
-            if (c == '"')
+            if (*pos == '"')
             {
                 skipString();
                 continue;
             }
-            ++pos;
-            if (c == '[' || c == '{')
+            scanTokenWithInterrupt(pos, end, [&]
             {
-                /// A member that is not of a geometry can be all of the text: an array or an object is a step.
-                checkInterrupt();
-                ++depth;
-            }
-            else if (c == ']' || c == '}')
-            {
-                if (depth <= 1)
-                    return;
-                --depth;
-            }
+                const char c = *pos;
+                if (c == '"')
+                    return false;
+                ++pos;
+                if (c == '[' || c == '{')
+                {
+                    ++depth;
+                }
+                else if (c == ']' || c == '}')
+                {
+                    if (depth <= 1)
+                    {
+                        closed = true;
+                        return false;
+                    }
+                    --depth;
+                }
+                return true;
+            });
         }
     }
 
