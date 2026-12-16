@@ -1,0 +1,9 @@
+dictGet('permitted', 'allowed', p)
+2	2
+0	0
+dictGet(permitted, 'allowed', p)
+2	2
+0	0
+currentDatabase() = 'default'
+2	2
+0	0

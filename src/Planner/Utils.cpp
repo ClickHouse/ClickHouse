@@ -752,6 +752,10 @@ void qualifyTablesOfAdditionalTableFilter(ASTPtr & filter, const ContextPtr & co
         return;
 
     AddDefaultDatabaseVisitor visitor(context, database);
+    /// The filter is evaluated in `context`, so the names that it resolves against the current database at evaluation
+    /// time - the dictionaries of `dictGet` and `currentDatabase` - must also be bound to the database of the reader.
+    visitor.qualifyDictionariesWithDatabaseName();
+    visitor.substituteCurrentDatabase(filter);
     visitor.visit(filter);
 }
 
