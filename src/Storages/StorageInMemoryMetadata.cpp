@@ -636,7 +636,8 @@ Names StorageInMemoryMetadata::getVirtualColumnsSourceColumns(const Names & colu
         const auto * virtual_column = virtuals.tryGetDescription(name, VirtualsKind::All, VirtualsMaterializationPlace::All);
         if (!virtual_column)
             return false;
-        result.insert(result.end(), virtual_column->source_columns.begin(), virtual_column->source_columns.end());
+        if (virtual_column->source_columns)
+            result.insert(result.end(), virtual_column->source_columns->begin(), virtual_column->source_columns->end());
         return true;
     };
     for (const auto & name : column_names)

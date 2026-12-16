@@ -1298,7 +1298,7 @@ VirtualColumnsDescription MergeTreeData::createVirtuals(const KeyDescription * p
             PartitionValueColumn::name, PartitionValueColumn::type(partition_key), /*codec_=*/ nullptr,
             "Value (a tuple) of a PARTITION BY expression", VirtualsKind::Ephemeral, VirtualsMaterializationPlace::Reader,
             /*deterministic_=*/ true);
-        partition_value.source_columns = partition_key->expression->getRequiredColumns();
+        partition_value.source_columns = std::make_shared<const Names>(partition_key->expression->getRequiredColumns());
         desc.add(std::move(partition_value));
     }
 
