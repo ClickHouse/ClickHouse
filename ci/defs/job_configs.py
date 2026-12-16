@@ -449,9 +449,6 @@ class JobConfigs:
         command="python3 ./ci/jobs/check_style.py",
         run_in_docker="clickhouse/style-test",
         enable_gh_auth=True,
-        post_hooks=[
-            "python3 ./ci/jobs/scripts/job_hooks/set_sync_status_awaiting_hook.py"
-        ],
     )
     code_review = Job.Config(
         name=JobNames.CODE_REVIEW,
@@ -2362,11 +2359,13 @@ class JobConfigs:
         ]
     )
     # The Iceberg configuration of `performance_comparison_iceberg_jobs` in `NightlyExtendedPerformance`, every query of every test.
+    # The pool of the pull request jobs, not `arm-medium-storage`: these jobs skip the `long` tests, which are the ones that
+    # need its 500 GB disk, and the MergeTree runs they are compared with run on the same instance type.
     nightly_iceberg_performance_jobs = Job.Config(
         pre_hooks=[CI_LOGS_CREDENTIALS_HOOK],
         post_hooks=[PERF_CIDB_UPLOAD_HOOK],
         name=JobNames.PERFORMANCE,
-        runs_on=RunnerLabels.ARM_MEDIUM_STORAGE,
+        runs_on=RunnerLabels.ARM_MEDIUM,
         command='python3 ./ci/jobs/nightly_extended_performance.py --test-options "{PARAMETER}"',
         run_in_docker="clickhouse/performance-comparison+--security-opt seccomp=unconfined",
         timeout=16 * 3600,
