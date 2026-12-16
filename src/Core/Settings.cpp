@@ -1392,7 +1392,7 @@ Possible values:
 - 0 — Disabled.
 - 1 — Enabled.
 )", 0, \
-        {"26.12", false, false, "New setting to find repeated values of `String` columns while they are read from `MergeTree` tables."}) \
+        {"27.1", false, false, "New setting to find repeated values of `String` columns while they are read from `MergeTree` tables."}) \
     DECLARE(Float, deduplicate_strings_on_read_min_compression_ratio, 4., R"(
 The minimum compression ratio of the data of a `String` column in a data part for the values of the column to be deduplicated while they are read
 (see `deduplicate_strings_on_read`). The ratio is the size of the uncompressed values divided by the size of their compressed data,
@@ -1400,7 +1400,7 @@ and it is known only for the parts in the `Wide` format.
 
 A value not greater than 1 makes every `String` column eligible, including the columns of the parts in the `Compact` format.
 )", 0, \
-        {"26.12", 4., 4., "New setting, the minimum compression ratio of a `String` column for `deduplicate_strings_on_read`."}) \
+        {"27.1", 4., 4., "New setting, the minimum compression ratio of a `String` column for `deduplicate_strings_on_read`."}) \
     \
     DECLARE_WITH_ALIAS(UInt64, alter_sync, 1, R"(
 Allows you to specify how [`ALTER`](/reference/statements/alter/index), [`OPTIMIZE`](/reference/statements/optimize), or [`TRUNCATE`](/reference/statements/truncate) queries wait for their operations to complete.
