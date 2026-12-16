@@ -672,10 +672,12 @@ size_t ColumnsCache::setPendingEntries(
     std::vector<MappedPtr> to_store;
     std::vector<MappedPtr> merged_with;
     std::vector<size_t> weights_written;
+    std::vector<size_t> weights;
     keys.reserve(entries_of_pass.size());
     to_store.reserve(entries_of_pass.size());
     merged_with.reserve(entries_of_pass.size());
     weights_written.reserve(entries_of_pass.size());
+    weights.reserve(entries_of_pass.size());
 
     /// The runs of one stripe in the batch - a read that found the middle of the stripe in the cache and read
     /// the granules on both sides of it, or a read of several ranges of the stripe - are merged with each other
@@ -734,7 +736,8 @@ size_t ColumnsCache::setPendingEntries(
         /// What the write adds to the cache, for the budget of the query: the whole entry, or what the entry of
         /// the stripe grows by. A column that takes the place of pieces with the same rows adds nothing, so that
         /// a query that is served from the cache does not spend its budget on it, see
-        /// `IMergeTreeReader::serveRowsFromColumnsCacheEntry`.
+        /// `IMergeTreeReader::serveRowsFromColumnsCacheEntry`. If the entry of the stripe is evicted before the
+        /// insertion, the write adds the whole entry, see below.
         const size_t existing_weight = existing ? ColumnsCacheWeightFunction{}(*existing) : 0;
         const size_t weight_written = weight > existing_weight ? weight - existing_weight : 0;
 
@@ -748,6 +751,7 @@ size_t ColumnsCache::setPendingEntries(
         to_store.push_back(std::move(merged));
         merged_with.push_back(existing);
         weights_written.push_back(weight_written);
+        weights.push_back(weight);
     }
 
     if (to_store.empty())
@@ -797,8 +801,12 @@ size_t ColumnsCache::setPendingEntries(
     for (size_t i = 0; i < keys.size(); ++i)
     {
         bool replaced_by_another_reader = false;
-        resident[i] = shardOf(keys[i]).setUnlessReplacedAndContains(keys[i], merged_with[i], to_store[i], replaced_by_another_reader, [&]
+        resident[i] = shardOf(keys[i]).setUnlessReplacedAndContains(keys[i], merged_with[i], to_store[i], replaced_by_another_reader, [&](const MappedPtr & replaced_entry)
         {
+            /// The entry the merge was made with is evicted: the write adds the whole entry.
+            if (!replaced_entry)
+                weights_written[i] = weights[i];
+
             /// Of an entry of several pieces, the ones that this query has read: the others are the server's already.
             const auto hand_over = [&](ColumnsCacheEntry & entry)
             {
@@ -831,10 +839,13 @@ size_t ColumnsCache::setPendingEntries(
     /// An invalidation can have happened between the check above and the insertion. The entries
     /// are then stale and nobody will look them up under this schema identity, but they would
     /// hold their memory until the eviction reaches them, so take them out right away.
+    ///
+    /// An entry that a later insertion of this call has evicted is not resident any more: it is neither reported
+    /// as resident nor charged to the budget of the query.
     bool stale = false;
     for (size_t i = 0; i < keys.size() && !stale; ++i)
     {
-        shardOf(keys[i]).doIfContains(keys[i], [&]
+        resident[i] = shardOf(keys[i]).doIfContains(keys[i], [&]
         {
             std::lock_guard lock(index_mutex);
             if (currentGeneration(table_uuid) != expected_table_generation)
@@ -844,7 +855,7 @@ size_t ColumnsCache::setPendingEntries(
             }
             const auto & entry = *to_store[i];
             part_index[PartIdentifier{entry.table_uuid, entry.part_name}][keys[i].column_identity].insert(keys[i].stripe);
-        });
+        }) && resident[i];
 
         if (on_residency_checked_for_test)
             on_residency_checked_for_test();

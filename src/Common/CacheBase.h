@@ -223,7 +223,8 @@ public:
     /// `expected` (null if it has seen none). If the cache holds another value for the key by now - another caller
     /// has stored its own in between - nothing is stored and `replaced` is set, so that the caller can make its
     /// value out of the new one: of two concurrent updates of the value of a key neither is lost. A value that was
-    /// evicted in between does not count, `mapped` has what it had.
+    /// evicted in between does not count, `mapped` has what it had. `on_resident` gets the value that `mapped`
+    /// has replaced: `expected`, or null if it was evicted in between.
     template <typename OnResident>
     bool setUnlessReplacedAndContains(const Key & key, const MappedPtr & expected, const MappedPtr & mapped, bool & replaced, OnResident && on_resident)
     {
@@ -236,7 +237,7 @@ public:
         cache_policy->set(key, mapped);
         if (!cache_policy->contains(key))
             return false;
-        on_resident();
+        on_resident(current);
         return true;
     }
 
