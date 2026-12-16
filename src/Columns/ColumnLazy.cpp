@@ -50,7 +50,7 @@ ColumnLazy::Ptr ColumnLazy::create(size_t s)
 MutableColumnPtr ColumnLazy::cloneResized(size_t new_size) const
 {
     if (captured_columns.empty())
-        return IColumn::mutate(ColumnLazy::create(new_size));
+        return ColumnLazy::create(new_size)->assumeMutable();
 
     const size_t column_size = captured_columns.size();
     MutableColumns new_columns(column_size);
@@ -190,7 +190,7 @@ void ColumnLazy::doInsertRangeFrom(const IColumn & src, size_t start, size_t len
             start, length);
 }
 
-ColumnPtr ColumnLazy::filter(FilterView filt, ssize_t result_size_hint) const
+ColumnPtr ColumnLazy::filter(const Filter & filt, ssize_t result_size_hint) const
 {
     if (captured_columns.empty())
     {
@@ -207,7 +207,7 @@ ColumnPtr ColumnLazy::filter(FilterView filt, ssize_t result_size_hint) const
     return ColumnLazy::create(new_columns);
 }
 
-void ColumnLazy::filter(FilterView filt)
+void ColumnLazy::filter(const Filter & filt)
 {
     if (captured_columns.empty())
     {
@@ -220,12 +220,12 @@ void ColumnLazy::filter(FilterView filt)
         captured_columns[i]->filter(filt);
 }
 
-void ColumnLazy::expand(FilterView, bool)
+void ColumnLazy::expand(const Filter &, bool)
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method expand is not supported for {}", getName());
 }
 
-ColumnPtr ColumnLazy::permute(PermutationView perm, size_t limit) const
+ColumnPtr ColumnLazy::permute(const Permutation & perm, size_t limit) const
 {
     if (captured_columns.empty())
     {
@@ -260,12 +260,12 @@ ColumnPtr ColumnLazy::index(const IColumn & indexes, size_t limit) const
     return ColumnLazy::create(new_columns);
 }
 
-ColumnPtr ColumnLazy::replicate(OffsetsView) const
+ColumnPtr ColumnLazy::replicate(const Offsets &) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method replicate is not supported for {}", getName());
 }
 
-VectorWithMemoryTracking<MutableColumnPtr> ColumnLazy::scatter(size_t, SelectorView) const
+VectorWithMemoryTracking<MutableColumnPtr> ColumnLazy::scatter(size_t, const Selector &) const
 {
     throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method scatter is not supported for {}", getName());
 }
@@ -441,8 +441,8 @@ bool ColumnLazy::isFinalized() const
 SerializationPtr ColumnLazy::getDefaultSerialization() const
 {
     DataTypes types;
-    types.push_back(make_intrusive<DataTypeUInt64>());
-    types.push_back(make_intrusive<DataTypeUInt64>());
+    types.push_back(std::make_shared<DataTypeUInt64>());
+    types.push_back(std::make_shared<DataTypeUInt64>());
 
     return DataTypeTuple(types).getDefaultSerialization();
 }

@@ -39,9 +39,9 @@ public:
 
     DataTypePtr createResultType() const
     {
-        DataTypes types {make_intrusive<DataTypeNumber<Float64>>(), make_intrusive<DataTypeNumber<Float64>>() };
+        DataTypes types {std::make_shared<DataTypeNumber<Float64>>(), std::make_shared<DataTypeNumber<Float64>>() };
         Strings names {"f_statistic", "p_value"};
-        return make_intrusive<DataTypeTuple>(
+        return std::make_shared<DataTypeTuple>(
             std::move(types),
             std::move(names)
         );
@@ -139,9 +139,8 @@ SELECT analysisOfVariance(number, number % 2) FROM numbers(1048575);
         )",
         R"(
 ┌─analysisOfVariance(number, modulo(number, 2))─┐
-├─────────────f_statistic─┬─────────────p_value─┤
-│                       0 │                   1 │
-└─────────────────────────┴─────────────────────┘
+│ (0,1)                                         │
+└───────────────────────────────────────────────┘
         )"
     }
     };

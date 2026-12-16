@@ -1,13 +1,7 @@
 Overriding a stored key in a dictionary source requires the secrets privilege
-Adding SQL to a source over a collection that stores which data to read requires the secrets privilege
-SQL needs no secrets privilege when no stored key chooses the data, or when they are OVERRIDABLE
-100
-100
-100
-100
+Adding a missing key needs no secrets privilege
 100
 With the secrets privilege the override is allowed
-200
 200
 200
 A NOT OVERRIDABLE key cannot be overridden even with the secrets privilege
