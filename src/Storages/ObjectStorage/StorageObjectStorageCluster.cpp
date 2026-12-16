@@ -712,9 +712,16 @@ RemoteQueryExecutor::Extension StorageObjectStorageCluster::getTaskIteratorExten
             if (task)
             {
                 std::optional<size_t> listed_size;
-                if (send_listed_size && !task->isArchive())
-                    if (const auto & metadata = task->getObjectMetadata(); metadata && metadata->is_fetched && metadata->is_size_known)
+                if (send_listed_size)
+                {
+                    /// For an entry of an archive, the size is the one of the outer archive: the worker opens the archive
+                    /// again and reads it up to this size (see `ReadTaskIterator::createObjectInfoInArchive`).
+                    ObjectInfoPtr listed_object = task;
+                    if (const auto * object_in_archive = dynamic_cast<const StorageObjectStorageSource::ArchiveIterator::ObjectInfoInArchive *>(task.get()))
+                        listed_object = object_in_archive->archive_object;
+                    if (const auto & metadata = listed_object->getObjectMetadata(); metadata && metadata->is_fetched && metadata->is_size_known)
                         listed_size = metadata->size_bytes;
+                }
 
                 auto response = std::make_shared<ClusterFunctionReadTaskResponse>(std::move(task), local_context);
                 if (listed_size && !response->file_size_hint)

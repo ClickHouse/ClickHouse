@@ -314,7 +314,8 @@ private:
         const std::string & path_to_archive,
         const std::string & path_in_archive,
         std::optional<size_t> read_source_index,
-        std::optional<size_t> archive_entry_index);
+        std::optional<size_t> archive_entry_index,
+        std::optional<size_t> listed_archive_size);
 
     ClusterFunctionReadTaskCallback callback;
     ObjectInfos buffer;

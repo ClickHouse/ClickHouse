@@ -4135,19 +4135,31 @@ ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::next(size_t)
         path_to_archive,
         path_in_archive.value(),
         object_info->relative_path_with_metadata.read_source_index,
-        object_info->archive_entry_index);
+        object_info->archive_entry_index,
+        object_info->getFileSizeHint());
 }
 
 ObjectInfoPtr StorageObjectStorageSource::ReadTaskIterator::createObjectInfoInArchive(
     const std::string & path_to_archive,
     const std::string & path_in_archive,
     std::optional<size_t> read_source_index,
-    std::optional<size_t> archive_entry_index)
+    std::optional<size_t> archive_entry_index,
+    std::optional<size_t> listed_archive_size)
 {
     auto archive_object = std::make_shared<ObjectInfo>(RelativePathWithMetadata{path_to_archive, std::optional<ObjectMetadata>{}});
     archive_object->relative_path_with_metadata.read_source_index = read_source_index;
     if (!archive_object->getObjectMetadata())
         archive_object->setObjectMetadata(getObjectMetadataForRead(*object_storage, archive_object->relative_path_with_metadata, /*with_tags=*/ false));
+
+    /// The archive of `sftpCluster` is read up to the size that the listing on the initiator has given, as `sftp` reads it,
+    /// even if the file has changed since (see `StorageObjectStorageCluster::getTaskIteratorExtension`).
+    if (object_storage->getType() == ObjectStorageType::SFTP && listed_archive_size)
+    {
+        auto metadata = *archive_object->getObjectMetadata();
+        metadata.size_bytes = *listed_archive_size;
+        metadata.is_size_known = true;
+        archive_object->setObjectMetadata(metadata);
+    }
 
     std::shared_ptr<IArchiveReader> archive_reader;
     {
