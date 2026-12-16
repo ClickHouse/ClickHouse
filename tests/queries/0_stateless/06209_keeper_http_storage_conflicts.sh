@@ -9,8 +9,9 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The keeper storage API maps REST methods onto keeper operations, with the status codes listed
 # under "Storage API" in docs/concepts/features/tools-and-utilities/clickhouse-keeper-http-api.mdx:
 # POST creates a node (201), PUT at `?version=<v>` sets its data (200), GET reads it back. A keeper
-# error becomes a status of its own, so a create of a node that is already there and a set at a
-# version the node is not at are both refused as a conflict - and the node keeps the data it had.
+# error becomes a status of its own, so a create of a node that is already there, a set at a
+# version the node is not at and a delete of a node that has a child are all refused as a conflict -
+# and the node keeps the data it had.
 # These paths are served only where `keeper_server.http_control.port` is set, which no stateless
 # config does, hence the own keeper.
 if ! "$CLICKHOUSE_BINARY" help 2>&1 | grep -qF 'clickhouse keeper [args]'; then
@@ -113,7 +114,8 @@ echo '--- a set at the version the node is at'
 request 'PUT ?version=0' "/${NODE}?version=0" -X PUT --data-binary 'third'
 node_data
 
-# A delete of a node that has a child is refused as a conflict as well, and the node stays.
+# At ?version=-1, which matches any version, a delete of a node that has a child is refused as a
+# conflict as well, so this 409 comes from the child and not from the version, and the node stays.
 echo '--- a delete of a node that has a child'
 request 'POST a child' "/${NODE}/child" --data-binary 'child'
 request 'DELETE ?version=-1' "/${NODE}?version=-1" -X DELETE
