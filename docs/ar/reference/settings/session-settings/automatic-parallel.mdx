@@ -19,9 +19,19 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "إعداد جديد: لأغراض الاختبار، يتجاهل الحد الأقصى لخيوط تنفيذ القراءة في نموذج التكلفة الخاص بالنسخ المتماثلة المتوازية التلقائية، بحيث يُحسم أمر عمليات القراءة الصغيرة بناءً على المقارنة بدلاً من أن يحسمه هذا الحد مسبقًا بشكل مختصر."}]}]} />
 
-لاختبار نموذج التكلفة الخاص بالنسخ المتماثلة المتوازية التلقائية: يتجاهل هذا الإعداد الحد الأقصى لعدد خيوط التنفيذ التي يمكن لعملية القراءة أن تستفيد منها فعليًا (المشتق من `merge_tree_min_bytes_per_task_for_remote_reading`). فبدون ذلك، يقيّد هذا الحد طرفي المقارنة بالقيمة نفسها عندما تكون عملية القراءة أصغر من أن تشغل `max_threads`، فتنحصر المقارنة في `0 > output_bytes / replicas` ويُحسم أمر الاستعلام قبل الرجوع إلى نموذج التكلفة.
+لاختبار نموذج التكلفة الخاص بالنسخ المتماثلة المتوازية التلقائية: يتجاهل هذا الإعداد العتبتين اللتين تحسمان أمر عملية القراءة الصغيرة قبل مقارنة الخطتين. الأولى هي الحد الأقصى لعدد خيوط التنفيذ التي يمكن لعملية القراءة أن تستفيد منها فعليًا (المشتق من `merge_tree_min_bytes_per_task_for_remote_reading`)، وهو يقيّد طرفي المقارنة بالقيمة نفسها عندما تكون عملية القراءة أصغر من أن تشغل `max_threads`. والثانية هي القيمة التلقائية لـ `automatic_parallel_replicas_min_bytes_per_replica`؛ أما القيمة المضبوطة صراحةً فتظل سارية. وبدون هذا الإعداد، لا يُوزَّع أبدًا الاستعلام الذي يُنفَّذ على جدول صغير، أيًّا كانت نتيجة المقارنة بين الخطتين.
 
-لا يؤثر هذا الإعداد عمدًا في `automatic_parallel_replicas_min_bytes_per_replica`؛ ولتعطيل تلك البوابة، اضبط ذلك الإعداد على 0، فهذا هو الغرض منه. كما أنه لا يغيّر تحديد حجم مهام القراءة، ولا يمنع إعادة جمع الإحصاءات التي طرأ عليها انحراف، إذ إن القرار المتخذ بناءً على إحصاءات متقادمة ليس قرارًا صادرًا عن نموذج التكلفة.
+لا يغيّر هذا الإعداد تحديد حجم مهام القراءة، ولا يمنع إعادة جمع الإحصاءات التي طرأ عليها انحراف.
+
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "إعداد جديد."}]}]} />
+
+عدد نطاقات الكتل المضغوطة التي تحتفظ بها النسخ المتماثلة المتوازية التلقائية لقياس البايتات التي يقرأها الاستعلام أثناء
+جمع إحصاءاته. عند تجاوز هذا العدد، تُحتسب بايتات النطاقات المحتفظ بها، ثم تُحرَّر هذه النطاقات ويُستأنف
+العدّ من البداية، ولذلك تُحتسب مرتين أي كتلة تُقرأ قبل ذلك وبعده. القيمة 0 تعني عدم وجود حد.
 
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
@@ -41,12 +51,20 @@ import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHi
 
 ## automatic_parallel_replicas_min_bytes_per_replica {#automatic_parallel_replicas_min_bytes_per_replica}
 
-<SettingsInfoBlock type="UInt64" default_value="1048576" />
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1048576"},{"label": "قيمة افتراضية أفضل مستمدة من نتائج الاختبارات"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "تُحدَّد العتبة تلقائيًا افتراضيًا، بما يتناسب مع `max_threads`"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "1048576"},{"label": "قيمة افتراضية أفضل مستندة إلى نتائج الاختبار"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "0"},{"label": "إعداد جديد"}]}]} />
 
-عتبة عدد البايتات المطلوب قراءتها لكل نسخة متماثلة لتفعيل نسخ متماثلة متوازية تلقائيًا (ينطبق ذلك فقط عندما تكون قيمة `automatic_parallel_replicas_mode`=1). وتعني القيمة 0 عدم وجود عتبة.
-يُقدَّر إجمالي عدد البايتات المطلوب قراءتها استنادًا إلى الإحصاءات المُجمَّعة.
+عتبة عدد البايتات المطلوب قراءتها لكل نسخة متماثلة لتطبيق تحسين النسخ المتماثلة المتوازية التلقائية (يسري فقط عندما يكون `automatic_parallel_replicas_mode`=1). تعني القيمة `auto` أن العتبة تساوي `automatic_parallel_replicas_min_bytes_per_replica_thread` (‏16 MiB افتراضيًا) مضروبةً في عدد خيوط التنفيذ `max_threads`، بحيث تزداد بازدياد حجم النسخ المتماثلة. وتعني القيمة 0 عدم وجود عتبة.
+يُقدَّر إجمالي عدد البايتات المطلوب قراءتها استنادًا إلى الإحصاءات المجمّعة.
+
+## automatic_parallel_replicas_min_bytes_per_replica_thread {#automatic_parallel_replicas_min_bytes_per_replica_thread}
+
+<SettingsInfoBlock type="UInt64" default_value="16777216" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16777216"},{"label": "إعداد جديد"}]}]} />
+
+تساوي العتبة التلقائية لعدد البايتات المطلوب قراءتها لكل نسخة متماثلة (`automatic_parallel_replicas_min_bytes_per_replica` = `auto`) هذا العدد من البايتات لكل خيط تنفيذ من خيوط التنفيذ البالغ عددها `max_threads`، إذ إنه إذا قلّ حجم البيانات عن هذا المقدار تقريبًا لكل خيط تنفيذ في النسخة المتماثلة، فقد تفوق تكلفةُ توزيع عملية القراءة ما يوفّره هذا التوزيع. تعني القيمة 0 عدم وجود عتبة تلقائية. لا يكون لهذا الإعداد أي تأثير عند تعيين `automatic_parallel_replicas_min_bytes_per_replica` إلى قيمة رقمية.
 
 ## automatic_parallel_replicas_mode {#automatic_parallel_replicas_mode}
 
