@@ -42,6 +42,9 @@ ${CLICKHOUSE_CLIENT} -q "
     CREATE DATABASE ${db}_wild;
     CREATE TABLE ${db}_wild.abc (x UInt8) ENGINE = MergeTree ORDER BY x;
     INSERT INTO ${db}_wild.abc VALUES (1);
+    CREATE TABLE ${db}_wild.ab_detached (x UInt8) ENGINE = MergeTree ORDER BY x;
+    INSERT INTO ${db}_wild.ab_detached VALUES (1);
+    ALTER TABLE ${db}_wild.ab_detached DETACH PARTITION tuple();
     CREATE USER ${user} IDENTIFIED WITH PLAINTEXT_PASSWORD BY 'hello';
     GRANT SELECT ON ${db}.visible TO ${user};
     GRANT SELECT(x) ON ${db}_col.c TO ${user};
@@ -88,6 +91,7 @@ probe "SELECT countIf(database = '${db}'), countIf(database = '${db}_col'), coun
 probe "SELECT count() FROM system.data_skipping_indices WHERE database = '${db}'"
 probe "SELECT count() FROM system.projections WHERE database = '${db}'"
 probe "SELECT count() FROM system.constraints WHERE database = '${db}'"
+probe "SELECT count() FROM system.detached_parts WHERE database = '${db}_wild'"
 
 echo "full access"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.parts WHERE database LIKE '${db}%' AND active"
