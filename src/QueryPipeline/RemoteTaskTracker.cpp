@@ -110,6 +110,24 @@ void RemoteTaskTracker::markStarted(const String & task_name)
     it->second.started = true;
 }
 
+bool RemoteTaskTracker::beginSend()
+{
+    std::lock_guard g(lock);
+    if (cancel_started)
+        return false;
+    ++sends_in_flight;
+    return true;
+}
+
+void RemoteTaskTracker::endSend()
+{
+    {
+        std::lock_guard g(lock);
+        --sends_in_flight;
+    }
+    state_changed.notify_all();
+}
+
 std::optional<String> RemoteTaskTracker::addOpenedWorker(const String & endpoint_uri, const String & token)
 {
     {
@@ -238,21 +256,27 @@ void RemoteTaskTracker::cancel()
         std::unique_lock g(lock);
         state_changed.wait_for(g, std::chrono::milliseconds(TEARDOWN_WAIT_MS), [&]() TSA_NO_THREAD_SAFETY_ANALYSIS
         {
-            return std::none_of(registered_tasks.begin(), registered_tasks.end(), [&](const auto & task) { return is_unfinished(task.second); });
+            return sends_in_flight == 0
+                && std::none_of(registered_tasks.begin(), registered_tasks.end(), [&](const auto & task) { return is_unfinished(task.second); });
         });
     }
     VectorWithMemoryTracking<RunningTaskInfo> unfinished;
+    size_t unanswered_sends = 0;
     {
         std::lock_guard g(lock);
         for (const auto & [_, task] : registered_tasks)
             if (is_unfinished(task))
                 unfinished.push_back(task.info);
+        unanswered_sends = sends_in_flight;
         polls_stopped = true;
     }
     state_changed.notify_all();
     for (const auto & task : unfinished)
         LOG_WARNING(logger, "Task {} on {} did not reach a terminal state after cancellation; the worker drops it when it ends",
             task.task_id, task.endpoint_uri);
+    if (unanswered_sends != 0)
+        LOG_TRACE(logger, "{} `start_tasks` requests of query {} got no reply before the end of the teardown; the workers refuse "
+            "their tasks or drop them when they end", unanswered_sends, unique_query_id);
 
     for (const auto & [endpoint_uri, token] : worker_tokens)
     {

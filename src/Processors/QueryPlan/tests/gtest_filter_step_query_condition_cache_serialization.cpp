@@ -1,5 +1,7 @@
 #include <gtest/gtest.h>
 
+#include <optional>
+
 #include <Core/Block.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <IO/ReadBufferFromString.h>
@@ -55,16 +57,16 @@ FilterStep makeStep(const SharedHeader & header)
     return FilterStep(header, ActionsDAG(header->getNamesAndTypesList()), "f", /*remove_filter_column_=*/ false);
 }
 
-String serializeStep(const IQueryPlanStep & step, UInt64 version, const SharedHeader & header, bool for_cache_key = false)
+String serializeStep(
+    const IQueryPlanStep & step, UInt64 version, const SharedHeader & header, bool for_cache_key = false,
+    std::optional<UInt64> step_version = std::nullopt)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
     registry.for_cache_key = for_cache_key;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.for_cache_key = for_cache_key;
-    ctx.version = version;
-    ctx.step_version = stepRegistry().versionToWrite(step_name, version);
-    ctx.input_header = header.get();
+    IQueryPlanStep::Serialization ctx{
+        out, registry, QueryPlanSerializationVersion(version), step_version.value_or(stepRegistry().versionToWrite(step_name, version)),
+        for_cache_key, header.get()};
     step.serialize(ctx);
     return out.str();
 }
@@ -79,7 +81,7 @@ std::unique_ptr<FilterStep> deserializeStep(const String & bytes, UInt64 version
     const UInt64 step_version = stepRegistry().versionToWrite(step_name, version);
     stepRegistry().checkVersionReadable(step_name, step_version);
     IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, getContext().context, input_headers, header, settings, 0, version, step_version, false};
+        in, registry, getContext().context, input_headers, header, settings, QueryPlanSerializationVersion(version), step_version};
 
     auto step = FilterStep::deserialize(ctx);
     EXPECT_TRUE(in.eof()) << "the step left unread bytes in the stream";
@@ -144,9 +146,10 @@ TEST(FilterStepQueryConditionCacheSerialization, NoConditionWritesNoExtraBytes)
     auto header = makeHeader();
     auto step = makeStep(header);
 
+    /// The same plan version: the actions DAG has its own version, which can differ between plan versions.
     EXPECT_EQ(
         serializeStep(step, plan_version_with_condition, header),
-        serializeStep(step, plan_version_with_condition - 1, header));
+        serializeStep(step, plan_version_with_condition, header, /*for_cache_key=*/ false, /*step_version=*/ 0));
 
     auto restored = deserializeStep(serializeStep(step, plan_version_with_condition, header), plan_version_with_condition, header);
     EXPECT_FALSE(restored->hasConditionForQueryConditionCache());

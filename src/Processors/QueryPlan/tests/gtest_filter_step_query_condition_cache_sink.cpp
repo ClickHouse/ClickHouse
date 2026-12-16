@@ -68,10 +68,8 @@ std::unique_ptr<FilterStep> throughSerializedPlan(const FilterStep & step, const
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry serialized_sets;
-    IQueryPlanStep::Serialization serialization{out, serialized_sets};
-    serialization.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-    serialization.step_version = 1;
-    serialization.input_header = header.get();
+    IQueryPlanStep::Serialization serialization{
+        out, serialized_sets, QueryPlanSerializationVersion(DBMS_QUERY_PLAN_SERIALIZATION_VERSION), /*step_version_=*/ 1, false, header.get()};
     step.serialize(serialization);
 
     ReadBufferFromString in(out.str());
@@ -79,7 +77,8 @@ std::unique_ptr<FilterStep> throughSerializedPlan(const FilterStep & step, const
     SharedHeaders input_headers{header};
     QueryPlanSerializationSettings settings;
     IQueryPlanStep::Deserialization deserialization{
-        in, deserialized_sets, {}, context, input_headers, header, settings, 0, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, 1, false};
+        in, deserialized_sets, context, input_headers, header, settings,
+        QueryPlanSerializationVersion(DBMS_QUERY_PLAN_SERIALIZATION_VERSION), /*step_version_=*/ 1};
     auto restored = FilterStep::deserialize(deserialization);
     return std::unique_ptr<FilterStep>(assert_cast<FilterStep *>(restored.release()));
 }

@@ -12,6 +12,7 @@
 #include <Common/logger_useful.h>
 #include <Common/setThreadName.h>
 #include <IO/HTTPCommon.h>
+#include <base/scope_guard.h>
 
 #include <algorithm>
 #include <utility>
@@ -223,11 +224,13 @@ void RemoteTaskDispatcher::sendQueuedBatches(Worker & worker)
     while (auto batch = takeNextBatch(worker))
     {
         const auto token = openOnWorker(worker);
-        if (!token || running_tasks.cancelStarted())
+        if (!token || !running_tasks.beginSend())
         {
             stopSending(worker);
             return;
         }
+        /// Ends after `markStarted` below, so the teardown waits for the tasks without a gap.
+        SCOPE_EXIT(running_tasks.endSend());
         size_t task_count = 0;
         for (const auto & batch_stage : batch->stages)
             task_count += batch_stage.tasks.size();
