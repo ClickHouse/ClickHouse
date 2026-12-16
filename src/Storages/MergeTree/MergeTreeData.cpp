@@ -7004,6 +7004,34 @@ void MergeTreeData::checkAlterEligibility(const AlterCommands & commands, Contex
         is_initial_alter = false;
 #endif
 
+    /// All stored arrays of a `Nested` structure share one stream of sizes. Converting a stored column into one of them
+    /// writes its sizes into that stream, and the stored arrays of the other members would be read with them.
+    if (share_nested_offsets && is_initial_alter)
+    {
+        const auto new_physical_columns = new_metadata.columns.getAllPhysical();
+        for (const auto & command : commands)
+        {
+            if (command.ignore || command.type != AlterCommand::MODIFY_COLUMN || !command.data_type)
+                continue;
+
+            const String nested_name = Nested::extractTableName(command.column_name);
+            const auto old_column = old_columns.tryGetPhysical(command.column_name);
+            const auto new_column = new_metadata.columns.tryGetPhysical(command.column_name);
+            if (nested_name == command.column_name || !old_column || !new_column || isArray(old_column->type) || !isArray(new_column->type))
+                continue;
+
+            for (const auto & other : new_physical_columns)
+            {
+                if (other.name != command.column_name && isArray(other.type) && Nested::extractTableName(other.name) == nested_name)
+                    throw Exception(ErrorCodes::ALTER_OF_COLUMN_IS_FORBIDDEN,
+                        "Cannot modify column {} from {} to {}: it would become an array of the Nested structure {}, "
+                        "whose arrays share their sizes, and its values may have other sizes than {}",
+                        backQuote(command.column_name), old_column->type->getName(), new_column->type->getName(),
+                        backQuote(nested_name), backQuote(other.name));
+            }
+        }
+    }
+
     /// `CLEAR COLUMN` of `_block_number` / `_block_offset` changes the values by which patch parts find their rows.
     /// The mutation applies the patches that precede it, but a patch written for a part whose values of these columns
     /// repeat may match other rows, so the unapplied patches have to be applied or dropped first, as for `DETACH PARTITION`.

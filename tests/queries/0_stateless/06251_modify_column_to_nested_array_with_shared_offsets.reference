@@ -1,0 +1,9 @@
+1	[7,8]	[9]	String
+2	[7,8]	[9, 10, 11]	String
+1	[7,8]	Array(UInt16)
+2	[7,8]	Array(UInt16)
+1	[9]	Array(UInt8)
+2	[9,10,11]	Array(UInt8)
+1
+1	[9]	[1, 2]	Array(UInt8)
+1	[7,8]	[9]	Array(UInt8)
