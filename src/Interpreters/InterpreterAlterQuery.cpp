@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -18,6 +19,7 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
@@ -25,6 +27,7 @@
 #include <Interpreters/replaceLegacyToTime.h>
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/InterpreterCreateQuery.h>
+#include <Interpreters/InterpreterSelectQueryAnalyzer.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/MutationsDateTimeLiteralVisitor.h>
 #include <Interpreters/MutationsNonDeterministicHelpers.h>
@@ -38,6 +41,7 @@
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
+#include <Disks/DiskFromAST.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/IndicesDescription.h>
@@ -45,12 +49,15 @@
 #include <Storages/MutationCommands.h>
 #include <Storages/StorageFactory.h>
 #include <Storages/PartitionCommands.h>
+#include <Storages/SelectQueryDescription.h>
 #include <Storages/ExecuteCommands.h>
 #include <Storages/StorageKeeperMap.h>
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
+#include <Storages/IStreamingStorage.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -129,6 +136,56 @@ void checkAddedConstraintPermissions(const ASTAlterQuery & alter, const String &
     }
 }
 
+/// The storage analyzes the new query of `MODIFY QUERY` in `AlterCommands::apply`, which checks the access of
+/// the user to what the query reads: the view is going to read it without the user. But the statement may
+/// be applied by a host that works without the submitting user (a host of a `Replicated` database, or a host
+/// of `ON CLUSTER` that does not run as the initiating user), and the analysis there checks nothing.
+/// So the query is analyzed here as the submitting user, before the statement is handed over.
+void checkModifiedQueryPermissions(
+    const ASTAlterQuery & alter, const StoragePtr & table, const String & database_name, const ContextPtr & context)
+{
+    /// The steps are the ones of `AlterCommands::apply`, so that a query gets the same answer here and there.
+    bool refreshable = false;
+    if (table)
+    {
+        auto metadata = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
+        refreshable = metadata->refresh != nullptr;
+    }
+
+    /// The names that are left without a database, such as the name of a parameterized view,
+    /// are looked up in the database of the view (see `StorageMaterializedView::alter`).
+    ContextMutablePtr view_database_context;
+
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type == ASTAlterCommand::MODIFY_REFRESH)
+            refreshable = true;
+        if (command.type != ASTAlterCommand::MODIFY_QUERY || !command.select)
+            continue;
+
+        if (!view_database_context)
+        {
+            view_database_context = Context::createCopy(context);
+            view_database_context->setCurrentDatabase(database_name);
+        }
+
+        /// The query gets to the storage with its CTEs expanded, which is bounded in size, and after that
+        /// with the database of the view added to the names of the tables that have none. The order matters:
+        /// the name of a CTE inside its own body is the name of a table.
+        auto select = command.select->clone();
+        if (auto * select_with_union = select->as<ASTSelectWithUnionQuery>())
+            ApplyWithSubqueryVisitor::visit(*select_with_union, context->getSettingsRef()[Setting::max_expanded_ast_elements]);
+
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.visit(select);
+
+        SelectQueryDescription::getSelectQueryFromASTForMatView(select->clone(), refreshable, view_database_context);
+        InterpreterSelectQueryAnalyzer::getSampleBlock(
+            select, view_database_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+    }
+}
+
 /// A `Replicated`-database host applies the statement without the submitting user. `ON CLUSTER` does
 /// not reach this: it is refused unless its hosts run as the initiating user.
 void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & table, const ContextPtr & context)
@@ -167,7 +224,8 @@ void checkAddedIndexPermissions(const ASTAlterQuery & alter, const StoragePtr & 
 
         if (command)
         {
-            if (!previous_is_metadata)
+            /// `ON LOCAL GROUP` commands form runs of their own, as in `takeAlterCommands`.
+            if (!previous_is_metadata || (!commands.empty() && commands.back().on_local_group != command->on_local_group))
                 ++metadata_segments;
             commands.emplace_back(std::move(*command));
         }
@@ -261,6 +319,15 @@ struct SegmentsHolder
 
         return std::get<SegmentType>(segments.back());
     }
+
+    /// `ON LOCAL GROUP` commands change the overrides of the replica group, not the table definition, so they form segments of their own.
+    AlterCommands & takeAlterCommands(bool on_local_group)
+    {
+        auto * last = segments.empty() ? nullptr : std::get_if<AlterCommands>(&segments.back());
+        if (!last || (!last->empty() && last->back().on_local_group != on_local_group))
+            return std::get<AlterCommands>(segments.emplace_back(AlterCommands{}));
+        return *last;
+    }
 };
 
 template <class CommandsType>
@@ -284,7 +351,7 @@ CommandSegments parseAlterCommandSegments(const ASTAlterQuery & alter, const Sto
         else if (auto alter_command = AlterCommand::parse(command_ast))
         {
             auto reset_command = alter_command->extractSettingsResets();
-            auto & alter_commands = segments_holder.take<AlterCommands>();
+            auto & alter_commands = segments_holder.takeAlterCommands(alter_command->on_local_group);
             /// The reset goes first, as it does inside one command, where the resets are applied
             /// before the changes: an engine which maps a compatibility name of a setting onto its
             /// canonical one can have both halves end up on the same setting, and then the change
@@ -504,6 +571,24 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
     BlockIO res;
     const auto & settings = context->getSettingsRef();
 
+    /// Whether `ON LOCAL GROUP` is supported does not depend on the other segments, so it is checked before any segment runs.
+    /// This way a statement that cannot succeed applies nothing.
+    for (const auto & segment : segments)
+    {
+        const auto * alter_commands = std::get_if<AlterCommands>(&segment);
+        if (!alter_commands || !alter_commands->anyOnLocalGroup())
+            continue;
+
+        alter_commands->validate(table, context);
+        if (DatabaseCatalog::instance().getDatabase(table->getStorageID().database_name)->getEngineName() != "Shared")
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "`ON LOCAL GROUP` is only supported for tables in `Shared` databases");
+#if CLICKHOUSE_CLOUD
+        /// Without a group, the overrides would apply to every replica that has none, like a hidden definition change.
+        if (SharedDatabaseCatalog::instance().getReplicaGroupName().empty())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "`ON LOCAL GROUP` requires `replica_group_name` in the server config");
+#endif
+    }
+
     /// Each segment takes its own locks, a multi-segment ALTER is not atomic against concurrent DDL.
     for (auto & segment : segments)
     {
@@ -524,12 +609,21 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
             auto metadata_snapshot = table->getInMemoryMetadataPtr(context, /*bypass_metadata_cache=*/ false);
             alter_commands->validate(table, context);
 
+#if CLICKHOUSE_CLOUD
+            if (alter_commands->anyOnLocalGroup())
+            {
+                SharedDatabaseCatalog::instance().alterTableLocalGroupSettings(table, *alter_commands, alter_lock, context);
+                continue;
+            }
+#endif
+
             bool share_nested = true;
             if (auto * merge_tree = castStorage<MergeTreeData>(table, DeferredTable::Load).get())
                 share_nested = (*merge_tree->getSettings())[MergeTreeSetting::share_nested_offsets];
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
+            checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
             context->onQueryExecutionStarted();
             table->alter(*alter_commands, context, alter_lock, ddl_guard);
             /// The following segments must see the metadata this ALTER committed.
@@ -641,9 +735,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     for (auto & child : alter.command_list->children)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
-        if (command_ast->sql_security)
-            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>());
-        else if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
+        if (!command_ast->sql_security && command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
     }
 
@@ -669,6 +761,27 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+    }
+
+    /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores
+    /// an ephemeral definer. Without the table on this host, the hosts of `ON CLUSTER` refuse it. Not for a user who
+    /// can't alter the table, so that the error does not tell its engine.
+    const bool check_streaming_definer = table && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*table)
+        && (skip_access_check || getContext()->getAccess()->isGranted(getRequiredAccess(table)));
+
+    for (auto & child : alter.command_list->children)
+    {
+        auto * command_ast = child->as<ASTAlterCommand>();
+        if (!command_ast->sql_security)
+            continue;
+        auto & sql_security = command_ast->sql_security->as<ASTSQLSecurity &>();
+        if (check_streaming_definer)
+        {
+            StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, table->getName());
+            if (auto streaming_table = castStorage<IStreamingStorage>(table, DeferredTable::Load))
+                streaming_table->checkDefinerNotFromNamedCollection(sql_security);
+        }
+        InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
@@ -700,7 +813,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(table);
 
-        params.additional_access_check = [captured_query_ptr = query_ptr, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
+        params.additional_access_check = [captured_query_ptr = query_ptr, table, context = getContext()](const String & cluster_default_database, bool throw_if_unresolved)
         {
             const auto & captured_alter = captured_query_ptr->as<const ASTAlterQuery &>();
             const auto default_database = captured_alter.getDatabase().empty() ? cluster_default_database : captured_alter.getDatabase();
@@ -729,6 +842,9 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 /// The hosts would validate an added `CHECK` constraint with full access, revealing whether
                 /// a table the user cannot see exists and is a `Set` table, so it is validated here as the user.
                 checkAddedConstraintPermissions(captured_alter, default_database, context);
+
+                /// The hosts would analyze the new query of a view with full access, so it is analyzed here as the user.
+                checkModifiedQueryPermissions(captured_alter, table, default_database, context);
             }
         };
         return executeDDLQueryOnCluster(query_ptr, getContext(), params);
@@ -754,11 +870,13 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
             checkNoRowPolicyForSetOperands(child, table_id.database_name, getContext());
         }
         else if (command.type == ASTAlterCommand::MODIFY_SETTING && command.settings_changes
-            && !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty())
+            && (DiskFromAST::usesCustomDisk(command.settings_changes->ptr(), getContext())
+                || !StorageFactory::instance().getExportAccessOfAnyEngine(command.settings_changes->as<ASTSetQuery &>().changes).empty()))
             run_as_submitting_user = true;
     }
 
     checkAddedIndexPermissions(alter, table, getContext());
+    checkModifiedQueryPermissions(alter, table, table_id.database_name, getContext());
 
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
@@ -1012,13 +1130,22 @@ AccessRightsElements InterpreterAlterQuery::getRequiredAccess(const StoragePtr &
     for (const auto & child : alter.command_list->children)
     {
         const auto & command = child->as<ASTAlterCommand &>();
-        required_access.append_range(getRequiredAccessForCommand(
-            command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
-            storage && alter.cluster.empty() ? storage->getName() : ""));
+        /// `ON LOCAL GROUP` on a view changes its refresh settings, which is what `MODIFY REFRESH` is granted for.
+        /// Only the settings commands can have it. Other commands with the flag keep their own access.
+        const bool is_settings_command = command.type == ASTAlterCommand::MODIFY_SETTING || command.type == ASTAlterCommand::RESET_SETTING;
+        if (is_settings_command && command.on_local_group && storage && storage->isView())
+            required_access.emplace_back(AccessType::ALTER_VIEW_MODIFY_REFRESH, alter.getDatabase(), alter.getTable());
+        else
+            required_access.append_range(getRequiredAccessForCommand(
+                command, alter.getDatabase(), alter.getTable(), row_exists_column_kind, context_for_source,
+                storage && alter.cluster.empty() ? storage->getName() : ""));
 
         if (command.type == ASTAlterCommand::MODIFY_QUERY && !sql_security_is_being_replaced)
             addRequiredAccessForModifyQuerySQLSecurity(required_access, storage);
     }
+
+    if (!alter.cluster.empty() && DiskFromAST::usesCustomDisk(alter.command_list->ptr(), getContext()))
+        required_access.emplace_back(AccessType::READ | AccessType::WRITE);
 
     return required_access;
 }

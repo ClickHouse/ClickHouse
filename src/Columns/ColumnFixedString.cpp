@@ -3,6 +3,7 @@
 #include <Columns/ColumnCompressed.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/findEqualRangeEndAssumeSorted.h>
+#include <Columns/findEqualRangeEndOfValuesAssumeSorted.h>
 
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
@@ -247,13 +248,33 @@ void ColumnFixedString::getPermutation(IColumn::PermutationSortDirection directi
 
 size_t ColumnFixedString::getEqualRangeEndAssumeSorted(size_t begin, size_t end, int /*nan_direction_hint*/) const
 {
+    switch (n)
+    {
+        case 1:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt8>(chars.data(), begin, end);
+        case 2:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt16>(chars.data(), begin, end);
+        case 4:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt32>(chars.data(), begin, end);
+        case 8:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt64>(chars.data(), begin, end);
+        case 16:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt128>(chars.data(), begin, end);
+        case 32:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt256>(chars.data(), begin, end);
+        case 64:
+            return findEqualRangeEndOfValuesAssumeSorted<UInt512>(chars.data(), begin, end);
+        default:
+            break;
+    }
+
     if (begin >= end)
         return begin;
 
     const UInt8 * ref = chars.data() + begin * n;
-    auto equals = [&](size_t i) { return 0 == memcmpSmallAllowOverflow15(chars.data() + i * n, ref, n); };
+    auto equals = [&](size_t i) { return memequalSmallAllowOverflow15(chars.data() + i * n, n, ref, n); };
 
-    /// A fixed-size memcmp is cheap, so use a longer linear probe (the default is 8).
+    /// A fixed-size comparison is cheap, so use a longer linear probe (the default is 8).
     static constexpr size_t linear_probe = 16;
     return findEqualRangeEndAssumeSorted(begin, end, linear_probe, equals);
 }

@@ -12,13 +12,13 @@
 #include <Common/formatReadable.h>
 #include <Common/logger_useful.h>
 #include <Common/thread_local_rng.h>
+#include <Common/iota.h>
 #include <Interpreters/IJoin.h>
 #include <Interpreters/JoinUtils.h>
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Core/Settings.h>
 
-#include <numeric>
 #include <fmt/format.h>
 
 
@@ -130,7 +130,7 @@ namespace
     {
         size_t size = to - from;
         std::vector<size_t> indices(size);
-        std::iota(indices.begin(), indices.end(), from);
+        iota(indices.data(), indices.size(), from);
         std::shuffle(indices.begin(), indices.end(), thread_local_rng);
         return indices;
     }
@@ -1087,7 +1087,9 @@ bool GraceHashJoin::hasRightRowsWithoutKeys(const Block & block) const
         const ColumnPtr column = block.getByName(name).column->convertToFullColumnIfConst();
         if (const auto * nullable = checkAndGetColumn<ColumnNullable>(column.get()))
         {
-            if (std::ranges::any_of(nullable->getNullMapData(), [](UInt8 is_null) { return is_null != 0; }))
+            /// A column without a null map has no NULLs.
+            auto null_map = nullable->tryGetNullMapData();
+            if (null_map && std::ranges::any_of(*null_map, [](UInt8 is_null) { return is_null != 0; }))
                 return true;
         }
         else if (const auto * low_cardinality = checkAndGetColumn<ColumnLowCardinality>(column.get()))

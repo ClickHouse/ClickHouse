@@ -117,6 +117,8 @@ public:
     using AtomMap = std::unordered_map<std::string, void(*)(RPNElement & out, const String & column, const Field & value)>;
     static const AtomMap atom_map;
 
+    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
+
     [[nodiscard]] UInt64 getTotalRows() const { return total_rows; }
 
 private:
@@ -131,7 +133,6 @@ private:
     };
 
     RelationProfile estimateRelationProfileImpl(std::vector<RPNElement> & rpn, const StorageMetadataPtr & metadata) const;
-    bool extractAtomFromTree(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, RPNElement & out) const;
     /// The type of a column, or of a subcolumn that has statistics (a path of a `JSON` column).
     [[nodiscard]] DataTypePtr tryGetColumnType(const StorageMetadataPtr & metadata, const String & name) const;
 
@@ -142,6 +143,11 @@ private:
     [[nodiscard]] Selectivity estimateSelectivityFromSetSize(
         const StorageMetadataPtr & metadata, const String & column_name, const IColumn & set_elements,
         const DataTypePtr & set_type, bool negative) const;
+
+    /// Decides an atom over an expression of one column other than `compared_name` from the column's bounds:
+    /// sets `out` to the whole or an empty range of the column when every row or no row matches.
+    bool decideByColumnBounds(const StorageMetadataPtr & metadata, const RPNBuilderTreeNode & node, const String & compared_name, RPNElement & out) const;
+
     [[nodiscard]] UInt64 estimateSelectivity(const RPNBuilderTreeNode & node) const;
 
     /// Selectivity of an equality with any of `num_values` values of `type` when no statistics can estimate it.
