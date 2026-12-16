@@ -1,11 +1,12 @@
 #pragma once
 
 #include <Core/Types.h>
+#include <Common/AllocatorWithMemoryTracking.h>
 #include <Common/PODArray.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 #include <functional>
 #include <memory>
-#include <vector>
 
 #include <boost/dynamic_bitset.hpp>
 #include <pcg_random.hpp>
@@ -85,11 +86,14 @@ public:
     static constexpr size_t CANCELLATION_CHECK_STRIDE = 64;
 
 private:
+    /// Both containers are sized from the marks of the whole part, so they use the allocators that enforce
+    /// the memory limit: a sparse sample of a large part must not allocate past `max_memory_usage`.
+
     /// Which granules contain at least one sampled row.
-    boost::dynamic_bitset<> granules_selected;
+    boost::dynamic_bitset<UInt64, AllocatorWithMemoryTracking<UInt64>> granules_selected;
 
     /// One checkpoint every `CHECKPOINT_STRIDE` marks, for geometric skip replay.
-    std::vector<Checkpoint> checkpoints;
+    VectorWithMemoryTracking<Checkpoint> checkpoints;
 
     /// Cached log(1 - p) for geometric skip replay.
     double log_one_minus_p = 0;

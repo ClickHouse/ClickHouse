@@ -29,7 +29,7 @@ size_t nextGeometricSkip(pcg64 & rng, double log_one_minus_p)
 /// Replay the geometric skip from a checkpoint, calling `callback(offset)` for each hit
 /// in [starting_row, starting_row + num_rows). `offset` is relative to starting_row.
 void replayRange(
-    const std::vector<BernoulliGranuleFilter::Checkpoint> & checkpoints,
+    const VectorWithMemoryTracking<BernoulliGranuleFilter::Checkpoint> & checkpoints,
     double log_one_minus_p,
     size_t starting_row,
     size_t num_rows,
