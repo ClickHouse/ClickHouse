@@ -1228,14 +1228,19 @@ void listFilesWithRegexpMatchingOnDisk(
         if (!isDiskRelativePathInsideRoot(disk, full_entry_path))
             continue;
 
-        bool is_dir = disk->existsDirectory(full_entry_path);
+        const bool is_dir = disk->existsDirectory(full_entry_path);
+        /// On plain object storage an object `report.csv` can coexist with the prefix `report.csv/`,
+        /// so the entry is both a file and a directory: match it as a file and also descend into it.
+        /// The exact-name lookup already prefers the object over the prefix, keep globs consistent.
+        const bool is_file = !is_dir || disk->existsFile(full_entry_path);
 
-        if (!is_dir && !looking_for_directory)
+        if (is_file && !looking_for_directory)
         {
             if (skip_regex || re2::RE2::FullMatch(file_name, matcher))
                 add_matched_path(full_entry_path);
         }
-        else if (is_dir)
+
+        if (is_dir)
         {
             /// Recurse into the matched directory. The remaining glob suffix
             /// (`suffix_with_globs.substr(...)` and `current_glob`) always begins
