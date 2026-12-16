@@ -17,6 +17,15 @@
             ]
         },
         {
+            "name": "repository-iceberg",
+            "type": "repository",
+            "license": "Apache-2.0 (ClickHouse test data)",
+            "rules": [
+                {"glob": ["tests/queries/**/metadata/*.metadata.json"], "exclude": ["*.gz.metadata.json"], "target": "iceberg_metadata_fuzzer", "adapter": "raw"},
+                {"glob": ["tests/queries/**/metadata/*.avro"], "target": "iceberg_manifest_fuzzer", "adapter": "iceberg_manifest", "max_input": 65536}
+            ]
+        },
+        {
             "name": "parquet-testing",
             "type": "git",
             "url": "https://github.com/apache/parquet-testing",
