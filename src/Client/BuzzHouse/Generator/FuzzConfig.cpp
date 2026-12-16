@@ -1484,8 +1484,10 @@ void FuzzConfig::validateClickHouseHealth()
     /// which a comparison of a number with a non-constant `String` throws only when it runs, and `ILLEGAL_DIVISION`:
     /// an index not built on insert (`materialize_skip_indexes_on_insert`, `exclude_materialize_skip_indexes_on_insert`)
     /// is built by the merges, which fail on every retry when its expression divides by a value of the part,
-    /// e.g. `modulo(365, c1)` over a row with `c1 = 0`
-    static const String data_conversion_errors = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)";
+    /// e.g. `modulo(365, c1)` over a row with `c1 = 0`, and `TABLE_SIZE_LIMIT_EXCEEDED`: while a table is over a
+    /// `max_table_size_*` limit, it refuses every merge or mutation whose new part is larger than the parts it replaces
+    static const String data_conversion_errors
+        = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676, 1016)";
     /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
     /// from `memory_tracker_fault_probability`, which the task retries
