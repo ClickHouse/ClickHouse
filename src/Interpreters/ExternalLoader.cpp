@@ -134,28 +134,6 @@ public:
         need_collect_object_configs = true;
     }
 
-    /// Removes the repository without collecting the configuration, and returns the names of the objects it defined.
-    /// Returns nothing and removes nothing if the configuration has a name defined twice: then it must be collected again.
-    std::optional<Strings> removeConfigRepositoryWithoutCollecting(Repository * repository)
-    {
-        std::lock_guard lock{mutex};
-        if (!object_configs || object_configs->has_duplicate_names)
-            return {};
-
-        auto it = repositories.find(repository);
-        if (it == repositories.end())
-            return Strings{};
-
-        Strings names;
-        for (const auto & file_info : it->second.files | boost::adaptors::map_values)
-            for (const auto & object_name : file_info.objects | boost::adaptors::map_keys)
-                names.push_back(object_name);
-
-        repositories.erase(it);
-        need_collect_object_configs = true;
-        return names;
-    }
-
     void setConfigSettings(const ExternalLoaderConfigSettings & settings_)
     {
         std::lock_guard lock{mutex};
@@ -171,6 +149,25 @@ public:
     };
 
     using ObjectConfigsPtr = std::shared_ptr<const ObjectConfigs>;
+
+    /// Returns the names of the objects defined by the repository if removing it only removes them: the collected configuration
+    /// is the applied one and has no name defined twice. Otherwise returns nothing: the configuration must be applied again.
+    std::optional<Strings> getObjectNamesToRemove(Repository * repository, const ObjectConfigsPtr & applied_configs)
+    {
+        std::lock_guard lock{mutex};
+        if (!object_configs || object_configs != applied_configs || object_configs->has_duplicate_names)
+            return {};
+
+        auto it = repositories.find(repository);
+        if (it == repositories.end())
+            return {};
+
+        Strings names;
+        for (const auto & file_info : it->second.files | boost::adaptors::map_values)
+            for (const auto & object_name : file_info.objects | boost::adaptors::map_keys)
+                names.push_back(object_name);
+        return names;
+    }
 
     /// Reads all repositories.
     ObjectConfigsPtr read()
@@ -563,17 +560,22 @@ public:
         event.notify_all();
     }
 
-    /// Removes the objects of a repository. `remove_repository` removes it from the reader and returns the names of its
-    /// objects, or nothing if the whole configuration must be applied again instead: then returns false.
-    bool removeObjects(const std::function<std::optional<Strings>()> & remove_repository)
+    /// Removes the objects of a repository: `get_names` is given the applied configuration and returns the names of the objects,
+    /// then `remove_repository` removes the repository from the reader. If `get_names` returns nothing, changes nothing and
+    /// returns false: then the whole configuration must be applied again instead.
+    bool removeObjects(
+        const std::function<std::optional<Strings>(const ObjectConfigsPtr &)> & get_names,
+        const std::function<void()> & remove_repository)
     {
         /// Destroyed after `mutex` and `config_mutex` are unlocked.
         std::vector<LoadableMutablePtr> removed_objects;
         std::lock_guard config_lock{config_mutex};
-        auto names = remove_repository();
+        auto names = get_names(configs);
         if (!names)
             return false;
+        /// Allocated before anything is changed.
         removed_objects.reserve(names->size());
+        remove_repository();
 
         std::lock_guard lock{mutex};
         for (const auto & name : *names)
@@ -1446,7 +1448,7 @@ private:
     const LoggerPtr log;
     const ExternalLoader & external_loader;
 
-    /// Serializes setConfiguration(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
+    /// Serializes setConfiguration() and removeObjects(). Lock order: `config_mutex`, the reader's mutex (released again), `mutex`.
     /// Nothing run under it (`read_configs`, repository callbacks, synchronous loads, destructors) may call setConfiguration().
     std::mutex config_mutex;
     mutable std::mutex mutex;
@@ -1586,7 +1588,9 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
-        if (loading_dispatcher->removeObjects([&] { return config_files_reader->removeConfigRepositoryWithoutCollecting(ptr); }))
+        if (loading_dispatcher->removeObjects(
+                [&](const LoadablesConfigReader::ObjectConfigsPtr & applied_configs) { return config_files_reader->getObjectNamesToRemove(ptr, applied_configs); },
+                [&] { config_files_reader->removeConfigRepository(ptr); }))
             return;
 
         loading_dispatcher->setConfiguration([&]
