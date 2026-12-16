@@ -413,6 +413,7 @@ WhatIfResult estimateHypotheticalObjects(
 
     /// each plan of the statement runs an `IN` subquery only if no earlier plan built its set
     const auto built_sets = std::make_shared<BuiltSetsByHash>();
+    const size_t reads_before_optimization = collectReadSteps(plan.getRootNode()).size();
     optimizeSharingSets(plan, plan_context, built_sets);
 
     const auto read_steps = collectReadSteps(plan.getRootNode());
@@ -464,7 +465,21 @@ WhatIfResult estimateHypotheticalObjects(
             "EXPLAIN WHATIF requires a query reading from a MergeTree family table");
     }
 
-    if (read_steps.size() > 1)
+    /// the optimizer splits one read in two when only some of its parts have the projection that it chooses
+    ReadFromMergeTree * projection_read = nullptr;
+    if (read_steps.size() == 2 && reads_before_optimization == 1
+        && read_steps[0]->getMergeTreeData().getStorageID() == read_steps[1]->getMergeTreeData().getStorageID())
+    {
+        auto reads_projection = [](const ReadFromMergeTree * step)
+        {
+            const auto step_analysis = step->getAnalyzedResult();
+            return step_analysis && step_analysis->readFromProjection();
+        };
+        if (reads_projection(read_steps[0]) != reads_projection(read_steps[1]))
+            projection_read = reads_projection(read_steps[0]) ? read_steps[0] : read_steps[1];
+    }
+
+    if (read_steps.size() > 1 && !projection_read)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
             "EXPLAIN WHATIF currently supports only single-table queries (found {} read steps){}",
             read_steps.size(),
@@ -473,7 +488,7 @@ WhatIfResult estimateHypotheticalObjects(
                   "set `rewrite_in_to_join = 0` to estimate the query with sets"
                 : "");
 
-    auto * read_step = read_steps[0];
+    auto * read_step = read_steps[0] == projection_read ? read_steps[1] : read_steps[0];
     const auto & data = read_step->getMergeTreeData();
 
     /// TODO(yariks5s): FINAL prevents skip indexes from pruning granules (the merge needs every
@@ -510,10 +525,17 @@ WhatIfResult estimateHypotheticalObjects(
     result.baseline_parts = analysis.selected_parts;
     result.baseline_marks = analysis.selected_marks;
     result.baseline_rows = analysis.selected_rows;
+    if (projection_read)
+    {
+        const auto & projection_analysis = *projection_read->getAnalyzedResult();
+        result.baseline_parts += projection_analysis.selected_parts;
+        result.baseline_marks += projection_analysis.selected_marks;
+        result.baseline_rows += projection_analysis.selected_rows;
+    }
 
     /// The average row size is the parent table's, so it says nothing about rows selected from a
     /// projection. Leave it at 0 and the formatter omits the line rather than printing a wrong one
-    if (analysis.selected_rows > 0 && !analysis.readFromProjection())
+    if (analysis.selected_rows > 0 && !analysis.readFromProjection() && !projection_read)
     {
         auto total_bytes = data.getTotalActiveSizeInBytes();
         auto total_rows = data.getTotalActiveSizeInRows();
@@ -566,6 +588,10 @@ WhatIfResult estimateHypotheticalObjects(
     else if (analysis.readFromProjection())
         blanket_not_applicable_reason = "The query is served from projection '"
             + baseline_parts.front().data_part->name + "', so an index on the base table's parts would not be read";
+    else if (projection_read)
+        blanket_not_applicable_reason = "The query reads some parts of the table from projection '"
+            + projection_read->getAnalyzedResult()->parts_with_ranges.front().data_part->name
+            + "' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read";
 
     auto weigh = [&](const HypotheticalProjectionPtr & hypothetical)
     {
@@ -591,8 +617,9 @@ WhatIfResult estimateHypotheticalObjects(
         if (blanket_not_applicable_reason.empty())
             for (const auto & hypothetical : hypo_indexes)
                 evaluateIndex(hypothetical, read_step, analysis, baseline_parts, settings, nullptr, counting, plan_context);
-        for (const auto & hypothetical : hypo_projections)
-            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, counting, plan_context);
+        if (!projection_read)
+            for (const auto & hypothetical : hypo_projections)
+                evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, counting, plan_context);
         scan_budget.candidates = std::max<size_t>(1, counting.scans);
     }
 
@@ -685,8 +712,21 @@ WhatIfResult estimateHypotheticalObjects(
     }
 
     for (const auto & hypothetical : hypo_projections)
+    {
+        if (projection_read)
+        {
+            WhatIfCandidateResult r;
+            r.kind = WhatIfCandidateResult::Projection;
+            r.name = hypothetical.projection.name;
+            r.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
+            r.status = WhatIfCandidateResult::NotApplicable;
+            r.not_applicable_reason = blanket_not_applicable_reason;
+            result.candidates.push_back(std::move(r));
+            continue;
+        }
         result.candidates.push_back(
             evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, scan_budget, plan_context));
+    }
 
     if (result.candidates.empty())
         appendNoCandidatesRow(result);

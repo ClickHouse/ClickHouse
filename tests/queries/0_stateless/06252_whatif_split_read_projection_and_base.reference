@@ -1,0 +1,20 @@
+Baseline (after PK + partition + existing indexes):
+  table:       default.t2
+  parts:       2
+  marks:       102
+  rows:        10200
+
+With i (minmax, hypothetical):
+  status:       not_applicable
+  reason:       The query reads some parts of the table from projection \'p_b\' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read
+
+Baseline (after PK + partition + existing indexes):
+  table:       default.t2
+  parts:       2
+  marks:       102
+  rows:        10200
+
+With p_c (normal projection, hypothetical):
+  status:       not_applicable
+  reason:       The query reads some parts of the table from projection \'p_b\' and the other parts from the base table. EXPLAIN WHATIF does not estimate a split read
+
