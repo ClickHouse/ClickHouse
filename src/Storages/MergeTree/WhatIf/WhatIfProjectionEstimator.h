@@ -17,6 +17,7 @@ class MergeTreeData;
 struct ProjectionDescription;
 struct WhatIfSettings;
 struct HypotheticalProjection;
+struct WhatIfScanBudget;
 
 /// plans the query again with this hypothetical projection and records its outcome
 using WeighHypotheticalProjection = std::function<void(const std::shared_ptr<HypotheticalProjection> &)>;
@@ -29,6 +30,7 @@ WhatIfCandidateResult evaluateProjection(
     const RangesInDataParts & baseline_parts,
     const WhatIfSettings & settings,
     const WeighHypotheticalProjection & weigh,
+    WhatIfScanBudget & budget,
     ContextPtr context);
 
 }

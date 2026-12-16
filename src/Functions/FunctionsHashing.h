@@ -1575,12 +1575,8 @@ private:
             offsets.clear();
             /// Past the cap, the buffer of an outlier chunk is freed instead of being kept for the rest of the column.
             out.restart(DBMS_DEFAULT_BUFFER_SIZE);
-            size_t end = begin;
-            for (; end < size && end - begin < max_chunk_rows && out.count() < max_chunk_bytes; ++end)
-            {
-                serialization.serializeForHashCalculation(column, end, out);
-                offsets.push_back(out.count());
-            }
+            const size_t end = serialization.serializeRangeForHashCalculation(
+                column, begin, std::min(size, begin + max_chunk_rows), out, max_chunk_bytes, offsets);
             out.finalize();
             const char * data = reinterpret_cast<const char *>(chars.data());
             if constexpr (first)
