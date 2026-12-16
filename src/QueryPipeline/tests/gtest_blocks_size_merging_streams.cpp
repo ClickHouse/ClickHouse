@@ -201,7 +201,7 @@ TEST(MergingSortedTest, HierarchicalMerge)
             for (size_t j = 0; j < ROWS_PER_STREAM; ++j)
                 column->getElement(j) = s + j * NUM_STREAMS;
             ColumnsWithTypeAndName cols;
-            cols.emplace_back(std::move(column), std::make_shared<DataTypeUInt64>(), key_columns[0]);
+            cols.emplace_back(std::move(column), DB::make_intrusive<DataTypeUInt64>(), key_columns[0]);
             blocks.push_back(Block(cols));
             pipes.emplace_back(std::make_shared<BlocksListSource>(std::move(blocks)));
         }
