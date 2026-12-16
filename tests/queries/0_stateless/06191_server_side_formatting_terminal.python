@@ -77,6 +77,8 @@ QUERIES = {
     # The automatic value set in the query itself means the terminal of the client too.
     "Chart with explicit auto": "SELECT number, number * number FROM numbers(5) FORMAT Chart SETTINGS chart_output = 'auto', chart_text_width = 0",
     "PrettyCompact with explicit auto": "SELECT number, toString(number) AS s FROM numbers(3) FORMAT PrettyCompact SETTINGS output_format_pretty_color = 'auto'",
+    # The height of a chart for the terminal stays automatic: a heatmap keeps the natural thickness of its stripes.
+    "Heatmap": "SELECT number AS x FROM numbers(5) FORMAT Chart SETTINGS chart_type = 'heatmap'",
 }
 
 # The values for the terminal of the client are not settings changes that the `readonly` mode refuses.
@@ -88,6 +90,7 @@ READONLY_QUERIES = {
 # On a terminal shorter than the automatic height of a chart, the height of the chart is limited by the terminal.
 SHORT_TERMINAL_QUERIES = {
     "Chart on a short terminal": "SELECT number, number * number FROM numbers(5) FORMAT Chart",
+    "Heatmap on a short terminal": "SELECT number AS x FROM numbers(5) FORMAT Chart SETTINGS chart_type = 'heatmap'",
 }
 
 CASES = (

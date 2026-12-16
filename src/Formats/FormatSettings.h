@@ -625,6 +625,10 @@ struct FormatSettings : FormatSettingsEnums
         /// In characters and lines, for the text.
         UInt64 text_width = 0;
         UInt64 text_height = 0;
+        /// The height of a text chart whose `text_height` is automatic (0), if it is not derived from the terminal the format
+        /// writes into. Set by the server for the terminal of the client with `Protocol::DataEncoding::Formatted`. The height
+        /// stays automatic for the layout: unlike an explicit `text_height`, the bars and stripes keep their natural thickness.
+        UInt64 auto_text_height = 0;
         /// In pixels, for the image.
         UInt64 image_width = 0;
         UInt64 image_height = 0;

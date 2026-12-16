@@ -352,10 +352,12 @@ public:
         const String & format_name,
         const Block & header,
         const ContextPtr & context,
+        const FormatSettings & format_settings,
         Progress progress_before_format,
         WriteBufferToCallback::Callback send)
         : buffer(std::move(send))
-        , format(FormatFactory::instance().getOutputFormatParallelIfPossible(format_name, buffer, materializeBlock(header), context))
+        , format(FormatFactory::instance().getOutputFormatParallelIfPossible(
+              format_name, buffer, materializeBlock(header), context, format_settings))
     {
         /// Replaces the progress that the format takes from the process list element at creation, which overlaps with it,
         /// the same way as with the HTTP interface (see `OutputFormatForProgress`).
@@ -1963,10 +1965,18 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
     {
         /// The `SETTINGS` clause of the query is applied after the settings of the `Query` packet. An automatic value there
         /// means the choice of the client, which sees where the result is written.
+        std::optional<UInt64> client_chart_text_height;
         for (const auto & [name, is_auto] : terminal_dependent_output_setting_checks)
         {
-            if (const auto * value = state.terminal_dependent_output_settings.tryGet(name);
-                value && is_auto(state.query_context->getSettingsRef()))
+            const auto * value = state.terminal_dependent_output_settings.tryGet(name);
+            if (!value || !is_auto(state.query_context->getSettingsRef()))
+                continue;
+
+            /// The height of the chart for the terminal of the client stays automatic: an explicit `chart_text_height`
+            /// would change the layout of the chart (see `FormatSettings::Chart::auto_text_height`).
+            if (name == "chart_text_height")
+                client_chart_text_height = value->safeGet<UInt64>();
+            else
                 state.query_context->setSetting(name, *value);
         }
 
@@ -1981,12 +1991,16 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
 
         /// The result is encoded in the same format as with the HTTP interface. Nothing is written with `discard_query_data`.
         const String format_name = discard_query_data ? "Null" : getOutputFormatNameOfQueryResult(state.query_context, state.parsed_query);
-        const String content_type = FormatFactory::instance().getContentType(format_name, getFormatSettings(state.query_context));
+        FormatSettings format_settings = getFormatSettings(state.query_context);
+        const String content_type = FormatFactory::instance().getContentType(format_name, format_settings);
+        if (client_chart_text_height)
+            format_settings.chart.auto_text_height = *client_chart_text_height;
 
         formatted_result.emplace(
             format_name,
             pipeline.getHeader(),
             state.query_context,
+            format_settings,
             state.progress_for_formatted_result.fetchAndResetPiecewiseAtomically(),
             [this, &state](std::string_view data)
             {

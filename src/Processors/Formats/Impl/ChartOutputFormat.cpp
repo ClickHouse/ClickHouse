@@ -94,6 +94,8 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
     /// and not when the output is switched from a terminal to a file.
     checkSize("chart_text_width", chart.text_width, MIN_WIDTH_UNICODE, MAX_SIZE_UNICODE, "characters");
     checkSize("chart_text_height", chart.text_height, MIN_HEIGHT_UNICODE, MAX_SIZE_UNICODE, "lines");
+    /// Comes from `chart_text_height` of the client (see `FormatSettings::Chart::auto_text_height`).
+    checkSize("chart_text_height", chart.auto_text_height, MIN_HEIGHT_UNICODE, MAX_SIZE_UNICODE, "lines");
     checkSize("chart_image_width", chart.image_width, MIN_WIDTH_SVG, MAX_SIZE_SVG, "pixels");
     checkSize("chart_image_height", chart.image_height, MIN_HEIGHT_SVG, MAX_SIZE_SVG, "pixels");
 
@@ -117,7 +119,7 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
             width = getAutoTextWidth(terminal_width);
 
         if (!height)
-            height = getAutoTextHeight(width, terminal_height);
+            height = chart.auto_text_height ? chart.auto_text_height : getAutoTextHeight(width, terminal_height);
     }
     else
     {

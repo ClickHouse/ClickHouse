@@ -4,6 +4,8 @@ Pretty in several blocks: OK
 Vertical: OK
 Chart with explicit auto: OK
 PrettyCompact with explicit auto: OK
+Heatmap: OK
 Default format in readonly: OK
 Chart in readonly: OK
 Chart on a short terminal: OK
+Heatmap on a short terminal: OK
