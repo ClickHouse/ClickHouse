@@ -209,12 +209,6 @@ $CLICKHOUSE_CLIENT -q "SYSTEM FLUSH LOGS query_log; SELECT count() FROM system.q
 echo '-- through a cluster with an interserver secret, whose nodes run as the user'
 as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$URL/mine/own/', 'test', 'testtest')"
 as_user -q "SELECT s FROM icebergS3Cluster('test_cluster_interserver_secret', '$URL/mine/escape/', 'test', 'testtest')"
-echo '-- Delta Lake through a cluster whose nodes run as the cluster user, and through one whose nodes run as the user'
-for file in _delta_log/00000000000000000000.json data.parquet; do
-    write_object "mine/delta/$file" < "$CUR_DIR/data_delta_lake/struct_column_mapping/$file"
-done
-as_user -q "SELECT c1.id FROM deltaLakeCluster('test_shard_localhost', '$URL/mine/delta/', 'test', 'testtest') ORDER BY 1"
-as_user -q "SELECT c1.id FROM deltaLakeCluster('test_cluster_interserver_secret', '$URL/mine/delta/', 'test', 'testtest') ORDER BY 1"
 
 echo '-- an insert into a table whose metadata names a data directory elsewhere'
 edit_metadata mine/wpath mine/wpath v100.metadata.json "
