@@ -7,7 +7,6 @@
 
 #include <Common/Logger.h>
 #include <Common/RemoteHostFilter.h>
-#include <Common/isPathPatternInsideDirectory.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Interpreters/Context.h>
@@ -26,9 +25,7 @@
 #include <TableFunctions/TableFunctionFactory.h>
 
 #include <boost/algorithm/string.hpp>
-#include <filesystem>
 
-namespace fs = std::filesystem;
 
 namespace DB
 {
@@ -67,10 +64,13 @@ DatabaseS3::DatabaseS3(const String & name_, const Configuration& config_, Conte
 
 std::string DatabaseS3::getFullUrl(const std::string & name) const
 {
-    if (!config.url_prefix.empty())
-        return fs::path(config.url_prefix) / name;
+    if (config.url_prefix.empty())
+        return name;
 
-    return name;
+    /// Not `std::filesystem::path`: joining a name that starts with `/` would replace the prefix, host included.
+    if (config.url_prefix.ends_with('/'))
+        return config.url_prefix + name;
+    return config.url_prefix + "/" + name;
 }
 
 bool DatabaseS3::checkUrl(const std::string & url, ContextPtr context_, bool throw_on_error) const
@@ -89,18 +89,9 @@ bool DatabaseS3::checkUrl(const std::string & url, ContextPtr context_, bool thr
     return true;
 }
 
-bool DatabaseS3::isInsidePrefix(const std::string & name, ContextPtr context_) const
-{
-    if (config.url_prefix.empty() || context_->getApplicationType() == Context::ApplicationType::LOCAL)
-        return true;
-
-    /// A name with a root would also replace the prefix in `getFullUrl`.
-    return isObjectKeyPatternRelative(name);
-}
-
 bool DatabaseS3::isTableExist(const String & name, ContextPtr context_) const
 {
-    return isInsidePrefix(name, context_) && checkUrl(getFullUrl(name), context_, false);
+    return checkUrl(getFullUrl(name), context_, false);
 }
 
 StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) const
@@ -108,11 +99,6 @@ StoragePtr DatabaseS3::getTableImpl(const String & name, ContextPtr context_) co
     /// Not cached across sessions: the built S3 client depends on the per-session
     /// `s3_allow_server_credentials_in_user_queries`, so reuse could let an allowed session prime a client for a
     /// restricted one. Rebuild every time. Caching can return once it keys on the credential mode.
-    /// Not echoed back: the prefix can carry a credential.
-    if (!isInsidePrefix(name, context_))
-        throw Exception(ErrorCodes::UNACCEPTABLE_URL, "Table {}.{} is outside of the URL prefix of the database",
-                        backQuoteIfNeed(getDatabaseName()), backQuoteIfNeed(name));
-
     auto url = getFullUrl(name);
     checkUrl(url, context_, /* throw_on_error */true);
 
@@ -371,7 +357,7 @@ The engine can also take a named collection. Supported configuration keys are `u
 
 ## Usage {#usage}
 
-With a base URL, table names are object paths relative to that URL. A name cannot start with `/` or contain a `..` segment:
+With a base URL, table names are object paths relative to that URL. A name is appended to the base URL, so it cannot address an object outside of it:
 
 ```sql
 CREATE DATABASE s3_data

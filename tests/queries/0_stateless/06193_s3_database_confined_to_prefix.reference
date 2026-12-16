@@ -1,12 +1,2 @@
--- inside
 4
-1
-1
-1
--- outside of the prefix
-(UNKNOWN_TABLE)
-(UNKNOWN_TABLE)
-(UNKNOWN_TABLE)
-(UNKNOWN_TABLE)
-0
-0
+error

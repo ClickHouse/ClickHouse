@@ -71,9 +71,6 @@ protected:
 
     std::string getFullUrl(const std::string & name) const;
 
-    /// Whether a table name stays under the URL prefix. A database without a prefix, or in `clickhouse-local`, is not confined.
-    bool isInsidePrefix(const std::string & name, ContextPtr context) const;
-
 private:
     const Configuration config;
 

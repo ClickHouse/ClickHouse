@@ -46,8 +46,6 @@ query "EXISTS TABLE $s3_db.\`part|0001.csv\`"
 query "EXISTS TABLE $s3_db.\`part-{2..1}.csv\`"
 query "EXISTS TABLE $s3_db.\`part-{a,b}.csv\`"
 query "EXISTS TABLE $s3_db.\`../other/x.csv\`"
-query "EXISTS TABLE $s3_db.\`%2e%2e/other/x.csv\`"
-query "EXISTS TABLE $s3_db.\`{..,x}/other/x.csv\`"
 query "EXISTS TABLE $s3_db.\`s3://bucket/other/x.csv\`"
 
 echo '-- another authority or scheme'

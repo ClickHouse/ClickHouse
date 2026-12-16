@@ -129,8 +129,8 @@ bool isURLInsideBase(const String & url, const String & base, const ContextPtr &
     if (!base_location)
         return false;
 
-    /// The delegates read a pattern differently: `file` expands its `{a,b}` groups into paths, object storage matches it
-    /// against the listed keys, and only the `url` table function generates alternatives separated by `,` and `|`.
+    /// The delegates read a pattern differently: `file` expands its `{a,b}` groups into paths, an object storage key is
+    /// literal, and only the `url` table function generates alternatives separated by `,` and `|`.
     const auto target = classifyURLScheme(base);
     const String base_directory = base_location->path.substr(0, base_location->path.rfind('/') + 1);
 
@@ -145,11 +145,9 @@ bool isURLInsideBase(const String & url, const String & base, const ContextPtr &
                 || isPathPatternInsideDirectory(
                     getLocalPathOfFileURL(alternative, context), getLocalPathOfFileURL("file://" + base_directory, context));
 
-        const String path = decodeURLPath(location->path);
-        const String directory = decodeURLPath(base_directory);
         if (target != URLSchemeTarget::URL)
-            return path.starts_with(directory) && isObjectKeyPatternRelative(path.substr(directory.size()));
-        return base_location->path.empty() || isPathPatternInsideDirectory(path, directory);
+            return location->path.starts_with(base_directory);
+        return base_location->path.empty() || isPathPatternInsideDirectory(decodeURLPath(location->path), decodeURLPath(base_directory));
     };
 
     if (target != URLSchemeTarget::URL || !urlWithGlobs(url))
