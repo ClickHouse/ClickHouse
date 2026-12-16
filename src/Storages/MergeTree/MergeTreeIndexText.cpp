@@ -1635,7 +1635,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         {
             skipVarUInts(istr, info.cardinality);
         }
-        else if (info.cardinality != 0)
+        else
         {
             readVarUInts(istr, info.cardinality, info.embedded_postings);
             info.offsets.emplace_back(0);
@@ -1649,7 +1649,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
         if (!(info.header & SingleBlock))
             readVarUInt(num_postings_blocks, istr);
 
-        if (num_postings_blocks == 0 && info.cardinality != 0)
+        if (num_postings_blocks == 0)
         {
             throw Exception(ErrorCodes::CORRUPTED_DATA,
                 "Corrupted data in text index: posting list with {} row ids has no blocks", info.cardinality);
