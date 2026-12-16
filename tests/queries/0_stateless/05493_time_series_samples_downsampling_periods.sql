@@ -22,7 +22,7 @@ SELECT count(), uniqExact(engine_full) FROM system.tables WHERE database = curre
 DROP TABLE ts_copy;
 
 SELECT '-- a copy pinned to a version without the downsampling setting does not inherit it';
-CREATE TABLE ts_copy AS ts SETTINGS version = 14;
+CREATE TABLE ts_copy AS ts SETTINGS version = 15;
 SELECT count() FROM system.tables WHERE database = currentDatabase() AND name LIKE '.inner\_id.samples.%' AND engine_full LIKE '%GROUP BY%';
 SELECT create_table_query LIKE '%samples_downsampling_periods%', create_table_query LIKE '%ttl_group_by_only_fully_expired_parts%' FROM system.tables WHERE database = currentDatabase() AND name = 'ts_copy';
 DROP TABLE ts_copy;
@@ -161,7 +161,7 @@ ALTER TABLE ts MODIFY SETTING samples_downsampling_periods = '60d:5m'; -- { serv
 DROP TABLE ts;
 
 SELECT '-- invalid values';
-CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 14, samples_downsampling_periods = '30d:5m'; -- { serverError INVALID_SETTING_VALUE }
+CREATE TABLE ts ENGINE = TimeSeries SETTINGS version = 15, samples_downsampling_periods = '30d:5m'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:0s'; -- { serverError INVALID_SETTING_VALUE }
 CREATE TABLE ts ENGINE = TimeSeries SETTINGS samples_downsampling_periods = '30d:1500ms'; -- { serverError INVALID_SETTING_VALUE }

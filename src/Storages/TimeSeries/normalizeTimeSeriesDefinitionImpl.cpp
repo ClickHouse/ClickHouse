@@ -41,7 +41,7 @@
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <Storages/TimeSeries/TimeSeriesDownsamplingPeriods.h>
 #include <Storages/TimeSeries/TimeSeriesSettings.h>
-#include <Storages/TimeSeries/TimeSeriesIDGenerator.h>
+#include <Storages/TimeSeries/TimeSeriesID.h>
 #include <base/EnumReflection.h>
 #include <boost/algorithm/string/replace.hpp>
 #include <algorithm>
@@ -505,8 +505,7 @@ namespace
         if (!types.value_type)
             types.value_type = make_intrusive<DataTypeFloat64>();
         if (!types.id_type)
-            types.id_type = make_intrusive<DataTypeTuple>(
-                DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUUID>())});
+            types.id_type = TimeSeriesID::getDefaultType(getTimeSeriesVersion(create_query));
         /// Validate types.
         {
             WhichDataType ts_which{*types.timestamp_type};
@@ -1289,7 +1288,7 @@ namespace
                     if ((column.default_specifier != ColumnDefaultSpecifier::Default) || column.ephemeral_default)
                         return false;
 
-                    auto canonical_default = TimeSeriesIDGenerator::tryGetDefault(type);
+                    auto canonical_default = TimeSeriesID::tryGetDefaultExpression(type);
                     if (canonical_default && same_ast(*default_expression, *canonical_default))
                         return true;
 
@@ -1784,7 +1783,7 @@ namespace
                         auto & new_decl = column->as<ASTColumnDeclaration &>();
                         new_decl.default_specifier = ColumnDefaultSpecifier::Default;
                         new_decl.ephemeral_default = false;
-                        new_decl.setDefaultExpression(TimeSeriesIDGenerator::getDefault(resolved_types.id_type, table_id));
+                        new_decl.setDefaultExpression(TimeSeriesID::getDefaultExpression(resolved_types.id_type, table_id));
                         changed = true;
                     }
                 }
@@ -2009,10 +2008,10 @@ namespace
                         new_decl.ephemeral_default = false;
                         if (!time_series_settings[TimeSeriesSetting::id_generator].value)
                         {
-                            /// Function getDefault has changed since the prealpha version,
-                            /// so it can generate different identifiers now.
+                            /// The expression chosen for the type can differ from the one of the prealpha version,
+                            /// so it can generate other identifiers.
                             new_decl.default_specifier = ColumnDefaultSpecifier::Default;
-                            new_decl.setDefaultExpression(TimeSeriesIDGenerator::getDefault(id_type, table_id));
+                            new_decl.setDefaultExpression(TimeSeriesID::getDefaultExpression(id_type, table_id));
                         }
                         else
                         {
@@ -2872,7 +2871,7 @@ namespace
             if (const auto * id_column = external_tags_columns->tryGet(TimeSeriesColumnNames::ID))
                 id_generator = id_column->default_desc.expression;
             if (!id_generator)
-                id_generator = TimeSeriesIDGenerator::getDefault(resolved_types.id_type, table_id);
+                id_generator = TimeSeriesID::getDefaultExpression(resolved_types.id_type, table_id);
 
             auto * id_generator_function = id_generator->as<ASTFunction>();
             if (!id_generator_function)
