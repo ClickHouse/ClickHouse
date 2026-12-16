@@ -43,8 +43,8 @@ INSERT INTO t_mat_source_index SELECT 5000000000 + number FROM numbers(16);
 ALTER TABLE t_mat_source_index MODIFY COLUMN x Int32 SETTINGS mutations_sync = 2;
 
 SELECT countIf(m = x) FROM t_mat_source_index;
-SELECT count() FROM t_mat_source_index WHERE m > 705032704 SETTINGS use_skip_indexes = 1;
-SELECT count() FROM t_mat_source_index WHERE m > 705032704 SETTINGS use_skip_indexes = 0;
+SELECT count() FROM t_mat_source_index WHERE m < 705032719 SETTINGS use_skip_indexes = 1;
+SELECT count() FROM t_mat_source_index WHERE m < 705032719 SETTINGS use_skip_indexes = 0;
 
 DROP TABLE t_mat_source_index;
 
