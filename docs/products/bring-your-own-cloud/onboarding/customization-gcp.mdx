@@ -111,6 +111,12 @@ With customer-managed IAM, you:
 
 ClickHouse Cloud keeps one narrow IAM write: the `clickhouseWorkloadIdentityBinderRole` custom role, granted on 4 of your service accounts only. It lets ClickHouse Cloud add the Workload Identity members of the ClickHouse pods on those service accounts. A Workload Identity member names a Kubernetes service account in the GKE cluster of the infrastructure. This cluster does not exist when you apply the per-infra module. ClickHouse Cloud also adds a member for each new ClickHouse instance.
 
+Do the steps in this order. Terraform does not enforce the order between the two modules.
+
+1. Apply the onboarding module with `include_iam_write_permissions = false`.
+2. Apply the per-infra module once for each infrastructure, before ClickHouse Cloud creates the infrastructure.
+3. Create the infrastructure with customer-managed IAM.
+
 <Steps>
 <Step title="Configure the management service account without IAM write permissions" id="byo-iam-gcp-management">
 When performing the [initial BYOC setup](/products/bring-your-own-cloud/onboarding/standard), set `include_iam_write_permissions = false` on the onboarding module:
@@ -137,7 +143,9 @@ The module also defines four custom roles. They exist only when `include_iam_wri
 - `clickhouseBucketReaderRole`
 - `clickhouseWorkloadIdentityBinderRole`
 
-Replace `<version>` with the latest version from the [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google). Use a version that supports customer-managed IAM. Use the same version for the onboarding module and the per-infra module.
+To use transparent data encryption (TDE), also set `include_tde_permissions = true` on the onboarding module. ClickHouse Cloud then creates the key ring and the default key encryption key of each infrastructure. The per-infra module creates the `<spoken-name>-tde-delegate` service account and its grants on that key.
+
+Replace `<version>` with a module version that supports customer-managed IAM. Older versions do not have `include_iam_write_permissions` or the per-infra module. Find the versions on the [Terraform Registry](https://registry.terraform.io/modules/ClickHouse/byoc-onboarding/google). Use the same version for the onboarding module and the per-infra module.
 </Step>
 <Step title="Create the per-infrastructure service accounts" id="byo-iam-gcp-per-infra">
 Before each BYOC infrastructure is provisioned, create its service accounts and grants with the per-infra module. Use a GCP project that is dedicated to ClickHouse BYOC. Read the [constraints](#byo-iam-gcp-constraints) before you select a project.
@@ -158,6 +166,8 @@ module "clickhouse_per_infra_iam" {
   depends_on = [module.clickhouse_onboarding]
 }
 ```
+
+When both modules are in one Terraform configuration, `depends_on` makes Terraform apply the onboarding module first. If you apply them separately, apply the onboarding module first.
 
 The spoken name is the name of the infrastructure. It must have 2 to 17 characters: lowercase letters, digits and hyphens. It must start with a letter and must not end with a hyphen. Use the same value when you create the infrastructure in the ClickHouse Cloud console.
 
@@ -184,7 +194,7 @@ The data and backup buckets of the infrastructure have names in the format `ch_<
 </Step>
 <Step title="Keep the per-infrastructure service accounts up to date" id="byo-iam-gcp-keep-up-to-date">
 <Warning>
-ClickHouse periodically adds service accounts and permissions required by new platform capabilities. When ClickHouse notifies you of an update, re-apply the per-infra module at the latest release. An outdated version can cause provisioning and upgrades of your BYOC infrastructure to fail. See [Operational impact](#byo-iam-gcp-operational-impact).
+ClickHouse periodically adds service accounts and permissions required by new platform capabilities. When ClickHouse notifies you of an update, re-apply the per-infra module at the new version. An outdated version can cause provisioning and upgrades of your BYOC infrastructure to fail. See [Operational impact](#byo-iam-gcp-operational-impact).
 </Warning>
 </Step>
 </Steps>
