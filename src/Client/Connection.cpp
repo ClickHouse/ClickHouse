@@ -23,7 +23,7 @@
 #include <Formats/FormatSettings.h>
 #include <Client/ConnectionParameters.h>
 #include <Client/sanitizeUntrustedServerString.h>
-#include <Client/ThisServerHelloNonces.h>
+#include <Client/ServerHelloNonce.h>
 #include <Common/Socket.h>
 #include <Common/AsyncTaskExecutor.h>
 #include <Common/logger_useful.h>
@@ -764,7 +764,7 @@ void Connection::receiveHello()
             UInt64 read_nonce = 0;
             readIntBinary(read_nonce, *in);
             nonce.emplace(read_nonce);
-            is_connection_to_this_server = ThisServerHelloNonces::contains(read_nonce);
+            is_connection_to_this_server = ServerHelloNonce::isRegistered(read_nonce);
         }
 
         if (server_revision >= DBMS_MIN_REVISION_WITH_SERVER_SETTINGS)

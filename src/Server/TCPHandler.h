@@ -30,7 +30,7 @@
 #include <Storages/MergeTree/RequestResponse.h>
 
 #include <Client/IServerConnection.h>
-#include <Client/ThisServerHelloNonces.h>
+#include <Client/ServerHelloNonce.h>
 #include <Server/IServer.h>
 #include <Server/ConnectionRegistry.h>
 
@@ -274,8 +274,8 @@ private:
     String salt;
     /// For DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2
     std::optional<UInt64> nonce;
-    /// Keeps `nonce` in `ThisServerHelloNonces` while the connection is open.
-    std::optional<ThisServerHelloNonces::Registration> hello_nonce_registration;
+    /// Keeps `nonce` registered while the connection is open.
+    std::optional<ServerHelloNonce> hello_nonce_registration;
     String cluster;
 
     /// For tracking connection lifetime and query count

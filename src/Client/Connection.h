@@ -240,7 +240,7 @@ public:
     void setCredentialsFromServerConfig(bool value) { credentials_from_server_config = value; }
 
     /// The peer of the connection is this process: it answered the `Hello` with a nonce that this process has sent
-    /// (see `ThisServerHelloNonces`). Known once the connection is established.
+    /// (see `ServerHelloNonce`). Known once the connection is established.
     bool isConnectionToThisServer() const { return is_connection_to_this_server; }
 
     /// Throws `ACCESS_DENIED` if the connection leads to this server, authenticates with credentials that came from a
