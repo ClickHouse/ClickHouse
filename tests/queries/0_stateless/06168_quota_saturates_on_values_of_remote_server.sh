@@ -182,9 +182,8 @@ cleanup()
     kill $PEER_PID 2>/dev/null
     rm -f "$PEER_SCRIPT" "$PEER_PORT_FILE"
     for i in {1..13}; do
-        ${CLICKHOUSE_CLIENT} -q "DROP QUOTA IF EXISTS ${Q}_$i"
-        ${CLICKHOUSE_CLIENT} -q "DROP USER IF EXISTS ${U}_$i"
-    done
+        echo "DROP QUOTA IF EXISTS ${Q}_$i; DROP USER IF EXISTS ${U}_$i;"
+    done | ${CLICKHOUSE_CLIENT}
 }
 trap cleanup EXIT
 
@@ -218,11 +217,12 @@ $CLICKHOUSE_CLIENT -n -q "
 # The test profile limits the rows and bytes to read, which would refuse the queries of the peer before the quota does.
 create_user()
 {
-    ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}_$1
-        SETTINGS max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0"
-    ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U}_$1"
-    ${CLICKHOUSE_CLIENT} -q "GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${U}_$1"
-    ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q}_$1 FOR INTERVAL 100 year MAX $2 TO ${U}_$1"
+    ${CLICKHOUSE_CLIENT} -n -q "
+        CREATE USER ${U}_$1
+            SETTINGS max_rows_to_read = 0, max_bytes_to_read = 0, max_rows_to_read_leaf = 0, max_bytes_to_read_leaf = 0;
+        GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO ${U}_$1;
+        GRANT SELECT ON ${CLICKHOUSE_DATABASE}.* TO ${U}_$1;
+        CREATE QUOTA ${Q}_$1 FOR INTERVAL 100 year MAX $2 TO ${U}_$1;"
 }
 
 # $1: the case, $2: the query, which must succeed.
