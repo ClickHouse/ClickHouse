@@ -12,7 +12,9 @@ FAILPOINT = "azure_inject_lost_response_of_conditional_write_once"
 def test_azure_commit_after_a_lost_response(started_cluster_iceberg_with_spark, azure_sdk_max_retries):
     """Azure stores the new metadata file of a commit, and the answer is lost. The retry gets 409, and the idempotency id
     in the metadata of the blob proves that it is the answer to the applied attempt, so the commit is published.
-    Stateless tests cannot cover it, because their Azure emulator ignores `If-None-Match`."""
+    Stateless tests cannot cover it, because their Azure emulator ignores `If-None-Match`. The S3 cases are
+    `test_iceberg_commit_*` and `test_killed_iceberg_commit_*` in `test_merge_cancel_s3_read/test.py`, whose proxy can
+    store a request and drop its answer."""
     instance = started_cluster_iceberg_with_spark.instances["node1"]
     table_name = "test_azure_commit_after_a_lost_response_" + get_uuid_str()
     settings = {"allow_insert_into_iceberg": 1, "azure_sdk_max_retries": azure_sdk_max_retries}
