@@ -186,7 +186,7 @@ ArrayJoinResultIterator::ArrayJoinResultIterator(const ArrayJoinAction * array_j
             const auto & col_array = assert_cast<const ColumnArray &>(*array_col.column);
             auto nullable_data = makeNullableOrLowCardinalityNullableSafe(col_array.getDataPtr());
             array_col.column = ColumnArray::create(nullable_data->assumeMutable(), col_array.getOffsetsPtr());
-            array_col.type = std::make_shared<DataTypeArray>(nullable_nested_type);
+            array_col.type = make_intrusive<DataTypeArray>(nullable_nested_type);
         }
         return array_col;
     };

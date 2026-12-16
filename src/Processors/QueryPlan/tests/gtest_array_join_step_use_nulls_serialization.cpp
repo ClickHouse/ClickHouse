@@ -31,7 +31,7 @@ UInt64 arrayJoinStepVersion(UInt64 version)
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt64>());
+    auto type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt64>());
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "arr")}));
 }
 
