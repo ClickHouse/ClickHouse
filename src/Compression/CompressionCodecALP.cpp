@@ -1659,9 +1659,6 @@ void registerCodecALP(CompressionCodecFactory & factory)
             if (!variant_ident)
                 throw Exception(ErrorCodes::ILLEGAL_SYNTAX_FOR_CODEC_TYPE, "ALP codec variant must be an identifier: AUTO, STD or RD");
 
-            /// The variant is a keyword and is matched case-insensitively, like the codec name itself. A codec-valued
-            /// setting such as `default_compression_codec = 'ALP(std)'` used to be upper-cased before parsing, so every
-            /// spelling was accepted there; keep accepting them now that the setting is parsed as written.
             const String variant_str = variant_ident->shortName();
             if (equalsCaseInsensitive(variant_str, "AUTO"))
                 variant = CompressionCodecALP::Variant::AUTO;
