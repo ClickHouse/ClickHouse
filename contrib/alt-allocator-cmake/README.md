@@ -89,7 +89,8 @@ stays at a half. snmalloc is the only one ahead of jemalloc in every QPS test: b
 `c6a.metal`. rpmalloc needs 3 to 4 times the memory of jemalloc for its QPS, fibmalloc 1.6 to 1.7 times, and
 fibmalloc is 6% behind with 32 connections on `c8g`. On the hot runs mimalloc and snmalloc are 3 to 4% faster than
 jemalloc on `c8g`, and fibmalloc is 4% slower on both machines. `thp:always` with a decay of 1 s takes 30% from the
-memory of jemalloc; its QPS is between 0.98 and 1.04 of the default configuration (two runs per machine and test).
+memory of jemalloc and does not change its QPS (0.98 to 1.01). The 2 to 7% of QPS that it had in the tables of
+2026-12-14 came with the sampler, which costs the default configuration 5% on `c8g` and this one 2%.
 
 tcmalloc is far behind on `c6a.metal` because its NUMA-aware mode has two partitions (`kNumaPartitions`), and a node
 belongs to the partition `node % 2`: of the four nodes, 0 and 2 share their memory, and so do 1 and 3. With the server
@@ -230,8 +231,8 @@ allocators come from where the memory they return is located and from how they g
 - **The rseq area**: musl registers its own rseq area for every thread, so the registration of tcmalloc fails and it
   silently falls back to caches per thread.
 - **Transparent huge pages**: mimalloc and snmalloc ask for them, the default configuration of jemalloc does not.
-  `thp:always` with a shorter decay gives jemalloc 15 to 30% less memory under the load, and up to 7% of QPS on `c8g`
-  (between 0.98 and 1.04 of the default configuration in the runs of 2026-12-16 without the memory sampler), but
+  `thp:always` with a shorter decay gives jemalloc 15 to 30% less memory under the load at the same QPS (0.98 to
+  1.01 of the default configuration without the memory sampler of the harness; 1.02 to 1.07 with it), but
   khugepaged then makes the purged pages resident again in an idle server, unless
   `/sys/kernel/mm/transparent_hugepage/khugepaged/max_ptes_none` is 0: see `thp:auto` in `base/allocator/README.md`.
 - **Reuse order** (mimalloc): a freed block goes to a separate list and is reused only after the free list of the
