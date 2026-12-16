@@ -268,8 +268,8 @@ static NamesAndTypesList getColumnsList(const ASTExpressionList * columns_defini
         {
             /// Same fallback as convertMySQLDataType: `Geometry` cannot be inside `Nullable`.
             if (!type->canBeInsideNullable())
-                type = std::make_shared<DataTypeString>();
-            type = std::make_shared<DataTypeNullable>(type);
+                type = make_intrusive<DataTypeString>();
+            type = make_intrusive<DataTypeNullable>(type);
         }
 
         columns_name_and_type.emplace_back(declare_column->name, type);

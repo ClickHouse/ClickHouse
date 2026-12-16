@@ -157,8 +157,15 @@ VectorWithMemoryTracking<String> TabSeparatedFormatReader::readRowImpl()
     return fields;
 }
 
+void TabSeparatedFormatReader::setDataTypes(const DataTypes & types)
+{
+    null_as_default_for_field.resize(types.size());
+    for (size_t i = 0; i != types.size(); ++i)
+        null_as_default_for_field[i] = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(types[i]);
+}
+
 bool TabSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & type,
-    const SerializationPtr & serialization, bool /*is_last_file_column*/, const String & /*column_name*/, size_t /*column_index*/)
+    const SerializationPtr & serialization, bool /*is_last_file_column*/, const String & /*column_name*/, size_t column_index)
 {
     /// A field is empty if it is followed by the field delimiter or the end of the row.
     /// The row can end before the last file column with `input_format_tsv_allow_variable_number_of_columns`.
@@ -171,7 +178,8 @@ bool TabSeparatedFormatReader::readField(IColumn & column, const DataTypePtr & t
         return false;
     }
 
-    bool as_nullable = format_settings.null_as_default && !isNullableOrLowCardinalityNullable(type);
+    chassert(column_index < null_as_default_for_field.size());
+    const bool as_nullable = null_as_default_for_field[column_index];
 
     if (is_raw)
     {
@@ -1108,6 +1116,8 @@ void registerTSVSchemaReader(FormatFactory & factory)
                         settings.tsv.try_detect_header);
                 return result;
             });
+            if (!with_names && !with_types)
+                factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.tsv.try_detect_header; });
         };
 
         registerWithNamesAndTypes(is_raw ? "TabSeparatedRaw" : "TabSeparated", register_func);

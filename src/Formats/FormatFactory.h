@@ -196,6 +196,10 @@ private:
 
     using PrewhereSupportChecker = std::function<bool(const FormatSettings & settings)>;
 
+    /// The number of rows read from the same data can depend on the column names of the read
+    /// (e.g. a header row is detected by matching them).
+    using NumRowsDependOnColumnNamesChecker = std::function<bool(const FormatSettings & settings)>;
+
     struct Creators
     {
         String name;
@@ -216,10 +220,6 @@ private:
         bool is_text_input{false};
         bool prefers_large_blocks{false};
         bool is_tty_friendly{true}; /// If false, client will ask before output in the terminal.
-        /// If true, the format honors `FormatSettings::sanitize_data_for_terminal`: with it, nothing of
-        /// the data reaches the output as a control of a terminal, only the escape sequences of the
-        /// format itself do.
-        bool sanitizes_data_for_terminal{false};
         /// If true, the output can contain arbitrary bytes that are not guaranteed to be valid UTF-8 text
         /// (raw passthrough formats such as `RawBLOB`, `TSVRaw`, `LineAsString`). Such output cannot be
         /// embedded into a text framing format (see `IFramingFormat::requiresTextPayload`), even though the
@@ -233,6 +233,7 @@ private:
         AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter;
         SubsetOfColumnsSupportChecker subset_of_columns_support_checker;
         PrewhereSupportChecker prewhere_support_checker;
+        NumRowsDependOnColumnNamesChecker num_rows_depend_on_column_names_checker;
         Documentation documentation;
     };
 
@@ -399,7 +400,6 @@ public:
     void markOutputFormatSupportsParallelFormatting(const String & name);
     void markOutputFormatPrefersLargeBlocks(const String & name);
     void markOutputFormatNotTTYFriendly(const String & name);
-    void markOutputFormatSanitizesDataForTerminal(const String & name);
     void markOutputFormatMayProduceRawBytes(const String & name);
     void registerOutputFormatMayProduceRawBytesChecker(const String & name, MayProduceRawBytesChecker checker);
 
@@ -415,13 +415,14 @@ public:
 
     void markInputFormatIsText(const String & name);
     [[nodiscard]] bool checkIfInputFormatIsText(const String & name) const;
+    void registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker);
+    [[nodiscard]] bool checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_ = std::nullopt) const;
 
     [[nodiscard]] bool checkIfFormatHasSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasExternalSchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfFormatHasAnySchemaReader(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatPrefersLargeBlocks(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatIsTTYFriendly(const String & name) const;
-    [[nodiscard]] bool checkIfOutputFormatSanitizesDataForTerminal(const String & name) const;
     [[nodiscard]] bool checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const;
     /// Whether reading `name` will seek instead of consuming the input from the start. A
     /// random-access format reads its footer at the tail first, but only while it is allowed to

@@ -428,6 +428,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
     format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    format_settings.vortex.parallel_encoding = settings[Setting::output_format_vortex_parallel_encoding];
     for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
     {
         const auto & pair = entry.safeGet<Tuple>();
@@ -502,6 +503,19 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.image.time_multiplier_seconds = settings[Setting::output_format_image_time_multiplier_seconds];
     format_settings.image.time_divisor_seconds = settings[Setting::output_format_image_time_divisor_seconds];
     format_settings.image.streaming_animation = settings[Setting::output_format_image_streaming_animation];
+    format_settings.chart.type = settings[Setting::chart_type];
+    format_settings.chart.output = settings[Setting::chart_output];
+    format_settings.chart.x = settings[Setting::chart_x];
+    format_settings.chart.y = settings[Setting::chart_y];
+    format_settings.chart.series = settings[Setting::chart_series];
+    format_settings.chart.value = settings[Setting::chart_value];
+    format_settings.chart.title = settings[Setting::chart_title];
+    format_settings.chart.text_width = settings[Setting::chart_text_width];
+    format_settings.chart.text_height = settings[Setting::chart_text_height];
+    format_settings.chart.image_width = settings[Setting::chart_image_width];
+    format_settings.chart.image_height = settings[Setting::chart_image_height];
+    format_settings.chart.grid_size = settings[Setting::chart_grid_size];
+    format_settings.chart.max_rows = settings[Setting::chart_max_rows];
     format_settings.client_protocol_version = context->getClientProtocolVersion();
     format_settings.allow_special_bool_values_inside_variant = settings[Setting::allow_special_bool_values_inside_variant];
     format_settings.max_block_size_bytes = settings[Setting::input_format_max_block_size_bytes];
@@ -1421,14 +1435,6 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
-void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
-{
-    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
-    if (target)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
-    target = true;
-}
-
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1487,6 +1493,24 @@ bool FormatFactory::checkIfFormatSupportsPrewhere(const String & name, const Con
     const auto & target = getCreators(name);
     auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
     return target.prewhere_support_checker && target.prewhere_support_checker(format_settings);
+}
+
+void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)
+{
+    auto & target = getOrCreateCreators(name).num_rows_depend_on_column_names_checker;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Number of rows checker for format {} is already registered", name);
+    target = std::move(checker);
+}
+
+bool FormatFactory::checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+{
+    const auto & checker = getCreators(name).num_rows_depend_on_column_names_checker;
+    if (!checker)
+        return false;
+
+    auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
+    return checker(format_settings);
 }
 
 void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(
@@ -1563,12 +1587,6 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
 {
     const auto & target = getCreators(name);
     return target.is_tty_friendly;
-}
-
-bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
-{
-    const auto & target = getCreators(name);
-    return target.sanitizes_data_for_terminal;
 }
 
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const
