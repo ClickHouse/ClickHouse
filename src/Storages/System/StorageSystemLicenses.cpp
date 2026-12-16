@@ -1,13 +1,22 @@
 #include <Columns/IColumn.h>
+#include <Common/Exception.h>
 #include <Storages/System/SystemTableSourceRegistry.h>
 #include <DataTypes/DataTypeString.h>
 #include <Storages/System/StorageSystemLicenses.h>
 
 
-extern const char * library_licenses[];
+/// Four zero-terminated strings per library: name, license type, license path and license text.
+extern const char library_licenses[];
+extern const size_t library_licenses_size;
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
+}
+
 ColumnsDescription StorageSystemLicenses::getColumnsDescription()
 {
     return ColumnsDescription
@@ -21,12 +30,18 @@ ColumnsDescription StorageSystemLicenses::getColumnsDescription()
 
 void StorageSystemLicenses::fillData(MutableColumns & res_columns, ContextPtr, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
-    for (const auto * it = library_licenses; *it; it += 4)
+    const char * it = library_licenses;
+    const char * end = library_licenses + library_licenses_size;
+    while (it < end)
     {
-        res_columns[0]->insert(String(it[0]));
-        res_columns[1]->insert(String(it[1]));
-        res_columns[2]->insert(String(it[2]));
-        res_columns[3]->insert(String(it[3]));
+        for (auto & column : res_columns)
+        {
+            if (it >= end)
+                throw Exception(ErrorCodes::LOGICAL_ERROR, "The list of licenses has an incomplete entry");
+            std::string_view string(it);
+            column->insert(String(string));
+            it += string.size() + 1;
+        }
     }
 }
 }
