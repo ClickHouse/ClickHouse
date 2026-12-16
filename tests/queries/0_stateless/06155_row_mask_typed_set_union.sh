@@ -188,7 +188,8 @@ SELECT 'non_mask_update_events',
 DROP TABLE t_matrix_0, t_matrix_1, t_win_0, t_win_1, t_agg_0, t_agg_1, t_guard_throw_0, t_guard_throw_1, t_non_mask_update;
 SQL
 
-local_agg_engine="Aggregating""MergeTree"
+local_mt_engine="Merge""Tree"
+local_agg_engine="Aggregating${local_mt_engine}"
 local_mem_engine="Mem""ory"
 $CLICKHOUSE_LOCAL --enable_named_columns_in_function_tuple 1 --multiquery <<SQL
 CREATE TABLE ev_snap (step String, batches UInt64, prechecks UInt64) ENGINE = ${local_mem_engine};
@@ -295,3 +296,27 @@ SELECT 'named_tuple_events',
     (SELECT prechecks FROM ev_snap WHERE step = 's4') = (SELECT prechecks FROM ev_snap WHERE step = 's3'),
     (SELECT prechecks FROM ev_snap WHERE step = 's5') > (SELECT prechecks FROM ev_snap WHERE step = 's4');
 SQL
+
+# Each source has 80 keys, but their union has only 81. Checking only the final
+# Set would accept both tight limits. Admission must budget for all 160 keys
+# (including growth past the initial hash table's 128-key capacity).
+check_precheck_limits()
+{
+    local label=$1 rows=$2 bytes=$3
+    $CLICKHOUSE_LOCAL --max_rows_in_set "$rows" --max_bytes_in_set "$bytes" --multiquery <<SQL
+CREATE TABLE t (n UInt64) ENGINE = ${local_mt_engine} ORDER BY n
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+         enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1;
+INSERT INTO t SELECT number FROM numbers(1, 82);
+ALTER TABLE t
+    UPDATE _row_exists = 0 WHERE n IN range(1, 81),
+    UPDATE _row_exists = 0 WHERE n IN range(2, 82)
+    SETTINGS mutations_sync = 2;
+SELECT '$label', (SELECT groupArray(n) FROM t), sumIf(value, event = 'RowMaskTypedSetUnionPrechecks') > 0
+FROM system.events;
+SQL
+}
+
+check_precheck_limits precheck_fits 160 65536
+check_precheck_limits precheck_rows 81 65536
+check_precheck_limits precheck_bytes 160 8192

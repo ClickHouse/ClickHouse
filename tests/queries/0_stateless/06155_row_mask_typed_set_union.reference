@@ -8,3 +8,6 @@ guard_throw_skipped	1	1
 non_mask_update_events	1	1	1	1
 named_tuple_parity	1	1	1	1	1	1	1	1	1
 named_tuple_events	1	1	1	1	1
+precheck_fits	[82]	1
+precheck_rows	[82]	0
+precheck_bytes	[82]	0

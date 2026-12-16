@@ -1,6 +1,7 @@
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 
 cluster = ClickHouseCluster(__file__)
@@ -384,17 +385,19 @@ def test_typed_set_union_respects_background_set_limit():
         "SETTINGS mutations_sync = 2"
     )
     assert node.query("SELECT n FROM t_typed_union_limit ORDER BY n") == "5\n"
-    node.query("SYSTEM FLUSH LOGS part_log")
-    assert (
-        node.query(
-            "SELECT "
-            "sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']) = 0, "
-            "sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches']) = 0 "
-            "FROM system.part_log "
-            "WHERE database = currentDatabase() AND table = 't_typed_union_limit' "
-            "AND event_type = 'MutatePart' AND error = 0"
-        )
-        == "1\t1\n"
+    # Wait for both ALTERs on this incarnation of the table before checking zero counters.
+    assert_eq_with_retry(
+        node,
+        """
+        SYSTEM FLUSH LOGS part_log;
+        SELECT count() >= 2,
+               sum(ProfileEvents['RowMaskTypedSetUnionPrechecks']),
+               sum(ProfileEvents['RowMaskReadySubquerySetUnionBatches'])
+        FROM system.part_log
+        WHERE table_uuid = (SELECT uuid FROM system.tables WHERE database = currentDatabase() AND name = 't_typed_union_limit')
+          AND event_type = 'MutatePart' AND error = 0
+        """,
+        "1\t0\t0\n",
     )
 
 
