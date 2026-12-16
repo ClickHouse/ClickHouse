@@ -24,6 +24,7 @@
 #include <cstring>
 #include <fstream>
 #include <future>
+#include <optional>
 #include <set>
 #include <thread>
 
@@ -91,7 +92,7 @@ public:
 
     void SetUp() override
     {
-        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel(std::cerr));
+        Poco::AutoPtr<Poco::ConsoleChannel> channel(new Poco::ConsoleChannel);
         Poco::Logger::root().setChannel(channel);
         Poco::Logger::root().setLevel("trace");
 
@@ -1499,6 +1500,63 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestMixedLogTypes)
     }
 }
 
+TYPED_TEST(CoordinationChangelogTest, WriteAtKeepsFileEncodingAfterCompressionToggle)
+{
+    ChangelogDirTest test("./logs");
+    this->setLogDirectory("./logs");
+
+    const std::string old_extension = this->extension;
+    const std::string new_extension = this->enable_compression ? "" : ".zstd";
+
+    const auto append_range = [](DB::KeeperLogStore & store, uint64_t from, uint64_t to, std::optional<uint64_t> term)
+    {
+        for (uint64_t i = from; i <= to; ++i)
+        {
+            auto entry = getLogEntry("value_" + std::to_string(i), term.value_or(i));
+            store.append(entry);
+        }
+        store.end_of_append_batch(0, 0);
+        waitDurableLogs(store);
+    };
+
+    DB::LogFileSettings settings{.force_sync = true, .compress_logs = this->enable_compression, .rotate_interval = 10};
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        append_range(changelog, 1, 35, std::nullopt); /// term == index; files 1_10, 11_20, 21_30, 31_40
+    }
+
+    settings.compress_logs = !this->enable_compression;
+    {
+        DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+        changelog.init(0, 0);
+        EXPECT_EQ(changelog.next_slot(), 36);
+
+        /// A conflicting tail from a new leader overwrites index 25, stored in a file written before the toggle.
+        auto rewritten = getLogEntry("rewritten_25", 1000);
+        changelog.write_at(25, rewritten);
+        changelog.end_of_append_batch(0, 0);
+        waitDurableLogs(changelog);
+
+        /// 26..30 stay in the reopened file, 31 starts a new file in the new encoding.
+        append_range(changelog, 26, 32, 1000);
+        changelog.flush();
+    }
+
+    EXPECT_TRUE(fs::exists("./logs/changelog_21_30.bin" + old_extension));
+    EXPECT_TRUE(fs::exists("./logs/changelog_31_40.bin" + new_extension));
+
+    DB::KeeperLogStore changelog(settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
+    changelog.init(0, 0);
+    EXPECT_EQ(changelog.next_slot(), 33);
+    for (uint64_t i = 21; i <= 32; ++i)
+    {
+        auto entry = changelog.entry_at(i);
+        ASSERT_NE(entry, nullptr) << "index " << i;
+        EXPECT_EQ(entry->get_term(), i < 25 ? i : 1000) << "index " << i;
+    }
+}
+
 TEST_P(CoordinationTestWithCompression, ChangelogTestLostFiles)
 {
 
@@ -2447,61 +2505,6 @@ TEST_P(CoordinationTestWithCompression, ChangelogTestBrokenWriteAtFileStartOnOth
     EXPECT_EQ(changelog.size(), 3);
     EXPECT_EQ(changelog.entry_at(1)->get_term(), 1001);
     EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
-}
-
-/// A `write_at` into an older file that has another encoding than `compress_logs`: nothing is appended to it (the writer
-/// would append zstd data to a `.bin` file, which the next start cannot read), and the rewrite goes into a new file.
-TEST_P(CoordinationTestWithCompression, ChangelogTestWriteAtFileWithOtherCompression)
-{
-    if (this->enable_compression)
-        GTEST_SKIP() << "Body sets compress_logs itself";
-
-    ChangelogDirTest test("./logs");
-    this->setLogDirectory("./logs");
-
-    const DB::LogFileSettings plain_settings{.force_sync = true, .compress_logs = false, .rotate_interval = 5};
-    const DB::LogFileSettings compressed_settings{.force_sync = true, .compress_logs = true, .rotate_interval = 5};
-
-    /// Entries 1-7: changelog_1_5.bin is complete, and changelog_6_10.bin has 6 and 7.
-    {
-        DB::KeeperLogStore changelog(plain_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        for (size_t i = 1; i <= 7; ++i)
-        {
-            auto entry = getLogEntry(std::to_string(i) + "_hello_world", i);
-            changelog.append(entry);
-        }
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-    }
-    ASSERT_TRUE(fs::exists("./logs/changelog_1_5.bin"));
-    const auto plain_file_size = fs::file_size("./logs/changelog_1_5.bin");
-
-    /// A start with `compress_logs` on, and a Raft log conflict from index 3, in changelog_1_5.bin
-    {
-        DB::KeeperLogStore changelog(compressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-        changelog.init(0, 0);
-        EXPECT_EQ(changelog.size(), 7);
-
-        auto rewritten_entry = getLogEntry("3_rewritten", 1003);
-        changelog.write_at(3, rewritten_entry);
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        auto next_entry = getLogEntry("4_rewritten", 1004);
-        changelog.append(next_entry);
-        changelog.end_of_append_batch(0, 0);
-        waitDurableLogs(changelog);
-        EXPECT_EQ(changelog.size(), 4);
-    }
-    EXPECT_EQ(fs::file_size("./logs/changelog_1_5.bin"), plain_file_size);
-    EXPECT_TRUE(fs::exists("./logs/changelog_3_7.bin.zstd"));
-
-    DB::KeeperLogStore changelog(compressed_settings, DB::FlushSettings(), DB::ReadAheadSettings{}, this->keeper_context);
-    changelog.init(0, 0);
-    EXPECT_EQ(changelog.size(), 4);
-    EXPECT_EQ(changelog.entry_at(2)->get_term(), 2);
-    EXPECT_EQ(changelog.entry_at(3)->get_term(), 1003);
-    EXPECT_EQ(changelog.entry_at(4)->get_term(), 1004);
 }
 
 TEST_P(CoordinationTestWithCompression, ChangelogLoadingFromInvalidName)

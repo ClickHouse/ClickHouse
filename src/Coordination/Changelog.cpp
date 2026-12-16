@@ -467,7 +467,8 @@ public:
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
 
-            if (log_file_settings.compress_logs)
+            /// Readers pick the decoder from the file name, so an existing file keeps its encoding.
+            if (current_file_description->is_compressed)
                 compressed_buffer = std::make_unique<ZstdDeflatingAppendableWriteBuffer>(
                     std::move(file_buf),
                     /* compression level = */ 3,
@@ -4885,15 +4886,12 @@ void Changelog::writeAt(uint64_t index, const LogEntryPtr & log_entry)
 
             description->waitAllAsyncOperations();
             /// Append only to a file that is not broken at end (the records would land after its garbage, where the next start
-            /// does not read them) and that has the encoding of `compress_logs` (the writer encodes by the setting). Otherwise
+            /// does not read them). The writer keeps the encoding of the file, so a file of the other encoding than `compress_logs`
+            /// is appended in its own encoding, and the next rotation starts a file in the encoding of the setting. Otherwise
             /// write a new file that starts at `index`.
-            if (description->broken_at_end || description->is_compressed != compress_logs)
+            if (description->broken_at_end)
             {
-                LOG_INFO(
-                    log,
-                    "Cannot write into {} because {}, rotating",
-                    description->path,
-                    description->broken_at_end ? "it has broken changelog at end" : "its compression is not the one of compress_logs");
+                LOG_INFO(log, "Cannot write into {} because it has broken changelog at end, rotating", description->path);
 
                 /// The file starts at `index`, so the rewrite replaces all of it. Remove it, durably, before `rotate` makes a file
                 /// with the same start index: then `rotate` makes a new description (on the latest log disk, with the encoding of
