@@ -196,7 +196,6 @@ public:
       */
     [[nodiscard]] GeneralWindowFunctionPtr getWindowFunction() const;
 
-
     /** A resolved node represents window, an aggregation or an ordinary calls.
       */
     [[nodiscard]] bool isResolved() const { return function != nullptr; }

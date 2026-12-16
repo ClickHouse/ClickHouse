@@ -23,7 +23,6 @@
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/Resolve/FunctionCompositionRewrite.h>
 
-
 namespace DB
 {
 
