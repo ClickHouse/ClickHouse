@@ -131,7 +131,7 @@ CI_LOGS_CREDENTIALS_HOOK = (
 # in-docker job, so the job never resolves the secret. A no-op for every job
 # that is not a targeted check.
 SELECT_TESTS_HOOK = "python3 ./ci/jobs/scripts/job_hooks/select_tests_hook.py"
-CI_TESTS_SLICE_HOOK = f"python3 ./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py {LIMITED_MEM}"
+CI_TESTS_SLICE_HOOK = "python3 ./ci/jobs/scripts/job_hooks/ci_tests_slice_hook.py"
 
 BINARY_DOCKER_COMMAND = (
     f"clickhouse/binary-builder{HOST_NETWORK}"
@@ -259,10 +259,10 @@ common_ft_job_config = Job.Config(
     command='python3 ./ci/jobs/functional_tests.py --options "{PARAMETER}"',
     # some tests can be flaky due to very slow disks - use tmpfs for temporary ClickHouse files
     # --cap-add=SYS_PTRACE for gdb in docker
-    # root and the rw `ci_tests.slice` cgroup mount let clickhouse-test --memory-limit create child cgroups
+    # the job memory limit is on `ci_tests.slice`, which the container mounts rw for clickhouse-test --memory-limit
     # --ulimit nofile is raised so that azurite-rs (the in-process Azure Blob
     # Storage emulator) does not run out of file descriptors under parallel load
-    run_in_docker=f"clickhouse/stateless-test+--memory={LIMITED_MEM}+--cgroupns=host+--cgroup-parent=ci_tests.slice+--volume=/sys/fs/cgroup/ci_tests.slice:/sys/fs/cgroup:rw+--cap-add=SYS_PTRACE+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
+    run_in_docker="clickhouse/stateless-test+--cgroupns=host+--cgroup-parent=ci_tests.slice+--volume=/sys/fs/cgroup/ci_tests.slice:/sys/fs/cgroup:rw+--cap-add=SYS_PTRACE+--security-opt seccomp=unconfined+--ulimit nofile=1048576:1048576+--tmpfs /tmp/clickhouse:mode=1777+--volume=./ci/tmp/var/lib/clickhouse:/var/lib/clickhouse+--volume=./ci/tmp/etc/clickhouse-client:/etc/clickhouse-client+--volume=./ci/tmp/etc/clickhouse-server:/etc/clickhouse-server+--volume=./ci/tmp/etc/clickhouse-server1:/etc/clickhouse-server1+--volume=./ci/tmp/etc/clickhouse-server2:/etc/clickhouse-server2+--volume=./ci/tmp/var/log:/var/log+root",
     digest_config=Job.CacheDigestConfig(
         include_paths=[
             "./ci/jobs/functional_tests.py",
