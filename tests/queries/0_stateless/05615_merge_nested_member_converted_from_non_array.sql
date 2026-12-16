@@ -18,6 +18,23 @@ SYSTEM START MERGES t_added;
 OPTIMIZE TABLE t_added FINAL; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
 SELECT id, n.x, n.a FROM t_added ORDER BY id;
 
+SELECT '-- wide part, vertical merge settings, a member added after the conversion of a lone member';
+DROP TABLE IF EXISTS t_added_vertical;
+CREATE TABLE t_added_vertical (id UInt64, `n.x` String)
+ENGINE = MergeTree ORDER BY id
+SETTINGS share_nested_offsets = 1, min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+    enable_vertical_merge_algorithm = 1, vertical_merge_algorithm_min_rows_to_activate = 1,
+    vertical_merge_algorithm_min_columns_to_activate = 1, vertical_merge_algorithm_min_bytes_to_activate = 0;
+INSERT INTO t_added_vertical VALUES (0, '[7]'), (1, '[]');
+SYSTEM STOP MERGES t_added_vertical;
+ALTER TABLE t_added_vertical MODIFY COLUMN `n.x` Array(UInt64);
+KILL MUTATION WHERE database = currentDatabase() AND table = 't_added_vertical' SYNC FORMAT Null;
+ALTER TABLE t_added_vertical ADD COLUMN `n.a` Array(UInt64);
+INSERT INTO t_added_vertical VALUES (2, [4], [4]);
+SYSTEM START MERGES t_added_vertical;
+OPTIMIZE TABLE t_added_vertical FINAL; -- { serverError SIZES_OF_ARRAYS_DONT_MATCH }
+SELECT id, n.x, n.a FROM t_added_vertical ORDER BY id;
+
 SELECT '-- control: share_nested_offsets = 0';
 DROP TABLE IF EXISTS t_no_shared_offsets;
 CREATE TABLE t_no_shared_offsets (id UInt64, `n.x` String, `n.a` Array(UInt64), `n.c` Array(String))
@@ -51,5 +68,6 @@ SELECT table, countIf(error = 190) > 0 AS failed, countIf(error = 0) > 0 AS merg
 FROM system.part_log WHERE database = currentDatabase() AND event_type = 'MergeParts' GROUP BY table ORDER BY table;
 
 DROP TABLE t_added;
+DROP TABLE t_added_vertical;
 DROP TABLE t_no_shared_offsets;
 DROP TABLE t_vertical_normal;
