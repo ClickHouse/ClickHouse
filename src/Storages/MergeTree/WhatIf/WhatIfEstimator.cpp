@@ -352,12 +352,10 @@ WhatIfCandidateResult evaluateIndex(
         result.empirical_status = WhatIfCandidateResult::Disabled;
     }
 
-    if (tryEstimateWithStatistics(result, index_helper, read_step, analysis, saved_parts, predicate, context))
+    if (tryEstimateWithStatistics(result, index_helper, read_step, saved_parts, predicate, context))
         return result;
 
     result.estimate_source = WhatIfCandidateResult::ApplicabilityOnly;
-    result.estimated_marks = analysis.selected_marks;
-    result.skip_ratio = 0.0;
 
     return result;
 }
