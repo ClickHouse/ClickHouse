@@ -277,17 +277,24 @@ BlockIO InterpreterHypotheticalObjectQuery::execute()
         return {};
     }
 
-    /// before the table is resolved, so nothing about it leaks; dropping needs the privilege of creating too (only
-    /// `SHOW TABLES` for an index), otherwise the drop alone would answer what the caller may not ask
-    const String database = context->resolveDatabase(query.getDatabase());
-    if (query.kind == ASTHypotheticalObjectQuery::Create)
-        checkHypotheticalObjectTableAccess(is_projection, database, query.getTable(), context);
-    else if (is_projection)
-        context->checkAccess(AccessType::ALTER_ADD_PROJECTION, database, query.getTable());
-    else
-        context->checkAccess(AccessType::SHOW_TABLES, database, query.getTable());
+    /// Only a temporary table is looked up before the check below. Looking up an ordinary table waits for its
+    /// startup, and an unknown database or a failed startup would answer before the access is checked.
+    auto table_id = context->tryResolveStorageID(StorageID(query.getDatabase(), query.getTable()), Context::ResolveExternal);
+    const bool is_temporary = static_cast<bool>(table_id);
+    if (!is_temporary)
+        table_id = StorageID(context->resolveDatabase(query.getDatabase()), query.getTable());
 
-    auto table_id = context->resolveStorageID(StorageID(query.getDatabase(), query.getTable()));
+    /// before the table is looked up, so nothing about it leaks; dropping needs the privilege of creating too (only
+    /// `SHOW TABLES` for an index), otherwise the drop alone would answer what the caller may not ask
+    if (query.kind == ASTHypotheticalObjectQuery::Create)
+        checkHypotheticalObjectTableAccess(is_projection, table_id.getDatabaseName(), table_id.getTableName(), context);
+    else if (is_projection)
+        context->checkAccess(AccessType::ALTER_ADD_PROJECTION, table_id);
+    else
+        context->checkAccess(AccessType::SHOW_TABLES, table_id);
+
+    if (!is_temporary)
+        table_id = context->resolveStorageID(table_id);
     auto table = DatabaseCatalog::instance().getTable(table_id, context);
     auto & store = context->getHypotheticalObjectStore();
 
