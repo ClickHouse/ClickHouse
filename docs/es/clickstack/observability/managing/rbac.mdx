@@ -72,17 +72,18 @@ Una entrada desactualizada en **Miembros y roles** no concede acceso a un usuari
 El servicio incluye tres roles del sistema, que no se pueden editar ni eliminar. Consulte [Roles iniciales y administradores de Cloud](#roles-are-separate) para saber cómo reciben los usuarios sus roles.
 
 | Permiso                                | Administrador | miembro | ReadOnly |
-| -------------------------------------- | :---: | :----: | :------: |
-| Leer todos los recursos                |   ✓   |    ✓   |     ✓    |
-| Administrar dashboards                 |   ✓   |    ✓   |          |
-| Administrar búsquedas guardadas        |   ✓   |    ✓   |          |
-| Administrar fuentes                    |   ✓   |    ✓   |          |
-| Administrar alertas                    |   ✓   |    ✓   |          |
-| Administrar webhooks                   |   ✓   |    ✓   |          |
-| Administrar notebooks                  |   ✓   |    ✓   |          |
-| Actualizar la configuración del equipo |   ✓   |    ✓   |          |
-| Crear/eliminar equipos                 |   ✓   |        |          |
-| Administrar usuarios e invitaciones    |   ✓   |        |          |
+| -------------------------------------- | :-----------: | :-----: | :------: |
+| Leer todos los recursos                |       ✓       |    ✓    |     ✓    |
+| Administrar dashboards                 |       ✓       |    ✓    |          |
+| Administrar búsquedas guardadas        |       ✓       |    ✓    |          |
+| Administrar fuentes                    |       ✓       |    ✓    |          |
+| Administrar alertas                    |       ✓       |    ✓    |          |
+| Administrar webhooks                   |       ✓       |    ✓    |          |
+| Administrar Cuadernos                  |       ✓       |    ✓    |          |
+| Administrar aplicaciones               |       ✓       |    ✓    |          |
+| Actualizar la configuración del equipo |       ✓       |    ✓    |          |
+| Crear/eliminar equipos                 |       ✓       |         |          |
+| Administrar usuarios e invitaciones    |       ✓       |         |          |
 
 ## Asignación de roles a los miembros del equipo {#assigning-roles}
 
@@ -147,7 +148,8 @@ Los tipos de recurso que puede controlar son:
 * **Fuentes**: fuentes de datos que se utilizan para consultar datos de observabilidad.
 * **[Alertas](/es/clickstack/observability/features/alerts)**: reglas de alerta y su configuración de notificaciones.
 * **Webhooks**: destinos de notificación salientes (como Slack, PagerDuty y puntos de conexión HTTP genéricos) a los que las [alertas](/es/clickstack/observability/features/alerts) envían sus notificaciones. No se refiere a la API de observabilidad.
-* **Cuadernos**: cuadernos de investigación colaborativos.
+* **Cuadernos**: Cuadernos de investigación colaborativos.
+* **[Apps](/es/clickstack/observability/features/apps/overview)**: aplicaciones interactivas creadas sobre sus datos de observabilidad. Solo se muestra cuando Apps está habilitado en el servicio.
 
 ### Permisos administrativos {#administrative-permissions}
 
@@ -158,7 +160,7 @@ Además de los permisos sobre recursos, cada rol incluye dos ajustes administrat
 
 ### Reglas de acceso de granularidad fina {#fine-grained-access-rules}
 
-Los dashboards, las búsquedas guardadas, las fuentes y los Cuadernos admiten controles de granularidad fina que restringen el acceso a recursos individuales dentro de una categoría. Utilícelos cuando necesite limitar un rol a recursos concretos en lugar de concederle acceso general a todo el tipo de recurso.
+Los dashboards, las búsquedas guardadas, las fuentes, los Cuadernos y las Apps admiten controles granulares que restringen el acceso a recursos individuales dentro de una categoría. Utilícelos cuando necesite limitar un rol a recursos concretos en lugar de concederle acceso general a todo el tipo de recurso.
 
 #### Acceso predeterminado frente a control granular {#access-control-modes}
 

@@ -6,19 +6,7 @@ title: 'Overlay'
 doc_type: 'reference'
 ---
 
-import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/ExperimentalBadge.jsx";
-
-<ExperimentalBadge />
-
 Движок баз данных `Overlay` предоставляет доступ к объединению таблиц из нескольких существующих баз данных.
-
-<Note>
-  Этот движок баз данных является экспериментальным. Чтобы его использовать, задайте для `enable_database_overlay` значение 1 в файлах конфигурации или с помощью команды `SET`:
-
-  ```sql
-  SET enable_database_overlay=1
-  ```
-</Note>
 
 ## Создание базы данных {#creating-a-database}
 
@@ -44,7 +32,6 @@ ENGINE = Overlay(db1[, db2, ...]);
 ## Пример {#example}
 
 ```sql
-SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

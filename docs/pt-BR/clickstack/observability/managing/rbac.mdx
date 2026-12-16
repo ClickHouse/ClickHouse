@@ -72,17 +72,18 @@ Uma entrada inativa em **Membros e funções** não concede acesso a um usuário
 O serviço inclui três papéis do sistema, que não podem ser editados nem excluídos. Consulte [Funções iniciais e administradores do Cloud](#roles-are-separate) para saber como os usuários recebem suas funções.
 
 | Permissão                         | Administrador | membro | ReadOnly |
-| --------------------------------- | :---: | :----: | :------: |
-| Ler todos os recursos             |   ✓   |    ✓   |     ✓    |
-| Gerenciar dashboards              |   ✓   |    ✓   |          |
-| Gerenciar buscas salvas           |   ✓   |    ✓   |          |
-| Gerenciar fontes de dados         |   ✓   |    ✓   |          |
-| Gerenciar alertas                 |   ✓   |    ✓   |          |
-| Gerenciar webhooks                |   ✓   |    ✓   |          |
-| Gerenciar notebooks               |   ✓   |    ✓   |          |
-| Atualizar configurações da equipe |   ✓   |    ✓   |          |
-| Criar/excluir equipes             |   ✓   |        |          |
-| Gerenciar usuários e convites     |   ✓   |        |          |
+| --------------------------------- | :-----------: | :----: | :------: |
+| Ler todos os recursos             |       ✓       |    ✓   |     ✓    |
+| Gerenciar dashboards              |       ✓       |    ✓   |          |
+| Gerenciar buscas salvas           |       ✓       |    ✓   |          |
+| Gerenciar fontes de dados         |       ✓       |    ✓   |          |
+| Gerenciar alertas                 |       ✓       |    ✓   |          |
+| Gerenciar webhooks                |       ✓       |    ✓   |          |
+| Gerenciar notebooks               |       ✓       |    ✓   |          |
+| Gerenciar apps                    |       ✓       |    ✓   |          |
+| Atualizar configurações da equipe |       ✓       |    ✓   |          |
+| Criar/excluir equipes             |       ✓       |        |          |
+| Gerenciar usuários e convites     |       ✓       |        |          |
 
 ## Atribuição de funções a membros da equipe {#assigning-roles}
 
@@ -148,6 +149,7 @@ Os tipos de recurso que você pode controlar são:
 * **[Alertas](/pt-BR/clickstack/observability/features/alerts)** — regras de alerta e suas configurações de notificação.
 * **Webhooks** — destinos de notificação de saída (como Slack, PagerDuty e endpoints HTTP genéricos) para os quais os [alertas](/pt-BR/clickstack/observability/features/alerts) enviam notificações. Não se trata da API de observabilidade.
 * **Notebooks** — notebooks colaborativos de investigação.
+* **[Apps](/pt-BR/clickstack/observability/features/apps/overview)** — apps interativos criados com base nos seus dados de observabilidade. Exibido somente quando os Apps estão habilitados para o serviço.
 
 ### Permissões administrativas {#administrative-permissions}
 
@@ -158,7 +160,7 @@ Além das permissões de recursos, cada função inclui duas configurações adm
 
 ### Regras de acesso granulares {#fine-grained-access-rules}
 
-Dashboards, Buscas Salvas, Fontes de dados e Notebooks oferecem controles granulares que restringem o acesso a recursos individuais dentro de uma categoria. Use-os quando precisar limitar uma função a recursos específicos, em vez de conceder acesso irrestrito a todo um tipo de recurso.
+Dashboards, Buscas Salvas, Fontes de dados, Notebooks e Apps oferecem controles granulares que restringem o acesso a recursos individuais dentro de uma categoria. Use-os quando precisar limitar uma função a recursos específicos, em vez de conceder acesso irrestrito a todo um tipo de recurso.
 
 #### Acesso padrão vs. controles granulares {#access-control-modes}
 

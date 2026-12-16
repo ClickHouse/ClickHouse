@@ -6,19 +6,7 @@ title: 'Overlay'
 doc_type: 'reference'
 ---
 
-import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/ExperimentalBadge.jsx";
-
-<ExperimentalBadge />
-
 `Overlay` データベースエンジンは、既存の複数のデータベースに含まれるテーブルの和集合を公開します。
-
-<Note>
-  このデータベースエンジンは実験的な機能です。使用するには、設定ファイルで `enable_database_overlay` を 1 に設定するか、次のように `SET` コマンドを使用してください。
-
-  ```sql
-  SET enable_database_overlay=1
-  ```
-</Note>
 
 ## データベースの作成 {#creating-a-database}
 
@@ -44,7 +32,6 @@ overlay データベースのテーブルは、overlay データベースとソ�
 ## 例 {#example}
 
 ```sql
-SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

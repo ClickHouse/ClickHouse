@@ -6,19 +6,7 @@ title: 'Overlay'
 doc_type: 'reference'
 ---
 
-import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/ExperimentalBadge.jsx";
-
-<ExperimentalBadge />
-
 `Overlay` 데이터베이스 엔진은 기존 여러 데이터베이스에 있는 테이블들을 합쳐 하나로 노출합니다.
-
-<Note>
-  이 데이터베이스 엔진은 실험적 기능입니다. 이 엔진을 사용하려면 설정 파일에서 `enable_database_overlay`를 1로 설정하거나 다음과 같이 `SET` 명령을 사용하십시오.
-
-  ```sql
-  SET enable_database_overlay=1
-  ```
-</Note>
 
 ## 데이터베이스 생성 {#creating-a-database}
 
@@ -44,7 +32,6 @@ overlay 데이터베이스의 테이블은 overlay 데이터베이스와 원본 
 ## 예시 {#example}
 
 ```sql
-SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

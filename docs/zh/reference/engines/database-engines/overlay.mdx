@@ -6,19 +6,7 @@ title: 'Overlay'
 doc_type: 'reference'
 ---
 
-import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/ExperimentalBadge.jsx";
-
-<ExperimentalBadge />
-
 `Overlay` 数据库引擎将多个现有数据库中的表合并后统一对外暴露。
-
-<Note>
-  该数据库引擎目前处于实验性阶段。如需使用，请在配置文件中将 `enable_database_overlay` 设置为 1，或使用 `SET` 命令进行设置：
-
-  ```sql
-  SET enable_database_overlay=1
-  ```
-</Note>
 
 ## 创建数据库 {#creating-a-database}
 
@@ -44,7 +32,6 @@ ENGINE = Overlay(db1[, db2, ...]);
 ## 示例 {#example}
 
 ```sql
-SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

@@ -6,19 +6,7 @@ title: 'Overlay'
 doc_type: 'reference'
 ---
 
-import { ExperimentalBadge } from "/snippets/fr/components/ExperimentalBadge/ExperimentalBadge.jsx";
-
-<ExperimentalBadge />
-
 Le moteur de base de données `Overlay` expose l’union des tables de plusieurs bases de données existantes.
-
-<Note>
-  Ce moteur de base de données est expérimental. Pour l’utiliser, définissez `enable_database_overlay` sur 1 dans vos fichiers de configuration ou à l’aide de la commande `SET` :
-
-  ```sql
-  SET enable_database_overlay=1
-  ```
-</Note>
 
 ## Créer une base de données {#creating-a-database}
 
@@ -44,7 +32,6 @@ Un nom est résolu dans la première base de données source où l&#39;utilisate
 ## Exemple {#example}
 
 ```sql
-SET enable_database_overlay = 1;
 CREATE DATABASE db1;
 CREATE DATABASE db2;
 CREATE TABLE db1.a (x UInt8) ENGINE = Memory;

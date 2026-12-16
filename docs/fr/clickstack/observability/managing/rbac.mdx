@@ -72,17 +72,18 @@ Une entrée obsolète dans **Membres et rôles** ne donne aucun accès à un uti
 Le service comprend trois rôles système, qui ne peuvent être ni modifiés ni supprimés. Consultez [Rôles initiaux et administrateurs Cloud](#roles-are-separate) pour savoir comment les rôles sont attribués aux utilisateurs.
 
 | Permission                                | Administrateur | Membre | readonly |
-| ----------------------------------------- | :------------: | :----: | :-----------: |
-| Lire toutes les ressources                |        ✓       |    ✓   |       ✓       |
-| Gérer les tableaux de bord                |        ✓       |    ✓   |               |
-| Gérer les recherches enregistrées         |        ✓       |    ✓   |               |
-| Gérer les sources                         |        ✓       |    ✓   |               |
-| Gérer les alertes                         |        ✓       |    ✓   |               |
-| Gérer les webhooks                        |        ✓       |    ✓   |               |
-| Gérer les Carnets                       |        ✓       |    ✓   |               |
-| Modifier les paramètres de l’équipe       |        ✓       |    ✓   |               |
-| Créer/supprimer des équipes               |        ✓       |        |               |
-| Gérer les utilisateurs et les invitations |        ✓       |        |               |
+| ----------------------------------------- | :------------: | :----: | :------: |
+| Lire toutes les ressources                |        ✓       |    ✓   |     ✓    |
+| Gérer les tableaux de bord                |        ✓       |    ✓   |          |
+| Gérer les recherches enregistrées         |        ✓       |    ✓   |          |
+| Gérer les sources                         |        ✓       |    ✓   |          |
+| Gérer les alertes                         |        ✓       |    ✓   |          |
+| Gérer les webhooks                        |        ✓       |    ✓   |          |
+| Gérer les Carnets                         |        ✓       |    ✓   |          |
+| Gérer les applications                    |        ✓       |    ✓   |          |
+| Modifier les paramètres de l’équipe       |        ✓       |    ✓   |          |
+| Créer/supprimer des équipes               |        ✓       |        |          |
+| Gérer les utilisateurs et les invitations |        ✓       |        |          |
 
 ## Attribuer des rôles aux membres de l’équipe {#assigning-roles}
 
@@ -148,6 +149,7 @@ Les types de ressources que vous pouvez contrôler sont les suivants :
 * **[Alertes](/fr/clickstack/observability/features/alerts)** — règles d’alerte et leurs paramètres de notification.
 * **Webhooks** — destinations de notification sortantes (comme Slack, PagerDuty ou des endpoints HTTP génériques) auxquelles les [alertes](/fr/clickstack/observability/features/alerts) envoient leurs notifications. Il ne s’agit pas de l’API d’observability.
 * **Carnets** — notebooks d’investigation collaboratifs.
+* **[Apps](/fr/clickstack/observability/features/apps/overview)** — applications interactives reposant sur vos données d’observability. Visible uniquement lorsque les Apps sont activées pour le service.
 
 ### Autorisations administratives {#administrative-permissions}
 
@@ -158,7 +160,7 @@ Outre les autorisations sur les ressources, chaque rôle comprend deux paramètr
 
 ### Règles d&#39;accès à granularité fine {#fine-grained-access-rules}
 
-Les tableaux de bord, les recherches enregistrées, les Sources et les Carnets prennent en charge des contrôles à granularité fine qui permettent de restreindre l&#39;accès à des ressources individuelles au sein d&#39;une même catégorie. Utilisez-les lorsque vous devez limiter un rôle à certaines ressources précises plutôt que de lui accorder un accès global à l&#39;ensemble du type de ressource.
+Les tableaux de bord, les recherches enregistrées, les Sources, les Carnets et les Apps prennent en charge des Contrôles Granulaires qui permettent de restreindre l&#39;accès à des ressources individuelles au sein d&#39;une même catégorie. Utilisez-les lorsque vous devez limiter un rôle à certaines ressources précises plutôt que de lui accorder un accès global à l&#39;ensemble du type de ressource.
 
 #### Accès par défaut ou contrôles à granularité fine {#access-control-modes}
 

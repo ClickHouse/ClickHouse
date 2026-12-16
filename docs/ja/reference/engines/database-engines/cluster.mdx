@@ -6,19 +6,7 @@ title: 'Cluster'
 doc_type: 'reference'
 ---
 
-import { ExperimentalBadge } from "/snippets/ja/components/ExperimentalBadge/ExperimentalBadge.jsx";
-
-<ExperimentalBadge />
-
 `Cluster` データベースエンジンは、サーバー設定で定義されたクラスター上のデータベースのテーブルへのリアルタイムアクセスを提供します。これは [`Remote`](/ja/reference/engines/database-engines/remote) データベースエンジンの名前付きクラスター版であり、両者の関係は [`cluster`](/ja/reference/functions/table-functions/cluster) テーブル関数と [`remote`](/ja/reference/functions/table-functions/remote) テーブル関数の関係とまったく同じです。
-
-<Note>
-  このデータベースエンジンは実験的機能です。使用するには、設定ファイルで `enable_database_cluster` を 1 に設定するか、`SET` コマンドで有効化してください。
-
-  ```sql
-  SET enable_database_cluster=1
-  ```
-</Note>
 
 テーブルの一覧とその構造は必要に応じてクラスターからフェッチされるため、データベースには常にクラスターの現在の状態が反映されます。各テーブルは名前付きクラスター上の [`Distributed`](/ja/reference/engines/table-engines/special/distributed) ストレージとして公開され、`SELECT` および `INSERT` クエリはそのクラスターへ転送されます。
 
@@ -61,7 +49,6 @@ ENGINE = Cluster('cluster_name', 'database');
 サーバー設定で定義されたクラスター `test_shard_localhost` の `default` データベースを参照する `Cluster` データベースを作成し、使用します。
 
 ```sql
-SET enable_database_cluster = 1;
 CREATE DATABASE cluster_db
 ENGINE = Cluster('test_shard_localhost', 'default');
 ```
