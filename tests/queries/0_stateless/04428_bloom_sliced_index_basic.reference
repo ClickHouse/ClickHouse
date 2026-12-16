@@ -1,6 +1,6 @@
 -- experimental gate
 -- create and validate
-bloom_sliced	100000000	text
+bloom_sliced	4294967296	text
 -- correctness
 1
 1

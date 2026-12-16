@@ -1,5 +1,5 @@
 -- variable hash syntax and correctness
-bloom_sliced	100000000	text
+bloom_sliced	4294967296	text
 1
 1
 32
