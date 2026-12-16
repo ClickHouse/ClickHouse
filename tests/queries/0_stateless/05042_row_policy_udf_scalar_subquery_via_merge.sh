@@ -42,3 +42,35 @@ $CLICKHOUSE_CLIENT -q "
   DROP TABLE data;
   DROP TABLE limits;
 "
+
+# A scalar subquery in a SQL UDF of a policy is computed with the restricted settings of the policy as well, so a `break`
+# limit of the reader cannot cut its deny list. The deny list is filled by separate INSERTs: a `break` limit stops only
+# between blocks.
+$CLICKHOUSE_CLIENT -q "
+  CREATE TABLE deny (v UInt64) ENGINE = Memory;
+  INSERT INTO deny VALUES (2);
+  INSERT INTO deny VALUES (3);
+  INSERT INTO deny VALUES (4);
+  INSERT INTO deny VALUES (5);
+
+  CREATE TABLE protected (id UInt64) ENGINE = MergeTree ORDER BY id;
+  INSERT INTO protected SELECT number + 1 FROM numbers(7);
+
+  CREATE FUNCTION ${CLICKHOUSE_DATABASE}_not_denied AS (x) -> NOT has((SELECT groupArray(v) FROM (SELECT DISTINCT v FROM deny)), x);
+  CREATE ROW POLICY p ON protected USING ${CLICKHOUSE_DATABASE}_not_denied(id) TO ALL;
+
+  SELECT 'a UDF with a scalar subquery and a break limit of the reader';
+  SELECT groupArray(id) FROM (SELECT id FROM protected ORDER BY id);
+"
+$CLICKHOUSE_CLIENT -q "
+  SELECT id FROM protected ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'
+" 2>&1 | grep -o -m1 'SET_SIZE_LIMIT_EXCEEDED'
+$CLICKHOUSE_CLIENT -q "
+  SELECT id FROM merge(currentDatabase(), '^protected\$') ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'
+" 2>&1 | grep -o -m1 'SET_SIZE_LIMIT_EXCEEDED'
+$CLICKHOUSE_CLIENT -q "
+  DROP ROW POLICY p ON protected;
+  DROP FUNCTION ${CLICKHOUSE_DATABASE}_not_denied;
+  DROP TABLE protected;
+  DROP TABLE deny;
+"

@@ -7984,19 +7984,23 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
                     return;
         }
 
-        /// The wrapper query below gets this context too: its planner makes the sets of the policy.
-        auto row_policy_context = createRowPolicyContext(scope.context);
+        /// Null if the policy reads no table. Otherwise the wrapper query below gets this context too: its planner makes the
+        /// sets of the policy.
+        ContextMutablePtr row_policy_context;
+        if (rowPolicyMayReadTables(row_policy_filter->expression, storage_snapshot->metadata->getColumns()))
+            row_policy_context = createRowPolicyContext(scope.context);
+        const ContextPtr filter_context = row_policy_context ? row_policy_context : scope.context;
 
         /// Resolve the row policy filter expression against result_node's columns.
         /// A row policy is a stored definition: read table names in it as written.
-        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), row_policy_context);
+        auto filter_node = buildQueryTree(row_policy_filter->expression->clone(), filter_context);
         QueryAnalyzer filter_analyzer(
             this->only_analyze,
             /*positional_arguments_already_resolved_=*/ false,
             replaced_storage,
             view_source_in_subqueries,
             /*allow_compound_table_identifier_qualification_=*/ false);
-        filter_analyzer.resolve(filter_node, result_node, row_policy_context);
+        filter_analyzer.resolve(filter_node, result_node, filter_context);
 
         /// Build wrapper: SELECT <cols> FROM (result_node) WHERE <resolved_filter>
         auto result_columns = result_node->as<QueryNode>()
@@ -8014,7 +8018,8 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
             projection_columns.push_back(col);
         }
 
-        auto wrapper_query = std::make_shared<QueryNode>(std::move(row_policy_context));
+        auto wrapper_context = row_policy_context ? std::move(row_policy_context) : Context::createCopy(scope.context);
+        auto wrapper_query = std::make_shared<QueryNode>(std::move(wrapper_context));
         wrapper_query->getProjection().getNodes() = std::move(projection_nodes);
         wrapper_query->resolveProjectionColumns(std::move(projection_columns));
         wrapper_query->getJoinTreeNode() = result_node;

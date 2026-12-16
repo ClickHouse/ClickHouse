@@ -56,11 +56,13 @@
 #include <Functions/UserDefined/UserDefinedExecutableFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedWebAssembly.h>
 
+#include <Storages/ColumnsDescription.h>
 #include <Storages/IStorage.h>
 #include <Storages/StorageView.h>
 
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/misc.h>
 #include <TableFunctions/ITableFunction.h>
 #include <Interpreters/castColumn.h>
 
@@ -1444,6 +1446,34 @@ const Settings & getBuiltinDefaultSettings()
     return default_settings;
 }
 
+bool expressionMayReadTables(const IAST & ast)
+{
+    if (ast.as<ASTSubquery>() || ast.as<ASTSelectWithUnionQuery>() || ast.as<ASTSelectQuery>())
+        return true;
+
+    if (const auto * function = ast.as<ASTFunction>(); function && function->name != "lambda")
+    {
+        if (functionIsInOrGlobalInOperator(function->name))
+        {
+            const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
+            if (!arguments || arguments->children.size() != 2)
+                return true;
+
+            const auto & set = arguments->children[1];
+            const auto * set_function = set->as<ASTFunction>();
+            if (!set->as<ASTLiteral>() && !(set_function && set_function->name == "tuple"))
+                return true;
+        }
+
+        const auto & function_factory = FunctionFactory::instance();
+        if (!function_factory.hasNameOrAlias(function->name) && !function_factory.isCaseInsensitive(function->name)
+            && !AggregateFunctionFactory::instance().isAggregateFunctionName(function->name))
+            return true;
+    }
+
+    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return expressionMayReadTables(*child); });
+}
+
 }
 
 void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context)
@@ -1491,6 +1521,18 @@ bool isRestrictedForRowPolicySubquery(const Context & context)
 String scalarSubqueryKeySuffix(const Context & context)
 {
     return isRestrictedForRowPolicySubquery(context) ? "_row_policy" : "";
+}
+
+bool rowPolicyMayReadTables(const ASTPtr & filter_expression, const ColumnsDescription & columns)
+{
+    if (expressionMayReadTables(*filter_expression))
+        return true;
+
+    return std::ranges::any_of(columns, [](const ColumnDescription & column)
+    {
+        return column.default_desc.kind == ColumnDefaultKind::Alias && column.default_desc.expression
+            && expressionMayReadTables(*column.default_desc.expression);
+    });
 }
 
 TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAndTypes & columns,

@@ -346,7 +346,8 @@ private:
 
         void addCreatingSetsStep(QueryPlan &, ContextPtr) const;
 
-        /// The context of the policy, see `createRowPolicyContext`. Its functions may keep it weakly.
+        /// The context of the policy, see `createRowPolicyContext`; null if the policy reads no table (`rowPolicyMayReadTables`).
+        /// Its functions may keep it weakly.
         const ContextPtr & getRowPolicyContext() const { return row_policy_context; }
 
     private:

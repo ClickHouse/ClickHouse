@@ -18,6 +18,8 @@
 [1,6,7]
 [1,6,7]
 [1,6,7]
+[1,6,7]
+[1,6,7]
 -- the set of NOT IN
 -- operators in the subquery
 -- a read limit

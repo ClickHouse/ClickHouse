@@ -1145,13 +1145,21 @@ std::optional<FilterDAGInfo> buildRowPolicyFilterIfNeeded(const StoragePtr & sto
         used_row_policies.emplace(std::move(name));
     }
 
-    auto row_policy_context = planner_context->getRowPolicyContext();
+    const auto & table_expression = table_expression_query_info.table_expression;
+    const auto * table_node = table_expression->as<TableNode>();
+    const auto & storage_snapshot
+        = table_node ? table_node->getStorageSnapshot() : table_expression->as<TableFunctionNode &>().getStorageSnapshot();
+
+    /// Null if the policy reads no table: then the settings of the query cannot drop rows it depends on.
+    ContextPtr row_policy_context;
+    if (rowPolicyMayReadTables(row_policy_filter->expression, storage_snapshot->metadata->getColumns()))
+        row_policy_context = planner_context->getRowPolicyContext();
 
     /// A row policy is a stored definition: read table names in it as written.
     auto filter_query_tree = buildFilterQueryTree(
         row_policy_filter->expression,
         table_expression_query_info.table_expression,
-        row_policy_context,
+        row_policy_context ? row_policy_context : query_context,
         planner_context->isViewSourceInSubqueries(),
         /*check_access_rights=*/ false,
         /*allow_compound_table_identifier_qualification=*/ false);

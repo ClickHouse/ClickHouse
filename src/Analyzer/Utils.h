@@ -30,6 +30,7 @@ using TableNodePtr = std::shared_ptr<TableNode>;
 class JoinNode;
 class QueryNode;
 struct Settings;
+class ColumnsDescription;
 
 struct IdentifierResolveScope;
 
@@ -272,6 +273,11 @@ bool isRestrictedForRowPolicySubquery(const Context & context);
 
 /// `_row_policy` if `isRestrictedForRowPolicySubquery`, otherwise empty: the scalars of a row policy are not shared with the query.
 String scalarSubqueryKeySuffix(const Context & context);
+
+/// False only if the row policy `filter_expression` over a table with `columns` cannot read a table: no subquery, no `IN` with a
+/// set that is not written in the expression, no unknown function (a SQL UDF, an executable UDF or a table function), in the
+/// expression or in an `ALIAS` column. The result is a superset of the policies whose evaluation reads a table.
+bool rowPolicyMayReadTables(const ASTPtr & filter_expression, const ColumnsDescription & columns);
 
 /** Build query to read specified columns from table expression.
   * Specified mutable context will be used as query context.

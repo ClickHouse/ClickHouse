@@ -1908,7 +1908,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 current_streams);
 
             child.plan.addInterpreterContext(modified_context);
-            if (row_policy_data_opt)
+            if (row_policy_data_opt && row_policy_data_opt->getRowPolicyContext())
                 child.plan.addInterpreterContext(row_policy_data_opt->getRowPolicyContext());
 
             /// Bucket numbers depend on the aggregation key types, and the merging step merges the children's buckets as they are.
@@ -2825,11 +2825,12 @@ ReadFromMerge::RowPolicyData::RowPolicyData(RowPolicyFilterPtr row_policy_filter
     /// Leave the predicate's `IN (subquery)` sets unbuilt and keep them: `addFilterTransform` plants
     /// the step that builds them, and until then an unbuilt set is what lets the index analysis of
     /// `addStorageFilter` build it as an ordered set and prune granules.
-    row_policy_context = createRowPolicyContext(local_context);
+    if (rowPolicyMayReadTables(expr, storage_columns))
+        row_policy_context = createRowPolicyContext(local_context);
     actions_dag = analyzeExpressionToActionsDAG(
         expr,
         needed_columns,
-        row_policy_context,
+        row_policy_context ? row_policy_context : local_context,
         /* add_aliases */ false,
         /* project_result */ true,
         /* build_subquery_sets */ false,

@@ -2,6 +2,7 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/RowPolicyDefs.h>
+#include <Analyzer/Utils.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -82,11 +83,13 @@ void StorageFromMergeTreeProjection::read(
         {
             /// resolve against the projection's own columns; anything it can't provide throws below
             /// a row policy is a stored definition: read table names in it as written
-            auto row_policy_context = query_info.planner_context->getRowPolicyContext();
+            ContextPtr row_policy_context;
+            if (rowPolicyMayReadTables(row_policy_filter->expression, parent_metadata->getColumns()))
+                row_policy_context = query_info.planner_context->getRowPolicyContext();
             auto filter_query_tree = buildFilterQueryTree(
                 row_policy_filter->expression->clone(),
                 query_info.table_expression,
-                row_policy_context,
+                row_policy_context ? row_policy_context : query_info.planner_context->getQueryContext(),
                 query_info.planner_context->isViewSourceInSubqueries(),
                 /*check_access_rights=*/ false,
                 /*allow_compound_table_identifier_qualification=*/ false);
