@@ -1313,14 +1313,23 @@ void ASTCreateQuery::resetUUIDs()
 
 void ASTCreateQuery::resetColumnUUIDs() const
 {
-    if (columns_list && columns_list->columns)
+    auto reset_columns = [](const ASTColumns * columns_ast)
     {
-        for (auto & ast : columns_list->columns->children)
+        if (!columns_ast || !columns_ast->columns)
+            return;
+
+        for (auto & ast : columns_ast->columns->children)
         {
             auto & col_decl = ast->as<ASTColumnDeclaration &>();
             col_decl.resetUUID();
         }
-    }
+    };
+
+    reset_columns(columns_list);
+    if (targets)
+        for (const auto & target : targets->targets)
+            if (target.inner_columns)
+                reset_columns(target.inner_columns->as<const ASTColumns>());
 }
 
 void ASTCreateQuery::generateColumnRandomUUIDs() const

@@ -2970,65 +2970,79 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
     /// does not have it; the hosts may well support UUIDs, so it is not treated as a database without them.
     const bool database_supports_uuids = !target_database || target_database->getUUID() != UUIDHelpers::Nil;
 
+    auto for_each_column_declaration_list = [&](auto && func)
+    {
+        if (create.columns_list && create.columns_list->columns)
+            func(create.columns_list->columns->children);
+        if (create.targets)
+            for (const auto & target : create.targets->targets)
+                if (target.inner_columns)
+                    if (const auto * inner_columns = target.inner_columns->as<const ASTColumns>(); inner_columns && inner_columns->columns)
+                        func(inner_columns->columns->children);
+    };
+
     /// A user-written `COLUMN_UUID` is accepted only while the feature is enabled. A stored definition keeps
     /// the UUIDs it carries: metadata read back from disk, a DDL replay and a backup stay loadable after the
     /// server is restarted with the setting disabled. `ATTACH ... FROM '<path>'` supplies a fresh declaration
-    /// for data whose directory does not encode identities, so it is validated like `CREATE`.
-    if (!create.isTemporary() && create.columns_list && create.columns_list->columns
-        && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal()
-        && !enable_column_uuids)
-    {
-        for (const auto & child : create.columns_list->columns->children)
-        {
-            const auto & column = child->as<const ASTColumnDeclaration &>();
-            if (column.hasUUID())
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
-                    "cannot specify `COLUMN_UUID` for column {}",
-                    backQuote(column.name));
-        }
-    }
-
-    /// An explicit nil `COLUMN_UUID` is not the same as an absent clause: reject it rather than
-    /// silently treating it as a request to generate a fresh identity.
-    if (!create.isTemporary() && create.columns_list && create.columns_list->columns
-        && isFreshDefinition(mode) && !is_restore_from_backup
+    /// for data whose directory does not encode identities, so it is validated like `CREATE`. The inner
+    /// tables of a TimeSeries table are checked here as well, before any of them is created.
+    if (!create.isTemporary() && isFreshDefinition(mode) && !is_restore_from_backup
         && !getContext()->isDDLOrOnClusterInternal())
     {
-        for (const auto & child : create.columns_list->columns->children)
+        if (!enable_column_uuids)
         {
-            const auto & column = child->as<const ASTColumnDeclaration &>();
-            if (column.hasUUID() && column.getUUID() == UUIDHelpers::Nil)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "COLUMN_UUID cannot be the nil UUID for column {}",
-                    backQuote(column.name));
+            for_each_column_declaration_list([&](const ASTs & declarations)
+            {
+                for (const auto & child : declarations)
+                {
+                    const auto & column = child->as<const ASTColumnDeclaration &>();
+                    if (column.hasUUID())
+                        throw Exception(
+                            ErrorCodes::BAD_ARGUMENTS,
+                            "Column UUIDs are disabled on this server by the `enable_uuids_for_columns` setting, "
+                            "cannot specify `COLUMN_UUID` for column {}",
+                            backQuote(column.name));
+                }
+            });
         }
-    }
 
-    /// A UUID identifies one column, so a table cannot give the same `COLUMN_UUID` to two of its columns.
-    /// Checked on the declarations the user wrote only: stored metadata and backups stay loadable even if
-    /// they carry a duplicate. A `Nested` declaration's UUID counts as well, before its elements are flattened.
-    if (!create.isTemporary() && create.columns_list && create.columns_list->columns
-        && isFreshDefinition(mode) && !is_restore_from_backup
-        && !getContext()->isDDLOrOnClusterInternal())
-    {
-        std::map<UUID, String> columns_by_uuid;
-        for (const auto & child : create.columns_list->columns->children)
+        /// An explicit nil `COLUMN_UUID` is not the same as an absent clause: reject it rather than
+        /// silently treating it as a request to generate a fresh identity.
+        for_each_column_declaration_list([&](const ASTs & declarations)
         {
-            const auto & column = child->as<const ASTColumnDeclaration &>();
-            const UUID column_uuid = column.getUUID();
-            if (column_uuid == UUIDHelpers::Nil)
-                continue;
+            for (const auto & child : declarations)
+            {
+                const auto & column = child->as<const ASTColumnDeclaration &>();
+                if (column.hasUUID() && column.getUUID() == UUIDHelpers::Nil)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "COLUMN_UUID cannot be the nil UUID for column {}",
+                        backQuote(column.name));
+            }
+        });
 
-            if (auto [it, inserted] = columns_by_uuid.try_emplace(column_uuid, column.name); !inserted)
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
-                    toString(column_uuid), backQuote(it->second), backQuote(column.name));
-        }
+        /// A UUID identifies one column, so a table cannot give the same `COLUMN_UUID` to two of its
+        /// columns. Each declaration list is a separate table (`columns_list` the outer table, each
+        /// TimeSeries target's `INNER COLUMNS` its own inner table). Checked on the declarations the
+        /// user wrote only: stored metadata and backups stay loadable even if they carry a duplicate.
+        /// A `Nested` declaration's UUID counts as well, before its elements are flattened.
+        for_each_column_declaration_list([&](const ASTs & declarations)
+        {
+            std::map<UUID, String> columns_by_uuid;
+            for (const auto & child : declarations)
+            {
+                const auto & column = child->as<const ASTColumnDeclaration &>();
+                const UUID column_uuid = column.getUUID();
+                if (column_uuid == UUIDHelpers::Nil)
+                    continue;
+
+                if (auto [it, inserted] = columns_by_uuid.try_emplace(column_uuid, column.name); !inserted)
+                    throw Exception(
+                        ErrorCodes::BAD_ARGUMENTS,
+                        "Column UUID {} is used by both columns {} and {}: a column UUID has to be unique inside a table",
+                        toString(column_uuid), backQuote(it->second), backQuote(column.name));
+            }
+        });
     }
 
     /// A host that merely dispatches an `ON CLUSTER` statement does not own the table: its own database
@@ -3491,9 +3505,10 @@ void InterpreterCreateQuery::publishColumnUUIDs(IStorage & storage, const Column
 }
 
 void InterpreterCreateQuery::applyColumnUUIDPolicyToInferredColumns(
-    IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids) const
+    IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids,
+    bool deterministic_uuids) const
 {
-    if (!generate_column_uuids && !reset_column_uuids)
+    if (!generate_column_uuids && !reset_column_uuids && !deterministic_uuids)
         return;
 
     auto metadata = storage.getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
@@ -3502,9 +3517,14 @@ void InterpreterCreateQuery::applyColumnUUIDPolicyToInferredColumns(
     Names columns_to_update;
     for (const auto & column : columns)
     {
-        if (generate_column_uuids && columns.getUUID(column.name) == UUIDHelpers::Nil)
+        if (reset_column_uuids)
+        {
+            if (columns.getUUID(column.name) != UUIDHelpers::Nil)
+                columns_to_update.push_back(column.name);
+        }
+        else if (deterministic_uuids)
             columns_to_update.push_back(column.name);
-        else if (reset_column_uuids && columns.getUUID(column.name) != UUIDHelpers::Nil)
+        else if (generate_column_uuids && columns.getUUID(column.name) == UUIDHelpers::Nil)
             columns_to_update.push_back(column.name);
     }
 
@@ -3512,7 +3532,14 @@ void InterpreterCreateQuery::applyColumnUUIDPolicyToInferredColumns(
         return;
 
     for (const auto & name : columns_to_update)
-        columns.setUUID(name, generate_column_uuids ? UUIDHelpers::generateV4() : UUIDHelpers::Nil);
+    {
+        if (reset_column_uuids)
+            columns.setUUID(name, UUIDHelpers::Nil);
+        else if (deterministic_uuids)
+            columns.setUUID(name, UUIDHelpers::makeUUIDv4FromHash(toString(create.uuid) + "." + name));
+        else
+            columns.setUUID(name, UUIDHelpers::generateV4());
+    }
 
     StorageInMemoryMetadata updated_metadata = *metadata;
     updated_metadata.setColumns(columns);
@@ -3812,8 +3839,21 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
 
             /// The engine may infer the columns while it is constructed (`File`, `URL`, `Distributed`) or copy
             /// them from another table (`Merge`), so the column UUID policy has to cover the inferred list too.
+            /// For a freshly created table, inferred identities are derived from the shared table UUID and column
+            /// name instead of keeping identities copied from a local source schema: every host of an
+            /// `ON CLUSTER` statement then gets the same UUID for the logical table's column.
             if (properties.columns.empty() && !create.is_dictionary && res->getName() != "Alias")
-                applyColumnUUIDPolicyToInferredColumns(*res, create_query, generate_column_uuids, reset_column_uuids);
+            {
+                const bool deterministic_inferred_uuids
+                    = !create.isTemporary()
+                    && !reset_column_uuids
+                    && create.uuid != UUIDHelpers::Nil
+                    && (mode == LoadingStrictnessLevel::CREATE || mode == LoadingStrictnessLevel::SECONDARY_CREATE)
+                    && !is_restore_from_backup
+                    && getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns];
+                applyColumnUUIDPolicyToInferredColumns(
+                    *res, create_query, generate_column_uuids, reset_column_uuids, deterministic_inferred_uuids);
+            }
 
             /// Add any inferred engine args if needed. For example, data format for engines File/S3/URL/etc
             if (auto * engine_args = getEngineArgsFromCreateQuery(create_query))

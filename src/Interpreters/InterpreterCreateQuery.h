@@ -193,7 +193,9 @@ private:
     /// The engine may infer its columns while it is constructed (`File`, `URL`, `Distributed`) or copy them
     /// from another table (`Merge`), so a new table's column UUID policy is applied to the final list here,
     /// and the stored definition (the create query) is updated to match.
-    void applyColumnUUIDPolicyToInferredColumns(IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids) const;
+    void applyColumnUUIDPolicyToInferredColumns(
+        IStorage & storage, ASTCreateQuery & create, bool generate_column_uuids, bool reset_column_uuids,
+        bool deterministic_uuids = false) const;
     BlockIO doCreateOrReplaceTemporaryTable(ASTCreateQuery & create, const InterpreterCreateQuery::TableProperties & properties, LoadingStrictnessLevel mode);
 #if CLICKHOUSE_CLOUD
     /// Converts the "*MergeTree" table engine to "Replicated*MergeTree" or "Shared*MergeTree" if the corresponding settings are enabled.
