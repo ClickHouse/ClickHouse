@@ -537,8 +537,8 @@ private:
             }
         }
 
-        Int64 min;
-        Int64 max;
+        Int64 min = 0;
+        Int64 max = 0;
         findMinMax(block.encoded_floats, block.is_exception, float_count, min, max);
 
         block.frame_of_reference = min;
@@ -778,8 +778,8 @@ private:
             = tryEncodeValuesFast(reinterpret_cast<const char *>(source), float_count, params, encoded, is_exception);
         chassert(is_exact);
 
-        Int64 min;
-        Int64 max;
+        Int64 min = 0;
+        Int64 max = 0;
         const UInt32 exception_count = findMinMax(encoded, is_exception, float_count, min, max);
 
         const UInt8 bits = calculateEncodeBits(min, max);
@@ -858,9 +858,8 @@ private:
 MULTITARGET_FUNCTION_X86_V4(
     MULTITARGET_FUNCTION_HEADER(template <FLOAT T> void),
     decodeValuesImpl,
-    MULTITARGET_FUNCTION_BODY(
-        (const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest) /// NOLINT
-        {
+    MULTITARGET_FUNCTION_BODY( /// NOLINT
+        (const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest) {
             for (size_t i = 0; i < float_count; ++i, dest += sizeof(T))
                 unalignedStoreLittleEndian<T>(dest, ALPFloatUtils::decodeValue<T>(encoded[i], exponent, fraction));
         }))
