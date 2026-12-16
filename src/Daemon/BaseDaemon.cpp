@@ -211,7 +211,18 @@ static std::string createDirectory(const std::string & file)
 }
 
 
-static bool tryCreateDirectories(Poco::Logger * logger, const std::string & path)
+/// `chdir`. On Windows the path is in UTF-8, and `chdir` takes it in the active code page.
+static void changeDirectory(const std::string & path)
+{
+    std::error_code ec;
+    fs::current_path(pathFromString(path), ec);
+    if (ec)
+        throw Poco::Exception("Cannot change directory to " + path);
+}
+
+
+/// Used for the directory of core dumps, which Windows does not have.
+[[maybe_unused]] static bool tryCreateDirectories(Poco::Logger * logger, const std::string & path)
 {
     try
     {
@@ -450,9 +461,7 @@ void BaseDaemon::initialize(Application & self)
     {
         /// With `--daemon`, the process that was started shows what the daemon writes to stderr until the initialization
         /// is done, but stderr may be already redirected to a log file at this point.
-#if !defined(OS_WINDOWS)
         reportErrorToDaemonLauncher(getCurrentExceptionMessage(false));
-#endif
         throw;
     }
 }
@@ -470,9 +479,7 @@ void BaseDaemon::initializeImpl(Application & self)
     {
         /** When creating pid file and looking for config, will search for paths relative to the working path of the program when started.
           */
-        std::string path = pathToGenericString(pathFromString(config().getString("application.path")).replace_filename(""));
-        if (0 != chdir(path.c_str()))
-            throw Poco::Exception("Cannot change directory to " + path);
+        changeDirectory(pathToGenericString(pathFromString(config().getString("application.path")).replace_filename("")));
     }
 
     loadConfiguration();
@@ -595,9 +602,7 @@ void BaseDaemon::initializeImpl(Application & self)
             throw Poco::OpenFileException("File " + stderr_path + " (logger.stderr) is not writable");
 
         /// With `--daemon`, to show an error in the rest of the initialization to the user.
-#if !defined(OS_WINDOWS)
         preserveStderrForDaemonLauncher();
-#endif
 
         /// musl defines `stderr` and `stdout` as recursive macros `(stderr)` / `(stdout)`,
         /// which trigger `-Wdisabled-macro-expansion` when used as function arguments.
@@ -625,15 +630,17 @@ void BaseDaemon::initializeImpl(Application & self)
     if (!log_path.empty())
     {
         std::string path = createDirectory(log_path);
-        if (is_daemon
-            && chdir(path.c_str()) != 0)
-            throw Poco::Exception("Cannot change directory to " + path);
+        if (is_daemon)
+            changeDirectory(path);
     }
-    else
+    else if (is_daemon)
     {
-        if (is_daemon
-            && chdir("/tmp") != 0)
-            throw Poco::Exception("Cannot change directory to /tmp");
+#if defined(OS_WINDOWS)
+        /// There is no `/tmp` there: the directory for temporary files is per user.
+        changeDirectory(pathToGenericString(fs::temp_directory_path()));
+#else
+        changeDirectory("/tmp");
+#endif
     }
 
     /// sensitive data masking rules are not used here
@@ -651,6 +658,9 @@ void BaseDaemon::initializeImpl(Application & self)
     else if (config().has("pid"))
         pid_file.emplace(config().getString("pid"), StatusFile::write_pid);
 
+#if !defined(OS_WINDOWS)
+    /// Windows writes no core dump into the working directory: what it has instead are the minidumps of
+    /// Windows Error Reporting, and their directory is a setting of the system.
     if (is_daemon)
     {
         /** Change working directory to the directory to write core dumps.
@@ -672,6 +682,7 @@ void BaseDaemon::initializeImpl(Application & self)
         if (0 != chdir(core_path.c_str()))
             throw Poco::Exception("Cannot change directory to " + core_path);
     }
+#endif
 
     initializeTerminationAndSignalProcessing();
     logRevision();
@@ -684,9 +695,7 @@ void BaseDaemon::initializeImpl(Application & self)
     /// With `--daemon`, the process that was started waits until here, and shows what the daemon writes to stdout and
     /// stderr until then, so that an error in the configuration, or a log or pid file that cannot be opened, is seen.
     /// After that, the errors go to the logs.
-#if !defined(OS_WINDOWS)
     detachFromDaemonLauncher(true);
-#endif
 }
 
 

@@ -163,6 +163,54 @@ Not built for Windows, and why:
 | Keeper, the JIT, the DWARF parser, `libfiu`, `liburing`, `numactl`, Rust | Server-side, Linux-specific, or no Windows target in the CI image. See `cmake/target.cmake`. |
 | `Poco::Net::NetworkInterface`, `MulticastSocket` | Upstream's Windows implementation needs members our Poco fork removed along with the rest of its Windows support. Nothing in ClickHouse uses either. |
 
+## The server {#the-server}
+
+`clickhouse.exe server` is a console program. Without `--daemon` it runs in the foreground
+until it is asked to terminate. Windows has no signals to ask a process with, so `BaseDaemon`
+takes the request from what there is instead: Ctrl+C and Ctrl+Break, the console being closed,
+and `raise(SIGTERM)` of the C runtime, which is what `SYSTEM SHUTDOWN` does. The first request
+shuts the server down the way `SIGTERM` does on Linux, and the second one exits at once. After
+the console is closed Windows terminates the process in a few seconds whatever it does, so a
+server with a long shutdown has to be stopped with `SYSTEM SHUTDOWN` or Ctrl+C.
+
+A logoff of the user and a shutdown of the system are not among the requests. Windows reports
+them to a console program as events of the console too, but not to one that has loaded
+`user32.dll`, which `clickhouse.exe` has: such a program is expected to have a window and to
+handle `WM_QUERYENDSESSION` in it. So a logoff or a shutdown ends the server the way it ends
+any program, without a shutdown of its own, and the server recovers at the next start as it
+does after a loss of power. Stop it before that.
+
+With `--daemon` the server runs in the background:
+
+```powershell
+.\clickhouse.exe server --daemon --config-file=C:\clickhouse\config.xml --pid-file=C:\clickhouse\clickhouse.pid
+```
+
+Windows has no `fork`, so the process that was started (the launcher) starts the same program
+with the same command line again, and that second process is the daemon. The rest is what
+`--daemon` does on Linux, with the counterparts that Windows has:
+
+- The daemon starts in the console of the launcher, and with its standard output and error.
+  So an error at startup, such as a broken configuration or a log file that can't be opened,
+  is shown where the command was typed. The launcher waits until the daemon has initialized,
+  that is, has loaded the configuration, opened the logs and written the pid file, and exits
+  with 0. If the daemon exits before that, the launcher exits with its code.
+- Then the daemon detaches from the console (`FreeConsole`), which is what `setsid` does on
+  Linux: the console can be closed, and its Ctrl+C is not for the daemon. The standard output
+  and error are attached to `NUL`, unless they are files. With a log file in the
+  configuration, they are the files `stdout.log` and `stderr.log` next to it, as on Linux.
+- The daemon doesn't keep the directory where it was started. The relative paths of the
+  configuration are resolved against that directory, and the working directory becomes the
+  root of the drive.
+- The daemon inherits no handles of the launcher but the standard ones. If the launcher is in
+  a job that allows a process to leave it, the daemon is started outside of the job: a job is
+  how a process is terminated together with the one that has started it, and the first run of
+  the [self-extracting executable](#the-self-extracting-executable) is such a case.
+
+To stop the daemon, run `clickhouse.exe client --query "SYSTEM SHUTDOWN"`, which shuts it
+down the way Ctrl+C does in the foreground. Terminating the process by the id in the pid file
+(`Stop-Process`, `taskkill /F`) is what `kill -9` is on Linux.
+
 ## Remaining work {#remaining-work}
 
 What stands between a binary that links and one that works.
@@ -200,28 +248,13 @@ whose name contains a backslash on an object-storage disk therefore cannot be na
 completed by `clickhouse-disks.exe`. The fix is to do the path handling of `clickhouse-disks`
 in string space, with `std::filesystem` only for the `local` disk.
 
-**The server runs in the foreground only.** `clickhouse.exe server` is an ordinary console
-program: it runs until it is asked to terminate, and there is no `--daemon` option, because
-that one is implemented with `fork`. So is the watchdog, the process that restarts the server
-or reports how it has ended: the server is not run under it, and asking for it with
-`CLICKHOUSE_WATCHDOG_ENABLE=1` is an error.
-
-Windows has no signals to ask a process to terminate with, so `BaseDaemon` takes the request
-from what there is instead: Ctrl+C and Ctrl+Break, the console being closed, and
-`raise(SIGTERM)` of the C runtime, which is what `SYSTEM SHUTDOWN` does. The first request
-shuts the server down the way `SIGTERM` does on Linux, and the second one exits at once. After
-the console is closed Windows terminates the process in a few seconds whatever it does, so a
-server with a long shutdown has to be stopped with `SYSTEM SHUTDOWN` or Ctrl+C.
-
-A logoff of the user and a shutdown of the system are not among the requests. Windows reports
-them to a console program as events of the console too, but not to one that has loaded
-`user32.dll`, which `clickhouse.exe` has: such a program is expected to have a window and to
-handle `WM_QUERYENDSESSION` in it. So a logoff or a shutdown ends the server the way it ends
-any program, without a shutdown of its own, and the server recovers at the next start as it
-does after a loss of power. Stop it before that.
-
+**The server has no watchdog, no fault handler, and it is not a service.** The watchdog, the
+process that restarts the server or reports how it has ended, is implemented with `fork`: the
+server is not run under it, and asking for it with `CLICKHOUSE_WATCHDOG_ENABLE=1` is an error.
 Nothing handles a fault: where the server on Linux writes the stack trace of a crash to its
-log, on Windows the process just ends the way the system ends it.
+log, on Windows the process just ends the way the system ends it. And the daemon of
+`--daemon` (see [The server](#the-server)) is a process of the user who has started it, not a
+Windows service: nothing starts it at boot, and it ends when the user logs off.
 
 **No symlink aliases.** On Linux the install tree offers `clickhouse-client`, `clickhouse-local`
 and the rest as extensionless symlinks to `clickhouse`; next to `clickhouse.exe` such a symlink
@@ -338,7 +371,7 @@ implements that a query does not exercise.
 
 The step also runs `utils/windows-selftest/server.sh`, because the server is the only program
 of the binary that listens: its startup, the accept loops of its protocols and its shutdown
-are checked nowhere else. The script does three things.
+are checked nowhere else. The script does four things.
 
 - It runs `clickhouse.exe server --version`, which has to print the version and to exit. It
   did not before: Poco takes options in the style of Windows (`/version`) on the platforms
@@ -353,6 +386,11 @@ are checked nowhere else. The script does three things.
   the configuration file, with `/` replaced, and a path with a drive and backslashes was still
   an absolute path after that, so the server wrote the preprocessed configuration over the
   configuration file itself.
+- It starts the server with `--daemon` on the same data, with the output of the command in a
+  pipe: the command has to return when the daemon has initialized, and the pipe has to be
+  closed by then, which it is not if the daemon keeps it. After `SYSTEM SHUTDOWN` the daemon
+  has to remove its pid file. Started with a configuration file that doesn't exist, the
+  command has to show the error and to exit with a code other than 0.
 
 What the script does not do is to press Ctrl+C or to close the console: these come from a
 console, and the job runs without one. It runs the clients with `--tcp_keep_alive_timeout 0`,
