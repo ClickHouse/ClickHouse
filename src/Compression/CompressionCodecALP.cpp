@@ -466,6 +466,14 @@ private:
         bool operator==(const EncodingParams &) const = default;
     };
 
+    /// Range of the encoded values that are not exceptions (`min > max` if there a and the number of exceptions
+    struct EncodedRange
+    {
+        Int64 min;
+        Int64 max;
+        UInt32 exception_count;
+    };
+
     struct BlockState
     {
         EncodingParams params;
@@ -567,12 +575,10 @@ private:
             }
         }
 
-        Int64 min = 0;
-        Int64 max = 0;
-        findMinMax(block.encoded_floats, block.is_exception, float_count, min, max);
+        const EncodedRange range = findMinMax(block.encoded_floats, block.is_exception, float_count);
 
-        block.frame_of_reference = min;
-        block.bits = calculateEncodeBits(min, max);
+        block.frame_of_reference = range.min;
+        block.bits = calculateEncodeBits(range.min, range.max);
         block.bitpacked_bytes = Compression::FFOR::calculateBitpackedBytes<ALP_BLOCK_MAX_FLOAT_COUNT>(block.bits);
 
         std::fill(block.is_exception + float_count, block.is_exception + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
@@ -783,14 +789,12 @@ private:
         return !is_out_of_range;
     }
 
-    /// Min and max of the encoded values that are not exceptions. Returns the number of exceptions.
     template <typename Flag>
-    static ALWAYS_INLINE UInt32
-    findMinMax(const Int64 * encoded, const Flag * is_exception, const UInt32 float_count, Int64 & min, Int64 & max)
+    static ALWAYS_INLINE EncodedRange findMinMax(const Int64 * encoded, const Flag * is_exception, const UInt32 float_count)
     {
         /// An exception is replaced with the identity of min/max, so that the loop has no branches
-        min = std::numeric_limits<Int64>::max();
-        max = std::numeric_limits<Int64>::min();
+        Int64 min = std::numeric_limits<Int64>::max();
+        Int64 max = std::numeric_limits<Int64>::min();
         UInt32 exception_count = 0;
         for (UInt32 i = 0; i < float_count; ++i)
         {
@@ -799,15 +803,14 @@ private:
             exception_count += is_exception[i] != 0;
         }
 
-        return exception_count;
+        return {min, max, exception_count};
     }
 
     /**
      * The same range as `findEncodedRangeImpl`, without `Float64` <-> `Int64` conversions and branches.
      * Exact only if |v * 10^e * 10^-f| < 2^51 for every value that is not NaN.
      */
-    static UInt32
-    findEncodedRangeFast(const T * const source, const UInt32 float_count, const EncodingParams & params, Int64 & min, Int64 & max)
+    static EncodedRange findEncodedRangeFast(const T * const source, const UInt32 float_count, const EncodingParams & params)
     {
         chassert(float_count <= ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS);
 
@@ -817,33 +820,26 @@ private:
             = tryEncodeValuesFast(reinterpret_cast<const char *>(source), float_count, params, encoded, is_exception);
         chassert(is_exact);
 
-        return findMinMax(encoded, is_exception, float_count, min, max);
+        return findMinMax(encoded, is_exception, float_count);
     }
 
-    /// Writes the smallest and the largest encoded value that is not an exception to `min` and `max`. Returns the number of exceptions.
-    static ALWAYS_INLINE UInt32 findEncodedRange(
-        const T * const source,
-        const UInt32 float_count,
-        const Float64 max_magnitude,
-        const EncodingParams & params,
-        Int64 & min,
-        Int64 & max)
+    static ALWAYS_INLINE EncodedRange
+    findEncodedRange(const T * const source, const UInt32 float_count, const Float64 max_magnitude, const EncodingParams & params)
     {
 #if USE_X86_64_MULTITARGET_CODE
         /// Faster than the bit trick below and exact for any values
         if (isArchSupported(TargetArch::x86_64_v4))
-            return findEncodedRangeImpl_x86_64_v4(source, float_count, params, min, max);
+            return findEncodedRangeImpl_x86_64_v4(source, float_count, params);
 #endif
 
         const Float64 max_scaled = max_magnitude * ALPFloatUtils::EXPONENTS[params.exponent] * ALPFloatUtils::FRACTIONS[params.fraction];
         if (max_scaled < ALPFloatUtils::FAST_ENCODE_LIMIT)
-            return findEncodedRangeFast(source, float_count, params, min, max);
+            return findEncodedRangeFast(source, float_count, params);
 
-        return findEncodedRangeImpl(source, float_count, params, min, max);
+        return findEncodedRangeImpl(source, float_count, params);
     }
 
-    static UInt32 findEncodedRangeImpl(
-        const T * const source, const UInt32 float_count, const EncodingParams & params, Int64 & range_min, Int64 & range_max)
+    static EncodedRange findEncodedRangeImpl(const T * const source, const UInt32 float_count, const EncodingParams & params)
     {
         Int64 min = std::numeric_limits<Int64>::max();
         Int64 max = std::numeric_limits<Int64>::min();
@@ -864,17 +860,15 @@ private:
                 ++exception_count;
         }
 
-        range_min = min;
-        range_max = max;
-        return exception_count;
+        return {min, max, exception_count};
     }
 
 #if USE_X86_64_MULTITARGET_CODE
     /// `Float64` <-> `Int64` conversions don't vectorise on AVX2, so the loop is also compiled for AVX-512.
-    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static UInt32 findEncodedRangeImpl_x86_64_v4(
-        const T * const source, const UInt32 float_count, const EncodingParams & params, Int64 & min, Int64 & max)
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static EncodedRange
+    findEncodedRangeImpl_x86_64_v4(const T * const source, const UInt32 float_count, const EncodingParams & params)
     {
-        [[clang::always_inline]] return findEncodedRangeImpl(source, float_count, params, min, max);
+        [[clang::always_inline]] return findEncodedRangeImpl(source, float_count, params);
     }
 #endif
 
@@ -895,25 +889,22 @@ private:
         const UInt32 half_count = float_count / 2;
         const UInt32 head_count = size_limit <= half_count * EXCEPTION_BITS ? half_count : float_count;
 
-        Int64 min = 0;
-        Int64 max = 0;
-        UInt32 exception_count = findEncodedRange(source, head_count, max_magnitude, params, min, max);
+        EncodedRange range = findEncodedRange(source, head_count, max_magnitude, params);
 
         if (head_count < float_count)
         {
             /// No bits until a value encodes, not the 64 bits of `calculateEncodeBits`
-            const UInt8 bits_lower_bound = min <= max ? calculateEncodeBits(min, max) : 0;
-            if (float_count * bits_lower_bound + exception_count * EXCEPTION_BITS >= size_limit)
+            const UInt8 bits_lower_bound = range.min <= range.max ? calculateEncodeBits(range.min, range.max) : 0;
+            if (float_count * bits_lower_bound + range.exception_count * EXCEPTION_BITS >= size_limit)
                 return size_limit;
 
-            Int64 tail_min = 0;
-            Int64 tail_max = 0;
-            exception_count += findEncodedRange(source + head_count, float_count - head_count, max_magnitude, params, tail_min, tail_max);
-            min = std::min(min, tail_min);
-            max = std::max(max, tail_max);
+            const EncodedRange tail = findEncodedRange(source + head_count, float_count - head_count, max_magnitude, params);
+            range.min = std::min(range.min, tail.min);
+            range.max = std::max(range.max, tail.max);
+            range.exception_count += tail.exception_count;
         }
 
-        return float_count * calculateEncodeBits(min, max) + exception_count * EXCEPTION_BITS;
+        return float_count * calculateEncodeBits(range.min, range.max) + range.exception_count * EXCEPTION_BITS;
     }
 
     NO_SANITIZE_UNSIGNED_OVERFLOW
