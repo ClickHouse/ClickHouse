@@ -13023,7 +13023,7 @@ void StorageReplicatedMergeTree::backupData(
         }
     };
 
-    backup_entries_collector.addPostTask(post_collecting_task);
+    backup_entries_collector.addPostTask(std::move(post_collecting_task));
 }
 
 void StorageReplicatedMergeTree::restoreDataFromBackup(RestorerFromBackup & restorer, const String & data_path_in_backup, const std::optional<ASTs> & partitions)
