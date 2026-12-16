@@ -65,6 +65,10 @@ void BackupCoordinationFileInfos::prepare() const
     if (prepared)
         return;
 
+    /// After a failure `prepare` runs again: the cleanup of the backup lists the files to remove through it
+    /// (see `BackupImpl::tryRemoveAllFiles`). So it starts from scratch, and every field of the infos it sets is set again.
+    file_infos_for_all_hosts.clear();
+
     /// Make a list of all file infos from all hosts.
     size_t total_num_infos = 0;
     for (const auto & [_, infos] : file_infos)
@@ -130,6 +134,10 @@ void BackupCoordinationFileInfos::prepare() const
             size_of_entries += reference.size;
             return true;
         };
+
+        /// `try_resolve_reference` appends to the copies of the target, so the copies left by a failed `prepare` are removed first.
+        for (auto * info : file_infos_for_all_hosts)
+            info->data_file_copies.clear();
 
         /// For plain backup all file infos are stored as is, without checking for duplicates or skipping empty files.
         for (size_t i = 0; i != file_infos_for_all_hosts.size(); ++i)
