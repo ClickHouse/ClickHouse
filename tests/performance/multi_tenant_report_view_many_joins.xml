@@ -1,4 +1,4 @@
-<test>
+<test iceberg="0">
     <!--
         A reporting view over a multi-tenant schema, the way BI tools generate them: 30 joins at the top level and
         57 joins in the query plan after the nested view and the subqueries are inlined.
