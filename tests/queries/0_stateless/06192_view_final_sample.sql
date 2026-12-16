@@ -102,13 +102,25 @@ SELECT count() FROM v_s_cte SAMPLE 1/2; -- { serverError SAMPLING_NOT_SUPPORTED 
 CREATE VIEW v_s_intersect AS SELECT id FROM t_s INTERSECT SELECT id FROM t_s2;
 SELECT count() FROM v_s_intersect SAMPLE 1/2; -- { serverError SAMPLING_NOT_SUPPORTED }
 
-SELECT 'SAMPLE on a sealed view';
+SELECT 'SAMPLE on a DEFINER or NONE view';
 CREATE VIEW v_s_none SQL SECURITY NONE AS SELECT count() AS c FROM t_s;
 SELECT * FROM v_s_none SAMPLE 1/2; -- { serverError SAMPLING_NOT_SUPPORTED }
+CREATE VIEW v_s_none_proj SQL SECURITY NONE AS SELECT id FROM t_s;
+SELECT count() FROM v_s_none_proj;
+SELECT count() FROM v_s_none_proj SAMPLE 1/2; -- { serverError SAMPLING_NOT_SUPPORTED }
+DROP USER IF EXISTS {CLICKHOUSE_DATABASE:Identifier};
+CREATE USER {CLICKHOUSE_DATABASE:Identifier};
+CREATE VIEW v_s_definer DEFINER = CURRENT_USER SQL SECURITY DEFINER AS SELECT id FROM t_s;
+GRANT SELECT ON v_s_definer TO {CLICKHOUSE_DATABASE:Identifier};
+SELECT (SELECT (count(), sum(id)) FROM v_s_definer SAMPLE 1/2) = (SELECT (count(), sum(id)) FROM t_s SAMPLE 1/2);
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT count() FROM v_s_definer;
+EXECUTE AS {CLICKHOUSE_DATABASE:Identifier} SELECT count() FROM v_s_definer SAMPLE 1/2; -- { serverError SAMPLING_NOT_SUPPORTED }
 CREATE VIEW v_s_invoker SQL SECURITY INVOKER AS SELECT count() AS c FROM t_s;
 SELECT c = (SELECT count() FROM t_s SAMPLE 1/2) FROM v_s_invoker SAMPLE 1/2;
 
 DROP VIEW v_s_invoker;
+DROP VIEW v_s_definer;
+DROP VIEW v_s_none_proj;
 DROP VIEW v_s_none;
 DROP VIEW v_s_intersect;
 DROP VIEW v_s_cte;
@@ -135,3 +147,4 @@ DROP TABLE t_mt;
 DROP TABLE t_mem;
 DROP TABLE t_rmt2;
 DROP TABLE t_rmt;
+DROP USER {CLICKHOUSE_DATABASE:Identifier};

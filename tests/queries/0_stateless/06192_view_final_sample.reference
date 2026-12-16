@@ -37,5 +37,8 @@ SAMPLE nested view
 SAMPLE view over remote
 1
 SAMPLE refused
-SAMPLE on a sealed view
+SAMPLE on a DEFINER or NONE view
+10000
+1
+10000
 1

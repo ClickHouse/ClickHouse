@@ -1013,10 +1013,13 @@ void StorageView::readImpl(
     const auto & metadata = *storage_snapshot->metadata;
     if (auto sample_size = query_info.getSampleSizeRatio())
     {
-        if (isSealed(metadata, context) && !isReadByDefiner(metadata, context))
+        /// The query of a `DEFINER` or `NONE` view runs with other privileges than the reader's, and its sample
+        /// would tell the reader the values of the sampling key, which the view may not show.
+        if ((metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE)
+            && !isReadByDefiner(metadata, context))
             throw Exception(
                 ErrorCodes::SAMPLING_NOT_SUPPORTED,
-                "Storage {} doesn't support sampling: the view runs with other privileges and hides rows",
+                "Storage {} doesn't support sampling: the query of the view runs with the privileges of another user",
                 getStorageID().getFullNameNotQuoted());
 
         /// The query of the metadata is shared by all reads of the view.
