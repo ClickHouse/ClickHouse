@@ -138,9 +138,8 @@ protected:
     };
     virtual ProxyClusters getProxyClusters() const { return {cluster, remote_only_cluster}; }
 
-    /// Whether the proxy tables forward the initial user and its current roles to the shards, like the `cluster` table function,
-    /// instead of replacing them with the user of the shard address, like the `remote` table function.
-    virtual bool isClusterProxy() const { return false; }
+    /// The `Cluster` engine has no user of its own, so it keeps the real user.
+    virtual bool hasOwnCredentials() const { return true; }
 
     /// Build a `Distributed` storage that forwards to `remote_database.table_name` on the remote
     /// server, inferring the column structure from it. Returns `nullptr` if the table genuinely
