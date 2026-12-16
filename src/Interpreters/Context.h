@@ -357,10 +357,11 @@ class SystemAllocatedMemoryHolder;
 using SystemAllocatedMemoryHolderPtr = std::shared_ptr<SystemAllocatedMemoryHolder>;
 
 class QueryMetadataCache;
-class IQuerySnapshotParticipant;
-using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 using QueryMetadataCachePtr = std::shared_ptr<QueryMetadataCache>;
 using QueryMetadataCacheWeakPtr = std::weak_ptr<QueryMetadataCache>;
+
+class IQuerySnapshotParticipant;
+using QuerySnapshotParticipantPtr = std::shared_ptr<IQuerySnapshotParticipant>;
 
 using DatabasePtr = std::shared_ptr<IDatabase>;
 using DatabaseAndTable = std::pair<DatabasePtr, StoragePtr>;
