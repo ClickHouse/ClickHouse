@@ -1274,8 +1274,7 @@ public:
     /// Throws if a table or column TTL rule has a part with the name of a stored column, so that evaluating it would use
     /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
     /// it does not have already is refused.
-    static void
-    checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
+    static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
 
     /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
     /// which has full access, and are executed in the background. Builds them again with a copy of the query context,
@@ -1319,8 +1318,7 @@ public:
     virtual std::optional<SettingsChanges> getRuntimeSettingsOverrides() const { return {}; }
 
     /// Checks that the settings can change from `current_changes` to `new_changes`, both full lists of the changed settings.
-    void checkSettingsChange(
-        SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
+    void checkSettingsChange(SettingsChanges current_changes, SettingsChanges new_changes, ContextPtr local_context, bool disk_setting_changed) const;
 
     /// Adds the implicit statistics that the settings of `new_metadata` declare to its columns.
     /// Returns whether these settings differ from `old_settings`.
@@ -2198,8 +2196,7 @@ protected:
     /// The `allow_nullable_key` value that `checkProperties` gets on this table's own paths.
     bool allowNullableKey() const { return allow_nullable_key; }
 
-    void
-    checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
+    void checkColumnFilenamesForCollision(const ColumnsDescription & columns, const MergeTreeSettings & settings, bool throw_on_error) const;
 
     /// Runs the same metadata validation as `setProperties` but without publishing
     /// `new_metadata`. Lets `alter()` validate against freshly changed settings before
