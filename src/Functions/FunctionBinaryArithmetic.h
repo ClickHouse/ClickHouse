@@ -2671,6 +2671,10 @@ public:
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
+        /// `gcd` and `lcm` throw for a zero value of either argument, so a constant argument does not make them safe.
+        if constexpr (std::string_view(Name::name) == "gcd" || std::string_view(Name::name) == "lcm")
+            return true;
+
         if (interval_function_can_throw)
             return true;
 
@@ -2707,7 +2711,8 @@ public:
 
         /// Look through `LowCardinality` the same way `division_by_nullable` does in the resolver, so that
         /// `canThrowIfKnown` (which relies on this method) agrees with the execution path.
-        return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
+        return ((IsOperation<Op>::int_div || IsOperation<Op>::modulo || IsOperation<Op>::modulo_legacy
+                    || IsOperation<Op>::positive_modulo) && !arguments[1].is_const)
             || (IsOperation<Op>::div_floating
                 && (isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[0].type))
                     || isDecimalOrNullableDecimal(recursiveRemoveLowCardinality(arguments[1].type))));
