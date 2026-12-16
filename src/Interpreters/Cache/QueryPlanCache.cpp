@@ -188,6 +188,10 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
     /// Build the mapped value before charging, so a failed allocation here leaves no accounting behind.
     auto entry_ptr = std::make_shared<QueryPlanCacheEntry>(std::move(entry));
 
+    /// The record of the entry this `set` replaces under the same key, if any. Its charge is released
+    /// only once `Base::set` has overwritten it: if `Base::set` throws first, the prior entry stays
+    /// resident and must keep both its record and its charge.
+    std::optional<EntryWeight> prior_record;
     {
         std::lock_guard lock(per_user_mutex);
 
@@ -196,8 +200,8 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
         /// entry's weight ourselves so `per_user_bytes` and `entry_weights` stay in sync.
         /// This is keyed only by `key` (no entry-identity check) on purpose: `set` is the
         /// authoritative writer of the new state, so whatever record is present for `key`
-        /// is being superseded and its charge must be released regardless of which entry it
-        /// belonged to.
+        /// is being superseded and its charge must be released (after `Base::set`) regardless
+        /// of which entry it belonged to.
         ///
         /// Charge the new entry BEFORE `Base::set`. A newly inserted entry lands in the SLRU
         /// probationary queue and can be evicted synchronously inside `Base::set` (through
@@ -209,14 +213,13 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
         /// or the cache is cleared.
         ///
         /// Both the weight record and the user charge allocate a map node and can throw. Do every
-        /// allocating step first and release the prior entry's accounting only after all of them
-        /// succeeded: until `Base::set` runs, the prior entry is still resident and must keep its
-        /// charge and its record. The record is installed first (overwriting the prior record in
-        /// place, which does not allocate) and the user is charged second; on a failed charge the
-        /// record is restored to its prior value (or erased if there was none), which cannot throw.
-        /// The reverse order would leave a charge with no record to release it.
+        /// allocating step first and release the prior entry's charge only after `Base::set`
+        /// succeeded: until then, the prior entry is still resident and must keep its charge. The
+        /// record is installed first (overwriting the prior record in place, which does not allocate)
+        /// and the user is charged second; on a failed charge the record is restored to its prior
+        /// value (or erased if there was none), which cannot throw. The reverse order would leave a
+        /// charge with no record to release it.
         const EntryWeight new_record{key.user_id, entry_weight, entry_ptr.get()};
-        std::optional<EntryWeight> prior_record;
         auto [record_it, inserted] = entry_weights.try_emplace(key, new_record);
         if (!inserted)
         {
@@ -239,10 +242,6 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
                 throw;
             }
         }
-
-        /// All allocations succeeded: release the superseded entry's charge (never throws).
-        if (prior_record)
-            decrementUserBytes(prior_record->user_id, prior_record->weight);
     }
 
     try
@@ -261,8 +260,19 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
         std::lock_guard lock(per_user_mutex);
         if (auto it = entry_weights.find(key); it != entry_weights.end() && it->second.entry == entry_ptr.get())
         {
+            /// The new entry was never installed, so a prior entry under the same key is still
+            /// resident: give it back its record (its charge was never released).
             decrementUserBytes(it->second.user_id, it->second.weight);
-            entry_weights.erase(it);
+            if (prior_record)
+                it->second = *prior_record;
+            else
+                entry_weights.erase(it);
+        }
+        else if (prior_record)
+        {
+            /// The new entry was installed over the prior one and evicted again before the throw:
+            /// the prior entry is gone, release its charge.
+            decrementUserBytes(prior_record->user_id, prior_record->weight);
         }
         throw;
     }
@@ -275,6 +285,9 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
     /// to normal planning instead of executing the cacheable logical plan with no possible hit.
     /// `admission_mutex` keeps other `set` calls out, so the record can only be ours or gone.
     std::lock_guard lock(per_user_mutex);
+    /// `Base::set` overwrote the prior entry under the same key: release its charge (never throws).
+    if (prior_record)
+        decrementUserBytes(prior_record->user_id, prior_record->weight);
     const auto it = entry_weights.find(key);
     return it != entry_weights.end() && it->second.entry == entry_ptr.get();
 }

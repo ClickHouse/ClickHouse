@@ -135,6 +135,7 @@ QueryPlanStepPtr ReadFromTableStep::clone() const
 {
     auto cloned = std::make_unique<ReadFromTableStep>(getOutputHeader(), table_name, table_expression_modifiers, use_parallel_replicas);
     cloned->setReadsOnlyInjectedColumn(reads_only_injected_column);
+    cloned->setAccessCheckedColumns(access_checked_columns);
     cloned->setReadShape(read_shape);
     if (row_level_filter)
         cloned->setRowLevelFilter(std::make_shared<FilterDAGInfo>(
