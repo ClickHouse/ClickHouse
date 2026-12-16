@@ -14336,7 +14336,8 @@ std::vector<CompressionCodecPtr> MergeTreeData::getPossibleCompressionCodecsForP
     for (const auto & ttl_entry : metadata_snapshot->getRecompressionTTLs())
         codecs.push_back(factory.get(ttl_entry.recompression_codec, {}));
 
-    if (const auto & codec_setting = (*getSettings())[MergeTreeSetting::default_compression_codec].value; !codec_setting.empty())
+    const auto settings = getSettings();
+    if (const auto & codec_setting = (*settings)[MergeTreeSetting::default_compression_codec].value; !codec_setting.empty())
     {
         codecs.push_back(factory.get(codec_setting));
         return codecs;
