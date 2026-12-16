@@ -519,7 +519,10 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
     return nullptr;
 }
 
-ColumnPtr IExecutableFunction::defaultImplementationForNothing(
+/// Inlined into its single caller, `executeWithoutLowCardinalityColumns`, which is instantiated for both the plain and
+/// the profiled execution. With two instantiations of the caller the compiler stopped inlining it, which added
+/// an out-of-line call with its own stack frame to every plain function call (`hasAny` with constant needles on AMD).
+ALWAYS_INLINE ColumnPtr IExecutableFunction::defaultImplementationForNothing(
     const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const
 {
     if (!useDefaultImplementationForNothing())
