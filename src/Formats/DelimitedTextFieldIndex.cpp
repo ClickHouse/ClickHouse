@@ -22,25 +22,25 @@ namespace
 
 struct TextBlock
 {
-    SimdUInt8x16 parts[4];
+    UInt8x16 parts[4];
 
     explicit TextBlock(const char * p)
         : parts{simdLoad16(p), simdLoad16(p + 16), simdLoad16(p + 32), simdLoad16(p + 48)}
     {
     }
 
-    static ALWAYS_INLINE SimdUInt8x16 broadcast(char c)
+    static ALWAYS_INLINE UInt8x16 broadcast(char c)
     {
-        return SimdUInt8x16{} + static_cast<UInt8>(c);
+        return UInt8x16{} + static_cast<uint8_t>(c);
     }
 
     /// The masks are all-ones or all-zeros bytes. Leave one distinct bit in every byte of a half of the vector
     /// and add the bytes up pairwise three times: every half becomes one byte.
-    static ALWAYS_INLINE UInt64 toBitMask(SimdUInt8x16 m0, SimdUInt8x16 m1, SimdUInt8x16 m2, SimdUInt8x16 m3)
+    static ALWAYS_INLINE UInt64 toBitMask(UInt8x16 m0, UInt8x16 m1, UInt8x16 m2, UInt8x16 m3)
     {
-        const SimdUInt8x16 bits = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
-        SimdUInt8x16 sum0 = simdPairwiseAdd(m0 & bits, m1 & bits);
-        SimdUInt8x16 sum1 = simdPairwiseAdd(m2 & bits, m3 & bits);
+        const UInt8x16 bits = {0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80};
+        UInt8x16 sum0 = simdPairwiseAdd(m0 & bits, m1 & bits);
+        UInt8x16 sum1 = simdPairwiseAdd(m2 & bits, m3 & bits);
         sum0 = simdPairwiseAdd(sum0, sum1);
         sum0 = simdPairwiseAdd(sum0, sum0);
         return simdLow64(sum0);
@@ -48,7 +48,7 @@ struct TextBlock
 
     [[nodiscard]] ALWAYS_INLINE UInt64 equal(char c) const
     {
-        const SimdUInt8x16 pattern = broadcast(c);
+        const UInt8x16 pattern = broadcast(c);
         return toBitMask(
             simdEqual(parts[0], pattern), simdEqual(parts[1], pattern), simdEqual(parts[2], pattern), simdEqual(parts[3], pattern));
     }
