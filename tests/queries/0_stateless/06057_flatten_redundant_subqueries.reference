@@ -74,7 +74,7 @@ SELECT __table1.a AS x\nFROM default.t_flatten AS __table1\nWHERE greater(__tabl
 5
 SELECT count() AS `count()`\nFROM default.t_flatten AS __table1\nWHERE in(__table1.a, (\n    SELECT __table1.a AS x\n    FROM default.t_flatten AS __table1\n    WHERE less(__table1.a, 3)\n))
 3
-0	\N
+0	0
 1	1
 2	2
 3	3
