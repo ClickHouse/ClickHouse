@@ -1,5 +1,12 @@
 2020-01-01 22:00:00	22	DateTime(\'UTC\')
-2020-01-01 22:00:00	22	DateTime(\'UTC\')
+1	0
 2020-01-01 22:00:00.123	DateTime64(3, \'UTC\')
+1	0
 true	Bool
+1	0
 ['2020-01-01 22:00:00']	2020-01-01 22:00:00	('2020-01-01 22:00:00',true)
+1	0
+2020-01-01 22:00:00	Variant(DateTime(\'UTC\'), String)
+1	0
+5	AggregateFunction(quantileExact(0.25), UInt64)
+1	0
