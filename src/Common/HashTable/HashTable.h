@@ -1036,13 +1036,30 @@ protected:
         {
             /// compiler assumes that moving a cell can change them, and would reload them for every cell.
             Cell * const cells = buf;
+
+            /// Take the zero key out of the buffer while the elements move, so that a cell with a zero key is empty
+            /// in the loops below, as for any other cell, and put it back after them, like `halveInRobinHoodMode`.
+            alignas(Cell) std::byte zero_key_cell[sizeof(Cell)];
+            bool has_zero_key = false;
+            size_t zero_key_hash = 0;
+            if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            {
+                if (this->zero_key_position != this->no_zero_key)
+                {
+                    zero_key_hash = cells[this->zero_key_position].getHash(*this);
+                    memcpy(static_cast<void *>(zero_key_cell), static_cast<const void *>(&cells[this->zero_key_position]), sizeof(Cell));
+                    this->zero_key_position = this->no_zero_key;
+                    has_zero_key = true;
+                }
+            }
+
             /** Now some items may need to be moved to a new location.
               * The element can stay in place, or move to a new location "on the right",
               *  or move to the left of the collision resolution chain, because the elements to the left of it have been moved to the new "right" location.
               */
             size_t i = 0;
             for (; i < old_size; ++i)
-                if (!isEmptyPlace(cells, i))
+                if (!cells[i].isZero(*this))
                     reinsert(cells, new_grower, cells[i], cells[i].getHash(*this));
 
             /** There is also a special case:
@@ -1054,8 +1071,20 @@ protected:
               *    process tail from the collision resolution chain immediately after it   [        o    x    ]
               */
             size_t new_size = grower.bufSize();
-            for (; i < new_size && !isEmptyPlace(cells, i); ++i)
+            for (; i < new_size && !cells[i].isZero(*this); ++i)
                 reinsert(cells, new_grower, cells[i], cells[i].getHash(*this));
+
+            if constexpr (CellWithZeroKeyInBuffer<Cell>)
+            {
+                if (has_zero_key)
+                {
+                    size_t place_value = new_grower.place(zero_key_hash);
+                    while (!cells[place_value].isZero(*this))
+                        place_value = new_grower.next(place_value);
+                    memcpy(static_cast<void *>(&cells[place_value]), static_cast<const void *>(zero_key_cell), sizeof(Cell));
+                    this->zero_key_position = place_value;
+                }
+            }
         }
 
         if (isRobinHood())
@@ -1079,7 +1108,8 @@ protected:
         size_t place_value = new_grower.place(hash_value);
 
         /// The keys are unique, so comparing addresses is same as comparing keys.
-        while (&cells[place_value] != &x && !isEmptyPlace(cells, place_value))
+        /// `resize` takes the zero key out of the buffer before it moves the elements, so a cell with a zero key is empty here.
+        while (&cells[place_value] != &x && !cells[place_value].isZero(*this))
             place_value = new_grower.next(place_value);
 
         if (&cells[place_value] == &x)
@@ -1087,11 +1117,6 @@ protected:
 
         /// Copy to a new location and zero the old one.
         memcpy(static_cast<void*>(&cells[place_value]), &x, sizeof(x)); /// NOLINT(bugprone-undefined-memory-manipulation)
-        if constexpr (CellWithZeroKeyInBuffer<Cell>)
-        {
-            if (x.isZero(*this))
-                this->zero_key_position = place_value;
-        }
         x.setZero();
     }
 
