@@ -482,11 +482,11 @@ GROUP BY month, OS
 ORDER BY month, OS
 INTO OUTFILE 'hits.svg'
 FORMAT Chart
-SETTINGS chart_title = 'Hits by operating system'
+SETTINGS chart_series = 'OS', chart_title = 'Hits by operating system'
 ```
 
-The first column is the X axis, the only other column that is not numeric (`OS`) splits the rows into series,
-and the type is `line`, because X is a date.
+The first column is the X axis. Setting `chart_series` to `OS` splits the rows into series by operating system
+instead of plotting the numeric `OS` codes as a measure. The chart type is `line` because X is a date.
 
 ### Explicit roles {#explicit-roles}
 
