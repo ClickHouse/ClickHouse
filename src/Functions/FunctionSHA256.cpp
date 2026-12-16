@@ -68,7 +68,7 @@ struct SHA256Variant
 {
     static constexpr auto name = "SHA256";
     static constexpr size_t digest_length = 32;
-    static constexpr uint32_t initial_state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
+    [[maybe_unused]] static constexpr uint32_t initial_state[8] = {0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19};
     static const EVP_MD * evp() { return EVP_sha256(); }
 };
 
@@ -76,7 +76,7 @@ struct SHA224Variant
 {
     static constexpr auto name = "SHA224";
     static constexpr size_t digest_length = 28;
-    static constexpr uint32_t initial_state[8] = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4};
+    [[maybe_unused]] static constexpr uint32_t initial_state[8] = {0xc1059ed8, 0x367cd507, 0x3070dd17, 0xf70e5939, 0xffc00b31, 0x68581511, 0x64f98fa7, 0xbefa4fa4};
     static const EVP_MD * evp() { return EVP_sha224(); }
 };
 
