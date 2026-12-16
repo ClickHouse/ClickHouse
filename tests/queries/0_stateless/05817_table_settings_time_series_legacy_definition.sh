@@ -30,15 +30,14 @@ ATTACH TABLE _ UUID '${uuid}'
 ENGINE = TimeSeries
 EOF
 
-echo "--- the stored definition states neither setting"
-local_query -q "
-    SELECT position(create_table_query, 'version') = 0, position(create_table_query, 'recent_samples_ttl_seconds') = 0
-    FROM system.tables WHERE database = currentDatabase() AND name = 'ts_legacy'"
-
 echo "--- the settings the table uses"
 local_query -q "
     SELECT name, value, changed, inherited FROM system.table_settings
     WHERE database = currentDatabase() AND table = 'ts_legacy' AND name IN ('version', 'recent_samples_ttl_seconds')
     ORDER BY name"
+
+# `create_table_query` states `version = 0` of such a table, the stored definition does not.
+echo "--- the stored definition still states neither setting"
+grep -cE 'version|recent_samples_ttl_seconds' "$data/metadata/default/ts_legacy.sql"
 
 rm -rf "$data"
