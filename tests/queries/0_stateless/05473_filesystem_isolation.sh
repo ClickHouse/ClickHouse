@@ -55,6 +55,7 @@ EOF
         kill -0 "$PID" 2>/dev/null || break
         sleep 0.1
     done
+    kill "$PID" 2>/dev/null
     wait "$PID"
     PID=
 }
