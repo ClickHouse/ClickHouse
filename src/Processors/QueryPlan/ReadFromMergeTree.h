@@ -843,8 +843,8 @@ public:
     const String & getDistributedReadParamName() const { return distributed_read_param_name; }
     void setDistributedReadParamName(String param_name) { distributed_read_param_name = std::move(param_name); }
     /// Whether the read numbers its rows with the starting offsets of the parts of the initiator, which it sends with the
-    /// read: a read that is not `FINAL` and exposes `_part_starting_offset`. A replica numbers the parts of its own
-    /// snapshot otherwise, which can differ from the snapshot of the initiator.
+    /// read: a read that is not `FINAL`, not of parallel replicas, and exposes `_part_starting_offset`. A replica numbers
+    /// the parts of its own snapshot otherwise, which can differ from the snapshot of the initiator.
     bool sendsPartStartingOffsets() const;
     /// Worker side: whether the read numbers its rows with the starting offsets of the parts of the initiator, which are
     /// offsets in the parts of the table, not of their projections.

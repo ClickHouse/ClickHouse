@@ -8681,7 +8681,8 @@ size_t ReadFromMergeTree::setupDistributedReadBuckets(size_t target_buckets, siz
 
 bool ReadFromMergeTree::sendsPartStartingOffsets() const
 {
-    if (isQueryWithFinal())
+    /// Parallel replicas coordinate the parts they read among themselves, and each numbers the parts of its own snapshot.
+    if (isQueryWithFinal() || is_parallel_reading_from_replicas)
         return false;
     for (const auto & column : all_column_names)
         if (column == "_part_starting_offset")
