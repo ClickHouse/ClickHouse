@@ -1,7 +1,4 @@
 #include <Processors/QueryPlan/Optimizations/considerEnablingParallelReplicas.h>
-#include <Common/VectorWithMemoryTracking.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/MapWithMemoryTracking.h>
 
 #include <Common/ProfileEvents.h>
 #include <base/scope_guard.h>
@@ -44,8 +41,6 @@
 #include <set>
 #include <tuple>
 #include <unordered_set>
-#include <Common/SetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 using namespace DB::QueryPlanOptimizations;
 
@@ -247,9 +242,9 @@ QueryPlan::Node * findTopNodeOfReplicasPlan(QueryPlan::Node * plan_with_parallel
 
 /// `calculateHashTableCacheKeys` keys by plan node; `ExplainPlanOptions` keys by step, so that it
 /// does not have to know about `QueryPlan::Node`. One node owns one step, so this is a rekeying.
-UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt64> hashesByStep(const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & by_node)
+std::unordered_map<const IQueryPlanStep *, UInt64> hashesByStep(const std::unordered_map<const QueryPlan::Node *, UInt64> & by_node)
 {
-    UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt64> by_step;
+    std::unordered_map<const IQueryPlanStep *, UInt64> by_step;
     by_step.reserve(by_node.size());
     for (const auto & [node, hash] : by_node)
         by_step.emplace(node->step.get(), hash);
@@ -260,7 +255,7 @@ UnorderedMapWithMemoryTracking<const IQueryPlanStep *, UInt64> hashesByStep(cons
 /// when two plans that should match do not, the deepest level at which the two dumps stop agreeing
 /// is where they actually diverge - the one thing a failed match needs that a single line cannot
 /// carry, which is why this sits at the test level and the summary stays at trace.
-String explainWithHashes(const QueryPlan & plan, const UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64> & hashes)
+String explainWithHashes(const QueryPlan & plan, const std::unordered_map<const QueryPlan::Node *, UInt64> & hashes)
 {
     const auto by_step = hashesByStep(hashes);
     ExplainPlanOptions options;
@@ -270,7 +265,7 @@ String explainWithHashes(const QueryPlan & plan, const UnorderedMapWithMemoryTra
     return buffer.str();
 }
 
-using NodeHashes = UnorderedMapWithMemoryTracking<const QueryPlan::Node *, UInt64>;
+using NodeHashes = std::unordered_map<const QueryPlan::Node *, UInt64>;
 
 template <typename... Args>
 UInt64 sipHash64Of(const Args &... args)
@@ -387,7 +382,7 @@ struct CoordinatedReads
 /// rather than silently missed.
 void collectLazyReads(const QueryPlan::Node & branch_root, CoordinatedReads & reads)
 {
-    VectorWithMemoryTracking<const QueryPlan::Node *> to_visit{&branch_root};
+    std::vector<const QueryPlan::Node *> to_visit{&branch_root};
     while (!to_visit.empty())
     {
         const auto * node = to_visit.back();
@@ -588,10 +583,10 @@ ReadFromMergeTree * findCoordinatedReadByHash(QueryPlan::Node & boundary, UInt64
 
 /// Unlike `collectReadingSteps` it also returns `LazilyReadFromMergeTree`: a lazy half reads as much as the
 /// step it belongs to, often more, and under parallel replicas every replica performs it.
-VectorWithMemoryTracking<IQueryPlanStep *> collectReadSteps(QueryPlan::Node & root)
+std::vector<IQueryPlanStep *> collectReadSteps(QueryPlan::Node & root)
 {
     Stack stack;
-    VectorWithMemoryTracking<IQueryPlanStep *> read_steps;
+    std::vector<IQueryPlanStep *> read_steps;
     traverseQueryPlan(
         stack,
         root,
@@ -604,10 +599,10 @@ VectorWithMemoryTracking<IQueryPlanStep *> collectReadSteps(QueryPlan::Node & ro
     return read_steps;
 }
 
-VectorWithMemoryTracking<ReadFromMergeTree *> collectReadingSteps(QueryPlan::Node & root)
+std::vector<ReadFromMergeTree *> collectReadingSteps(QueryPlan::Node & root)
 {
     Stack stack;
-    VectorWithMemoryTracking<ReadFromMergeTree *> reading_steps;
+    std::vector<ReadFromMergeTree *> reading_steps;
     traverseQueryPlan(
         stack,
         root,
@@ -864,7 +859,7 @@ bool transplantAnalysisToAllReads(
 /// counterpart; the caller then keeps the single-replica plan.
 bool moveSetsFromLocalPlanToReplicasPlan(const QueryPlan & single_replica_plan, const QueryPlan & parallel_replicas_plan)
 {
-    SetWithMemoryTracking<FutureSet::Hash> single_replica_hashes;
+    std::set<FutureSet::Hash> single_replica_hashes;
     forEachSubquerySet(
         &single_replica_plan,
         [&](FutureSetFromSubquery & future_set)
@@ -888,7 +883,7 @@ bool moveSetsFromLocalPlanToReplicasPlan(const QueryPlan & single_replica_plan, 
     if (!all_sets_paired)
         return false;
 
-    MapWithMemoryTracking<FutureSet::Hash, SetAndKeyPtr> sets_map;
+    std::map<FutureSet::Hash, SetAndKeyPtr> sets_map;
 
     // Create a map: set_key -> set
     /// Shared, not detached: the single-replica plan is dropped, but its sets outlive it. The replicas
@@ -1128,16 +1123,11 @@ void considerEnablingParallelReplicas(
     /// matched them left the latter's key under the single-replica plan's root, so no replicas plan has to be
     /// built to find it again. Mode 2 recollects, so it always matches against a fresh replicas plan, and with
     /// `automatic_parallel_replicas_remember_boundary` off every query does.
-    ///
-    /// The statistics and the remembered boundary are for the next execution, which folds `now() - INTERVAL 1 DAY` to
-    /// another value, so their keys take such a constant as the expression it was folded from. The remembered boundary
-    /// can only decline: a plan that goes parallel is matched again below, on the values.
-    const auto statistics_keys = calculateHashTableCacheKeys(
-        root, /*for_autopr_plan_matching=*/false, optimization_settings.query_folded_constants.get());
+    const auto nopr_node_hashes = calculateHashTableCacheKeys(root);
     auto & stats_cache = getRuntimeDataflowStatisticsCache();
     /// Where the replicas' half ends also depends on settings that leave the single-replica plan as it is, so the
     /// key carries them beside the root's hash.
-    const auto root_key = sipHash64Of(statistics_keys.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
+    const auto root_key = sipHash64Of(nopr_node_hashes.at(&root), optimization_settings.parallel_replicas_boundary_settings_hash);
     QueryPlan::Node * single_replica_plan_boundary = nullptr;
     size_t single_replica_plan_boundary_hash = 0;
     ReadFromMergeTree * remembered_coordinated_read = nullptr;
@@ -1153,10 +1143,10 @@ void considerEnablingParallelReplicas(
         if (const auto remembered = stats_cache.getBoundary(root_key))
         {
             std::tie(single_replica_plan_boundary, single_replica_plan_boundary_hash)
-                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, statistics_keys);
+                = findCorrespondingNodeInSingleNodePlan(remembered->boundary_hash, root, nopr_node_hashes);
             if (single_replica_plan_boundary)
                 remembered_coordinated_read
-                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, statistics_keys);
+                    = findCoordinatedReadByHash(*single_replica_plan_boundary, remembered->coordinated_read_hash, nopr_node_hashes);
         }
     }
 
@@ -1198,8 +1188,7 @@ void considerEnablingParallelReplicas(
             const UInt64 period = retry_after == std::numeric_limits<UInt64>::max() ? retry_after : retry_after + 1;
             const UInt64 execution = undecided->executions.fetch_add(1, std::memory_order_relaxed);
             const bool first_retry = undecided->first && execution == 0;
-            /// The first retry does not use the turn, and it is the only one where `execution - 1` would wrap.
-            if (const auto turn = (undecided->first && !first_retry ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
+            if (const auto turn = (undecided->first ? execution - 1 : execution) % period; !first_retry && turn < retry_after)
             {
                 ProfileEvents::increment(undecided->outcome_event);
                 ProfileEvents::increment(ProfileEvents::AutoParallelReplicasRetryDeferred);
@@ -1272,13 +1261,12 @@ void considerEnablingParallelReplicas(
     LOG_TRACE(getLogger("AutoParallelReplicas"), "Top node of replicas plan: {}", replicas_plan_boundary->step->getName());
 
     /// The replicas plan takes over this plan's index analysis, so the two are to match only where they compute the same
-    /// values. The statistics keys above leave out a large constant, which can differ between the plans, and they hash a
-    /// folded `now()` as its expression, which does not tell its values apart. So the plans are matched on keys that hash
-    /// a constant by its value, and identify a large one by the column holding it: the plans share that column for the
+    /// values. The keys above leave out a large constant, which can differ between the plans: the replicas plan is
+    /// built with other settings, and a query can compute a value from one of them (`getSetting`). So the plans are
+    /// matched on keys that identify such a constant by the column holding it: the plans share that column for the
     /// result of a scalar subquery, and reading a large value to hash it would cost more than the rest of planning. The
-    /// analysis of the replicas plan folds `now()` to what the analysis of this plan did (see `QueryFoldedConstantsCache`),
-    /// so the two agree on it. The statistics keys stay what the statistics and the boundary are stored under: the
-    /// boundary remembered from them can only decline.
+    /// keys above stay what the statistics and the boundary are stored under: the boundary remembered from them can
+    /// only decline.
     const auto nopr_matching_hashes = calculateHashTableCacheKeys(root, /*for_autopr_plan_matching=*/true);
     const auto pr_node_hashes
         = calculateHashTableCacheKeys(*plan_with_parallel_replicas->getRootNode(), /*for_autopr_plan_matching=*/true);
@@ -1298,7 +1286,7 @@ void considerEnablingParallelReplicas(
         end_undecided(ProfileEvents::AutoParallelReplicasPlansNotComparable);
         return;
     }
-    single_replica_plan_boundary_hash = statistics_keys.at(single_replica_plan_boundary);
+    single_replica_plan_boundary_hash = nopr_node_hashes.at(single_replica_plan_boundary);
 
     /// Now we need to identify the reading step that should be instrumented for statistics collection.
     /// It has to be the read parallel replicas will actually coordinate, because the cost model divides its
@@ -1335,7 +1323,7 @@ void considerEnablingParallelReplicas(
         stats_cache.setBoundary(
             root_key,
             {.boundary_hash = single_replica_plan_boundary_hash,
-             .coordinated_read_hash = statistics_keys.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
+             .coordinated_read_hash = nopr_node_hashes.at(findNodeOfStep(*single_replica_plan_boundary, *reads.to_instrument))});
 
     /// The replicas plan exists now, so the decision cannot ask for it again.
     [[maybe_unused]] const bool needs_replicas_plan = decideAtBoundary(

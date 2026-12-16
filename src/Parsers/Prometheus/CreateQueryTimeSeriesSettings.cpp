@@ -12,14 +12,11 @@ namespace DB
 namespace
 {
     /// Returns the value of a setting from the SETTINGS clause of a CREATE query, or null if the query doesn't specify it.
-    /// The last occurrence of a repeated setting, which is the one the table applies.
     const Field * tryGetSettingValue(const ASTCreateQuery & query, std::string_view setting_name)
     {
         if (!query.storage || !query.storage->settings)
             return nullptr;
-        const auto & changes = query.storage->settings->changes;
-        auto it = std::ranges::find_if(changes.rbegin(), changes.rend(), [&](const SettingChange & change) { return change.name == setting_name; });
-        return it == changes.rend() ? nullptr : &it->value;
+        return query.storage->settings->changes.tryGet(setting_name);
     }
 }
 
@@ -108,11 +105,6 @@ bool isTimeSeriesRecentSamplesTargetEnabled(const ASTCreateQuery & query, bool f
 
 bool isTimeSeriesTimeRangesTargetEnabled(const ASTCreateQuery & query, bool for_restore)
 {
-    /// The tags table with a `bucket` column replaces the time ranges table.
-    const UInt64 version = getTimeSeriesVersion(query);
-    if (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_TAGS)
-        return false;
-
     if (const auto * value = tryGetSettingValue(query, "store_time_ranges"))
         return fieldToNumberSettingValue<bool>(*value);
 
@@ -120,7 +112,7 @@ bool isTimeSeriesTimeRangesTargetEnabled(const ASTCreateQuery & query, bool for_
     if (hasTimeSeriesTargetDefinition(query, ViewTarget::TimeRanges))
         return true;
 
-    if (version < TimeSeriesVersion::MIN_WITH_TIME_RANGES_TARGET)
+    if (getTimeSeriesVersion(query) < TimeSeriesVersion::MIN_WITH_TIME_RANGES_TARGET)
         return false;
 
     /// A backup without the setting and without the clauses was made by a version without the time ranges table.

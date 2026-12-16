@@ -1,9 +1,5 @@
 #include <Access/ContextAccess.h>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
-#include <Columns/ColumnFunction.h>
 #include <Columns/ColumnSet.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
@@ -13,12 +9,10 @@
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
 #include <DataTypes/DataTypeArray.h>
-#include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunction.h>
-#include <Functions/hasPhrase.h>
 #include <Interpreters/ActionsDAG.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ITokenizer.h>
@@ -78,6 +72,51 @@ struct TextIndexReadInfo
 
 using TextIndexReadInfos = absl::flat_hash_map<String, TextIndexReadInfo>;
 
+String getNameWithoutAliases(const ActionsDAG::Node * node)
+{
+    while (node->type == ActionsDAG::ActionType::ALIAS)
+    {
+        node = node->children[0];
+    }
+
+    if (node->type == ActionsDAG::ActionType::FUNCTION)
+    {
+        String result_name = node->function_base->getName() + "(";
+        for (size_t i = 0; i < node->children.size(); ++i)
+        {
+            if (i)
+                result_name += ", ";
+
+            result_name += getNameWithoutAliases(node->children[i]);
+        }
+
+        result_name += ")";
+        return result_name;
+    }
+
+    /// Render a constant by value: its result_name can differ between the query and preprocessor DAGs,
+    /// so comparing by value keeps the haystack and preprocessor names consistent.
+    if (node->type == ActionsDAG::ActionType::COLUMN && node->column)
+        return applyVisitor(FieldVisitorToString(), node->column->getField());
+
+    return node->result_name;
+}
+
+/// Check if a node with the given canonical name exists as a subexpression within the DAG rooted at `node`.
+bool hasSubexpression(const ActionsDAG::Node * node, const String & subexpression_name)
+{
+    if (getNameWithoutAliases(node) == subexpression_name)
+        return true;
+
+    for (const auto * child : node->children)
+    {
+        if (hasSubexpression(child, subexpression_name))
+            return true;
+    }
+
+    return false;
+}
+
 const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node * node, const NodesReplacementMap & replacements)
 {
     if (auto it = replacements.find(node); it != replacements.end())
@@ -95,7 +134,7 @@ const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node *
     else if (node->type == ActionsDAG::ActionType::FUNCTION)
     {
         auto old_children = node->children;
-        ActionsDAG::NodeRawConstPtrs new_children;
+        std::vector<const ActionsDAG::Node *> new_children;
 
         for (const auto & child : old_children)
             new_children.push_back(replaceNodes(dag, child, replacements));
@@ -105,21 +144,6 @@ const ActionsDAG::Node * replaceNodes(ActionsDAG & dag, const ActionsDAG::Node *
     }
 
     return node;
-}
-
-/// Returns the inputs that the outputs depend on. Expects the unused actions to be removed.
-UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> getUsedInputs(const ActionsDAG & dag)
-{
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> used_nodes(dag.getOutputs().begin(), dag.getOutputs().end());
-    for (const auto & node : dag.getNodes())
-        used_nodes.insert(node.children.begin(), node.children.end());
-
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> used_inputs;
-    for (const auto * input : dag.getInputs())
-        if (used_nodes.contains(input))
-            used_inputs.insert(input);
-
-    return used_inputs;
 }
 
 String optimizationInfoToString(const IndexReadTasks & index_read_tasks, const Names & removed_columns)
@@ -158,31 +182,9 @@ String optimizationInfoToString(const IndexReadTasks & index_read_tasks, const N
 /// Columns changed on the fly by patches, mutations and masking policies. The index is not used for them in the
 /// whole query: the preprocessor rewrite and the on-fly mutation steps do not depend on the part. They are taken
 /// from the whole snapshot to avoid looking up the patches of each part.
-/// Also includes every name touched by a pending `DROP COLUMN` or `RENAME COLUMN` of the parts: such a name can be
-/// reused by a new column right away, while the part still holds the index file built over the old column.
-NameSet getColumnsUpdatedOnFly(const ReadFromMergeTree & read_from_merge_tree_step, const UnorderedSetWithMemoryTracking<DataPartPtr> & parts)
+NameSet getColumnsUpdatedOnFly(const ReadFromMergeTree & read_from_merge_tree_step)
 {
-    const auto & mutations_snapshot = read_from_merge_tree_step.getMutationsSnapshot();
-    NameSet updated_columns = mutations_snapshot->getColumnsChangedOnFly();
-
-    if (mutations_snapshot->hasMetadataMutations())
-    {
-        for (const auto & part : parts)
-        {
-            for (const auto & command : mutations_snapshot->getOnFlyMutationCommandsForPart(part))
-            {
-                if (command.type == MutationCommand::DROP_COLUMN)
-                {
-                    updated_columns.insert(command.column_name);
-                }
-                else if (command.type == MutationCommand::RENAME_COLUMN)
-                {
-                    updated_columns.insert(command.column_name);
-                    updated_columns.insert(command.rename_to);
-                }
-            }
-        }
-    }
+    NameSet updated_columns = read_from_merge_tree_step.getMutationsSnapshot()->getColumnsChangedOnFly();
 
 #if CLICKHOUSE_CLOUD
     /// Masking policies are the same for all parts.
@@ -225,22 +227,18 @@ void collectTextIndexReadInfos(
     auto logger = getLogger("optimizeDirectReadFromTextIndex");
     auto metadata_snapshot = read_from_merge_tree_step->getStorageMetadata();
 
-    UnorderedSetWithMemoryTracking<DataPartPtr> unique_parts;
+    std::unordered_set<DataPartPtr> unique_parts;
     for (const auto & part : parts_with_ranges)
         unique_parts.insert(part.data_part);
 
-    auto updated_columns = getColumnsUpdatedOnFly(*read_from_merge_tree_step, unique_parts);
+    auto updated_columns = getColumnsUpdatedOnFly(*read_from_merge_tree_step);
 
     for (const auto & index : indexes->skip_indexes.useful_indices)
     {
         if (!index.index->isTextIndex())
             continue;
 
-        /// The set is query-wide, so no per-part type record can relax a type change: pass it as both sets,
-        /// so any on-the-fly change disables the index.
-        if (auto result = MergeTreeDataSelectExecutor::canUseIndex(
-                index.index, metadata_snapshot, updated_columns, updated_columns, read_from_merge_tree_step->getContext());
-            !result)
+        if (auto result = MergeTreeDataSelectExecutor::canUseIndex(index.index, metadata_snapshot, updated_columns); !result)
         {
             LOG_TRACE(logger, "Cannot use direct reading from text index. Reason: {}", result.error().text);
             continue;
@@ -342,26 +340,24 @@ ASTPtr convertSetColumnToAST(const IColumn & column)
 /// It is not correct in the general case, but is
 /// sufficient for expressions that can be used with a text index.
 /// Returns `nullptr` if any part has no AST representation: a partial conversion would change the meaning.
-/// `captured` maps a lambda's captured-column names to the ASTs of the values supplied for them,
-/// so references to them inside the lambda body are inlined (typically as literals)
+/// `captured` maps a lambda's captured-column names to the nodes that supply their values in the
+/// outer DAG, so references to them inside the lambda body are inlined (typically as literals)
 /// instead of being emitted as bare, unresolvable identifiers.
-ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMemoryTracking<std::string, ASTPtr> & captured = {});
+ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const std::unordered_map<std::string, const ActionsDAG::Node *> & captured = {});
 
 /// Reconstructs a captured lambda (e.g. the `x -> f(x)` inside arrayMap) as `lambda(tuple(args), body)`.
-/// `captured_values` are the ASTs of the columns supplied for the capture, aligned with capture.captured_names.
-ASTPtr convertCapturedLambdaToAST(const LambdaCapture & capture, const ActionsDAG & capture_dag, const ASTs & captured_values)
+/// `captured_values` are the columns supplied for the capture, aligned with capture.captured_names.
+ASTPtr convertCapturedLambdaToAST(const FunctionCapture & function_capture, const ActionsDAG::NodeRawConstPtrs & captured_values)
 {
+    const auto & capture = function_capture.getCapture();
+    const auto & capture_dag = function_capture.getAcionsDAG();
     if (capture_dag.getOutputs().size() != 1 || captured_values.size() != capture.captured_names.size())
         return nullptr;
 
     /// Bind each captured column to the value passed into the capture so the body has no dangling refs.
-    UnorderedMapWithMemoryTracking<std::string, ASTPtr> body_captured;
+    std::unordered_map<std::string, const ActionsDAG::Node *> body_captured;
     for (size_t i = 0; i < capture.captured_names.size(); ++i)
-    {
-        if (!captured_values[i])
-            return nullptr;
         body_captured.emplace(capture.captured_names[i], captured_values[i]);
-    }
 
     auto arguments = make_intrusive<ASTFunction>();
     arguments->name = "tuple";
@@ -384,13 +380,13 @@ ASTPtr convertCapturedLambdaToAST(const LambdaCapture & capture, const ActionsDA
     return lambda;
 }
 
-ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMemoryTracking<std::string, ASTPtr> & captured)
+ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const std::unordered_map<std::string, const ActionsDAG::Node *> & captured)
 {
     switch (node.type)
     {
         case ActionsDAG::ActionType::INPUT:
             if (auto it = captured.find(node.result_name); it != captured.end())
-                return it->second->clone();
+                return convertNodeToAST(*it->second);
             return make_intrusive<ASTIdentifier>(node.result_name);
 
         case ActionsDAG::ActionType::COLUMN:
@@ -401,36 +397,6 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
             /// A `Set` column has no `Field`, so emitting it as a literal would give `x IN NULL`.
             if (WhichDataType(node.result_type).isSet())
                 return convertSetColumnToAST(*node.column);
-
-            /// A lambda that the analyzer has already folded into a constant (e.g. `x -> lower(x)`, which
-            /// captures nothing) is a `ColumnFunction`, whose `Field` is an empty tuple.
-            if (const auto * column_function = checkAndGetColumn<ColumnFunction>(&node.column->getDataColumn()))
-            {
-                const auto * function_expression = typeid_cast<const FunctionExpression *>(column_function->getFunction().get());
-                if (!function_expression)
-                    return nullptr;
-
-                /// A captured value is a constant: a set (e.g. the `('a', 'b')` of `x -> x IN ('a', 'b')`) has no
-                /// `Field` and must be rebuilt from its elements, and a captured lambda cannot be represented as
-                /// a literal at all, so decline instead of emitting a wrong value.
-                ASTs captured_values;
-                for (const auto & captured_column : column_function->getCapturedColumns())
-                {
-                    if (!captured_column.column || captured_column.column->empty())
-                        return nullptr;
-
-                    if (WhichDataType(captured_column.type).isSet())
-                        captured_values.push_back(convertSetColumnToAST(*captured_column.column));
-                    else if (WhichDataType(captured_column.type).isFunction()
-                        || checkAndGetColumnConstData<ColumnFunction>(captured_column.column.get())
-                        || checkAndGetColumn<ColumnFunction>(captured_column.column.get()))
-                        return nullptr;
-                    else
-                        captured_values.push_back(make_intrusive<ASTLiteral>((*captured_column.column)[0]));
-                }
-
-                return convertCapturedLambdaToAST(function_expression->getCapture(), function_expression->getAcionsDAG(), captured_values);
-            }
 
             return make_intrusive<ASTLiteral>((*node.column)[0]);
         }
@@ -444,14 +410,7 @@ ASTPtr convertNodeToAST(const ActionsDAG::Node & node, const UnorderedMapWithMem
                 return nullptr;
 
             if (const auto * function_capture = dynamic_cast<const FunctionCapture *>(node.function_base.get()))
-            {
-                ASTs captured_values;
-                /// A captured value may itself refer to a column captured by an enclosing lambda.
-                for (const auto * child : node.children)
-                    captured_values.push_back(convertNodeToAST(*child, captured));
-
-                return convertCapturedLambdaToAST(function_capture->getCapture(), function_capture->getAcionsDAG(), captured_values);
-            }
+                return convertCapturedLambdaToAST(*function_capture, node.children);
 
             auto function = make_intrusive<ASTFunction>();
             function->arguments = make_intrusive<ASTExpressionList>();
@@ -530,7 +489,7 @@ public:
     std::optional<ResultReplacement> replace(const ContextPtr & context, const String & filter_column_name)
     {
         NodesReplacementMap replacements;
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> original_inputs(actions_dag.getInputs().begin(), actions_dag.getInputs().end());
+        Names original_inputs = actions_dag.getRequiredColumnsNames();
         const auto * filter_node = filter_column_name.empty() ? nullptr : &actions_dag.findInOutputs(filter_column_name);
 
         /// Copy pointers to nodes to avoid the modification of nodes in the dag while iterating over them.
@@ -555,30 +514,25 @@ public:
                 filter_node = output;
         }
 
-        /// Keep the original inputs, even unused ones: the step consumes them, and without an input for a column
-        /// `ActionsDAG::updateHeader` would pass it through, widening the step's output header. They are reported in
-        /// `removed_columns`, so that direct read removes them when it stops reading the columns.
-        actions_dag.removeUnusedActions(original_inputs);
+        actions_dag.removeUnusedActions();
 
         ResultReplacement result;
         result.filter_node = filter_node;
 
-        auto used_inputs = getUsedInputs(actions_dag);
-        NameSet used_columns;
+        Names replaced_columns = actions_dag.getRequiredColumnsNames();
+        NameSet replaced_columns_set(replaced_columns.begin(), replaced_columns.end());
 
-        for (const auto * input : actions_dag.getInputs())
+        for (const auto & column : original_inputs)
         {
-            if (used_inputs.contains(input))
-                used_columns.insert(input->result_name);
-            else if (original_inputs.contains(input))
-                result.removed_columns.push_back(input->result_name);
+            if (!replaced_columns_set.contains(column))
+                result.removed_columns.push_back(column);
         }
 
-        /// A virtual column is read only if its input is still used: the rewrite can keep
-        /// a different index's virtual (or the original expression) instead, leaving this one unused.
+        /// A virtual column is read only if its input survived `removeUnusedActions`: the rewrite can
+        /// keep a different index's virtual (or the original expression) instead, leaving this one unused.
         for (auto & [index_name, index_read_task] : index_read_tasks)
         {
-            std::erase_if(index_read_task.columns, [&](const auto & column) { return !used_columns.contains(column.name); });
+            std::erase_if(index_read_task.columns, [&](const auto & column) { return !replaced_columns_set.contains(column.name); });
             if (!index_read_task.columns.empty())
                 result.index_read_tasks.emplace(index_name, std::move(index_read_task));
         }
@@ -594,18 +548,39 @@ private:
         const TextIndexReadInfo * info = nullptr;
         /// The virtual column replacing the function. An empty name means the inject-only rewrite (no direct read).
         IndexReadTask::Column virtual_column;
-        bool haystack_is_index_expression = false;
     };
 
     ActionsDAG & actions_dag;
     TextIndexReadInfos text_index_read_infos;
     bool direct_read_from_text_index = false;
     /// Input nodes of the virtual columns in the DAG, by column name.
-    UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_inputs;
+    std::unordered_map<String, const ActionsDAG::Node *> virtual_column_inputs;
     /// Read tasks of the virtual columns added to the DAG, by index name. `replace` keeps only the columns still used after the rewrite.
     IndexReadTasks index_read_tasks;
 
-    VectorWithMemoryTracking<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
+    /// has/hasAll/hasAny operate on array elements directly, bypassing the tokenizer, preprocessor, and postprocessor.
+    static bool needApplyTokenizer(const String & function_name)
+    {
+        return function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+    }
+
+    /// Returns true for functions that require applying the preprocessor to the haystack.
+    /// has/hasAll/hasAny bypass both transforms.
+    static bool needApplyPreprocessor(const String & function_name)
+    {
+        return function_name == "hasToken"
+            || function_name == "hasAllTokens" || function_name == "hasAnyTokens" || function_name == "hasPhrase";
+    }
+
+    /// Returns true for functions that require applying the postprocessor to the haystack and needle.
+    static bool needApplyPostprocessor(const String & function_name)
+    {
+        return function_name == "hasToken"
+            || function_name == "hasAllTokens" || function_name == "hasAnyTokens"
+            || function_name == "hasPhrase";
+    }
+
+    std::vector<SelectedCondition> selectConditions(const ActionsDAG::Node & function_node, const ContextPtr & context)
     {
         /// Canonicalize the function-node subtree so that the serialized column names
         /// fed to MergeTreeIndexConditionText::traverseFunctionNode match the ones
@@ -622,7 +597,7 @@ private:
         });
 
         NameSet used_index_columns;
-        VectorWithMemoryTracking<SelectedCondition> selected_conditions;
+        std::vector<SelectedCondition> selected_conditions;
 
         for (const auto & [index_name, info] : text_index_read_infos)
         {
@@ -649,7 +624,6 @@ private:
                 .index_name = index_name,
                 .info = &info,
                 .virtual_column = {},
-                .haystack_is_index_expression = !canonical_node.children.empty() && text_index_condition.isIndexExpression(*canonical_node.children.front()),
             };
 
             /// Use direct read only when enabled and the entry is direct-read-eligible (has `index`). Otherwise, or if
@@ -660,7 +634,7 @@ private:
                 && search_query->getDirectReadMode() != TextIndexDirectReadMode::None)
             {
                 if (auto virtual_column_name = text_index_condition.tryGetVirtualColumnName(*search_query, index_name))
-                    condition.virtual_column = {*virtual_column_name, make_intrusive<DataTypeUInt8>(), search_query, nullptr};
+                    condition.virtual_column = {*virtual_column_name, std::make_shared<DataTypeUInt8>(), search_query, nullptr};
             }
 
             selected_conditions.push_back(std::move(condition));
@@ -681,8 +655,7 @@ private:
             return &function_node;
 
         auto function_name = function_node.function_base->getName();
-        bool need_transform_function
-            = MergeTreeIndexConditionText::needApplyTokenizer(function_name) || MergeTreeIndexConditionText::needApplyPreprocessor(function_name);
+        bool need_transform_function = needApplyTokenizer(function_name) || needApplyPreprocessor(function_name);
 
         /// Early exit if there is nothing to process.
         if (!need_transform_function && !direct_read_from_text_index)
@@ -706,7 +679,7 @@ private:
     /// Applies preprocessor, tokenizer and postprocessor for text-search functions.
     const ActionsDAG::Node * processTextIndexFunction(
         const ActionsDAG::Node & function_node,
-        const VectorWithMemoryTracking<SelectedCondition> & selected_conditions,
+        const std::vector<SelectedCondition> & selected_conditions,
         const ContextPtr & context)
     {
         if (selected_conditions.size() != 1 || function_node.children.size() < 2 || function_node.children.size() > 3)
@@ -734,9 +707,9 @@ private:
         auto function_name = function_node.function_base->getName();
 
         /// All three transforms follow the index definition, so they apply to every occurrence of the function.
-        const bool apply_preprocessor = MergeTreeIndexConditionText::needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();
-        const bool apply_tokenizer = MergeTreeIndexConditionText::needApplyTokenizer(function_name) && tokenizer;
-        const bool apply_postprocessor = MergeTreeIndexConditionText::needApplyPostprocessor(function_name) && has_postprocessor;
+        const bool apply_preprocessor = needApplyPreprocessor(function_name) && preprocessor && preprocessor->hasActions();
+        const bool apply_tokenizer = needApplyTokenizer(function_name) && tokenizer;
+        const bool apply_postprocessor = needApplyPostprocessor(function_name) && has_postprocessor;
 
         if (!apply_preprocessor && !apply_tokenizer && !apply_postprocessor)
             return &function_node;
@@ -746,7 +719,15 @@ private:
 
         if (apply_preprocessor)
         {
-            if (condition.haystack_is_index_expression)
+            const auto & preprocessor_dag = preprocessor->getOriginalActionsDAG();
+            chassert(preprocessor_dag.getOutputs().size() == 1);
+            const auto & preprocessor_output = preprocessor_dag.getOutputs().front();
+            /// The index was analyzed on the expression under lossless conversions, e.g. `s` in `hasToken(toNullable(s), 'Foo')`.
+            const auto * haystack = unwrapLosslessConversion(arg_haystack);
+            auto haystack_name = getNameWithoutAliases(haystack);
+
+            /// Check that preprocessor contains current expression as its argument.
+            if (hasSubexpression(preprocessor_output, haystack_name))
             {
                 /// Keep a `CAST` that drops `Nullable` under the preprocessor, so that the predicate still throws on NULL.
                 new_children[0] = unwrapLosslessConversion(arg_haystack, /*allow_drop_nullable=*/ false);
@@ -770,7 +751,7 @@ private:
                 if (needles_field.getType() == Field::Types::String)
                 {
                     needles_field = preprocessor->processConstant(needles_field.safeGet<String>());
-                    needles_type = make_intrusive<DataTypeString>();
+                    needles_type = std::make_shared<DataTypeString>();
                 }
             }
         }
@@ -781,7 +762,7 @@ private:
 
             /// Set the argument with the tokenizer definition. Assign when one is already present, so
             /// the argument count stays the same however often this runs over the same node.
-            DataTypePtr arg_type = make_intrusive<DataTypeString>();
+            DataTypePtr arg_type = std::make_shared<DataTypeString>();
             MutableColumnConstPtr arg_column = arg_type->createColumnConst(0, Field(tokenizer_description));
             String name = quoteString(tokenizer_description);
             const ActionsDAG::Node & new_child = actions_dag.addColumn(std::move(arg_column), std::move(arg_type), std::move(name));
@@ -802,17 +783,14 @@ private:
                 if (function_name == "hasAllTokens" && !apply_postprocessor)
                     needles_array = tokenizer->compactTokens(needles_array);
                 needles_field = Array(needles_array.begin(), needles_array.end());
-                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
             }
         }
-
-        /// Flattened tokens of an Array would let a phrase span elements.
-        const bool match_phrase_per_element = apply_postprocessor && function_name == "hasPhrase" && isArray(new_children[0]->result_type);
 
         /// Rewrite the haystack into the postprocessed tokens the index stores, so the row-level
         /// function still matches when the index isn't read directly (direct read off, or unmaterialized
         /// parts). getOriginalActionsDAG yields an Array(String) of postprocessed tokens.
-        if (apply_postprocessor && !match_phrase_per_element)
+        if (apply_postprocessor)
         {
             /// Name the postprocessor's haystack input after the haystack node's actual result_name so
             /// mergeNodes reuses that node (it matches by result_name). A reconstructed name can diverge for
@@ -824,16 +802,13 @@ private:
                 &merged_outputs);
             chassert(merged_outputs.size() == 1);
             new_children[0] = merged_outputs.front();
-        }
 
-        if (apply_postprocessor)
-        {
             /// new_children[0] is now an Array(String) of postprocessed tokens. Switch the tokenizer argument
             /// to 'array' to match them verbatim, instead of re-splitting tokens the index stores whole.
-            if (function_name == "hasAnyTokens" || function_name == "hasAllTokens")
+            if (function_name == "hasAnyTokens" || function_name == "hasAllTokens" || function_name == "hasPhrase")
             {
                 chassert(new_children.size() == 3);
-                DataTypePtr arg_type = make_intrusive<DataTypeString>();
+                DataTypePtr arg_type = std::make_shared<DataTypeString>();
                 const String array_tokenizer_desc = ArrayTokenizer::getName();
                 MutableColumnConstPtr arg_column = arg_type->createColumnConst(0, Field(array_tokenizer_desc));
                 new_children[2] = &actions_dag.addColumn(std::move(arg_column), arg_type, quoteString(array_tokenizer_desc));
@@ -844,7 +819,7 @@ private:
             /// tokenizer is always splitByNonAlpha, which splits on this space.
             if (function_name == "hasToken")
             {
-                DataTypePtr separator_type = make_intrusive<DataTypeString>();
+                DataTypePtr separator_type = std::make_shared<DataTypeString>();
                 MutableColumnConstPtr separator_column = separator_type->createColumnConst(0, Field(String(" ")));
                 const ActionsDAG::Node & separator = actions_dag.addColumn(std::move(separator_column), separator_type, "' '");
                 FunctionOverloadResolverPtr concat = FunctionFactory::instance().get("arrayStringConcat", context);
@@ -861,7 +836,7 @@ private:
                 tokens = postprocessor->processTokens(std::move(tokens));
 
                 needles_field = Array(tokens.begin(), tokens.end());
-                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
             }
             else if (needles_field.getType() == Field::Types::String)
             {
@@ -897,45 +872,16 @@ private:
                 /// Compaction is unsound after a postprocessor, and `hasPhrase` needs every duplicate, in order.
                 tokens = postprocessor->processTokens(std::move(tokens));
                 needles_field = Array(tokens.begin(), tokens.end());
-                needles_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>());
+                needles_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>());
             }
-        }
-
-        if (match_phrase_per_element)
-        {
-            ActionsDAG::NodeRawConstPtrs merged_outputs;
-            actions_dag.mergeNodes(
-                postprocessor->getPhraseActionsDAG(
-                    new_children[0]->result_name,
-                    new_children[0]->result_type,
-                    tokenizer->getDescription(),
-                    needles_field.safeGet<Array>(),
-                    preprocessor_source_ast),
-                &merged_outputs);
-            chassert(merged_outputs.size() == 1);
-
-            const ActionsDAG::Node * phrase_node = merged_outputs.front();
-            if (!phrase_node->result_type->equals(*function_node.result_type))
-                phrase_node = &actions_dag.addCast(*phrase_node, function_node.result_type, "", context);
-
-            return &actions_dag.addAlias(*phrase_node, function_node.result_name);
         }
 
         /// Recreate an argument with needles.
         auto needles_column = needles_type->createColumnConst(0, needles_field);
         new_children[1] = &actions_dag.addColumn(std::move(needles_column), needles_type, applyVisitor(FieldVisitorToString(), needles_field));
 
-        String new_function_name = function_name;
-        if (apply_postprocessor && function_name == "hasPhrase")
-        {
-            /// The postprocessed tokens of the value are one sequence, which `hasPhrase` would match per element.
-            new_function_name = FunctionHasPhraseInTokenSequences::name;
-            const auto & sequences = actions_dag.addFunction(FunctionFactory::instance().get("array", context), {new_children[0]}, "");
-            new_children = {&sequences, new_children[1]};
-        }
-
         /// Recreate a function object because we have modified the arguments.
-        FunctionOverloadResolverPtr new_function_base = FunctionFactory::instance().get(new_function_name, context);
+        FunctionOverloadResolverPtr new_function_base = FunctionFactory::instance().get(function_name, context);
         const ActionsDAG::Node * new_function_node = &actions_dag.addFunction(new_function_base, new_children, "");
 
         if (!new_function_node->result_type->equals(*function_node.result_type))
@@ -947,7 +893,7 @@ private:
     /// Optimizes text-search functions by replacing them with virtual columns.
     const ActionsDAG::Node * replaceFunctionsToVirtualColumns(
         const ActionsDAG::Node & function_node,
-        VectorWithMemoryTracking<SelectedCondition> selected_conditions,
+        std::vector<SelectedCondition> selected_conditions,
         const ContextPtr & context)
     {
         std::erase_if(selected_conditions, [](const auto & condition) { return condition.virtual_column.name.empty(); });
@@ -1029,21 +975,8 @@ private:
             ActionsDAG::NodeRawConstPtrs children;
             auto function_builder = FunctionFactory::instance().get("and", context);
 
-            /// A hint is 0 only where the predicate is 0 or NULL. Map it to NULL, so the conjunction keeps the predicate's NULL.
-            const ActionsDAG::Node * zero = nullptr;
-            if (!has_exact_search && canContainNull(*function_node.result_type))
-            {
-                auto zero_type = make_intrusive<DataTypeUInt8>();
-                zero = &actions_dag.addColumn(zero_type->createColumnConst(0, 0), zero_type, "0");
-            }
-
             for (auto & condition : selected_conditions)
-            {
-                const auto * hint = add_condition_to_input(condition);
-                if (zero)
-                    hint = &actions_dag.addFunction(FunctionFactory::instance().get("nullIf", context), {hint, zero}, "");
-                children.push_back(hint);
-            }
+                children.push_back(add_condition_to_input(condition));
 
             if (!has_exact_search)
                 children.push_back(&function_node);
@@ -1097,22 +1030,22 @@ static const ActionsDAG::Node * processAndOptimizeTextIndexDAG(
             for (const auto & name : row_level_filter->actions.getRequiredColumnsNames())
                 required_columns_by_readers.insert(name);
 
-        std::erase_if(result->removed_columns, [&](const String & column) { return required_columns_by_readers.contains(column); });
-    }
+        const auto & read_header = *read_from_merge_tree_step.getOutputHeader();
+        std::erase_if(result->removed_columns, [&](const String & column)
+        {
+            if (!required_columns_by_readers.contains(column))
+                return false;
 
-    /// The step stops reading the removed columns, so the DAG must not take them as inputs.
-    {
-        NameSet removed_columns(result->removed_columns.begin(), result->removed_columns.end());
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> kept_inputs;
-        for (const auto * input : filter_dag.getInputs())
-            if (!removed_columns.contains(input->result_name))
-                kept_inputs.insert(input);
-
-        filter_dag.removeUnusedActions(kept_inputs);
+            /// ActionsDAG::updateHeader appends a header column that is not an input of the DAG,
+            /// which would widen this step's output header.
+            if (read_header.has(column))
+                filter_dag.addInput(read_header.getByName(column));
+            return true;
+        });
     }
 
     auto logger = getLogger("processAndOptimizeTextIndexFunctions");
-    LOG_DEBUG(logger, "Text index optimization: {}", optimizationInfoToString(result->index_read_tasks, result->removed_columns));
+    LOG_DEBUG(logger, "{}", optimizationInfoToString(result->index_read_tasks, result->removed_columns));
 
     /// Log partially materialized text indexes
     for (const auto & [index_name, info] : text_index_read_infos)
@@ -1134,28 +1067,15 @@ static bool applyTextIndexInject(
     const NameToNameMap & source_columns)
 {
     /// Match inputs renamed by a step below (e.g. `__table1.s`) by their scan column name, then restore the header names.
-    /// A node with the scan column name blocks the rename, unless it is an alias of an input renamed to the same
-    /// column (e.g. `__table1.s AS s` of the projection): it holds the same values, so matching it by name is fine.
-    NameSet conflicting_names;
+    NameSet node_names;
     for (const auto & node : dag.getNodes())
-    {
-        const auto * source_node = &node;
-        while (source_node->type == ActionsDAG::ActionType::ALIAS)
-            source_node = source_node->children.front();
+        node_names.insert(node.result_name);
 
-        auto it = source_columns.end();
-        if (source_node != &node && source_node->type == ActionsDAG::ActionType::INPUT)
-            it = source_columns.find(source_node->result_name);
-
-        if (it == source_columns.end() || it->second != node.result_name)
-            conflicting_names.insert(node.result_name);
-    }
-
-    UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, String> renamed_inputs;
+    std::unordered_map<const ActionsDAG::Node *, String> renamed_inputs;
     for (const auto * input : dag.getInputs())
     {
         auto it = source_columns.find(input->result_name);
-        if (it == source_columns.end() || conflicting_names.contains(it->second))
+        if (it == source_columns.end() || node_names.contains(it->second))
             continue;
 
         renamed_inputs.emplace(input, input->result_name);
@@ -1279,20 +1199,9 @@ void processAndOptimizeTextIndexFunctions(
     NameToNameMap source_columns;
     auto update_source_columns = [&](const ActionsDAG & dag)
     {
-        NameSet input_names;
-        for (const auto * input : dag.getInputs())
-            input_names.insert(input->result_name);
-
-        /// A column that is not an input of the DAG passes through the step unchanged (see `ActionsDAG::updateHeader`).
         NameToNameMap updated;
-        for (const auto & [name, source] : source_columns)
-            if (!input_names.contains(name))
-                updated.emplace(name, source);
-
         for (const auto * output : dag.getOutputs())
         {
-            updated.erase(output->result_name);
-
             const auto * node = output;
             while (node->type == ActionsDAG::ActionType::ALIAS)
                 node = node->children.front();
@@ -1345,10 +1254,7 @@ void processAndOptimizeTextIndexFunctions(
 
             bool removes_filter_column = filter_step->removesFilterColumn();
             auto new_filter_column_name = result_filter_node->result_name;
-            auto new_filter_step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), filter_dag.clone(), new_filter_column_name, removes_filter_column);
-            new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
-            new_filter_step->setStepDescription(*step);
-            node->step = std::move(new_filter_step);
+            node->step = std::make_unique<FilterStep>(read_from_merge_tree_step->getOutputHeader(), filter_dag.clone(), new_filter_column_name, removes_filter_column);
             continue;
         }
 
@@ -1360,17 +1266,10 @@ void processAndOptimizeTextIndexFunctions(
             continue;
 
         const SharedHeader & input_header = step->getInputHeaders().front();
-        QueryPlanStepPtr new_step;
         if (filter_step)
-        {
-            auto new_filter_step = std::make_unique<FilterStep>(input_header, dag.clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
-            new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
-            new_step = std::move(new_filter_step);
-        }
+            node->step = std::make_unique<FilterStep>(input_header, dag.clone(), filter_step->getFilterColumnName(), filter_step->removesFilterColumn());
         else
-            new_step = std::make_unique<ExpressionStep>(input_header, dag.clone());
-        new_step->setStepDescription(*step);
-        node->step = std::move(new_step);
+            node->step = std::make_unique<ExpressionStep>(input_header, dag.clone());
     }
 }
 

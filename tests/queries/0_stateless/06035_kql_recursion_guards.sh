@@ -8,7 +8,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-url="${CLICKHOUSE_URL}&dialect=kusto&enable_kusto_dialect=1"
+url="${CLICKHOUSE_URL}&dialect=kusto&allow_experimental_kusto_dialect=1"
 
 # $1: text, $2: count. Prints the text `count` times.
 repeat()

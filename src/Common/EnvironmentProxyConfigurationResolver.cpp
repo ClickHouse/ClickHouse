@@ -1,5 +1,4 @@
 #include <Common/EnvironmentProxyConfigurationResolver.h>
-#include <base/clickhouseGetEnv.h>
 
 #include <Common/logger_useful.h>
 #include <Common/proxyConfigurationToPocoProxyConfig.h>
@@ -33,26 +32,26 @@ namespace
         switch (protocol)
         {
             case ProxyConfiguration::Protocol::HTTP:
-                return clickhouseGetEnv(PROXY_HTTP_ENVIRONMENT_VARIABLE);
+                return std::getenv(PROXY_HTTP_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
             case ProxyConfiguration::Protocol::HTTPS:
-                return clickhouseGetEnv(PROXY_HTTPS_ENVIRONMENT_VARIABLE);
+                return std::getenv(PROXY_HTTPS_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
         }
     }
 
     const char * getNoProxyHosts()
     {
-        return clickhouseGetEnv(NO_PROXY_ENVIRONMENT_VARIABLE);
+        return std::getenv(NO_PROXY_ENVIRONMENT_VARIABLE); // NOLINT(concurrency-mt-unsafe)
     }
 
     /// Credentials in the proxy URI are expected to be percent-encoded, but a password
     /// containing a literal '%' is a common mistake and makes `Poco::URI::decode` throw.
     /// Fall back to the raw value instead of failing: before credentials were supported the
     /// userinfo was ignored entirely, so throwing here would break a previously working setup.
-    std::string decodeOrKeepVerbatim(std::string_view value, const char * what)
+    std::string decodeOrKeepVerbatim(const std::string & value, const char * what)
     {
         if (value.empty())
         {
-            return std::string(value);
+            return value;
         }
 
         try
@@ -67,7 +66,7 @@ namespace
                 getLogger("EnvironmentProxyConfigurationResolver"),
                 "Proxy {} is not valid percent-encoding, using it verbatim",
                 what);
-            return std::string(value);
+            return value;
         }
     }
 
@@ -106,7 +105,7 @@ namespace
             request_protocol,
             no_proxy_hosts_string,
             username,
-            SecretString(password)
+            password
         };
     }
 }
