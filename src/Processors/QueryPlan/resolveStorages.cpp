@@ -317,8 +317,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
         /// A direct read bypasses the planner, which checks `SELECT` on the columns.
+        /// like the planner, skip the columns that only the row policy reads
         if (storage_id_to_check)
-            checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
+            checkAccessRights(storage, *storage_id_to_check, snapshot, header->getNames(), context);
 
         storage->read(
             reading_plan,
