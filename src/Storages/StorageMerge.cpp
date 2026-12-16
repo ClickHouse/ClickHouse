@@ -617,7 +617,7 @@ std::vector<std::pair<String, String>> getMergeColumnAndSubcolumnPairs(const Str
 /// The same holds for a subcolumn of an `ALIAS` column of the child, which `ColumnsDescription` does not register.
 /// The names that the child reads only for its own `ALIAS` columns or row policy are names of the child, not of the
 /// `Merge` table, so they are not checked here.
-/// A column of the child with that name is another column too when the child also has the `Merge` column owning the subcolumn.
+/// A child's own column with that name also counts when the child has the `Merge` column of the subcolumn, not `EPHEMERAL`.
 bool childResolvesSubcolumnToAnotherColumn(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
@@ -628,8 +628,6 @@ bool childResolvesSubcolumnToAnotherColumn(
     String child_name_in_storage;
     if (auto child_column = child_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, column_name))
     {
-        /// A column `t.a` of the child is another column than the subcolumn `t.a` of the `Merge` column `t` when the child has `t`
-        /// to read it from. Without `t` (or with an `EPHEMERAL` one) the child has nothing else to offer for the name.
         if (!child_column->isSubcolumn())
             return merge_column->isSubcolumn()
                 && child_columns.tryGetColumn(GetColumnsOptions::AllPhysicalAndAliases, merge_column->getNameInStorage()).has_value();
@@ -700,8 +698,7 @@ std::optional<String> getColumnToReadInsteadOfSubcolumn(
     return {};
 }
 
-/// The `Merge` column of the subcolumn `column_name` that a child declaring its own column of that name reads it from (see
-/// `childResolvesSubcolumnToAnotherColumn`), else empty. A subcolumn of another column of the child takes the other paths.
+/// The `Merge` column that a child declaring its own column `column_name` reads instead, else empty.
 std::optional<String> getColumnShadowedInChild(
     const String & column_name, const ColumnsDescription & child_columns, const ColumnsDescription & merge_columns)
 {
@@ -713,7 +710,7 @@ std::optional<String> getColumnShadowedInChild(
 /// The name a child table reads to serve `column_name`: the name itself if the child declares it as a column or a
 /// subcolumn, otherwise the whole column it is derived from after the conversion to the `Merge` type (see
 /// `getColumnToReadInsteadOfSubcolumn`). Empty if the child does not read anything for it, then it gets a default.
-/// The read and the access check apply `getColumnShadowedInChild` and then this, so the check authorizes the column read.
+/// Both the read and the access check of a child use it, so the check authorizes exactly the column that is read.
 std::optional<String> getChildColumnToRead(
     const String & column_name,
     const ColumnsDescription & child_columns,
@@ -3396,7 +3393,7 @@ void ReadFromMerge::convertAndFilterSourceStream(
     /** A column that the child reads only for its `ALIAS` columns or its row policy (`a.size0` of its `Array` column `a`)
       * may have the name of a column of the `Merge` table that the child resolves to a subcolumn of another column
       * (`a.size0` next to the columns `a` of the `Merge` table, see `childResolvesSubcolumnToAnotherColumn`). It is not
-      * that column, which is filled from its default below. Only a child read at `FetchColumns` returns them.
+      * that column, which is filled from its default below.
       */
     if (processed_stage == QueryProcessingStage::FetchColumns && (!aliases.empty() || row_policy_data_opt))
     {
@@ -3464,7 +3461,6 @@ void ReadFromMerge::convertAndFilterSourceStream(
 
         for (const auto & required_column : header)
         {
-            /// A shadowed name is extracted from its column even when the stream has the child's own column of that name.
             const auto shadowed_column = getColumnShadowedInChild(required_column.name, snapshot->metadata->getColumns(), merge_columns);
             const bool is_shadowed = shadowed_column.has_value();
 
@@ -3537,7 +3533,6 @@ void ReadFromMerge::convertAndFilterSourceStream(
                 break;
             }
 
-            /// At `FetchColumns` a shadowed name is served only from its column, never from the child's own column or defaults.
             if (is_shadowed && !is_extracted && processed_stage == QueryProcessingStage::FetchColumns)
                 throw Exception(
                     ErrorCodes::NOT_IMPLEMENTED,
