@@ -644,11 +644,11 @@ Since version 27.1, the optional `USING KEY (<key columns>)` modifier switches t
 
 The key columns must be a subset of the projection columns of the non-recursive term, and the `CTE` must actually be recursive; otherwise `BAD_ARGUMENTS` is raised. All columns of the `CTE` must have types whose values can be compared for equality, because a produced row is propagated only when it differs from the accumulated one: aggregate function states, also inside `Tuple`, `Array`, `Map` or `Variant`, are rejected with `ILLEGAL_TYPE_OF_ARGUMENT`, and so are `Dynamic` and `JSON`, whose value types are only known at run time; keep the result of `finalizeAggregation` instead.
 
-Two further points to keep in mind:
+Further points to keep in mind:
 
 - The name `<cte_name>_settled` is injected into the scope of the recursive members, so within them it shadows any table or `CTE` of that name.
 - Unlike the default evaluation, keyed evaluation produces no rows before it converges, so a `LIMIT` in the outer query cannot stop the recursion early.
-- A scalar subquery or `EXISTS` in a recursive member cannot read the working table or `<cte_name>_settled`, because it is evaluated once before the recursion starts; this raises `UNSUPPORTED_METHOD`. Use `IN` or a `JOIN` instead, which read the state of every step.
+- A scalar subquery in a recursive member cannot read the working table or `<cte_name>_settled`, because it is evaluated once before the recursion starts; this raises `UNSUPPORTED_METHOD`. So does `EXISTS` while `execute_exists_as_scalar_subquery` is enabled (the default). Use `IN` or a `JOIN` instead, which read the state of every step.
 
 **Example:** Reachability over a cyclic graph
 
