@@ -1504,7 +1504,7 @@ void FuzzConfig::validateClickHouseHealth()
                                                  "NOT (\"type\" IN ('MUTATE_PART', 'MERGE_PARTS') AND "
                                                  "toUInt32OrZero(extract(\"last_exception\", '^Code: ([0-9]+)[.]')) IN "
         + data_conversion_errors + ") "
-        + "AND NOT (\"type\" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract(\"last_exception\", '^Code: ([0-9]+)[.]')) IN "
+        + R"(AND NOT ("type" IN ('MUTATE_PART', 'MERGE_PARTS') AND toUInt32OrZero(extract("last_exception", '^Code: ([0-9]+)[.]')) IN )"
         + data_function_errors + " AND \"last_exception\" LIKE '%while executing%FUNCTION%') "
         /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
         /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
