@@ -55,6 +55,18 @@ SET enable_subcolumn_codecs = 1;
 CREATE TABLE t_codec_retype (p Tuple(j UInt64), CODEC p.j (T64, LZ4)) ENGINE = MergeTree ORDER BY tuple();
 ALTER TABLE t_codec_retype MODIFY COLUMN p Tuple(j Dynamic); -- { serverError BAD_ARGUMENTS }
 DROP TABLE t_codec_retype;
+
+-- The same when an earlier command of the same ALTER sets the codec, also when the type changes back.
+CREATE TABLE t_codec_retype (a UInt8, d Dynamic) ENGINE = MergeTree ORDER BY tuple();
+ALTER TABLE t_codec_retype ADD COLUMN c UInt64 CODEC(T64, LZ4), MODIFY COLUMN c Dynamic; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_codec_retype ADD COLUMN c UInt64 CODEC(T64, LZ4), MODIFY COLUMN c JSON; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_codec_retype MODIFY COLUMN d UInt64 CODEC(T64, LZ4), MODIFY COLUMN d Dynamic; -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_codec_retype ADD COLUMN p Tuple(j UInt64), MODIFY COLUMN p.j CODEC(T64, LZ4), MODIFY COLUMN p Tuple(j Dynamic); -- { serverError BAD_ARGUMENTS }
+ALTER TABLE t_codec_retype ADD COLUMN c UInt64 CODEC(Delta, LZ4), MODIFY COLUMN c Dynamic;
+ALTER TABLE t_codec_retype ADD COLUMN e UInt64 CODEC(T64, LZ4), MODIFY COLUMN e String, MODIFY COLUMN e UInt64;
+INSERT INTO t_codec_retype VALUES (1, 2, 3, 4);
+SELECT a, d, c, e FROM t_codec_retype;
+DROP TABLE t_codec_retype;
 SET enable_subcolumn_codecs = 0;
 
 -- The marks and primary key codecs compress the marks and the index as bytes, which FPC and ALP can do.

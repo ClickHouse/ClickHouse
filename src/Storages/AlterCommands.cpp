@@ -2094,14 +2094,20 @@ void AlterCommands::apply(
         {
             validateColumnCodecs(metadata_copy.columns, CodecValidationSettings::trusted());
 
-            /// A codec kept for a column whose type changes to one with data types known at insert is checked, as `CREATE` checks it.
+            /// The codecs of a column that this `ALTER` adds or gives a type are checked with its final type, as `CREATE` checks
+            /// them: an earlier command may have set them for another type. The codecs of any other column are stored definitions.
             if (!is_secondary_ddl_replay && !context->getSettingsRef()[Setting::allow_suspicious_codecs])
             {
+                NameSet columns_typed_by_alter;
+                for (const AlterCommand & command : *this)
+                    if (!command.ignore
+                        && (command.type == AlterCommand::ADD_COLUMN || (command.type == AlterCommand::MODIFY_COLUMN && command.data_type)))
+                        columns_typed_by_alter.insert(command.column_name);
+
                 const auto & factory = CompressionCodecFactory::instance();
                 for (const auto & column : metadata_copy.columns)
                 {
-                    const auto * old_column = metadata.columns.tryGet(column.name);
-                    if (!old_column || old_column->type->equals(*column.type))
+                    if (!columns_typed_by_alter.contains(column.name))
                         continue;
                     try
                     {
