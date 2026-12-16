@@ -403,9 +403,8 @@ size_t MergeSortingTransform::remergeThreshold() const
     const size_t scaled_bytes = scaled >= static_cast<double>(max_bytes_before_remerge)
         ? max_bytes_before_remerge
         : static_cast<size_t>(scaled);
-    /// At least a few chunks of `limit` rows between re-merges, or 2 MiB: each costs a merge and a log record. Every
-    /// stream has its own transform, so the floor bounds one stream: at 1 MiB a `LIMIT 10` sort over short strings
-    /// re-merged 1.25 MiB of chunks per stream at 8 threads, and its peak memory usage grew from 3.6 to 6-8 MiB.
+    /// At least a few chunks of `limit` rows between re-merges, or 2 MiB: each costs a merge and a log record. The floor
+    /// is per stream: every stream of the sort has its own transform.
     constexpr size_t min_bytes = 2 * 1024 * 1024;
     const size_t few_chunks = 4 * limit * (sum_bytes_in_blocks / std::max<size_t>(1, sum_rows_in_blocks));
     return std::min(max_bytes_before_remerge, std::max({scaled_bytes, few_chunks, min_bytes}));
