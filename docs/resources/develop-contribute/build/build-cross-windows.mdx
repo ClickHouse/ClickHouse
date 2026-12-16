@@ -207,12 +207,18 @@ or reports how it has ended: the server is not run under it, and asking for it w
 `CLICKHOUSE_WATCHDOG_ENABLE=1` is an error.
 
 Windows has no signals to ask a process to terminate with, so `BaseDaemon` takes the request
-from what there is instead: Ctrl+C and Ctrl+Break, the console being closed, the user logging
-off, the system shutting down, and `raise(SIGTERM)` of the C runtime, which is what
-`SYSTEM SHUTDOWN` does. The first request shuts the server down the way `SIGTERM` does on
-Linux, and the second one exits at once. After the console is closed Windows terminates the
-process in a few seconds whatever it does, so a server with a long shutdown has to be stopped
-with `SYSTEM SHUTDOWN` or Ctrl+C.
+from what there is instead: Ctrl+C and Ctrl+Break, the console being closed, and
+`raise(SIGTERM)` of the C runtime, which is what `SYSTEM SHUTDOWN` does. The first request
+shuts the server down the way `SIGTERM` does on Linux, and the second one exits at once. After
+the console is closed Windows terminates the process in a few seconds whatever it does, so a
+server with a long shutdown has to be stopped with `SYSTEM SHUTDOWN` or Ctrl+C.
+
+A logoff of the user and a shutdown of the system are not among the requests. Windows reports
+them to a console program as events of the console too, but not to one that has loaded
+`user32.dll`, which `clickhouse.exe` has: such a program is expected to have a window and to
+handle `WM_QUERYENDSESSION` in it. So a logoff or a shutdown ends the server the way it ends
+any program, without a shutdown of its own, and the server recovers at the next start as it
+does after a loss of power. Stop it before that.
 
 Nothing handles a fault: where the server on Linux writes the stack trace of a crash to its
 log, on Windows the process just ends the way the system ends it.

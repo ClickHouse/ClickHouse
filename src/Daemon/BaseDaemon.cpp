@@ -98,8 +98,8 @@ using namespace DB;
 #if defined(OS_WINDOWS)
 
 /// Windows has no signals to ask a process to terminate with. What it has instead:
-///  - The events of the console: Ctrl+C, Ctrl+Break, the console being closed, the user logging off and the system
-///    shutting down. The system reports an event by calling a handler on a thread that it creates for that.
+///  - The events of the console: Ctrl+C, Ctrl+Break and the console being closed. The system reports an event by
+///    calling a handler on a thread that it creates for that.
 ///  - `raise(SIGTERM)` of the C runtime, which is what `SYSTEM SHUTDOWN` and `BaseDaemon::terminate` do. It calls
 ///    the function set with `signal`, on the thread that calls `raise`.
 /// Neither interrupts a thread, so, unlike a signal handler, what runs on a request is ordinary code: it locks
@@ -125,16 +125,11 @@ BOOL WINAPI consoleControlHandler(DWORD control_type)
         case CTRL_BREAK_EVENT:
             return BaseDaemon::requestTermination(SIGBREAK, "Ctrl+Break") ? 1 : 0;
         case CTRL_CLOSE_EVENT:
-        case CTRL_LOGOFF_EVENT:
         case CTRL_SHUTDOWN_EVENT:
         {
-            std::string_view description = "the system shuts down";
-            if (control_type == CTRL_CLOSE_EVENT)
-                description = "the console is closed";
-            else if (control_type == CTRL_LOGOFF_EVENT)
-                description = "the user logs off";
-
-            if (!BaseDaemon::requestTermination(SIGTERM, description))
+            /// The shutdown of the system is here for the rare case when it is reported, see below.
+            const bool closed = control_type == CTRL_CLOSE_EVENT;
+            if (!BaseDaemon::requestTermination(SIGTERM, closed ? "the console is closed" : "the system shuts down"))
                 return 0;
 
             /// After these events the system terminates the process as soon as the handler returns, and also when
@@ -144,6 +139,13 @@ BOOL WINAPI consoleControlHandler(DWORD control_type)
             return 1;
         }
         default:
+            /// `CTRL_LOGOFF_EVENT` is not a request to terminate. A process outside of the session of the user who
+            /// logs off gets it as well, such as a server that a service has started, and it has to keep running.
+            /// A process of that session is terminated by the system anyway.
+            ///
+            /// In fact neither that event nor `CTRL_SHUTDOWN_EVENT` is reported to this program in a session of
+            /// a user: they are not for a process that has loaded `user32.dll`, which this one has. So a logoff
+            /// and a shutdown of the system end the server the way they end any program, without a request.
             return 0;
     }
 }
