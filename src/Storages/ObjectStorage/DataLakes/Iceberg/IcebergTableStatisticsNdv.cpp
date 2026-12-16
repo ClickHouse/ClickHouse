@@ -151,21 +151,24 @@ public:
     {
     }
 
+    /// Whether `readParentSketches` of a commit on the snapshot `parent_snapshot_id` of `metadata` returns sketches.
+    [[nodiscard]] static bool canReadParentSketches(const Poco::JSON::Object::Ptr & metadata, Int64 parent_snapshot_id)
+    {
+        return !mayHaveRows(metadata, parent_snapshot_id) || findStatisticsEntry(metadata, parent_snapshot_id);
+    }
+
     /// Nothing if the parent snapshot has rows but no sketches.
     [[nodiscard]] std::optional<ParentSketches> readParentSketches() const
     {
         const Int64 parent_snapshot_id
             = snapshot->has(Iceberg::f_parent_snapshot_id) ? snapshot->getValue<Int64>(Iceberg::f_parent_snapshot_id) : -1;
-        if (parent_snapshot_id == -1)
-            return ParentSketches{};
-        const auto parent_snapshot = findSnapshot(parent_snapshot_id);
-        const auto summary = parent_snapshot ? parent_snapshot->getObject(Iceberg::f_summary) : nullptr;
-        if (summary && summary->has(Iceberg::f_total_records) && summary->getValue<String>(Iceberg::f_total_records) == "0")
+        if (!mayHaveRows(metadata, parent_snapshot_id))
             return ParentSketches{};
 
-        const auto parent_entry = findStatisticsEntry(parent_snapshot_id);
+        const auto parent_entry = findStatisticsEntry(metadata, parent_snapshot_id);
         if (!parent_entry)
             return {};
+        const auto parent_snapshot = findSnapshot(metadata, parent_snapshot_id);
         const auto parent_path
             = resolver.resolve(Iceberg::IcebergPathFromMetadata::deserialize(parent_entry->getValue<String>(Iceberg::f_statistics_path)));
         RelativePathWithMetadata object_info(parent_path);
@@ -227,7 +230,17 @@ public:
     }
 
 private:
-    [[nodiscard]] Poco::JSON::Object::Ptr findStatisticsEntry(Int64 snapshot_id) const
+    /// False for no snapshot and for a snapshot whose summary says it has no rows.
+    [[nodiscard]] static bool mayHaveRows(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
+    {
+        if (snapshot_id == -1)
+            return false;
+        const auto snapshot = findSnapshot(metadata, snapshot_id);
+        const auto summary = snapshot ? snapshot->getObject(Iceberg::f_summary) : nullptr;
+        return !summary || !summary->has(Iceberg::f_total_records) || summary->getValue<String>(Iceberg::f_total_records) != "0";
+    }
+
+    [[nodiscard]] static Poco::JSON::Object::Ptr findStatisticsEntry(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
     {
         const auto statistics_entries = metadata->getArray(Iceberg::f_statistics);
         for (unsigned i = 0; statistics_entries && i < statistics_entries->size(); ++i)
@@ -239,7 +252,7 @@ private:
         return nullptr;
     }
 
-    [[nodiscard]] Poco::JSON::Object::Ptr findSnapshot(Int64 snapshot_id) const
+    [[nodiscard]] static Poco::JSON::Object::Ptr findSnapshot(const Poco::JSON::Object::Ptr & metadata, Int64 snapshot_id)
     {
         const auto snapshots = metadata->getArray(Iceberg::f_snapshots);
         for (unsigned i = 0; snapshots && i < snapshots->size(); ++i)
@@ -458,6 +471,23 @@ std::optional<String> writeIcebergTableStatisticsNdv(
         return result;
     };
     return writeStatisticsNdv(union_sketches, union_with_parent, metadata, snapshot, generator, resolver, object_storage, context);
+}
+
+bool canWriteIcebergTableStatisticsNdvOnCurrentSnapshot(const Poco::JSON::Object::Ptr & metadata)
+{
+    if (!metadata->has(Iceberg::f_current_snapshot_id) || metadata->isNull(Iceberg::f_current_snapshot_id))
+        return true;
+    /// Malformed metadata fails the statistics write, not the commit, as in `writeStatisticsNdv`.
+    try
+    {
+        return SnapshotStatisticsNdv::canReadParentSketches(metadata, metadata->getValue<Int64>(Iceberg::f_current_snapshot_id));
+    }
+    catch (...)
+    {
+        tryLogCurrentException(
+            getLogger("IcebergTableStatisticsNdv"), "Cannot read the statistics of the current snapshot, no statistics will be written");
+        return false;
+    }
 }
 
 bool shouldWriteIcebergTableStatisticsNdv(const ContextPtr & context, const std::shared_ptr<DataLake::ICatalog> & catalog)
