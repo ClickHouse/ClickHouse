@@ -65,7 +65,7 @@ AggregateFunctionPtr createGroupBloomFilterAggregate(const DataTypePtr & value_t
 
 DataTypePtr createAggregateStateType(const AggregateFunctionPtr & aggregate_function, const DataTypePtr & value_type)
 {
-    return std::make_shared<DataTypeAggregateFunction>(aggregate_function, DataTypes{value_type}, bloomFilterParameters());
+    return make_intrusive<DataTypeAggregateFunction>(aggregate_function, DataTypes{value_type}, bloomFilterParameters());
 }
 
 template <typename ColumnType, typename Value>
@@ -100,7 +100,7 @@ ColumnPtr executeBloomFilterContains(
     ColumnsWithTypeAndName arguments;
     arguments.emplace_back(bloom_column, bloom_type, "bf");
     arguments.emplace_back(value_column, value_type, "value");
-    return function.executeImpl(arguments, std::make_shared<DataTypeUInt8>(), rows);
+    return function.executeImpl(arguments, make_intrusive<DataTypeUInt8>(), rows);
 }
 
 double actualFalsePositiveRate(size_t expected_elements, size_t size_bytes, size_t num_hashes)
@@ -352,7 +352,7 @@ TEST(BloomFilterData, InvalidSerializedDataFlagRejected)
 
 TEST(BloomFilterAggregateFunction, DoesNotAllocateMemoryInArena)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
 
     EXPECT_FALSE(aggregate_function->allocatesMemoryInArena());
@@ -360,7 +360,7 @@ TEST(BloomFilterAggregateFunction, DoesNotAllocateMemoryInArena)
 
 TEST(BloomFilterAggregateFunction, UsesVersionedStateSerialization)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
 
     EXPECT_TRUE(aggregate_function->isVersioned());
@@ -440,7 +440,7 @@ TEST(BloomFilterData, UnsupportedSerializationVersionRejected)
 
 TEST(BloomFilterAggregateFunction, PreservesFactoryParameters)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
 
     const Array expected_elements{Field(UInt64(1000))};
     const auto by_expected_elements = createGroupBloomFilterAggregate(value_type, expected_elements);
@@ -457,7 +457,7 @@ TEST(BloomFilterAggregateFunction, PreservesFactoryParameters)
 
 TEST(BloomFilterAggregateFunction, EquivalentParametersHaveSameStateRepresentation)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
 
     const auto direct_without_seed = createGroupBloomFilterAggregate(value_type, {Field(UInt64(4096)), Field(UInt64(5))});
     const auto direct_with_seed = createGroupBloomFilterAggregate(value_type, {Field(UInt64(4096)), Field(UInt64(5)), Field(UInt64(0))});
@@ -476,8 +476,8 @@ TEST(BloomFilterAggregateFunction, EquivalentParametersHaveSameStateRepresentati
 
 TEST(BloomFilterAggregateFunction, EquivalentParametersHaveSameNullableStateRepresentation)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
-    const auto nullable_value_type = std::make_shared<DataTypeNullable>(value_type);
+    const auto value_type = make_intrusive<DataTypeUInt64>();
+    const auto nullable_value_type = make_intrusive<DataTypeNullable>(value_type);
 
     const auto nullable_direct_without_seed = createGroupBloomFilterAggregate(
         nullable_value_type, {Field(UInt64(4096)), Field(UInt64(5))});
@@ -501,10 +501,10 @@ TEST(BloomFilterAggregateFunction, RejectsNullableIfArguments)
 {
     tryRegisterAggregateFunctions();
 
-    const auto value_type = std::make_shared<DataTypeUInt64>();
-    const auto nullable_value_type = std::make_shared<DataTypeNullable>(value_type);
-    const auto condition_type = std::make_shared<DataTypeUInt8>();
-    const auto nullable_condition_type = std::make_shared<DataTypeNullable>(condition_type);
+    const auto value_type = make_intrusive<DataTypeUInt64>();
+    const auto nullable_value_type = make_intrusive<DataTypeNullable>(value_type);
+    const auto condition_type = make_intrusive<DataTypeUInt8>();
+    const auto nullable_condition_type = make_intrusive<DataTypeNullable>(condition_type);
 
     AggregateFunctionProperties properties;
     EXPECT_THROW(
@@ -527,7 +527,7 @@ TEST(BloomFilterAggregateFunction, RejectsNullableIfArguments)
 
 TEST(BloomFilterContains, WrongNumericBloomColumnThrowsAfterTypeValidation)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
     const auto bloom_type = createAggregateStateType(aggregate_function, value_type);
 
@@ -544,7 +544,7 @@ TEST(BloomFilterContains, WrongNumericBloomColumnThrowsAfterTypeValidation)
 
 TEST(BloomFilterContains, NonBloomFirstArgumentThrowsInExecute)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
 
     auto bloom_column = ColumnUInt64::create();
     bloom_column->insertValue(42);
@@ -559,10 +559,10 @@ TEST(BloomFilterContains, NonBloomFirstArgumentThrowsInExecute)
 
 TEST(BloomFilterContains, IncompatibleProbeTypeThrowsInExecute)
 {
-    const auto value_type = std::make_shared<DataTypeUUID>();
+    const auto value_type = make_intrusive<DataTypeUUID>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
     const auto bloom_type = createAggregateStateType(aggregate_function, value_type);
-    const auto probe_type = std::make_shared<DataTypeUInt64>();
+    const auto probe_type = make_intrusive<DataTypeUInt64>();
 
     auto bloom_column = ColumnUInt64::create();
     bloom_column->insertValue(42);
@@ -577,7 +577,7 @@ TEST(BloomFilterContains, IncompatibleProbeTypeThrowsInExecute)
 
 TEST(BloomFilterContains, WrongConstNumericBloomColumnThrowsAfterTypeValidation)
 {
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
     const auto bloom_type = createAggregateStateType(aggregate_function, value_type);
 
@@ -595,7 +595,7 @@ TEST(BloomFilterContains, WrongConstNumericBloomColumnThrowsAfterTypeValidation)
 
 TEST(BloomFilterContains, WrongStringBloomColumnThrowsAfterTypeValidation)
 {
-    const auto value_type = std::make_shared<DataTypeString>();
+    const auto value_type = make_intrusive<DataTypeString>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
     const auto bloom_type = createAggregateStateType(aggregate_function, value_type);
 
@@ -612,7 +612,7 @@ TEST(BloomFilterContains, WrongStringBloomColumnThrowsAfterTypeValidation)
 
 TEST(BloomFilterContains, WrongConstStringBloomColumnThrowsAfterTypeValidation)
 {
-    const auto value_type = std::make_shared<DataTypeString>();
+    const auto value_type = make_intrusive<DataTypeString>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
     const auto bloom_type = createAggregateStateType(aggregate_function, value_type);
 
@@ -631,7 +631,7 @@ TEST(BloomFilterContains, WrongConstStringBloomColumnThrowsAfterTypeValidation)
 TEST(BloomFilterContains, WrongConstDateTime64BloomColumnThrowsAfterTypeValidation)
 {
     constexpr UInt32 scale = 3;
-    const auto value_type = std::make_shared<DataTypeDateTime64>(scale);
+    const auto value_type = make_intrusive<DataTypeDateTime64>(scale);
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
     const auto bloom_type = createAggregateStateType(aggregate_function, value_type);
 
@@ -650,7 +650,7 @@ TEST(BloomFilterContains, WrongConstDateTime64BloomColumnThrowsAfterTypeValidati
 TEST(BloomFilterContains, WrongDateTime64BloomColumnThrowsAfterTypeValidation)
 {
     constexpr UInt32 scale = 3;
-    const auto value_type = std::make_shared<DataTypeDateTime64>(scale);
+    const auto value_type = make_intrusive<DataTypeDateTime64>(scale);
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
     const auto bloom_type = createAggregateStateType(aggregate_function, value_type);
 
@@ -672,7 +672,7 @@ TEST(BloomFilterAggregateFunction, CreateDoesNotAllocateBitset)
 {
     tryRegisterAggregateFunctions();
 
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
 
     Arena arena;
@@ -701,7 +701,7 @@ TEST(BloomFilterAggregateFunction, AddLazilyAllocatesAndFinds)
 {
     tryRegisterAggregateFunctions();
 
-    const auto value_type = std::make_shared<DataTypeUInt64>();
+    const auto value_type = make_intrusive<DataTypeUInt64>();
     const auto aggregate_function = createGroupBloomFilterAggregate(value_type);
 
     Arena arena;

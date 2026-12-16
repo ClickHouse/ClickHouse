@@ -76,7 +76,7 @@ public:
                 "Conversion from {} to Bloom filter value type {} is not supported for function {}",
                 arguments[1]->getName(), value_type->getName(), getName());
 
-        return std::make_shared<DataTypeNumber<UInt8>>();
+        return make_intrusive<DataTypeNumber<UInt8>>();
     }
 
     bool useDefaultImplementationForConstants() const override { return true; }
@@ -99,7 +99,7 @@ public:
         /// Preserve numeric identity instead of converting every nonzero probe to `true`.
         const bool bloom_value_is_bool = isBool(dispatch_value_type);
         if (bloom_value_is_bool)
-            dispatch_value_type = std::make_shared<DataTypeUInt8>();
+            dispatch_value_type = make_intrusive<DataTypeUInt8>();
 
         if (!canCastProbeType(arguments[1].type, dispatch_value_type))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -115,7 +115,7 @@ public:
             ? castDecimalProbeToInteger(arguments[1], dispatch_probe_type, dispatch_value_type)
             : castColumnAccurateOrNull(arguments[1], dispatch_value_type)->convertToFullColumnIfConst();
         const auto & nullable_value = assert_cast<const ColumnNullable &>(*casted_value);
-        const NullMap * null_map = &nullable_value.getNullMapData();
+        const UInt8 * null_map = nullable_value.getNullMapRawDataOrZeros();
         NullMap adjusted_null_map;
 
         ColumnsWithTypeAndName casted_arguments = arguments;
@@ -128,8 +128,8 @@ public:
         {
             adjusted_null_map.resize(input_rows_count);
             for (size_t i = 0; i < input_rows_count; ++i)
-                adjusted_null_map[i] = (*null_map)[i];
-            null_map = &adjusted_null_map;
+                adjusted_null_map[i] = null_map[i];
+            null_map = adjusted_null_map.data();
 
             ColumnPtr restored_value = castColumnAccurateOrNull(
                 {nullable_value.getNestedColumnPtr(), dispatch_value_type, arguments[1].name},
@@ -214,7 +214,7 @@ public:
         }
 
         for (size_t i = 0; i < input_rows_count; ++i)
-            if ((*null_map)[i])
+            if (null_map[i])
                 vec_to[i] = 0;
 
         return col_to;

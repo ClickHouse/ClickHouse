@@ -94,7 +94,7 @@ public:
         const Array & parameters_,
         const Array & canonical_parameters_)
         : IAggregateFunctionDataHelper<AggregateFunctionGroupBloomFilterData, Derived>(
-            {type}, parameters_, std::make_shared<DataTypeNumber<UInt64>>())
+            {type}, parameters_, make_intrusive<DataTypeNumber<UInt64>>())
         , filter_size_bytes(filter_size_bytes_)
         , num_hashes(num_hashes_)
         , seed(seed_)
@@ -142,7 +142,7 @@ public:
         const auto normalized_argument_types = getNormalizedArgumentTypes();
 
         AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             AggregateFunctionFactory::instance().get(
                 getName(), NullsAction::EMPTY, normalized_argument_types, canonical_parameters, properties),
             normalized_argument_types,

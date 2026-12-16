@@ -116,7 +116,7 @@ public:
 
         const DataTypePtr nested_normalized_state = nested_function->getNormalizedStateType();
         const auto & nested_aggregate_state = assert_cast<const DataTypeAggregateFunction &>(*nested_normalized_state);
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             this->shared_from_this(), normalized_argument_types, nested_aggregate_state.getParameters());
     }
 
