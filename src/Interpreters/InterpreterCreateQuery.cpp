@@ -142,6 +142,8 @@ namespace CurrentMetrics
     extern const Metric AttachedView;
 }
 
+#include <base/EnumReflection.h>
+
 namespace DB
 {
 namespace Setting
@@ -3593,6 +3595,35 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
     database = DatabaseCatalog::instance().getDatabase(create.getDatabase());
     bool has_explicit_uuid = create.uuid != UUIDHelpers::Nil || create.hasInnerUUIDs();
     assertOrSetUUID(create, database);
+
+    /// The TimeSeries inner tables are created by internal CREATEs which replay the normalized
+    /// `INNER COLUMNS` declarations. Give every inner column a deterministic identity derived from
+    /// the shared outer-table UUID before those CREATEs run, so all hosts (including ON CLUSTER
+    /// workers) get the same nonzero UUIDs and the explicit declarations survive replay.
+    if (create.is_time_series_table && create.targets && !create.isTemporary()
+        && !expectsExistingState(mode)
+        && create.uuid != UUIDHelpers::Nil
+        && database->getUUID() != UUIDHelpers::Nil
+        && getContext()->getServerSettings()[ServerSetting::enable_uuids_for_columns])
+    {
+        for (auto & target : create.targets->targets)
+        {
+            if (!target.inner_columns)
+                continue;
+            auto * inner_columns = target.inner_columns->as<ASTColumns>();
+            if (!inner_columns || !inner_columns->columns)
+                continue;
+            const String kind_name = String(magic_enum::enum_name(target.kind));
+            for (auto & child : inner_columns->columns->children)
+            {
+                auto & column = child->as<ASTColumnDeclaration &>();
+                if (column.hasUUID())
+                    continue;
+                column.setUUID(UUIDHelpers::makeUUIDv4FromHash(
+                    toString(create.uuid) + "." + kind_name + "." + column.name));
+            }
+        }
+    }
 
     String storage_name = create.is_dictionary ? "Dictionary" : "Table";
     auto storage_already_exists_error_code = create.is_dictionary ? ErrorCodes::DICTIONARY_ALREADY_EXISTS : ErrorCodes::TABLE_ALREADY_EXISTS;
