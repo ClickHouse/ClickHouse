@@ -72,6 +72,7 @@
 #include <Common/SensitiveDataMasker.h>
 #include <Common/logger_useful.h>
 #include <Core/DeduplicateInsert.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotStore.h>
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/Names.h>
 #include <Core/Block.h>
@@ -144,6 +145,7 @@ namespace MergeTreeSetting
 
 namespace ErrorCodes
 {
+    extern const int BAD_ARGUMENTS;
     extern const int UNKNOWN_TABLE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_IMPLEMENTED;
@@ -1136,7 +1138,7 @@ bool InsertDependenciesBuilder::insertReachesSerialDestination(
 InsertDependenciesBuilder::InsertDependenciesBuilder(
     StoragePtr table, ASTPtr query, SharedHeader insert_header,
     bool async_insert_, bool skip_destination_table_, size_t max_insert_threads,
-    ContextPtr context, bool preserve_input_order)
+    ContextPtr context, bool preserve_input_order, QuerySnapshotStorePtr query_snapshot_store_)
     : init_table_id(getInsertTableID(table, query))
     , init_storage(table)
     , init_query(query)
@@ -1144,6 +1146,7 @@ InsertDependenciesBuilder::InsertDependenciesBuilder(
     , init_context(context)
     , async_insert(async_insert_)
     , skip_destination_table(skip_destination_table_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
     , views_error_registry(std::make_shared<ViewErrorsRegistry>())
     , logger(getLogger("InsertDependenciesBuilder"))
 {
@@ -1262,9 +1265,10 @@ public:
         bool ignore_errors = false;
     };
 
-    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_)
+    InsertCommitSink(SharedHeader header, std::vector<Session> sessions_, QuerySnapshotStorePtr query_snapshot_store_)
         : ISink(std::move(header))
         , sessions(std::move(sessions_))
+        , query_snapshot_store(std::move(query_snapshot_store_))
     {
     }
 
@@ -1278,17 +1282,25 @@ protected:
         if (isCancelled())
             return;
 
+        QuerySnapshotPtr snapshot;
+        if (query_snapshot_store)
+        {
+            snapshot = query_snapshot_store->getLastCommittedSnapshot();
+            if (!snapshot)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Cannot commit the insert: Query Snapshot is not completed");
+        }
+
         for (const auto & [view_id, session, ignore_errors] : sessions)
         {
             if (!ignore_errors)
             {
-                session->commit();
+                session->commit(snapshot);
                 continue;
             }
 
             try
             {
-                session->commit();
+                session->commit(snapshot);
             }
             catch (...)
             {
@@ -1303,6 +1315,7 @@ protected:
 
 private:
     std::vector<Session> sessions;
+    QuerySnapshotStorePtr query_snapshot_store;
 };
 
 }
@@ -1342,7 +1355,7 @@ ProcessorPtr InsertDependenciesBuilder::createCommitSink(SharedHeader header) co
             sessions.emplace_back(view_id, it->second, materialized_views_ignore_errors && view_id != root_view);
 
     chassert(sessions.size() == write_sessions.size());
-    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions));
+    return std::make_shared<InsertCommitSink>(std::move(header), std::move(sessions), query_snapshot_store);
 }
 
 namespace

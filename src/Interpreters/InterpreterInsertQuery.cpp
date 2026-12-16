@@ -161,7 +161,7 @@ namespace ErrorCodes
 
 InterpreterInsertQuery::InterpreterInsertQuery(
     const ASTPtr & query_ptr_, ContextMutablePtr context_, bool allow_materialized_, bool no_squash_, bool no_destination_, bool async_insert_,
-    bool is_initial_insert_, bool positional_arguments_already_resolved_)
+    bool is_initial_insert_, bool positional_arguments_already_resolved_, QuerySnapshotStorePtr query_snapshot_store_)
     : WithMutableContext(context_)
     , logger(getLogger("InterpreterInsertQuery"))
     , query_ptr(query_ptr_)
@@ -171,6 +171,7 @@ InterpreterInsertQuery::InterpreterInsertQuery(
     , async_insert(async_insert_)
     , is_initial_insert(is_initial_insert_)
     , positional_arguments_already_resolved(positional_arguments_already_resolved_)
+    , query_snapshot_store(std::move(query_snapshot_store_))
 {
     checkStackSize();
     if (auto quota = getContext()->getQuota())
@@ -661,7 +662,7 @@ QueryPipeline InterpreterInsertQuery::addInsertToSelectPipeline(
     auto insert_dependencies = InsertDependenciesBuilder::create(
         table, query_ptr, std::make_shared<const Block>(std::move(query_sample_block)),
         async_insert, /*skip_destination_table*/ no_destination, max_insert_threads,
-        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1);
+        context, /*preserve_input_order=*/ pipeline.getNumStreams() == 1, query_snapshot_store);
     returning_insert_views_serial = query.returning && insert_dependencies->getViewProcessingNumThreads() == 1;
 
     const auto & settings = context->getSettingsRef();

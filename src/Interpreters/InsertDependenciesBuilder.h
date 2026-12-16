@@ -27,6 +27,9 @@ using ThreadGroupPtr = std::shared_ptr<ThreadGroup>;
 class IStorage;
 using StoragePtr = std::shared_ptr<IStorage>;
 
+class IQuerySnapshotStore;
+using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;
+
 struct StorageInMemoryMetadata;
 using StorageMetadataPtr = std::shared_ptr<const StorageInMemoryMetadata>;
 
@@ -252,7 +255,8 @@ protected:
         bool skip_destination_table_,
         size_t max_insert_threads,
         ContextPtr context,
-        bool preserve_input_order = true);
+        bool preserve_input_order = true,
+        QuerySnapshotStorePtr query_snapshot_store_ = nullptr);
 
 private:
     bool isView(StorageIDMaybeEmpty id) const;
@@ -286,6 +290,7 @@ private:
 
     bool async_insert = false;
     bool skip_destination_table = false;
+    QuerySnapshotStorePtr query_snapshot_store;
     size_t sink_stream_size = 1;
     /// The sessions of the tables this insert has sinks for, see `getWriteSession`.
     mutable MapIdWriteSession write_sessions;

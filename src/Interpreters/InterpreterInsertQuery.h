@@ -19,6 +19,9 @@ class InsertDependenciesBuilder;
 class ParallelReplicasReadingCoordinator;
 using ParallelReplicasReadingCoordinatorPtr = std::shared_ptr<ParallelReplicasReadingCoordinator>;
 
+class IQuerySnapshotStore;
+using QuerySnapshotStorePtr = std::shared_ptr<IQuerySnapshotStore>;
+
 /** Interprets the INSERT query.
   */
 class InterpreterInsertQuery : public IInterpreter, WithMutableContext
@@ -32,7 +35,8 @@ public:
         bool no_destination,
         bool async_insert_,
         bool is_initial_insert_ = false,
-        bool positional_arguments_already_resolved_ = false);
+        bool positional_arguments_already_resolved_ = false,
+        QuerySnapshotStorePtr query_snapshot_store_ = nullptr);
 
     /** Prepare a request for execution. Return block streams
       * - the stream into which you can write data to execute the query, if INSERT;
@@ -133,6 +137,7 @@ private:
     const bool is_initial_insert;
     /// See `SelectQueryOptions::positional_arguments_already_resolved`, applies to `query.select`.
     const bool positional_arguments_already_resolved;
+    const QuerySnapshotStorePtr query_snapshot_store;
     bool select_query_sorted = false;
     bool select_ignores_quota = false;
     bool returning_ignores_quota = false;
