@@ -91,7 +91,7 @@ static const ActionsDAG::Node * appendExpression(
 {
     size_t input_count = dag.getInputs().size();
 
-    ColumnNodePtrWithHashSet empty_correlated_columns_set;
+    ColumnNodePtrWithLocalHashSet empty_correlated_columns_set;
     PlannerActionsVisitor join_expression_visitor(planner_context, empty_correlated_columns_set);
     auto [join_expression_dag_node_raw_pointers, correlated_subtrees] = join_expression_visitor.visit(dag, expression);
     correlated_subtrees.assertEmpty("in join expression");
@@ -633,7 +633,7 @@ std::unique_ptr<JoinStepLogical> buildJoinStepLogical(
         if (!join_expression_value)
         {
             auto actions_dag = build_context.expression_actions.getActionsDAG();
-            auto nothing_type = std::make_shared<DataTypeNullable>(std::make_shared<DataTypeNothing>());
+            auto nothing_type = make_intrusive<DataTypeNullable>(make_intrusive<DataTypeNothing>());
             auto null_column = nothing_type->createColumnConstWithDefaultValue(0);
             JoinActionRef null_action(&actions_dag->addColumn(std::move(null_column), nothing_type, "NULL"), build_context.expression_actions);
             null_action.setSourceRelations(BitSet());

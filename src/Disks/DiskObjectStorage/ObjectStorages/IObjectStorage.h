@@ -1,6 +1,7 @@
 #pragma once
 
 #include <string>
+#include <base/pathToString.h>
 #include <map>
 #include <mutex>
 #include <optional>
@@ -33,6 +34,7 @@
 #include <Interpreters/Context_fwd.h>
 #include "config.h"
 
+
 #if USE_AZURE_BLOB_STORAGE
 
 #include <azure/core/credentials/credentials.hpp>
@@ -41,11 +43,17 @@
 #include <azure/identity/workload_identity_credential.hpp>
 #include <azure/identity/client_secret_credential.hpp>
 
+namespace DB
+{
+class ReadBuffer;
+}
+
 namespace DB::AzureBlobStorage
 {
 
 class ContainerClientWrapper;
 using ContainerClient = ContainerClientWrapper;
+struct ConnectionParams;
 
 class StaticCredential : public Azure::Core::Credentials::TokenCredential
 {
@@ -169,6 +177,9 @@ struct ObjectMetadata
     ObjectAttributes tags;
     ObjectAttributes attributes;
 
+    void deserialize(ReadBuffer & in);
+    void serialize(WriteBuffer & out);
+
     /// `etag` may be used as a content-cache key (filesystem cache, page cache, Parquet
     /// metadata cache) only when it is present and a strong content identifier. A weak
     /// etag (e.g. the second-precision HDFS token) must never key a cache, otherwise a
@@ -228,14 +239,23 @@ struct RelativePathWithMetadata
 
     [[nodiscard]] std::string getFileName() const
     {
+        /// `relative_path` is an object key or a URL path, `/`-separated on every platform, so its last
+        /// component is taken as a string: through `std::filesystem` it would, on Windows, be decoded
+        /// through the active code page and split at `\` as well.
+        auto last_component = [](const std::string & path)
+        {
+            const size_t last_slash = path.rfind('/');
+            return last_slash == std::string::npos ? path : path.substr(last_slash + 1);
+        };
+
         if (!derive_file_name_from_url_path)
-            return std::filesystem::path(relative_path).filename();
+            return last_component(relative_path);
 
         /// Web index listings can carry a URL query/fragment in `relative_path` (for example,
         /// "data.tsv.gz?download=1"). They are not part of the file name and would defeat
         /// extension-based format/compression detection, so strip them only for web paths, consistent
         /// with how direct `url` reads use the URL path component.
-        return std::filesystem::path(stripQueryAndFragment(relative_path)).filename();
+        return last_component(std::string(stripQueryAndFragment(relative_path)));
     }
     [[nodiscard]] std::string getPath() const { return relative_path; }
     [[nodiscard]] std::string getPathForGlobMatching() const { return path_for_glob_matching.value_or(relative_path); }
@@ -414,7 +434,24 @@ public:
         return tryGetObjectMetadata(object.getPath(), with_tags);
     }
 
-    /// Read single object
+    /// Read single object.
+    ///
+    /// `use_external_buffer`: when true, the caller will supply the buffer's
+    /// working memory via `BufferBase::set(begin, size)` after construction.
+    /// The returned buffer must not allocate its own memory, and the caller
+    /// must keep that memory alive until the buffer is destroyed. When false,
+    /// the buffer allocates and owns its working memory.
+    ///
+    /// `restrict_seek`: a one-way promise from the caller — "I will not call
+    /// `seek()` after the first read." When true, the implementation may
+    /// exploit that promise (e.g. `ReadBufferFromS3` / `ReadBufferFromAzureBlobStorage`
+    /// drop rewind state and throw on any later seek). Storages that can always
+    /// seek cheaply (local, web, HDFS) ignore the flag. When false, every
+    /// implementation supports seek after reads.
+    ///
+    /// Currently set true only by callers that own seeks at a higher level and
+    /// recreate the inner reader instead of seeking it — `ReadBufferFromRemoteFSGather`
+    /// and the distributed-cache S3/Azure connection-info wrappers.
     virtual std::unique_ptr<ReadBufferFromFileBase> readObject( /// NOLINT
         const StoredObject & object,
         const ReadSettings & read_settings,
