@@ -458,7 +458,8 @@ static void skipBinaryIntroducerIfAny(ReadBuffer & in)
         skipWhitespaceIfAny(in);
 }
 
-/// Read a quoted string as raw bytes, with the escapes of ClickHouse's quoted strings and `\Z` for the byte 0x1A, which mysqldump writes.
+/// Read a quoted string as raw bytes, with `\Z` for the byte 0x1A, which mysqldump writes. The other escapes are those of
+/// ClickHouse's quoted strings, except in a BIT value, where an escape is one character and an unknown one is that character, as in MySQL.
 static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value)
 {
     const size_t start = bytes.size();
@@ -486,6 +487,14 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
             bytes.push_back('\'');
             ++in.position();
         }
+        else if (is_bit_value)
+        {
+            ++in.position();
+            if (in.eof())
+                break;
+            bytes.push_back(*in.position() == 'Z' ? '\x1A' : parseEscapeSequence(*in.position()));
+            ++in.position();
+        }
         else
         {
             const size_t escape_start = bytes.size();
@@ -499,6 +508,8 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         }
         check_size(bytes.size());
     }
+    if (is_bit_value)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected EOF while parsing a quoted BIT value in MySQLDump format");
     throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
 }
 
