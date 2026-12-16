@@ -732,6 +732,8 @@ protected:
     /// single-node plan. It is a context field rather than a setting, because it must reach every planning of that
     /// plan, including views analyzed later by their own interpreters, and no `SETTINGS` clause there may undo it.
     bool is_automatic_parallel_replicas_probe = false;
+    /// Set for the query that `EXPLAIN` describes: its plan is shown to the user, see `StorageView::readImpl`.
+    bool is_explain = false;
     /// Set for the context `system.tables` reads table totals with: a storage that would have to read remote
     /// storage (e.g. data lake metadata) to compute `totalRows`/`totalBytes` returns nullopt instead.
     bool totals_without_storage_access = false;
@@ -911,6 +913,7 @@ private:
     mutable std::mutex stateless_worker_allocation_mutex;
     mutable StatelessWorkerAllocationPtr stateless_worker_allocation;
     mutable StatelessWorkersProviderPtr stateless_worker_provider;
+    mutable String stateless_worker_cluster_log_name;
 
     Context();
     Context(const Context &);
@@ -1828,6 +1831,8 @@ public:
     StatelessWorkersProviderPtr getStatelessWorkersProvider() const;
     /// The query's allocation, shared by all of its distributed plans.
     StatelessWorkerAllocationPtr getOrCreateStatelessWorkerAllocation() const;
+    /// The name `system.query_log` shows for the cluster the query allocated workers from, empty if it allocated none.
+    String getStatelessWorkerClusterForQueryLog() const;
 
     /// Set auxiliary zookeepers configuration at server starting or configuration reloading.
     void reloadAuxiliaryZooKeepersConfigIfChanged(const ConfigurationPtr & config);
@@ -2258,6 +2263,9 @@ public:
 
     bool isAutomaticParallelReplicasProbe() const { return is_automatic_parallel_replicas_probe; }
     void setIsAutomaticParallelReplicasProbe(bool value) { is_automatic_parallel_replicas_probe = value; }
+
+    [[nodiscard]] bool isExplain() const { return is_explain; }
+    void setIsExplain(bool value) { is_explain = value; }
 
     [[nodiscard]] bool totalsWithoutStorageAccess() const { return totals_without_storage_access; }
     void setTotalsWithoutStorageAccess(bool value) { totals_without_storage_access = value; }
