@@ -34,6 +34,10 @@
 #include "Poco/String.h"
 #include "Poco/ConsoleChannel.h"
 #include "Poco/AutoPtr.h"
+#if defined(POCO_OS_FAMILY_WINDOWS)
+#include "Poco/UnicodeConverter.h"
+#include "Poco/UnWindows.h"
+#endif
 
 
 using Poco::Logger;
@@ -410,6 +414,26 @@ void Application::getApplicationPath(Poco::Path& appPath) const
 			appPath = Path(_workingDirAtLaunch, _command);
 		appPath.makeAbsolute();
 	}
+#elif defined(POCO_OS_FAMILY_WINDOWS)
+	// The path of the executable as the system has it, as upstream does. Not the command, which is what
+	// was typed: a name without a directory, or a path relative to a directory that the application
+	// may have left by now. A daemon changes to the directory of this path.
+	std::wstring path(MAX_PATH, L'\0');
+	while (true)
+	{
+		DWORD size = GetModuleFileNameW(nullptr, path.data(), static_cast<DWORD>(path.size()));
+		if (size == 0)
+			throw SystemException("cannot get the path of the executable");
+		if (size < path.size())
+		{
+			path.resize(size);
+			break;
+		}
+		path.resize(path.size() * 2);
+	}
+	std::string utf8Path;
+	Poco::UnicodeConverter::toUTF8(path, utf8Path);
+	appPath = utf8Path;
 #else
 	appPath = _command;
 #endif
