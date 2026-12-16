@@ -266,6 +266,34 @@ Currently there are 3 ways to authenticate:
 - `SAS Token` - Can be used by providing an `endpoint`, `connection_string` or `storage_account_url`. It is identified by presence of '?' in the url. See [azureBlobStorage](/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) for examples.
 - `Workload Identity` - Can be used by providing an `endpoint` or `storage_account_url`. If `use_workload_identity` parameter is set in config, ([workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications)) is used for authentication.
 
+## Blob metadata {#blob-metadata}
+
+Since version 26.12, a [named collection](/concepts/features/configuration/server-config/named-collections) can carry user-defined metadata, which is attached to every blob that the `AzureBlobStorage` table engine and the `azureBlobStorage` table function write through it. Backups to Azure do not use it. Each key nested under `metadata` becomes a metadata entry on the blob:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+Entries can also be added or overridden in the engine or table function arguments. If the collection already defines `metadata`, any `metadata.*` argument changes a stored key and requires the `SHOW NAMED COLLECTIONS SECRETS` privilege, as overrides of other stored keys do:
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+Metadata names must be valid C# identifiers: they start with a letter or an underscore and contain only letters, digits and underscores. Names are case-insensitive and are sent in lowercase, so two names that differ only by case are rejected. Values must be non-empty and contain only printable ASCII characters.
+
 ### Data cache {#data-cache}
 
 `Azure` table engine supports data caching on local disk.
@@ -873,7 +901,7 @@ static void registerStorageHDFS(StorageFactory & factory)
         auto configuration = std::make_shared<StorageHDFSConfiguration>();
         return createStorageObjectStorage(args, configuration);
     },
-    SecretArgumentsSpec{},
+    hdfsSecretArguments(),
     {
         .supports_settings = true,
         .supports_sort_order = true, // for partition by
@@ -1795,7 +1823,7 @@ ALTER TABLE example_table MODIFY SETTING iceberg_compaction_delay_bias = 600, ic
             auto configuration = std::make_shared<StorageHDFSIcebergConfiguration>(storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {
             .supports_settings = true,
             .supports_sort_order = true,
@@ -2252,10 +2280,10 @@ The `Paimon` table engine auto-detects the storage backend from the `disk` setti
 |DOUBLE     |Float64      |
 |STRING,VARCHAR,BYTES,VARBINARY     |String      |
 |DATE     |Date32      |
-|TIME(p),TIME     |Time('UTC')      |
-|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64      |
-|TIMESTAMP(p)     |DateTime64('UTC')      |
-|CHAR     |FixedString(1)      |
+|TIME(p),TIME     |Int64      |
+|TIMESTAMP(p) WITH LOCAL TIME ZONE     |DateTime64(p)      |
+|TIMESTAMP(p)     |DateTime64(p, 'UTC')      |
+|CHAR(n)     |FixedString(n)      |
 |BINARY(n)     |FixedString(n)      |
 |DECIMAL(P,S)     |Decimal(P,S)      |
 |ARRAY     |Array      |
@@ -2395,7 +2423,7 @@ Data types supported in Paimon partition keys:
             expandPaimonKeeperMacrosIfNeeded(args, storage_settings);
             return createStorageObjectStorage(args, configuration);
         },
-        DataLake::withSecretSettings(SecretArgumentsSpec{}),
+        DataLake::withSecretSettings(hdfsSecretArguments()),
         {
             .supports_settings = true,
             .supports_schema_inference = true,

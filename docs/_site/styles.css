@@ -1351,8 +1351,9 @@ html.dark .dark\:bg-primary-light,
     width: 2.5rem;
     height: 2.5rem;
     background-color: #1c1c1c;
-    -webkit-mask: url('/images/icons/icon-clickhouse-cloud.svg') center / contain no-repeat;
-    mask: url('/images/icons/icon-clickhouse-cloud.svg') center / contain no-repeat;
+    /* images/icons/icon-clickhouse-cloud.svg, inlined: a root-relative url() misses the /docs mount in production. */
+    -webkit-mask: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjUiIHZpZXdCb3g9IjAgMCAyNCAyNSIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHN0eWxlPgogIHBhdGggeyBzdHJva2U6IGJsYWNrOyB9CiAgQG1lZGlhIChwcmVmZXJzLWNvbG9yLXNjaGVtZTogZGFyaykgewogICAgcGF0aCB7IHN0cm9rZTogd2hpdGU7IH0KICB9Cjwvc3R5bGU+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xMjBfMTIzNzQpIj4KPHBhdGggZD0iTTcuNSAxMi41QzcuNSAxMS4wMTY2IDcuOTM5ODcgOS41NjY2IDguNzYzOTggOC4zMzMyM0M5LjU4ODA5IDcuMDk5ODYgMTAuNzU5NCA2LjEzODU2IDEyLjEyOTkgNS41NzA5MUMxMy41MDAzIDUuMDAzMjUgMTUuMDA4MyA0Ljg1NDcyIDE2LjQ2MzIgNS4xNDQxMUMxNy45MTggNS40MzM1IDE5LjI1NDQgNi4xNDc4MSAyMC4zMDMzIDcuMTk2N0MyMS4zNTIyIDguMjQ1NiAyMi4wNjY1IDkuNTgxOTcgMjIuMzU1OSAxMS4wMzY4QzIyLjY0NTMgMTIuNDkxNyAyMi40OTY4IDEzLjk5OTcgMjEuOTI5MSAxNS4zNzAxQzIxLjM2MTQgMTYuNzQwNiAyMC40MDAxIDE3LjkxMTkgMTkuMTY2OCAxOC43MzZDMTcuOTMzNCAxOS41NjAxIDE2LjQ4MzQgMjAgMTUgMjBINi43NUM1LjM1NzYxIDIwIDQuMDIyMjYgMTkuNDQ2OSAzLjAzNzY5IDE4LjQ2MjNDMi4wNTMxMiAxNy40Nzc3IDEuNSAxNi4xNDI0IDEuNSAxNC43NUMxLjUgMTMuMzU3NiAyLjA1MzEyIDEyLjAyMjMgMy4wMzc2OSAxMS4wMzc3QzQuMDIyMjYgMTAuMDUzMSA1LjM1NzYxIDkuNSA2Ljc1IDkuNUM3LjE4OTI1IDkuNDk5ODQgNy42MjY4NyA5LjU1MzM2IDguMDUzMTMgOS42NTkzOCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L2c+CjxkZWZzPgo8Y2xpcFBhdGggaWQ9ImNsaXAwXzEyMF8xMjM3NCI+CjxyZWN0IHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgZmlsbD0id2hpdGUiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgMC41KSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPg==") center / contain no-repeat;
+    mask: url("data:image/svg+xml;base64,PHN2ZyB3aWR0aD0iMjQiIGhlaWdodD0iMjUiIHZpZXdCb3g9IjAgMCAyNCAyNSIgZmlsbD0ibm9uZSIgeG1sbnM9Imh0dHA6Ly93d3cudzMub3JnLzIwMDAvc3ZnIj4KPHN0eWxlPgogIHBhdGggeyBzdHJva2U6IGJsYWNrOyB9CiAgQG1lZGlhIChwcmVmZXJzLWNvbG9yLXNjaGVtZTogZGFyaykgewogICAgcGF0aCB7IHN0cm9rZTogd2hpdGU7IH0KICB9Cjwvc3R5bGU+CjxnIGNsaXAtcGF0aD0idXJsKCNjbGlwMF8xMjBfMTIzNzQpIj4KPHBhdGggZD0iTTcuNSAxMi41QzcuNSAxMS4wMTY2IDcuOTM5ODcgOS41NjY2IDguNzYzOTggOC4zMzMyM0M5LjU4ODA5IDcuMDk5ODYgMTAuNzU5NCA2LjEzODU2IDEyLjEyOTkgNS41NzA5MUMxMy41MDAzIDUuMDAzMjUgMTUuMDA4MyA0Ljg1NDcyIDE2LjQ2MzIgNS4xNDQxMUMxNy45MTggNS40MzM1IDE5LjI1NDQgNi4xNDc4MSAyMC4zMDMzIDcuMTk2N0MyMS4zNTIyIDguMjQ1NiAyMi4wNjY1IDkuNTgxOTcgMjIuMzU1OSAxMS4wMzY4QzIyLjY0NTMgMTIuNDkxNyAyMi40OTY4IDEzLjk5OTcgMjEuOTI5MSAxNS4zNzAxQzIxLjM2MTQgMTYuNzQwNiAyMC40MDAxIDE3LjkxMTkgMTkuMTY2OCAxOC43MzZDMTcuOTMzNCAxOS41NjAxIDE2LjQ4MzQgMjAgMTUgMjBINi43NUM1LjM1NzYxIDIwIDQuMDIyMjYgMTkuNDQ2OSAzLjAzNzY5IDE4LjQ2MjNDMi4wNTMxMiAxNy40Nzc3IDEuNSAxNi4xNDI0IDEuNSAxNC43NUMxLjUgMTMuMzU3NiAyLjA1MzEyIDEyLjAyMjMgMy4wMzc2OSAxMS4wMzc3QzQuMDIyMjYgMTAuMDUzMSA1LjM1NzYxIDkuNSA2Ljc1IDkuNUM3LjE4OTI1IDkuNDk5ODQgNy42MjY4NyA5LjU1MzM2IDguMDUzMTMgOS42NTkzOCIgc3Ryb2tlLXdpZHRoPSIxLjUiIHN0cm9rZS1saW5lY2FwPSJyb3VuZCIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPgo8L2c+CjxkZWZzPgo8Y2xpcFBhdGggaWQ9ImNsaXAwXzEyMF8xMjM3NCI+CjxyZWN0IHdpZHRoPSIyNCIgaGVpZ2h0PSIyNCIgZmlsbD0id2hpdGUiIHRyYW5zZm9ybT0idHJhbnNsYXRlKDAgMC41KSIvPgo8L2NsaXBQYXRoPgo8L2RlZnM+Cjwvc3ZnPg==") center / contain no-repeat;
 }
 
 .ch-install-cloud-title {
@@ -1565,6 +1566,26 @@ html.dark .prose .ch-install-cloud-card a.ch-install-cloud-cta-secondary:hover {
 }
 
 html.dark .prose .ch-install-cloud-card a.ch-install-cloud-cta-secondary:hover {
+    border-color: #7f8300 !important;
+}
+
+/* Beat the dark prose link rule, (0,5,1), as the light-mode rules above do;
+   at (0,4,2) the rules above lose to it and the primary button turns yellow on yellow. */
+html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta,
+html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta:hover {
+    border: 1px solid #fdff75 !important;
+    color: #1c1c1c !important;
+    font-weight: 600 !important;
+    text-decoration: none !important;
+}
+
+html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta-secondary,
+html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta-secondary:hover {
+    border: 1px solid #555800 !important;
+    color: #ffffff !important;
+}
+
+html.dark body .prose .ch-install-cloud-card .ch-install-cloud-actions a.ch-install-cloud-cta-secondary:hover {
     border-color: #7f8300 !important;
 }
 
@@ -1924,7 +1945,8 @@ body.clickpipes_home .hero-text {
    Callout links override both, taking the callout's color, always underlined.
    Their rule, under "Callout links: inherit accent color, underline", copies
    this `:not()` chain, as do the CTA button rules (`.ch-btn-*`); change them
-   all together. Wrapping this chain in `:where()` would end the need to copy it, but link rules that lose to the `.prose a`
+   all together. The install-card buttons (`.ch-install-cloud-cta`) beat this
+   chain by specificity instead, so recheck them after changing it. Wrapping this chain in `:where()` would end the need to copy it, but link rules that lose to the `.prose a`
    rules today would then win, so check those first. */
 html:not(.dark) .prose a:not(.card):not(.card *):not(.ch-product-availability *) {
     color: #135be6 !important;

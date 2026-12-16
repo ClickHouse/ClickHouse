@@ -6,8 +6,8 @@ DROP TABLE IF EXISTS execute_on_single_replica_r1 SYNC;
 DROP TABLE IF EXISTS execute_on_single_replica_r2 SYNC;
 
 /* that test requires fixed zookeeper path, so we cannot use ReplicatedMergeTree({database}) */
-CREATE TABLE execute_on_single_replica_r1 (x UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/test_01532/execute_on_single_replica', 'r1') ORDER BY tuple() SETTINGS execute_merges_on_single_replica_time_threshold=10;
-CREATE TABLE execute_on_single_replica_r2 (x UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/test_01532/execute_on_single_replica', 'r2') ORDER BY tuple() SETTINGS execute_merges_on_single_replica_time_threshold=10;
+CREATE TABLE execute_on_single_replica_r1 (x UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/test_01532/execute_on_single_replica', 'r1') ORDER BY tuple() SETTINGS execute_merges_on_single_replica_time_threshold=6;
+CREATE TABLE execute_on_single_replica_r2 (x UInt64) ENGINE=ReplicatedMergeTree('/clickhouse/tables/test_01532/execute_on_single_replica', 'r2') ORDER BY tuple() SETTINGS execute_merges_on_single_replica_time_threshold=6;
 
 INSERT INTO execute_on_single_replica_r1 SETTINGS insert_keeper_fault_injection_probability=0 VALUES (1);
 SYSTEM SYNC REPLICA execute_on_single_replica_r2;
@@ -43,7 +43,7 @@ OPTIMIZE TABLE execute_on_single_replica_r1 FINAL SETTINGS replication_alter_par
 
 /* if we will check immediately we can find the log entry unchecked */
 SET function_sleep_max_microseconds_per_block = 10000000;
-SELECT * FROM numbers(4) where sleepEachRow(1);
+SELECT * FROM numbers(2) where sleepEachRow(1);
 
 SELECT '****************************';
 SELECT '*** timeout not exceeded, r1 waits for r2';
@@ -62,7 +62,7 @@ ORDER BY table
 FORMAT Vertical;
 
 /* we have execute_merges_on_single_replica_time_threshold exceeded */
-SELECT * FROM numbers(10) where sleepEachRow(1);
+SELECT * FROM numbers(8) where sleepEachRow(1);
 
 SELECT '****************************';
 SELECT '*** timeout exceeded, r1 failed to get the merged part from r2 and did the merge by its own';

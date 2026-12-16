@@ -117,9 +117,16 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 Новый файл манифеста партиции забирает записи самых новых файлов манифеста предыдущего снимка с той же
 единственной партицией (не более [iceberg&#95;insert&#95;manifest&#95;target&#95;size&#95;bytes](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_target_size_bytes) байт
 таких записей), как только вместе с новым файлом набирается не менее [iceberg&#95;insert&#95;manifest&#95;min&#95;count&#95;to&#95;merge](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_manifest_min_count_to_merge)
-файлов манифеста. Слиянию подлежат только файлы манифеста с той же спецификацией партиционирования, схемой и форматом файлов, что и у
-вставки, и только в пределах одной партиции, чтобы команда `ALTER TABLE ... DROP PARTITION` продолжала работать. При включённой настройке
-[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions) слияние не выполняется.
+файлов манифеста. Таким способом сливаются только файлы манифеста с той же спецификацией партиционирования, схемой и форматом файлов, что и у
+вставки, только в пределах одной партиции и только при выключенной настройке
+[iceberg&#95;insert&#95;single&#95;manifest&#95;for&#95;all&#95;partitions](/ru/reference/settings/session-settings/iceberg-insert#iceberg_insert_single_manifest_for_all_partitions).
+
+Затем оставшиеся небольшие файлы манифеста данных предыдущего снимка, независимо от их партиций, спецификаций партиционирования и
+схем, сливаются в меньшее количество файлов, если в новом снимке их оказалось бы больше, чем
+[iceberg&#95;manifest&#95;min&#95;count&#95;to&#95;compact](/ru/reference/settings/session-settings/iceberg#iceberg_manifest_min_count_to_compact), или больше значения свойства таблицы Iceberg
+`commit.manifest.min-count-to-merge`, если оно задано. Файл манифеста, полученный таким слиянием, может содержать файлы данных нескольких
+партиций, и `ALTER TABLE ... DROP PARTITION` переписывает его без файлов удалённой партиции. Свойство таблицы
+Iceberg `commit.manifest-merge.enabled` = `false` отключает только это второе слияние.
 
 ## iceberg_insert_single_manifest_for_all_partitions {#iceberg_insert_single_manifest_for_all_partitions}
 
@@ -130,8 +137,8 @@ import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHi
 `INSERT` в партиционированную таблицу Iceberg записывает один файл манифеста для всех затронутых партиций, как это делают Spark
 и PyIceberg, а не отдельный файл манифеста для каждой партиции. Потоки вставки выполняют коммит совместно, поэтому на каждый снимок, который коммитит `INSERT`,
 создаётся один манифест, см. `iceberg_insert_snapshot_interval_minutes`.
-Кроме того, `OPTIMIZE TABLE ... MANIFEST` в этом случае объединяет манифесты разных партиций в один.
-`ALTER TABLE ... DROP PARTITION` не может удалить партицию, манифест которой общий с другими партициями.
+Кроме того, `OPTIMIZE TABLE ... MANIFEST` в этом случае выполняет слияние манифестов разных партиций в один.
+`ALTER TABLE ... DROP PARTITION` переписывает такой манифест, исключая из него файлы удалённой партиции.
 
 ## iceberg_insert_snapshot_interval_minutes {#iceberg_insert_snapshot_interval_minutes}
 

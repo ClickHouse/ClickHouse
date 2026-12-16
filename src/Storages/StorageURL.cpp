@@ -171,11 +171,18 @@ namespace
         };
     }
 
-    /// The shared schema and row count caches hold what any user read, possibly behind a redirect that only the
-    /// requests of the caller could check, so a caller with a filtered `READ ON URL` takes nothing from them.
-    bool callerMayUseSharedCache(const ContextPtr & context)
+    bool hasUnfilteredURLReadAccess(const ContextPtr & context)
     {
         return context->getAccess()->isGranted(AccessType::READ, toStringSource(AccessTypeObjects::Source::URL));
+    }
+
+    void checkURLReadAccessForOptions(const ContextPtr & context, const Strings & options)
+    {
+        for (const auto & option : options)
+        {
+            CurrentThread::checkIfNotCancelled();
+            ITableFunction::checkSourceAccessForURI(context, AccessType::READ, AccessTypeObjects::Source::URL, option);
+        }
     }
 
     void checkExperimentalURLWildcardFromIndexPages(const ContextPtr & context)
@@ -194,6 +201,29 @@ namespace
 bool urlWithGlobs(const String & uri)
 {
     return (uri.contains('{') && uri.contains('}')) || uri.contains('|');
+}
+
+void checkReadAccessForURLGlob(const String & uri, const ContextPtr & context, const RemoteDescriptionCaller & caller)
+{
+    if (!urlWithGlobs(uri) || hasUnfilteredURLReadAccess(context))
+        return;
+
+    /// Check the options before a reader can stop at the first file or the initiator can hand out a task.
+    /// The reader never opens a shard whose replicas would exceed the remaining address budget. Leave
+    /// reporting that limit to the reader so that a query can still stop at an earlier shard.
+    const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
+    RemoteDescriptionGenerator shards(uri, 0, uri.size(), ',', max_addresses, caller, '|');
+    size_t remaining = max_addresses;
+    String shard;
+    for (size_t i = 0; i < max_addresses && remaining && shards.next(shard); ++i)
+    {
+        const auto count = countReplicasOfShard(shard, uri, remaining, caller);
+        if (!count)
+            break;
+
+        checkURLReadAccessForOptions(context, parseReplicasOfShard(shard, uri, max_addresses, caller));
+        remaining -= *count;
+    }
 }
 
 bool urlPathHasListableGlobs(std::string_view uri)
@@ -311,9 +341,9 @@ IStorageURLBase::IStorageURLBase(
     {
         virtual_columns_desc.addEphemeral(
             "_headers",
-            std::make_shared<DataTypeMap>(
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()),
-                std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>())),
+            make_intrusive<DataTypeMap>(
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()),
+                make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>())),
             "",
             VirtualsMaterializationPlace::Reader);
     }
@@ -1068,10 +1098,14 @@ Chunk StorageURLSource::generate()
             UInt64 num_rows = chunk.getNumRows();
             total_rows_in_file += num_rows;
             size_t chunk_size = 0;
+            size_t rows_read = 0;
             if (input_format)
+            {
                 chunk_size = input_format->getApproxBytesReadForChunk();
+                rows_read = input_format->getApproxRowsReadForChunk();
+            }
 
-            progress(num_rows, chunk_size ? chunk_size : chunk.bytes());
+            progress(rows_read ? rows_read : num_rows, chunk_size ? chunk_size : chunk.bytes());
 
             /// The order is important, hive partition columns must be added before virtual columns
             /// because they are part of the schema
@@ -1111,6 +1145,15 @@ Chunk StorageURLSource::generate()
                 format_settings);
 
             return chunk;
+        }
+
+        /// The rows that the format read after its last chunk, but returned in no chunk, e.g. the last row groups of
+        /// a Parquet file, if `PREWHERE` filtered out all their rows.
+        if (input_format)
+        {
+            auto [rows_read, bytes_read] = input_format->getApproxRowsAndBytesReadAfterLastChunk();
+            if (rows_read || bytes_read)
+                progress(rows_read, bytes_read);
         }
 
         /// `pull` returns `false` both at the real end of the file and when the read was cancelled -
@@ -1445,7 +1488,8 @@ void StorageURLSource::addNumRowsToCache(const String & uri, size_t num_rows)
         return;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
-    StorageURL::getSchemaCache(getContext()).addNumRows(cache_key, num_rows);
+    StorageURL::getSchemaCache(getContext()).addNumRows(
+        cache_key, num_rows, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
 }
 
 std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & uri, std::optional<time_t> last_mod_time)
@@ -1453,7 +1497,8 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
     if (!canUseNumRowsFromSchemaCache(format_settings, getContext()))
         return std::nullopt;
 
-    if (check_redirect_access && !callerMayUseSharedCache(getContext()))
+    /// A shared cache entry can describe a redirect target that only the original reader was allowed to access.
+    if (check_redirect_access && !hasUnfilteredURLReadAccess(getContext()))
         return std::nullopt;
 
     auto cache_key = getKeyForSchemaCache(uri, format, format_settings, getContext());
@@ -1467,7 +1512,8 @@ std::optional<size_t> StorageURLSource::tryGetNumRowsFromCache(const String & ur
         return last_mod_time;
     };
 
-    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(cache_key, get_last_mod_time);
+    return StorageURL::getSchemaCache(getContext()).tryGetNumRows(
+        cache_key, get_last_mod_time, getColumnNamesHashForNumRowsCache(format, format_settings, block_for_format, getContext()));
 }
 
 StorageURLSink::StorageURLSink(
@@ -1905,7 +1951,7 @@ namespace
             auto context = getContext();
             if (!context->getSettingsRef()[Setting::schema_inference_use_cache_for_url])
                 return std::nullopt;
-            if (check_redirect_access && !callerMayUseSharedCache(context))
+            if (check_redirect_access && !hasUnfilteredURLReadAccess(context))
                 return std::nullopt;
 
             auto & schema_cache = StorageURL::getSchemaCache(getContext());
@@ -1984,6 +2030,9 @@ std::pair<ColumnsDescription, String> IStorageURLBase::getTableStructureAndForma
     /// check here also covers the DESCRIBE / INSERT..SELECT / format-detection paths that never
     /// reach the StorageURL ctor body. The check takes a mutable reference, so validate a copy.
     context->getHTTPHeaderFilter().checkHeaders(headers);
+
+    if (check_redirect_access)
+        checkReadAccessForURLGlob(uri, context, caller);
 
     Poco::Net::HTTPBasicCredentials credentials;
 
@@ -2286,19 +2335,27 @@ void ReadFromURL::createIterator(const ActionsDAG::Node * predicate)
 
     if (storage->distributed_processing)
     {
+        const bool check_task_access = storage->check_redirect_access && !hasUnfilteredURLReadAccess(context);
         iterator_wrapper = std::make_shared<StorageURLSource::IteratorWrapper>(
-            [callback = context->getClusterFunctionReadTaskCallback(), max_addresses, caller = storage->glob_caller]()
+            [callback = context->getClusterFunctionReadTaskCallback(),
+             max_addresses, caller = glob_caller, context = context, check_task_access]()
             {
                 auto task = callback();
                 if (!task || task->isEmpty())
                     return StorageURLSource::FailoverOptions{};
                 /// The worker only knows its task, not the pattern of the initiator, which counts the
                 /// failover options of every task against the limit before handing it out.
-                return parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                auto options = parseRemoteDescription(task->path, 0, task->path.size(), '|', max_addresses, caller);
+                if (check_task_access)
+                    checkURLReadAccessForOptions(context, options);
+                return options;
             });
     }
     else
     {
+        if (storage->check_redirect_access)
+            checkReadAccessForURLGlob(storage->uri, context, glob_caller);
+
         /// Iterate through disclosed URLs and make a source for each file. Even a URL
         /// without globs must go through this iterator: it applies a deferred `_path`
         /// / `_file` filter before the source opens the URL.
@@ -2382,7 +2439,10 @@ void ReadFromURL::initializePipeline(QueryPipelineBuilder & pipeline, const Buil
     auto pipe = Pipe::unitePipes(std::move(pipes));
     const bool parallelize_output = settings[Setting::parallelize_output_from_storages];
     /// `max_num_streams` is a read-parallelism request, not a thread budget.
-    const size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    size_t resize_to = std::min(max_num_streams, build_settings.max_threads);
+    /// A read that only counts rows passes on chunks without values (see `readsOnlyRowCount`): more streams would only start threads.
+    if (count_in_one_chunk)
+        resize_to = std::min(resize_to, pipe.numOutputPorts());
     if (parallelize_output && storage->parallelizeOutputAfterReading(context))
         resizeOutputAfterReading(pipe, resize_to, /* keep_streams = */ need_only_count, build_settings.min_outstreams_per_resize_after_split);
 
@@ -3148,7 +3208,7 @@ void StorageURL::overrideURLInEngineArgs(
     /// this function is also called for collections of other engines (e.g. `S3`), whose keys
     /// would not pass the `URL` engine validation.
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, context, /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
+            args, context, urlSecretArguments(0), /*throw_unknown_collection=*/false, nullptr, nullptr, /* settings= */ nullptr, is_replayed_definition))
     {
         if (named_collection->getOrDefault<String>("url", "") == resolved_url)
             return;
@@ -3183,14 +3243,14 @@ StorageURL::getConfiguration(ASTs & args, const ContextPtr & local_context, cons
     const auto & url_base = local_context->getSettingsRef()[Setting::url_base].value;
 
     if (auto named_collection = tryGetNamedCollectionWithOverrides(
-            args, local_context, true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
+            args, local_context, urlSecretArguments(0), true, nullptr, table_id, /* settings= */ nullptr, is_replayed_definition))
     {
         StorageURL::processNamedCollectionResult(configuration, *named_collection);
         evalArgsAndCollectHeaders(args, configuration.headers, local_context, false);
 
         /// Resolving the stored `url` against `url_base` replaces it, which could send the stored credentials to another host.
         if (resolveURLBase(configuration.url, url_base) != configuration.url)
-            checkNamedCollectionOverride(*named_collection, "url", local_context);
+            checkNamedCollectionOverride(*named_collection, "url", local_context, urlSecretArguments(0));
     }
     else
     {
@@ -3577,6 +3637,7 @@ static bool maskFailoverURLCredentials(String & url)
     return masked;
 }
 
+/// `headers` is a destination: a `Host` header chooses the virtual host that receives the credentials in the url.
 SecretArgumentsSpec urlSecretArguments(size_t url_offset)
 {
     return {.custom = [url_offset](FunctionSecretArgumentsFinder & finder)
@@ -3650,7 +3711,7 @@ SecretArgumentsSpec urlSecretArguments(size_t url_offset)
             /// evaluate here; hide it whole rather than leak (fail closed).
             finder.markSecretArgument(url_offset);
         }
-    }};
+    }, .destination_keys = {"url", "headers"}};
 }
 
 void registerStorageURL(StorageFactory & factory);
