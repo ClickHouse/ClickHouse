@@ -50,6 +50,8 @@ void ASTShowTablesQuery::updateTreeHashImpl(SipHash & hash_state, bool ignore_al
     hash_state.update(clusters);
     hash_state.update(cluster);
     hash_state.update(dictionaries);
+    hash_state.update(views);
+    hash_state.update(materialized);
     hash_state.update(m_settings);
     hash_state.update(merges);
     hash_state.update(changed);
@@ -143,7 +145,13 @@ void ASTShowTablesQuery::formatQueryImpl(WriteBuffer & ostr, const FormatSetting
     }
     else
     {
-        ostr << (temporary ? "TEMPORARY " : "") << (dictionaries ? "DICTIONARIES" : "TABLES");
+        ostr << (temporary ? "TEMPORARY " : "");
+        if (dictionaries)
+            ostr << "DICTIONARIES";
+        else if (views)
+            ostr << (materialized ? "MATERIALIZED VIEWS" : "VIEWS");
+        else
+            ostr << "TABLES";
 
         if (from)
         {
@@ -174,6 +182,10 @@ void ASTShowTablesQuery::writeJSON(WriteBuffer & out) const
         w.writeBool("cluster", true);
     if (dictionaries)
         w.writeBool("dictionaries", true);
+    if (views)
+        w.writeBool("views", true);
+    if (materialized)
+        w.writeBool("materialized", true);
     if (m_settings)
         w.writeBool("settings", true);
     if (merges)
@@ -223,6 +235,8 @@ void ASTShowTablesQuery::readJSON(const Poco::JSON::Object & json)
     clusters = r.getBool("clusters");
     cluster = r.getBool("cluster");
     dictionaries = r.getBool("dictionaries");
+    views = r.getBool("views");
+    materialized = r.getBool("materialized");
     m_settings = r.getBool("settings");
     merges = r.getBool("merges");
     changed = r.getBool("changed");
@@ -283,6 +297,14 @@ void ASTShowTablesQuery::readJSON(const Poco::JSON::Object & json)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "'temporary' and 'dictionaries' are only valid for the `SHOW TABLES`/`SHOW DICTIONARIES` "
             "form during AST JSON deserialization");
+
+    if (views && (!table_form || temporary || dictionaries))
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'views' is only valid for the `SHOW VIEWS` form, without 'temporary' and 'dictionaries', "
+            "during AST JSON deserialization");
+    if (materialized && !views)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "'materialized' requires 'views' during AST JSON deserialization");
 
     if (from && !table_form)
         throw Exception(ErrorCodes::BAD_ARGUMENTS,

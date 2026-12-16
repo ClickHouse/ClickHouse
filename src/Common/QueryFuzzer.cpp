@@ -10307,6 +10307,10 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         if (fuzz_rand() % 10 == 0)
             show_tables->dictionaries = !show_tables->dictionaries;
         if (fuzz_rand() % 10 == 0)
+            show_tables->views = !show_tables->views;
+        if (fuzz_rand() % 10 == 0)
+            show_tables->materialized = !show_tables->materialized;
+        if (fuzz_rand() % 10 == 0)
             show_tables->temporary = !show_tables->temporary;
         if (fuzz_rand() % 10 == 0)
             show_tables->caches = !show_tables->caches;
