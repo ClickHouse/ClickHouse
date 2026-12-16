@@ -1,5 +1,6 @@
 #include <Formats/ProtobufSerializer.h>
 #include <Common/Arena.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <base/sanitizer_defs.h>
 #include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
@@ -143,7 +144,9 @@ namespace
         {
             const auto & const_nullable = std::as_const(*column_nullable);
             popBackBorrowed(borrowColumnRef(const_nullable.getNestedColumnPtr()), n);
-            borrowColumnRef(const_nullable.getNullMapColumnPtr()).popBack(n);
+            /// A column without a null map has no NULLs, and its size is the size of the nested column.
+            if (const auto * null_map = const_nullable.tryGetNullMapColumn())
+                const_cast<ColumnUInt8 &>(*null_map).popBack(n);
         }
         else
         {
@@ -214,12 +217,16 @@ namespace
         }
         else if (auto * column_nullable = typeid_cast<ColumnNullable *>(&column))
         {
+            /// The default row is NULL, so the null map is needed. It is created before the nested column grows,
+            /// and `materializeNullMap` only reads the size of the nested column, so it is safe while
+            /// the nested column is also held by the serializer of the nested field.
+            column_nullable->materializeNullMap();
             const auto & const_nullable = std::as_const(*column_nullable);
             auto & nested_column = borrowColumnRef(const_nullable.getNestedColumnPtr());
             insertDefaultBorrowed(nested_column);
             try
             {
-                assert_cast<ColumnUInt8 &>(borrowColumnRef(const_nullable.getNullMapColumnPtr())).getData().push_back(true);
+                const_cast<ColumnUInt8 &>(*const_nullable.tryGetNullMapColumn()).getData().push_back(true);
             }
             catch (...)
             {
@@ -481,6 +488,12 @@ namespace
         {
             if constexpr (std::is_same_v<DestType, SrcType>)
                 return value;
+            if constexpr (is_floating_point<SrcType> && !is_floating_point<DestType>)
+            {
+                /// `boost::numeric_cast` does not reject NaN.
+                if (isNaN(value))
+                    cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
+            }
             DestType result{};
             try
             {
@@ -2320,8 +2333,7 @@ namespace
         void writeRow(size_t row_num) override
         {
             const auto & column_nullable = assert_cast<const ColumnNullable &>(*column);
-            const auto & null_map = column_nullable.getNullMapData();
-            if (!null_map[row_num])
+            if (!column_nullable.isNullAt(row_num))
                 nested_serializer->writeRow(row_num);
         }
 
@@ -2336,7 +2348,34 @@ namespace
             auto & null_map = null_map_column.getData();
             size_t old_size = null_map.size();
 
-            nested_serializer->readRow(row_num);
+            /// A NULL `Tuple` row holds defaults of the column, not read data,
+            /// so a later read of the message or repeated field goes into a new row, as the first read does.
+            bool null_row_removed = false;
+            if (row_num < old_size && null_map[row_num] && isTuple(nested_type))
+            {
+                if (row_num + 1 != old_size)
+                    throw Exception(ErrorCodes::LOGICAL_ERROR, "Cannot replace an element in the middle of ColumnNullable");
+                popBackBorrowed(column_nullable, 1);
+                old_size = row_num;
+                null_row_removed = true;
+            }
+
+            try
+            {
+                nested_serializer->readRow(row_num);
+            }
+            catch (...)
+            {
+                if (null_row_removed)
+                {
+                    /// Put the NULL row back: the enclosing message rolls back to the size at the start of its occurrence.
+                    LockMemoryExceptionInThread lock(VariableContext::Global);
+                    if (nested_column.size() > row_num)
+                        popBackBorrowed(nested_column, nested_column.size() - row_num);
+                    insertDefaults(row_num);
+                }
+                throw;
+            }
 
             if (row_num < old_size)
             {
@@ -2758,7 +2797,15 @@ namespace
                     tuple_data_type->getName());
             }
 
-            element_serializers[current_element_index]->readRow(row_num);
+            try
+            {
+                element_serializers[current_element_index]->readRow(row_num);
+            }
+            catch (...)
+            {
+                popRowsAddedSince(old_size);
+                throw;
+            }
             ++current_element_index;
         }
 
@@ -2766,6 +2813,8 @@ namespace
         {
             auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
             size_t old_size = column_tuple.size();
+            if (row_num >= old_size)
+                current_element_index = 0;
 
             if (row_num > old_size)
                 return;
@@ -2777,12 +2826,7 @@ namespace
             }
             catch (...)
             {
-                for (size_t i : collections::range(tuple_size))
-                {
-                    auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
-                    if (element_column.size() > old_size)
-                        popBackBorrowed(element_column, element_column.size() - old_size);
-                }
+                popRowsAddedSince(old_size);
                 throw;
             }
         }
@@ -2803,6 +2847,17 @@ namespace
         }
 
     private:
+        void popRowsAddedSince(size_t old_size)
+        {
+            auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
+            for (size_t i : collections::range(tuple_size))
+            {
+                auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
+                if (element_column.size() > old_size)
+                    popBackBorrowed(element_column, element_column.size() - old_size);
+            }
+        }
+
         const String column_name;
         const boost::intrusive_ptr<const DataTypeTuple> tuple_data_type;
         const size_t tuple_size;
