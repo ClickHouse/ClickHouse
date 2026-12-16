@@ -1,0 +1,10 @@
+-- Every task is sent and runs (tasks = sent = ran), and the results equal local. A plan sends one request per worker
+-- before each wait for producers and at the end.
+-- aggregation, a shuffle aggregation: SELECT count(), sum(c) FROM (SELECT k, count() AS c FROM t_task_batches GROUP BY k)
+-- join, a shuffle join: SELECT count(), sum(a.k) FROM t_task_batches AS a INNER JOIN t_task_batches AS b ON a.v = b.v
+-- set, an IN set: SELECT count() FROM t_task_batches WHERE v IN (SELECT number * 2 FROM numbers(50000))
+┌─case────────┬─tasks─┬─sent─┬─ran─┬─workers─┬─batches─┬─result_same─┐
+│ aggregation │     9 │    9 │   9 │       2 │       5 │           1 │
+│ join        │    13 │   13 │  13 │       2 │       5 │           1 │
+│ set         │     6 │    6 │   6 │       3 │       4 │           1 │
+└─────────────┴───────┴──────┴─────┴─────────┴─────────┴─────────────┘
