@@ -17,9 +17,8 @@ class IDataType;
 /// The following optimization applies: when a new chunk of data comes in, we firstly execute the expression_ only on the first and the last row -
 /// if it evaluates to true on both rows then the whole chunk is immediately passed to further steps.
 /// Otherwise, we apply the expression_ to all rows.
-/// When `key_range_` is provided for an ascending leading key column, endpoint checks find the chunk extrema
-/// `{row 0, row rows - 1}` (handling both `ReadType::InOrder` and `ReadType::InReverseOrder` monotonic chunks)
-/// and compare them directly against the 1-row boundary columns `(lower, upper]`:
+/// Provide `key_range_` only for forward reads of an ascending leading key column. The first
+/// and last rows are compared directly against the 1-row boundary columns `(lower, upper]`:
 /// chunks wholly inside pass without cloning or expression evaluation, chunks wholly outside are dropped
 /// directly, and only straddling chunks fall back to `filter_transform`.
 class FilterSortedStreamByRange final : public ISimpleTransform

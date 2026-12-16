@@ -60,6 +60,7 @@ SplitPartsWithRangesByPrimaryKeyResult splitPartsWithRangesByPrimaryKey(
     size_t max_layers,
     ContextPtr context,
     ReadingInOrderStepGetter && in_order_reading_step_getter,
+    bool read_in_reverse,
     bool split_parts_ranges_into_intersecting_and_non_intersecting,
     bool split_intersecting_parts_ranges_into_layers);
 
@@ -111,6 +112,7 @@ Pipes readByLayers(
     SplitPartsByRanges split_ranges,
     const KeyDescription & primary_key,
     ReadingInOrderStepGetter && step_getter,
+    bool read_in_reverse,
     ContextPtr context);
 
 /// Trims `pipe` to PK-range layer `layer_index` (the interval (borders[layer_index-1], borders[layer_index]])

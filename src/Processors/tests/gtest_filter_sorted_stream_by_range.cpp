@@ -344,7 +344,7 @@ TEST(FilterSortedStreamByRange, UInt64AllPassAllDropStraddleAndMarkRangesCoW)
     }
 }
 
-TEST(FilterSortedStreamByRange, DescendingMonotonicChunksAndConstantKeys)
+TEST(FilterSortedStreamByRange, ConstantKeys)
 {
     auto type = make_intrusive<DataTypeUInt64>();
     auto lower = makeUInt64Column({10});
@@ -357,62 +357,18 @@ TEST(FilterSortedStreamByRange, DescendingMonotonicChunksAndConstantKeys)
 
     auto h = makeHarness(type, predicate, FilterSortedStreamByRange::KeyRange{0, lower, upper});
 
-    /// Descending chunk wholly inside `(10, 20]` (`ReadType::InReverseOrder`).
-    {
-        Chunk pass = makeChunk(makeUInt64Column({20, 15, 11}), {1, 2, 3});
-        h.transform->transform(pass);
-        EXPECT_EQ(h.eval_count->load(), 0u);
-        EXPECT_EQ(extractPayloads(pass), (std::vector<UInt64>{1, 2, 3}));
-    }
+    Chunk pass = makeChunk(makeUInt64Column({20, 20, 20}), {30, 31, 32});
+    h.transform->transform(pass);
+    EXPECT_EQ(extractPayloads(pass), (std::vector<UInt64>{30, 31, 32}));
 
-    /// Descending chunks wholly outside `(10, 20]`.
-    {
-        Chunk drop_low = makeChunk(makeUInt64Column({10, 7, 3}), {4, 5, 6});
-        h.transform->transform(drop_low);
-        EXPECT_EQ(h.eval_count->load(), 0u);
-        EXPECT_EQ(drop_low.getNumRows(), 0u);
+    Chunk drop_low = makeChunk(makeUInt64Column({10, 10, 10}), {33, 34, 35});
+    h.transform->transform(drop_low);
+    EXPECT_EQ(drop_low.getNumRows(), 0u);
 
-        Chunk drop_high = makeChunk(makeUInt64Column({30, 25, 21}), {7, 8, 9});
-        h.transform->transform(drop_high);
-        EXPECT_EQ(h.eval_count->load(), 0u);
-        EXPECT_EQ(drop_high.getNumRows(), 0u);
-    }
-
-    /// Descending chunks straddling lower, upper, and both bounds.
-    {
-        Chunk straddle_low = makeChunk(makeUInt64Column({15, 11, 10, 8}), {10, 11, 12, 13});
-        h.transform->transform(straddle_low);
-        EXPECT_EQ(h.eval_count->load(), 1u);
-        EXPECT_EQ(extractPayloads(straddle_low), (std::vector<UInt64>{10, 11}));
-
-        Chunk straddle_high = makeChunk(makeUInt64Column({22, 20, 18}), {14, 15, 16});
-        h.transform->transform(straddle_high);
-        EXPECT_EQ(h.eval_count->load(), 2u);
-        EXPECT_EQ(extractPayloads(straddle_high), (std::vector<UInt64>{15, 16}));
-
-        Chunk straddle_both = makeChunk(makeUInt64Column({25, 20, 11, 10, 5}), {17, 18, 19, 20, 21});
-        h.transform->transform(straddle_both);
-        EXPECT_EQ(h.eval_count->load(), 3u);
-        EXPECT_EQ(extractPayloads(straddle_both), (std::vector<UInt64>{18, 19}));
-    }
-
-    /// Multi-row chunks with identical keys (`key[0] == key[last]`).
-    {
-        Chunk eq_pass = makeChunk(makeUInt64Column({15, 15, 15}), {30, 31, 32});
-        h.transform->transform(eq_pass);
-        EXPECT_EQ(h.eval_count->load(), 3u);
-        EXPECT_EQ(extractPayloads(eq_pass), (std::vector<UInt64>{30, 31, 32}));
-
-        Chunk eq_drop_low = makeChunk(makeUInt64Column({10, 10, 10}), {33, 34, 35});
-        h.transform->transform(eq_drop_low);
-        EXPECT_EQ(h.eval_count->load(), 3u);
-        EXPECT_EQ(eq_drop_low.getNumRows(), 0u);
-
-        Chunk eq_drop_high = makeChunk(makeUInt64Column({21, 21, 21}), {36, 37, 38});
-        h.transform->transform(eq_drop_high);
-        EXPECT_EQ(h.eval_count->load(), 3u);
-        EXPECT_EQ(eq_drop_high.getNumRows(), 0u);
-    }
+    Chunk drop_high = makeChunk(makeUInt64Column({21, 21, 21}), {36, 37, 38});
+    h.transform->transform(drop_high);
+    EXPECT_EQ(drop_high.getNumRows(), 0u);
+    EXPECT_EQ(h.eval_count->load(), 0u);
 }
 
 TEST(FilterSortedStreamByRange, StringAndOpenBounds)
@@ -805,6 +761,13 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
         ASSERT_NE(forward_filter, nullptr);
         EXPECT_TRUE(forward_filter->hasKeyRange());
 
+        /// A payload with the generated predicate's name must survive header construction.
+        const String payload = "greater(tuple(k), tuple(__layer_lower_0))";
+        cols.add(ColumnDescription(payload, make_intrusive<DataTypeString>()));
+        Pipe last_layer = build_pipe(cols);
+        addLayerRangeFilterToPipe(last_layer, pk, single_col_borders, /*layer_index=*/1, /*in_reverse_order=*/false, context);
+        EXPECT_EQ(last_layer.getHeader().getByName(payload).type->getName(), "String");
+
         Pipe reverse_pipe = build_pipe(cols);
         addLayerRangeFilterToPipe(reverse_pipe, pk, single_col_borders, /*layer_index=*/0, /*in_reverse_order=*/true, context);
         const auto * reverse_filter = find_range_filter(reverse_pipe);
@@ -949,7 +912,7 @@ TEST(FilterSortedStreamByRange, PartsSplitterKeyRangeWiring)
 /// on identical `(id > lower) AND (id <= upper)` DAGs over TimeSeries `(id Tuple(UInt64, LowCardinality(UUID)), ts Int64, v Float64)` chunks.
 TEST(FilterSortedStreamByRange, DISABLED_MicrobenchTimeSeriesTupleLC)
 {
-    registerFunctions();
+    tryRegisterFunctions();
     auto context = getContext().context;
 
     const UUID u1 = makeTestUUID(1, 10);

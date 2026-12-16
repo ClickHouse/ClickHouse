@@ -267,31 +267,9 @@ FilterSortedStreamByRange::KeyRangeDecision FilterSortedStreamByRange::classifyB
         return KeyRangeDecision::NotApplicable;
 
     const IColumn & key = *columns[key_range->column_pos];
-    const size_t last = rows - 1;
-
-    /// A layer with an ascending table key (`SplitPartsByRanges::in_reverse_order == false`) can still
-    /// read chunks in descending key order under `ReadType::InReverseOrder` (e.g. `FINAL` with
-    /// `optimize_read_in_reverse_order_final = 1`). Every chunk is monotonic in `key`, so `{0, last}`
-    /// are always its minimum and maximum rows; when `key[0] == key[last]`, all rows share one key.
-    size_t min_row = 0;
-    size_t max_row = 0;
-    if (rows > 1)
-    {
-        auto cmp_endpoints = tryCompareKeyAt(key, 0, key, last);
-        if (!cmp_endpoints)
-            return KeyRangeDecision::NotApplicable;
-
-        if (*cmp_endpoints < 0)
-        {
-            min_row = 0;
-            max_row = last;
-        }
-        else if (*cmp_endpoints > 0)
-        {
-            min_row = last;
-            max_row = 0;
-        }
-    }
+    /// `PartsSplitter` supplies a range only for forward reads of an ascending key.
+    constexpr size_t min_row = 0;
+    const size_t max_row = rows - 1;
 
     if (key_range->lower)
     {

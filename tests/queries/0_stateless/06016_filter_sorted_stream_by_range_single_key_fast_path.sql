@@ -181,12 +181,8 @@ DROP TABLE t_range_window_array_pk;
 -- 1d. Query condition cache safety across layer boundaries when FilterTransform runs ABOVE FilterSortedStreamByRange:
 -- - Outer query consumes `sum(s)` so the window step cannot be pruned.
 -- - `optimize_move_to_prewhere = 0` keeps `FilterTransform` (`WHERE v = 999999`) above `FilterSortedStreamByRange`.
--- - Single part of 320 rows (20 granules x 16 rows) read across 2 window layers splits at granule 10 (`row 160`):
---   Layer 0 `(-inf, border]` reads granule 10 (`rows 160..175`), keeps `row 160` (`v = 1`), and drops `rows 161..175`
---   (including `row 168`, where `v = 999999` lives!) via `Straddles` (`has_dropped_rows = true`).
---   Meanwhile, the 17 non-matching interior `AllPass` granules populate the query condition cache.
--- - Subsequent cached runs must record `QueryConditionCacheHits > 0`, skip cached marks (`SelectedMarks < 20`),
---   and still preserve all 3 matching rows (including `row 168` on the straddling boundary granule!).
+-- - The two layers share granule 144..159. The first keeps only row 144 and must not cache
+--   the granule as empty: the other layer needs row 152. Both cached reads must keep all three IDs.
 DROP TABLE IF EXISTS t_range_qcc_boundary;
 CREATE TABLE t_range_qcc_boundary
 (
@@ -208,13 +204,14 @@ SELECT
 FROM numbers(320);
 
 SELECT
-    minIf(line_no, explain LIKE '%FilterTransform%') < minIf(line_no, explain LIKE '%FilterSortedStreamByRange%'),
-    countIf(explain LIKE '%Description: filter values in%(key range)') = 2
+    countIf(explain LIKE '%FilterTransform%') > 0
+        AND minIf(line_no, explain LIKE '%FilterTransform%') < minIf(line_no, explain LIKE '%FilterSortedStreamByRange%'),
+    countIf(explain LIKE '%Description: filter values in%((144,%(key range)') = 2
 FROM (
     SELECT rowNumberInAllBlocks() AS line_no, explain
     FROM (
         EXPLAIN PIPELINE
-        SELECT count(), sum(s)
+        SELECT count(), sum(s), groupArraySorted(3)(id.1)
         FROM (
             SELECT id, sum(v) OVER (PARTITION BY id ORDER BY bucket) AS s
             FROM t_range_qcc_boundary
@@ -224,7 +221,7 @@ FROM (
     )
 );
 
-SELECT count(), sum(s)
+SELECT count(), sum(s), groupArraySorted(3)(id.1)
 FROM (
     SELECT id, sum(v) OVER (PARTITION BY id ORDER BY bucket) AS s
     FROM t_range_qcc_boundary
@@ -232,7 +229,7 @@ FROM (
 )
 SETTINGS max_threads = 2, max_block_size = 16, optimize_read_in_window_order = 1, optimize_move_to_prewhere = 0, use_query_condition_cache = 1, log_comment = '06016_qcc_populate';
 
-SELECT count(), sum(s)
+SELECT count(), sum(s), groupArraySorted(3)(id.1)
 FROM (
     SELECT id, sum(v) OVER (PARTITION BY id ORDER BY bucket) AS s
     FROM t_range_qcc_boundary
@@ -240,7 +237,7 @@ FROM (
 )
 SETTINGS max_threads = 2, max_block_size = 16, optimize_read_in_window_order = 1, optimize_move_to_prewhere = 0, use_query_condition_cache = 1, log_comment = '06016_qcc_reuse_window';
 
-SELECT count(), sum(v)
+SELECT count(), sum(v), groupArraySorted(3)(id.1)
 FROM t_range_qcc_boundary
 WHERE v = 999999
 SETTINGS max_threads = 1, optimize_move_to_prewhere = 0, use_query_condition_cache = 1, log_comment = '06016_qcc_reuse_plain';
@@ -289,21 +286,24 @@ SELECT count(), sum(payload)
 FROM t_range_string_final FINAL
 SETTINGS max_threads = 4, max_block_size = 11;
 
--- Reverse-stream read (`ReadType::InReverseOrder`) over an ascending key table with `(key range)` active,
--- crossing layer borders via `OFFSET` (regression check for descending monotonic chunks).
+-- Reverse FINAL on an ascending key must retain the expression filter. Check the actual
+-- read direction, then compare every row across all layer borders with a single-stream sort.
 SELECT
+    countIf(explain LIKE '%InReverseOrder%') > 0,
     countIf(explain LIKE '%FilterSortedStreamByRange%') > 0,
-    countIf(explain LIKE '%Description: filter values in%(key range)') = countIf(explain LIKE '%Description: filter values in%')
+    countIf(explain LIKE '%(key range)%') = 0
 FROM (
     EXPLAIN PIPELINE
-    SELECT k, payload FROM t_range_string_final FINAL ORDER BY k DESC LIMIT 25 OFFSET 745
-    SETTINGS max_threads = 4, max_final_threads = 4, optimize_read_in_order = 1, optimize_read_in_reverse_order_final = 1
+    SELECT k, payload FROM t_range_string_final FINAL ORDER BY k DESC
+    SETTINGS max_threads = 4, max_final_threads = 4, max_block_size = 11, optimize_read_in_order = 1, optimize_read_in_reverse_order_final = 1
 );
 
 SELECT
-    (SELECT groupArray((k, payload)) FROM (SELECT k, payload FROM t_range_string_final FINAL ORDER BY k DESC LIMIT 25 OFFSET 745 SETTINGS max_threads = 4, max_final_threads = 4, max_block_size = 11, optimize_read_in_order = 1, optimize_read_in_reverse_order_final = 1))
+    (SELECT groupArray((k, payload)) FROM (SELECT k, payload FROM t_range_string_final FINAL ORDER BY k DESC
+        SETTINGS max_threads = 4, max_final_threads = 4, max_block_size = 11, optimize_read_in_order = 1, optimize_read_in_reverse_order_final = 1))
     =
-    (SELECT groupArray((k, payload)) FROM (SELECT k, payload FROM t_range_string_final FINAL ORDER BY k DESC LIMIT 25 OFFSET 745 SETTINGS max_threads = 1, optimize_read_in_order = 0, optimize_read_in_reverse_order_final = 0));
+    (SELECT groupArray((k, payload)) FROM (SELECT k, payload FROM t_range_string_final FINAL ORDER BY k DESC
+        SETTINGS max_threads = 1, max_final_threads = 1, optimize_read_in_order = 0, optimize_read_in_reverse_order_final = 0));
 
 DROP TABLE t_range_string_final;
 
