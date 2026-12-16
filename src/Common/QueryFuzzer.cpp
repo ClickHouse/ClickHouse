@@ -5434,6 +5434,7 @@ void QueryFuzzer::fuzzExplainQuery(ASTExplainQuery & explain)
     explain.setExplainKind(fuzzExplainKind(explain.getKind()));
 
     bool settings_have_fuzzed = false;
+    ASTPtr new_table_function;
     for (auto & child : explain.children)
     {
         if (auto * settings_ast = typeid_cast<ASTSetQuery *>(child.get()))
@@ -5446,10 +5447,19 @@ void QueryFuzzer::fuzzExplainQuery(ASTExplainQuery & explain)
         {
             /// The explained query can be replaced (e.g. DELETE by ALTER), keep the `query` member on it
             const bool is_explained_query = child == explain.getExplainedQuery();
+            const bool is_table_function = child == explain.getTableFunction();
             fuzz(child);
             if (is_explained_query && child != explain.getExplainedQuery())
                 explain.replaceExplainedQuery(child);
+            if (is_table_function && child != explain.getTableFunction())
+                new_table_function = child;
         }
+    }
+    /// The table function of EXPLAIN TABLE OVERRIDE can be replaced too, `setTableFunction` adds it back to `children`
+    if (new_table_function)
+    {
+        explain.children.erase(std::ranges::find(explain.children, new_table_function));
+        explain.setTableFunction(new_table_function);
     }
 
     if (!settings_have_fuzzed)
@@ -8490,7 +8500,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
             table_expr->children.push_back(stream_node);
         }
 
-        fuzz(table_expr->children);
+        /// The table function can be replaced (e.g. by the -State wrappers), the other members are not
+        fuzzChildrenWithAlias(*table_expr, table_expr->table_function);
 
         /// Built after the pass above, which would otherwise deform the `param = value` assignments:
         /// `fuzzColumnLikeExpressionList` adds and removes arguments, and an assignment that no longer
@@ -9916,8 +9927,17 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         /// INSERT INTO FUNCTION: swap the table function within its group
         fuzzTableFunctionName(insert_query->table_function);
-        /// PARTITION BY is the only replaceable member (e.g. by the -State wrappers), the others are names, lists or deep queries
-        fuzzChildrenWithAlias(*insert_query, insert_query->partition_by);
+        /// The table function and PARTITION BY can be replaced (e.g. by the -State wrappers), the others are names, lists or deep queries
+        for (auto & child : insert_query->children)
+        {
+            const bool is_table_function = child == insert_query->table_function;
+            const bool is_partition_by = child == insert_query->partition_by;
+            fuzz(child);
+            if (is_table_function)
+                insert_query->table_function = child;
+            if (is_partition_by)
+                insert_query->partition_by = child;
+        }
 
         /// Wrap an `INSERT ... SELECT` into a plain table in `EXPLAIN PLAN` / `EXPLAIN PIPELINE`
         /// (the non-executing kinds) to exercise the insert-select pipeline planner.
