@@ -266,7 +266,7 @@ public:
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
     [[nodiscard]] bool mayBeTrueOnGranule(
-        MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+        const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
     [[nodiscard]] roaring::Roaring bitmapForGranule(MergeTreeIndexGranulePtr granule) const;
     std::vector<size_t> getNeededBitmapPositions(const MergeTreeIndexBloomSlicedParams * actual_params = nullptr) const;
     [[nodiscard]] std::optional<BloomSlicedTokenPredicate> createTokenPredicate(const ActionsDAG::Node & node, ContextPtr context) const;

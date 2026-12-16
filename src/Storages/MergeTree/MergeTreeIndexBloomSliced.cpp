@@ -2624,7 +2624,7 @@ roaring::Roaring MergeTreeIndexConditionBloomSliced::bitmapForGranule(MergeTreeI
 }
 
 bool MergeTreeIndexConditionBloomSliced::mayBeTrueOnGranule(
-    MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+    const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     const auto * granule = typeid_cast<const MergeTreeIndexGranuleBloomSliced *>(idx_granule.get());
     if (!granule)
