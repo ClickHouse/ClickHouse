@@ -400,6 +400,8 @@ private:
     static_assert(min_representable_day_index + day_of_week_bias >= 0, "the bias must make every day non-negative");
     static_assert(max_representable_day_index + day_of_week_bias <= day_of_week_biased_max);
 
+    /// The product is meant to wrap around modulo 2^32, so the function is excluded from the unsigned overflow check.
+    NO_SANITIZE_UNSIGNED_OVERFLOW
     static UInt8 dayOfWeekFromDayIndex(Int64 day_index)
     {
         const UInt32 biased = static_cast<UInt32>(day_index + day_of_week_bias);
@@ -1631,7 +1633,7 @@ public:
         }
 
         /// Out of LUT range the day number must be clamped before any arithmetic, otherwise the subtraction below
-        /// overflows a signed day number. `dayOfWeekOfOutOfRangeDayIndex` maps Sunday to 0, since the week starts on Sunday here.
+        /// overflows a signed day number. `% 7` maps Sunday (7) to 0, since the week starts on Sunday here.
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
             {
@@ -1657,7 +1659,7 @@ public:
         }
 
         /// Out of LUT range the day number must be clamped before any arithmetic, otherwise `v += 6` below
-        /// overflows a signed day number. `dayOfWeekOfOutOfRangeDayIndex` maps Sunday to 0, since the week starts on Sunday here.
+        /// overflows a signed day number. `% 7` maps Sunday (7) to 0, since the week starts on Sunday here.
         if constexpr (may_be_out_of_lut_range<DateOrTime>)
             if (unlikely(isOutOfLUTRange(v)))
             {
