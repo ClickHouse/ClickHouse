@@ -485,6 +485,16 @@ bool isStorageEligibleForPlanCache(const StoragePtr & storage, const StorageMeta
         return false;
     }
 
+    /// A read that needs the analyzed query (an external database such as `SQLite` or `MySQL` builds the
+    /// query it sends from the query tree) cannot run from a cached plan: the materialized read has only the
+    /// table name, so it would read the whole table without the pushed-down filters (see `resolveStorages`).
+    if (storage->readRequiresAnalyzedQuery())
+    {
+        LOG_DEBUG(getLogger("QueryPlanCache"), "Not caching plan: the read of dependency {}.{} requires the analyzed query",
+            database, table);
+        return false;
+    }
+
     /// An `Alias` forwards every read to its target table, and the semantics of that target are
     /// not representable in this dependency record, which describes the alias only:
     ///   - `PlannerJoinTree::getEffectiveRowPolicyFilter` bakes the *combination* of the alias's
