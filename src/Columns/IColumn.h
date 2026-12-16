@@ -370,12 +370,17 @@ public:
 
     struct SerializationSettings
     {
+        /// Serialize a `String` value with a zero byte at the end, counted in its size, as it was when `ColumnString`
+        /// kept the byte after every value. Only the states of aggregate functions need it, see below.
+        /// Everything else serializes without the byte.
         bool serialize_string_with_zero_byte = false;
 
         static SerializationSettings createForAggregationState()
         {
-            /// Same aggregation state can be serialized/deserialized by servers with different versions.
-            /// Add zero byte to the end of the string in aggregation state to keep it compatible with old versions.
+            /// Some aggregate functions keep the values serialized by the methods below in their states, and write
+            /// them as is when a state is serialized, e.g. `groupUniqArray(Array(String))` or `groupArray(Tuple(String, UInt8))`.
+            /// Such states are stored in tables (in columns of the `AggregateFunction` type) and are sent between servers,
+            /// so the byte is a part of the data format, and it cannot be removed.
             return SerializationSettings{.serialize_string_with_zero_byte = true};
         }
     };
@@ -517,6 +522,18 @@ public:
     /// column and must not be this column. Is used in `if` and to fill the non-joined rows of a `JOIN`.
     virtual void insertFromEither(
         const IColumn & src_true, bool src_true_is_const, const IColumn & src_false, bool src_false_is_const, FilterView condition);
+
+    /// A range of rows of a column, for `insertRangesFrom`.
+    struct SourceRange
+    {
+        const IColumn * column = nullptr;
+        size_t start = 0;
+        size_t length = 0;
+    };
+
+    /// Appends the rows of each range, in order. The columns must have the type of this column and must not be this
+    /// column. Is used in the merge of sorted streams.
+    virtual void insertRangesFrom(std::span<const SourceRange> ranges);
 
     /// Permutes elements using specified permutation. Is used in sorting.
     /// limit - if it isn't 0, puts only first limit elements in the result.
@@ -1164,6 +1181,9 @@ private:
         const IColumn & src_false,
         bool src_false_is_const,
         IColumn::FilterView condition) override;
+
+    /// Devirtualize insertFrom.
+    void insertRangesFrom(std::span<const IColumn::SourceRange> ranges) override;
 
     /// Devirtualize compareAt.
     void compareColumn(
