@@ -7483,7 +7483,10 @@ void NO_INLINE Aggregator::mergeWithoutKeyStreamsImpl(
                 aggregate_functions[i]->parallelizeMergePrepare(data_vec, *thread_pool, is_cancelled);
             }
 
-            if (aggregate_functions[i]->isAbleToParallelizeMerge() && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
+            /// `parallelizeMergeMulti` may convert the source states as well (`uniqExact` calls `asTwoLevelChecked` on
+            /// them), so shared sources take the pairwise `merge`, which only reads its source.
+            if (!sources_are_shared && aggregate_functions[i]->isAbleToParallelizeMerge()
+                && aggregate_functions[i]->isParallelizeMergePrepareNeeded())
             {
                 AggregateDataPtrs places{res + offsets_of_aggregate_states[i], aggregate_columns_data[i][row]};
                 aggregate_functions[i]->parallelizeMergeMulti(places, *thread_pool, is_cancelled, result.aggregates_pool);
