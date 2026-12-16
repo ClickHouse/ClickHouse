@@ -202,3 +202,7 @@ FROM file('${FILE_DOUBLE}', 'Protobuf', 't DateTime64(3, \\'UTC\\')')
 SETTINGS format_schema_source = 'string',
          format_schema = '${DOUBLE_SCHEMA}',
          format_schema_message_name = 'Row'"
+
+echo '-- reading a row and filling a missing field (both used to trip the COW ownership assertion in debug builds)'
+${CLICKHOUSE_LOCAL} --query "SELECT * FROM format(Protobuf, 't DateTime64(3, \\'UTC\\')', x'020801')"
+${CLICKHOUSE_LOCAL} --query "SELECT * FROM format(Protobuf, 't DateTime64(3, \\'UTC\\')', x'00')"
