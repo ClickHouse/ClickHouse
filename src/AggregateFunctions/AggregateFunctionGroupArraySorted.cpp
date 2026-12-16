@@ -1,4 +1,5 @@
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Formats/FormatSettings.h>
 #include <AggregateFunctions/AggregateFunctionFactory.h>
 #include <AggregateFunctions/Helpers.h>
 #include <AggregateFunctions/FactoryHelpers.h>
@@ -244,7 +245,7 @@ public:
     explicit GroupArraySorted(
         const DataTypePtr & data_type_, const Array & parameters_, UInt64 max_elements_)
         : IAggregateFunctionDataHelper<Data, GroupArraySorted<Data, T>>(
-            {data_type_}, parameters_, std::make_shared<DataTypeArray>(data_type_))
+            {data_type_}, parameters_, make_intrusive<DataTypeArray>(data_type_))
         , max_elements(max_elements_)
         , serialization(data_type_->getDefaultSerialization())
     {
@@ -254,7 +255,7 @@ public:
                 aggregate_function_group_array_sorted_max_element_size);
     }
 
-    String getName() const override { return "groupArraySorted"; }
+    [[nodiscard]] String getName() const override { return "groupArraySorted"; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -294,7 +295,7 @@ public:
                 else
                 {
                     writeBinary(true, buf);
-                    serialization->serializeBinary(element, buf, {});
+                    serialization->serializeBinary(element, buf, getDefaultFormatSettings());
                 }
             }
         }
@@ -330,7 +331,7 @@ public:
                 bool has_value = false;
                 readBinary(has_value, buf);
                 if (has_value)
-                    serialization->deserializeBinary(element, buf, {});
+                    serialization->deserializeBinary(element, buf, getDefaultFormatSettings());
             }
         }
         else
@@ -353,7 +354,7 @@ public:
         this->data(place).insertResultInto(to, max_elements, arena);
     }
 
-    bool allocatesMemoryInArena() const override { return true; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
 private:
     UInt64 max_elements;

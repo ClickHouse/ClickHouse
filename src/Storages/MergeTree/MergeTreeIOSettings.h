@@ -42,6 +42,8 @@ struct MergeTreeReaderSettings
     bool save_marks_in_cache = false;
     /// Validate checksums on reading (should be always enabled in production).
     bool checksum_on_read = true;
+    /// True when the read serves a merge or a mutation rather than a query.
+    bool is_merge_or_mutation = false;
     /// True if we read in order of sorting key.
     bool read_in_order = false;
     /// Use one buffer for each column or for all columns while reading from compact.
@@ -111,6 +113,8 @@ struct MergeTreeReaderSettings
     /// PREWHERE-filtered granules, so the entries are only reused under the same TopK plan, part
     /// set, and threshold-determining predicate. Unset for non-TopK reads.
     std::optional<UInt64> query_condition_cache_top_k_salt;
+    /// Set when the PREWHERE holds a join runtime filter: the WHERE key for the granules its query conjuncts empty on their own.
+    std::optional<std::pair<UInt64, String>> query_condition_cache_key_for_runtime_filtered_prewhere;
     /// `TopKFilterInfo::rows_equal_to_threshold_dropped`: once set, a granule left without rows by the filter may hold rows
     /// of the result, so the read records nothing more in the query condition cache.
     std::shared_ptr<std::atomic<bool>> top_k_filter_rows_equal_to_threshold_dropped;
@@ -219,9 +223,26 @@ struct MergeTreeWriterSettings
     bool use_adaptive_write_buffer_for_dynamic_subcolumns{};
     size_t min_columns_to_activate_adaptive_write_buffer{};
     size_t adaptive_write_buffer_initial_size{};
+    float max_memory_ratio_to_activate_adaptive_write_buffer{};
     bool compress_per_column_in_compact_parts{};
+    bool compress_per_substream_in_compact_parts{};
     bool apply_adaptive_codec = false;
     UInt64 adaptive_codec_selection_period = 1;
 };
+
+/// Write settings for a part produced by a merge or a mutation.
+///
+/// Adaptive write buffers make the compressed blocks smaller, which changes the offsets stored in the marks. Replicas
+/// compare the checksums of a merged or mutated part (`checkPartChecksumsAndAddCommitOps`), and the uncompressed
+/// content of marks is a part of them. So the choice of buffers for these parts must not depend on anything local to
+/// a replica, like its memory limit: otherwise replicas with different memory limits produce different parts, and
+/// one of them rejects its own result with `CHECKSUM_DOESNT_MATCH` and fetches the part. Inserted parts are not
+/// compared - other replicas fetch them.
+inline WriteSettings getWriteSettingsForMergeOrMutation(WriteSettings settings, bool is_replicated)
+{
+    if (is_replicated)
+        settings.allow_adaptive_write_buffer_by_memory_ratio = false;
+    return settings;
+}
 
 }
