@@ -44,6 +44,7 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTDropQuery.h>
+#include <Parsers/ASTParallelWithQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
@@ -4154,6 +4155,26 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
+/// A copy of a database is a database of its own, so it is dropped together with the original.
+/// The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed.
+static void collectDropQueriesForFuzzedDatabases(const ASTPtr & ast, ASTs & drop_queries)
+{
+    if (const auto * drop = ast->as<ASTDropQuery>(); drop && drop->database && !drop->table)
+    {
+        auto [fuzzer, lock] = getGlobalASTFuzzer();
+        for (auto & query : fuzzer->getDropQueriesForFuzzedTables(*drop))
+            drop_queries.push_back(std::move(query));
+    }
+    else if (ast->as<ASTParallelWithQuery>())
+    {
+        for (const auto & child : ast->children)
+            collectDropQueriesForFuzzedDatabases(child, drop_queries);
+    }
+    else if (const auto * execute_as = ast->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+    {
+        collectDropQueriesForFuzzedDatabases(execute_as->subquery, drop_queries);
+    }
+}
 
 static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr & context, Float64 ast_fuzzer_runs_value, bool any_query)
 {
@@ -4201,13 +4222,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             ++num_runs;
     }
 
-    /// A copy of a database is a database of its own, so it is dropped together with the original
     ASTs drop_queries_for_copies;
-    if (const auto * drop = ast->as<ASTDropQuery>(); drop && drop->database && !drop->table)
-    {
-        auto [fuzzer, lock] = getGlobalASTFuzzer();
-        drop_queries_for_copies = fuzzer->getDropQueriesForFuzzedTables(*drop);
-    }
+    collectDropQueriesForFuzzedDatabases(ast, drop_queries_for_copies);
 
     if (num_runs == 0 && drop_queries_for_copies.empty())
         return;
