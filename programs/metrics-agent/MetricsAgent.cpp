@@ -529,7 +529,7 @@ int run(int argc, char ** argv)
         return 0;
     }
 
-    Poco::Logger::root().setChannel(new Poco::ConsoleChannel(std::cerr));
+    Poco::Logger::root().setChannel(new Poco::ConsoleChannel);
     Poco::Logger::root().setLevel(options.log_level);
     auto log = getLogger("MetricsAgent");
 

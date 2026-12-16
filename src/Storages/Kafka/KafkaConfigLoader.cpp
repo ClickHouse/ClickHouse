@@ -4,6 +4,7 @@
 
 #include <Access/KerberosInit.h>
 #include <Storages/Kafka/AWSMSKIAMAuth.h>
+#include <Storages/Kafka/Clients/Error.h>
 #include <Storages/Kafka/Clients/Partitioner.h>
 #include <Storages/Kafka/KafkaOAuthBearerOIDC.h>
 #include <Storages/Kafka/KafkaSettings.h>
@@ -1544,6 +1545,23 @@ void fillClientConfig(
     /// It does not wait for `metadata.recovery.rebootstrap.trigger.ms` without the metadata.
     client.rebootstrap = properties.getString("metadata.recovery.strategy", "rebootstrap") != "none";
     client.excluded_topics = parseExcludedTopics(properties.getString("topic.blacklist"));
+    /// The list of brokers is checked against `remote_url_allow_hosts` when the table is created, but the client
+    /// also connects to the brokers that the cluster names in its metadata, so every address is checked again
+    /// before its connection. The error is one of the configuration for the client: a refused broker of
+    /// the metadata is skipped for the metadata itself, as one that does not answer is, and a refused leader
+    /// or coordinator fails the operation instead of being retried.
+    client.connection_validator = [](const String & host, UInt16 port)
+    {
+        try
+        {
+            StorageKafkaUtils::checkBrokerAddress(Context::getGlobalContextInstance()->getRemoteHostFilter(), host, port);
+        }
+        catch (const Exception & e)
+        {
+            throw Kafka::Exception(
+                Kafka::ErrorKind::Config, "The connection to the Kafka broker at {}:{} is refused: {}", host, port, e.message());
+        }
+    };
     /// A consumer makes room in it for its fetches, see `getConsumerConfiguration`.
     client.receive_message_max_bytes
         = static_cast<Int32>(properties.getInt("receive.message.max.bytes", client.receive_message_max_bytes));

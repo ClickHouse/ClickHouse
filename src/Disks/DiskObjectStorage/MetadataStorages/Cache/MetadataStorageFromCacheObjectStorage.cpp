@@ -211,8 +211,6 @@ bool MetadataStorageFromCacheObjectStorage::supportWritingWithAppend() const
 
 IMetadataStorage::BlobsToRemove MetadataStorageFromCacheObjectStorage::getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count)
 {
-    std::lock_guard guard(removed_objects_mutex);
-
     BlobsToRemove blobs_to_remove;
     for (const auto & blob : objects_to_remove.takeFirst(max_count))
         blobs_to_remove[blob] = {cluster->getLocalLocation()};
@@ -222,27 +220,11 @@ IMetadataStorage::BlobsToRemove MetadataStorageFromCacheObjectStorage::getBlobsT
 
 int64_t MetadataStorageFromCacheObjectStorage::recordAsRemoved(const StoredObjects & blobs)
 {
-    std::lock_guard guard(removed_objects_mutex);
     return objects_to_remove.markAsRemoved(blobs);
-}
-
-bool MetadataStorageFromCacheObjectStorage::hasPendingRemovalBlobs(const StoredObjects & blobs) const
-{
-    if (underlying->hasPendingRemovalBlobs(blobs))
-        return true;
-
-    std::lock_guard guard(removed_objects_mutex);
-    return objects_to_remove.containsAny(blobs);
-}
-
-bool MetadataStorageFromCacheObjectStorage::hasPendingRemovalBatches(const BatchIds & batch_ids) const
-{
-    return underlying->hasPendingRemovalBatches(batch_ids);
 }
 
 int64_t MetadataStorageFromCacheObjectStorage::getDeadBlobsQueueEstimate()
 {
-    std::lock_guard guard(removed_objects_mutex);
     return std::ssize(objects_to_remove);
 }
 
@@ -255,11 +237,8 @@ bool MetadataStorageFromCacheObjectStorage::hasDeadBlobsQueue() const
     /// The checks below only tell whether new blobs can be queued from now on. The disk may have been
     /// reloaded as read-only after some blobs were already queued, and the queue is kept only in memory,
     /// so as long as it is not empty, it has to be drained, otherwise the stale cache entries would survive.
-    {
-        std::lock_guard guard(removed_objects_mutex);
-        if (objects_to_remove.size() > 0)
-            return true;
-    }
+    if (objects_to_remove.size() > 0)
+        return true;
 
     /// A read-only storage never removes anything, so nothing is ever queued for it.
     if (underlying->isReadOnly())
@@ -289,10 +268,7 @@ void MetadataStorageFromCacheObjectStorage::submitForRemoval(const StoredObjects
     if (blobs.empty())
         return;
 
-    {
-        std::lock_guard guard(removed_objects_mutex);
-        objects_to_remove.submitForRemoval(blobs);
-    }
+    objects_to_remove.submitForRemoval(blobs);
 
     /// Called after the blobs are queued, so `hasDeadBlobsQueue` already answers `true` in the woken up round.
     /// The mutex is held during the call, so that the callback is not unregistered while it is running.
@@ -446,11 +422,6 @@ void MetadataStorageFromCacheObjectStorageTransaction::recordBlobsReplication(co
 StoredObjects MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForRemovalBlobs()
 {
     return underlying->getSubmittedForRemovalBlobs();
-}
-
-BatchIds MetadataStorageFromCacheObjectStorageTransaction::getSubmittedForRemovalBatches()
-{
-    return underlying->getSubmittedForRemovalBatches();
 }
 
 void MetadataStorageFromCacheObjectStorageTransaction::createMetadataFile(const std::string & path, const StoredObjects & objects)

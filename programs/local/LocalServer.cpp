@@ -48,6 +48,7 @@
 #include <Common/Exception.h>
 #include <base/errnoToString.h>
 #include <Common/Macros.h>
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Config/ConfigProcessor.h>
 #include <Common/ThreadStatus.h>
 #include <Common/ThreadFuzzer.h>
@@ -88,6 +89,7 @@
 #include <Dictionaries/registerDictionaries.h>
 #include <Interpreters/SecretArgumentsRegistry.h>
 #include <Disks/registerDisks.h>
+#include <Formats/FormatSchemaInfo.h>
 #include <Formats/registerFormats.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <boost/program_options/options_description.hpp>
@@ -117,8 +119,6 @@
 #   include <azure/storage/common/internal/xml_wrapper.hpp>
 #endif
 
-
-namespace fs = std::filesystem;
 
 namespace CurrentMetrics
 {
@@ -237,6 +237,7 @@ namespace ServerSetting
     extern const ServerSettingsUInt64 min_allocation_size_to_log_stack_trace;
     extern const ServerSettingsUInt64 min_allocation_size_to_throw_on_memory_limit;
     extern const ServerSettingsUInt64 mmap_cache_size;
+    extern const ServerSettingsUInt64 format_schema_cache_max_entries;
     extern const ServerSettingsBool show_addresses_in_stack_traces;
     extern const ServerSettingsUInt64 shutdown_wait_unfinished;
     extern const ServerSettingsUInt64 thread_pool_queue_size;
@@ -1281,19 +1282,6 @@ std::pair<std::string, std::string> LocalServer::getInitialCreateTableQuery()
 }
 
 
-namespace
-{
-
-ConfigurationPtr getConfigurationFromXMLString(const char * xml_data)
-{
-    std::stringstream ss{std::string{xml_data}};    // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-    Poco::XML::InputSource input_source{ss};
-    return {new Poco::Util::XMLConfiguration{&input_source}};
-}
-
-}
-
-
 void LocalServer::setupUsers()
 {
     static const char * minimal_default_user_xml =
@@ -1335,6 +1323,7 @@ void LocalServer::setupUsers()
     access_control.setEnableUserNameAccessType(config.getBool("access_control_improvements.enable_user_name_access_type", true));
     access_control.setThrowOnInvalidReplicatedAccessEntities(config.getBool("access_control_improvements.throw_on_invalid_replicated_access_entities", true));
     access_control.setForbidSQLAccessEntitiesTargetingUsersConfig(config.getBool("access_control_improvements.forbid_sql_access_entities_targeting_users_config", false));
+    access_control.setThrowOnAmbiguousUserOrRoleNames(config.getBool("access_control_improvements.throw_on_ambiguous_user_or_role_names", false));
     access_control.setDictionariesWithoutCredentialsUseSQLSecurity(config.getBool("access_control_improvements.dictionaries_without_credentials_use_sql_security", false));
 
     /// Keep in sync with `AccessControl::setupFromMainConfig` and `attachSystemTables`: `system.user_query_log`
@@ -1362,7 +1351,7 @@ void LocalServer::setupUsers()
         users_config_path = pathToGenericString(config_dir / pathFromString(users_config_path));
 
     if (users_config_path.empty())
-        users_config = getConfigurationFromXMLString(minimal_default_user_xml);
+        users_config = ConfigHelper::createFromXMLString(minimal_default_user_xml);
     else
     {
         ConfigProcessor config_processor(users_config_path);
@@ -1957,6 +1946,7 @@ void LocalServer::processConfig()
         LOG_INFO(log, "Lowered mmap file cache size to {} because the system has limited RAM", formatReadableSizeWithBinarySuffix(mmap_cache_size));
     }
     global_context->setMMappedFileCache(mmap_cache_size);
+    FormatSchemaInfo::setCacheMaxEntries(server_settings[ServerSetting::format_schema_cache_max_entries]);
 
 #if USE_AVRO
     String iceberg_metadata_files_cache_policy = server_settings[ServerSetting::iceberg_metadata_files_cache_policy];

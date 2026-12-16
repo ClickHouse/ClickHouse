@@ -857,7 +857,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             const size_t slot = row - wave_begin;
 
             /// A NULL prompt produces NULL without a request, so the row's slot stays an empty future.
-            if (prompt_nullable && prompt_nullable->getNullMapData()[row])
+            if (prompt_nullable && prompt_nullable->isNullAt(row))
             {
                 wave.emplace_back();
                 continue;
@@ -919,7 +919,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             const size_t row = wave_begin + k;
 
             /// A NULL prompt produces NULL without a request.
-            if (prompt_nullable && prompt_nullable->getNullMapData()[row])
+            if (prompt_nullable && prompt_nullable->isNullAt(row))
             {
                 result_col->insertDefault();
                 null_map_col->getData()[row] = 1;
