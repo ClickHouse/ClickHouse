@@ -2049,6 +2049,27 @@ bool sortingKeyHasLostColumns(const KeyDescription & old_sorting_key, const KeyD
 
 }
 
+bool AlterCommands::changesKeys() const
+{
+    return std::any_of(begin(), end(), [](const AlterCommand & command)
+    {
+        return !command.ignore && (command.type == AlterCommand::MODIFY_ORDER_BY || command.type == AlterCommand::MODIFY_PRIMARY_KEY);
+    });
+}
+
+bool AlterCommands::isDeferredTableTTL(const AlterCommand & command, bool changes_keys)
+{
+    /// A `GROUP BY` of the TTL must be a prefix of the primary key, which is built only after all the commands,
+    /// so with a change of the keys the TTL is built with the resulting primary key, not with the old one.
+    return changes_keys && !command.ignore && command.type == AlterCommand::MODIFY_TTL;
+}
+
+void AlterCommands::deferTableTTL(StorageInMemoryMetadata & metadata, const AlterCommand & command)
+{
+    metadata.table_ttl = TTLTableDescription{};
+    metadata.table_ttl.definition_ast = command.ttl->clone();
+}
+
 void AlterCommands::apply(
     StorageInMemoryMetadata & metadata,
     ContextPtr context,
@@ -2061,10 +2082,23 @@ void AlterCommands::apply(
 
     auto metadata_copy = metadata;
 
+    const bool changes_keys = changesKeys();
+
+    /// Whether the TTL of the table is defined by a `MODIFY TTL` of this `ALTER` that is built only after the keys.
+    bool table_ttl_defined_by_alter = false;
     for (const AlterCommand & command : *this)
     {
-        if (!command.ignore)
-            command.apply(metadata_copy, context, share_nested_offsets, &metadata.columns, settings_defaults);
+        if (command.ignore)
+            continue;
+
+        if (isDeferredTableTTL(command, changes_keys))
+        {
+            deferTableTTL(metadata_copy, command);
+            table_ttl_defined_by_alter = true;
+            continue;
+        }
+
+        command.apply(metadata_copy, context, share_nested_offsets, &metadata.columns, settings_defaults);
     }
 
     const bool columns_changed = metadata_copy.columns != metadata.columns;
@@ -2327,7 +2361,8 @@ void AlterCommands::apply(
         try
         {
             /// A codec of `RECOMPRESS` that this `ALTER` defines was checked against the settings of the query when its
-            /// `MODIFY TTL` command was applied; one that was already stored is trusted, as an unchanged column `CODEC` is.
+            /// `MODIFY TTL` command was applied, unless the command was deferred until the keys are built (see above);
+            /// one that was already stored is trusted, as an unchanged column `CODEC` is.
             metadata_copy.table_ttl = TTLTableDescription::getTTLForTableFromAST(
                 metadata_copy.table_ttl.definition_ast,
                 metadata_copy.columns,
@@ -2335,7 +2370,7 @@ void AlterCommands::apply(
                 metadata_copy.primary_key,
                 context->getSettingsRef()[Setting::allow_suspicious_ttl_expressions] ? TTLValidationMode::SkipValidation
                                                                                      : TTLValidationMode::Validate,
-                /*trust_recompression_codec=*/ true);
+                /*trust_recompression_codec=*/ !table_ttl_defined_by_alter);
         }
         catch (const Exception & exception)
         {
@@ -3192,9 +3227,26 @@ MutationCommands AlterCommands::getMutationCommands(StorageInMemoryMetadata meta
     const UInt64 max_parser_depth = settings[Setting::max_parser_depth];
     const UInt64 max_parser_backtracks = settings[Setting::max_parser_backtracks];
 
+    const bool changes_keys = changesKeys();
+
     MutationCommands result;
     for (const auto & alter_cmd : *this)
     {
+        /// Such a TTL does not need a mutation. It is built only by `apply`, with the resulting keys.
+        if (isDeferredTableTTL(alter_cmd, changes_keys))
+        {
+            deferTableTTL(metadata, alter_cmd);
+            if (with_alters)
+                result.push_back(MutationCommand{
+                    .ast_text = alter_cmd.ast->formatWithSecretsOneLine(),
+                    .max_parser_depth = max_parser_depth,
+                    .max_parser_backtracks = max_parser_backtracks,
+                    .type = MutationCommand::Type::ALTER_WITHOUT_MUTATION,
+                    .has_partition = isCommandScopedToPartitions(alter_cmd.ast->as<const ASTAlterCommand &>()),
+                });
+            continue;
+        }
+
         if (auto mutation_cmd = alter_cmd.tryConvertToMutationCommand(metadata, context, share_nested_offsets); mutation_cmd)
         {
             result.push_back(*mutation_cmd);
