@@ -31,10 +31,10 @@ DistributedPlanFormats getDistributedPlanFormats(UInt64 version)
 
 UInt64 distributedPlanFormatsVersionOfPlanVersion(UInt64 plan_version)
 {
-    /// Plan version 21 is release 26.11. Plan version 22 is release 26.12, whose builds before the setting send none.
+    /// Plan version 21 is release 26.11, 22 is release 26.12 and 23 is release 27.1; their builds before the setting send none.
     if (plan_version <= 21)
         return 1;
-    if (plan_version == 22)
+    if (plan_version <= 23)
         return 2;
     throw Exception(ErrorCodes::LOGICAL_ERROR, "The initiator of a plan at version {} sent no `distributed_plan_formats_version`", plan_version);
 }

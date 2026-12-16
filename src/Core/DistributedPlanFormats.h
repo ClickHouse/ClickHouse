@@ -30,7 +30,7 @@ static constexpr DistributedPlanFormats DISTRIBUTED_PLAN_FORMATS_BY_VERSION[] = 
     {},
     /// 1: release 26.11, which sends no version and wrote at its `DBMS_TCP_PROTOCOL_VERSION` and `DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION`.
     {.native_revision = 54497, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1, .exchange_protocol_version = 3},
-    /// 2: release 26.12.
+    /// 2: releases 26.12 and 27.1.
     {.native_revision = 54498, .read_bucket_marks_version = 9, .merge_tree_part_info_version = 1, .exchange_protocol_version = 3},
 };
 

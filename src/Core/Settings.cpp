@@ -12343,7 +12343,7 @@ Possible values:
 - `0` — the newest version this server knows.
 - A positive integer — that version, for example to go back to the formats of an older release when a newer format has a bug. An unknown version throws an exception.
 )", EXPERIMENTAL, \
-        {"26.12", 0, 0, "New setting for the version of the formats of the data that the tasks of a distributed query plan exchange."}) \
+        {"27.1", 0, 0, "New setting for the version of the formats of the data that the tasks of a distributed query plan exchange."}) \
     DECLARE(UInt64, distributed_plan_exchange_max_held_state_packet_bytes, 65536, R"(
 The streaming exchange of a distributed query plan keeps the small packets of the buckets of aggregation states and sends them together, so one write to the socket can send many packets. A stream sends its kept packets when they reach this many bytes or when its input ends; the packet that reaches the limit is included. A packet that alone has this many bytes is not kept: the stream sends it on its own, after the kept packets.
 
