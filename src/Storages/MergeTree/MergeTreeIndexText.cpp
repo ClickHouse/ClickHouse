@@ -1352,6 +1352,11 @@ std::vector<IndexPrefetchSlot> MergeTreeIndexGranuleText::prefetchWithMultipleSt
     auto header = condition_text.headerCache()->get(TextIndexHeaderCache::hash(index_id_for_caches));
     if (!header)
     {
+        /// The read holds a slot like a prefetch, which also bounds the threads of the pool it blocks.
+        auto slot = budget->tryAcquire(INDEX_LOOK_AHEAD_PREFETCH_SHARE);
+        if (!slot)
+            return slots;
+
         header = loadHeader(*streams.at(MergeTreeIndexSubstream::Type::Regular), condition_text, index_id_for_caches);
         ProfileEvents::increment(ProfileEvents::SkipIndexPrefetches);
     }
