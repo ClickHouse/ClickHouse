@@ -2262,9 +2262,7 @@ ASTPtr DatabaseDataLake::getCreateTableQueryImpl(
             storage_engine_arguments->children.emplace_back();
 
         storage_engine_arguments->children[0] = make_intrusive<ASTLiteral>(table_endpoint);
-        auto storage_type = catalog->getStorageType();
-        if (!storage_type)
-            storage_type = table_metadata.tryGetStorageType();
+        const auto storage_type = table_metadata.tryGetStorageType();
         if (!storage_type || !isNonS3StorageType(*storage_type))
             DataLake::rewriteS3CredentialArguments(storage_engine_arguments->children);
     }

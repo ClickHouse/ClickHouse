@@ -26,6 +26,10 @@ access key ids: key_id
 ENGINE = Iceberg('http://127.0.0.1:<port>/bucket/ns/t/', 'Parquet', '[HIDDEN]', '[HIDDEN]', 'auto', 'auto', 'storage_class_name' = 'STANDARD')
 secret shown: 0
 access key ids: Parquet 
+-- a format name as the user and an expression as the password
+ENGINE = Iceberg('http://127.0.0.1:<port>/bucket/ns/t/', 'Parquet', '[HIDDEN]', '[HIDDEN]', 'auto', 'auto')
+secret shown: 0
+access key ids: Parquet 
 -- a format name in the settings
 ENGINE = Iceberg('http://127.0.0.1:<port>/bucket/ns/t/')
 secret shown: 0

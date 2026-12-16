@@ -103,6 +103,7 @@ check "a format name as the user and a compression method as the password" ", 'P
 check "NOSIGN as the user with a session token" ", 'NOSIGN', '${SECRET}', 'auto'" ""
 check "named arguments" ", 'access_key_id' = 'key_id', 'secret_access_key' = '${SECRET}'" ""
 check "a format name as the user before named arguments" ", 'Parquet', '${SECRET}', 'storage_class_name' = 'STANDARD'" ""
+check "a format name as the user and an expression as the password" ", 'Parquet', concat('${SECRET}', '')" ""
 check "a format name in the settings" "" ", aws_access_key_id = 'Parquet', aws_secret_access_key = '${SECRET}'"
 
 # The tables of an `S3` database get the credentials the same way.
