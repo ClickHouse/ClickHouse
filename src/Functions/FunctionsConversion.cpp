@@ -5084,8 +5084,8 @@ FunctionCast::WrapperType FunctionCast::prepareRemoveNullable(
     const DataTypePtr from_nested_type = removeNullable(from_type);
     const DataTypePtr to_nested_type = removeNullable(to_type);
 
-    /// A text conversion, or one into a FixedString, asked for a Nullable result reports a value the target cannot
-    /// represent as a NULL indistinguishable from one the source carried; `CastType::accurate` must throw instead.
+    /// A text conversion, or one into a `FixedString`, asked for a `Nullable` result reports a value the target cannot
+    /// represent as a `NULL` indistinguishable from one the source carried; `CastType::accurate` must throw instead.
     const bool strict_text_conversion = result_is_nullable && cast_type == CastType::accurate
         && (isStringOrFixedString(from_nested_type) || isFixedString(to_nested_type));
 
