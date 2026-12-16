@@ -3,7 +3,7 @@
 --   1. ALTER DELETE, ALTER UPDATE of a key column or of `_row_exists`, a forced lightweight UPDATE, a mutation in a transaction: rejected
 --   2. MATERIALIZE COLUMN: rejected for a key column; CLEAR COLUMN runs, a Nested group included unless it holds a key column (DROP too); CLEAR IF EXISTS of a missing one is a no-op
 --   2a. part rewrites: APPLY DELETED MASK / PATCHES, MATERIALIZE PROJECTION are rejected
---   2b. CLEAR / MATERIALIZE / RENAME / MODIFY COLUMN, ALTER UPDATE: rejected for a column a MATERIALIZED key column reads, directly, through an ALIAS or as part of a Nested group; CLEAR under a DEFAULT key column runs
+--   2b. CLEAR / MATERIALIZE / RENAME / MODIFY COLUMN, ALTER UPDATE: rejected for a column a MATERIALIZED key column reads, directly, through an ALIAS or as part of a Nested group; CLEAR under a DEFAULT key column runs; a lambda parameter is not a read of the column it is named after
 --   3. row-preserving ALTERs run: DROP / RENAME / MODIFY / MATERIALIZE COLUMN, DROP / MATERIALIZE INDEX and STATISTICS, REWRITE PARTS, UPDATE
 --   4. plain table: the same operations still work without UNIQUE KEY
 -- no-async-insert: after an async INSERT, a CLEAR of a Nested group can leave the arrays in place, as on
@@ -172,6 +172,21 @@ SETTINGS share_nested_offsets = 1;
 SELECT 'clear_nested_source_of_materialized_key' AS step;
 ALTER TABLE uk_mut_computed_nested CLEAR COLUMN n; -- { serverError ALTER_OF_COLUMN_IS_FORBIDDEN }
 DROP TABLE uk_mut_computed_nested;
+
+-- The lambda parameter `x` shadows the column `x`: red if the guard counts it as a read of the column.
+DROP TABLE IF EXISTS uk_mut_computed_lambda;
+CREATE TABLE uk_mut_computed_lambda (id UInt64, x UInt64, a Array(UInt64), k UInt64 MATERIALIZED arraySum(arrayMap(x -> x * 2, a)))
+ENGINE = MergeTree ORDER BY id UNIQUE KEY (k);
+INSERT INTO uk_mut_computed_lambda (id, x, a) VALUES (1, 10, [1, 2]);
+
+SELECT 'update_column_named_like_lambda_parameter' AS step;
+ALTER TABLE uk_mut_computed_lambda UPDATE x = 20 WHERE 1;
+SELECT x, k FROM uk_mut_computed_lambda;
+SELECT 'modify_comment_column_named_like_lambda_parameter' AS step;
+ALTER TABLE uk_mut_computed_lambda MODIFY COLUMN x COMMENT 'unrelated';
+SELECT 'update_source_of_lambda_key' AS step;
+ALTER TABLE uk_mut_computed_lambda UPDATE a = [5] WHERE 1; -- { serverError SUPPORT_IS_DISABLED }
+DROP TABLE uk_mut_computed_lambda;
 
 DROP TABLE IF EXISTS uk_mut_default_key;
 CREATE TABLE uk_mut_default_key (id UInt32, a UInt64, k UInt64 DEFAULT a * 2)

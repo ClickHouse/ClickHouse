@@ -29,6 +29,10 @@ modify_alias_source_of_materialized_key
 update_alias_source_of_materialized_key
 update_source_behind_prefix_column
 clear_nested_source_of_materialized_key
+update_column_named_like_lambda_parameter
+20	6
+modify_comment_column_named_like_lambda_parameter
+update_source_of_lambda_key
 clear_source_of_default_key
 default_key_kept	[(0,2),(0,4)]
 drop_column

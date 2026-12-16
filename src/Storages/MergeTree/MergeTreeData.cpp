@@ -86,12 +86,12 @@
 #include <Processors/Transforms/ExpressionTransform.h>
 #include <Interpreters/ExpressionAnalyzer.h>
 #include <Interpreters/InterpreterSelectQuery.h>
-#include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/MaterializedColumnDependencies.h>
 #include <Interpreters/MergeTreeTransaction.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadataOnDisk.h>
 #include <Interpreters/MutationsInterpreter.h>
 #include <Interpreters/PartLog.h>
+#include <Interpreters/RequiredSourceColumnsVisitor.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/TreeRewriter.h>
 #include <Interpreters/SelectQueryOptions.h>
@@ -6638,8 +6638,10 @@ static NameSet getUniqueKeyDependencies(const StorageInMemoryMetadata & metadata
         if (!column_default
             || (column_default->kind != ColumnDefaultKind::Materialized && column_default->kind != ColumnDefaultKind::Alias))
             continue;
-        for (const auto * identifier : IdentifiersCollector::collect(column_default->expression))
-            if (const auto source = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, identifier->name()))
+        RequiredSourceColumnsVisitor::Data required_columns;
+        RequiredSourceColumnsVisitor(required_columns).visit(column_default->expression);
+        for (const auto & name : required_columns.requiredColumns())
+            if (const auto source = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
                 to_visit.push_back(source->getNameInStorage());
     }
 
