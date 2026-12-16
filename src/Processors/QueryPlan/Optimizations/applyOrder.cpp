@@ -7,6 +7,8 @@
 #include <Processors/QueryPlan/DistinctStep.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FillingStep.h>
+#include <Processors/QueryPlan/FractionalLimitStep.h>
+#include <Processors/QueryPlan/FractionalOffsetStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ISourceStep.h>
 #include <Processors/QueryPlan/JoinStep.h>
@@ -14,6 +16,8 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
 #include <Processors/QueryPlan/MergingAggregatedStep.h>
 #include <Processors/QueryPlan/NegativeLimitByStep.h>
+#include <Processors/QueryPlan/NegativeLimitStep.h>
+#include <Processors/QueryPlan/NegativeOffsetStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
@@ -619,6 +623,19 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         /// The range is evaluated over a single stream, so several per-stream-sorted inputs are
         /// concatenated without a merge and only a global order survives the step.
         if (properties->sort_scope != SortingProperty::SortScope::Global)
+            return {};
+
+        return std::move(*properties);
+    }
+
+    if (typeid_cast<NegativeLimitStep *>(parent->step.get()) || typeid_cast<FractionalLimitStep *>(parent->step.get())
+        || typeid_cast<NegativeOffsetStep *>(parent->step.get()) || typeid_cast<FractionalOffsetStep *>(parent->step.get()))
+    {
+        /// These transforms buffer the chunks of all input streams in a single queue and send them to whichever output
+        /// is free, so an output stream can receive the chunks of different input streams in any order. Only a global
+        /// order (of a single stream) survives the step. In particular, the order by the current time, which holds only
+        /// within every stream, does not.
+        if (properties->sort_scope != SortingProperty::SortScope::Global || properties->current_time_prefix)
             return {};
 
         return std::move(*properties);

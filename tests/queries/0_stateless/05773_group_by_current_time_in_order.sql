@@ -84,3 +84,18 @@ SETTINGS make_distributed_plan = 1, enable_cascades_optimizer = 1, distributed_p
 -- The order by the current time does not hold if the system clock is set back, so `ORDER BY` keeps the full sort.
 SELECT count() FROM (EXPLAIN PIPELINE SELECT nowInBlock() AS t, number FROM numbers(10) ORDER BY t, number)
 WHERE explain ILIKE '%FinishSortingTransform%';
+
+SELECT '-- limits that mix the streams';
+-- Negative and fractional `LIMIT` and `OFFSET` buffer the chunks of all streams and send them to any free output,
+-- so the order by the current time, which holds only within every stream, does not survive them.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT nowInBlock() AS t FROM numbers_mt(100) LIMIT -10) GROUP BY t)
+WHERE explain ILIKE '%Order:%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT nowInBlock() AS t FROM numbers_mt(100) LIMIT 0.5) GROUP BY t)
+WHERE explain ILIKE '%Order:%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT nowInBlock() AS t FROM numbers_mt(100) OFFSET -1) GROUP BY t)
+WHERE explain ILIKE '%Order:%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT nowInBlock() AS t FROM numbers_mt(100) OFFSET 0.5) GROUP BY t)
+WHERE explain ILIKE '%Order:%';
+-- A positive `LIMIT` keeps every stream separate.
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT nowInBlock() AS t FROM numbers_mt(100) LIMIT 10) GROUP BY t)
+WHERE explain ILIKE '%Order:%';
