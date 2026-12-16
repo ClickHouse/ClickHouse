@@ -714,6 +714,18 @@ Number of threads used for INSERT into Distributed running a task.
 
 Number of queued or active jobs used for INSERT into Distributed.
 
+### DistributedPlanTaskDispatchThreads {#distributedplantaskdispatchthreads}
+
+Number of threads that send the `start_tasks` batches of distributed queries to the stateless workers.
+
+### DistributedPlanTaskDispatchThreadsActive {#distributedplantaskdispatchthreadsactive}
+
+Number of threads sending a `start_tasks` batch of a distributed query to a stateless worker.
+
+### DistributedPlanTaskDispatchThreadsScheduled {#distributedplantaskdispatchthreadsscheduled}
+
+Number of queued or active jobs sending the `start_tasks` batches of distributed queries to the stateless workers.
+
 ### DistributedQueryTemporaryFilesPendingRemoval {#distributedquerytemporaryfilespendingremoval}
 
 Number of temporary files of distributed queries that wait for removal in background threads
@@ -1296,7 +1308,7 @@ The value the global memory tracker would have had with no corrections from a me
 
 ### Merge {#merge}
 
-Number of executing background merges
+Number of background merges and mutations listed in `system.merges`: the ones being executed and the ones that wait for a free slot of the background pool
 
 ### MergeJoinBlocksCacheBytes {#mergejoinblockscachebytes}
 
