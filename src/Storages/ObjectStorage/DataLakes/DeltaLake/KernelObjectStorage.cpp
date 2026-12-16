@@ -33,6 +33,8 @@
 namespace DB::Setting
 {
     extern const SettingsString filesystem_cache_name;
+    extern const SettingsBool s3_validate_etag_on_read;
+    extern const SettingsBool azure_validate_etag_on_read;
 }
 
 namespace DB::ErrorCodes
@@ -60,21 +62,24 @@ struct ObjectStorageContext
     DB::FileCachePtr cache;
     std::shared_ptr<DB::FilesystemCacheLog> cache_log;
     DB::ThreadGroupPtr thread_group;
+    bool validate_etag_on_read = false;
 
     [[nodiscard]] std::unique_ptr<DB::ReadBufferFromFileBase> open(const std::string & key, const DB::ObjectMetadata & metadata) const
     {
+        const auto token = cache ? metadata.getContentCacheToken() : std::nullopt;
+        DB::StoredObject object(key, key, metadata.size_bytes);
+        if (validate_etag_on_read || (token && metadata.isEtagUsableAsCacheKey()))
+            object.etag = metadata.etag;
+
         DB::ReadPipeline pipeline;
-        object_storage->prepareRead(object_storage, {DB::StoredObject(key, key, metadata.size_bytes)}, read_settings, {}, pipeline);
-        if (cache)
-        {
-            if (const auto token = metadata.getContentCacheToken())
-                pipeline.needFilesystemCache(
-                    cache,
-                    DB::getObjectStorageFileCacheKey(*object_storage, key, *token),
-                    DB::FileCache::getCommonOrigin(),
-                    read_settings.filesystem_cache_settings,
-                    cache_log);
-        }
+        object_storage->prepareRead(object_storage, {object}, read_settings, {}, pipeline);
+        if (token)
+            pipeline.needFilesystemCache(
+                cache,
+                DB::getObjectStorageFileCacheKey(*object_storage, key, *token),
+                DB::FileCache::getCommonOrigin(),
+                read_settings.filesystem_cache_settings,
+                cache_log);
         return pipeline.build();
     }
 
@@ -331,8 +336,13 @@ void freeContext(void * context)
     context->root_path = context->table_path.substr(0, context->table_path.size() - common_suffix);
     context->root_key = context->table_key.substr(0, context->table_key.size() - common_suffix);
 
-    const auto & cache_name = settings_context->getSettingsRef()[DB::Setting::filesystem_cache_name].value;
+    const auto & settings = settings_context->getSettingsRef();
+    const auto & cache_name = settings[DB::Setting::filesystem_cache_name].value;
     const auto type = context->object_storage->getType();
+    if (type == DB::ObjectStorageType::S3 || type == DB::ObjectStorageType::GCS)
+        context->validate_etag_on_read = settings[DB::Setting::s3_validate_etag_on_read];
+    else if (type == DB::ObjectStorageType::Azure)
+        context->validate_etag_on_read = settings[DB::Setting::azure_validate_etag_on_read];
     if (context->read_settings.enable_filesystem_cache && !cache_name.empty()
         && (type == DB::ObjectStorageType::S3 || type == DB::ObjectStorageType::Azure || type == DB::ObjectStorageType::GCS))
     {
