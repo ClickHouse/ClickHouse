@@ -1652,9 +1652,11 @@ void StorageMergeTree::mutate(const MutationCommands & commands, ContextPtr quer
             checkMutationDoesNotAffectSortingKey(commands, *metadata_snapshot, query_context);
 
         /// ALTER that takes the lock after this mutation has to see it, although it is not registered yet.
+        /// Register the commands with the partitions resolved by `prepareMutationEntry`, the same ones that the entry
+        /// stores, so that the guards of merges see the same partition scope as the mutation.
         prepared_mutation_file_name = prepared->entry.file_name;
         std::lock_guard lock(currently_processing_in_background_mutex);
-        prepared_mutations_commands.emplace(prepared_mutation_file_name, PreparedMutationCommands{prepared->version, commands});
+        prepared_mutations_commands.emplace(prepared_mutation_file_name, PreparedMutationCommands{prepared->version, *prepared->entry.commands});
     }
 
     Int64 version = 0;
@@ -1940,7 +1942,7 @@ std::optional<MergeTreeMutationStatus> StorageMergeTree::getIncompleteMutationsS
 std::map<std::string, MutationCommands> StorageMergeTree::getUnfinishedMutationCommands() const
 {
     std::lock_guard lock(currently_processing_in_background_mutex);
-    if (current_mutations_by_version.empty())
+    if (current_mutations_by_version.empty() && prepared_mutations_commands.empty())
         return {};
 
     std::vector<PartVersionWithName> part_versions_with_names;

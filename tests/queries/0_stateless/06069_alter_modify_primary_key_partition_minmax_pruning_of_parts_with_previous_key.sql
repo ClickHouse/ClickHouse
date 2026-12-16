@@ -1,3 +1,6 @@
+-- Tags: no-shared-merge-tree
+-- no-shared-merge-tree: the engine does not support ALTER TABLE ... MODIFY PRIMARY KEY yet
+
 -- A data part written with a previous primary key is analyzed with that key, and the bounds of the partition minmax index
 -- narrow its columns there as well (`use_partition_minmax_for_primary_key_pruning`): the change of the key must not make
 -- the pruning of such a part looser.

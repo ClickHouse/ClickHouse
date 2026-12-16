@@ -302,7 +302,14 @@ void ASTAlterCommand::readJSON(const Poco::JSON::Object & json)
     readExprChild("order_by", order_by);
     readExprChild("primary_key", primary_key);
     if (primary_key)
+    {
+        /// The parser makes the `PRIMARY KEY` expression an `ASTWithAlias` (a function, an identifier, a literal, ...).
+        /// Any other node, such as an empty `ASTStorage`, would be formatted as nothing after `MODIFY PRIMARY KEY`.
+        if (!dynamic_cast<const ASTWithAlias *>(primary_key))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "`primary_key` must be an expression during AST JSON deserialization");
         rejectStorageOrderByElements(*primary_key, "primary_key");
+    }
     readExprChild("sample_by", sample_by);
     readTypedChild.operator()<ASTIndexDeclaration>("index_decl", index_decl);
     readTypedChild.operator()<ASTIdentifier>("index", index);
