@@ -196,6 +196,12 @@ public:
         variant_column_ptr->insertDefault();
     }
 
+    /// Insert a default value (NULL) if the column has exactly `expected_size` rows.
+    void ALWAYS_INLINE insertDefaultIfSizeIs(size_t expected_size)
+    {
+        variant_column_ptr->insertDefaultIfSizeIs(expected_size);
+    }
+
     void insertManyDefaults(size_t length) override
     {
         variant_column_ptr->insertManyDefaults(length);

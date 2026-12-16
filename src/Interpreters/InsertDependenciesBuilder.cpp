@@ -743,7 +743,8 @@ private:
             auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
                 Block(to_convert),
                 adding_missing_defaults_dag.getRequiredColumnsNames(),
-                local_context);
+                local_context,
+                &result_metadata->getColumns());
 
             return ActionsDAG::merge(
                 std::move(converting_types_dag),
@@ -2043,7 +2044,8 @@ Chain InsertDependenciesBuilder::createPreSink(StorageIDMaybeEmpty view_id) cons
     auto extracting_subcolumns_dag = createSubcolumnsExtractionActions(
         Block(to_convert),
         adding_missing_defaults_dag.getRequiredColumnsNames(),
-        insert_context);
+        insert_context,
+        &inner_metadata->getColumns());
 
     auto merged_dag = ActionsDAG::merge(
         std::move(converting_types_dag),
@@ -2277,7 +2279,9 @@ void InsertDependenciesBuilder::logQueryView(StorageID view_id, std::exception_p
             element.initial_query_id = CurrentThread::getQueryId();
 
             element.view_name = view_id.getFullTableName();
-            element.view_uuid = view_id.uuid;
+            /// Not `view_id.uuid`: the id of a dependent view comes from the view dependency graph,
+            /// which knows the tables by name only.
+            element.view_uuid = storages.at(view_id)->getStorageID().uuid;
             element.view_type = view_type;
             element.view_query = getViewQueryForLog(view_id);
             element.view_target = inner_table_id.getFullTableName();
