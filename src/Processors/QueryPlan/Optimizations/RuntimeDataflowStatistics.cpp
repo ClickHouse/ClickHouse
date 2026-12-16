@@ -79,8 +79,8 @@ void RuntimeDataflowStatisticsCache::update(size_t key, RuntimeDataflowStatistic
 
 bool RuntimeDataflowStatisticsCache::addReceived(size_t key, RuntimeDataflowStatistics stats)
 {
-    const auto [_, added] = stats_cache->getOrSet(key, [&] { return std::make_shared<RuntimeDataflowStatistics>(stats); });
-    return added;
+    /// Not `getOrSet`: it releases the lock around the loader and then stores over what `update` set meanwhile.
+    return stats_cache->setIfAbsent(key, std::make_shared<RuntimeDataflowStatistics>(stats));
 }
 
 void RuntimeDataflowStatisticsBlock::addReadRangesRegistry(ReadRangesRegistry * registry)
