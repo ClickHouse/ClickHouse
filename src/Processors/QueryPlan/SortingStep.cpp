@@ -1122,10 +1122,11 @@ String SortingStep::getStepGroupName(size_t group) const
     throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown SortingStage group {}", group);
 }
 
-/// A hierarchical merge has several layers of `MergingSortedTransform` with different numbers of inputs.
+/// A hierarchical merge has several layers of `MergingSortedTransform`, possibly with different numbers of inputs.
 /// The plain `EXPLAIN PIPELINE` groups consecutive processors only by name and prints the ports of one of
-/// them, which would show all layers as one group of identical mergers. Describe each run of mergers with
-/// the same numbers of ports separately, so that every layer and its fan-in is visible.
+/// them, which would show all layers as one group of identical mergers. Describe each layer separately, so that
+/// every layer and its fan-in is visible: a run ends at a processor with different numbers of ports, or at a
+/// processor that feeds a processor of the run, which belongs to the layer below even if its fan-in is the same.
 void SortingStep::describeMergeStreams(const Processors & merge_streams_, FormatSettings & settings)
 {
     if (settings.compact_repeated_processor_chains)
@@ -1140,6 +1141,19 @@ void SortingStep::describeMergeStreams(const Processors & merge_streams_, Format
         return lhs.getInputs().size() == rhs.getInputs().size() && lhs.getOutputs().size() == rhs.getOutputs().size();
     };
 
+    auto feeds_run = [](const IProcessor & processor, Processors::const_iterator begin, Processors::const_iterator end)
+    {
+        for (const auto & output : processor.getOutputs())
+        {
+            if (!output.isConnected())
+                continue;
+            const IProcessor * consumer = &output.getInputPort().getProcessor();
+            if (std::any_of(begin, end, [consumer](const ProcessorPtr & member) { return member.get() == consumer; }))
+                return true;
+        }
+        return false;
+    };
+
     /// Processors are described in reverse order, from the last one added.
     auto run_end = merge_streams_.end();
     while (run_end != merge_streams_.begin())
@@ -1149,7 +1163,7 @@ void SortingStep::describeMergeStreams(const Processors & merge_streams_, Format
         while (run_begin != merge_streams_.begin())
         {
             const IProcessor & candidate = **std::prev(run_begin);
-            if (candidate.getName() != last.getName() || !have_same_ports(candidate, last))
+            if (candidate.getName() != last.getName() || !have_same_ports(candidate, last) || feeds_run(candidate, run_begin, run_end))
                 break;
             --run_begin;
         }
