@@ -1542,6 +1542,22 @@ try
                 "(it was introduced in Linux 4.18), a seccomp profile may block the rseq system call, or the C library "
                 "did not register the rseq area");
 
+        const int rseq_critical_sections = rseq_critical_sections_work();
+        if (rseq_critical_sections == 0)
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The server setting `enable_silk_runtime` is set, but the kernel does not abort interrupted 'restartable "
+                "sequences' (rseq) critical sections, which the silk fiber runtime requires. This is a known defect of "
+                "aarch64 Linux 6.19 and 7.0 kernels without the fix 'arm64/entry: Fix arm64-specific rseq brokenness' "
+                "(in Linux 7.0.14 and 7.1)");
+        if (rseq_critical_sections != 1)
+            throw Exception(
+                ErrorCodes::SUPPORT_IS_DISABLED,
+                "The server setting `enable_silk_runtime` is set, but it could not be checked whether the kernel aborts "
+                "interrupted 'restartable sequences' (rseq) critical sections, which the silk fiber runtime requires: "
+                "the check could not create or pin its threads, or its thread was never preempted (for example, under "
+                "a real-time scheduling policy)");
+
         Silk::initialize(
             config().getUInt("silk.fiber_stack_size", Silk::DEFAULT_FIBER_STACK_SIZE),
             Poco::Logger::parseLevel(server_settings[ServerSetting::logger_level]));
