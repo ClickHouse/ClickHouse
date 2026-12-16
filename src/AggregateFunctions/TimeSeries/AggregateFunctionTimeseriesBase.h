@@ -6,6 +6,7 @@
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <type_traits>
 #include <utility>
 
@@ -77,28 +78,29 @@ struct TimeSeriesBucketsHashTableGrower : public HashTableGrower<4>
 template <typename Bucket>
 using TimeSeriesBucketsMap = HashMap<UInt64, Bucket, TrivialHash, TimeSeriesBucketsHashTableGrower>;
 
-/// The aggregation state of a `timeSeries*ToGrid` function: the grid buckets of its float samples and, for a function taking
-/// histograms, the grid buckets of its histogram samples. `GridBucketHistograms` is `void` for a function over float samples only,
-/// whose state has no second map.
-template <typename Bucket, typename GridBucketHistograms>
+/// The aggregation state of a `timeSeries*ToGrid` function: its float samples and, for a function taking histograms, the grid
+/// buckets of its histogram samples. `GridBucketsSamples` is a map of grid buckets, or all the samples of the state together for
+/// a function with raw samples. `GridBucketHistograms` is `void` for a function over float samples only, whose state has no map
+/// of histograms.
+template <typename GridBucketsSamples, typename GridBucketHistograms>
 struct AggregateFunctionTimeseriesState
 {
     static_assert(GridBucketHistograms::is_position_independent,
         "A histogram grid bucket must be position independent (memmove-able) to be stored in a HashMap");
 
-    /// Maps bucket index to the set of all timestamps and values
-    TimeSeriesBucketsMap<Bucket> buckets;
+    /// The float samples: a map from bucket index to the bucket, or all the samples of the state.
+    GridBucketsSamples samples;
 
     /// Maps bucket index to its histogram samples. Null until the first histogram is added: a map allocates when it is
     /// created, and a state without histograms must not pay for it.
     std::unique_ptr<TimeSeriesBucketsMap<GridBucketHistograms>> histograms;
 };
 
-template <typename Bucket>
-struct AggregateFunctionTimeseriesState<Bucket, void>
+template <typename GridBucketsSamples>
+struct AggregateFunctionTimeseriesState<GridBucketsSamples, void>
 {
-    /// Maps bucket index to the set of all timestamps and values
-    TimeSeriesBucketsMap<Bucket> buckets;
+    /// The float samples: a map from bucket index to the bucket, or all the samples of the state.
+    GridBucketsSamples samples;
 };
 
 /// Base class for time series aggregate functions that map values to a grid specified by start timestamp, end timestamp, step and window.
@@ -128,6 +130,7 @@ public:
     using ResultType = typename Traits::ResultType;
 
     using Bucket = typename Traits::Bucket;
+    using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
     /// The grid bucket of the histogram samples of a function taking histograms, `void` for a function over float samples only.
     /// The state keeps such grid buckets in a second map.
@@ -152,7 +155,14 @@ public:
 
     using HistogramsSource = AggregateFunctionTimeseriesHistogramSource<TimestampType>;
 
-    using State = AggregateFunctionTimeseriesState<Bucket, GridBucketHistograms>;
+    /// Traits whose `Bucket` is a range of samples keep all samples of a state together instead of a map of buckets:
+    /// after sorting each bucket is a range of consecutive samples, and their aggregator takes these ranges.
+    static constexpr bool raw_samples = std::is_same_v<Bucket, typename Samples::Bucket>;
+
+    using GridBucketsSamples = std::conditional_t<raw_samples, Samples, TimeSeriesBucketsMap<Bucket>>;
+
+    static_assert(!(raw_samples && takes_histograms), "Combining raw samples with histogram samples is not implemented.");
+    using State = AggregateFunctionTimeseriesState<GridBucketsSamples, GridBucketHistograms>;
 
     /// Types of timestamps and intervals with the scale of the grid: grid points, bucket bounds, windows, cut-offs
     /// and sample timestamps converted to the scale of the grid.
@@ -203,6 +213,7 @@ public:
         , first_bucket_width(firstBucketWidth(window, even_bucket_width, first_bucket_end))
         , all_buckets_time_range(allBucketsTimeRange(window, first_bucket_end, first_bucket_width, grid_end, column_to_grid_multiplier))
         , bucket_count(bucketCount(grid_size, buckets_per_first_window, buckets_per_step, all_buckets_time_range))
+        , has_gaps_between_windows(window < grid_step && grid_size > 1)
         , grid_step_divider(grid_step > 0 ? static_cast<UInt64>(grid_step) : 1)
         , has_histograms_argument(arguments_.with_histograms)
     {
@@ -387,7 +398,14 @@ public:
 
     void mergeImpl(AggregateDataPtr __restrict place, ConstAggregateDataPtr rhs, Arena *) const override
     {
-        mergeGridBuckets(data(place)->buckets, data(rhs)->buckets);
+        if constexpr (raw_samples)
+        {
+            data(place)->samples.merge(data(rhs)->samples);
+        }
+        else
+        {
+            mergeGridBuckets(data(place)->samples, data(rhs)->samples);
+        }
 
         if constexpr (takes_histograms)
         {
@@ -402,8 +420,15 @@ public:
         writeBinaryLittleEndian(FORMAT_VERSION, buf);
         writeBinaryLittleEndian(bucket_count, buf);
 
-        writeBinaryLittleEndian(data(place)->buckets.size(), buf);
-        serializeGridBuckets(data(place)->buckets, buf);
+        if constexpr (raw_samples)
+        {
+            data(place)->samples.serialize(buf);
+        }
+        else
+        {
+            writeBinaryLittleEndian(data(place)->samples.size(), buf);
+            serializeGridBuckets(data(place)->samples, buf);
+        }
 
         if constexpr (takes_histograms)
         {
@@ -436,7 +461,15 @@ public:
         if (size != bucket_count)
             throw Exception(ErrorCodes::INCORRECT_DATA, "Cannot deserialize data with different bucket count");
 
-        deserializeGridBuckets(data(place)->buckets, readGridBucketsSize(buf), buf);
+        if constexpr (raw_samples)
+        {
+            data(place)->samples.deserialize(buf);
+            checkRawSamplesBelongToBuckets(data(place)->samples.getSortedChunks());
+        }
+        else
+        {
+            deserializeGridBuckets(data(place)->samples, readGridBucketsSize(buf), buf);
+        }
 
         if constexpr (takes_histograms)
         {
@@ -555,7 +588,7 @@ protected:
         for (size_t i = row_begin; i < row_end; ++i)
         {
             const State & state = *data(places[i] + place_offset);
-            count.with_values += !state.buckets.empty();
+            count.with_values += !state.samples.empty();
             count.with_histograms += state.histograms && !state.histograms->empty();
         }
         return count;
@@ -571,7 +604,7 @@ protected:
         {
             derived().doInsertResultInto(place, writer);
         }
-        else if (state.buckets.empty() || !grid_size)
+        else if (state.samples.empty() || !grid_size)
         {
             writer.addEmptyRow();
         }
@@ -603,29 +636,30 @@ protected:
             return;
         }
 
-        const State & state = *data(place);
+        State & state = *data(place);
         if constexpr (takes_histograms)
         {
             const bool has_histograms = state.histograms && !state.histograms->empty();
             if (!has_histograms)
-                insertResultFromGridBuckets(state.buckets, place, writer);
-            else if (state.buckets.empty())
+                insertResultFromGridBuckets(state.samples, place, writer);
+            else if (state.samples.empty())
                 insertResultFromGridBuckets(*state.histograms, place, writer);
             else
-                insertResultFromGridBucketsOfBothKinds(state.buckets, *state.histograms, place, writer);
+                insertResultFromGridBucketsOfBothKinds(state.samples, *state.histograms, place, writer);
         }
         else
         {
-            insertResultFromGridBuckets(state.buckets, place, writer);
+            insertResultFromGridBuckets(state.samples, place, writer);
         }
 
         writer.finishRow();
     }
 
     /// The grid points of one state computed from its grid buckets of one kind, `buckets`: the float ones or the histogram ones.
-    template <typename GridBuckets, typename Writer>
-    void insertResultFromGridBuckets(const GridBuckets & buckets, ConstAggregateDataPtr place, Writer & writer) const
+    template <typename GridBucket, typename Writer>
+    void insertResultFromGridBuckets(const TimeSeriesBucketsMap<GridBucket> & buckets, ConstAggregateDataPtr place, Writer & writer) const
     {
+        using GridBuckets = TimeSeriesBucketsMap<GridBucket>;
         auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size()));
 
         /// Visit the populated buckets in ascending index order, feeding each into the sliding window when its
@@ -665,6 +699,59 @@ protected:
                 writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
             }
         }
+    }
+
+    template <typename Writer>
+    void insertResultFromGridBuckets(Samples & samples, ConstAggregateDataPtr place, Writer & writer) const requires raw_samples
+    {
+        /// A state with raw samples keeps them in sorted chunks instead of buckets: they are walked once, and each bucket's
+        /// range of them is fed to the aggregator.
+        const auto sorted_chunks = samples.getSortedChunks();
+        auto aggregator = derived().createAggregator(getStackSizeForTwoStacksForRawSamples(sorted_chunks));
+
+        /// The grid point whose window takes the buckets now.
+        size_t grid_index = 0;
+
+        /// The first bucket which is after the window of the grid point `grid_index`: the window of grid point #0 ends at
+        /// `buckets_per_first_window`, and every next window ends `buckets_per_step` buckets later.
+        size_t window_end = buckets_per_first_window;
+
+        /// Stores the result of the grid point `grid_index` and moves to the next grid point. The buckets that left the window of
+        /// the next grid point are dropped right after the result is stored, before any bucket enters that window, as in the bucket
+        /// map path: a bucket that left a window is never merged with one that entered it, which `unmerge` could not undo exactly.
+        auto store_result_and_move_to_next_grid_point = [&]
+        {
+            chassert(grid_index < grid_size);
+            writer.store(grid_index, derived().getGridPointResult(aggregator, place, grid_index));
+            ++grid_index;
+            if (grid_index < grid_size)
+                removeOutOfWindow(aggregator, grid_index);
+        };
+
+        /// The samples come in runs, one bucket's samples or one range of rejected timestamps (`NO_BUCKET`) in a row:
+        /// the first sample of a run is classified, and the run goes on to the end of its time range.
+        typename Samples::BucketSplitter splitter{sorted_chunks};
+        while (!splitter.isFinished())
+        {
+            const SampleClass sample_class = classifySample(splitter.getNextTimestamp());
+            const size_t bucket_index = sample_class.bucket_index;
+            const Bucket bucket = splitter.nextBucket(static_cast<Int64>(sample_class.time_range.end_time));
+
+            if (bucket_index != NO_BUCKET)
+            {
+                /// While the bucket is after the window of the current grid point, the aggregator already holds every sample
+                /// that grid point can see: its result is stored first, and the bucket is added after.
+                /// The buckets come in ascending order, so the bucket is only compared with the end of the current window.
+                while (bucket_index >= window_end)
+                {
+                    store_result_and_move_to_next_grid_point();
+                    window_end += buckets_per_step;
+                }
+                aggregator.add(bucket, bucketEnd(bucket_index));
+            }
+        }
+        while (grid_index < grid_size)
+            store_result_and_move_to_next_grid_point();
     }
 
     /// The grid points of one state having grid buckets of both kinds. The aggregator gets the grid buckets in the order of their
@@ -769,6 +856,8 @@ protected:
                                                        /// it are out of window for every grid point. Empty when the grid has no buckets.
     const size_t bucket_count{};                       /// Number of buckets; 0 when the grid has no buckets (`window == 0`, or no
                                                        /// timestamp of the input columns falls into the buckets).
+    const bool has_gaps_between_windows{};             /// `window < step` with more than one grid point: the buckets do not tile the time
+                                                       /// axis, so a sample inside `all_buckets_time_range` can still fall between two windows.
 
     /// Reciprocal of `grid_step` for `classifySample` (`grid_step` is fixed at construction).
     const libdivide::divider<UInt64> grid_step_divider{1};
@@ -826,11 +915,8 @@ protected:
     }
 
 private:
-    /// `HashMap` relocates cells with `memcpy`, so it requires position-independent buckets: trivially
-    /// copyable or declaring `is_position_independent`.
-    static_assert(
-        std::is_trivially_copyable_v<Bucket> || requires { requires Bucket::is_position_independent; },
-        "Bucket must be position independent (memmove-able) to be stored in a HashMap");
+    /// `HashMap` relocates cells with `memcpy`, so it requires trivially copyable buckets.
+    static_assert(std::is_trivially_copyable_v<Bucket>, "Bucket must be trivially copyable to be stored in a HashMap");
 
     /// Upper bound on the number of grid points (the output array length) for a single grid.
     /// This prevents absurdly large grids (e.g. from adversarial input that passes extreme
@@ -851,7 +937,7 @@ private:
     /// the sparse path uses `::sort` (pdqsort).
     static constexpr double BUCKET_DENSITY_TO_ENABLE_RANGE_SCAN = 0.35;
 
-    /// The serialized state is the set of buckets, so the format version is defined by the traits
+    /// The serialized state is the set of buckets or the list of samples, so the format version is defined by the traits
     /// (which define the bucket type).
     static constexpr UInt16 FORMAT_VERSION = Traits::FORMAT_VERSION;
 
@@ -1122,15 +1208,40 @@ private:
         BucketTimeRange time_range;
     };
 
+    /// The same for a state with raw samples, which keeps a sample whatever its bucket: only whether the sample is accepted, and its `time_range`.
+    struct SampleAcceptance
+    {
+        bool accepted;
+        BucketTimeRange time_range;
+    };
+
     /// Classifies a sample by its timestamp from the input columns: the bucket index to add it to (or NO_BUCKET to skip it),
-    /// plus its `time_range` for run detection. With `ReturnType == size_t` the range is neither computed nor returned - the
-    /// function returns just the bucket index.
+    /// plus its `time_range` for run detection. `ReturnType` selects `SampleClass`, the bucket index alone, or `SampleAcceptance`.
     template <typename ReturnType = SampleClass>
     NO_SANITIZE_UNSIGNED_OVERFLOW
     ALWAYS_INLINE ReturnType classifySample(const TimestampType timestamp) const
     {
-        static_assert(std::is_same_v<ReturnType, SampleClass> || std::is_same_v<ReturnType, size_t>);
+        static_assert(std::is_same_v<ReturnType, SampleClass> || std::is_same_v<ReturnType, SampleAcceptance> || std::is_same_v<ReturnType, size_t>);
         constexpr bool return_index = std::is_same_v<ReturnType, size_t>;
+        constexpr bool return_acceptance = std::is_same_v<ReturnType, SampleAcceptance>;
+
+        if constexpr (return_acceptance)
+        {
+            /// Without gaps between the windows every sample inside `all_buckets_time_range` is accepted, so that whole range is one run.
+            if (!has_gaps_between_windows && all_buckets_time_range.contains(timestamp))
+                return {true, all_buckets_time_range};
+        }
+
+        /// The result built from a bucket index (`NO_BUCKET` for a skipped sample) and the range of its run.
+        auto from_bucket_index = [](size_t bucket_index, BucketTimeRange time_range)
+        {
+            if constexpr (return_index)
+                return bucket_index;
+            else if constexpr (return_acceptance)
+                return SampleAcceptance{bucket_index != NO_BUCKET, time_range};
+            else
+                return SampleClass{bucket_index, time_range};
+        };
 
         /// Samples outside `all_buckets_time_range` are rejected before the conversion to the scale of the grid, which could overflow.
         const Int64 column_time = static_cast<Int64>(timestamp);
@@ -1139,12 +1250,9 @@ private:
 
         if (column_time > buckets_end_time)
         {
-            if constexpr (return_index)
-                return NO_BUCKET;
-            else if (bucket_count == 0)
-                return {NO_BUCKET, {min_representable_time, max_representable_time}};  /// A grid without buckets rejects every sample.
-            else
-                return {NO_BUCKET, {static_cast<TimestampType>(buckets_end_time + 1), max_representable_time}};  /// `buckets_end_time < column_time`, so no overflow
+            if (bucket_count == 0)
+                return from_bucket_index(NO_BUCKET, {min_representable_time, max_representable_time});  /// A grid without buckets rejects every sample.
+            return from_bucket_index(NO_BUCKET, {static_cast<TimestampType>(buckets_end_time + 1), max_representable_time});  /// `buckets_end_time < column_time`, so no overflow
         }
 
         /// A sample before bucket #0's start is out of window for every grid point (samples older than
@@ -1152,12 +1260,9 @@ private:
         /// nothing - then every timestamp is in window.
         if (column_time < buckets_start_time)
         {
-            if constexpr (return_index)
-                return NO_BUCKET;
-            else if (bucket_count == 0)
-                return {NO_BUCKET, {min_representable_time, max_representable_time}};  /// A grid without buckets rejects every sample.
-            else
-                return {NO_BUCKET, {min_representable_time, static_cast<TimestampType>(buckets_start_time - 1)}};  /// The check passed, so no underflow
+            if (bucket_count == 0)
+                return from_bucket_index(NO_BUCKET, {min_representable_time, max_representable_time});  /// A grid without buckets rejects every sample.
+            return from_bucket_index(NO_BUCKET, {min_representable_time, static_cast<TimestampType>(buckets_start_time - 1)});  /// The check passed, so no underflow
         }
 
         /// The sample is inside `all_buckets_time_range`, which is converted from the scale of the grid, so the multiplication can't overflow.
@@ -1191,13 +1296,8 @@ private:
             /// when `window < step` and the grid point is at or above `start + step`, so the bounds fit Int64.
             if (distance_to_grid_point >= window_u64)
             {
-                if constexpr (return_index)
-                    return NO_BUCKET;
-                else
-                {
-                    const Int64 grid_point = ts + static_cast<Int64>(distance_to_grid_point);
-                    return {NO_BUCKET, bucketTimeRangeFromGridScale(grid_point - static_cast<Int64>(grid_step) + 1, grid_point - static_cast<Int64>(window))};
-                }
+                const Int64 grid_point = ts + static_cast<Int64>(distance_to_grid_point);
+                return from_bucket_index(NO_BUCKET, bucketTimeRangeFromGridScale(grid_point - static_cast<Int64>(grid_step) + 1, grid_point - static_cast<Int64>(window)));
             }
 
             const UInt64 grid_index = whole_steps + (distance_from_grid_point != 0);
@@ -1248,14 +1348,13 @@ private:
         }
 
         chassert(bucket_index < bucket_count);
-        if constexpr (return_index)
-        {
-            return static_cast<size_t>(bucket_index);
-        }
-        else
-        {
-            return {static_cast<size_t>(bucket_index), bucketTimeRange(static_cast<size_t>(bucket_index))};
-        }
+        return from_bucket_index(static_cast<size_t>(bucket_index), bucketTimeRange(static_cast<size_t>(bucket_index)));
+    }
+
+    /// Returns whether a sample at `timestamp` contributes to some bucket, which is all a state with raw samples needs to know to keep it.
+    bool ALWAYS_INLINE isTimestampAccepted(const TimestampType timestamp) const
+    {
+        return classifySample<SampleAcceptance>(timestamp).accepted;
     }
 
     /// Returns a half-open range [first, last) of bucket indices that fall in a grid point's window. The range has
@@ -1294,9 +1393,48 @@ private:
         return bucketTimeRangeFromGridScale(end_time - (bucket_width - 1), end_time);
     }
 
-    /// Chooses the two-stacks queue size for a sliding aggregator that combines per-bucket `Traits::Summary`
-    /// values with a non-invertible `SlidingSum`; the result is passed to the derived class's `createAggregator`.
-    /// Traits opt into the two-stacks strategy by defining the thresholds; otherwise the stack size is unused and 0 is returned.
+    /// The two-stacks queue size (see `getStackSizeForTwoStacks`) for a state with raw samples.
+    [[nodiscard]] size_t getStackSizeForTwoStacksForRawSamples(std::span<const typename Samples::ChunkPtr> sorted_chunks) const requires raw_samples
+    {
+        if (sorted_chunks.empty())
+            return getStackSizeForTwoStacks(0);
+
+        /// A state with raw samples does not count its populated buckets, because that takes a pass over all the samples.
+        /// There are at most as many of them as samples, and they lie between the buckets of the first and the last samples.
+        /// The bound errs toward two-stacks, whose cost is bounded, while recompute's grows with the window.
+        size_t num_samples = 0;
+        for (const auto & chunk : sorted_chunks)
+            num_samples += chunk->size();
+        size_t max_populated_buckets = std::min(num_samples, bucket_count);
+
+        const size_t first_bucket_index = bucketIndexForTimestamp(sorted_chunks.front()->front().first);
+        const size_t last_bucket_index = bucketIndexForTimestamp(sorted_chunks.back()->back().first);
+        chassert(first_bucket_index != NO_BUCKET && last_bucket_index != NO_BUCKET && first_bucket_index <= last_bucket_index);
+        max_populated_buckets = std::min(max_populated_buckets, last_bucket_index - first_bucket_index + 1);
+
+        return getStackSizeForTwoStacks(max_populated_buckets);
+    }
+
+    /// Throws if the sorted samples of a deserialized state are outside the buckets: `add` skips such samples, so a valid state has none.
+    void checkRawSamplesBelongToBuckets(std::span<const typename Samples::ChunkPtr> sorted_chunks) const requires raw_samples
+    {
+        if (sorted_chunks.empty())
+            return;
+
+        auto check_sample_belongs_to_bucket = [this](TimestampType timestamp)
+        {
+            if (bucketIndexForTimestamp(timestamp) == NO_BUCKET)
+                throw Exception(ErrorCodes::INCORRECT_DATA,
+                    "Cannot deserialize data: timestamp {} is outside every bucket", static_cast<Int64>(timestamp));
+        };
+
+        /// Only the first and the last samples are checked, because checking the samples between them would take
+        /// a pass over all the samples. A sample in a gap between windows is skipped when the state is read.
+        check_sample_belongs_to_bucket(sorted_chunks.front()->front().first);
+        check_sample_belongs_to_bucket(sorted_chunks.back()->back().first);
+    }
+
+    /// Chooses the two-stacks queue size for a sliding aggregator with a non-invertible `SlidingSum`, 0 for the recompute strategy.
     /// The enable threshold is compared to the average number of populated buckets per window (not the dense
     /// maximum), so sparse data stays on the cheaper recompute path; the hard cap still forces two-stacks
     /// for large windows, where a low average can hide a locally dense window.
@@ -1435,12 +1573,17 @@ private:
 
     void ALWAYS_INLINE add(AggregateDataPtr __restrict place, TimestampType timestamp, ValueType value) const
     {
-        const size_t bucket_index = bucketIndexForTimestamp(timestamp);
-        if (bucket_index == NO_BUCKET)
-            return;  /// The sample can't contribute to any bucket.
-
-        auto & bucket = data(place)->buckets[bucket_index];
-        bucket.add(timestamp, value);
+        if constexpr (raw_samples)
+        {
+            if (isTimestampAccepted(timestamp))
+                data(place)->samples.add(timestamp, value);
+        }
+        else
+        {
+            const size_t bucket_index = bucketIndexForTimestamp(timestamp);
+            if (bucket_index != NO_BUCKET)
+                data(place)->samples[bucket_index].add(timestamp, value);
+        }
     }
 
     static constexpr ALWAYS_INLINE Int64 toInt64(GridScaleTimestampType timestamp)
@@ -1530,13 +1673,18 @@ private:
         size_t i = row_begin;
         while (i < row_end)
         {
-            const SampleClass sample_class = classifySample(timestamps[i]);
+            const auto sample_class = classifySample<std::conditional_t<raw_samples, SampleAcceptance, SampleClass>>(timestamps[i]);
             const size_t run = scanSamplesInRange(timestamps + i, row_end - i, sample_class.time_range);
             /// The classified sample is inside its own range, so `run >= 1`; `max` only guards
             /// against an infinite loop.
             const size_t count = std::max<size_t>(run, static_cast<size_t>(1));
-            if (sample_class.bucket_index != NO_BUCKET)
-                state->buckets[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
+            if constexpr (raw_samples)
+            {
+                if (sample_class.accepted)
+                    state->samples.addMany(timestamps + i, values + i, count);
+            }
+            else if (sample_class.bucket_index != NO_BUCKET)
+                state->samples[sample_class.bucket_index].addMany(timestamps + i, values + i, count);
             i += count;
         }
     })
