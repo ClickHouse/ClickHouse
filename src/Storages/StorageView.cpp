@@ -348,7 +348,6 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
     return DatabaseCatalog::instance().tryGetTable(storage_id, context);
 }
 
-/// Whether the query reads a table function with credentials that `SHOW CREATE` hides.
 bool readsTableFunctionWithSecrets(const IAST & ast)
 {
     if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->table_function)
@@ -365,8 +364,7 @@ bool readsTableFunctionWithSecrets(const IAST & ast)
     return false;
 }
 
-/// Such a body reads with an identity the invoker does not have, like a `DEFINER` body,
-/// so the invoker's filters must not be evaluated in it.
+/// Like a `DEFINER` body, such a body reads with an identity the invoker does not have.
 void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, const StorageInMemoryMetadata & metadata)
 {
     if (metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE)
