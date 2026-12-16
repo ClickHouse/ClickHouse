@@ -18,6 +18,7 @@
 #include <Common/StackTrace.h>
 #include <Common/StringUtils.h>
 #include <Common/Hex.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <base/pathToString.h>
 #include <Common/logger_useful.h>
 #include <Common/quoteString.h>
@@ -2418,6 +2419,10 @@ bool BackupImpl::tryRemoveAllFiles() noexcept
 {
     try
     {
+        /// The cleanup must not be interrupted by the memory limit: it runs after a failure, often on that limit,
+        /// and an interrupted cleanup leaves the files of the backup behind, its lock file included.
+        LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Global);
+
         std::lock_guard lock{mutex};
         if (!corrupted)
         {
