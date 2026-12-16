@@ -1489,6 +1489,8 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
 
         /// The copy is a new table. When column UUIDs are not being assigned (the feature is disabled, or the
         /// database cannot keep them), the copy must not inherit identities that it could not expose either.
+        /// The copied TimeSeries `INNER COLUMNS` are fresh declarations for the inner internal CREATEs too,
+        /// so their copied UUIDs have to be cleared as well.
         if (!generate_column_uuids)
             properties.columns.resetColumnUUIDs();
 
@@ -1788,6 +1790,28 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
     /// supports schema inference (will determine table structure in it's constructor).
     else if (!StorageFactory::instance().getStorageFeatures(create.storage->engine->name).supports_schema_inference)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "Incorrect CREATE query: required list of column descriptions or AS section or SELECT.");
+
+    /// `CREATE TABLE ... AS src` copies the source schema, including any TimeSeries `INNER COLUMNS`
+    /// declarations that normalization pulled into `create.targets`. When this table cannot carry
+    /// identities (feature disabled or a non-UUID database), those copied declarations must lose the
+    /// source UUIDs too, otherwise the inner internal CREATEs reject them as user-written identifiers.
+    if (!create.as_table.empty() && !generate_column_uuids)
+    {
+        properties.columns.resetColumnUUIDs();
+        if (create.targets)
+        {
+            for (auto & target : create.targets->targets)
+            {
+                if (!target.inner_columns)
+                    continue;
+                auto * inner_columns = target.inner_columns->as<ASTColumns>();
+                if (!inner_columns || !inner_columns->columns)
+                    continue;
+                for (auto & child : inner_columns->columns->children)
+                    child->as<ASTColumnDeclaration &>().resetUUID();
+            }
+        }
+    }
 
     /// Even if query has list of columns, canonicalize it (unfold Nested columns).
     if (!create.columns_list)
