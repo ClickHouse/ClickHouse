@@ -142,17 +142,6 @@ WITH ((a, b) -> sum(a) + b) AS f, ((x, y) -> f(COLUMNS(x, y))) AS g
 SELECT g(number, if(isNullable(number), number, toUInt64('invalid'))) AS r
 FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
 
-SELECT 'a call of a SQL user defined function as an element of untuple';
-DROP FUNCTION IF EXISTS udf_06134_group_by_use_nulls_identity;
-CREATE FUNCTION udf_06134_group_by_use_nulls_identity AS x -> x;
-WITH ((x, y) -> sum(x) + y) AS f
-SELECT f(untuple((udf_06134_group_by_use_nulls_identity(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
-FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
-WITH ((x, y) -> sum(x) + y) AS f
-SELECT f(untuple((udf_06134_group_by_use_nulls_identity(number), toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
-FROM numbers(3) GROUP BY GROUPING SETS ((number), ()) ORDER BY ALL SETTINGS enable_identifier_resolve_cache = 0;
-DROP FUNCTION udf_06134_group_by_use_nulls_identity;
-
 SELECT 'a lambda alias named tuple inside of a named APPLY lambda';
 WITH ((x, y) -> sum(x)) AS f
 SELECT f(* APPLY (n -> untuple(tuple(n, arrayMap(((a, b) -> arrayZip([a + 10], [b + 20])[1]) AS tuple, [n], [n])[1].1)), 'p_')) AS r

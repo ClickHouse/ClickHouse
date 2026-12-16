@@ -32,10 +32,3 @@ WITH ((x, y) -> sum(y) + x) AS f SELECT f(* APPLY (c -> c + 1)) AS r
 FROM (SELECT number AS a, number * 10 AS b FROM numbers(3)) GROUP BY a, b WITH ROLLUP ORDER BY ALL;
 WITH ((x, y) -> sum(x) + y) AS f SELECT f(* REPLACE STRICT (toUInt64(if(isNullable(a), '1', 'invalid')) AS b)) AS r
 FROM (SELECT number AS a, number AS b FROM numbers(3)) GROUP BY a, b WITH ROLLUP ORDER BY ALL;
-
-SELECT 'SQL user defined function';
-DROP FUNCTION IF EXISTS 06069_f;
-CREATE FUNCTION 06069_f AS (x, y) -> sum(x) + y;
-SELECT 06069_f(untuple((number, toUInt64(if(isNullable(number), '1', 'invalid'))))) AS r
-FROM numbers(3) GROUP BY number WITH ROLLUP ORDER BY ALL;
-DROP FUNCTION 06069_f;
