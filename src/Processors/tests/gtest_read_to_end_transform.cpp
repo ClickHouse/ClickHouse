@@ -15,7 +15,7 @@ namespace
 SharedHeader oneColumnHeader()
 {
     return std::make_shared<const Block>(
-        Block{ColumnWithTypeAndName(ColumnUInt64::create(), std::make_shared<DataTypeUInt64>(), "key")});
+        Block{ColumnWithTypeAndName(ColumnUInt64::create(), make_intrusive<DataTypeUInt64>(), "key")});
 }
 
 Chunk makeChunk(UInt64 value)
