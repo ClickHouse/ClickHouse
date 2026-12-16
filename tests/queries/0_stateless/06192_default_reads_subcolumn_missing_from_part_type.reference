@@ -14,6 +14,7 @@ DROP TABLE IF EXISTS t_shadow_on_fly;
 DROP TABLE IF EXISTS t_key_plain;
 DROP TABLE IF EXISTS t_key;
 DROP TABLE IF EXISTS t_key_patch;
+DROP TABLE IF EXISTS t_key_subcolumn;
 -- A Tuple element added by a MODIFY COLUMN whose mutation has not run yet.
 CREATE TABLE t_pending_compact (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 10000000000;
 CREATE TABLE t_pending_wide (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
@@ -202,6 +203,18 @@ SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 
 SELECT id, e, v FROM t_key_patch ORDER BY id SETTINGS apply_patch_parts = 1;
 1	14	bar
 2	15	foo
+-- The same when the sorting key reads a subcolumn of that column.
+CREATE TABLE t_key_subcolumn (id UInt64, tp Tuple(p UInt64), v String) ENGINE = MergeTree ORDER BY id
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+INSERT INTO t_key_subcolumn VALUES (1, (4), 'foo');
+SYSTEM STOP MERGES t_key_subcolumn;
+ALTER TABLE t_key_subcolumn MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_key_subcolumn ADD COLUMN e Tuple(k UInt64), MODIFY ORDER BY (id, e.k);
+ALTER TABLE t_key_subcolumn MODIFY COLUMN e Tuple(k UInt64) DEFAULT tuple(tp.r + 10);
+SELECT id, e FROM t_key_subcolumn; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+UPDATE t_key_subcolumn SET v = 'bar' WHERE id = 1 SETTINGS enable_lightweight_update = 1; -- { serverError NOT_FOUND_COLUMN_IN_BLOCK }
+SELECT id, v FROM t_key_subcolumn SETTINGS apply_patch_parts = 1;
+1	foo
 DROP TABLE t_pending_compact;
 DROP TABLE t_pending_wide;
 DROP TABLE t_metadata_only;
@@ -214,6 +227,7 @@ DROP TABLE t_shadow_on_fly;
 DROP TABLE t_key_plain;
 DROP TABLE t_key;
 DROP TABLE t_key_patch;
+DROP TABLE t_key_subcolumn;
 -- A part whose `a.x` lacks `y`, next to a `JSON` column `a` with the typed path `x.y` (the full `ATTACH` emulates an older version).
 SET allow_deprecated_database_ordinary = 1;
 SET send_logs_level = 'error'; -- The full `ATTACH` logs a warning

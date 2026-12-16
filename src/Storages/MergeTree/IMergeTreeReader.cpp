@@ -467,11 +467,25 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             if ((*storage_settings)[MergeTreeSetting::enable_block_number_column]
                 && (*storage_settings)[MergeTreeSetting::enable_block_offset_column])
             {
+                /// A key may name a subcolumn (`e.k`) of a column that is requested whole, and the other way round.
+                NameSet key_columns;
+                for (const auto & name : storage_snapshot->metadata->getColumnsRequiredForSortingKey())
+                {
+                    key_columns.insert(name);
+                    if (auto column = combined_columns.tryGetColumnOrSubcolumn(GetColumnsOptions::All, name))
+                        key_columns.insert(column->getNameInStorage());
+                }
+                NameSet missing_key_names;
                 NamesAndTypesList missing_key_columns;
-                const auto key_columns = storage_snapshot->metadata->getColumnsRequiredForSortingKey();
-                for (const auto & column : full_requested_columns)
-                    if (!additional_columns.has(column.name) && std::ranges::find(key_columns, column.name) != key_columns.end())
-                        missing_key_columns.push_back(column);
+                auto requested = original_requested_columns.begin();
+                for (size_t pos = 0; pos < num_columns; ++pos, ++requested)
+                {
+                    auto name_in_storage = requested->getNameInStorage();
+                    if (!res_columns[pos] && !additional_columns.has(name_in_storage)
+                        && (key_columns.contains(requested->name) || key_columns.contains(name_in_storage))
+                        && missing_key_names.emplace(name_in_storage).second)
+                        missing_key_columns.emplace_back(name_in_storage, requested->getTypeInStorage());
+                }
                 if (!missing_key_columns.empty())
                 {
                     auto key_dag = DB::evaluateMissingDefaults(
