@@ -904,7 +904,7 @@ ALWAYS_INLINE inline UInt64 xxHash64WithScalarStripes(const char * s, size_t len
             for (auto & a : acc)
             {
                 a = XXH64_round(a, XXH_readLE64(p));
-                __asm__("" : "+r"(a)); /// Keeps `a` in a general-purpose register, so the loop is not vectorized.
+                __asm__("" : "+r"(a)); /// Blocks SLP vectorization of the 4 lanes; `#pragma clang loop vectorize(disable)` does not stop it.
                 p += 8;
             }
         } while (p < limit);
