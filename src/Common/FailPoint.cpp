@@ -320,6 +320,7 @@ static struct InitFiu
     REGULAR(rmt_merge_selecting_task_no_free_threads) \
     REGULAR(rmt_merge_selecting_task_max_part_size) \
     REGULAR(merge_tree_load_statistics_throw) \
+    REGULAR(text_index_preprocessor_analysis_throw) \
     REGULAR(merge_tree_load_outdated_parts_retryable_error) \
     REGULAR(merge_tree_load_outdated_parts_schedule_error) \
     PAUSEABLE_ONCE(mt_pause_before_loading_outdated_part) \
