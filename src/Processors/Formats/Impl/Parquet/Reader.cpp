@@ -4045,6 +4045,17 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
     /// The estimate is of the decoded values, as for the block size. When it is only a guess, the write stays planned.
     const ColumnsCache & cache = *options.columns_cache->cache;
     const size_t chunk_rows = std::min(COLUMNS_CACHE_CHUNK_ROWS, size_t(std::max<Int64>(0, row_group.meta->num_rows)));
+    /// The estimate comes from the metadata of the file and can be negative or too large for `size_t` when the metadata
+    /// is broken. A negative one is treated as unknown, so that the broken counts reach the error when the column is read.
+    auto has_room_for_chunk = [&](double bytes_per_row)
+    {
+        const double bytes = bytes_per_row * static_cast<double>(chunk_rows);
+        if (!(bytes >= 0))
+            return true;
+        if (bytes >= static_cast<double>(std::numeric_limits<size_t>::max()))
+            return false;
+        return cache.hasRoomForEntry(static_cast<size_t>(bytes));
+    };
     bool any_write = false;
     bool any_dropped = false;
     for (size_t idx = 0; idx < row_group.columns_cache_writes.size(); ++idx)
@@ -4063,7 +4074,7 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
             size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
         }
 
-        if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+        if (!size_unknown && !has_room_for_chunk(bytes_per_row))
         {
             write.active = false;
             any_dropped = true;
@@ -4095,7 +4106,7 @@ void Reader::dropColumnsCacheWritesWithoutRoom(RowGroup & row_group, size_t rows
                 size_unknown = size_unknown || decodedSizeIsUnknown(column, primitive_columns.at(i));
             }
 
-            if (!size_unknown && !cache.hasRoomForEntry(static_cast<size_t>(bytes_per_row * static_cast<double>(chunk_rows))))
+            if (!size_unknown && !has_room_for_chunk(bytes_per_row))
                 any_dropped = true;
         }
     }
