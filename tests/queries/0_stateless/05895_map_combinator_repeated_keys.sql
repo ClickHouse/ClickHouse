@@ -40,7 +40,9 @@ SELECT mapKeys(x), arrayMap(v -> finalizeAggregation(v), mapValues(x)) FROM (SEL
 
 -- -State and -Merge, external aggregation and remote.
 SELECT sumMapMerge(s) FROM (SELECT number % 5 AS g, sumMapState(map('a', number, repeat('w', 30), 1, toString(number % 7), 2)) AS s FROM numbers(100) GROUP BY g);
-SELECT toUInt64(number % 5) AS g, sumMap(map('a', number, repeat('w', 30), 1, toString(number % 7), 2)) FROM numbers(100) GROUP BY g ORDER BY g SETTINGS max_bytes_before_external_group_by = 1, group_by_two_level_threshold = 1, max_block_size = 10;
+SELECT toUInt64(number % 5) AS g, sumMap(map('a', number, repeat('w', 30), 1, toString(number % 7), 2)) FROM numbers(100) GROUP BY g ORDER BY g SETTINGS max_bytes_before_external_group_by = 1, group_by_two_level_threshold = 1, max_block_size = 10, log_queries = 1, log_profile_events = 1, log_comment = '05895_map_combinator_repeated_keys_external';
+SYSTEM FLUSH LOGS query_log;
+SELECT max(ProfileEvents['ExternalAggregationWritePart']) > 0 FROM system.query_log WHERE current_database = currentDatabase() AND log_comment = '05895_map_combinator_repeated_keys_external' AND type = 'QueryFinish' AND event_date >= yesterday() AND event_time >= now() - 600;
 SELECT sumMap(map(toString(number % 3), number, repeat('w', 30), 1)) FROM remote('127.0.0.{1,2}', numbers(10));
 
 -- A window frame.
