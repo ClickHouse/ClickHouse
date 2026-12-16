@@ -1881,6 +1881,7 @@ static std::unordered_map<String, CHSetting> serverSettings2 = {
     {"optimize_count_from_files", trueOrFalseSetting},
     {"optimize_dry_run_check_part", trueOrFalseSettingNoOracle},
     {"optimize_extract_common_expressions", trueOrFalseSetting},
+    {"optimize_insert_select_in_order", trueOrFalseSettingNoOracle},
     {"optimize_min_equality_disjunction_chain_length",
      CHSetting(
          [](RandomGenerator & rg, FuzzConfig &) { return std::to_string(rg.randomInt<uint32_t>(0, 10)); }, {"0", "1", "5", "10"}, false)},
