@@ -472,12 +472,6 @@ The hierarchy of privileges in ClickHouse is shown below:
     - `CREATE HANDLER`
     - `DROP HANDLER`
     - `SHOW HANDLERS`
-  - `ICEBERG WAREHOUSE ADMIN`
-    - `ALTER ICEBERG WAREHOUSE`
-    - `CREATE ICEBERG WAREHOUSE`
-    - `DROP ICEBERG WAREHOUSE`
-    - `SHOW ICEBERG WAREHOUSES`
-  - [`IMPERSONATE`](#impersonate)
   - [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   - [`INSERT`](#insert)
   - [`INTROSPECTION`](#introspection)
@@ -1043,21 +1037,6 @@ Allows a user to view secrets in `SHOW` and `SELECT` queries if both
 and
 [`format_display_secrets_in_show_and_select` format setting](/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 are turned on.
-
-### IMPERSONATE {#impersonate}
-
-Allows a user to execute queries on behalf of another user with [`EXECUTE AS`](/reference/statements/execute_as).
-A user who acts as another user gets everything that user has, including the access to its data.
-So the privilege is not a part of [`ACCESS MANAGEMENT`](#access-management), and it has to be granted on its own.
-A user of the configuration file (`users.xml`) has it if `access_management` is set for the user, or if it is granted in the `grants` of the user.
-`EXECUTE AS` is not allowed in the `readonly` mode.
-
-- `IMPERSONATE`. Level: `USER_NAME`. Aliases: `EXECUTE AS`
-
-**Examples**
-
-- `GRANT IMPERSONATE ON user1 TO john`
-- `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 

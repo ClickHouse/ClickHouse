@@ -447,8 +447,7 @@ void NegativeLimitBySortedStreamTransform::dropOffsetRows(GroupWindow & window) 
     }
 }
 
-void NegativeLimitBySortedStreamTransform::appendToPending(
-    DequeWithMemoryTracking<ChunkSlice> & pending, const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
+void NegativeLimitBySortedStreamTransform::appendToPending(const ChunkSlice::ColumnsPtr & columns, UInt64 start, UInt64 length)
 {
     if (!pending.empty())
     {
@@ -468,7 +467,7 @@ void NegativeLimitBySortedStreamTransform::finalizeWindow(GroupWindow & window)
     for (const auto & slice : window.slices)
     {
         chassert(slice.length > 0);
-        appendToPending(pending, slice.columns, slice.start, slice.length);
+        appendToPending(slice.columns, slice.start, slice.length);
     }
     window = {};
 }
@@ -517,7 +516,7 @@ void NegativeLimitBySortedStreamTransform::consume(Chunk chunk)
             const UInt64 kept = std::min(run_end - run_start, group_window_size);
             const UInt64 dropped = std::min(group_offset, kept);
             if (kept > dropped)
-                appendToPending(pending, columns_ptr, run_end - kept, kept - dropped);
+                appendToPending(columns_ptr, run_end - kept, kept - dropped);
         }
         else
         {

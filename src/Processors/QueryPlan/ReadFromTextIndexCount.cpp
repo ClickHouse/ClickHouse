@@ -171,8 +171,8 @@ UInt64 countPhraseInPart(
     const auto & analyzer = granule.getAnalyzer();
     const auto & query_builder = analyzer.getQueryBuilder(search_query);
 
-    const auto positions_file = TextIndexPositionsFile::find(index, index_format, part_info, reader_settings);
-    if (!positions_file || query_builder.is_failed)
+    auto positions_stream = makeTextIndexPositionsStream(index, index_format, part_info, reader_settings);
+    if (!positions_stream || query_builder.is_failed)
         return 0;
 
     auto phrase = TextIndexPhraseTokens::resolve(analyzer.getAllTokenInfos(), search_query.getPhraseTokens());
@@ -206,7 +206,7 @@ UInt64 countPhraseInPart(
         },
         .postings_serialization = postings_serialization,
         .postings_cache = resolved.condition->postingsCache().get(),
-        .positions_file = *positions_file,
+        .positions_stream = *positions_stream,
     };
 
     std::shared_ptr<TextIndexPhraseStream> stream;

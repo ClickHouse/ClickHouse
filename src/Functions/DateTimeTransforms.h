@@ -101,6 +101,19 @@ inline Int64 minTicksForDateTime64(Int64 scale_multiplier)
     return std::numeric_limits<Int64>::min();
 }
 
+/// `Time64` holds a signed clock reading within `[-999:59:59.9..., 999:59:59.9...]`, so both ends carry the
+/// sub-second tail of the last representable second and never come close to the `Int64` tick limit.
+/// `Time64` caps the scale at 9, so this cannot overflow `Int64`.
+inline Int64 maxTicksForTime64(Int64 scale_multiplier)
+{
+    return MAX_TIME_TIMESTAMP * scale_multiplier + scale_multiplier - 1;
+}
+
+inline Int64 minTicksForTime64(Int64 scale_multiplier)
+{
+    return -maxTicksForTime64(scale_multiplier);
+}
+
 /// The largest value of the floating-point type `T` that does not exceed `bound`, and the smallest one that is not
 /// below it. A conversion of an `Int64` bound to a floating-point type rounds to either side, and a bound that
 /// crossed the real one would let `convertToDecimal` overflow the `Int64` ticks (or make the cast of the product

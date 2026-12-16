@@ -82,12 +82,7 @@ def started_cluster():
         instance.query(
             "CREATE TABLE test_table(x UInt32) ENGINE = MergeTree ORDER BY tuple()"
         )
-        # Not as `default`: the queries run at the cluster start can already
-        # exceed its read quota, and the reads of INSERT SELECT are charged.
-        instance.query(
-            "INSERT INTO test_table SELECT number FROM numbers(50)",
-            user="user_with_no_quota",
-        )
+        instance.query("INSERT INTO test_table SELECT number FROM numbers(50)")
 
         yield cluster
 

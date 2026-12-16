@@ -62,11 +62,6 @@ namespace DB::CoordinationSetting
     extern const CoordinationSettingsBool snapshot_transfer_remote_disk_streaming;
 }
 
-namespace DB::ErrorCodes
-{
-    extern const int CORRUPTED_DATA;
-}
-
 namespace ProfileEvents
 {
     extern const Event KeeperReadSnapshotStreamingSeeks;
@@ -1852,56 +1847,6 @@ TEST_P(CoordinationTest, RestartAfterSavedButNotAppliedRecoversNewestDiskSnapsho
         /// A stale save at 3 after restart does not regress the mark.
         saveInstallSnapshot(*sm2, ctx2, 3, "/from_snap3");
         EXPECT_EQ(sm2->last_snapshot()->get_last_log_idx(), 5);
-    }
-}
-
-/// The file name index and the metadata index are checked separately: a received snapshot is saved
-/// under the request's index whatever its metadata says.
-TEST_P(CoordinationTest, InitRefusesSnapshotWithoutNextLogIndex)
-{
-    constexpr uint64_t max_idx = std::numeric_limits<uint64_t>::max();
-    const std::vector<std::pair<uint64_t, uint64_t>> cases = {{max_idx, max_idx}, {5, max_idx}, {max_idx, 5}, {5, 5}};
-    for (const auto & [file_idx, meta_idx] : cases)
-    {
-        SCOPED_TRACE(fmt::format("file index {}, metadata index {}", file_idx, meta_idx));
-        ChangelogDirTest snapshots("./snapshots");
-
-        {
-            auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
-            DB::SnapshotsQueue snapshots_queue{1};
-            auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
-            state_machine->init();
-
-            auto snapshot_storage = DB::KeeperStorage::create(500, "", ctx);
-            addNode(*snapshot_storage, "/from_snapshot", "data");
-            TSA_SUPPRESS_WARNING_FOR_WRITE(snapshot_storage->zxid) = 5;
-
-            nuraft::snapshot snapshot(file_idx, 0, std::make_shared<nuraft::cluster_config>());
-            saveSingleObjectSnapshot(*state_machine, snapshot, makeSnapshotBufferFromStorage(*snapshot_storage, meta_idx, ctx));
-            ASSERT_EQ(snapshotFilesForIdx("./snapshots", file_idx).size(), 1u);
-        }
-
-        auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
-        DB::SnapshotsQueue snapshots_queue{1};
-        auto restarted = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
-        if (file_idx == max_idx || meta_idx == max_idx)
-        {
-            try
-            {
-                restarted->init();
-                ADD_FAILURE() << "init() loaded the snapshot, last commit index " << restarted->last_commit_index();
-            }
-            catch (const DB::Exception & e)
-            {
-                EXPECT_EQ(e.code(), DB::ErrorCodes::CORRUPTED_DATA) << e.message();
-            }
-        }
-        else
-        {
-            restarted->init();
-            EXPECT_EQ(restarted->last_commit_index(), 5);
-            EXPECT_TRUE(committedNodeExists(restarted->getStorageUnsafe(), "/from_snapshot"));
-        }
     }
 }
 

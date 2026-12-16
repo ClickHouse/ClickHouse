@@ -48,8 +48,6 @@ protected:
     /// that into an empty result, exactly like an unreachable server.
     ProxyClusters getProxyClusters() const override;
 
-    bool hasOwnCredentials() const override { return false; }
-
 private:
     /// As written in the engine arguments; macros (e.g. `{cluster}`) are expanded on every
     /// resolution, like `StorageDistributed` does with its cluster name argument.

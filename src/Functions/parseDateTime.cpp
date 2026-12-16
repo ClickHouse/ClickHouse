@@ -172,9 +172,6 @@ namespace
     struct alignas(CH_CACHE_LINE_SIZE) ParsedValue
     {
         static constexpr Int32 min_year = return_type == ReturnType::DateTime64 ? 0 : 1970;
-        /// The local year of a valid `DateTime` can be 1969, for example 1969-12-31 19:00:00 in America/New_York is the epoch.
-        /// `buildDateTime` checks the instant.
-        static constexpr Int32 min_local_year = return_type == ReturnType::DateTime64 ? 0 : 1969;
         static constexpr Int32 max_year = return_type == ReturnType::DateTime64 ? 9999 : 2106;
 
         /// The date is built from year, month and day, from year and day of year, or from week-year, week and day of week.
@@ -190,7 +187,7 @@ namespace
 
         bool is_year_of_era = false; /// If true, year is calculated from era and year of era, the latter cannot be zero or negative.
         bool has_year = false; /// Whether a calendar year was parsed (a century alone or a week-year does not count).
-        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed. It is stored in `year` if no calendar year was.
+        bool has_century = false; /// Whether a century (`%C`, Joda `C`) was parsed into `year`.
 
         Int32 week_year = 1970; /// ISO week-year (`%G`, `%g`, Joda `xxxx`), kept apart from `year`: they differ near January 1.
         bool has_week_year = false;
@@ -220,7 +217,7 @@ namespace
         bool has_time_zone_offset = false; /// If true, timezone offset is explicitly specified.
         Int64 time_zone_offset = 0; /// Offset in seconds between current timezone to UTC.
 
-        static bool yearIsInValidRange(Int32 y) { return y >= min_local_year && y <= max_year; }
+        static bool yearIsInValidRange(Int32 y) { return y >= min_year && y <= max_year; }
 
         void reset()
         {
@@ -278,9 +275,7 @@ namespace
             if (century < 0 || century > 99)
                 RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for century must be in the range [0, 99]", century)
 
-            /// A parsed year wins over the century in any order, as `setYear` does when it comes after the century.
-            if (!has_year)
-                year = 100 * century;
+            year = 100 * century;
             has_century = true;
             return {};
         }
@@ -700,17 +695,8 @@ namespace
             /// Time zone is specified in format string.
             seconds_since_epoch -= time_zone_offset;
             if constexpr (return_type == ReturnType::DateTime)
-            {
                 if (seconds_since_epoch < 0)
-                {
-                    /// The year was accepted for a time zone west of UTC. A value before the epoch with a year
-                    /// before 1970 still reports the year, as it did before.
-                    const Int32 parsed_year = mode == DateMode::WeekDate ? isoWeekYear() : calendar_year;
-                    if (parsed_year < 1970)
-                        RETURN_ERROR(ErrorCodes::CANNOT_PARSE_DATETIME, "Value {} for year must be in the range [{}, {}]", parsed_year, min_year, max_year)
                     RETURN_ERROR(ErrorCodes::VALUE_IS_OUT_OF_RANGE_OF_DATA_TYPE, "Seconds since epoch is negative")
-                }
-            }
 
             return seconds_since_epoch;
         }

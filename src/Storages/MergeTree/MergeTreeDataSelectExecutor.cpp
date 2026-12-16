@@ -1232,8 +1232,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             if (it == estimates.end())
                 continue;
 
-            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
-            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
+            auto part_column = part.data_part->tryGetColumn(column_name);
             if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
                 estimates.erase(it);
         }
@@ -3802,7 +3801,6 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         /// this variable is stored to avoid reading the same granule twice.
         MergeTreeIndexGranulePtr granule = nullptr;
         size_t last_index_mark = 0;
-        const bool is_vector_similarity_index = index_helper->isVectorSimilarityIndex();
 
         for (size_t i = 0; i < ranges_size; ++i)
         {
@@ -3818,7 +3816,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
                 }
 
-                if (is_vector_similarity_index)
+                if (index_helper->isVectorSimilarityIndex())
                 {
                     auto vector_search_results = condition->calculateApproximateNearestNeighbors(granule);
 

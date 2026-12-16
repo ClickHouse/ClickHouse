@@ -145,9 +145,7 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     /// different text-search queries, see https://github.com/ClickHouse/ClickHouse/issues/113664.
     /// `supportsBucketedRead` refuses a bucketed distributed read for the same reason, but nothing
     /// rejects an ordinary shipped fragment - `isSerializable` is unconditionally true for this step -
-    /// so the read has to be kept local here, as for Top-K above. `optimizeTreeSecondPass` applies the direct read only after
-    /// `applyParallelReplicas`, so that the replicas apply it themselves: a read has the tasks only if its plan is optimized
-    /// again with the setting turned on.
+    /// so the read has to be kept local here, as for Top-K above.
     if (!read.getIndexReadTasks().empty())
         return false;
 

@@ -156,7 +156,6 @@ struct ConnectionParams
     Endpoint endpoint;
     AuthMethod auth_method;
     BlobClientOptions client_options;
-    std::map<String, String> blob_metadata;
 
     /// When true, the client must not authenticate with the AKS workload identity or the machine's managed identity.
     bool forbid_implicit_credentials = true;

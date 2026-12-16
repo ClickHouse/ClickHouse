@@ -175,7 +175,7 @@ public:
     [[nodiscard]] virtual bool alwaysUnknownOrTrue() const = 0;
 
     using UpdatePartialDisjunctionResultFn = KeyCondition::UpdatePartialDisjunctionResultFn;
-    [[nodiscard]] virtual bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
+    [[nodiscard]] virtual bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const = 0;
 
     using FilteredGranules = std::vector<size_t>;
     [[nodiscard]] virtual FilteredGranules getPossibleGranules(const MergeTreeIndexBulkGranulesPtr &) const
@@ -274,7 +274,7 @@ struct IMergeTreeIndex
     /// Reimplement if you want new index format.
     ///
     /// NOTE: In case getSubstreams() is reimplemented,
-    /// `getPhysicalFormat` should be reimplemented and `MergeTreeIndexFactory::registerPotentialSubstreams` called too,
+    /// `getPhysicalFormat` and `getPotentialSubstreams` should be reimplemented too,
     /// and check all previous extensions for substreams too
     /// (to avoid breaking backward compatibility).
     [[nodiscard]] virtual MergeTreeIndexSubstreams getSubstreams() const { return {{MergeTreeIndexSubstream::Type::Regular, "", ".idx"}}; }
@@ -325,7 +325,7 @@ struct IMergeTreeIndex
     /// `getDeserializedFormat`, which returns only the preferred readable layout and reports
     /// nothing once a required system column is invalidated). Mutation cleanup uses this so a
     /// stale legacy substream on a mixed-format part is skipped/stripped, not hardlinked forward.
-    /// Probes `getPotentialSubstreams`, so register another version there.
+    /// Probes `getPotentialSubstreams`, so reimplement that one to cover another version.
     MergeTreeIndexSubstreams getAllSubstreamsInPart(
         const MergeTreeDataPartChecksums & checksums,
         const std::string & relative_path_prefix,
@@ -333,8 +333,7 @@ struct IMergeTreeIndex
 
     /// Superset: every substream any version of this index could have written, whatever a given
     /// part holds. Takes no part and must do no I/O, so it is safe during part destruction.
-    /// A property of the index type, see `MergeTreeIndexFactory::getPotentialSubstreams`.
-    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const;
+    [[nodiscard]] virtual MergeTreeIndexSubstreams getPotentialSubstreams() const { return getSubstreams(); }
 
     [[nodiscard]] virtual MergeTreeIndexGranulePtr createIndexGranule() const = 0;
 
@@ -421,12 +420,8 @@ public:
     [[nodiscard]] MergeTreeIndexPtr get(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings) const;
     [[nodiscard]] MergeTreeIndices getMany(StorageMetadataPtr metadata_snapshot, const std::vector<IndexDescription> & indices, const MergeTreeSettings & settings) const;
 
-    /// Every substream an index of this type could have written, `.idx` unless registered. Builds no index.
-    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams(const std::string & index_type) const;
-
     void registerCreator(const std::string & index_type, Creator creator, Documentation documentation = {});
     void registerValidator(const std::string & index_type, Validator validator);
-    void registerPotentialSubstreams(const std::string & index_type, MergeTreeIndexSubstreams substreams);
 
     [[nodiscard]] std::vector<String> getAllRegisteredNames() const;
 
@@ -440,16 +435,13 @@ private:
     using Creators = std::unordered_map<std::string, Creator>;
     using Validators = std::unordered_map<std::string, Validator>;
     using Documentations = std::unordered_map<std::string, Documentation>;
-    using PotentialSubstreams = std::unordered_map<std::string, MergeTreeIndexSubstreams>;
     Creators creators;
     Validators validators;
     Documentations documentations;
-    PotentialSubstreams potential_substreams;
 };
 
 MergeTreeIndexPtr minmaxIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void minmaxIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
-MergeTreeIndexSubstreams minmaxIndexPotentialSubstreams();
 
 MergeTreeIndexPtr setIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void setIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
@@ -475,7 +467,6 @@ void ginIndexValidator(const IndexDescription & index, bool is_stored_definition
 
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
-MergeTreeIndexSubstreams textIndexPotentialSubstreams();
 
 String getIndexFileName(const String & index_name, bool escape_filename);
 

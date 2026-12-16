@@ -6,7 +6,6 @@
 #include <Columns/ColumnString.h>
 #include <Columns/IColumn_fwd.h>
 #include <Columns/IColumn.h>
-#include <Common/FailPoint.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
@@ -33,12 +32,6 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int INCORRECT_QUERY;
-    extern const int FAULT_INJECTED;
-}
-
-namespace FailPoints
-{
-    extern const char text_index_preprocessor_analysis_throw[];
 }
 
 namespace
@@ -107,11 +100,6 @@ ActionsDAG createActionsDAGForPreprocessor(
 {
     if (expression_ast == nullptr)
         return ActionsDAG();
-
-    fiu_do_on(FailPoints::text_index_preprocessor_analysis_throw,
-    {
-        throw Exception(ErrorCodes::FAULT_INJECTED, "Injected failure while analyzing a text index preprocessor");
-    });
 
     auto context = Context::getGlobalContextInstance();
     auto actions_dag = analyzeExpressionToActionsDAG(expression_ast, source_columns, context);

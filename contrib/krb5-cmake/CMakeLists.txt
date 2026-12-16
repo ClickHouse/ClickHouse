@@ -599,11 +599,19 @@ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include_private"
         )
     else ()
-        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.cin"
-            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c" COPYONLY
+        file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.cin"
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
         )
-        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.hin"
-            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.h" COPYONLY
+        file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.hin"
+            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
+        )
+        file(RENAME
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.cin"
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c"
+        )
+        file(RENAME
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.hin"
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.h"
         )
     endif()
     list(APPEND ALL_SRCS "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c")
@@ -639,19 +647,23 @@ file(COPY "${KRB5_SOURCE_DIR}/util/et/com_err.h"
     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include/"
 )
 
-# configure_file, unlike file(COPY), reruns CMake when the source header changes.
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/osconf.h"
-    "${CMAKE_CURRENT_BINARY_DIR}/include_private/osconf.h" COPYONLY
+file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/osconf.h"
+    DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
 )
 
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/profile.h"
-    "${CMAKE_CURRENT_BINARY_DIR}/include_private/profile.h" COPYONLY
+file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/profile.h"
+    DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
 )
 
 string(TOLOWER "${CMAKE_SYSTEM_NAME}" _system_name)
 
-configure_file("${CMAKE_CURRENT_SOURCE_DIR}/autoconf_${_system_name}.h"
-    "${CMAKE_CURRENT_BINARY_DIR}/include_private/autoconf.h" COPYONLY
+file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/autoconf_${_system_name}.h"
+    DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
+)
+
+file(RENAME
+    "${CMAKE_CURRENT_BINARY_DIR}/include_private/autoconf_${_system_name}.h"
+    "${CMAKE_CURRENT_BINARY_DIR}/include_private/autoconf.h"
 )
 
 file(MAKE_DIRECTORY

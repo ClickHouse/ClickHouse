@@ -3,6 +3,7 @@
 #include <Common/ListWithMemoryTracking.h>
 #include <Columns/ColumnConst.h>
 #include <Common/FailPoint.h>
+#include <Common/FieldAccurateComparison.h>
 #include <Common/quoteString.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Interpreters/ExpressionActions.h>
@@ -104,7 +105,7 @@ static std::string_view stripTableQualifier(std::string_view name)
 /// the structure instead, conservatively:
 ///   - FUNCTION    vs ASTFunction:   same function name and positionally matching arguments;
 ///   - INPUT       vs ASTIdentifier: same column name, ignoring a leading `__tableN.` qualifier;
-///   - COLUMN const vs ASTLiteral:   the same constant (`isConstantOfLiteral`).
+///   - COLUMN const vs ASTLiteral:   equal constant value (accurate, type-aware comparison).
 /// ALIAS nodes are unwrapped first. Any other node kind, or a mismatch, yields false.
 ///
 /// This may reject some valid equivalences (e.g. reordered commutative arguments, or a predicate
@@ -141,7 +142,14 @@ static bool matchDAGNodeToAST(const ActionsDAG::Node * node, const ASTPtr & ast)
     }
 
     if (const auto * literal = ast->as<ASTLiteral>())
-        return isConstantOfLiteral(*node, literal->value);
+    {
+        if (node->type != ActionsDAG::ActionType::COLUMN || !node->column)
+            return false;
+        const auto * const_col = typeid_cast<const ColumnConst *>(node->column.get());
+        if (!const_col)
+            return false;
+        return accurateEquals(const_col->getField(), literal->value);
+    }
 
     return false;
 }
@@ -498,12 +506,11 @@ UseProjectionsResult optimizeUseNormalProjections(
 
     auto logger = getLogger("optimizeUseNormalProjections");
 
-    const auto & table_columns = metadata->getColumns();
     auto has_all_required_columns = [&](const ProjectionDescription * projection)
     {
         for (const auto & col : required_columns)
         {
-            if (!projection->providesColumn(col, table_columns))
+            if (!projection->sample_block.findColumnOrSubcolumnByName(col) && !projection->metadata->virtuals.has(col))
                 return false;
         }
 
@@ -518,11 +525,8 @@ UseProjectionsResult optimizeUseNormalProjections(
         if (!reading->hasLazilyReadColumns() || (need_parent_part_offset && projection->with_parent_part_offset))
             return true;
 
-        /// The lazy read reads the columns from the projection part, so the projection has to provide them with the
-        /// same identity as the columns read eagerly: a projection that stores only an `Array` column `a` does not
-        /// provide a column `a.size0` of the table.
         return std::ranges::all_of(
-            reading->getColumnsReadLazily(), [&](const auto & column) { return projection->providesColumn(column, table_columns); });
+            reading->getColumnsReadLazily(), [&](const auto & column) { return projection->sample_block.findColumnOrSubcolumnByName(column).has_value(); });
     };
 
     auto projection_sort_order_useful = [&](const ProjectionDescription * projection)

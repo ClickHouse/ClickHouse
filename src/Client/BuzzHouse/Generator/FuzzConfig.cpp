@@ -654,11 +654,9 @@ bool FuzzConfig::processServerQuery(const bool outlog, const String & query)
 }
 
 /// Session settings that make the helper query fail, e.g. `make_distributed_plan` with `extremes`, or change its rows,
-/// e.g. a stale query cache entry, a timeout that stops quietly, or no row for `count` over an empty set.
-/// `ast_fuzzer_runs` keeps the server-side AST fuzzer from learning the health check markers and planting them in fuzzed queries
+/// e.g. a stale query cache entry, a timeout that stops quietly, or no row for `count` over an empty set
 const std::vector<std::pair<String, String>> FuzzConfig::helper_query_settings
-    = {{"ast_fuzzer_runs", "0"},
-       {"extremes", "0"},
+    = {{"extremes", "0"},
        {"limit", "0"},
        {"make_distributed_plan", "0"},
        {"enable_parallel_replicas", "0"},
@@ -1480,34 +1478,20 @@ void FuzzConfig::validateClickHouseHealth()
 {
     /// Errors caused by the data, not the server, e.g. a mutation stuck on `MODIFY COLUMN` to a non-Nullable type
     /// over NULLs retries forever. `CANNOT_PARSE_*`, `CANNOT_CONVERT_TYPE`, out of range, `CANNOT_INSERT_NULL_IN_ORDINARY_COLUMN`,
-    /// `CANNOT_READ_ARRAY_FROM_TEXT` (`MODIFY COLUMN` from `String` to `Array`), `NO_COMMON_TYPE`,
-    /// which a comparison of a number with a non-constant `String` throws only when it runs, and `ILLEGAL_DIVISION`:
-    /// an index not built on insert (`materialize_skip_indexes_on_insert`, `exclude_materialize_skip_indexes_on_insert`)
-    /// is built by the merges, which fail on every retry when its expression divides by a value of the part,
-    /// e.g. `modulo(365, c1)` over a row with `c1 = 0`
-    static const String data_conversion_errors = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 407, 441, 467, 675, 676)";
-    /// The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
+    /// and `NO_COMMON_TYPE`, which a comparison of a number with a non-constant `String` throws only when it runs
+    static const String data_conversion_errors = "(6, 25, 26, 27, 38, 41, 70, 72, 321, 349, 376, 386, 407, 441, 467, 675, 676)";
+    /// The same errors in a replicated mutation, which records them in its queue entry too. The code is only in the text.
     /// `FAULT_INJECTED` comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` with `fault injected`
     /// from `memory_tracker_fault_probability`, which the task retries
     static const String unexpected_queue_error = "\"last_exception\" != '' AND NOT startsWith(\"last_exception\", 'Code: 710.') AND "
                                                  "NOT (startsWith(\"last_exception\", 'Code: 241.') AND \"last_exception\" LIKE '%fault injected%') AND "
-                                                 "NOT (\"type\" IN ('MUTATE_PART', 'MERGE_PARTS') AND "
+                                                 "NOT (\"type\" = 'MUTATE_PART' AND "
                                                  "toUInt32OrZero(extract(\"last_exception\", '^Code: ([0-9]+)[.]')) IN "
-        + data_conversion_errors + ") "
-        /// A replicated CLEANUP merge assigned while `allow_experimental_replacing_merge_with_cleanup` was on
-        /// fails on every retry once the setting is turned off, which BuzzHouse does with `ALTER ... MODIFY SETTING`
-        + R"(AND NOT (startsWith("last_exception", 'Code: 344.') AND "last_exception" LIKE '%merges with CLEANUP are not allowed%'))"
-        /// A Keeper interruption fails the tasks until the session is back, and a replica that never reconnects fails check 6
-        + R"( AND NOT (startsWith("last_exception", 'Code: 999.') AND )"
-          R"(match("last_exception", 'Coordination error: (Connection loss|Session expired|Operation timeout)')))";
-    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart.
-    /// A merge or mutation cancelled by `SYSTEM STOP MERGES`, `KILL MUTATION`, `TRUNCATE` or a partition operation is retried, not failed
-    static const String unexpected_part_error = "exception != '' AND error NOT IN (236, 710) AND error NOT IN " + data_conversion_errors
+        + data_conversion_errors + ")";
+    /// Temporary data only in the distributed cache fails merges while no cache server is registered, e.g. after a restart
+    static const String unexpected_part_error = "exception != '' AND error != 710 AND error NOT IN " + data_conversion_errors
         + " AND NOT (error = 241 AND exception LIKE '%fault injected%')"
-        + " AND NOT (error = 900 AND exception LIKE '%no server is available%')"
-        + " AND NOT (error = 344 AND exception LIKE '%merges with CLEANUP are not allowed%')";
-    /// `SYSTEM RESTORE DATABASE REPLICA` on a healthy database with tables fails on its replica's `digest` node, which is expected
-    static const String not_restore_database_replica_error = "msg NOT ILIKE '%/digest%already exists and contains unexpected value%'";
+        + " AND NOT (error = 900 AND exception LIKE '%no server is available%')";
 
     if (processServerQuery(
             false,
@@ -1522,7 +1506,7 @@ void FuzzConfig::validateClickHouseHealth()
                 "(SELECT t.1 x, t.2 y FROM ("
                 "SELECT arrayJoin(arrayZip("
                 "[countIf(msg ILIKE concat('%','POTENTIALLY','_BROKEN','_DATA','_PART','%')),"
-                " countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%') AND {}),"
+                " countIf(msg ILIKE concat('%','REPLICA','_ALREADY','_EXISTS','%')),"
                 " countIf(msg ILIKE concat('%','LOGICAL','_ERROR','%')),"
                 " countIf(msg ILIKE concat('%','CORRUPTED','_DATA','%')),"
                 " countIf(msg ILIKE concat('%','CHECKSUM','_DOESNT','_MATCH','%')),"
@@ -1540,10 +1524,7 @@ void FuzzConfig::validateClickHouseHealth()
                 "(SELECT greatest(sum(\"value\"), 0)::UInt64 x, 5 y FROM clusterAllReplicas(default, \"system\".\"metrics\") WHERE \"name\" = "
                 "'SharedCatalogDropDetachLocalTablesErrors')"
                 " UNION ALL "
-                /// A Keeper outage or `SYSTEM RECONNECT ZOOKEEPER` makes replicas readonly until they reconnect, which they
-                /// retry at least every 10 seconds, so only a replica readonly for minutes is stuck
-                "(SELECT count() x, 6 y FROM clusterAllReplicas(default, \"system\".\"replicas\")"
-                " WHERE readonly_start_time < now() - toIntervalSecond(180))"
+                "(SELECT count() x, 6 y FROM clusterAllReplicas(default, \"system\".\"replicas\") WHERE readonly_start_time IS NOT NULL)"
                 " UNION ALL "
                 "(SELECT count() x, 7 y FROM (SELECT part_name FROM clusterAllReplicas(default, \"system\".\"part_log\")"
                 " WHERE {} AND event_time > (now() - toIntervalSecond(60))"
@@ -1554,7 +1535,6 @@ void FuzzConfig::validateClickHouseHealth()
                 "(SELECT count() x, 14 y FROM \"system\".\"replication_queue\""
                 " WHERE {} AND \"num_tries\" > 5)"
                 ") tx ORDER BY y SETTINGS use_query_cache = 0, use_query_condition_cache = 0",
-                    not_restore_database_replica_error,
                     unexpected_part_error,
                     unexpected_queue_error,
                     unexpected_queue_error))))
@@ -1568,7 +1548,7 @@ void FuzzConfig::validateClickHouseHealth()
                "broken data part(s)",
                "shared catalog replica(s) needing recovery",
                "shared catalog drop/detach error(s)",
-               "replica(s) readonly for over 3 minutes",
+               "readonly replica(s)",
                "part(s) with excessive errors",
                "replica(s) with REPLICA_ALREADY_EXISTS errors",
                "replication queue exception(s)",
@@ -1583,10 +1563,9 @@ void FuzzConfig::validateClickHouseHealth()
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'POTENTIALLY', '_BROKEN', '_DATA', '_PART', '%') ORDER BY event_time DESC LIMIT 3)",
             "",
             "",
-            /// A table stuck shutting down is readonly without any error recorded
-            R"(SELECT "database", "table", "readonly_duration", multiIf("is_session_expired", 'Keeper session expired', "zookeeper_exception" != '', "zookeeper_exception", "last_queue_update_exception" != '', "last_queue_update_exception", 'no error recorded, the table may be stuck shutting down') FROM "system"."replicas" WHERE readonly_start_time < now() - toIntervalSecond(180) LIMIT 3)",
+            R"(SELECT "database", "table", "last_exception" FROM "system"."replicas" WHERE readonly_start_time IS NOT NULL LIMIT 3)",
             R"(SELECT "database", "table", "part_name", "exception" FROM "system"."part_log" WHERE )" + unexpected_part_error + " AND event_time > (now() - toIntervalSecond(60)) ORDER BY event_time DESC LIMIT 3",
-            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') AND message NOT ILIKE '%/digest%already exists and contains unexpected value%' ORDER BY event_time DESC LIMIT 3)",
+            R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'REPLICA', '_ALREADY', '_EXISTS', '%') ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "database", "table", "last_exception" FROM "system"."replication_queue" WHERE )" + unexpected_queue_error + " LIMIT 3",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'LOGICAL', '_ERROR', '%') ORDER BY event_time DESC LIMIT 3)",
             R"(SELECT "message" FROM "system"."text_log" WHERE event_time >= now() - toIntervalSecond(60) AND level <= 'Information' AND splitByString(' in scope ', splitByString('(query: ', splitByString('(in query: ', message)[1])[1])[1] ILIKE concat('%', 'CORRUPTED', '_DATA', '%') ORDER BY event_time DESC LIMIT 3)",

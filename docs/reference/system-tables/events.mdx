@@ -1436,6 +1436,10 @@ Total time a query was sleeping to conform native GCS disk PUT, POST and PATCH r
 
 Number of GCS API resumable upload (WriteObject) calls for a GCS disk.
 
+### DiskObjectStorageWaitBlobRemovalMicroseconds {#diskobjectstoragewaitblobremovalmicroseconds}
+
+Time spent waiting for pending blob removal after committing metadata transaction
+
 ### DiskPlainRewritableAzureDirectoryCreated {#diskplainrewritableazuredirectorycreated}
 
 Number of directories created by the 'plain_rewritable' metadata storage for AzureObjectStorage.
@@ -6451,10 +6455,6 @@ Number of `IN` conditions whose selectivity was estimated from the size and boun
 ### SelectivityEstimatorInSetNotBuilt {#selectivityestimatorinsetnotbuilt}
 
 Number of `IN` conditions the selectivity estimator could not analyse because the set was not built yet, and it must not run the subquery to fill it
-
-### SelectivityEstimatorMergedStatistics {#selectivityestimatormergedstatistics}
-
-Number of statistics of a column of a data part or of a data lake file merged into a selectivity estimator. Available since version 26.12.
 
 ### SelectQueriesWithPrimaryKeyUsage {#selectquerieswithprimarykeyusage}
 

@@ -232,6 +232,23 @@ The maximum number of jobs that can be scheduled on the prefixes deserialization
 A value of `0` means unlimited.
 </Note>
 )", 0) \
+    DECLARE(UInt64, max_index_analysis_thread_pool_size, 0, R"(
+ClickHouse uses threads from the index analysis Thread pool to analyze the indexes of MergeTree parts in parallel on stateless workers. `max_index_analysis_thread_pool_size` limits the maximum number of threads in the pool, shared by all queries.
+
+<Note>
+A value of `0` means twice the number of CPU cores.
+</Note>
+)", 0) \
+    DECLARE(UInt64, max_index_analysis_thread_pool_free_size, 0, R"(
+If the number of **idle** threads in the index analysis Thread pool exceeds `max_index_analysis_thread_pool_free_size`, ClickHouse will release resources occupied by idling threads and decrease the pool size. Threads can be created again if necessary.
+)", 0) \
+    DECLARE(UInt64, index_analysis_thread_pool_queue_size, 10000, R"(
+The maximum number of jobs that can be scheduled on the index analysis Thread pool.
+
+<Note>
+A value of `0` means unlimited.
+</Note>
+)", 0) \
     DECLARE(UInt64, max_format_parsing_thread_pool_size, 100, R"(
 Maximum total number of threads to use for parsing input.
 )", 0) \
@@ -335,7 +352,7 @@ A value of `0` (default) means unlimited.
     DECLARE(Bool, shutdown_wait_backups_and_restores, true, R"(If set to true ClickHouse will wait for running backups and restores to finish before shutdown.)", 0) \
     DECLARE(UInt64, max_held_snapshots, 0, R"(Maximum number of lightweight snapshots that can be held at the same time. Zero means unlimited. If the number of snapshots reaches this limit, an exception is thrown when trying to create a new snapshot.)", 0) \
     DECLARE(Double, cannot_allocate_thread_fault_injection_probability, 0, R"(For testing purposes.)", 0) \
-    DECLARE(Int32, max_connections, 4096, R"(Max server connections. Since version 26.12, the calls of the gRPC server are served by the same threads, so they count against this limit too.)", 0) \
+    DECLARE(Int32, max_connections, 4096, R"(Max server connections.)", 0) \
     DECLARE(UInt32, asynchronous_metrics_update_period_s, 1, R"(Period in seconds for updating asynchronous metrics.)", 0) \
     DECLARE(Bool, asynchronous_metrics_enable_heavy_metrics, false, R"(Enable the calculation of heavy asynchronous metrics.)", 0) \
     DECLARE(UInt32, asynchronous_heavy_metrics_update_period_s, 120, R"(Period in seconds for updating heavy asynchronous metrics.)", 0) \
@@ -1667,10 +1684,10 @@ Maximum size of batch for MultiRead request to [Zoo]Keeper that support batching
     DECLARE(UInt64, load_marks_threadpool_queue_size, 10000, R"(Number of tasks which is possible to push into prefetches pool)", 0) \
     DECLARE(NonZeroUInt64, threadpool_writer_pool_size, 100, R"(Size of background pool for write requests to object storages)", 0) \
     DECLARE(UInt64, threadpool_writer_queue_size, 10000, R"(Number of tasks which is possible to push into background pool for write requests to object storages)", 0) \
-    DECLARE(UInt64, iceberg_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction)", 0) \
-    DECLARE(UInt64, iceberg_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction pool)", 0) \
-    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction scheduler)", 0) \
-    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction scheduler pool)", 0) \
+    DECLARE(UInt64, iceberg_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction. The setting is deprecated and has no effect: the merges of the Iceberg compaction run on the pool of background merges and mutations, see `background_pool_size`.)", SettingsTierType::OBSOLETE) \
+    DECLARE(UInt64, iceberg_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction pool. The setting is deprecated and has no effect: the merges of the Iceberg compaction run on the pool of background merges and mutations, see `background_pool_size`.)", SettingsTierType::OBSOLETE) \
+    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_pool_size, 50, R"(Size of background pool for iceberg compaction scheduler. The setting is deprecated and has no effect: the Iceberg compaction is scheduled on the common background schedule pool, see `background_schedule_pool_size`.)", SettingsTierType::OBSOLETE) \
+    DECLARE(UInt64, iceberg_scheduler_compaction_threadpool_queue_size, 1000000, R"(Number of tasks which is possible to push into iceberg compaction scheduler pool. The setting is deprecated and has no effect: the Iceberg compaction is scheduled on the common background schedule pool, see `background_schedule_pool_size`.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, iceberg_catalog_threadpool_pool_size, 50, R"(Size of background pool for iceberg catalog)", 0) \
     DECLARE(UInt64, iceberg_catalog_threadpool_queue_size, 10000, R"(Number of tasks which is possible to push into iceberg catalog pool)", 0) \
     DECLARE(UInt64, iceberg_background_schedule_pool_size, 10, "Size of thread pool to asynchronously fetch the latest metadata from a remote iceberg catalog; the pool is shared by all the active tables.", 0) \
@@ -1794,7 +1811,7 @@ See [Controlling behavior on server CPU overload](/concepts/features/configurati
     DECLARE(Bool, tcp_with_proxy_allow_interserver_mode, true, R"(
 Allows clients connected through `tcp_with_proxy_port` to use the native protocol's interserver mode. Disable this setting when `tcp_with_proxy_port` is exposed to untrusted clients through a proxy. Connections to `tcp_port` and `tcp_port_secure` are not affected.
 )", 0) \
-    DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable. Since version 26.12, it also limits how long a gRPC call can wait for its first `QueryInfo`, and how long a gRPC call that fails before authentication waits for the client to receive the error: the call is cancelled when either takes longer.)", 0) \
+    DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable.)", 0) \
     DECLARE(Bool, skip_binary_checksum_checks, false, R"(Skips ClickHouse binary checksum integrity checks)", 0) \
     DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts.)", 0) \
     DECLARE(UInt64, jemalloc_merge_tree_arenas, 1, R"(Number of dedicated jemalloc arenas for long-lived MergeTree per-part and per-table metadata. `0` disables the dedicated arena (metadata uses the default per-CPU arenas). `1` uses a single shared arena. `N > 1` creates a pool of `N` arenas and routes allocations per CPU; on many-core machines this avoids serializing metadata allocation on a single arena's locks. Capped at the number of CPUs the process may run on (its affinity mask), so a large value (or the core count) yields one arena per allowed CPU. Applied at startup.)", 0) \
@@ -2057,9 +2074,6 @@ The path to the directory with the schemes for the input data, such as schemas f
 <format_schema_path>/var/lib/clickhouse/format_schemas/</format_schema_path>
 ```
 )", 0) \
-    DECLARE(UInt64, format_schema_cache_max_entries, 1000, R"(
-The maximum number of schemas given in the `format_schema` setting with [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) = `'string'` or `'query'` that are kept as files in the `__cache__` subdirectory of [`format_schema_path`](#format_schema_path), and the maximum number of compiled [Protobuf](/reference/formats/Protobuf/Protobuf) schemas kept in memory. When there are more, the least recently used ones are deleted. 0 means no limit. Applied at server startup.
-)", 0) \
     DECLARE(String, google_protos_path, "/usr/share/clickhouse/protos/", R"(
 Defines a directory containing proto files for Protobuf types.
 
@@ -2265,7 +2279,7 @@ The isolation is a facility of the Linux kernel. On other operating systems, `be
     DECLARE(UInt32, listen_backlog, 4096, R"(
 Backlog (queue size of pending connections) of the listen socket. The default value of `<4096>` is the same as that of linux 5.4+).
 
-It also limits the accepted connections of each listener that wait for one of the `max_connections` connection threads: when that many wait, the listener refuses new connections. Since version 26.12, it also limits the calls of each gRPC listener that wait for a thread: when that many wait, new calls are refused.
+It also limits the accepted connections of each listener that wait for one of the `max_connections` connection threads: when that many wait, the listener refuses new connections.
 
 Usually this value does not need to be changed, since:
 - The default value is large enough,
@@ -2660,7 +2674,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "password_complexity",
         "default_password_type",
         "bcrypt_workfactor",
-        "max_bcrypt_workfactor",
         "allow_implicit_no_password",
         "allow_no_password",
         "allow_plaintext_password",
@@ -2891,9 +2904,6 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
 
         /// Startup
         "startup_scripts",
-#if CLICKHOUSE_CLOUD
-        "predefined_system_tables",
-#endif
         "fail_points_active",
 
         /// SSL and security
@@ -4231,6 +4241,12 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
              {getMergeTreePrefixesDeserializationThreadPool().isInitialized() ? std::to_string(getMergeTreePrefixesDeserializationThreadPool().get().getMaxFreeThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"prefixes_deserialization_thread_pool_thread_pool_queue_size",
              {getMergeTreePrefixesDeserializationThreadPool().isInitialized() ? std::to_string(getMergeTreePrefixesDeserializationThreadPool().get().getQueueSize()) : "0", ChangeableWithoutRestart::Yes}},
+            {"max_index_analysis_thread_pool_size",
+             {getMergeTreeIndexAnalysisThreadPool().isInitialized() ? std::to_string(getMergeTreeIndexAnalysisThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
+            {"max_index_analysis_thread_pool_free_size",
+             {getMergeTreeIndexAnalysisThreadPool().isInitialized() ? std::to_string(getMergeTreeIndexAnalysisThreadPool().get().getMaxFreeThreads()) : "0", ChangeableWithoutRestart::Yes}},
+            {"index_analysis_thread_pool_queue_size",
+             {getMergeTreeIndexAnalysisThreadPool().isInitialized() ? std::to_string(getMergeTreeIndexAnalysisThreadPool().get().getQueueSize()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_format_parsing_thread_pool_size",
              {getFormatParsingThreadPool().isInitialized() ? std::to_string(getFormatParsingThreadPool().get().getMaxThreads()) : "0", ChangeableWithoutRestart::Yes}},
             {"max_format_parsing_thread_pool_free_size",
