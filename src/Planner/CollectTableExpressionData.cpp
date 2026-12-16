@@ -282,7 +282,6 @@ private:
     /// Flag `select_added_columns` indicates if we should mark column as explicitly selected.
     /// For example, for table with columns (a Int32, b ALIAS a+1) and query SELECT b FROM table
     /// Column `b` is selected explicitly by user, but not `a` (that is also read though).
-    /// The grant on `a` is still required: it is checked through `markColumnForAccessCheck`.
     bool select_added_columns = true;
 
     /// True if we are traversing arguments of function "indexHint".

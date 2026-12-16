@@ -98,7 +98,6 @@ public:
       *
       * This is needed for columns that the planner resolves away before the access check runs :
       * an ALIAS column inlined into PREWHERE and a column used only as an indexHint argument.
-      * It is also used for the columns that the expression of a referenced ALIAS column reads.
       */
     void markColumnForAccessCheck(const std::string & column_name)
     {
@@ -325,14 +324,11 @@ private:
     /// Set of columns that are SELECTed from table expression
     /// It may contain ALIAS columns.
     /// Mainly it's used to determine access to which columns to check
-    /// For column `a ALIAS x + y` it contains `a`, but not `x` and `y`: they are read to calculate `a`,
-    /// but not returned to the user. Their grants are checked through `access_checked_column_names`.
     Names selected_column_names;
     /// To deduplicate columns in `selected_column_names`
     NameSet selected_column_names_set;
 
-    /// Columns that require a SELECT grant but are not selected: those resolved away before the access check,
-    /// and the columns that the expressions of referenced ALIAS columns read.
+    /// Columns that require a SELECT grant but are not selected: resolved away before the access check, or read by ALIAS expressions.
     Names access_checked_column_names;
     /// To deduplicate columns in above
     NameSet access_checked_column_names_set;

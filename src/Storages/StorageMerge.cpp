@@ -1849,7 +1849,6 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 }
             }
 
-            /// The names are derived per structure, but each child is checked against its own grants.
             if (!alias_source_column_names.empty())
             {
                 const auto columns_to_check = VirtualColumnUtils::filterVirtualColumns(
@@ -2408,7 +2407,6 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
 
                     auto column_type = fake_node->getResultType();
 
-                    /// Names added by a child row policy (`RowPolicyData::extendNames`) are not checked, as for a direct read.
                     if (std::ranges::find(all_column_names, required_column_name) != all_column_names.end())
                         for (const auto & source_column_name : collectReferencedColumnNames(fake_node, modified_query_info.table_expression))
                             alias_source_column_names.push_back(source_column_name);
