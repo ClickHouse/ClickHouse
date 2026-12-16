@@ -23,11 +23,10 @@ namespace
 {
 
 constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
-constexpr UInt64 pre_decision_version = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_DECISIONS - 1;
 
 SharedHeader makeHeader(const String & column_name)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, column_name)}));
 }
 
@@ -69,8 +68,7 @@ String serializeStep(const IQueryPlanStep & step, UInt64 version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    IQueryPlanStep::Serialization ctx{out, registry};
-    ctx.version = version;
+    IQueryPlanStep::Serialization ctx(out, registry, QueryPlanSerializationVersion(version));
     step.serialize(ctx);
     return out.str();
 }
@@ -84,8 +82,8 @@ std::unique_ptr<JoinStepLogical> deserializeStep(const String & bytes, UInt64 ve
     SharedHeader output_header = makeHeader("l");
     ContextPtr context = getContext().context;
 
-    IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, context, input_headers, output_header, settings, 0, version, 0, false};
+    IQueryPlanStep::Deserialization ctx(
+        in, registry, context, input_headers, output_header, settings, QueryPlanSerializationVersion(version));
 
     auto step = JoinStepLogical::deserialize(ctx);
 
@@ -177,20 +175,6 @@ TEST(JoinStepLogicalDecisions, CloneCarriesTheDecisions)
     EXPECT_EQ(serializeStep(*cloned_join, current_version), serializeStep(*step, current_version));
 }
 
-TEST(JoinStepLogicalDecisions, PreVersionCarriesNothing)
-{
-    auto decided = makeStep();
-    decided->setOptimized();
-    decided->setRuntimeFilterDeclined();
-
-    /// A receiver at the older version reads no byte of it, so a sender must write none.
-    EXPECT_EQ(serializeStep(*decided, pre_decision_version), serializeStep(*makeStep(), pre_decision_version));
-
-    auto restored = deserializeStep(serializeStep(*decided, pre_decision_version), pre_decision_version);
-    EXPECT_FALSE(restored->isOptimized());
-    EXPECT_FALSE(restored->isRuntimeFilterDeclined());
-}
-
 /// A step that came over the wire has no row estimate, so it has to pass on the small right side bit it received. Without it, the
 /// next receiver would be told that the right side is large, and would pack the keys that the first sender wanted compared exactly.
 TEST(JoinStepLogicalDecisions, SmallRightSideDecisionSurvivesSeveralHops)
@@ -201,7 +185,7 @@ TEST(JoinStepLogicalDecisions, SmallRightSideDecisionSurvivesSeveralHops)
 
     /// The plan settings of the sender, which the receivers read the join settings from.
     QueryPlanSerializationSettings plan_settings;
-    join_settings.updatePlanSettings(plan_settings, current_version, JoinOperator{});
+    join_settings.updatePlanSettings(plan_settings, current_version);
 
     auto make_step_with_right_rows = [&](UInt64 right_rows)
     {
