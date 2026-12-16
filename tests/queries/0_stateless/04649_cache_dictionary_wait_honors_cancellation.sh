@@ -70,7 +70,7 @@ KILL_LIMIT_MS=15000
 
 # http_max_tries = 1 keeps the abandoned update in the queue's worker short: the update the
 # cancelled query walks away from keeps running there, and DROP DICTIONARY below joins that
-# worker (CacheDictionaryUpdateQueue::stopAndWait -> update_pool.wait).
+# worker (CacheDictionaryUpdateQueue::stopAndWait).
 ${CLICKHOUSE_CLIENT} --query "
     DROP DICTIONARY IF EXISTS dict_04649;
     CREATE DICTIONARY dict_04649 (key UInt64, value String)
