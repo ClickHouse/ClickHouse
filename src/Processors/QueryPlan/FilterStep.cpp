@@ -515,7 +515,7 @@ static ActionsAndName splitAndFilterGroup(
 
 /// Nodes that the outputs of the step other than the filter need. Each filter computes such a node for every row
 /// it receives, even if a condition of the same filter rejects the row, so they decide which conditions can be grouped.
-static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output)
+static std::unordered_set<const ActionsDAG::Node *> findNodesUsedByOtherOutputs(const ActionsDAG & dag, const ActionsDAG::Node & filter_output) /// STYLE_CHECK_ALLOW_STD_CONTAINERS: `findReachableNodes` returns it
 {
     ActionsDAG::NodeRawConstPtrs other_outputs;
     for (const auto * output : dag.getOutputs())
@@ -531,7 +531,7 @@ static bool isComputedNode(const ActionsDAG::Node * node)
 }
 
 /// Does the atom compute something that another output needs? It is then computed for every row the filter receives.
-static bool usesNodesOfOtherOutputs(const ActionsDAG::Node * atom, const std::unordered_set<const ActionsDAG::Node *> & used_by_other_outputs)
+static bool usesNodesOfOtherOutputs(const ActionsDAG::Node * atom, const std::unordered_set<const ActionsDAG::Node *> & used_by_other_outputs) /// STYLE_CHECK_ALLOW_STD_CONTAINERS
 {
     return anyReachableNode({atom}, [&](const ActionsDAG::Node * node) { return isComputedNode(node) && used_by_other_outputs.contains(node); });
 }
