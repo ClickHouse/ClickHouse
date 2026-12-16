@@ -3,6 +3,7 @@
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
 #include <Storages/MergeTree/Streaming/MergeTreeCommitOrderSource.h>
 #include <Storages/MergeTree/MergeTreeData.h>
+#include <Storages/MergeTree/StreamFromMergeTreeSnapshot.h>
 #include <Storages/StorageSnapshot.h>
 
 #include <Processors/Streaming/Watermarks/AssignTimeAttributeTransform.h>
@@ -13,6 +14,7 @@
 #include <Interpreters/Context.h>
 
 #include <Core/Settings.h>
+#include <Core/Streaming/QuerySnapshots/IQuerySnapshotParticipant.h>
 #include <Core/Streaming/Settings.h>
 
 #include <Common/Exception.h>
@@ -132,6 +134,12 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
     const auto source_header = std::make_shared<const Block>(makeSourceHeader(storage_snapshot, required_source_columns, query_info));
     const auto source_columns = makeSourceColumns(required_source_columns, query_info);
 
+    const auto query_snapshot_participant = context->getQuerySnapshotParticipant();
+    const auto step_id = getUniqID();
+
+    if (query_snapshot_participant)
+        query_snapshot_participant->registerStep(step_id, num_streams, std::make_shared<StreamFromMergeTreeSnapshotFactory>());
+
     Pipes pipes;
     pipes.reserve(num_streams);
 
@@ -139,7 +147,7 @@ void StreamFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, co
     {
         auto subscription = std::make_shared<MergeTreeBoundsSubscription>(num_streams, i);
         data.subscription_manager.registerSubscription(subscription);
-        pipes.emplace_back(makeMergeTreeCommitOrderSource(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription)));
+        pipes.emplace_back(makeMergeTreeCommitOrderSource(source_header, data, query_info, context, source_columns, num_streams, max_block_size, std::move(subscription), query_snapshot_participant, step_id));
     }
 
     data.triggerStreamingSubscriptionEnrichment();
