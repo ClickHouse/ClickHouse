@@ -1500,7 +1500,6 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
             settings.set("chart_output", "unicode");
         if (settings[Setting::chart_text_width] == 0)
             settings.set("chart_text_width", ChartOutputFormat::getAutoTextWidth(getTerminalSize().first));
-#if USE_SIMDUTF
         /// The capabilities of the terminal are detected from the environment of the client.
         if (boost::iequals(settings[Setting::output_format_image_terminal_mode].value, "auto"))
         {
@@ -1512,7 +1511,6 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
                 case ImageTerminalMode::Sixel: settings.set("output_format_image_terminal_mode", "sixel"); break;
             }
         }
-#endif
     }
 
     if (stdout_is_a_tty
