@@ -1,5 +1,6 @@
--- Tags: no-parallel
+-- Tags: no-parallel, no-fasttest
 -- Tag no-parallel: toggles a server-global failpoint.
+-- Tag no-fasttest: tests that enable a failpoint run alone, so they are kept out of the fast test
 
 -- A merge loads from the merged parts only the statistics of the columns it builds statistics for, not those of the
 -- columns that exclude_materialize_statistics_on_merge excludes. The merged parts have statistics only for the excluded
