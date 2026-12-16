@@ -47,7 +47,7 @@ SELECT
     -- The root it names is one of its steps.
     anyLast(has(arrayConcat(query_plan.Nodes.NodeId, query_plan.Joins.NodeId, query_plan.Aggregations.NodeId), query_plan.Root)),
     anyLast(notEmpty(query_plan.Nodes)),
-    anyLast(arrayExists(n -> arrayExists(s -> s.IO.OutputRows > 0, n.Statistics), query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0, query_plan.Nodes)),
     anyLast(arrayExists(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)),
     anyLast(arrayExists(n -> arrayExists(s -> s.Name = 'Main' AND s.WallClockTimeNs > 0, n.Stages), query_plan.Nodes)),
     anyLast(arrayExists(n -> n.NodeType = 'Filter', query_plan.Nodes)),
@@ -62,8 +62,8 @@ SELECT
     count(),
     anyLast(query_plan.Version != 0),
     anyLast(has(arrayConcat(query_plan.Nodes.NodeId, query_plan.Joins.NodeId, query_plan.Aggregations.NodeId), query_plan.Root)),
-    -- No step has an element in `Statistics`, and no stage reports processors that ran.
-    anyLast(arrayExists(n -> notEmpty(n.Statistics) OR arrayExists(s -> s.Processors > 0, n.Stages), query_plan.Nodes))
+    -- No step has `Statistics`, and no stage reports processors that ran.
+    anyLast(arrayExists(n -> n.Statistics IS NOT NULL OR arrayExists(s -> s.Processors > 0, n.Stages), query_plan.Nodes))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'ExceptionWhileProcessing'
   AND log_comment = '05045_throw';

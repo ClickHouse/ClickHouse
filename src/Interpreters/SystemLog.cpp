@@ -1475,6 +1475,9 @@ void SystemLogImpl::addSettingsForQuery(ContextMutablePtr & mutable_context, IAS
         /// protects future schema additions and cannot be exercised by a regression test today.
         mutable_context->setSetting("flatten_nested", false);
         mutable_context->setSetting("data_type_default_nullable", false);
+        /// The types of some columns are fixed by the server, such as the `Nullable(Tuple)` fields of
+        /// `query_log.query_plan`, so the gate on creating them must not depend on the user's settings.
+        mutable_context->setSetting("enable_nullable_tuple_type", true);
     }
 }
 

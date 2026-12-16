@@ -64,8 +64,9 @@ SELECT
     j.Probe.Rows > 50,
     j.Build.Processors > 0,
     j.Probe.Processors > 0,
-    j.Probe.WallClockTimeNs <= query_plan.ExecutionTimeNs,
-    j.Statistics[1].Spilled,
+    -- The wall clock of a stage is only measured with `log_query_plans_stage_time`.
+    j.Probe.WallClockTimeNs IS NULL,
+    j.Statistics.Spilled,
     j.Build.Spilled,
     j.Probe.Spilled
 FROM system.query_log ARRAY JOIN query_plan.Joins AS j
@@ -76,7 +77,8 @@ SELECT
     a.MemoryBytes > 0,
     a.Partial.Processors > 0,
     a.Final.Processors > 0,
-    a.Main.Processors,
+    -- `Main` is the stage of a `MergingAggregatedStep`, which an `AggregatingStep` does not have.
+    a.Main IS NULL,
     has(query_plan.Joins.NodeId, a.NodeId)
 FROM system.query_log ARRAY JOIN query_plan.Aggregations AS a
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join' AND a.NodeType = 'Aggregating';
@@ -97,7 +99,7 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 
 SELECT '-- a grace hash join that spilled reports the bytes of each side, and their total';
 SELECT
-    j.Statistics[1].Spilled = j.Build.Spilled + j.Probe.Spilled,
+    j.Statistics.Spilled = j.Build.Spilled + j.Probe.Spilled,
     j.Build.Spilled > 0,
     j.Probe.Spilled > 0
 FROM system.query_log ARRAY JOIN query_plan.Joins AS j
@@ -105,7 +107,7 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 
 SELECT '-- a sort that spilled reports the bytes, and its stages';
 SELECT
-    n.Statistics[1].Spilled > 0,
+    n.Statistics.Spilled > 0,
     arrayFirst(s -> s.Name = 'Sorting', n.Stages).Processors > 0,
     has(n.Stages.Name, 'Build')
 FROM system.query_log ARRAY JOIN query_plan.Nodes AS n
@@ -137,9 +139,9 @@ ORDER BY log_comment;
 
 SELECT '-- a hash join built from the step `Build.Child`, all the rows it output, and probed with its other input';
 WITH arrayConcat(
-    arrayMap(n -> (n.NodeId, n.Statistics[1].IO.OutputRows), query_plan.Nodes),
-    arrayMap(n -> (n.NodeId, n.Statistics[1].IO.OutputRows), query_plan.Joins),
-    arrayMap(n -> (n.NodeId, n.Statistics[1].IO.OutputRows), query_plan.Aggregations)) AS outputs
+    arrayMap(n -> (n.NodeId, n.Statistics.IO.OutputRows), query_plan.Nodes),
+    arrayMap(n -> (n.NodeId, n.Statistics.IO.OutputRows), query_plan.Joins),
+    arrayMap(n -> (n.NodeId, n.Statistics.IO.OutputRows), query_plan.Aggregations)) AS outputs
 SELECT
     log_comment,
     j.Build.Rows > 0,
@@ -157,21 +159,21 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 
 -- The matches of the probe side of an inner hash join are derived from what the join outputs, so they
 -- are stored without `log_query_plans_join_matches`; those of the build side are not.
-SELECT '-- the time and the matches are zeros unless collected';
-WITH arrayFlatten(arrayConcat(query_plan.Nodes.Statistics.Time, query_plan.Joins.Statistics.Time, query_plan.Aggregations.Statistics.Time)) AS times
+SELECT '-- the time and the matches are NULL unless collected';
+WITH arrayConcat(query_plan.Nodes.Statistics.Time, query_plan.Joins.Statistics.Time, query_plan.Aggregations.Statistics.Time) AS times
 SELECT
     log_comment,
     query_plan.Collected.Time,
     query_plan.Collected.JoinMatches,
-    arrayAll(t -> t.StepTimeNs = 0 AND t.BranchTimeNs = 0, times),
-    j.Build.Matched > 0,
+    arrayAll(t -> t IS NULL, times),
+    j.Build.Matched IS NULL,
     j.Probe.Matched > 0
 FROM system.query_log ARRAY JOIN query_plan.Joins AS j
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('06070_join', '06070_not_collected')
 ORDER BY log_comment;
 
-SELECT '-- planToASCII renders the logged plan';
-SELECT position(planToASCII(query_plan), 'Join') > 0, position(planToASCII(query_plan), 'Stage (probe)') > 0
+SELECT '-- planToString renders the logged plan';
+SELECT position(planToString(query_plan), 'Join') > 0, position(planToString(query_plan), 'Stage (probe)') > 0
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06070_join';
 

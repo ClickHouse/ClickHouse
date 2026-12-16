@@ -22,7 +22,7 @@ namespace DB
   * Values a reader can compute from the stored ones, such as the share of the query's time a step
   * took, are not stored (`isDerivedMetric`).
   *
-  * The plan is written into the column through these tables and `planToASCII` reads it back through
+  * The plan is written into the column through these tables and `planToString` reads it back through
   * the same ones, so that the two cannot disagree on where something is.
   */
 namespace PlanStatisticsTarget

@@ -53,7 +53,7 @@ FROM
 -- The join reports what it matched, which is what makes the step worth logging.
 SELECT
     'matched',
-    node.2[1].IO.OutputRows > 0
+    node.2.IO.OutputRows > 0
 FROM
 (
     WITH one_plan AS

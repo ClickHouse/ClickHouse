@@ -266,6 +266,7 @@ AnalyzeStepsStats::AnalyzeStepsStats(
     collectIOStats(processors);
     collectSpillStats(processors);
     collectTimingStats(step_profiler);
+    processors_timed = step_profiler.processorsTimed();
     computeJoinBranchCosts();
 
     /// Work intervals are collected only when asked for: the `time` setting of `EXPLAIN ANALYZE`, or
@@ -418,6 +419,7 @@ StepStatsContext AnalyzeStepsStats::makeContext(UInt64 step_id, const StepAnalyz
     StepStatsContext context;
     context.execution_query_time_ns = execution_query_time_ns;
     context.max_num_threads_per_query = max_num_threads_per_query;
+    context.processors_timed = processors_timed;
     context.groups = analyzer.groups;
 
     if (const auto step_stats_it = stats_by_step.find(step_id); step_stats_it != stats_by_step.end())

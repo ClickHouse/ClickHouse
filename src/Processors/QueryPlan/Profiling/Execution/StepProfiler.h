@@ -59,6 +59,10 @@ public:
     /// on every processor call. Without it, processors are timed only if something else needs it, such as
     /// `processors_profile_log`, and the time of each processor is 0 otherwise.
     [[nodiscard]] bool needTimeStages() const { return time_stages; }
+    /// Called by the executor when it times each processor call, for whichever reason, so that the
+    /// time of each processor is known to be measured rather than zero for lack of a clock.
+    void markProcessorsTimed() { processors_timed.store(true, std::memory_order_relaxed); }
+    [[nodiscard]] bool processorsTimed() const { return processors_timed.load(std::memory_order_relaxed); }
     void addWorkIntervals(WorkIntervals intervals);
     WorkIntervalsPerThread extractWorkIntervals(UInt64 rebase_origin_ns);
 
@@ -68,6 +72,7 @@ public:
 private:
     const bool collect_work_intervals;
     const bool time_stages;
+    std::atomic<bool> processors_timed{false};
 
     /// Declared before `clocks`: the clocks are keyed by the stages the analyzers report.
     const PlanAnalysisSnapshot plan_snapshot;

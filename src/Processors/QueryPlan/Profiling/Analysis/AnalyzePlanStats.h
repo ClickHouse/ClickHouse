@@ -88,5 +88,6 @@ private:
 
     UInt64 max_num_threads_per_query = 0;
     UInt64 execution_query_time_ns = 0;
+    bool processors_timed = false;
 };
 }

@@ -66,11 +66,19 @@ constexpr std::array stage_placements = {
 };
 
 /// An `Enum8` type name with these values, coded by their position.
-String enumTypeName(const VectorWithMemoryTracking<std::string_view> & values)
+/// The values are coded by their position. `absent`, the value that stands for none, such as `None`,
+/// is left out of the type, whose `Nullable` holds it as `NULL` instead; the others keep their codes.
+String enumTypeName(const VectorWithMemoryTracking<std::string_view> & values, std::string_view absent = {})
 {
     String result = "Enum8(";
+    bool first = true;
     for (size_t i = 0; i < values.size(); ++i)
-        result += fmt::format("{}'{}' = {}", i ? ", " : "", values[i], i);
+    {
+        if (!absent.empty() && values[i] == absent)
+            continue;
+        result += fmt::format("{}'{}' = {}", first ? "" : ", ", values[i], i);
+        first = false;
+    }
     return result + ")";
 }
 
@@ -88,14 +96,6 @@ VectorWithMemoryTracking<std::string_view> enumValueNames()
 }
 
 /// The runtime filter kinds, after `None` for a filter that replaced no other.
-VectorWithMemoryTracking<std::string_view> replacedFilterValueNames()
-{
-    VectorWithMemoryTracking<std::string_view> result{"None"};
-    for (const auto name : enumValueNames<RuntimeFilterKind>())
-        result.push_back(name);
-    return result;
-}
-
 /// The value of `E` that the step reports as `reported`.
 template <typename E>
 std::optional<E> enumOfReported(std::string_view reported)
@@ -292,8 +292,9 @@ String runtimeFilterEnumType(MetricKey key)
     switch (key)
     {
         case MetricKey::FilterType: return enumTypeName(enumValueNames<RuntimeFilterKind>());
-        case MetricKey::Reason: return enumTypeName(enumValueNames<RuntimeFilterDisabledReason>());
-        case MetricKey::ReplacedFilterType: return enumTypeName(replacedFilterValueNames());
+        /// A filter that was not disabled has no reason, and one that replaced none no replaced type.
+        case MetricKey::Reason: return enumTypeName(enumValueNames<RuntimeFilterDisabledReason>(), "None");
+        case MetricKey::ReplacedFilterType: return enumTypeName(enumValueNames<RuntimeFilterKind>());
         default: throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The metric `{}` is not an enum of a runtime filter", toString(key));
     }
 }

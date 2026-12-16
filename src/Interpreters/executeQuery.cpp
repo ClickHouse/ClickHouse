@@ -209,7 +209,6 @@ namespace Setting
     extern const SettingsBool log_formatted_queries;
     extern const SettingsBool log_profile_events;
     extern const SettingsUInt64 log_queries_cut_to_length;
-    extern const SettingsUInt64 log_query_plans_max_size;
     extern const SettingsBool log_queries;
     extern const SettingsMilliseconds log_queries_min_query_duration_ms;
     extern const SettingsLogQueriesType log_queries_min_type;
@@ -953,19 +952,9 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
     /// log the plan must not fail the query. A plan that is not logged leaves the row without one.
     LockMemoryExceptionInThread lock_memory_exception(VariableContext::Global);
 
-    const size_t max_size = context->getSettingsRef()[Setting::log_query_plans_max_size];
-
     try
     {
-        if (auto plan = QueryPlanLogColumn::fromCapturedPlan(*captured, max_size))
-        {
-            elem.query_plan = std::move(*plan);
-            return;
-        }
-
-        /// A plan over the limit is the query's own doing, not a fault of the server.
-        LOG_INFO(getLogger("executeQuery"),
-            "The query plan is not logged: its text is longer than {} bytes, the limit set by log_query_plans_max_size", max_size);
+        elem.query_plan = QueryPlanLogColumn::fromCapturedPlan(*captured);
     }
     catch (...)
     {

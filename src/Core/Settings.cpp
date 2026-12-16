@@ -2960,7 +2960,7 @@ Has no effect unless `log_query_plans` is enabled and the query is captured.
     DECLARE(Bool, log_query_plans_stage_time, false, R"(
 When [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) captures a query, measure the time of each stage of its steps in `system.query_log.query_plan`: its wall-clock time, the time during which at least one processor of the stage was working, `WallClockTimeNs`, and the time of each of its processors, `ProcessorTimeNs`. Together they give how parallel the stage ran.
 
-They are measured on every call of a processor, which costs a few clock reads and atomic operations per call. That is negligible next to the work of a call, except in pipelines whose calls do almost no work, such as those of very small blocks. When disabled, `WallClockTimeNs` is 0, and so is `ProcessorTimeNs`, unless the processors are timed anyway for [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles); the number of processors of each stage, `Processors`, is filled either way.
+They are measured on every call of a processor, which costs a few clock reads and atomic operations per call. That is negligible next to the work of a call, except in pipelines whose calls do almost no work, such as those of very small blocks. When disabled, `WallClockTimeNs` is `NULL`, and so is `ProcessorTimeNs`, unless the processors are timed anyway for [`log_processors_profiles`](/reference/settings/session-settings/log#log_processors_profiles); the number of processors of each stage, `Processors`, is filled either way.
 
 Has no effect unless `log_query_plans` is enabled and the query is captured.
 )", EXPERIMENTAL, \
@@ -3526,11 +3526,11 @@ Maximum length, in bytes, of a query plan step description. Longer descriptions 
         {"25.9", 1000000000, 500, "New setting"}) \
     \
     DECLARE(UInt64, log_query_plans_max_size, 1048576, R"(
-Maximum size, in bytes, of the text in the plan written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans): all of its strings, such as the input columns of its joins and the names of its indexes.
+Maximum size, in bytes, of the document written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) by [`log_query_plans`](/reference/settings/session-settings/log#log_query_plans).
 
-A query decides how much text its own plan contains: a join of wide tables lists all of their columns, and a constant column is named by its value. This bounds what one query can store on its row, and the plan stops being built soon after it crosses the limit, so it also bounds what logging one plan can allocate.
+A query decides how much text its own plan contains: a large `IN` list, a long alias or a folded constant are all rendered into it. This bounds what one query can store on its row, and the document is written into a buffer of this size, so it also bounds what rendering one plan can allocate.
 
-A plan that does not fit is not stored truncated, because half a plan is not a plan. The row is logged without a plan, as when `log_query_plans` is disabled, and the server log says why.
+A plan that does not fit is not stored truncated, because half a document is not a plan. The column holds the reason instead, as `{"Error": ...}`.
 
 `0` means no limit.
 )", EXPERIMENTAL, \

@@ -31,9 +31,8 @@ public:
 
     static DataTypePtr getType();
 
-    /// The value of the column for a captured plan. Empty when the text of the plan -- its strings,
-    /// such as the input columns of its joins -- is longer than `max_text_size` bytes. `0` means no limit.
-    static std::optional<Field> fromCapturedPlan(const CapturedPlan & captured, size_t max_text_size);
+    /// The value of the column for a captured plan.
+    static Field fromCapturedPlan(const CapturedPlan & captured);
 };
 
 }

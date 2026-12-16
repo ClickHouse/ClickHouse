@@ -3,7 +3,7 @@
 #include <string_view>
 
 /// Names of the fields of `system.query_log.query_plan`, shared by the code that writes it
-/// (`QueryPlanLogColumn`) and the code that reads it (`planToASCII`), so that a field cannot be renamed on
+/// (`QueryPlanLogColumn`) and the code that reads it (`planToString`), so that a field cannot be renamed on
 /// one side only. The fields of the statistics come from `PlanStatisticsLayout.h`. The keys of
 /// `EXPLAIN json = 1` for indexes and projections (`indexStatsToJSON`, `projectionStatsToJSON`) are here too.
 namespace DB::PlanJSONKeys

@@ -4,8 +4,10 @@
 #include <Common/DequeWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <Interpreters/convertFieldToType.h>
+#include <Processors/QueryPlan/PlanStepIndex.h>
 #include <Processors/QueryPlan/Profiling/Capture/CapturedPlan.h>
 #include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
@@ -33,14 +35,19 @@ namespace
 /// The type of the column. `{step}` is what every step has, whichever array it is in, `{stages}` the
 /// stages of a step other than a join or an aggregation, which have their stages as named fields, `{stage_fields}` the
 /// fields of a stage, and the `{..._enum}` the `Enum` types, built from the C++ enums of their values.
+///
+/// A field that a step can lack, because it does not apply to the step or was not collected, is
+/// `Nullable`, and `NULL` when absent. A tuple whose fields are absent together is `Nullable` as a
+/// whole. A field every step has, such as its rows and bytes, or the bytes it spilled, which are 0
+/// when it did not spill, is not.
 constexpr std::string_view type_template =
     "Tuple("
         "Version UInt32, "
         "Root UInt64, "
-        "ExecutionTimeNs UInt64, "
-        "MaxThreads UInt64, "
+        "ExecutionTimeNs Nullable(UInt64), "
+        "MaxThreads Nullable(UInt64), "
         /// Only when the work intervals were collected.
-        "ExecutionTimeBreakdown Tuple(InStepsNs UInt64, OutsideStepsNs UInt64, IdleNs UInt64), "
+        "ExecutionTimeBreakdown Nullable(Tuple(InStepsNs UInt64, OutsideStepsNs UInt64, IdleNs UInt64)), "
         /// The statistics collected beyond the default ones, so that a reader can tell one that was
         /// not collected from one that came out zero.
         "Collected Tuple(Time Bool, JoinMatches Bool), "
@@ -54,42 +61,50 @@ constexpr std::string_view type_template =
             "{step}, "
             "Kind LowCardinality(String), "
             "Strictness LowCardinality(String), "
-            "Algorithm LowCardinality(String), "
+            "Algorithm LowCardinality(Nullable(String)), "
             /// The stage of a join without named stages, such as a full sorting merge join.
-            "Main Tuple({stage_fields}), "
+            "Main Nullable(Tuple({stage_fields})), "
             /// The sides of a join by their role: it builds from one side, such as a hash table, and
             /// probes it with the rows of the other. Each holds the stage of that role and what the join
-            /// reported about the side.
+            /// reported about the side. The fields of its stage are `NULL` when the stage did not run.
             "Build Tuple("
-                "Child UInt64, {stage_fields}, SortTimeNs UInt64, RowsEstimated Float64, Rows UInt64, Matched UInt64, Fanout Float64, "
-                "Size UInt64, Blocks UInt64, Storage LowCardinality(String), Spilled UInt64, InputColumns String), "
+                "Child Nullable(UInt64), {nullable_stage_fields}, SortTimeNs Nullable(UInt64), RowsEstimated Nullable(Float64), "
+                "Rows Nullable(UInt64), Matched Nullable(UInt64), Fanout Nullable(Float64), "
+                "Size Nullable(UInt64), Blocks Nullable(UInt64), Storage LowCardinality(Nullable(String)), Spilled UInt64, "
+                "InputColumns Nullable(String)), "
             "Probe Tuple("
-                "Child UInt64, {stage_fields}, SortTimeNs UInt64, RowsEstimated Float64, Rows UInt64, Matched UInt64, Fanout Float64, "
-                "Spilled UInt64, InputColumns String), "
-            "HashTable Tuple(UniqueKeys UInt64, Memory UInt64, Buckets UInt64, Rehashes UInt64), "
-            "Buffer Tuple(Memory UInt64, Compressed Bool), "
-            /// The estimates of the join-order optimizer are `NaN` when there is none.
-            "Cost Tuple(Estimated Float64, Actual UInt64), "
-            "Selectivity Tuple(EstimatedNDV Float64, ActualCartesian Float64), "
-            "Output Tuple(Estimated Float64))), "
+                "Child Nullable(UInt64), {nullable_stage_fields}, SortTimeNs Nullable(UInt64), RowsEstimated Nullable(Float64), "
+                "Rows Nullable(UInt64), Matched Nullable(UInt64), Fanout Nullable(Float64), "
+                "Spilled UInt64, InputColumns Nullable(String)), "
+            "HashTable Nullable(Tuple(UniqueKeys Nullable(UInt64), Memory Nullable(UInt64), Buckets Nullable(UInt64), Rehashes Nullable(UInt64))), "
+            "Buffer Nullable(Tuple(Memory Nullable(UInt64), Compressed Nullable(Bool))), "
+            /// The estimates of the join-order optimizer are `NULL` when there is none.
+            "Cost Tuple(Estimated Nullable(Float64), Actual Nullable(UInt64)), "
+            "Selectivity Tuple(EstimatedNDV Nullable(Float64), ActualCartesian Nullable(Float64)), "
+            "Output Tuple(Estimated Nullable(Float64)))), "
 
         "Aggregations Array(Tuple("
             "{step}, "
             /// The stage of a step without named stages: `MergingAggregatedStep`.
-            "Main Tuple({stage_fields}), "
+            "Main Nullable(Tuple({stage_fields})), "
             /// The stages of an `AggregatingStep`: aggregating the input into states, and merging them.
-            "Partial Tuple({stage_fields}), "
-            "Final Tuple({stage_fields}), "
-            "MemoryBytes UInt64)), "
+            "Partial Nullable(Tuple({stage_fields})), "
+            "Final Nullable(Tuple({stage_fields})), "
+            /// The peak memory of the aggregation states, tracked by an aggregation in a hash table and not by,
+            /// for example, one in order of the sorting key or one read from a projection.
+            "MemoryBytes Nullable(UInt64))), "
 
         /// One row per index a `ReadFromMergeTree` applied, in the order it applied them.
         "Indexes Array(Tuple("
             "NodeId UInt64, "
             "Type {index_type_enum}, "
-            "Name LowCardinality(String), "
-            "InitialParts UInt64, "
+            /// The name of a skip index.
+            "Name LowCardinality(Nullable(String)), "
+            /// What the index started from: what the one before it left, or, for the first, what the read
+            /// started from, when the read reports it.
+            "InitialParts Nullable(UInt64), "
             "SelectedParts UInt64, "
-            "InitialGranules UInt64, "
+            "InitialGranules Nullable(UInt64), "
             "SelectedGranules UInt64)), "
 
         /// One row per projection a `ReadFromMergeTree` analysed.
@@ -106,34 +121,42 @@ constexpr std::string_view type_template =
         "RuntimeFilters Array(Tuple("
             "NodeId UInt64, "
             "Type {filter_type_enum}, "
-            "Reason {filter_reason_enum}, "
-            "Replaced {filter_replaced_enum}, "
-            "UniqueKeys UInt64, "
-            "Size UInt64, "
-            "SetBits Float64, "
+            "Reason Nullable({filter_reason_enum}), "
+            "Replaced Nullable({filter_replaced_enum}), "
+            "UniqueKeys Nullable(UInt64), "
+            "Size Nullable(UInt64), "
+            "SetBits Nullable(Float64), "
             "Probe Tuple(RowsChecked UInt64, RowsPassed UInt64, RowsSkipped UInt64, RowsBeforeReady UInt64))))";
 
 constexpr std::string_view step_template =
     "NodeId UInt64, "
     "NodeType LowCardinality(String), "
     "Children Array(UInt64), "
-    /// One element when the step has statistics, none when it has not, as in the plan of a query that threw.
-    "Statistics Array(Tuple("
+    /// `NULL` when the step has no statistics, as in the plan of a query that threw.
+    "Statistics Nullable(Tuple("
         "IO Tuple(InputRows UInt64, OutputRows UInt64, InputBytes UInt64, OutputBytes UInt64), "
-        "Time Tuple(StepTimeNs UInt64, BranchTimeNs UInt64), "
-        "Concurrency Tuple("
-            "Step Tuple(Numerator Float64, Denominator Float64), "
-            "Branch Tuple(Numerator Float64, Denominator Float64)), "
+        /// Only when the work intervals were collected.
+        "Time Nullable(Tuple(StepTimeNs UInt64, BranchTimeNs UInt64)), "
+        "Concurrency Nullable(Tuple("
+            "Step Nullable(Tuple(Numerator Float64, Denominator Float64)), "
+            "Branch Nullable(Tuple(Numerator Float64, Denominator Float64)))), "
         /// The compressed bytes the step wrote to temporary files; zero when it did not spill.
         "Spilled UInt64))";
 
 /// One element per stage that ran.
 constexpr std::string_view stages_template = "Stages Array(Tuple(Name {stage_name_enum}, {stage_fields}))";
 
-/// A stage that did not run has no processors.
+/// The fields of a stage that ran. `WallClockTimeNs` only with `log_query_plans_stage_time`, and
+/// `ProcessorTimeNs` only when the processors were timed.
 constexpr std::string_view stage_fields
-    = "WallClockTimeNs UInt64, GroupId UInt64, Processors UInt64, "
-      "ProcessorTimeNs Tuple(Min UInt64, Median UInt64, Max UInt64, Sum UInt64)";
+    = "WallClockTimeNs Nullable(UInt64), GroupId UInt64, Processors UInt64, "
+      "ProcessorTimeNs Nullable(Tuple(Min UInt64, Median UInt64, Max UInt64, Sum UInt64))";
+
+/// The same, for a stage that is a field of a side of a join, which is there whether the stage ran or
+/// not: all of them are `NULL` when it did not.
+constexpr std::string_view nullable_stage_fields
+    = "WallClockTimeNs Nullable(UInt64), GroupId Nullable(UInt64), Processors Nullable(UInt64), "
+      "ProcessorTimeNs Nullable(Tuple(Min UInt64, Median UInt64, Max UInt64, Sum UInt64))";
 
 DataTypePtr makeType()
 {
@@ -144,6 +167,7 @@ DataTypePtr makeType()
         fmt::arg("step", step_template),
         fmt::arg("stages", stages),
         fmt::arg("stage_fields", stage_fields),
+        fmt::arg("nullable_stage_fields", nullable_stage_fields),
         fmt::arg("index_type_enum", indexTypeEnumType()),
         fmt::arg("filter_type_enum", runtimeFilterEnumType(MetricKey::FilterType)),
         fmt::arg("filter_reason_enum", runtimeFilterEnumType(MetricKey::Reason)),
@@ -154,7 +178,8 @@ DataTypePtr makeType()
 /** A value of the column under construction, addressed by the names of its fields.
   *
   * A field that is never set keeps the default of its type, which is what makes a statistic that does
-  * not apply to a step zero. The names are checked against the type only once the value is complete,
+  * not apply to a step `NULL`, its field being `Nullable`. A `Nullable` tuple none of whose fields are
+  * set is `NULL` too, unless it is marked present. The names are checked against the type only once the value is complete,
   * in `toField`. A name the type has no field for is a statistic added to the plan without a place in
   * the column: it throws, so that the server log names it rather than the plan silently losing it;
   * the row then has no plan, and the query itself does not fail (see `attachQueryPlan`).
@@ -185,13 +210,8 @@ public:
         target.value = std::move(field_value);
     }
 
-    /// Sets the field unless it was set already.
-    void setIfUnset(std::string_view path, Field field_value)
-    {
-        auto & target = at(path);
-        if (!target.value)
-            target.value = std::move(field_value);
-    }
+    /// Marks a tuple as there even if none of its fields is set, so that it is not `NULL`.
+    void markPresent() { present = true; }
 
     /// A new element of the array of tuples at `path`.
     PlanValue & append(std::string_view path)
@@ -203,6 +223,13 @@ public:
 
     [[nodiscard]] Field toField(const IDataType & type, std::string_view name) const
     {
+        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
+        {
+            if (!value && fields.empty() && !is_array && !present)
+                return Null();
+            return toField(*nullable_type->getNestedType(), name);
+        }
+
         if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
             return tupleToField(*tuple_type, name);
 
@@ -265,6 +292,7 @@ private:
     }
 
     std::optional<Field> value;
+    bool present = false;
     /// A handful of fields per tuple, so a lookup is a scan. Deques, so that a field or an element
     /// stays where it is while others are added: the writer holds on to several at once.
     DequeWithMemoryTracking<std::pair<String, PlanValue>> fields;
@@ -309,20 +337,14 @@ std::string_view arrayOf(CapturedStepKind kind)
     }
 }
 
-/// The estimates of the join-order optimizer, `NaN` when there is none.
-constexpr std::array join_estimates = {"Build.RowsEstimated", "Probe.RowsEstimated", "Cost.Estimated", "Selectivity.EstimatedNDV", "Output.Estimated"};
-
-/// Builds the value of the column for one plan, keeping count of its text against the limit.
+/// Builds the value of the column for one plan.
 class PlanValueWriter
 {
 public:
-    explicit PlanValueWriter(size_t max_text_size_)
-        : max_text_size(max_text_size_)
+    Field write(const CapturedPlan & captured)
     {
-    }
+        stage_time = captured.collected.stage_time;
 
-    std::optional<Field> write(const CapturedPlan & captured)
-    {
         PlanValue root;
         root.set(PlanJSONKeys::version, QueryPlanLogColumn::VERSION);
         root.set(PlanJSONKeys::root, captured.root_id);
@@ -341,14 +363,8 @@ public:
         collected.set(PlanJSONKeys::collected_time, captured.collected.work_intervals);
         collected.set(PlanJSONKeys::collected_join_matches, captured.collected.join_matches);
 
-        /// Checked step by step, so that a plan far over the limit stops being copied soon after it
-        /// crosses it rather than once all of it is.
         for (const auto & step : captured.nodes)
-        {
             writeStep(root, step);
-            if (max_text_size && text_size > max_text_size)
-                return std::nullopt;
-        }
 
         return root.toField(*QueryPlanLogColumn::getType(), "");
     }
@@ -367,17 +383,11 @@ private:
         PlanValue * runtime_filter = nullptr;
     };
 
-    Field string(const String & text)
-    {
-        text_size += text.size();
-        return text;
-    }
-
     void writeStep(PlanValue & root, const CapturedStep & step)
     {
         auto & row = root.append(arrayOf(step.kind));
         row.set(PlanJSONKeys::node_id, step.id);
-        row.set(PlanJSONKeys::node_type, string(step.type));
+        row.set(PlanJSONKeys::node_type, step.type);
 
         Array children;
         children.reserve(step.children.size());
@@ -387,21 +397,22 @@ private:
 
         if (step.join)
         {
-            row.set(PlanJSONKeys::join_kind, string(step.join->kind));
-            row.set(PlanJSONKeys::join_strictness, string(step.join->strictness));
-            row.set(PlanJSONKeys::build_child, step.join->build_child);
-            row.set(PlanJSONKeys::probe_child, step.join->probe_child);
+            row.set(PlanJSONKeys::join_kind, step.join->kind);
+            row.set(PlanJSONKeys::join_strictness, step.join->strictness);
+            /// An input that is not a step, such as the storage of a `FilledJoin`, has no `NodeId`.
+            if (step.join->build_child != PlanStepIndex::NONE)
+                row.set(PlanJSONKeys::build_child, step.join->build_child);
+            if (step.join->probe_child != PlanStepIndex::NONE)
+                row.set(PlanJSONKeys::probe_child, step.join->probe_child);
         }
 
         if (step.statistics)
         {
-            StepTargets targets{.root = root, .step = step, .row = row, .common = row.append(PlanJSONKeys::statistics)};
+            auto & common = row.at(PlanJSONKeys::statistics);
+            common.markPresent();
+            StepTargets targets{.root = root, .step = step, .row = row, .common = common};
             writeStatistics(targets, *step.statistics);
         }
-
-        if (step.kind == CapturedStepKind::Join)
-            for (const auto * estimate : join_estimates)
-                row.setIfUnset(estimate, std::numeric_limits<Float64>::quiet_NaN());
 
         writeIndexes(root, step);
         writeProjections(root, step);
@@ -464,7 +475,7 @@ private:
             targets.common.set(placementOf(MetricGroupKey::Spill).field, spilled);
 
         if (!data.join_algorithm.empty())
-            targetOf(targets, PlanStatisticsTarget::join, "the algorithm of a join").set(PlanJSONKeys::join_algorithm, string(data.join_algorithm));
+            targetOf(targets, PlanStatisticsTarget::join, "the algorithm of a join").set(PlanJSONKeys::join_algorithm, data.join_algorithm);
 
         for (const auto & stage : data.stage_reports)
             writeStage(targets, stage);
@@ -477,14 +488,11 @@ private:
             return std::nullopt;
 
         auto value = metricToField(metric);
-        if (!value || value->getType() != Field::Types::String)
-            return value;
-
-        if (target == PlanStatisticsTarget::runtime_filter
+        if (value && value->getType() == Field::Types::String && target == PlanStatisticsTarget::runtime_filter
             && (metric.key == MetricKey::FilterType || metric.key == MetricKey::Reason || metric.key == MetricKey::ReplacedFilterType))
             return runtimeFilterValueToColumn(metric.key, value->safeGet<String>());
 
-        return string(value->safeGet<String>());
+        return value;
     }
 
     /// Returns the bytes the group reports spilled from a side of a join.
@@ -644,7 +652,8 @@ private:
     void writeStage(StepTargets & targets, const AnalyzedStage & stage)
     {
         auto & target = stageTarget(targets, stage);
-        target.set(PlanJSONKeys::wall_clock_time_ns, stage.wall_clock_time_ns);
+        if (stage_time)
+            target.set(PlanJSONKeys::wall_clock_time_ns, stage.wall_clock_time_ns);
         target.set(PlanJSONKeys::group_id, stage.group_id);
         target.set(PlanJSONKeys::processors, stage.total_num_processors);
 
@@ -680,9 +689,11 @@ private:
             auto & index = root.append(PlanJSONKeys::indexes);
             index.set(PlanJSONKeys::node_id, step.id);
             index.set(PlanJSONKeys::type, String(magic_enum::enum_name(stat.type)));
-            index.set(PlanJSONKeys::name, string(stat.name));
+            if (!stat.name.empty())
+                index.set(PlanJSONKeys::name, stat.name);
 
-            /// What an index started from is what the one before it left, so the first has none.
+            /// What an index started from is what the entry before it left: the index before it, or the
+            /// `None` entry of what the read started from.
             if (i)
             {
                 index.set(PlanJSONKeys::index_initial_parts, indexes[i - 1].num_parts_after);
@@ -699,7 +710,7 @@ private:
         {
             auto & projection = root.append(PlanJSONKeys::projections);
             projection.set(PlanJSONKeys::node_id, step.id);
-            projection.set(PlanJSONKeys::name, string(stat.name));
+            projection.set(PlanJSONKeys::name, stat.name);
             projection.set(PlanJSONKeys::index_selected_parts, stat.selected_parts);
             projection.set(PlanJSONKeys::projection_selected_marks, stat.selected_marks);
             projection.set(PlanJSONKeys::projection_selected_ranges, stat.selected_ranges);
@@ -708,8 +719,8 @@ private:
         }
     }
 
-    const size_t max_text_size;
-    size_t text_size = 0;
+    /// Whether the wall clock of the stages was measured, `log_query_plans_stage_time`.
+    bool stage_time = false;
 };
 
 }
@@ -720,9 +731,9 @@ DataTypePtr QueryPlanLogColumn::getType()
     return type;
 }
 
-std::optional<Field> QueryPlanLogColumn::fromCapturedPlan(const CapturedPlan & captured, size_t max_text_size)
+Field QueryPlanLogColumn::fromCapturedPlan(const CapturedPlan & captured)
 {
-    return PlanValueWriter(max_text_size).write(captured);
+    return PlanValueWriter().write(captured);
 }
 
 }

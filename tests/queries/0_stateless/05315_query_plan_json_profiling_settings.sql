@@ -56,7 +56,7 @@ FROM
         log_comment,
         query_plan AS plan,
         -- The statistics of every step: joins and aggregations are stored apart from the other steps.
-        arrayFlatten(arrayConcat(plan.Nodes.Statistics, plan.Joins.Statistics, plan.Aggregations.Statistics)) AS statistics,
+        arrayConcat(plan.Nodes.Statistics, plan.Joins.Statistics, plan.Aggregations.Statistics) AS statistics,
         arrayFilter(n -> n.NodeType = 'Join', plan.Joins)[1] AS join_step
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05315_default', '05315_time', '05315_matches', '05315_both')

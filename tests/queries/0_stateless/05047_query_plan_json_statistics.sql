@@ -21,11 +21,11 @@ SELECT
     -- nodes are addressed by type rather than by position: a flat array has no guaranteed order,
     -- and that is also the shape the column exists for -- every step reachable without knowing
     -- how deep it sits.
-    anyLast(source.Statistics[1].IO.OutputRows),
-    anyLast(root.Statistics[1].IO.InputRows),
-    anyLast(root.Statistics[1].IO.OutputRows),
+    anyLast(source.Statistics.IO.OutputRows),
+    anyLast(root.Statistics.IO.InputRows),
+    anyLast(root.Statistics.IO.OutputRows),
     -- 12345 UInt64 values.
-    anyLast(source.Statistics[1].IO.OutputBytes),
+    anyLast(source.Statistics.IO.OutputBytes),
     -- Two steps, and the root names the one below it.
     anyLast(length(nodes)),
     anyLast(root.Children) = [anyLast(source.NodeId)]

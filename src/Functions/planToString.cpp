@@ -46,8 +46,8 @@ namespace
 /// as `EXPLAIN ANALYZE` does.
 constexpr std::string_view unknown_value_text = "Unknown";
 
-/// Whether a value is the default of its field, which is what a statistic that does not apply to a
-/// step, or that the step did not report, is stored as.
+/// Whether a value is not worth showing: `NULL`, which is what a statistic that does not apply to a step,
+/// or that the step did not report, is stored as, or the zero of its type.
 bool isDefaultValue(const Field & field)
 {
     switch (field.getType())
@@ -60,7 +60,7 @@ bool isDefaultValue(const Field & field)
             return field.safeGet<Int64>() == 0;
         case Field::Types::Float64:
         {
-            /// `NaN` is an estimate that was not made.
+            /// A `NaN` ratio has nothing to show either.
             const Float64 value = field.safeGet<Float64>();
             return value == 0 || std::isnan(value);
         }
@@ -105,9 +105,17 @@ public:
         return current;
     }
 
-    [[nodiscard]] size_t size() const { return tuple().size(); }
+    [[nodiscard]] bool isNull() const { return field->isNull(); }
+
+    [[nodiscard]] size_t size() const { return tupleType().getElements().size(); }
     [[nodiscard]] std::string_view nameAt(size_t i) const { return tupleType().getElementNames()[i]; }
-    [[nodiscard]] PlanView elementAt(size_t i) const { return PlanView(tuple()[i], *tupleType().getElements()[i]); }
+
+    /// A field of a `NULL` tuple is `NULL` too.
+    [[nodiscard]] PlanView elementAt(size_t i) const
+    {
+        static const Field null;
+        return PlanView(field->isNull() ? null : tuple()[i], *tupleType().getElements()[i]);
+    }
 
     /// The elements of an array.
     [[nodiscard]] VectorWithMemoryTracking<PlanView> elements() const
@@ -153,6 +161,8 @@ public:
 
     [[nodiscard]] String text() const
     {
+        if (field->isNull())
+            return {};
         if (const auto * enum_type = typeid_cast<const DataTypeEnum8 *>(type))
             return String(enum_type->getNameForValue(static_cast<Int8>(field->safeGet<Int64>())));
 
@@ -176,7 +186,7 @@ private:
     [[nodiscard]] const DataTypeTuple & tupleType() const
     {
         const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type);
-        if (!tuple_type || field->getType() != Field::Types::Tuple)
+        if (!tuple_type || (field->getType() != Field::Types::Tuple && !field->isNull()))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "A field of the query plan is not a tuple: {}", field->dump());
         return *tuple_type;
     }
@@ -442,9 +452,9 @@ private:
         renderProjections(id, detail_prefix);
 
         /// None for a step of a query that threw, whose plan carries no statistics.
-        if (const auto statistics = row.at(PlanJSONKeys::statistics).elements(); !statistics.empty())
+        if (const auto statistics = row.at(PlanJSONKeys::statistics); !statistics.isNull())
         {
-            StepView view{.id = id, .step = step, .common = statistics.front(), .stages = stagesOf(step)};
+            StepView view{.id = id, .step = step, .common = statistics, .stages = stagesOf(step)};
             renderStatistics(view, detail_prefix);
         }
 
@@ -454,7 +464,8 @@ private:
     }
 
     /// The stages of a step that ran, by the name `IQueryPlanStep::getStepGroupName` gives them. A join
-    /// and an aggregation have them as named fields, which hold zeros for a stage that did not run.
+    /// and an aggregation have them as named fields, which are `NULL`, or have no processors, for a stage
+    /// that did not run.
     static VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> stagesOf(const StepRow & step)
     {
         VectorWithMemoryTracking<std::pair<std::string_view, PlanView>> result;
@@ -827,15 +838,15 @@ private:
     }
 };
 
-/** planToASCII(query_plan) - renders the `query_plan` column of `system.query_log` as the text tree
+/** planToString(query_plan) - renders the `query_plan` column of `system.query_log` as the text tree
   * that `EXPLAIN ANALYZE` prints. Best effort: it shows what the plan holds, so the query summary
   * header, which needs values that are not in the plan, is not printed.
   */
-class FunctionPlanToASCII final : public IFunction
+class FunctionPlanToString final : public IFunction
 {
 public:
-    static constexpr auto name = "planToASCII";
-    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionPlanToASCII>(); }
+    static constexpr auto name = "planToString";
+    static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionPlanToString>(); }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
@@ -917,18 +928,18 @@ private:
 
 }
 
-REGISTER_FUNCTION(PlanToASCII)
+REGISTER_FUNCTION(PlanToString)
 {
     FunctionDocumentation::Description description = R"(
 Renders a query plan, as written to the `query_plan` column of [`system.query_log`](/reference/system-tables/query_log) when the [`log_query_plans`](/reference/settings/session-settings/log-query#log_query_plans) setting is enabled, as the text tree that `EXPLAIN ANALYZE` prints.
 
 The rendering is best effort: it shows the steps, their indexes, projections and per-step statistics that the plan holds, and the type, strictness and algorithm of each join. The plan does not hold the text a step describes itself with, so the descriptions and details of the steps, the conditions and search algorithms of indexes and the output columns are not shown. Nor does it hold values that can be computed from others: the shares of the query's time are computed and shown, while the match rates, q-errors and sort shares of joins and the pass rates of runtime filters are not shown. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
 
-The column stores a statistic that does not apply to a step as zero, so a statistic that is zero is not shown, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
+A statistic that does not apply to a step, or was not collected, is `NULL` in the column and is not shown. Nor is a statistic that is zero, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
 
 A row without a plan, such as a `QueryStart` row or one whose plan could not be logged, renders as an empty string. A plan of a version that this server does not read renders as `Error: ` followed by the reason, so that one such row does not fail a query over many rows.
     )";
-    FunctionDocumentation::Syntax syntax = "planToASCII(query_plan)";
+    FunctionDocumentation::Syntax syntax = "planToString(query_plan)";
     FunctionDocumentation::Arguments arguments = {
         {"query_plan", "The query plan, as stored in the `query_plan` column of `system.query_log`.", {"Tuple"}}
     };
@@ -940,7 +951,7 @@ A row without a plan, such as a `QueryStart` row or one whose plan could not be 
 SELECT count() FROM numbers(1000) WHERE number % 3 = 0 SETTINGS log_query_plans = 1 FORMAT Null;
 SYSTEM FLUSH LOGS query_log;
 
-SELECT planToASCII(query_plan)
+SELECT planToString(query_plan)
 FROM system.query_log
 WHERE type = 'QueryFinish' AND query_plan.Version != 0
 ORDER BY event_time_microseconds DESC
@@ -972,7 +983,7 @@ Expression
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Other;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionPlanToASCII>(documentation);
+    factory.registerFunction<FunctionPlanToString>(documentation);
 }
 
 }

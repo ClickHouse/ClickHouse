@@ -54,6 +54,8 @@ ExecutionThreadContext::ExecutionThreadContext(size_t thread_number_, bool profi
 {
     if (collect_work_intervals)
         work_intervals.reserve(1024ul);
+    if (step_profiler && time_processors)
+        step_profiler->markProcessorsTimed();
 }
 
 void ExecutionThreadContext::wait(std::atomic_bool & finished)
