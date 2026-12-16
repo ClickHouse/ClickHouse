@@ -2600,9 +2600,11 @@ std::pair<std::shared_ptr<IStorageCredentials>, String> RestCatalog::getCredenti
             static constexpr auto session_token_str = "s3.session-token";
             static constexpr auto storage_endpoint_str = "s3.endpoint";
 
+            String gcs_token;
             if (object->has(gcs_token_str))
+                gcs_token = object->get(gcs_token_str).extract<String>();
+            if (!gcs_token.empty())
             {
-                auto gcs_token = object->get(gcs_token_str).extract<String>();
                 LOG_DEBUG(log, "Using GCS OAuth2 token for location {}", location);
                 return {std::make_shared<GCSCredentials>(gcs_token), ""};
             }
