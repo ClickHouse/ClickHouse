@@ -620,7 +620,7 @@ ENGINE = URL('https://example.com/data/');
 SELECT * FROM web_data.`daily.csv`;
 ```
 
-The database owns no table definitions. Each table is resolved from its URL when it is used, so its schema is inferred from the current data. Without a base URL, table names are full URLs, for example `web_data.`s3://bucket/data/events.parquet``. With a base URL, a table must stay under it: a full URL must have the same scheme and authority, and its path, like the path of a relative name, must be inside the directory of the base URL; a `..` segment is not allowed.
+The database owns no table definitions. Each table is resolved from its URL when it is used, so its schema is inferred from the current data. Without a base URL, table names are full URLs, for example `web_data.`s3://bucket/data/events.parquet``. With a base URL, a table must stay under it: a full URL must have the same scheme and authority, and its path, like the path of a relative name, must be inside the directory of the base URL; a `..` segment is not allowed. Redirects, if enabled with [`max_http_get_redirects`](/reference/settings/session-settings/max#max_http_get_redirects), are followed as for the `url` table function: their targets are chosen by the server at the base URL and are not confined to it.
 
 ## Access control {#access-control}
 
