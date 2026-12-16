@@ -82,8 +82,13 @@ The `changeable_in_readonly` constraint type allows users to change the setting
 within the `min`/`max` range even if the `readonly` setting is set to `1`.
 Without it, a setting cannot be changed with `readonly = 1`, with some exceptions.
 
-Since version 26.8, some settings can be changed with `readonly = 1` without this constraint.
-They include the settings that the HTTP interface takes from a request, such as the output format and the current database, and the query construction settings `select`, `filter`, `order`, `sort`, `limit`, `offset` and `page`.
+Since version 26.8, some settings can be changed with `readonly = 1` without this constraint, including:
+
+- the current database, `database`;
+- the format settings `default_format`, `format`, `input_format` and `output_format`, and `compression`;
+- the query construction settings `select`, `filter`, `order`, `sort`, `limit`, `offset` and `page`;
+- `implicit_table_at_top_level`.
+
 A `readonly` (`const`) constraint still forbids changing them.
 
 <Note>
