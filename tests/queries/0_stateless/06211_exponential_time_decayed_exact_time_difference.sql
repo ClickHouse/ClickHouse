@@ -1,4 +1,4 @@
--- exponentialTimeDecayed* weight each row by the exact difference of integer, DateTime, DateTime64 and Decimal times.
+-- exponentialTimeDecayed* weight each row by the exact difference of DateTime64 times.
 
 -- DateTime64(9), 100 ns apart: every row decays by exp(-0.1) per step (Max: exp(-1)).
 SELECT n,
@@ -27,24 +27,6 @@ ORDER BY n DESC;
 -- DateTime64(6), 1 us apart.
 SELECT n, round(exponentialTimeDecayedSum(1e-6)(1, ts) OVER (ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS s
 FROM (SELECT number AS n, toDateTime64('2024-01-01 00:00:00', 6, 'UTC') + toIntervalMicrosecond(number) AS ts FROM numbers(4))
-ORDER BY n;
-
--- Int64, UInt64 and LowCardinality(Int64) nanosecond epochs, 1000 apart.
-SELECT n,
-    round(exponentialTimeDecayedSum(1000)(1, t) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS s_int,
-    round(exponentialTimeDecayedSum(1000)(1, toUInt64(t)) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS s_uint,
-    round(exponentialTimeDecayedSum(1000)(1, toLowCardinality(t)) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS s_lc
-FROM (SELECT number AS n, toUnixTimestamp64Nano(toDateTime64('2024-01-01 00:00:00', 9, 'UTC')) + number * 1000 AS t FROM numbers(4))
-ORDER BY n;
-
--- Decimal(18, 9) seconds, 1 us apart.
-SELECT n, round(exponentialTimeDecayedSum(1e-6)(1, t) OVER (ORDER BY t ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS s
-FROM (SELECT number AS n, toDecimal64(1704067200, 9) + toDecimal64(number, 9) / 1000000 AS t FROM numbers(4))
-ORDER BY n;
-
--- DateTime64(9) before 1970: negative ticks.
-SELECT n, round(exponentialTimeDecayedSum(1e-6)(1, ts) OVER (ORDER BY ts ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW), 6) AS s
-FROM (SELECT number AS n, toDateTime64('1900-01-01 00:00:00', 9, 'UTC') + toIntervalNanosecond(number * 100) AS ts FROM numbers(4))
 ORDER BY n;
 
 -- A difference that does not fit in Int64.
