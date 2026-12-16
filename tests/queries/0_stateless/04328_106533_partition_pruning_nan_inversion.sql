@@ -13,14 +13,14 @@ INSERT INTO t_106533 VALUES (1), (-1);
 
 SELECT c0 FROM t_106533 GROUP BY c0
 HAVING NOT ((SUM(c0) > 0) OR (sqrt(c0) > 10))
-SETTINGS aggregate_functions_null_for_empty = 1;
+SETTINGS aggregate_functions_null_for_empty = 1, enable_optimize_predicate_expression = 0;
 
 SELECT c0 FROM t_106533 GROUP BY c0
 HAVING NOT (SUM(c0) > 0)
 INTERSECT DISTINCT
 SELECT c0 FROM t_106533 GROUP BY c0
 HAVING NOT (sqrt(c0) > 10)
-SETTINGS aggregate_functions_null_for_empty = 1;
+SETTINGS aggregate_functions_null_for_empty = 1, enable_optimize_predicate_expression = 0;
 
 -- Direct probe: the partition for c0 = -1 must NOT be pruned by `not(sqrt(c0) > 10)`.
 -- IEEE-754 says `not(NaN > 10) = not(false) = true`, so both rows pass.
@@ -54,9 +54,7 @@ DROP TABLE t_106533_float;
 
 DROP TABLE IF EXISTS t_106533_dec;
 
--- The implicit minmax index on `d` would render one more matching condition line.
-CREATE TABLE t_106533_dec (d Decimal(10, 2)) ENGINE = MergeTree() ORDER BY d PARTITION BY d
-SETTINGS add_minmax_index_for_numeric_columns = 0;
+CREATE TABLE t_106533_dec (d Decimal(10, 2)) ENGINE = MergeTree() ORDER BY d PARTITION BY d;
 INSERT INTO t_106533_dec VALUES (1.0), (10.0), (100.0);
 
 SELECT count() FROM t_106533_dec WHERE NOT (d > 5) SETTINGS optimize_use_projections = 0;
@@ -148,11 +146,9 @@ DROP TABLE t_106533_partlevel_finite;
 
 DROP TABLE IF EXISTS t_106533_sparse;
 
--- The implicit minmax index on `val` would render one more `Parts: 1/1` line.
 CREATE TABLE t_106533_sparse (id UInt64, val Float64)
 ENGINE = MergeTree PARTITION BY (val > 1e30) ORDER BY id
-SETTINGS ratio_of_defaults_for_sparse_serialization = 0.9, min_bytes_for_wide_part = 0,
-    add_minmax_index_for_numeric_columns = 0;
+SETTINGS ratio_of_defaults_for_sparse_serialization = 0.9, min_bytes_for_wide_part = 0;
 
 INSERT INTO t_106533_sparse SELECT number, 0. FROM numbers(1000);
 INSERT INTO t_106533_sparse VALUES (2000, 3.0), (2001, nan);

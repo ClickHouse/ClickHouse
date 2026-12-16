@@ -1,124 +1,40 @@
 #include <algorithm>
-#include <Common/UnorderedSetWithMemoryTracking.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
-#include <Common/ListWithMemoryTracking.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <Core/Block.h>
 #include <Core/Names.h>
 #include <Core/Settings.h>
-#include <Databases/enableAllExperimentalSettings.h>
 #include <Functions/FunctionsLogical.h>
-#include <Functions/FunctionsMiscellaneous.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Interpreters/ActionsDAG.h>
+#include <Interpreters/Cache/QueryConditionCache.h>
 #include <Interpreters/Context.h>
-#include <Interpreters/ExtractExpressionInfoVisitor.h>
-#include <Interpreters/PreparedSets.h>
-#include <Interpreters/misc.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
-#include <Processors/QueryPlan/Optimizations/Utils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
-#include <Processors/QueryPlan/ReadNothingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
-#include <Storages/MergeTree/IMergeTreeDataPart.h>
 #include <Storages/MergeTree/MergeTreeWhereOptimizer.h>
-#include <Storages/MergeTree/RPNBuilder.h>
-#include <Storages/Statistics/ConditionSelectivityEstimator.h>
 #include <Storages/StorageDummy.h>
 #include <Storages/StorageMerge.h>
-#include <Storages/ColumnsDescription.h>
+#include <Storages/VirtualColumnUtils.h>
 #include <Common/Exception.h>
-#include <Common/checkStackSize.h>
 
 namespace DB
 {
 namespace Setting
 {
     extern const SettingsBool allow_calculating_subcolumns_sizes_for_merge_tree_reading;
-    extern const SettingsBool allow_reorder_prewhere_conditions;
     extern const SettingsUInt64 automatic_parallel_replicas_mode;
     extern const SettingsBool enable_multiple_prewhere_read_steps;
     extern const SettingsBool optimize_move_to_prewhere;
     extern const SettingsBool optimize_move_to_prewhere_if_final;
     extern const SettingsBool optimize_prewhere_after_pushdown;
-    extern const SettingsBool use_statistics;
+    extern const SettingsBool use_query_condition_cache;
     extern const SettingsBool vector_search_with_rescoring;
 }
 
 namespace QueryPlanOptimizations
 {
-
-/// The only input `node` reads, or an empty string if it reads none or several.
-static String getSingleInputName(const ActionsDAG::Node & node)
-{
-    String name;
-    UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> visited;
-    ActionsDAG::NodeRawConstPtrs stack{&node};
-    while (!stack.empty())
-    {
-        const auto * current = stack.back();
-        stack.pop_back();
-        if (!visited.insert(current).second)
-            continue;
-        if (current->type == ActionsDAG::ActionType::INPUT)
-        {
-            if (!name.empty() && name != current->result_name)
-                return {};
-            name = current->result_name;
-        }
-        stack.insert(stack.end(), current->children.begin(), current->children.end());
-    }
-    return name;
-}
-
-/// The columns whose statistics the estimates of `predicate` and of its parts can read.
-static NameSet getColumnsUsedByEstimate(const StorageMetadataPtr & metadata, const ActionsDAG::Node & predicate, const ContextPtr & context)
-{
-    using RPNElement = ConditionSelectivityEstimator::RPNElement;
-
-    /// `finalize` reads the statistics of the columns of the atoms, and `IN` those of its left-hand column only if its set
-    /// is built. The set is not read here.
-    const ConditionSelectivityEstimator estimator(context);
-    NameSet columns;
-    auto extract_atom = [&](const RPNBuilderTreeNode & node, RPNElement & out)
-    {
-        if (auto func = node.toFunctionNodeOrNull(); func && func->getArgumentsSize() == 2
-            && functionIsInOperator(func->getFunctionName()) && ConditionSelectivityEstimator::atom_map.contains(func->getFunctionName()))
-        {
-            const auto rhs = func->getArgumentAt(1);
-            const auto future_set = rhs.isConstant() ? rhs.tryGetPreparedSet() : nullptr;
-            const auto lhs_name = func->getArgumentAt(0).getColumnName();
-            if (future_set && future_set->get() && (!metadata || metadata->getColumns().tryGet(lhs_name)))
-                columns.insert(lhs_name);
-            return false;
-        }
-
-        /// A comparison of an expression of one column with a constant can be decided by the bounds of that column.
-        if (auto func = node.toFunctionNodeOrNull(); func && func->getArgumentsSize() == 2
-            && ConditionSelectivityEstimator::atom_map.contains(func->getFunctionName())
-            && (func->getArgumentAt(0).isConstant() || func->getArgumentAt(1).isConstant()))
-        {
-            if (auto name = getSingleInputName(*node.getDAGNode()); !name.empty())
-                columns.insert(std::move(name));
-        }
-        return estimator.extractAtomFromTree(metadata, node, out);
-    };
-
-    const auto rpn = RPNBuilder<RPNElement>(RPNBuilderTreeNode(&predicate, context), extract_atom).extractRPN();
-    for (const auto & element : rpn)
-    {
-        for (const auto & [column, _] : element.column_ranges)
-            columns.insert(column);
-        for (const auto & [column, _] : element.column_not_ranges)
-            columns.insert(column);
-        columns.insert(element.null_check_columns.begin(), element.null_check_columns.end());
-        columns.insert(element.not_null_check_columns.begin(), element.not_null_check_columns.end());
-    }
-    return columns;
-}
 
 static void removeFromOutput(ActionsDAG & dag, const std::string name)
 {
@@ -179,8 +95,8 @@ ActionsDAG splitAndFillPrewhereInfo(
     bool remove_prewhere_column,
     ActionsDAG filter_expression,
     const String & filter_column_name,
-    const UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes,
-    const ListWithMemoryTracking<const ActionsDAG::Node *> & prewhere_nodes_list)
+    const std::unordered_set<const ActionsDAG::Node *> & prewhere_nodes,
+    const std::list<const ActionsDAG::Node *> & prewhere_nodes_list)
 {
     prewhere_info->need_filter = true;
     prewhere_info->remove_prewhere_column = remove_prewhere_column;
@@ -210,7 +126,7 @@ ActionsDAG splitAndFillPrewhereInfo(
     ///
     /// So, here we restore removed inputs for PREWHERE actions
     {
-        UnorderedSetWithMemoryTracking<const ActionsDAG::Node *> first_outputs(
+        std::unordered_set<const ActionsDAG::Node *> first_outputs(
             split_result.first.getOutputs().begin(), split_result.first.getOutputs().end());
         for (const auto * input : split_result.first.getInputs())
         {
@@ -258,132 +174,65 @@ ActionsDAG splitAndFillPrewhereInfo(
     return std::move(split_result.second);
 }
 
-/// An expensive function like `aiFilter` is stateful only to count its calls, so it may run on the rows that passed PREWHERE.
-/// A lambda is stateful if any function in its body is, and expensive if any is, so it can be both while none of its functions is.
-static bool isRowDependentFunction(const IFunctionBase & function)
+/// Hash of `node` that does not depend on the names the node reads through.
+static std::optional<UInt64> getNormalizedHash(const ActionsDAG::Node * node)
 {
-    if (!function.isStateful())
-        return false;
-    if (!function.isExpensive())
-        return true;
-    if (const auto * expression = typeid_cast<const FunctionExpression *>(&function))
-        return hasRowDependentFunctions(expression->getAcionsDAG());
-    if (const auto * capture = typeid_cast<const FunctionCapture *>(&function))
-        return hasRowDependentFunctions(capture->getAcionsDAG());
-    return false;
+    auto dag = ActionsDAG::cloneSubDAG({node}, /*remove_aliases=*/ true);
+    for (const auto & dag_node : dag.getNodes())
+        if (dag_node.type == ActionsDAG::ActionType::ARRAY_JOIN || dag_node.type == ActionsDAG::ActionType::PLACEHOLDER)
+            return {};
+
+    auto normalized = ActionsDAG::buildFilterActionsDAG(dag.getOutputs(), {});
+    if (!normalized || normalized->getOutputs().size() != 1)
+        return {};
+    return normalized->getOutputs()[0]->getHash();
 }
 
-bool hasRowDependentFunctions(const ActionsDAG & dag)
+static void setQueryConditionCacheAttribution(
+    PrewhereInfo & prewhere_info, const ReadFromMergeTree & read_from_merge_tree_step, const Settings & settings)
 {
-    return std::ranges::any_of(dag.getNodes(), [](const ActionsDAG::Node & node)
+    if (!settings[Setting::use_query_condition_cache] || read_from_merge_tree_step.isSelectedForTopKFilterOptimization()
+        || read_from_merge_tree_step.getVectorSearchParameters().has_value())
+        return;
+
+    const auto & query_info = read_from_merge_tree_step.getQueryInfo();
+    const auto & filter_actions_dag = query_info.filter_actions_dag;
+    if (!filter_actions_dag || query_info.isFinal()
+        || ReadFromMergeTree::filterDependsOnNonDeterministicVirtuals(read_from_merge_tree_step.getStorageMetadata()->virtuals, query_info))
+        return;
+
+    const auto & outputs = filter_actions_dag->getOutputs();
+    if (outputs.size() != 1 || !VirtualColumnUtils::isDeterministic(outputs.front()))
+        return;
+
+    const auto & condition_root = prewhere_info.prewhere_actions.findInOutputs(prewhere_info.prewhere_column_name);
+    if (condition_root.type != ActionsDAG::ActionType::FUNCTION || condition_root.function_base->getName() != "and")
+        return;
+
+    std::unordered_set<UInt64> filter_atom_hashes;
+    for (const auto * atom : ActionsDAG::extractConjunctionAtoms(outputs.front()))
+        if (auto hash = getNormalizedHash(atom))
+            filter_atom_hashes.insert(*hash);
+
+    std::vector<UInt64> conjunct_hashes;
+    for (const auto * conjunct : condition_root.children)
     {
-        return !allNodeFunctions(node, [](const IFunctionBase & function) { return !isRowDependentFunction(function); });
-    });
-}
+        if (!VirtualColumnUtils::isDeterministic(conjunct))
+            break;
+        auto hash = getNormalizedHash(conjunct);
+        if (!hash || !filter_atom_hashes.contains(*hash))
+            break;
+        conjunct_hashes.push_back(conjunct->getHash());
+    }
 
-/// The reader fills the default of a column that is missing in a part, or NULL in it, after PREWHERE, on the rows that passed it.
-static bool hasStatefulDefaultOfMissingColumn(
-    const String & column_name,
-    const ColumnsDescription & columns,
-    const RangesInDataParts & parts,
-    const MergeTreeData::MutationsSnapshotPtr & mutations_snapshot,
-    const ContextPtr & context,
-    ContextMutablePtr & defaults_context,
-    NameSet & visited_columns)
-{
-    checkStackSize();
+    if (conjunct_hashes.empty() || conjunct_hashes.size() == condition_root.children.size())
+        return;
 
-    auto column = columns.tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, column_name);
-    String name_in_storage = column ? column->getNameInStorage() : column_name;
-    if (!visited_columns.insert(name_in_storage).second)
-        return false;
-
-    auto column_default = columns.getDefault(name_in_storage);
-    if (!column_default || !column_default->expression)
-        return false;
-
-    auto current_column = columns.tryGetPhysical(name_in_storage);
-
-    /// Like the reader, find the column in the part, following pending renames and drops.
-    auto is_read_without_default = [&](const auto & part)
-    {
-        String name_in_part = name_in_storage;
-        if (mutations_snapshot)
-        {
-            /// Only renames and drops matter here, and data mutations may throw if they cannot be applied on fly.
-            MutationCommands metadata_commands;
-            for (const auto & command : mutations_snapshot->getOnFlyMutationCommandsForPart(part.data_part))
-                if (AlterConversions::isSupportedMetadataMutation(command.type))
-                    metadata_commands.push_back(command);
-
-            AlterConversions conversions(metadata_commands, PatchPartsForReader{}, context);
-            if (conversions.isColumnRenamed(name_in_storage))
-                name_in_part = conversions.getColumnOldName(name_in_storage);
-            if (conversions.isColumnDropped(name_in_part) || conversions.isColumnDropped(name_in_storage))
-                return false;
-        }
-
-        auto column_in_part = part.data_part->getColumnsDescription().tryGetPhysical(name_in_part);
-        if (!column_in_part)
-            return false;
-
-        /// Reading a Nullable column as a non-Nullable one replaces NULLs with the default.
-        return !current_column || !isNullableOrLowCardinalityNullable(column_in_part->type)
-            || isNullableOrLowCardinalityNullable(current_column->type);
+    prewhere_info.query_condition_cache_attribution = PrewhereInfo::QueryConditionCacheAttribution{
+        .key = queryConditionCacheHash(outputs.front()->getHash(), queryConditionCacheSettingsSalt(settings)),
+        .condition = filter_actions_dag->getNames()[0],
+        .conjunct_hashes = std::move(conjunct_hashes),
     };
-    if (std::ranges::all_of(parts, is_read_without_default))
-        return false;
-
-    /// Like the reader, check the default with all experimental settings on, since they may be disabled in the current context.
-    if (!defaults_context)
-    {
-        defaults_context = Context::createCopy(context);
-        enableAllExperimentalSettings(defaults_context);
-    }
-
-    /// Building a function of the default may throw, e.g. if the user has no privilege for it. The part may still be
-    /// skipped by the primary key or a skip index, so keep the filter in WHERE and let the reader decide.
-    TablesWithColumns tables;
-    ExpressionInfoVisitor::Data expression_info{WithContext{defaults_context}, tables};
-    try
-    {
-        ExpressionInfoVisitor(expression_info).visit(column_default->expression);
-    }
-    catch (const Exception &)
-    {
-        return true;
-    }
-    if (expression_info.is_stateful_function)
-        return true;
-
-    IdentifierNameSet identifiers;
-    column_default->expression->collectIdentifierNames(identifiers);
-    for (const auto & identifier : identifiers)
-        if (hasStatefulDefaultOfMissingColumn(identifier, columns, parts, mutations_snapshot, context, defaults_context, visited_columns))
-            return true;
-
-    return false;
-}
-
-bool hasStatefulDefaultOfMissingColumns(const ReadFromMergeTree & reading, const RangesInDataParts & parts, const Names & columns)
-{
-    const auto & columns_description = reading.getStorageSnapshot()->metadata->getColumns();
-    ContextMutablePtr defaults_context;
-    NameSet visited_columns;
-    return std::ranges::any_of(columns, [&](const String & column)
-    {
-        return hasStatefulDefaultOfMissingColumn(
-            column, columns_description, parts, reading.getMutationsSnapshot(), reading.getContext(), defaults_context,
-            visited_columns);
-    });
-}
-
-bool hasRowDependentFilters(const SourceStepWithFilterBase & read)
-{
-    const auto & row_level_filter = read.getRowLevelFilter();
-    const auto & prewhere_info = read.getPrewhereInfo();
-    return (row_level_filter && hasRowDependentFunctions(row_level_filter->actions))
-        || (prewhere_info && hasRowDependentFunctions(prewhere_info->prewhere_actions));
 }
 
 void optimizePrewhere(
@@ -438,44 +287,12 @@ void optimizePrewhere(
     if (is_final && read_from_merge_tree_step && read_from_merge_tree_step->isPrewhereDeferredAfterFinal())
         return;
 
-    /// A stateful function in the filter expression would be calculated only on the rows that passed PREWHERE.
-    if (hasRowDependentFunctions(filter_step->getExpression()))
-        return;
-
     const auto & queried_columns = source_step_with_filter->requiredSourceColumns();
 
     /// Statistics are only used to reorder conditions, so skip if there is just one.
     const auto & filter_root_node = filter_step->getExpression().findInOutputs(filter_step->getFilterColumnName());
     const bool has_multiple_conditions = filter_root_node.type == ActionsDAG::ActionType::FUNCTION
         && filter_root_node.function_base && filter_root_node.function_base->getName() == "and";
-
-    /// The statistics of a NULL map are those of its parent column.
-    const auto & table_columns = storage_snapshot->metadata->getColumns();
-    auto declares_statistics = [&](const String & column)
-    {
-        const auto * description = table_columns.tryGet(column);
-        if (!description && column.ends_with(".null"))
-            description = table_columns.tryGet(column.substr(0, column.size() - std::string_view(".null").size()));
-        return description && !description->statistics.empty();
-    };
-
-    Names statistics_columns;
-    if (has_multiple_conditions && read_from_merge_tree_step && settings[Setting::use_statistics]
-        && settings[Setting::allow_reorder_prewhere_conditions] && read_from_merge_tree_step->getStorageMetadata()->hasStatistics())
-    {
-        const auto columns = getColumnsUsedByEstimate(storage_snapshot->metadata, filter_root_node, context);
-        /// Only a read column or the parent of a read NULL map: an expression named like a column is not that column.
-        const NameSet read_columns(queried_columns.begin(), queried_columns.end());
-        for (const auto & column : columns)
-            if (read_columns.contains(column) || read_columns.contains(column + ".null"))
-                statistics_columns.push_back(column);
-
-        /// The estimator exists only with statistics, and its default estimates order the conditions that read none.
-        /// So if the parts have no statistics of these columns, the statistics of the read columns are requested:
-        /// here if none of them declares statistics, below if the parts have none of them.
-        if (std::ranges::none_of(statistics_columns, declares_statistics))
-            statistics_columns = queried_columns;
-    }
 
     /// A read analyzed by indexes sizes the conditions over the parts left. A read of the probe plan of automatic parallel
     /// replicas has no index analysis of its own: sized over whole parts, its conditions could come out unlike those of
@@ -489,15 +306,8 @@ void optimizePrewhere(
             single_node_sizing = single_node_read->getPrewhereSizing();
     ReadFromMergeTree::PartsForPrewhere prewhere_parts;
     if (use_pruned_parts)
-        prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(statistics_columns.empty() ? nullptr : &statistics_columns);
-
-    /// Only the parts left after pruning are read, and building the default of a part that is not read may need privileges.
-    if (read_from_merge_tree_step
-        && hasStatefulDefaultOfMissingColumns(
-            *read_from_merge_tree_step, use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(), queried_columns))
-        return;
-
-    UnorderedMapWithMemoryTracking<std::string, UInt64> column_compressed_sizes;
+        prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(has_multiple_conditions ? &queried_columns : nullptr);
+    std::unordered_map<std::string, UInt64> column_compressed_sizes;
     if (single_node_sizing)
     {
         column_compressed_sizes = single_node_sizing->column_compressed_sizes;
@@ -527,34 +337,12 @@ void optimizePrewhere(
     {
         selectivity_estimator = single_node_sizing->selectivity_estimator;
     }
-    else if (has_multiple_conditions && read_from_merge_tree_step && !statistics_columns.empty())
+    else if (has_multiple_conditions && read_from_merge_tree_step)
     {
-        auto get_estimator = [&](const Names & columns) -> ConditionSelectivityEstimatorPtr
-        {
-            if (!use_pruned_parts)
-                return read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(columns, &filter_root_node);
-            if (prewhere_parts.use_statistics)
-                return read_from_merge_tree_step->getConditionSelectivityEstimator(columns, prewhere_parts.parts);
-            return nullptr;
-        };
-        selectivity_estimator = get_estimator(statistics_columns);
-
-        /// A read too small to load the statistics of these columns is too small for the read columns as well.
-        if (!selectivity_estimator && (!use_pruned_parts || prewhere_parts.use_statistics))
-        {
-            NameSet other_columns(queried_columns.begin(), queried_columns.end());
-            for (const auto & column : statistics_columns)
-                other_columns.erase(column);
-
-            /// A part can have statistics the table does not declare, e.g. one attached from another table.
-            if (std::ranges::any_of(use_pruned_parts ? prewhere_parts.parts : read_from_merge_tree_step->getParts(),
-                    [&](const RangesInDataPart & part) { return part.data_part->mayHaveStatistics(other_columns); }))
-            {
-                if (use_pruned_parts)
-                    prewhere_parts = read_from_merge_tree_step->getPartsForPrewhere(&queried_columns);
-                selectivity_estimator = get_estimator(queried_columns);
-            }
-        }
+        if (!use_pruned_parts)
+            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimatorForPrewhere(queried_columns, &filter_root_node);
+        else if (prewhere_parts.use_statistics)
+            selectivity_estimator = read_from_merge_tree_step->getConditionSelectivityEstimator(queried_columns, prewhere_parts.parts);
     }
 
     /// Only the probe plan of automatic parallel replicas reads it.
@@ -597,8 +385,7 @@ void optimizePrewhere(
         source_step_with_filter->getContext(),
         is_final,
         columns_read_before_filter,
-        top_k_filter_column,
-        existing_prewhere_info ? &existing_prewhere_info->prewhere_actions : nullptr);
+        top_k_filter_column);
 
     if (optimize_result.prewhere_nodes.empty())
         return;
@@ -612,6 +399,9 @@ void optimizePrewhere(
         filter_step->getFilterColumnName(),
         optimize_result.prewhere_nodes,
         optimize_result.prewhere_nodes_list);
+
+    if (!existing_prewhere_info && read_from_merge_tree_step)
+        setQueryConditionCacheAttribution(*prewhere_info, *read_from_merge_tree_step, settings);
 
     if (existing_prewhere_info)
     {
@@ -662,13 +452,11 @@ void optimizePrewhere(
     QueryPlanStepPtr new_step;
     if (!optimize_result.fully_moved_to_prewhere)
     {
-        auto new_filter_step = std::make_unique<FilterStep>(
+        new_step = std::make_unique<FilterStep>(
             source_step_with_filter->getOutputHeader(),
             std::move(remaining_expr),
             filter_step->getFilterColumnName(),
             filter_step->removesFilterColumn());
-        new_filter_step->setOptimizeConstantColumnsAfterFilter(filter_step->getOptimizeConstantColumnsAfterFilter());
-        new_step = std::move(new_filter_step);
     }
     else
     {
@@ -693,55 +481,6 @@ void optimizePrewhere(
         *parent_node.step->getInputHeaders()[0],
         "after removing unused columns in optimizePrewhere");
 #endif
-}
-
-bool tryMoveFilterToPrewhere(QueryPlan::Node & node, QueryPlan::Nodes & nodes)
-{
-    /// Of the filters only the `WHERE` of the query of a view is merged. A row policy or an additional filter must see the rows first.
-    auto is_child_where = [&] { return node.children.size() == 1 && node.children.front()->step->getStepDescription() == "WHERE"; };
-    while (tryMergeExpressions(&node, nodes, {}) || (is_child_where() && tryMergeFilters(&node, nodes, {})))
-    {
-    }
-
-    if (node.children.size() != 1)
-        return false;
-
-    /// A table without data is not read at all.
-    const auto & child_step = node.children.front()->step;
-    if (typeid_cast<const ReadNothingStep *>(child_step.get()))
-        return true;
-
-    auto * source = dynamic_cast<SourceStepWithFilter *>(child_step.get());
-    if (!source || source->getPrewhereInfo() || source->isQueryWithFinal())
-        return false;
-
-    const auto & storage_snapshot = source->getStorageSnapshot();
-    const auto & storage = storage_snapshot->storage;
-    if (!storage.canMoveConditionsToPrewhere())
-        return false;
-
-    /// A function that depends on other rows, like `rowNumberInAllBlocks`, would see only the rows that pass the filter.
-    auto & filter_step = typeid_cast<FilterStep &>(*node.step);
-    auto & dag = filter_step.getExpression();
-    if (dag.hasArrayJoin() || isSensitiveToEvaluationCount(dag))
-        return false;
-
-    const auto & condition = dag.findInOutputs(filter_step.getFilterColumnName());
-    if (const auto supported_columns = storage.supportedPrewhereColumns())
-        for (const auto * input : ActionsDAG::cloneSubDAG({&condition}, false).getInputs())
-            if (!prewhereSupportedColumnsContain(*supported_columns,
-                    storage.supportedPrewhereColumnsIncludeSubcolumns(), storage_snapshot->metadata->getColumns(), input->result_name))
-                return false;
-
-    auto prewhere_info = std::make_shared<PrewhereInfo>();
-    auto remaining_expression = splitAndFillPrewhereInfo(
-        prewhere_info, filter_step.removesFilterColumn(), std::move(dag), filter_step.getFilterColumnName(), {&condition}, {&condition});
-    source->updatePrewhereInfo(prewhere_info);
-
-    auto expression_step = std::make_unique<ExpressionStep>(source->getOutputHeader(), std::move(remaining_expression));
-    expression_step->setStepDescription(filter_step);
-    node.step = std::move(expression_step);
-    return true;
 }
 
 }
