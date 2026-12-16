@@ -4135,8 +4135,10 @@ private:
             /// For packed part we need to recalculate all indices because they are stored inside packed parts format
             /// For compact parts we need to recalculate indices because rewrite of compact part may produce a little bit different data part
             /// with different number of marks.
+            /// This includes a partial index kept unreadable by a rename-only mutation (its marker is for another
+            /// condition, so `hasSecondaryIndex` refuses it): its files cannot be hardlinked into such a part either.
             bool need_recalculate = ctx->materialized_indices.contains(idx.name)
-                || (!is_full_wide_part && ctx->source_part->hasSecondaryIndex(idx.name, ctx->metadata_snapshot))
+                || (!is_full_wide_part && (index_present_on_disk || ctx->source_part->hasSecondaryIndex(idx.name, ctx->metadata_snapshot)))
                 || ctx->source_part->isSkipIndexInPackedArchive(*index_ptr)
                 || index_checksums_missing
                 || index_refused;
