@@ -703,7 +703,7 @@ uintptr_t EngineIterator::getNextImpl(EngineIteratorData & iterator_data, const 
                     if (!column_node->result_type->equals(*literal_node->result_type))
                     {
                         auto column_name = column_node->result_type->getName();
-                        auto column_type = std::make_shared<DB::DataTypeString>();
+                        auto column_type = DB::make_intrusive<DB::DataTypeString>();
                         auto column = assert_cast<const DB::ColumnConst &>(*column_type->createColumnConst(0, column_name)).getPtr();
 
                         /// TODO: get rid of const_cast.

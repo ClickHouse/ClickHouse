@@ -226,7 +226,7 @@ public:
         , denom_scale(denom_scale_)
     {}
 
-    [[nodiscard]] DataTypePtr createResultType() const { return std::make_shared<DataTypeNumber<Float64>>(); }
+    [[nodiscard]] DataTypePtr createResultType() const { return make_intrusive<DataTypeNumber<Float64>>(); }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
@@ -611,9 +611,9 @@ public:
 #endif
 
 private:
-    void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc) const
+    static void NO_SANITIZE_UNDEFINED increment(AggregateDataPtr __restrict place, Numerator inc)
     {
-        this->data(place).numerator += inc;
+        AggregateFunctionAvg::data(place).numerator += inc;
     }
 };
 }
