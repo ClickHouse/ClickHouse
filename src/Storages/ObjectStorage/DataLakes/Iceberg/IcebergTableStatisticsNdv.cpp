@@ -50,20 +50,19 @@ struct IcebergColumnSketches::ColumnSketch
 IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields)
     : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
 {
+    std::unordered_map<String, Int32> field_name_to_id;
+    for (unsigned i = 0; i < schema_fields->size(); ++i)
+    {
+        const auto field = schema_fields->getObject(i);
+        field_name_to_id.emplace(field->getValue<String>(Iceberg::f_name), field->getValue<Int32>(Iceberg::f_id));
+    }
     for (size_t position = 0; position < header.columns(); ++position)
     {
         const auto & column = header.getByPosition(position);
         if (!PuffinColumnThetaSketch::isSupportedType(column.type))
             continue;
-        for (unsigned i = 0; i < schema_fields->size(); ++i)
-        {
-            const auto field = schema_fields->getObject(i);
-            if (field->getValue<String>(Iceberg::f_name) == column.name)
-            {
-                sketches.push_back({position, field->getValue<Int32>(Iceberg::f_id), PuffinColumnThetaSketch(column.type)});
-                break;
-            }
-        }
+        if (const auto it = field_name_to_id.find(column.name); it != field_name_to_id.end())
+            sketches.push_back({position, it->second, PuffinColumnThetaSketch(column.type)});
     }
 }
 
