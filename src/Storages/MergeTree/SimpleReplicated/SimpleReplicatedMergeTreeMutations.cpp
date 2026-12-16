@@ -67,6 +67,7 @@ namespace ErrorCodes
     extern const int ABORTED;
     extern const int BAD_ARGUMENTS;
     extern const int CANNOT_ASSIGN_ALTER;
+    extern const int NO_ZOOKEEPER;
     extern const int SUPPORT_IS_DISABLED;
     extern const int TIMEOUT_EXCEEDED;
     extern const int UNFINISHED;
@@ -498,7 +499,8 @@ Int64 StorageSimpleReplicatedMergeTree::createMutation(const MutationCommands & 
 
     LOG_INFO(log, "Created the mutation {}: {}", MutationEntry::znodeName(version), commands.toString(false));
 
-    loadCreatedMutation(getZooKeeper(), version);
+    /// The session can be lost after the transaction: the error is reported by `loadCreatedMutation`.
+    loadCreatedMutation(tryGetZooKeeper(), version);
     return version;
 }
 
@@ -528,9 +530,20 @@ void StorageSimpleReplicatedMergeTree::loadCreatedMutation(const zkutil::ZooKeep
     /// The mutation is not added to the mutations in memory directly. They are changed only by the lists of mutations from Keeper,
     /// which are applied one after another. Otherwise a list that was requested before the mutation was created could be applied
     /// after the mutation is added, and the mutation would look like it was removed (killed).
+    try
     {
+        if (!zookeeper)
+            throw Exception(ErrorCodes::NO_ZOOKEEPER, "Cannot get ZooKeeper");
         std::lock_guard sync_lock(sync_mutex);
         syncMutationsWithKeeper(zookeeper);
+    }
+    catch (Exception & e)
+    {
+        /// The mutation is already committed to Keeper, and the replicas will apply it. A mutation has no deduplication,
+        /// so the error must not look like the query has failed: if it is run again, the mutation is applied twice.
+        e.addMessage("The mutation {} is created in Keeper and it will be applied, do not run the query again, "
+            "see the `system.mutations` table", MutationEntry::znodeName(version));
+        throw;
     }
 
     {
