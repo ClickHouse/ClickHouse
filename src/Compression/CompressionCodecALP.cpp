@@ -13,7 +13,6 @@
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
 #include <Common/TargetSpecific.h>
-#include <Common/UnorderedMapWithMemoryTracking.h>
 
 #include <algorithm>
 #include <array>
@@ -427,6 +426,8 @@ private:
     {
         UInt8 exponent;
         UInt8 fraction;
+
+        bool operator==(const EncodingParams &) const = default;
     };
 
     struct BlockState
@@ -444,7 +445,8 @@ private:
         UInt32 exceptions_count;
     };
 
-    VectorWithMemoryTracking<EncodingParams> param_candidates;
+    std::array<EncodingParams, ALP_PARAMS_ESTIMATION_CANDIDATES> param_candidates;
+    UInt32 param_candidate_count = 0;
     /// `BlockState` contains tens of KiB of buffers (`encoded_floats`, `exception_indices`) that
     /// are overwritten by `encodeBlockToState` before being read. Default-initialization here would
     /// zero them on every chunk on the compression hot path; skip it deliberately.
@@ -567,8 +569,8 @@ private:
 
     EncodingParams selectBlockParams(const char * source, const UInt32 float_count)
     {
-        chassert(param_candidates.size() > 0);
-        if (param_candidates.size() == 1)
+        chassert(param_candidate_count > 0);
+        if (param_candidate_count == 1)
             return param_candidates[0];
 
         /// Sample up to ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS values from the block for local parameter estimation.
@@ -584,8 +586,9 @@ private:
         size_t best_size = std::numeric_limits<size_t>::max();
         bool is_prev_worse = false;
 
-        for (const auto & params : param_candidates)
+        for (UInt32 i = 0; i < param_candidate_count; ++i)
         {
+            const EncodingParams params = param_candidates[i];
             const size_t estimated_size = estimateEncodedSize(sample, sample_count, sample_max_magnitude, params);
             if (estimated_size < best_size)
             {
@@ -613,7 +616,9 @@ private:
             EncodingParams params;
             UInt32 occurred_times;
         };
-        UnorderedMapWithMemoryTracking<UInt16, Estimation> estimations_map;
+        /// At most one per sample
+        std::array<Estimation, ALP_PARAMS_ESTIMATION_SAMPLES> estimations{};
+        UInt32 estimation_count = 0;
 
         /// Take ALP_PARAMS_ESTIMATION_SAMPLES samples from the entire column for global parameter estimation.
         /// Evenly select sample positions across the column.
@@ -666,22 +671,19 @@ private:
             /// Scale partial tail samples s.t. comparison against RD_SIZE_THRESHOLD_LIMIT below does not favour STD because the sample was short.
             best_size = std::min(best_size, sample_best_size * ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS / sample_float_count);
 
-            const UInt16 key = static_cast<UInt16>((best_estimation.params.exponent << 8) | best_estimation.params.fraction);
-            auto it = estimations_map.find(key);
-            if (it != estimations_map.end())
-                ++(it->second.occurred_times);
+            const auto estimations_end = estimations.begin() + estimation_count;
+            const auto it = std::find_if(
+                estimations.begin(), estimations_end, [&](const Estimation & e) { return e.params == best_estimation.params; });
+            if (it != estimations_end)
+                ++it->occurred_times;
             else
-                estimations_map[key] = best_estimation;
+                estimations[estimation_count++] = best_estimation;
         }
 
         if (is_auto_mode && best_size > ALPFloatTraits<T>::RD_SIZE_THRESHOLD_LIMIT)
             return false;
 
         /// Sort estimations by occurred times desc, exponent asc, fraction asc
-        std::array<Estimation, ALP_PARAMS_ESTIMATION_SAMPLES> estimations{};
-        UInt32 estimation_count = 0;
-        for (const auto & [_, estimation] : estimations_map)
-            estimations[estimation_count++] = estimation;
         std::sort(
             estimations.begin(),
             estimations.begin() + estimation_count,
@@ -697,10 +699,9 @@ private:
             });
 
         /// Keep top ALP_PARAMS_ESTIMATION_CANDIDATES candidates
-        param_candidates.clear();
-        estimation_count = std::min(estimation_count, ALP_PARAMS_ESTIMATION_CANDIDATES);
-        for (UInt32 i = 0; i < estimation_count; ++i)
-            param_candidates.push_back(estimations[i].params);
+        param_candidate_count = std::min(estimation_count, ALP_PARAMS_ESTIMATION_CANDIDATES);
+        for (UInt32 i = 0; i < param_candidate_count; ++i)
+            param_candidates[i] = estimations[i].params;
 
         return true;
     }
@@ -988,8 +989,7 @@ private:
         }
     }
 
-    static void
-    decodeValues(const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest)
+    static void decodeValues(const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest)
     {
         for (size_t i = 0; i < float_count; ++i, dest += sizeof(T))
             unalignedStoreLittleEndian<T>(dest, ALPFloatUtils::decodeValue<T>(encoded[i], exponent, fraction));
