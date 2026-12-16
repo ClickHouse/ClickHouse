@@ -78,7 +78,16 @@ public:
         {
             auto * array_join_node = parent->as<ArrayJoinNode>();
             if (array_join_node && child.get() == array_join_node->getJoinExpressionsNode().get())
+            {
+                /// a definition can read columns of an earlier ARRAY JOIN
+                for (auto & expression : array_join_node->getJoinExpressions().getNodes())
+                {
+                    auto * column_node = expression->as<ColumnNode>();
+                    if (column_node && column_node->hasExpression())
+                        visit(column_node->getExpression());
+                }
                 return false;
+            }
         }
 
         /// If the parent is tupleElement whose first argument is a column from a tracked
