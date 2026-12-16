@@ -959,7 +959,9 @@ bool ContextAccess::checkAccessImplHelper(QueryPrivilegesInfo & privileges_info,
         const AccessFlags table_and_dictionary_ddl = table_ddl | dictionary_ddl;
         const AccessFlags table_and_dictionary_and_function_ddl = table_ddl | dictionary_ddl | function_ddl;
         const AccessFlags write_table_access = AccessType::INSERT | AccessType::OPTIMIZE;
-        const AccessFlags write_dcl_access = AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_ACCESS;
+        /// `IMPERSONATE` is not a part of `ACCESS MANAGEMENT`, and it is not for `readonly` as well:
+        /// a query that is executed as another user gets the settings of that user.
+        const AccessFlags write_dcl_access = (AccessType::ACCESS_MANAGEMENT - AccessType::SHOW_ACCESS) | AccessType::IMPERSONATE;
         /// A temporary table with an engine other than `Memory`, without the child `CREATE_TEMPORARY_TABLE` that `readonly = 2` allows.
         const AccessFlags arbitrary_temporary_table = AccessType::CREATE_ARBITRARY_TEMPORARY_TABLE - AccessType::CREATE_TEMPORARY_TABLE;
 
