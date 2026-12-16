@@ -1,6 +1,7 @@
 #pragma once
 #include <Interpreters/HashJoin/HashJoin.h>
 #include <Common/ColumnsHashing.h>
+#include <Common/ColumnsHashing/Hash128ManyRows.h>
 #include <Common/HashTable/Prefetching.h>
 #include <Common/SipHash.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -198,12 +199,13 @@ struct LowCardinalityKeyGetterForJoin
 /// `getKeyHolder` builds the key of a row, or reads keys built ahead:
 /// - after `buildAllKeys` or `usePrebuiltKeys`, the keys of the rows that the slot scatter of a parallel build routed.
 ///   The scatter calls `buildAllKeys`, and the slot inserts pass the keys it built to `usePrebuiltKeys`;
-/// - after `prepareRows` or `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read
-///   goes past the built ones. The build insert prepares its rows with `prepareRows`. Each key search of the probe
-///   prepares a range with `prepareRange` or a row list with `prepareAscendingRows`, so that each key is built once for
-///   both the prefetch and the lookup. A search that is likely to stop early at `max_joined_block_rows` starts with
-///   chunks of 8 rows that double up to 256, so that it pays only for the chunks it reached. `prepareAscendingRows`
-///   builds the keys of all the listed rows at once.
+/// - after `prepareRange`, the keys of a continuous range of rows, built 256 rows at a time when a read goes past the
+///   built ones. Each insert of the build and each key search of the probe prepares its rows before it creates its
+///   prefetcher, so each key is built once for both the prefetch and the lookup: a range with `prepareRange`, a row list
+///   with `prepareAscendingRows`. A search that is likely to stop early at `max_joined_block_rows` starts with chunks of
+///   8 rows that double up to 256, so that it pays only for the chunks it reached. `prepareAscendingRows` builds the keys
+///   of all the listed rows at once.
+/// The caller must not read the key of a row that the skip bytes mark, not even to prefetch it.
 template <typename Derived>
 struct PreparedJoinKeys
 {
@@ -216,13 +218,14 @@ struct PreparedJoinKeys
     /// `ready_keys` is empty, each key is built where it is read.
     size_t ready_begin = 0;
     std::span<const UInt128> ready_keys;
-    /// After `prepareRows`: the buffer that `ready_keys` views, the end of the rows to prepare, the rows of the next chunk,
-    /// and the skip bytes.
+    /// After `prepareRange` or `prepareAscendingRows`: the buffer that `ready_keys` views, the end of the rows to prepare,
+    /// the rows of the next chunk (`prepareRange` only), and the skip bytes.
     PaddedPODArray<UInt128> prepared_keys;
     size_t prepare_end = 0;
     size_t next_chunk_rows = max_chunk_rows;
     const UInt8 * skip_rows = nullptr;
-    /// A caller can build the skip bytes for `prepareRows` here. They must stay valid while the key getter reads keys.
+    /// A caller can build the skip bytes for `prepareRange` and `prepareAscendingRows` here. They must stay valid while the
+    /// key getter reads keys.
     IColumn::Filter skip_buffer;
     /// See `skipUnlisted`.
     IColumn::Filter unlisted_skip;
@@ -282,26 +285,6 @@ struct PreparedJoinKeys
             throw Exception(ErrorCodes::LOGICAL_ERROR, "The join key built for row {} is not the key of that row", check_row);
         ready_begin = 0;
         ready_keys = keys;
-    }
-
-    /// Prepares the keys of the rows of `selector` if they are a continuous range, or if they are in ascending order;
-    /// otherwise each key is built where it is read. It builds the first chunk here, so that a prefetcher created after
-    /// this call times only the lookups when it calibrates its look-ahead. `skip` is the skip bytes of the block, as in
-    /// `buildKeys`. The caller must not read the key of a row that `skip` marks, not even to prefetch it.
-    template <typename Selector>
-    void prepareRows(const Selector & selector, const UInt8 * skip)
-    {
-        if constexpr (std::is_same_v<std::decay_t<Selector>, ScatteredBlock::Selector>)
-        {
-            if (selector.isContinuousRange())
-                prepareRange(selector.getRange(), skip);
-            else
-                prepareRows(selector.getIndexes(), skip);
-        }
-        else if constexpr (std::is_same_v<std::decay_t<Selector>, ScatteredBlock::Selector::Range>)
-            prepareRange(selector, skip);
-        else if constexpr (std::is_same_v<std::decay_t<Selector>, ScatteredBlock::Selector::Indexes>)
-            prepareAscendingRows(selector.getData(), skip);
     }
 
     /// Drops the keys prepared before. Unless `rows` is a non-empty ascending list, each key is built where it is read.
@@ -367,7 +350,7 @@ struct PreparedJoinKeys
 
     ALWAYS_INLINE UInt128 getKeyHolder(size_t row, Arena &)
     {
-        /// `prepareRows` does not build the keys of skipped rows.
+        /// The prepared keys of skipped rows are not built.
         chassert(!skip_rows || !skip_rows[row]);
         if (ready_keys.empty())
             return derived().buildKey(row);
@@ -390,60 +373,16 @@ concept PreparedKeyGetter = std::derived_from<KeyGetter, PreparedJoinKeys<KeyGet
 class HashedJoinKey
 {
 public:
-    explicit HashedJoinKey(const ColumnRawPtrs & key_columns_);
+    explicit HashedJoinKey(const ColumnRawPtrs & key_columns) : rows(key_columns) {}
 
-    [[nodiscard]] UInt128 build(size_t row) const { return ColumnsHashing::hash128(row, key_columns.size(), key_columns); }
+    [[nodiscard]] UInt128 build(size_t row) const { return rows.build(row); }
 
     /// Sets `keys[i - begin]` to `build(i)` for the rows [begin, end). The keys of the rows `i` with `skip[i] != 0` may be
     /// left unset.
-    void buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip);
-
-    /// Whether `buildRange` hashes the rows in batches, rather than with `build` for each row.
-    [[nodiscard]] bool hashesRowsInBatches() const { return layout != Layout::PerRow; }
-
-    /// Sets `skip[i]` for the rows [begin, end) whose hashed bytes are those of the last row before them that is not
-    /// skipped, so that their `build` is that of this row. Requires `hashesRowsInBatches`.
-    void markRepeatedRows(size_t begin, size_t end, UInt8 * skip) const;
+    void buildRange(size_t begin, size_t end, UInt128 * __restrict keys, const UInt8 * skip) { rows.buildRange(begin, end, keys, skip); }
 
 private:
-    enum class Layout : uint8_t
-    {
-        /// One fixed-width column, hashed where it is.
-        Fixed,
-        /// Several fixed-width columns, copied into rows of `fixed_size` bytes.
-        FixedRows,
-        /// The bytes that `hash128` hashes for each row, copied into a buffer laid out like the chars of a `ColumnString`.
-        Rows,
-        /// `build` for each row.
-        PerRow,
-    };
-
-    /// A column whose `updateHashWithValue` hashes `size` bytes at `data + row * size`, or, when `offsets` is not
-    /// nullptr, a `String` column with these chars and offsets. With `null_map`, it is the nested column of a `Nullable`.
-    struct Part
-    {
-        const UInt8 * data = nullptr;
-        size_t size = 0;
-        const IColumn::Offset * offsets = nullptr;
-        const UInt8 * null_map = nullptr;
-    };
-
-    /// Appends the parts of `column`. Returns false if `buildRange` cannot copy the bytes that `hash128` hashes for it.
-    static bool addParts(const IColumn & column, std::vector<Part> & parts);
-    /// These set `keys[i]` to `build(row_at(i))` for `i` in [0, num_rows), for at most 256 rows.
-    template <typename RowAt>
-    void buildFixedRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys);
-    template <typename RowAt>
-    void buildRows(RowAt row_at, size_t num_rows, UInt128 * __restrict keys);
-
-    ColumnRawPtrs key_columns;
-    Layout layout = Layout::PerRow;
-    std::vector<Part> parts;
-    /// The total size of the fixed-width parts.
-    size_t fixed_size = 0;
-    /// The rows that `buildFixedRows` and `buildRows` copy. The kernel reads up to 8 bytes before a row shorter than 8
-    /// bytes and up to 7 bytes past a row, and the padding of a `PaddedPODArray` allows that.
-    PaddedPODArray<UInt8> buffer;
+    ColumnsHashing::Hash128ManyRows rows;
 };
 
 /// Key getter of `hashed` and `two_level_hashed`. It builds the `HashedJoinKey` of a row, or reads keys built ahead, see
@@ -457,8 +396,8 @@ struct HashMethodHashedJoinKey : public ColumnsHashing::columns_hashing_impl::Ha
                                      use_offset>,
                                  public PreparedJoinKeys<HashMethodHashedJoinKey<Value, Mapped>>
 {
-    /// Hashing a key is not cheap, but `true` lets the join loops prefetch: after `prepareRows`, they build each key
-    /// once.
+    /// Hashing a key is not cheap, but `true` lets the join loops prefetch: after `prepareRange` or `prepareAscendingRows`,
+    /// they build each key once.
     static constexpr bool has_cheap_key_calculation = true;
 
     HashedJoinKey key;
@@ -522,8 +461,8 @@ struct HashMethodPackedStringJoinKey : public ColumnsHashing::columns_hashing_im
     using Base = ColumnsHashing::columns_hashing_impl::
         HashMethodBase<HashMethodPackedStringJoinKey<Value, Mapped>, Value, Mapped, false, use_offset>;
 
-    /// Hashing a long string is not cheap, but `true` lets the join loops prefetch: after `prepareRows`, they build
-    /// each key once.
+    /// Hashing a long string is not cheap, but `true` lets the join loops prefetch: after `prepareRange` or
+    /// `prepareAscendingRows`, they build each key once.
     static constexpr bool has_cheap_key_calculation = true;
 
     const IColumn::Offset * offsets;

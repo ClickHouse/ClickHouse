@@ -398,6 +398,8 @@ void StorageMemoryProfiler::setupDatabase()
     session_context = Context::createCopy(global_context);
     session_context->makeSessionContext();
     session_context->setClientInterface(ClientInfo::Interface::LOCAL);
+    /// The queries are the operator's own, from the SQL files given to the tool.
+    session_context->allowExpressionsInInputData();
 
     /// Attach system tables if needed
     if (!no_system_tables)
