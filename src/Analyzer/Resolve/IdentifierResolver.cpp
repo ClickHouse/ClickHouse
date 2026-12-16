@@ -2865,7 +2865,7 @@ IdentifierResolveResult IdentifierResolver::tryResolveIdentifierFromArrayJoin(co
                 new_parts.push_back(std::string(identifier_view.at(i)));
 
             IdentifierLookup new_lookup{Identifier(std::move(new_parts)), identifier_lookup.lookup_context};
-            auto table_resolve_result = tryResolveIdentifierFromJoinTreeNode(new_lookup, from_array_join_node.getTableExpression(), scope);
+            auto table_resolve_result = tryResolveIdentifierFromJoinTreeNode(new_lookup, from_array_join_node.getTableExpressionNodeTyped(), scope);
             if (table_resolve_result.resolved_identifier)
             {
                 /// Unwrap an `ALIAS` column to the expression it stands for.
