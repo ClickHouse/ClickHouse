@@ -82,7 +82,7 @@ public:
     explicit RawKeyColumns(std::span<const IColumn * const> key_columns)
     {
         for (const IColumn * column : key_columns)
-            add(*column, nullptr);
+            add(*column, nullptr, /*in_nullable=*/false);
         line_rows = std::bit_floor(std::max<size_t>(1, line_bytes / row_bytes));
     }
 
@@ -127,17 +127,19 @@ private:
         const UInt8 * null_map;
     };
 
-    void add(const IColumn & column, const UInt8 * null_map)
+    /// Whether a column is covered must not depend on whether its `Nullable` has a null map: all blocks of a join hash a key the
+    /// same way.
+    void add(const IColumn & column, const UInt8 * null_map, bool in_nullable)
     {
-        if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column); tuple && !null_map)
+        if (const auto * tuple = typeid_cast<const ColumnTuple *>(&column); tuple && !in_nullable)
         {
             for (const auto & element : tuple->getColumns())
-                add(*element, nullptr);
+                add(*element, nullptr, /*in_nullable=*/false);
         }
-        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column); nullable && !null_map)
+        else if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column); nullable && !in_nullable)
         {
             const auto * nullable_map = nullable->tryGetNullMapColumn();
-            add(nullable->getNestedColumn(), nullable_map ? nullable_map->getData().data() : nullptr);
+            add(nullable->getNestedColumn(), nullable_map ? nullable_map->getData().data() : nullptr, /*in_nullable=*/true);
         }
         else if (const auto * string_column = typeid_cast<const ColumnString *>(&column))
         {
