@@ -407,7 +407,7 @@ KeyValuePairExtractor::~KeyValuePairExtractor() = default;
 
 size_t KeyValuePairExtractor::extract(std::string_view data, ColumnString & keys, ColumnString & values) const
 {
-    return impl->extract(data, [&](std::string_view key, std::string_view value)
+    return impl->extract(data, [&](std::string_view key, std::string_view value) ALWAYS_INLINE
     {
         keys.insertData(key.data(), key.size());
         values.insertData(value.data(), value.size());
