@@ -1,4 +1,5 @@
 unsupported_version NOT_IMPLEMENTED
+version_without_batches INCORRECT_DATA
 unknown_exchange_kind INCORRECT_DATA
 truncated_after_stream_source ATTEMPT_TO_READ_AFTER_EOF
 too_many_filter_descriptors INCORRECT_DATA
