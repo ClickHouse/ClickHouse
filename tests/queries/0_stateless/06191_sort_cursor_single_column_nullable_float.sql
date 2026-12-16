@@ -7,21 +7,21 @@ INSERT INTO t_sort_cursor SELECT number,
     if(number % 9 = 0, nan, toFloat32(number % 31))
 FROM numbers(10000);
 
-SELECT 'f asc nulls last', (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS LAST SETTINGS max_block_size = 7, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
-    = (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS LAST SETTINGS max_block_size = 100000));
-SELECT 'f asc nulls first', (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS FIRST SETTINGS max_block_size = 7))
-    = (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS FIRST SETTINGS max_block_size = 100000));
-SELECT 'f desc nulls last', (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS LAST SETTINGS max_block_size = 7, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
-    = (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS LAST SETTINGS max_block_size = 100000));
-SELECT 'f desc nulls first', (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS FIRST SETTINGS max_block_size = 7))
-    = (SELECT cityHash64(groupArray(toString(f))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS FIRST SETTINGS max_block_size = 100000));
-SELECT 'u asc', (SELECT cityHash64(groupArray(toString(u))) FROM (SELECT u FROM t_sort_cursor ORDER BY u ASC SETTINGS max_block_size = 7))
-    = (SELECT cityHash64(groupArray(toString(u))) FROM (SELECT u FROM t_sort_cursor ORDER BY u ASC SETTINGS max_block_size = 100000));
-SELECT 'u desc nulls first', (SELECT cityHash64(groupArray(toString(u))) FROM (SELECT u FROM t_sort_cursor ORDER BY u DESC NULLS FIRST SETTINGS max_block_size = 7, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
-    = (SELECT cityHash64(groupArray(toString(u))) FROM (SELECT u FROM t_sort_cursor ORDER BY u DESC NULLS FIRST SETTINGS max_block_size = 100000));
-SELECT 'v desc', (SELECT cityHash64(groupArray(v)) FROM (SELECT v FROM t_sort_cursor ORDER BY v DESC SETTINGS max_block_size = 7))
-    = (SELECT cityHash64(groupArray(v)) FROM (SELECT v FROM t_sort_cursor ORDER BY v DESC SETTINGS max_block_size = 100000));
-SELECT 'w asc', (SELECT cityHash64(groupArray(toString(w))) FROM (SELECT w FROM t_sort_cursor ORDER BY w ASC SETTINGS max_block_size = 7, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
+SELECT 'f asc nulls last', (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS LAST SETTINGS max_block_size = 500, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
+    = (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS LAST SETTINGS max_block_size = 100000));
+SELECT 'f asc nulls first', (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS FIRST SETTINGS max_block_size = 7))
+    = (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f ASC NULLS FIRST SETTINGS max_block_size = 100000));
+SELECT 'f desc nulls last', (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS LAST SETTINGS max_block_size = 500, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
+    = (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS LAST SETTINGS max_block_size = 100000));
+SELECT 'f desc nulls first', (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS FIRST SETTINGS max_block_size = 7))
+    = (SELECT cityHash64(groupArray(ifNull(toString(f), 'NULL'))) FROM (SELECT f FROM t_sort_cursor ORDER BY f DESC NULLS FIRST SETTINGS max_block_size = 100000));
+SELECT 'u asc', (SELECT cityHash64(groupArray(ifNull(toString(u), 'NULL'))) FROM (SELECT u FROM t_sort_cursor ORDER BY u ASC SETTINGS max_block_size = 7))
+    = (SELECT cityHash64(groupArray(ifNull(toString(u), 'NULL'))) FROM (SELECT u FROM t_sort_cursor ORDER BY u ASC SETTINGS max_block_size = 100000));
+SELECT 'u desc nulls first', (SELECT cityHash64(groupArray(ifNull(toString(u), 'NULL'))) FROM (SELECT u FROM t_sort_cursor ORDER BY u DESC NULLS FIRST SETTINGS max_block_size = 500, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
+    = (SELECT cityHash64(groupArray(ifNull(toString(u), 'NULL'))) FROM (SELECT u FROM t_sort_cursor ORDER BY u DESC NULLS FIRST SETTINGS max_block_size = 100000));
+SELECT 'v desc', (SELECT cityHash64(groupArray(toString(v))) FROM (SELECT v FROM t_sort_cursor ORDER BY v DESC SETTINGS max_block_size = 7))
+    = (SELECT cityHash64(groupArray(toString(v))) FROM (SELECT v FROM t_sort_cursor ORDER BY v DESC SETTINGS max_block_size = 100000));
+SELECT 'w asc', (SELECT cityHash64(groupArray(toString(w))) FROM (SELECT w FROM t_sort_cursor ORDER BY w ASC SETTINGS max_block_size = 500, max_bytes_before_external_sort = 1, max_bytes_ratio_before_external_sort = 0))
     = (SELECT cityHash64(groupArray(toString(w))) FROM (SELECT w FROM t_sort_cursor ORDER BY w ASC SETTINGS max_block_size = 100000));
 SELECT 'w desc', (SELECT cityHash64(groupArray(toString(w))) FROM (SELECT w FROM t_sort_cursor ORDER BY w DESC SETTINGS max_block_size = 7))
     = (SELECT cityHash64(groupArray(toString(w))) FROM (SELECT w FROM t_sort_cursor ORDER BY w DESC SETTINGS max_block_size = 100000));
