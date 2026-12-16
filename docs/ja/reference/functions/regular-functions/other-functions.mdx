@@ -6102,6 +6102,67 @@ Received exception:
 Code: 395. DB::Exception: Too many. (FUNCTION_THROW_IF_VALUE_IS_NON_ZERO)
 ```
 
+## timeAttribute {#timeAttribute}
+
+導入バージョン: v26.12.0
+
+ストリームの現在の行の時刻属性、すなわちイベント時刻を返します。
+
+`STREAM ... WATERMARK FOR column AS expression` で読み取ったテーブルの行では、そのカラムの値になります。
+この値はテーブルのカラムではないため、この関数は `PREWHERE` では使用できません。
+
+<Note>
+  この関数は非決定的です。同じ引数に対して異なる結果を返す場合があります。
+</Note>
+
+**構文**
+
+```sql
+timeAttribute()
+```
+
+**別名**: `rowTime`
+
+**引数**
+
+* なし。
+
+**戻り値**
+
+現在の行の時刻属性を、`WATERMARK FOR` カラムの型で返します。[`Date`](/ja/reference/data-types/date)、[`Date32`](/ja/reference/data-types/date32)、[`DateTime`](/ja/reference/data-types/datetime)、または [`DateTime64`](/ja/reference/data-types/datetime64)
+
+**例**
+
+**ストリームの各行の時刻**
+
+```sql title=Query
+SET enable_streaming_queries = 1;
+
+CREATE TABLE events
+(
+    ts DateTime,
+    x UInt64
+)
+ENGINE = MergeTree
+ORDER BY ts
+SETTINGS enable_block_number_column = 1, enable_block_offset_column = 1;
+
+INSERT INTO events VALUES
+    ('2025-01-01 00:00:10', 1),
+    ('2025-01-01 00:00:20', 2);
+
+SELECT x, timeAttribute()
+FROM events STREAM BOUNDED WATERMARK FOR ts AS ts - INTERVAL 5 SECOND
+ORDER BY x;
+```
+
+```response title=Response
+┌─x─┬─────timeAttribute()─┐
+│ 1 │ 2025-01-01 00:00:10 │
+│ 2 │ 2025-01-01 00:00:20 │
+└───┴─────────────────────┘
+```
+
 ## toColumnTypeName {#toColumnTypeName}
 
 導入バージョン: v1.1.0
