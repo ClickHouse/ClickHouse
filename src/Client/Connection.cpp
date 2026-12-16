@@ -38,6 +38,7 @@
 #include <Common/formatReadable.h>
 #include <Common/randomSeed.h>
 #include <Core/Block.h>
+#include <Core/InterserverSecretHash.h>
 #include <Core/ProtocolDefines.h>
 #include <Core/QueryProcessingStage.h>
 #include <Interpreters/ClientInfo.h>
@@ -921,7 +922,7 @@ void Connection::sendClusterNameAndSalt()
     pcg64_fast rng(randomSeed());
     UInt64 rand = rng();
 
-    salt = encodeSHA256(&rand, sizeof(rand));
+    salt = String(INTERSERVER_SALT_MARKER_V3) + encodeSHA256(&rand, sizeof(rand)).substr(0, 32 - INTERSERVER_SALT_MARKER_V3.size());
 
     writeStringBinary(cluster, *out);
     writeStringBinary(salt, *out);
@@ -1238,27 +1239,9 @@ void Connection::sendQuery(
                     "Server {} with protocol revision {} is too old for interserver secret, the minimum is {}",
                     getDescription(), server_revision, DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2);
 
-            std::string data(salt);
-            data += std::to_string(nonce.value());
-            data += cluster_secret;
-            data += query;
-            data += query_id;
-            data += client_info->initial_user;
-            // Also for backwards compatibility
-            if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_EXTERNALLY_GRANTED_ROLES)
-                data += external_roles_str;
-            /// Cover current roles in the auth hash too, matching the receiver.
-            if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_INTERSERVER_CURRENT_ROLES && client_info->current_roles.has_value())
-            {
-                String current_roles_str;
-                WriteBufferFromString buffer(current_roles_str);
-                writeVectorBinary(*client_info->current_roles, buffer);
-                buffer.finalize();
-                data += current_roles_str;
-            }
-            /// TODO: add source/target host/ip-address
-
-            std::string hash = encodeSHA256(data);
+            std::string hash = calculateInterserverQueryHash(
+                server_revision, salt, nonce.value(), cluster_secret, query, query_id,
+                client_info->initial_user, external_roles_str, client_info->current_roles);
             writeStringBinary(hash, *out);
 #else
             throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,

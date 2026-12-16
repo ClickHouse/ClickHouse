@@ -246,6 +246,8 @@ struct QueryPlanOptimizationSettings
     bool force_use_projection;
     /// `EXPLAIN WHATIF` plans cannot see the projections that it weighs, so a forced projection must not fail them
     bool skip_forced_projection_check = false;
+    /// The plan is hidden from the user, so an exception must not name its projections.
+    bool hide_projection_reject_reasons = false;
     String force_projection_name;
 
     /// Bounds the cost of content-hashing IN-clause sets in projection matchers (today: aggregate
