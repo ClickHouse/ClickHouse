@@ -323,6 +323,8 @@ INSERT INTO t SELECT number FROM numbers(10) SETTINGS limit = 2;
 `filter` is not an access-control mechanism. It adds a `WHERE` clause over a wrapping subquery, so the underlying data can be read and processed before the filter is applied. To restrict which rows a user can access, use [row policies](/concepts/features/security/access-rights#row-policy-management).
 </Warning>
 
+For what a request can change in the query of a `predefined_query_handler`, see [Settings in a request](#predefined-query-handler-request-settings).
+
 ### Override formats and compression {#format-and-compression-overrides}
 
 | Setting | Effect |
@@ -1163,6 +1165,44 @@ curl -H 'XXX:TEST_HEADER_VALUE' -H 'PARAMS_XXX:max_final_threads' 'http://localh
 max_final_threads    2
 max_threads    1
 ```
+
+#### Settings in a request {#predefined-query-handler-request-settings}
+
+A request to a `predefined_query_handler` can change every setting that the user running the query may change.
+This includes the [query construction settings](#query-construction).
+`select`, `filter` and `order` take expressions, and an expression can contain a subquery.
+The expression runs with the grants of that user, so it can read every table that the user can read, not only the tables of the configured query.
+
+Since version 26.8, `readonly = 1` does not block the query construction settings and some other settings, such as `implicit_table_at_top_level`.
+See [constraints on settings](/concepts/features/configuration/settings/constraints-on-settings).
+
+To serve a query that a request cannot change, define the handler with [`CREATE HANDLER`](/reference/statements/create/handler#sql-security) and `SQL SECURITY DEFINER` or `NONE`.
+A request to such a handler can only bind query parameters and choose the output format.
+
+For a configuration-defined handler, for example one with a fixed `user`, the profile and the grants of that user decide what a request can do:
+
+- grant the user only what the query needs, because the grants limit which tables a request can read;
+- set `readonly = 1` in the user's profile, which blocks most other settings;
+- add `const` constraints to that profile for `readonly`, so that a request cannot lift it by selecting another profile, and for the settings that change what the query reads or returns.
+
+```xml
+<profiles>
+    <handler_profile>
+        <readonly>1</readonly>
+        <constraints>
+            <readonly><const/></readonly>
+            <select><const/></select>
+            <filter><const/></filter>
+            <order><const/></order>
+            <sort><const/></sort>
+            <database><const/></database>
+            <implicit_table_at_top_level><const/></implicit_table_at_top_level>
+        </constraints>
+    </handler_profile>
+</profiles>
+```
+
+`limit`, `offset` and `page` take only numbers, so they can only cut the result of the configured query.
 
 #### Virtual parameter `_request_body` {#virtual-param-request-body}
 
