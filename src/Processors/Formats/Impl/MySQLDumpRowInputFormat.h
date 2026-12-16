@@ -60,6 +60,7 @@ private:
     void transformTypesIfNeeded(DataTypePtr & type, DataTypePtr & new_type) override;
 
     String table_name;
+    MySQLDumpCharset charset = MySQLDumpCharset::Other;
 };
 
 }

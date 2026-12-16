@@ -34,6 +34,7 @@
 #include <Storages/IStorage.h>
 
 #include <Common/isValidUTF8.h>
+#include <Common/quoteString.h>
 #include <Poco/String.h>
 #include <Poco/UTF8String.h>
 #include <boost/algorithm/string.hpp>
@@ -124,9 +125,12 @@ static void skipMultilineComment(ReadBuffer & in)
     skipToNextLineOrEOF(in);
 }
 
+static void skipQuotedBytes(ReadBuffer & in, MySQLDumpCharset charset);
+
 /// Read all data until ';' into a string.
 /// Skip all quoted strings because they can contain symbol ';'.
-static String readUntilEndOfQuery(ReadBuffer & in)
+/// With a two-byte `charset` the contents of '...' strings are skipped, not returned.
+static String readUntilEndOfQuery(ReadBuffer & in, MySQLDumpCharset charset = MySQLDumpCharset::Other)
 {
     String result;
 
@@ -148,7 +152,10 @@ static String readUntilEndOfQuery(ReadBuffer & in)
 
         if (*in.position() == '\'')
         {
-            readQuotedStringInto<false>(result, in);
+            if (charset == MySQLDumpCharset::Other)
+                readQuotedStringInto<false>(result, in);
+            else
+                skipQuotedBytes(in, charset);
             result.push_back('\'');
         }
         else if (*in.position() == '"')
@@ -167,9 +174,9 @@ static String readUntilEndOfQuery(ReadBuffer & in)
     return result;
 }
 
-static void skipQuery(ReadBuffer & in)
+static void skipQuery(ReadBuffer & in, MySQLDumpCharset charset = MySQLDumpCharset::Other)
 {
-    readUntilEndOfQuery(in);
+    readUntilEndOfQuery(in, charset);
 }
 
 /// Read the character set of `SET NAMES <charset>` after `SET`.
@@ -433,7 +440,8 @@ static MySQLQueryType skipToInsertOrCreateQuery(
         else if (current_table_name != table_name)
         {
             /// The keyword scan splits at spaces, so it must start at a statement: skip the rest of this one.
-            skipQuery(in);
+            /// mysqldump writes CREATE TABLE in utf8mb4 and the rows in the charset of SET NAMES.
+            skipQuery(in, charset && keyword != "create" ? *charset : MySQLDumpCharset::Other);
         }
     } while (current_table_name != table_name);
 
@@ -531,26 +539,15 @@ static bool isTrailByte(MySQLDumpCharset charset, UInt8 c)
     return false;
 }
 
-/// How MySQL reads the next byte of a quoted string.
-enum class NextByte : uint8_t
+/// Whether `c` is the first byte of a two-byte character in `charset`, given whether the byte before it is.
+static bool isFirstByteOfCharacter(MySQLDumpCharset charset, bool after_lead_byte, UInt8 c)
 {
-    StartsCharacter,
-    AfterLeadByte,
-    Escaped,
-};
-
-static NextByte nextByteAfter(MySQLDumpCharset charset, NextByte next, UInt8 c)
-{
-    if (next == NextByte::Escaped || (next == NextByte::AfterLeadByte && isTrailByte(charset, c)))
-        return NextByte::StartsCharacter;
-    if (isLeadByte(charset, c))
-        return NextByte::AfterLeadByte;
-    return c == '\\' ? NextByte::Escaped : NextByte::StartsCharacter;
+    return !(after_lead_byte && isTrailByte(charset, c)) && isLeadByte(charset, c);
 }
 
-/// Read a quoted string as raw bytes, with `\Z` for the byte 0x1A, which mysqldump writes, if MySQL reads its `\` in `charset` as
-/// the start of an escape. The other escapes are those of ClickHouse's quoted strings, except in a BIT value, where an escape is
-/// one character and an unknown one is that character, as in MySQL.
+/// Read a quoted string as raw bytes. A `\` that is the second byte of a character in `charset` is that byte, as in MySQL, and `\Z`
+/// is the byte 0x1A, which mysqldump writes. The other escapes are those of ClickHouse's quoted strings, except in a BIT value,
+/// where an escape is one character and an unknown one is that character, as in MySQL.
 static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool is_bit_value, MySQLDumpCharset charset = MySQLDumpCharset::Other)
 {
     const size_t start = bytes.size();
@@ -560,7 +557,8 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
             throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
     };
 
-    NextByte next = NextByte::StartsCharacter;
+    /// Whether the last byte read is the first byte of a two-byte character in `charset`.
+    bool after_lead_byte = false;
     assertChar('\'', in);
     while (!in.eof())
     {
@@ -569,7 +567,7 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         if (charset != MySQLDumpCharset::Other)
         {
             for (const char * byte = in.position(); byte != pos; ++byte)
-                next = nextByteAfter(charset, next, static_cast<UInt8>(*byte));
+                after_lead_byte = isFirstByteOfCharacter(charset, after_lead_byte, static_cast<UInt8>(*byte));
         }
         bytes.insert(in.position(), pos);
         in.position() = pos;
@@ -583,7 +581,11 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
                 return;
             bytes.push_back('\'');
             ++in.position();
-            next = NextByte::StartsCharacter;
+        }
+        else if (after_lead_byte && isTrailByte(charset, '\\'))
+        {
+            bytes.push_back('\\');
+            ++in.position();
         }
         else if (is_bit_value)
         {
@@ -595,32 +597,78 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
         }
         else
         {
-            const bool is_escape = nextByteAfter(charset, next, '\\') == NextByte::Escaped;
             const size_t escape_start = bytes.size();
-            const size_t escape_offset = in.count();
             parseComplexEscapeSequenceInto(bytes, in);
-            next = NextByte::StartsCharacter;
-            if (is_escape)
+            /// ClickHouse keeps the backslash of `\Z`.
+            if (bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
             {
-                /// ClickHouse keeps the backslash of `\Z`.
-                if (bytes.size() == escape_start + 2 && bytes[escape_start] == '\\' && bytes[escape_start + 1] == 'Z')
-                {
-                    bytes.pop_back();
-                    bytes.back() = '\x1A';
-                }
-            }
-            else if (in.count() - escape_offset == 2 && bytes.size() > escape_start)
-            {
-                /// For MySQL the byte after this `\` starts a character. The last byte appended is that byte or a control
-                /// character decoded from it.
-                next = nextByteAfter(charset, next, bytes.back());
+                bytes.pop_back();
+                bytes.back() = '\x1A';
             }
         }
+        after_lead_byte = false;
         check_size(bytes.size());
     }
     if (is_bit_value)
         throw Exception(ErrorCodes::INCORRECT_DATA, "Unexpected EOF while parsing a quoted BIT value in MySQLDump format");
     throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
+}
+
+/// Skip a quoted string of a dump in `charset`, as readQuotedBytes reads it.
+static void skipQuotedBytes(ReadBuffer & in, MySQLDumpCharset charset)
+{
+    bool after_lead_byte = false;
+    assertChar('\'', in);
+    while (!in.eof())
+    {
+        char * pos = find_first_symbols<'\\', '\''>(in.position(), in.buffer().end());
+        for (; in.position() != pos; ++in.position())
+            after_lead_byte = isFirstByteOfCharacter(charset, after_lead_byte, static_cast<UInt8>(*in.position()));
+        if (pos == in.buffer().end())
+            continue;
+
+        const bool is_quote = *in.position() == '\'';
+        ++in.position();
+        if (is_quote && (in.eof() || *in.position() != '\''))
+            return;
+        /// `''` or an escape: the next byte belongs to it. Not after a `\` that is the second byte of a character.
+        if (is_quote || !(after_lead_byte && isTrailByte(charset, '\\')))
+        {
+            if (in.eof())
+                break;
+            ++in.position();
+        }
+        after_lead_byte = false;
+    }
+    throw Exception(ErrorCodes::CANNOT_PARSE_QUOTED_STRING, "Cannot parse quoted string: expected closing quote");
+}
+
+/// Skip the values of a row up to its closing `)`, which is not consumed. Parentheses inside quoted strings do not count.
+static void skipRowValues(ReadBuffer & in, MySQLDumpCharset charset)
+{
+    size_t depth = 0;
+    while (!in.eof())
+    {
+        char * pos = find_first_symbols<'\'', '(', ')'>(in.position(), in.buffer().end());
+        in.position() = pos;
+        if (pos == in.buffer().end())
+            continue;
+
+        if (*pos == '\'')
+            skipQuotedBytes(in, charset);
+        else if (*pos == '(')
+        {
+            ++depth;
+            ++in.position();
+        }
+        else if (depth == 0)
+            return;
+        else
+        {
+            --depth;
+            ++in.position();
+        }
+    }
 }
 
 static void skipEndOfInsertQueryIfNeeded(ReadBuffer & in, String & table_name, MySQLDumpCharset * charset = nullptr)
@@ -764,8 +812,17 @@ size_t MySQLDumpRowInputFormat::countRows(size_t max_block_size)
     size_t num_rows = 0;
     while (!in->eof() && num_rows < max_block_size)
     {
-        ValuesBlockInputFormat::skipToNextRow(in, 1, 0);
-        skipEndOfInsertQueryIfNeeded(*in, table_name, &charset);
+        if (charset == MySQLDumpCharset::Other)
+        {
+            ValuesBlockInputFormat::skipToNextRow(in, 1, 0);
+            skipEndOfInsertQueryIfNeeded(*in, table_name, &charset);
+        }
+        else
+        {
+            skipStartOfRow(*in);
+            skipRowValues(*in, charset);
+            skipEndOfRow(*in, table_name, &charset);
+        }
         ++num_rows;
     }
 
@@ -782,7 +839,7 @@ bool MySQLDumpRowInputFormat::readField(IColumn & column, size_t column_idx)
     if (!in->eof() && *in->position() == '\'' && is_bit_column[column_idx])
     {
         quoted_value.clear();
-        readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ true);
+        readQuotedBytes(*in, quoted_value, /*is_bit_value=*/ true, charset);
         UInt64 value = 0;
         for (UInt8 byte : quoted_value)
             value = (value << 8) | byte;
@@ -841,8 +898,13 @@ void MySQLDumpRowInputFormat::readQuotedString(IColumn & column, size_t fixed_st
 
 void MySQLDumpRowInputFormat::skipField()
 {
-    NullOutput out;
     skipBinaryIntroducerIfAny(*in);
+    if (charset != MySQLDumpCharset::Other && !in->eof() && *in->position() == '\'')
+    {
+        skipQuotedBytes(*in, charset);
+        return;
+    }
+    NullOutput out;
     readQuotedFieldInto(out, *in);
 }
 
@@ -855,7 +917,7 @@ NamesAndTypesList MySQLDumpSchemaReader::readSchema()
 {
     NamesAndTypesList structure_from_create;
     Names names;
-    readFirstCreateAndInsertQueries(in, table_name, structure_from_create, names);
+    readFirstCreateAndInsertQueries(in, table_name, structure_from_create, names, nullptr, nullptr, &charset);
 
     if (!structure_from_create.empty())
         return structure_from_create;
@@ -880,11 +942,19 @@ std::optional<DataTypes> MySQLDumpSchemaReader::readRowAndGetDataTypes()
             skipFieldDelimiter(in);
 
         skipBinaryIntroducerIfAny(in);
-        readQuotedField(value, in);
+        if (charset != MySQLDumpCharset::Other && !in.eof() && *in.position() == '\'')
+        {
+            /// The inference reads the value with ClickHouse's escapes, so quote the bytes again.
+            PaddedPODArray<UInt8> bytes;
+            readQuotedBytes(in, bytes, /*is_bit_value=*/ false, charset);
+            value = quoteString(std::string_view(reinterpret_cast<const char *>(bytes.data()), bytes.size()));
+        }
+        else
+            readQuotedField(value, in);
         auto type = tryInferDataTypeByEscapingRule(value, format_settings, FormatSettings::EscapingRule::Quoted);
         data_types.push_back(std::move(type));
     }
-    skipEndOfRow(in, table_name);
+    skipEndOfRow(in, table_name, &charset);
     return data_types;
 }
 
