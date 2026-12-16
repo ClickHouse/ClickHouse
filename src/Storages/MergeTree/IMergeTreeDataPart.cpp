@@ -51,7 +51,6 @@
 #include <Common/CurrentThread.h>
 #include <Common/DateLUTImpl.h>
 #include <Common/DimensionalMetrics.h>
-#include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -103,8 +102,6 @@ namespace ProfileEvents
     extern const Event LoadedPrimaryIndexFiles;
     extern const Event LoadedPrimaryIndexRows;
     extern const Event LoadedPrimaryIndexBytes;
-    extern const Event LoadedPartStatistics;
-    extern const Event LoadedPartStatisticsMicroseconds;
 }
 
 namespace DimensionalMetrics
@@ -1416,8 +1413,6 @@ ColumnsStatistics IMergeTreeDataPart::loadStatisticsWide(const NameSet & require
 ColumnsStatistics IMergeTreeDataPart::loadStatistics() const
 {
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::loadStatistics");
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedPartStatisticsMicroseconds);
-    ProfileEvents::increment(ProfileEvents::LoadedPartStatistics);
 
     if (auto * reader = getStatisticsPackedReader())
         return loadStatisticsPacked(*reader, {});
@@ -1428,9 +1423,6 @@ ColumnsStatistics IMergeTreeDataPart::loadStatistics() const
 ColumnsStatistics IMergeTreeDataPart::loadStatistics(const Names & required_columns) const
 {
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::loadStatistics");
-    ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::LoadedPartStatisticsMicroseconds);
-    ProfileEvents::increment(ProfileEvents::LoadedPartStatistics);
-
     NameSet required_columns_set(required_columns.begin(), required_columns.end());
 
     if (auto * reader = getStatisticsPackedReader())
