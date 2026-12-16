@@ -7,6 +7,7 @@
 
 #if USE_AZURE_BLOB_STORAGE
 
+#include <base/defines.h>
 #include <Common/MultiVersion.h>
 #include <IO/BufferWithOwnMemory.h>
 #include <IO/HTTPCommon.h>
@@ -112,6 +113,24 @@ private:
 
     std::pair<ContainerClientPtr, BlobClientPtr> tryGetRefreshedClient(const Azure::Core::RequestFailedException & e) const;
 
+    /// A client that `readBigAt` or `getRemoteFileMetadata` built after the credentials were refreshed.
+    /// The container client is kept with the blob client, which it outlives.
+    struct PositionalClient
+    {
+        ContainerClientPtr container_client;
+        BlobClientPtr blob_client;
+    };
+    using PositionalClientPtr = std::shared_ptr<const PositionalClient>;
+
+    /// The positional reads (`readBigAt`, `getRemoteFileMetadata`) may run concurrently and do not touch the sequential
+    /// cursor (`blob_client`), so they share the refreshed client through this snapshot. Each call holds its own
+    /// reference, so a replacement never invalidates a client used by an in-flight request.
+    PositionalClientPtr getPositionalClient() const;
+    /// Returns the client to use after an authentication failure of `failed_client` (null for the initial client):
+    /// a client already refreshed by a concurrent call, or a freshly refreshed one. Returns null if the credentials
+    /// cannot be refreshed.
+    PositionalClientPtr tryRefreshPositionalClient(const Azure::Core::RequestFailedException & e, const PositionalClientPtr & failed_client) const;
+
     /// Sequential reads only; `refreshed_in_request` bounds refreshes to one per request retry loop.
     bool tryRefreshCredentials(const Azure::Core::RequestFailedException & e, bool & refreshed_in_request);
 
@@ -120,6 +139,8 @@ private:
     mutable BlobClientPtr blob_client;
     mutable std::once_flag blob_client_created;
     const AzureBlobStorage::ContainerClientRefreshCallback credentials_refresh_callback;
+    mutable std::mutex positional_client_mutex;
+    mutable PositionalClientPtr positional_client TSA_GUARDED_BY(positional_client_mutex);
 
     const String path;
     size_t max_single_read_retries;

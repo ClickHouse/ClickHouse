@@ -1032,6 +1032,62 @@ TEST(AzureReadObject, RefreshedCredentialsArePublishedToTheStorage)
     ASSERT_GE(transport->rejected_requests, 1u);
     ASSERT_EQ(refreshes, 1u);
     ASSERT_EQ(object_storage->getAzureBlobStorageConnectionParams()->endpoint.sas_auth, "sig=fresh");
+
+    /// The client built from the refreshed credentials is published to the storage too: a later read does not send
+    /// the rejected SAS token again and does not refresh again.
+    const size_t rejected_after_first_read = transport->rejected_requests;
+    auto second_buffer = object_storage->readObject(object, DB::ReadSettings{});
+    std::string second_data;
+    ASSERT_NO_THROW(DB::readStringUntilEOF(second_data, *second_buffer));
+    ASSERT_EQ(second_data.size(), static_cast<size_t>(100));
+    ASSERT_EQ(transport->rejected_requests, rejected_after_first_read);
+    ASSERT_EQ(refreshes, 1u);
+}
+
+/// A client refreshed by `readBigAt` is reused by the later positional reads of the same buffer.
+TEST(AzureReadBigAt, ReusesRefreshedClient)
+{
+    auto transport = std::make_shared<ExpiredSasTransport>(/* size */ 100);
+
+    DB::AzureBlobStorage::ConnectionParams connection_params;
+    connection_params.endpoint.storage_account_url = "http://azure.invalid";
+    connection_params.endpoint.container_name = "container";
+    connection_params.endpoint.sas_auth = "sig=expired";
+    connection_params.client_options.Retry.MaxRetries = 0;
+    connection_params.client_options.Transport.Transport = transport;
+
+    size_t refreshes = 0;
+    auto refresh = [connection_params, &refreshes]() -> std::unique_ptr<const DB::AzureBlobStorage::ContainerClient>
+    {
+        ++refreshes;
+        auto new_params = connection_params;
+        new_params.endpoint.sas_auth = "sig=fresh";
+        return new_params.createForContainer();
+    };
+
+    DB::ReadBufferFromAzureBlobStorage buffer(
+        connection_params.createForContainer(),
+        "blob",
+        DB::ReadSettings{},
+        /* max_single_read_retries */ 1,
+        /* max_single_download_retries */ 3,
+        /* use_external_buffer */ false,
+        /* restricted_seek */ false,
+        /* read_until_position */ std::nullopt,
+        /* blob_storage_log */ nullptr,
+        /* container_for_logging */ "",
+        /* expected_etag */ "",
+        /* file_size */ std::nullopt,
+        refresh);
+
+    std::array<char, 10> out{};
+    ASSERT_EQ(buffer.readBigAt(out.data(), out.size(), /* range_begin */ 0, nullptr), out.size());
+    ASSERT_EQ(transport->rejected_requests, 1u);
+    ASSERT_EQ(refreshes, 1u);
+
+    ASSERT_EQ(buffer.readBigAt(out.data(), out.size(), /* range_begin */ 0, nullptr), out.size());
+    ASSERT_EQ(transport->rejected_requests, 1u);
+    ASSERT_EQ(refreshes, 1u);
 }
 
 #endif

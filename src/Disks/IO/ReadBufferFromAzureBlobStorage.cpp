@@ -122,6 +122,35 @@ ReadBufferFromAzureBlobStorage::tryGetRefreshedClient(const Azure::Core::Request
     return {std::move(new_container), std::move(new_blob)};
 }
 
+ReadBufferFromAzureBlobStorage::PositionalClientPtr ReadBufferFromAzureBlobStorage::getPositionalClient() const
+{
+    std::lock_guard lock(positional_client_mutex);
+    return positional_client;
+}
+
+ReadBufferFromAzureBlobStorage::PositionalClientPtr ReadBufferFromAzureBlobStorage::tryRefreshPositionalClient(
+    const Azure::Core::RequestFailedException & e, const PositionalClientPtr & failed_client) const
+{
+    if (!credentials_refresh_callback || !isAzureAccessTokenExpiredError(e))
+        return nullptr;
+
+    {
+        /// A concurrent call has already replaced the client that failed: use its replacement instead of refreshing again.
+        std::lock_guard lock(positional_client_mutex);
+        if (positional_client && positional_client != failed_client)
+            return positional_client;
+    }
+
+    auto [new_container, new_blob] = tryGetRefreshedClient(e);
+    if (!new_container)
+        return nullptr;
+
+    auto refreshed = std::make_shared<const PositionalClient>(PositionalClient{std::move(new_container), std::move(new_blob)});
+    std::lock_guard lock(positional_client_mutex);
+    positional_client = refreshed;
+    return refreshed;
+}
+
 bool ReadBufferFromAzureBlobStorage::tryRefreshCredentials(const Azure::Core::RequestFailedException & e, bool & refreshed_in_request)
 {
     if (refreshed_in_request)
@@ -608,10 +637,12 @@ std::optional<size_t> ReadBufferFromAzureBlobStorage::tryGetFileSize()
 
 std::optional<RemoteFileMetadata> ReadBufferFromAzureBlobStorage::getRemoteFileMetadata() const
 {
-    ContainerClientPtr refreshed_container_client;
-    BlobClientPtr refreshed_blob_client;
-    auto initial_blob_client = blob_container_client->GetBlobClient(path);
-    const AzureBlobStorage::BlobClient * current_blob_client = &initial_blob_client;
+    PositionalClientPtr current_positional_client = getPositionalClient();
+    std::optional<AzureBlobStorage::BlobClient> initial_blob_client;
+    if (!current_positional_client)
+        initial_blob_client.emplace(blob_container_client->GetBlobClient(path));
+    const AzureBlobStorage::BlobClient * current_blob_client
+        = current_positional_client ? current_positional_client->blob_client.get() : &*initial_blob_client;
 
     for (size_t attempt = 0; ; ++attempt)
     {
@@ -629,11 +660,10 @@ std::optional<RemoteFileMetadata> ReadBufferFromAzureBlobStorage::getRemoteFileM
         {
             if (attempt == 0)
             {
-                if (auto [new_container, new_blob] = tryGetRefreshedClient(e); new_container)
+                if (auto refreshed = tryRefreshPositionalClient(e, current_positional_client))
                 {
-                    refreshed_container_client = std::move(new_container);
-                    refreshed_blob_client = std::move(new_blob);
-                    current_blob_client = refreshed_blob_client.get();
+                    current_positional_client = std::move(refreshed);
+                    current_blob_client = current_positional_client->blob_client.get();
                     continue;
                 }
             }
@@ -658,9 +688,10 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
 
     ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::ReadBufferFromAzureMicroseconds);
 
-    ContainerClientPtr refreshed_container_client;
-    BlobClientPtr refreshed_blob_client;
-    const AzureBlobStorage::BlobClient * current_blob_client = &getBlobClient();
+    /// A client refreshed by an earlier positional read is reused, so that each range does not first send the rejected credentials.
+    PositionalClientPtr current_positional_client = getPositionalClient();
+    const AzureBlobStorage::BlobClient * current_blob_client
+        = current_positional_client ? current_positional_client->blob_client.get() : &getBlobClient();
     bool credentials_refreshed_locally = false;
 
     /// Grows by one when the credentials are refreshed, so that the retry after the refresh costs no attempt.
@@ -731,11 +762,10 @@ size_t ReadBufferFromAzureBlobStorage::readBigAt(char * to, size_t n, size_t ran
 
             if (!credentials_refreshed_locally)
             {
-                if (auto [new_container, new_blob] = tryGetRefreshedClient(e); new_container)
+                if (auto refreshed = tryRefreshPositionalClient(e, current_positional_client))
                 {
-                    refreshed_container_client = std::move(new_container);
-                    refreshed_blob_client = std::move(new_blob);
-                    current_blob_client = refreshed_blob_client.get();
+                    current_positional_client = std::move(refreshed);
+                    current_blob_client = current_positional_client->blob_client.get();
                     credentials_refreshed_locally = true;
                     LOG_DEBUG(log, "Refreshed Azure credentials for {} after an authentication failure in readBigAt", path);
                     ++max_attempts; /// Don't count the refreshed retry against the budget (refresh happens at most once per request).

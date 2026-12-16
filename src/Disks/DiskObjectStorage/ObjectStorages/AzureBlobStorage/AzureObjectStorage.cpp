@@ -143,48 +143,58 @@ private:
 };
 
 using SharedConnectionParams = std::shared_ptr<MultiVersion<AzureBlobStorage::ConnectionParams>>;
+using SharedContainerClient = std::shared_ptr<MultiVersion<AzureBlobStorage::ContainerClient>>;
 
-/// Credentials refreshed by a buffer are published to the storage as well: other consumers of the storage's
-/// parameters (the ADLS paths, the Delta kernel engine that commits the `_delta_log` entry of an `INSERT`)
-/// must not keep using the credentials that were just rejected.
+/// Credentials refreshed by a buffer are published to the storage as well, together with a client built from them:
+/// the storage's own operations, the buffers it creates later, and other consumers of its parameters (the ADLS paths,
+/// the Delta kernel engine that commits the `_delta_log` entry of an `INSERT`) must not keep using the credentials
+/// that were just rejected.
 std::optional<AzureBlobStorage::ConnectionParams> refreshAndPublishConnectionParams(
     const AzureBlobStorage::ConnectionParamsRefreshCallback & credentials_refresh_callback,
-    const SharedConnectionParams & published_connection_params)
+    const SharedConnectionParams & published_connection_params,
+    const SharedContainerClient & published_client)
 {
     auto params = credentials_refresh_callback();
     if (params)
+    {
+        auto new_client = params->createForContainer();
+        published_client->set(std::move(new_client));
         published_connection_params->set(std::make_unique<AzureBlobStorage::ConnectionParams>(*params));
+    }
     return params;
 }
 
 /// Capture by value: buffers may outlive the storage.
 AzureBlobStorage::ContainerClientRefreshCallback makeContainerClientRefresher(
     const AzureBlobStorage::ConnectionParamsRefreshCallback & credentials_refresh_callback,
-    const SharedConnectionParams & published_connection_params)
+    const SharedConnectionParams & published_connection_params,
+    const SharedContainerClient & published_client)
 {
     if (!credentials_refresh_callback)
         return {};
 
-    return [credentials_refresh_callback, published_connection_params]() -> std::unique_ptr<const AzureBlobStorage::ContainerClient>
+    return [credentials_refresh_callback, published_connection_params, published_client]() -> std::unique_ptr<const AzureBlobStorage::ContainerClient>
     {
-        auto params = refreshAndPublishConnectionParams(credentials_refresh_callback, published_connection_params);
+        auto params = refreshAndPublishConnectionParams(credentials_refresh_callback, published_connection_params, published_client);
         if (!params)
             return nullptr;
-        return params->createForContainer();
+        /// `ContainerClient` is a thin copyable wrapper around the SDK client: the buffer gets its own copy of the published one.
+        return std::make_unique<const AzureBlobStorage::ContainerClient>(*published_client->get());
     };
 }
 
 WriteBufferFromAzureDataLakeStorage::FileClientRefreshCallback makeDataLakeFileClientRefresher(
     const AzureBlobStorage::ConnectionParamsRefreshCallback & credentials_refresh_callback,
     const SharedConnectionParams & published_connection_params,
+    const SharedContainerClient & published_client,
     const String & blob_path)
 {
     if (!credentials_refresh_callback)
         return {};
 
-    return [credentials_refresh_callback, published_connection_params, blob_path]() -> std::optional<Azure::Storage::Files::DataLake::DataLakeFileClient>
+    return [credentials_refresh_callback, published_connection_params, published_client, blob_path]() -> std::optional<Azure::Storage::Files::DataLake::DataLakeFileClient>
     {
-        auto params = refreshAndPublishConnectionParams(credentials_refresh_callback, published_connection_params);
+        auto params = refreshAndPublishConnectionParams(credentials_refresh_callback, published_connection_params, published_client);
         if (!params)
             return {};
         return makeAdlsGen2FileClient(params->endpoint, params->auth_method, params->checkOrDropServerManagedCredentials(), params->client_options, blob_path);
@@ -204,7 +214,7 @@ AzureObjectStorage::AzureObjectStorage(
     const String & common_key_prefix_,
     AzureBlobStorage::ConnectionParamsRefreshCallback credentials_refresh_callback_)
     : name(name_)
-    , client(std::move(client_))
+    , client(std::make_shared<MultiVersion<AzureBlobStorage::ContainerClient>>(std::move(client_)))
     , settings(std::move(settings_))
     , objects_location(std::make_unique<ObjectsLocation>(ObjectsLocation{.objects_namespace = object_namespace_, .description = description_}))
     , common_key_prefix(common_key_prefix_)
@@ -230,7 +240,7 @@ AzureObjectStorage::ObjectsLocation AzureObjectStorage::getObjectsLocation(const
 AzureObjectStorage::ClientAndNamespace AzureObjectStorage::getClientAndNamespace() const
 {
     std::lock_guard lock(client_inputs_mutex);
-    return {.client = client.get(), .objects_namespace = objects_location.get()->objects_namespace};
+    return {.client = client->get(), .objects_namespace = objects_location.get()->objects_namespace};
 }
 
 ObjectStoragePtr AzureObjectStorage::cloneImpl() const
@@ -243,7 +253,7 @@ ObjectStoragePtr AzureObjectStorage::cloneImpl() const
     const auto location = objects_location.get();
     auto copy = std::make_shared<AzureObjectStorage>(
         name,
-        std::make_unique<AzureBlobStorage::ContainerClient>(*client.get()),
+        std::make_unique<AzureBlobStorage::ContainerClient>(*client->get()),
         std::make_unique<AzureBlobStorage::RequestSettings>(*settings.get()),
         *connection_params->get(),
         location->objects_namespace,
@@ -262,11 +272,10 @@ bool AzureObjectStorage::tryRefreshClient(const Azure::Core::RequestFailedExcept
     if (!credentials_refresh_callback || !isAzureAccessTokenExpiredError(e))
         return false;
 
-    auto params = refreshAndPublishConnectionParams(credentials_refresh_callback, connection_params);
-    if (!params)
+    /// Publishes the client built from the refreshed credentials as well.
+    if (!refreshAndPublishConnectionParams(credentials_refresh_callback, connection_params, client))
         return false;
 
-    client.set(params->createForContainer());
     LOG_DEBUG(log, "Refreshed Azure credentials after an authentication failure");
     return true;
 }
@@ -277,7 +286,7 @@ AzureObjectStorage::tryRefreshDataLakeFileClient(const Azure::Core::RequestFaile
     if (!credentials_refresh_callback || !isAzureAccessTokenExpiredError(e))
         return {};
 
-    auto params = refreshAndPublishConnectionParams(credentials_refresh_callback, connection_params);
+    auto params = refreshAndPublishConnectionParams(credentials_refresh_callback, connection_params, client);
     if (!params)
         return {};
 
@@ -294,7 +303,7 @@ bool AzureObjectStorage::tryRefreshCredentialsViaCallback()
     if (!params)
         return false;
 
-    client.set(params->createForContainer());
+    client->set(params->createForContainer());
     /// The ADLS paths and the Delta kernel helper take their credentials from `connection_params`, so publish them with the client.
     connection_params->set(std::make_unique<AzureBlobStorage::ConnectionParams>(std::move(*params)));
     return true;
@@ -309,7 +318,7 @@ bool AzureObjectStorage::exists(const StoredObject & object) const
 {
     for (size_t attempt = 0; ; ++attempt)
     {
-        auto client_ptr = client.get();
+        auto client_ptr = client->get();
 
         ProfileEvents::increment(ProfileEvents::AzureGetProperties);
         if (client_ptr->IsClientForDisk())
@@ -340,7 +349,7 @@ ObjectStorageIteratorPtr AzureObjectStorage::iterate(
 {
     /// start_after is ignored; the resume-from-key optimization is only used for S3 for now.
     auto settings_ptr = settings.get();
-    auto client_ptr = client.get();
+    auto client_ptr = client->get();
 
     return std::make_shared<AzureIteratorAsync>(path_prefix, client_ptr, max_keys ? max_keys : settings_ptr->list_object_keys_size);
 }
@@ -360,7 +369,7 @@ void AzureObjectStorage::listObjects(const std::string & path, RelativePathsWith
     {
         for (size_t attempt = 0; ; ++attempt)
         {
-            auto client_ptr = client.get();
+            auto client_ptr = client->get();
             try
             {
                 auto response = client_ptr->ListBlobs(options);
@@ -451,7 +460,7 @@ std::unique_ptr<ReadBufferFromFileBase> AzureObjectStorage::readObject( /// NOLI
         : std::nullopt;
 
     return std::make_unique<ReadBufferFromAzureBlobStorage>(
-        client.get(),
+        client->get(),
         object.remote_path,
         patchSettings(read_settings),
         settings_ptr->max_single_read_retries,
@@ -470,7 +479,7 @@ std::unique_ptr<ReadBufferFromFileBase> AzureObjectStorage::readObject( /// NOLI
         /// an earlier end of the file as corruption) sees the bound the read has, and not the size
         /// of whatever generation a live `GetProperties` request would meet.
         /* file_size */ known_size,
-        makeContainerClientRefresher(credentials_refresh_callback, connection_params));
+        makeContainerClientRefresher(credentials_refresh_callback, connection_params, client));
 }
 
 SmallObjectDataWithMetadata AzureObjectStorage::readSmallObjectAndGetObjectMetadata( /// NOLINT
@@ -590,11 +599,11 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
             params->getContainer(),
             std::move(blob_storage_log),
             std::move(metadata),
-            makeDataLakeFileClientRefresher(credentials_refresh_callback, connection_params, object.remote_path));
+            makeDataLakeFileClientRefresher(credentials_refresh_callback, connection_params, client, object.remote_path));
     }
 
     return std::make_unique<WriteBufferFromAzureBlobStorage>(
-        client.get(),
+        client->get(),
         object.remote_path,
         write_settings.use_adaptive_write_buffer ? write_settings.adaptive_write_buffer_initial_size : buf_size,
         patchSettings(write_settings),
@@ -603,7 +612,7 @@ std::unique_ptr<WriteBufferFromFileBase> AzureObjectStorage::writeObject( /// NO
         std::move(blob_storage_log),
         std::move(scheduler),
         std::move(metadata),
-        makeContainerClientRefresher(credentials_refresh_callback, connection_params));
+        makeContainerClientRefresher(credentials_refresh_callback, connection_params, client));
 }
 
 void AzureObjectStorage::removeObjectImpl(
@@ -667,7 +676,7 @@ void AzureObjectStorage::removeObjectImpl(
                 }
                 else if (tryRefreshClient(e))
                 {
-                    current_client = client.get();
+                    current_client = client->get();
                     continue;
                 }
             }
@@ -733,7 +742,7 @@ void AzureObjectStorage::removeObjectImpl(
 void AzureObjectStorage::removeObjectIfExists(const StoredObject & object)
 {
     auto blob_storage_log = BlobStorageLogWriter::create(name);
-    removeObjectImpl(object, client.get(), true, std::move(blob_storage_log));
+    removeObjectImpl(object, client->get(), true, std::move(blob_storage_log));
 }
 
 void AzureObjectStorage::removeObjectsBatchIfExists(
@@ -855,7 +864,7 @@ void AzureObjectStorage::removeObjectsIfExist( /// NOLINT
 
     if (isAdlsGen2Endpoint(connection_params->get()->endpoint))
     {
-        auto client_ptr = client.get();
+        auto client_ptr = client->get();
         for (const auto & object : objects)
             removeObjectImpl(object, client_ptr, /*if_exists=*/ true, blob_storage_log, successful_objects);
         return;
@@ -866,7 +875,7 @@ void AzureObjectStorage::removeObjectsIfExist( /// NOLINT
     {
         try
         {
-            removeObjectsBatchIfExists(rest_objects, client.get(), blob_storage_log, successful_objects);
+            removeObjectsBatchIfExists(rest_objects, client->get(), blob_storage_log, successful_objects);
             return;
         }
         catch (const Azure::Core::RequestFailedException & e)
@@ -917,7 +926,7 @@ void AzureObjectStorage::tagObjects( /// NOLINT
     const std::string & tag_value,
     StoredObjects * successful_objects)
 {
-    auto client_ptr = client.get();
+    auto client_ptr = client->get();
     setAzureBlobTag(client_ptr, objects, tag_key, tag_value, successful_objects);
 }
 
@@ -941,7 +950,7 @@ ObjectMetadata AzureObjectStorage::getObjectMetadata(const std::string & path, b
 {
     for (size_t attempt = 0; ; ++attempt)
     {
-        auto client_ptr = client.get();
+        auto client_ptr = client->get();
         try
         {
             auto blob_client = client_ptr->GetBlobClient(path);
@@ -992,7 +1001,7 @@ void AzureObjectStorage::copyObject( /// NOLINT
     std::optional<ObjectAttributes> object_to_attributes)
 {
     auto settings_ptr = settings.get();
-    auto client_ptr = client.get();
+    auto client_ptr = client->get();
     auto object_metadata = getObjectMetadata(object_from.remote_path, false);
 
     ProfileEvents::increment(ProfileEvents::AzureCopyObject);
@@ -1054,7 +1063,7 @@ void AzureObjectStorage::applyNewSettings(
         auto params = std::make_unique<AzureBlobStorage::ConnectionParams>(*connection_params->get());
         params->forbid_implicit_credentials = restrict_now;
         params->anonymous_fallback_for_server_credentials = false;
-        client.set(AzureBlobStorage::getContainerClient(*params, /*readonly=*/ true));
+        client->set(AzureBlobStorage::getContainerClient(*params, /*readonly=*/ true));
         connection_params->set(std::move(params));
         return;
     }
@@ -1074,7 +1083,7 @@ void AzureObjectStorage::applyNewSettings(
     if (!options.force_client_rebuild && client_inputs == new_inputs)
         return;
 
-    bool is_client_for_disk = client.get()->IsClientForDisk();
+    bool is_client_for_disk = client->get()->IsClientForDisk();
 
     auto params = std::make_unique<AzureBlobStorage::ConnectionParams>();
     params->endpoint = new_inputs.endpoint;
@@ -1086,7 +1095,7 @@ void AzureObjectStorage::applyNewSettings(
 
     auto new_client = AzureBlobStorage::getContainerClient(*params, /*readonly=*/ true);
     objects_location.set(std::make_unique<ObjectsLocation>(getObjectsLocation(*params)));
-    client.set(std::move(new_client));
+    client->set(std::move(new_client));
     /// Publish the parameters the new client was built from: the ADLS write/delete paths and
     /// `buildDataLakeFileClient` construct their clients from `connection_params` per request,
     /// so they must follow the rotated credentials and endpoint together with the blob client.

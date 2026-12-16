@@ -152,7 +152,7 @@ public:
     static std::vector<Poco::URI> getURIsForRemoteHostFilter(const AzureBlobStorage::ConnectionParams & params);
 
     std::shared_ptr<const AzureBlobStorage::RequestSettings> getSettings() const  { return settings.get(); }
-    std::shared_ptr<const AzureBlobStorage::ContainerClient> getAzureBlobStorageClient() const override { return client.get(); }
+    std::shared_ptr<const AzureBlobStorage::ContainerClient> getAzureBlobStorageClient() const override { return client->get(); }
     std::shared_ptr<const AzureBlobStorage::ConnectionParams> getAzureBlobStorageConnectionParams() const override { return connection_params->get(); }
 
     bool isReadOnly() const override { return settings.get()->read_only; }
@@ -202,8 +202,10 @@ private:
     tryRefreshDataLakeFileClient(const Azure::Core::RequestFailedException & e, const String & blob_path) const;
 
     const String name;
-    /// client used to access the files in the Blob Storage cloud
-    mutable MultiVersion<AzureBlobStorage::ContainerClient> client;
+    /// client used to access the files in the Blob Storage cloud.
+    /// Shared with the credentials refreshers of the buffers, which publish the client built from the refreshed
+    /// credentials here, so that the storage and the buffers created later do not keep sending the rejected ones.
+    const std::shared_ptr<MultiVersion<AzureBlobStorage::ContainerClient>> client;
     MultiVersion<AzureBlobStorage::RequestSettings> settings;
     /// Republished with the client when `applyNewSettings` rebuilds it from the configuration. `cloneImpl` and
     /// `getClientAndNamespace` read both under `client_inputs_mutex`; other readers can pair the new location with the
