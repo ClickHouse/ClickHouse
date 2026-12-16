@@ -1,0 +1,13 @@
+two inserts union their sketches
+version 2: d:30/30 id:1 n:7/7 s:150/150
+1
+a table without the domainMetadata writer feature gets no statistics
+1000
+no statistics
+an insert with the setting off leaves statistics of an older version
+version 1: d:30/30 id:1000/2000 n:7/7 s:10/20
+nor does the next insert write statistics, the table has rows but no statistics of its version
+version 1: d:30/30 id:1000/3000 n:7/7 s:10/30
+a partitioned table
+version 2: d:30/30 id:1500/1500 n:7/7 s:20/20
+30

@@ -53,6 +53,9 @@ public:
     /// Raw Delta `StructType.fields` JSON of this snapshot, preserving exact Delta types (`binary`,
     /// `timestamp_ntz`, ...) that `getTableSchema` collapses. Used for catalog registration.
     Poco::JSON::Array::Ptr getRawDeltaSchemaFields() const;
+
+    std::optional<String> getDomainMetadata(const String & domain) const;
+    bool supportsDomainMetadata() const;
     /// Get read schema derived from data files.
     /// (In most cases it would be the same as table schema).
     const DB::NamesAndTypesList & getReadSchema() const;

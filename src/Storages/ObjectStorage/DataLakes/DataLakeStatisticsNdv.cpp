@@ -1,4 +1,4 @@
-#include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergTableStatisticsNdv.h>
+#include <Storages/ObjectStorage/DataLakes/DataLakeStatisticsNdv.h>
 
 #if USE_AVRO
 
@@ -64,6 +64,18 @@ IcebergColumnSketches::IcebergColumnSketches(const Block & header, const Poco::J
                 break;
             }
         }
+    }
+}
+
+IcebergColumnSketches::IcebergColumnSketches(const Block & header)
+    : runner((getParquetEncoderThreadPool().initializeWithDefaultSettingsIfNotInitialized(), getParquetEncoderThreadPool().get()), ThreadName::PARQUET_ENCODER)
+{
+    for (size_t position = 0; position < header.columns(); ++position)
+    {
+        const auto & column = header.getByPosition(position);
+        if (!PuffinColumnThetaSketch::isSupportedType(column.type))
+            continue;
+        sketches.push_back({position, static_cast<Int32>(position), PuffinColumnThetaSketch(column.type)});
     }
 }
 

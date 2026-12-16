@@ -1088,6 +1088,49 @@ Poco::JSON::Array::Ptr TableSnapshot::getRawDeltaSchemaFields() const
     return getDeltaSchemaFieldsFromSnapshot(state->snapshot.get());
 }
 
+std::optional<String> TableSnapshot::getDomainMetadata(const String & domain) const
+{
+    std::lock_guard lock(mutex);
+    auto state = getKernelSnapshotState();
+    void * configuration = KernelUtils::unwrapResult(
+        ::get_domain_metadata(
+            state->snapshot.get(), KernelUtils::toDeltaString(domain), state->engine.get(), KernelUtils::allocateString),
+        "get_domain_metadata");
+    if (!configuration)
+        return std::nullopt;
+    std::unique_ptr<std::string> result(static_cast<std::string *>(configuration));
+    return std::move(*result);
+}
+
+bool TableSnapshot::supportsDomainMetadata() const
+{
+    std::lock_guard lock(mutex);
+    auto state = getKernelSnapshotState();
+
+    struct ProtocolVisitor
+    {
+        int32_t min_writer_version = 0;
+        bool has_domain_metadata_feature = false;
+
+        static void visitVersions(void * context, int32_t /* min_reader */, int32_t min_writer)
+        {
+            static_cast<ProtocolVisitor *>(context)->min_writer_version = min_writer;
+        }
+
+        static void visitFeature(void * context, bool is_reader, ::KernelStringSlice feature)
+        {
+            if (!is_reader && std::string_view(feature.ptr, feature.len) == "domainMetadata")
+                static_cast<ProtocolVisitor *>(context)->has_domain_metadata_feature = true;
+        }
+    };
+
+    using KernelProtocol = KernelPointerWrapper<::SharedProtocol, ::free_protocol>;
+    KernelProtocol protocol(::snapshot_get_protocol(state->snapshot.get()));
+    ProtocolVisitor visitor;
+    ::visit_protocol(protocol.get(), &visitor, ProtocolVisitor::visitVersions, ProtocolVisitor::visitFeature);
+    return visitor.min_writer_version >= 7 && visitor.has_domain_metadata_feature;
+}
+
 const DB::Names & TableSnapshot::getPartitionColumns() const
 {
     std::lock_guard lock(mutex);

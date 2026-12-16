@@ -119,6 +119,9 @@ void DeltaLakeSink::consume(Chunk & chunk)
     data_file.written_bytes += write_chunk.bytes();
     data_file.written_rows += write_chunk.getNumRows();
     data_file.sink->consume(write_chunk);
+
+    if (auto * statistics_writer = delta_transaction->getStatisticsWriter())
+        statistics_writer->update(chunk.getColumns());
 }
 
 void DeltaLakeSink::onFinish()

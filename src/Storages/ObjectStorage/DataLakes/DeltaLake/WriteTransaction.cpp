@@ -209,10 +209,36 @@ void WriteTransaction::validateSchema(const DB::Block & header) const
     }
 }
 
+void WriteTransaction::setStatisticsWriter(std::unique_ptr<TableStatisticsNdvWriter> statistics_writer_)
+{
+    statistics_writer = std::move(statistics_writer_);
+}
+
 void WriteTransaction::commit(const std::vector<CommitFile> & files)
 {
     assertTransactionCreated();
 
+    std::optional<String> statistics_configuration;
+    if (statistics_writer)
+        statistics_configuration = statistics_writer->write();
+
+    try
+    {
+        commitImpl(files, statistics_configuration);
+    }
+    catch (...)
+    {
+        if (statistics_writer)
+            statistics_writer->onCommitFailed();
+        throw;
+    }
+
+    if (statistics_writer)
+        statistics_writer->onCommitted();
+}
+
+void WriteTransaction::commitImpl(const std::vector<CommitFile> & files, const std::optional<String> & statistics_configuration)
+{
     LOG_TEST(log, "Will commit {} files", files.size());
     auto write_metadata = getWriteMetadata(files, log);
 
@@ -264,6 +290,15 @@ void WriteTransaction::commit(const std::vector<CommitFile> & files)
 
         ::add_files(transaction.get(), engine_data.release());
     } while (begin < write_metadata.num_rows);
+
+    if (statistics_configuration)
+        transaction = DeltaLake::KernelUtils::unwrapResult(
+            ::with_domain_metadata(
+                transaction.release(),
+                DeltaLake::KernelUtils::toDeltaString(TABLE_STATISTICS_DOMAIN),
+                DeltaLake::KernelUtils::toDeltaString(*statistics_configuration),
+                engine.get()),
+            "with_domain_metadata");
 
     fiu_do_on(DB::FailPoints::delta_lake_commit_fail_before_log_write, {
         throw DB::Exception(DB::ErrorCodes::NETWORK_ERROR, "Failpoint for a commit failure before the log write enabled");

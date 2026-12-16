@@ -5,7 +5,6 @@
 #include <Processors/Sinks/SinkToStorage.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSink.h>
 
-
 namespace DeltaLake
 {
 class WriteTransaction;

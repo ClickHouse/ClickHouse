@@ -256,6 +256,9 @@ void DeltaLakePartitionedSink::onException(std::exception_ptr)
 
 void DeltaLakePartitionedSink::consume(Chunk & chunk)
 {
+    if (auto * statistics_writer = delta_transaction->getStatisticsWriter())
+        statistics_writer->update(chunk.getColumns());
+
     /// Serialized (toString) value of each partition column, preserving nulls.
     const Columns partition_value_columns = computePartitionValueColumns(chunk);
 

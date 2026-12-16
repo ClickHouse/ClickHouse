@@ -34,6 +34,9 @@ class IcebergColumnSketches
 public:
     /// Sketches the columns of `header` whose type has an Iceberg single-value serialization.
     IcebergColumnSketches(const Block & header, const Poco::JSON::Array::Ptr & schema_fields);
+
+    explicit IcebergColumnSketches(const Block & header);
+
     ~IcebergColumnSketches();
 
     /// `columns` start with the columns of the header, in its order.
