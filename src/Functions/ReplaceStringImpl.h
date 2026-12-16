@@ -128,7 +128,10 @@ struct ReplaceStringImpl
             if (match + needle.size() <= begin + haystack_offsets[i])
             {
                 res_data.resize(res_data.size() + replacement.size());
-                memcpy(&res_data[res_offset], replacement.data(), replacement.size());
+                if (replacement.size() == 1)
+                    res_data[res_offset] = static_cast<UInt8>(replacement[0]);
+                else
+                    memcpy(&res_data[res_offset], replacement.data(), replacement.size());
                 res_offset += replacement.size();
                 /// The output is work too: a large replacement writes far more than it reads.
                 budget.charge(replacement.size());
