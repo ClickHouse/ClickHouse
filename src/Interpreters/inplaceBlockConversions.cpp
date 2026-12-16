@@ -73,14 +73,35 @@ namespace ErrorCodes
     extern const int NOT_IMPLEMENTED;
 }
 
+namespace
+{
+
+/// Whether `type` declares the subcolumn `subcolumn_name`, as opposed to resolving it dynamically from the data
+/// (a path of a `JSON` column, a key of a `Map`). These are the subcolumns that `ColumnsDescription` lists.
+bool hasDeclaredSubcolumn(const DataTypePtr & type, std::string_view subcolumn_name)
+{
+    bool found = false;
+    IDataType::forEachSubcolumn([&](const auto &, const auto & name, const auto &)
+    {
+        if (name == subcolumn_name)
+            found = true;
+    }, ISerialization::SubstreamData(type->getDefaultSerialization()).withType(type));
+    return found;
+}
+
+}
+
 /// Finds the column of the table that owns the subcolumn `name`, and the name of the subcolumn inside it.
 /// Several columns may own a subcolumn with the same full name, e.g. `x.n.v` is a subcolumn of both
-/// `x Tuple(n Tuple(v UInt8))` and `` `x.n` Tuple(v UInt8) ``. The owner is chosen exactly as the analyzer does it
-/// (see `TableExpressionData::tryGetSubcolumnInfo`): the shortest prefix that names a column whose type has such
-/// a subcolumn. The choice must not depend on the set of columns in the block or on the order of the columns
-/// in the table, otherwise the same default expression would read different columns for different inserts.
-/// Like the analyzer, an `ALIAS` column owns its subcolumns as well: it is never in the block, and it is computed
-/// by its expression as any other missing column.
+/// `x Tuple(n Tuple(v UInt8))` and `` `x.n` Tuple(v UInt8) ``. A subcolumn that the type of a column declares takes
+/// precedence over one that a column resolves dynamically, as in `ColumnsDescription::tryGetColumn`: next to a `JSON`
+/// column `a` and a `Tuple` column `a.x`, `a.x.y` is the element `y` of `a.x`, not the path `x.y` of `a`. Among the
+/// columns of the same kind, the owner is the shortest prefix that names a column with such a subcolumn, as the
+/// analyzer chooses it (see `TableExpressionData::tryGetSubcolumnInfo`). The choice must not depend on the set of
+/// columns in the block or on the order of the columns in the table, otherwise the same default expression would
+/// read different columns for different inserts.
+/// An `ALIAS` column owns its subcolumns as well: it is never in the block, and it is computed by its expression as
+/// any other missing column. So does an `EPHEMERAL` column, which is an input of the default expressions.
 /// A default expression cannot depend on the column it defines, so the defined column (`defined_column`, if not empty)
 /// is not considered an owner: e.g. in the default of `c Tuple(n Tuple(x UInt8))` the reference `c.n.x` is bound to
 /// the column `` `c.n` Tuple(x UInt8) `` if there is one. The defined column is returned only when no other column owns
@@ -89,19 +110,26 @@ std::optional<std::pair<String, String>> tryGetColumnOwningSubcolumn(
     const ColumnsDescription & columns, const String & name, const String & defined_column)
 {
     std::optional<std::pair<String, String>> defined_column_owner;
-    for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    for (bool declared_only : {true, false})
     {
-        if (!defined_column.empty() && column_name == defined_column)
+        for (auto [column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
         {
-            auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases), String(column_name));
-            if (column && column->type->tryGetSubcolumnType(subcolumn_name))
-                defined_column_owner.emplace(String(column_name), String(subcolumn_name));
-            continue;
-        }
+            auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::All), String(column_name));
+            if (!column || !column->type->tryGetSubcolumnType(subcolumn_name))
+                continue;
 
-        auto column = columns.tryGetColumn(GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases), String(column_name));
-        if (column && column->type->tryGetSubcolumnType(subcolumn_name))
+            if (declared_only && !hasDeclaredSubcolumn(column->type, subcolumn_name))
+                continue;
+
+            if (!defined_column.empty() && column_name == defined_column)
+            {
+                if (!defined_column_owner)
+                    defined_column_owner.emplace(String(column_name), String(subcolumn_name));
+                continue;
+            }
+
             return std::pair{String(column_name), String(subcolumn_name)};
+        }
     }
     return defined_column_owner;
 }
@@ -621,6 +649,23 @@ bool replaceReferencesToSubcolumn(ASTPtr & expression, const String & name, cons
     if (expression_aliases.contains(name))
         return false;
 
+    /// The identifier `column_name` that the replacement brings must refer to the column: an alias with this name
+    /// outside of the lambdas (`` tupleElement((tuple(7) AS a), 1) + `a.x` ``) would capture it, so it is renamed.
+    /// The lambdas that bind the name are handled by `replaceIdentifierWithSubcolumnExtraction`.
+    if (expression_aliases.contains(column_name) && hasFreeReference(expression, name, {}))
+    {
+        NameSet callable_aliases;
+        collectLambdaBodyLambdaAliases(expression, callable_aliases);
+        NameSet used_names;
+        collectIdentifierNames(expression, used_names);
+        String new_name = "__alias_" + column_name;
+        while (used_names.contains(new_name))
+            new_name += "_";
+        renameLambdaParameterReferences(
+            expression, column_name, new_name, {}, /*rename_calls=*/ callable_aliases.contains(column_name), callable_aliases);
+        renameLambdaBodyAliases(expression, column_name, new_name);
+    }
+
     /// The function `getSubcolumn` of the replacement must not call a callable alias with its name
     /// outside of the lambdas, see `collectLambdaBodyLambdaAliases`.
     if (hasFreeReference(expression, name, {}))
@@ -650,10 +695,10 @@ bool replaceReferencesToSubcolumn(ASTPtr & expression, const String & name, cons
 /// name as an alias. An identifier is bound to an alias by its first part, so `c.n.x` cannot be bound to
 /// the alias `c.n`. Rewrite such a reference as an explicit `getSubcolumn` of its column, which then is
 /// a required column of the default expression as well.
-/// A reference whose owning column is in the block is rewritten too: the column may be in the block only
-/// because the caller generated it, e.g. `addMissingDefaults` fills an omitted column without a default with
-/// the default value of its type before it evaluates the defaults. The analyzer would bind `c.n.x` to an input
-/// subcolumn, which the caller can extract only from the columns it was given, not from a generated one.
+/// A reference whose owning column without a default expression is in the block is rewritten too: the column may
+/// be in the block only because the caller generated it, e.g. `addMissingDefaults` fills an omitted column without
+/// a default with the default value of its type before it evaluates the defaults. The analyzer would bind `c.n.x`
+/// to an input subcolumn, which the caller can extract only from the columns it was given, not from a generated one.
 /// Only a reference which is itself a column of the block is left as is.
 /// Identifiers bound to aliases or lambda parameters of the expression itself are not references to columns.
 /// The replacement keeps the bindings of the other names, e.g. a lambda parameter named like the owning column
@@ -673,6 +718,11 @@ void replaceReferencesToSubcolumnsOfMissingColumns(
         auto owner = tryGetColumnOwningSubcolumn(columns, name, defined_column);
         /// A reference to a subcolumn of the defined column itself can never be evaluated: leave it as is.
         if (!owner || owner->first == defined_column)
+            return;
+
+        /// A column with a default expression is never generated by the caller (see `addMissingDefaults`), so if it is
+        /// in the block, it was supplied, and the analyzer extracts the subcolumn from it.
+        if (block.has(owner->first) && columns.hasDefault(owner->first))
             return;
 
         references.emplace(name, std::move(*owner));
