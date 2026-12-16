@@ -553,7 +553,7 @@ private:
             {
                 for (auto & elem : block)
                     elem.column = filter_description.filter(*elem.column, num_passed_rows);
-                mask.assign(*filter_description.data);
+                mask.assign(filter_description.data->begin(), filter_description.data->end());
             }
             num_rows = num_passed_rows;
         }
