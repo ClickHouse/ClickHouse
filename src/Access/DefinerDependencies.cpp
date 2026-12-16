@@ -94,14 +94,18 @@ void DefinerDependencies::unregisterObject(const UUID & object_uuid, bool releas
 
 void DefinerDependencies::releaseDefinerIfUnusedLocked(const String & definer)
 {
-    if (!definer.ends_with(":definer") || definer_to_objects.contains(definer) || definer_to_handlers.contains(definer))
+    if (!definer.ends_with(":definer"))
         return;
 
+    /// Even while it is in use: a dependency of a construction that fails is removed without a release.
     if (auto it = held.find(definer); it != held.end())
     {
         it->second.collect = true;
         return;
     }
+
+    if (definer_to_objects.contains(definer) || definer_to_handlers.contains(definer))
+        return;
 
     auto & access_control = Context::getGlobalContextInstance()->getGlobalContext()->getAccessControl();
     if (const auto uuid = access_control.find<User>(definer))

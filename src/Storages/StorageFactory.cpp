@@ -411,14 +411,14 @@ StoragePtr StorageFactory::get(
 
     chassert(arguments.getContext() == arguments.getContext()->getGlobalContext());
 
-    /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
-    /// of fragmenting the per-CPU query arenas. They stay charged to the query until it ends and are settled then, see
-    /// `MemoryTracker::settleDriftOnQueryEnd`, like the data inserted into `Memory`, `Set` and `Join` tables.
     /// A new storage that fails here is never dropped, so the dependency on its definer is removed here.
     scope_guard cancel_definer_dependency;
     if (!expectsExistingState(mode) && arguments.table_id.uuid != UUIDHelpers::Nil)
         cancel_definer_dependency = scope_guard([uuid = arguments.table_id.uuid] { DefinerDependencies::instance().cancelDependency(uuid); });
 
+    /// The storage object and its metadata outlive the query, so route them to the table-lifetime arena instead
+    /// of fragmenting the per-CPU query arenas. They stay charged to the query until it ends and are settled then, see
+    /// `MemoryTracker::settleDriftOnQueryEnd`, like the data inserted into `Memory`, `Set` and `Join` tables.
     StoragePtr res;
     {
         ScopedJemallocThreadArena table_metadata_arena_scope(JemallocMergeTreeArena::getArenaIndex());
