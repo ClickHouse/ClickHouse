@@ -443,7 +443,7 @@ static bool tryExecuteCondition(const ExpressionActions & actions, Block & block
     }
 }
 
-bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
+bool MergeTreeIndexConditionSet::mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const
 {
     if (isUseless())
         return true;
@@ -524,7 +524,7 @@ MergeTreeIndexConditionSet::FilteredGranules MergeTreeIndexConditionSet::getPoss
     if (const auto * col_nullable = checkAndGetColumn<ColumnNullable>(&*column))
     {
         col_uint8 = typeid_cast<const ColumnUInt8 *>(&col_nullable->getNestedColumn());
-        null_map = col_nullable->getNullMapData();
+        null_map = col_nullable->tryGetNullMapData();
         nullable = true;
     }
 
@@ -628,9 +628,8 @@ const ActionsDAG::Node & MergeTreeIndexConditionSet::traverseDAG(const ActionsDA
             /// granules holding `v = 0`, while `WHERE toUInt256(v)` is rejected, so no row-level
             /// filter corresponds to what was skipped.
             const auto & atom_result_type = atom_node_ptr->result_type;
-            const bool is_integer_atom = WhichDataType(atom_result_type).isLowCardinality()
-                ? WhichDataType(removeLowCardinality(atom_result_type)).isInteger()
-                : WhichDataType(removeNullable(atom_result_type)).isInteger();
+            /// `LowCardinality(Nullable(UInt8))` is the type of a comparison of a `LowCardinality(Nullable(...))` column.
+            const bool is_integer_atom = WhichDataType(removeLowCardinalityAndNullable(atom_result_type)).isInteger();
             if (is_integer_atom && atom_result_type->canBeUsedInBooleanContext())
             {
                 auto bit_wrapper_function = FunctionFactory::instance().get("__bitWrapperFunc", context);

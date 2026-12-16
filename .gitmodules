@@ -16,9 +16,6 @@
 [submodule "contrib/googletest"]
 	path = contrib/googletest
 	url = https://github.com/google/googletest
-[submodule "contrib/capnproto"]
-	path = contrib/capnproto
-	url = https://github.com/ClickHouse/capnproto
 [submodule "contrib/re2"]
 	path = contrib/re2
 	url = https://github.com/ClickHouse/re2
@@ -246,9 +243,6 @@
 [submodule "contrib/pocketfft"]
 	path = contrib/pocketfft
 	url = https://github.com/mreineck/pocketfft.git
-[submodule "contrib/sqids-cpp"]
-	path = contrib/sqids-cpp
-	url = https://github.com/sqids/sqids-cpp.git
 [submodule "contrib/idna"]
 	path = contrib/idna
 	url = https://github.com/ClickHouse/idna
@@ -324,9 +318,6 @@
 [submodule "contrib/silk"]
 	path = contrib/silk
 	url = https://github.com/ClickHouse/silk.git
-[submodule "contrib/simdutf"]
-	path = contrib/simdutf
-	url = https://github.com/ClickHouse/simdutf
 [submodule "contrib/pcodec"]
 	path = contrib/pcodec
 	url = https://github.com/ClickHouse/pcodec.git

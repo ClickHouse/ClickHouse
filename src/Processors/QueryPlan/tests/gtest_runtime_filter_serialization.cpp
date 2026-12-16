@@ -935,7 +935,7 @@ TEST(RuntimeFilterSerialization, StateBytesArePinned)
         "01000140032a0c37a03d67c07bc0817daef5bcfc6242c230d6313c12df69e09a2c1b21e0c863114846a6aa705b8f25a0ce0c4d328b304a332a60bcf8cca22d42fa90814bbdd4");
 }
 
-TEST(RuntimeFilterSerialization, BuildStepSendsTheSplitBlockLayoutFromPlanVersion22)
+TEST(RuntimeFilterSerialization, BuildStepSendsTheSplitBlockLayoutFromPlanVersion23)
 {
     const auto sends_split_block = [](const BuildRuntimeFilterStep & step, UInt64 version)
     {
@@ -954,8 +954,8 @@ TEST(RuntimeFilterSerialization, BuildStepSendsTheSplitBlockLayoutFromPlanVersio
     EXPECT_TRUE(carriesSplitBlockSetting(with_topology, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
     EXPECT_TRUE(sends_split_block(with_topology, DBMS_QUERY_PLAN_SERIALIZATION_VERSION));
 
-    /// Release 26.11 shipped plan version 21 and does not know the name, so every partial of the exchange is classic.
-    constexpr UInt64 pre_split_block_version = 21;
+    /// Release 26.12 shipped plan version 22 and does not know the name, so every partial of the exchange is classic.
+    constexpr UInt64 pre_split_block_version = 22;
     EXPECT_FALSE(carriesSplitBlockSetting(with_topology, pre_split_block_version));
     EXPECT_FALSE(sends_split_block(with_topology, pre_split_block_version));
 
