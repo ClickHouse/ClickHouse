@@ -175,7 +175,6 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// for such a join. A peer below it receives the older versions of both steps, and no set operation join.
 /// Version 22 also adds version 2 of the `Join` step, which carries the side of every input of the join, because the
 /// inputs of both sides can share a name. A peer below it receives no join whose two inputs share a name.
-/// version 22 also adds version 1 of the ArrayJoin step, with its sizes-only columns
 /// Version 22 also adds the `max_external_merge_fan_in` plan setting to the steps that merge temporary files: `Sorting`,
 /// `Window`, `Distinct`, `LimitBy` and `Join`. A peer below it receives no such setting and merges all its temporary
 /// files at once, as before.
@@ -183,6 +182,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
 /// plan, and the version of every top-level `ActionsDAG` (`DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
 /// below it reads neither.
+/// Version 23 also adds version 1 of the `ArrayJoin` step, with its sizes-only columns.
 ///
 /// Rules for this version:
 /// - Bump it once in every release, on master right after the previous release is cut: 27.1 is 23, the next release 24.
@@ -284,7 +284,7 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATI
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_SIDES = 22;
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_HASH_JOIN_AMAC = 23;
 /// first plan version that writes version 1 of ArrayJoin, with its sizes-only columns
-static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_ONLY_SIZES = 22;
+static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ARRAY_JOIN_ONLY_SIZES = 23;
 /// Version 1 added the initiator's settings changes to the task.
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
