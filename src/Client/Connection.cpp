@@ -35,6 +35,7 @@
 #include <Common/makeSocketAddress.h>
 #include <Common/StringUtils.h>
 #include <Common/OpenSSLHelpers.h>
+#include <Common/ProfileTracesBlocker.h>
 #include <Common/formatReadable.h>
 #include <Common/randomSeed.h>
 #include <Core/Block.h>
@@ -51,6 +52,10 @@
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <QueryPipeline/QueryPipeline.h>
 #include <Processors/QueryPlan/QueryPlan.h>
+#include <Parsers/IAST.h>
+#include <Parsers/ParserQuery.h>
+#include <Parsers/parseQuery.h>
+#include <Parsers/stripQuerySettings.h>
 #include <Common/FailPoint.h>
 #include <Client/JWTProvider.h>
 
@@ -83,6 +88,9 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool allow_experimental_codecs_in_received_data;
+    extern const SettingsBool allow_settings_after_format_in_insert;
+    extern const SettingsUInt64 max_parser_depth;
+    extern const SettingsUInt64 max_parser_backtracks;
 }
 
 namespace FailPoints
@@ -1035,6 +1043,35 @@ TablesStatusResponse Connection::getTablesStatus(const ConnectionTimeouts & time
 }
 
 
+static std::optional<String> queryWithoutProfileTraceSettings(const String & query, const Settings * settings)
+{
+    if (!query.contains("send_profile_traces"))
+        return std::nullopt;
+
+    ParserQuery parser(query.data() + query.size(), settings && (*settings)[Setting::allow_settings_after_format_in_insert]);
+    /// Forwarded SQL is generated from an already parsed query and can exceed its original input size.
+    auto ast = parseQuery(
+        parser, query, "generated secondary query", /*max_query_size=*/0,
+        settings ? (*settings)[Setting::max_parser_depth].value : DBMS_DEFAULT_MAX_PARSER_DEPTH,
+        settings ? (*settings)[Setting::max_parser_backtracks].value : DBMS_DEFAULT_MAX_PARSER_BACKTRACKS);
+    const auto original_hash = ast->getTreeHash(/*ignore_aliases=*/false);
+    constexpr std::string_view settings_to_remove[] = {"send_profile_traces"};
+    removeSettingsFromQuery(ast, settings_to_remove);
+    /// Preserve the exact SQL if the name occurs only in a literal, comment or identifier.
+    if (ast->getTreeHash(/*ignore_aliases=*/false) == original_hash)
+        return std::nullopt;
+
+    auto result = ast->formatWithSecretsOneLine();
+    if (const char * data = getInsertData(ast))
+    {
+        /// AST formatting omits inline INSERT data; preserve its bytes after the rewritten header.
+        result += '\n';
+        result.append(data, query.data() + query.size() - data);
+    }
+    return result;
+}
+
+
 void Connection::reconnectIfNeeded(const ConnectionTimeouts & timeouts)
 {
     reconnectIfNeededImpl(timeouts, /*reconnect_allowed=*/ true);
@@ -1118,6 +1155,12 @@ void Connection::sendQuery(
 
     reconnectIfNeededImpl(timeouts, reconnect_in_send_query_allowed);
 
+    std::optional<String> legacy_query;
+    if (server_revision < DBMS_MIN_REVISION_WITH_PROFILE_TRACES
+        && client_info && client_info->query_kind == ClientInfo::QueryKind::SECONDARY_QUERY)
+        legacy_query = queryWithoutProfileTraceSettings(query, settings);
+    const String & query_to_send = legacy_query ? *legacy_query : query;
+
     /// Query is not executed within sendQuery() function.
     ///
     /// And what this means that temporary timeout (via TimeoutSetter) is not
@@ -1194,6 +1237,15 @@ void Connection::sendQuery(
             settings_to_send = &*modified_settings;
         }
 
+        if (server_revision < DBMS_MIN_REVISION_WITH_PROFILE_TRACES && settings->isChanged("send_profile_traces"))
+        {
+            /// Older peers neither recognize the setting nor emit trace packets.
+            if (!modified_settings)
+                modified_settings.emplace(*settings);
+            modified_settings->setDefaultValue("send_profile_traces");
+            settings_to_send = &*modified_settings;
+        }
+
         if (server_revision >= DBMS_MIN_REVISION_WITH_SETTINGS_SERIALIZED_AS_STRINGS)
         {
             settings_to_send->write(*out);
@@ -1240,7 +1292,7 @@ void Connection::sendQuery(
                     getDescription(), server_revision, DBMS_MIN_REVISION_WITH_INTERSERVER_SECRET_V2);
 
             std::string hash = calculateInterserverQueryHash(
-                server_revision, salt, nonce.value(), cluster_secret, query, query_id,
+                server_revision, salt, nonce.value(), cluster_secret, query_to_send, query_id,
                 client_info->initial_user, external_roles_str, client_info->current_roles);
             writeStringBinary(hash, *out);
 #else
@@ -1255,7 +1307,7 @@ void Connection::sendQuery(
     writeVarUInt(stage, *out);
     writeVarUInt(static_cast<bool>(compression), *out);
 
-    writeStringBinary(query, *out);
+    writeStringBinary(query_to_send, *out);
 
     if (server_revision >= DBMS_MIN_PROTOCOL_VERSION_WITH_PARAMETERS)
         /// Query parameters are written as custom (string-valued) fields, so a parameter whose
@@ -1290,6 +1342,7 @@ void Connection::resetQueryBuffers()
     block_in.reset();
     block_logs_in.reset();
     block_profile_events_in.reset();
+    block_profile_traces_in.reset();
     block_out.reset();
 }
 
@@ -1734,6 +1787,10 @@ Packet Connection::receivePacket()
                 res.block = receiveProfileEvents();
                 return res;
 
+            case Protocol::Server::ProfileTraces:
+                res.block = receiveProfileTraces();
+                return res;
+
             case Protocol::Server::TimezoneUpdate:
                 /// Same cap + control-char sanitization as the handshake read; the field
                 /// reaches the client's terminal via the time-zone warning path.
@@ -1813,6 +1870,19 @@ Block Connection::receiveProfileEvents()
     /// The structure of the block is chosen by the server, and the consumers of the packet rely on it.
     ProfileEvents::checkBlockStructure(block);
     return block;
+}
+
+Block Connection::receiveProfileTraces()
+{
+    /// Decoding may suspend on network I/O. Keep ordinary accounting and `trace_log` sampling,
+    /// but do not feed decoding samples back into the stream being received.
+    ProfileTracesStreamBlocker blocker;
+    if (!block_profile_traces_in)
+    {
+        initMaybeCompressedInput();
+        block_profile_traces_in = std::make_unique<NativeReader>(*maybe_compressed_in, server_revision, optionalFormatSettings());
+    }
+    return receiveDataImpl(*block_profile_traces_in);
 }
 
 
