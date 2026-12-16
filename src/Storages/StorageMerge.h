@@ -14,6 +14,9 @@
 namespace DB
 {
 
+class FutureSetFromSubquery;
+using FutureSetFromSubqueryPtr = std::shared_ptr<FutureSetFromSubquery>;
+
 struct QueryPlanResourceHolder;
 
 class ReadFromMergeTree;
@@ -65,6 +68,7 @@ public:
     bool supportsOptimizationToTupleElementSubcolumns() const override;
     bool hasBucketedMapSerialization() const override;
     bool supportsColumnsWithDynamicStructure() const override { return true; }
+    bool supportsQuantizedCodec() const override { return true; }
     bool supportsPrewhere() const override;
     std::optional<NameSet> supportedPrewhereColumns() const override;
     bool supportedPrewhereColumnsIncludeSubcolumns() const override;
@@ -308,7 +312,8 @@ private:
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
         Aliases & aliases,
-        bool cast_drifted_columns) const;
+        bool cast_drifted_columns,
+        const NameSet & child_dependency_names) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -323,6 +328,9 @@ private:
         ///  SELECT x from T  if  T has row policy  y=42
         ///  required y in data pipeline
         void extendNames(Names &) const;
+
+        /// The columns of the source table that the row policy reads.
+        [[nodiscard]] Names getRequiredColumnsNames() const;
 
         /// Use storage facilities to filter data
         ///  optimization
@@ -343,8 +351,8 @@ private:
         ActionsDAG actions_dag;
         ExpressionActionsPtr filter_actions;
         StorageMetadataPtr storage_metadata_snapshot;
-        /// Owns the policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
-        PreparedSetsPtr prepared_sets;
+        /// The policy predicate's IN-subqueries, which stay unbuilt until a set-building step is planted.
+        std::vector<FutureSetFromSubqueryPtr> subquery_sets;
     };
 
     using RowPolicyDataOpt = std::optional<RowPolicyData>;

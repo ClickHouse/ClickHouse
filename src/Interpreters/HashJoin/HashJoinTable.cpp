@@ -3,13 +3,13 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 #include <Common/Exception.h>
+#include <Common/iota.h>
 #include <base/sanitizer_defs.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/joinDispatch.h>
 #include <Processors/QueryPlan/RuntimeFilterLookup.h>
 
 #include <limits>
-#include <numeric>
 
 namespace DB
 {
@@ -55,13 +55,14 @@ HashJoinTable::HashJoinTable(
     JoinStrictness strictness,
     JoinMapsKind maps_kind,
     const HashJoinBuildLayout & layout,
-    bool robin_hood_allowed)
+    RobinHoodMode robin_hood_mode,
+    HashTableGrowthBudget * growth_budget)
     : key_type(layout.two_level ? toTwoLevelType(key_class) : key_class)
     , key_sizes(std::move(key_sizes_))
     , slots(layout.num_slots)
 {
     joinDispatchInit(kind, strictness, maps, maps_kind);
-    std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_allowed); }, maps);
+    std::visit([&](auto & maps_) { maps_.create(key_type, robin_hood_mode, growth_budget); }, maps);
 
     arenas.reserve(layout.num_build_streams);
     for (size_t stream = 0; stream < layout.num_build_streams; ++stream)
@@ -104,7 +105,7 @@ std::vector<size_t> packedKeyOrder(const Sizes & clause_sizes, const std::option
     std::vector<size_t> order(clause_sizes.size());
     if (!packed_sizes)
     {
-        std::iota(order.begin(), order.end(), 0);
+        iota(order.data(), order.size(), size_t{0});
         return order;
     }
 
@@ -152,13 +153,24 @@ void insertKey(MutableColumns & columns, const KeyLayout & layout, std::string_v
 
 void HashJoinTable::freezeForProbing()
 {
-    auto finish_fill = []<typename Table>(const std::shared_ptr<Table> & table)
+    amac_support = AmacSupport::Unsupported;
+    auto finish_fill = [&]<typename Table>(const std::shared_ptr<Table> & table)
     {
         if (!table)
             return;
         table->computeBucketPrefix();
         if constexpr (is_partitioned_fixed_table<Table>)
             table->restoreMinMaxOptimization();
+        else
+        {
+            static_assert(Table::NUM_BUCKETS <= NUM_HASH_TABLE_BUCKETS);
+            for (size_t i = 0; i < Table::NUM_BUCKETS; ++i)
+                bucket_is_robin_hood[i] = table->isRobinHood(i);
+            has_robin_hood_buckets = std::ranges::contains(bucket_is_robin_hood, true);
+            /// AMAC does its own prefetching, so `auto` uses the ordinary prefetch threshold.
+            amac_support
+                = table->getBufferSizeInBytes() > getMinBytesForPrefetchInJoin() ? AmacSupport::LargeTable : AmacSupport::SmallTable;
+        }
     };
     std::visit([&](auto & maps_) { maps_.visit(key_type, finish_fill); }, maps);
 }
@@ -254,6 +266,7 @@ bool HashJoinTable::tryConvertToFixedHashMapImpl(Maps & maps_)
         key_type = range_type;
         key_range = {min_key, range};
         maps_.template mapOf<source_type>().reset();
+        amac_support = AmacSupport::Unsupported;
         return true;
     };
 
@@ -324,7 +337,8 @@ ColumnPtr probeFixedHashMap(
     if (const auto * nullable = checkAndGetColumn<ColumnNullable>(col))
     {
         col = &nullable->getNestedColumn();
-        nm_col = &nullable->getNullMapColumn();
+        /// nullptr if the column has no null map, which means it has no NULLs.
+        nm_col = nullable->tryGetNullMapColumn();
     }
 
     const size_t n = col->size();
@@ -468,6 +482,24 @@ void visitAsofMapWithBucketBuffers(const HashJoin::MapsVariant & maps, HashJoin:
         });
 }
 
+/// Calls `f(map)` on the map of type `type` if its buckets can be halved in the Robin Hood mode.
+template <typename F>
+void visitMapWithRobinHoodBuckets(const HashJoin::MapsVariant & maps, HashJoin::Type type, F && f)
+{
+    std::visit(
+        [&](const auto & maps_)
+        {
+            maps_.visit(
+                type,
+                [&]<typename Table>(const std::shared_ptr<Table> & map)
+                {
+                    if constexpr (requires { map->impls[0].halveInRobinHoodMode(); })
+                        if (map)
+                            f(*map);
+                });
+        },
+        maps);
+}
 }
 
 HashJoinTable::ParallelClearWork HashJoinTable::parallelClearWork() const
@@ -492,6 +524,28 @@ void HashJoinTable::clearInParallel(size_t num_jobs, absl::FunctionRef<void(std:
                     table.impls[bucket].clearAndShrink();
             });
     });
+}
+
+size_t HashJoinTable::bytesFreedByHalvingBucket(size_t bucket) const
+{
+    size_t freed = 0;
+    visitMapWithRobinHoodBuckets(
+        maps, key_type, [&]<typename Table>(const Table & table) { freed = table.impls[bucket].bytesFreedByHalving(); });
+    return freed;
+}
+
+size_t HashJoinTable::halveBucket(size_t bucket)
+{
+    size_t freed = 0;
+    visitMapWithRobinHoodBuckets(
+        maps,
+        key_type,
+        [&]<typename Table>(Table & table)
+        {
+            static_assert(Table::NUM_BUCKETS == NUM_HASH_TABLE_BUCKETS);
+            freed = table.impls[bucket].halveInRobinHoodMode();
+        });
+    return freed;
 }
 
 void HashJoinTable::releaseMaps()

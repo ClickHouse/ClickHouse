@@ -58,6 +58,9 @@ public:
     /// Mutable state across calls: callers must clone per thread rather than share.
     [[nodiscard]] virtual bool isStateful() const { return false; }
 
+    /// Tokens are made of whole UTF-8 code points, so a needle that is not valid UTF-8 does not tokenize like the data containing it.
+    [[nodiscard]] virtual bool requiresValidUTF8() const { return false; }
+
     virtual ~ITokenizer() = default;
     [[nodiscard]] virtual std::unique_ptr<ITokenizer> clone() const = 0;
 
@@ -195,6 +198,7 @@ struct NgramsTokenizer final : public ITokenizerHelper<NgramsTokenizer>
     [[nodiscard]] size_t getN() const { return n; }
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
+    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
@@ -563,6 +567,7 @@ struct SparseGramsTokenizer final : public ITokenizerHelper<SparseGramsTokenizer
 
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
     bool supportsStringLike() const override { return true; }
+    bool requiresValidUTF8() const override { return true; }
     bool isStateful() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
@@ -663,6 +668,7 @@ struct AsciiCJKTokenizer final : public ITokenizerHelper<AsciiCJKTokenizer>
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
+    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
 };
 
 #if USE_JIEBA
@@ -848,8 +854,7 @@ void forEachToken(const ITokenizer & tokenizer, const char * __restrict data, si
 void forEachTokenToBloomFilter(const ITokenizer & tokenizer, const char * data, size_t length, BloomFilter & bloom_filter);
 
 /// Tokenizes `rows`-many rows of `input`, starting at offset `from`. Returns a ColumnArray(String) with one array per row, containing the tokens.
-/// For an Array `input`, `element_token_offsets`, if set, receives for each non-NULL element
-/// the offset in the returned data where its tokens end.
+/// For an Array `input`, `element_token_offsets` receives where the tokens of each non-NULL element end.
 ColumnPtr tokenizeToArray(
     const ITokenizer & tokenizer,
     const IColumn & input,

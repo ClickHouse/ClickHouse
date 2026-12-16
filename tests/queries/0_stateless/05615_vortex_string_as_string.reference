@@ -10,7 +10,6 @@ arr	Array(String)
 arr_n	Array(Nullable(String))					
 t	Tuple(\n    a UInt64,\n    b String)					
 f	String					
-The Utf8 file is smaller: 1
 utf8, s = unhex('FF'): 0	0, pushed and dropped conjuncts: 0	1
 utf8, s = 'str42': 1	940737701754556427, pushed and dropped conjuncts: 1	0
 utf8, s IN ('str1', 'str2'): 2	8857025785287738006, pushed and dropped conjuncts: 1	0
