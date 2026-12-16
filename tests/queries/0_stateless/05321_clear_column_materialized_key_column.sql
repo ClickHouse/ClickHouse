@@ -1,6 +1,9 @@
 -- CLEAR COLUMN of a column that a MATERIALIZED key column (sorting key, partition key, sign or version) is computed from
 -- is rejected. A CLEAR that is already queued keeps the key column's stored value. Other MATERIALIZED columns are recalculated.
 
+-- Disable force_primary_key_reverse_order: `ALTER TABLE ... MODIFY ORDER BY` cannot express `DESC`, so it would change the direction of a forced descending key
+SET force_primary_key_reverse_order = 0;
+
 -- Sorting key.
 DROP TABLE IF EXISTS t_order;
 CREATE TABLE t_order (x Int32, y Int32, mx Int32 MATERIALIZED x + y) ENGINE = MergeTree ORDER BY mx;
