@@ -41,19 +41,34 @@ class Foundation_API Bugcheck
 {
 public:
     static void assertion(const char * cond, const char * file, int line, const char * text = 0);
-    /// An assertion failed. Throw an AssertionViolationException.
+    /// An assertion failed. Break into the debugger, if
+    /// possible, then throw an AssertionViolationException.
 
     static void nullPointer(const char * ptr, const char * file, int line);
-    /// A null pointer was encountered. Throw an NullPointerException.
+    /// An null pointer was encountered. Break into the debugger, if
+    /// possible, then throw an NullPointerException.
 
     static void bugcheck(const char * file, int line);
-    /// An internal error was encountered. Throw an BugcheckException.
+    /// An internal error was encountered. Break into the debugger, if
+    /// possible, then throw an BugcheckException.
 
     static void bugcheck(const char * msg, const char * file, int line);
-    /// An internal error was encountered. Throw an BugcheckException.
+    /// An internal error was encountered. Break into the debugger, if
+    /// possible, then throw an BugcheckException.
 
     static void unexpected(const char * file, int line);
-    /// An exception was caught in a destructor. Does nothing.
+    /// An exception was caught in a destructor. Break into debugger,
+    /// if possible and report exception. Must only be called from
+    /// within a catch () block as it rethrows the exception to
+    /// determine its class.
+
+    static void debugger(const char * file, int line);
+    /// An internal error was encountered. Break into the debugger, if
+    /// possible.
+
+    static void debugger(const char * msg, const char * file, int line);
+    /// An internal error was encountered. Break into the debugger, if
+    /// possible.
 
 protected:
     static std::string what(const char * msg, const char * file, int line, const char * text = 0);
@@ -73,7 +88,7 @@ protected:
 // Ideally, static analysis tools should understand and reason correctly about
 // noreturn methods such as Bugcheck::bugcheck(). In practice, they don't.
 // Help them by turning these macros into std::abort() as described here:
-// https://web.archive.org/web/20150420120015/https://developer.klocwork.com/documentation/en/insight/10-1/tuning-cc-analysis#Usingthe__KLOCWORK__macro
+// https://developer.klocwork.com/documentation/en/insight/10-1/tuning-cc-analysis#Usingthe__KLOCWORK__macro
 
 #    include <cstdlib> // for abort
 #    define poco_assert_dbg(cond) \
@@ -170,6 +185,12 @@ protected:
 
 
 #define poco_unexpected() Poco::Bugcheck::unexpected(__FILE__, __LINE__);
+
+
+#define poco_debugger() Poco::Bugcheck::debugger(__FILE__, __LINE__)
+
+
+#define poco_debugger_msg(msg) Poco::Bugcheck::debugger(msg, __FILE__, __LINE__)
 
 
 #if defined(_DEBUG)

@@ -24,7 +24,7 @@ namespace
 DictionaryAttribute makeNullableJsonAttribute()
 {
     // Nullable(JSON) - JSON is syntactic sugar for Object(JSON)
-    DataTypePtr json_type = DB::make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+    DataTypePtr json_type = std::make_shared<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
     DataTypePtr nullable_json_type = makeNullable(json_type);
 
     return DictionaryAttribute{
@@ -52,9 +52,9 @@ TEST(DictionaryAttributeColumnProvider, MapTypeSupported)
     // even though Map cannot be Nullable in normal cases.
 
     // Create a non-nullable Map attribute
-    DataTypePtr key_type = DB::make_intrusive<DataTypeString>();
-    DataTypePtr value_type = DB::make_intrusive<DataTypeString>();
-    DataTypePtr map_type = DB::make_intrusive<DataTypeMap>(key_type, value_type);
+    DataTypePtr key_type = std::make_shared<DataTypeString>();
+    DataTypePtr value_type = std::make_shared<DataTypeString>();
+    DataTypePtr map_type = std::make_shared<DataTypeMap>(key_type, value_type);
 
     DictionaryAttribute attr{
         .name = "m",
@@ -97,10 +97,10 @@ TEST(DictionaryAttributeColumnProvider, NullableJsonTypeSupported)
 TEST(DictionaryAttributeColumnProvider, TypedJsonPathsPreservedForSubcolumns)
 {
     DataTypeObject::TypedPathsMap typed_paths;
-    typed_paths.emplace("name", DB::make_intrusive<DataTypeString>());
-    typed_paths.emplace("age", DB::make_intrusive<DataTypeUInt32>());
+    typed_paths.emplace("name", std::make_shared<DataTypeString>());
+    typed_paths.emplace("age", std::make_shared<DataTypeUInt32>());
 
-    DataTypePtr json_type = DB::make_intrusive<DataTypeObject>(
+    DataTypePtr json_type = std::make_shared<DataTypeObject>(
         DataTypeObject::SchemaFormat::JSON,
         typed_paths,
         NameSet{},
