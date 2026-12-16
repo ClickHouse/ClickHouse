@@ -28,4 +28,8 @@ DROP TABLE t_uuid_for_columns_disabled;
 -- A full-definition `ATTACH` is user input as well, so an explicit `COLUMN_UUID` is rejected there too.
 ATTACH TABLE t_uuid_for_columns_attach UUID 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa' (x UInt8 COLUMN_UUID 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb') ENGINE = Memory; -- { serverError BAD_ARGUMENTS }
 
+ATTACH TABLE t_uuid_for_columns_attach_from FROM 'nonexistent_uuid_attach/' (x UInt8 COLUMN_UUID 'bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb') ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+
+ATTACH TABLE t_uuid_for_columns_attach_from_nil FROM 'nonexistent_uuid_attach/' (x UInt8 COLUMN_UUID '00000000-0000-0000-0000-000000000000') ENGINE = MergeTree ORDER BY tuple(); -- { serverError BAD_ARGUMENTS }
+
 DROP TABLE IF EXISTS t_uuid_for_columns_attach;

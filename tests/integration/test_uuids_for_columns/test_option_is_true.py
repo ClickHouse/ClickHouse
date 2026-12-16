@@ -262,6 +262,43 @@ def test_explicit_column_uuid(started_cluster):
     assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_explicit_table")
 
 
+def test_attach_from_path_validates_column_uuids(started_cluster):
+    """
+    `ATTACH TABLE ... FROM '<path>'` is a fresh column declaration; the data directory does not carry
+    column UUIDs, so duplicates and nil UUIDs must be rejected like on CREATE.
+    """
+    explicit_uuid = "44444444-4444-4444-4444-444444444444"
+    nil_uuid = "00000000-0000-0000-0000-000000000000"
+    node_1.query("DROP TABLE IF EXISTS uuid_attach_from_dup")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"ATTACH TABLE uuid_attach_from_dup FROM 'nonexistent_attach_uuid/' "
+            f"(a UInt8 COLUMN_UUID '{explicit_uuid}', b UInt8 COLUMN_UUID '{explicit_uuid}') "
+            "ENGINE = MergeTree ORDER BY tuple()"
+        )
+    assert "Column UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'uuid_attach_from_dup'"
+        ).strip()
+        == "0"
+    )
+
+    node_1.query("DROP TABLE IF EXISTS uuid_attach_from_nil")
+    with pytest.raises(QueryRuntimeException) as exc:
+        node_1.query(
+            f"ATTACH TABLE uuid_attach_from_nil FROM 'nonexistent_attach_uuid/' "
+            f"(x UInt8 COLUMN_UUID '{nil_uuid}') ENGINE = MergeTree ORDER BY tuple()"
+        )
+    assert "nil UUID" in str(exc.value)
+    assert (
+        node_1.query(
+            "SELECT count() FROM system.tables WHERE database = currentDatabase() AND name = 'uuid_attach_from_nil'"
+        ).strip()
+        == "0"
+    )
+
+
 def test_nil_column_uuid_rejected(started_cluster):
     """
     An explicitly written zero COLUMN_UUID must not be treated as if the clause were absent.
