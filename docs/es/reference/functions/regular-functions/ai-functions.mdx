@@ -91,19 +91,48 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 
 ### Parámetros de la colección con nombre {#named-collection-parameters}
 
-| Parámetro                 | Tipo   | Predeterminado | Descripción                                                                                                                                                                                                                                              |
-| ------------------------- | ------ | -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `provider`                | String | —              | Provider del modelo. Admitidos: `'openai'`, `'anthropic'`. Consulte la nota a continuación.                                                                                                                                                             |
-| `endpoint`                | String | —              | URL del endpoint de la API.                                                                                                                                                                                                                              |
+| Parámetro                 | Tipo   | Predeterminado | Descripción                                                                                                                                                                                                                                                |
+| ------------------------- | ------ | -------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `provider`                | String | —              | Provider del modelo. Admitidos: `'openai'`, `'anthropic'`. Consulte la nota a continuación.                                                                                                                                                                |
+| `endpoint`                | String | —              | URL del endpoint de la API.                                                                                                                                                                                                                                |
 | `model`                   | String | —              | Nombre del modelo (p. ej. `'gpt-4o-mini'`). Lo utilizan las funciones de texto; las funciones de embedding (`aiEmbed`, `aiSimilarity`) requieren `model` como argumento posicional y generan un error si `model` se especifica en la colección con nombre. |
-| `api_key`                 | String | —              | Clave de autenticación del provider. Opcional: cuando se omite, no se envía el `header` de autenticación, lo que permite usar servidores compatibles con OpenAI que no requieren autenticación.                                                         |
-| `max_tokens`              | UInt64 | `1024`         | Número máximo de tokens de salida por llamada a la API.                                                                                                                                                                                                  |
-| `api_version`             | String | —              | Cadena de versión de la API. La utiliza Anthropic (`'2023-06-01'`).                                                                                                                                                                                      |
-| `allow_insecure_endpoint` | Bool   | `0`            | Permite usar un `endpoint` `http://` en texto sin cifrar en un host remoto. Consulte [Seguridad del transporte](#transport-security).                                                                                                                    |
+| `api_key`                 | String | —              | Clave de autenticación del provider. Opcional: cuando se omite, no se envía el `header` de autenticación, lo que permite usar servidores compatibles con OpenAI que no requieren autenticación.                                                            |
+| `max_tokens`              | UInt64 | `1024`         | Número máximo de tokens de salida por llamada a la API.                                                                                                                                                                                                    |
+| `api_version`             | String | —              | Cadena de versión de la API. La utiliza Anthropic (`'2023-06-01'`).                                                                                                                                                                                        |
+| `headers.<label>.name`    | String | —              | Nombre del encabezado HTTP personalizado. Use una etiqueta distinta para cada encabezado.                                                                                                                                                                    |
+| `headers.<label>.value`   | String | —              | Valor del encabezado HTTP personalizado correspondiente.                                                                                                                                                                                                   |
+| `allow_insecure_endpoint` | Bool   | `0`            | Permite usar un `endpoint` `http://` en texto sin cifrar en un host remoto. Consulte [Seguridad del transporte](#transport-security).                                                                                                                      |
 
 <Note>
   Se puede usar cualquier API compatible con OpenAI (p. ej. vLLM, Ollama, LiteLLM) configurando `provider = 'openai'` y apuntando `endpoint` a su servicio.
 </Note>
+
+### Cabeceras HTTP personalizadas {#custom-http-headers}
+
+Si la puerta de enlace se autentica con un encabezado personalizado (p. ej., `x-api-key`) en lugar de con autenticación Bearer,
+omita `api_key` e indique el encabezado en la colección con nombre. Los encabezados personalizados
+se envían tanto en las solicitudes de texto como en las de embedding:
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+El mismo subárbol `headers` puede definirse en una colección con nombre configurada en el servidor.
+Los nombres de los encabezados no distinguen entre mayúsculas y minúsculas. Los encabezados personalizados no pueden duplicar otro
+encabezado personalizado ni un encabezado de autenticación o de versión de API generado por el provider.
+Todos los encabezados se validan mediante la política `http_forbid_headers` del servidor, incluidas
+las comprobaciones de nombres de encabezado no válidos y de caracteres CR/LF en los valores.
 
 ### Selección de credenciales {#selecting-credentials}
 

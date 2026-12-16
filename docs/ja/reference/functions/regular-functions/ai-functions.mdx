@@ -99,11 +99,40 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 | `api_key`                 | String | —      | プロバイダーの認証用キー。省略可能: 省略した場合、認証ヘッダーは送信されないため、認証を必要としない OpenAI 互換サーバーを対象にできます。                                                                 |
 | `max_tokens`              | UInt64 | `1024` | API 呼び出しごとの出力トークン数の上限。                                                                                                                     |
 | `api_version`             | String | —      | API バージョン文字列。Anthropic で使用されます (`'2023-06-01'`) 。                                                                                          |
+| `headers.<label>.name`    | String | —      | カスタム HTTP ヘッダーの名前。ヘッダーごとに異なるラベルを使用してください。                                                                                                  |
+| `headers.<label>.value`   | String | —      | 対応するカスタム HTTP ヘッダーの値。                                                                                                                      |
 | `allow_insecure_endpoint` | Bool   | `0`    | リモートホスト上の `endpoint` に平文の `http://` を使用することを許可します。[トランスポートのセキュリティ](#transport-security)を参照してください。                                          |
 
 <Note>
   `provider = 'openai'` を設定し、`endpoint` を利用するサービスに向けることで、任意の OpenAI 互換 API (例: vLLM、Ollama、LiteLLM) を使用できます。
 </Note>
+
+### カスタム HTTP ヘッダー {#custom-http-headers}
+
+Bearer 認証ではなくカスタムヘッダー (例: `x-api-key`) で認証するゲートウェイを使用する場合は、
+`api_key` を省略し、名前付きコレクションでヘッダーを指定します。カスタムヘッダーは、
+テキストリクエストと埋め込みリクエストの両方で送信されます。
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+同じ `headers` 部分木は、サーバー側で設定された名前付きコレクション内でも設定できます。
+ヘッダー名は大文字と小文字を区別しません。カスタムヘッダーには、他の
+カスタムヘッダーや、プロバイダーが生成する認証ヘッダーまたは API バージョンヘッダーと重複するものは指定できません。
+すべてのヘッダーは、無効なヘッダー名や値に含まれる CR/LF のチェックも含め、
+サーバーの `http_forbid_headers` ポリシーによって検証されます。
 
 ### 認証情報の選択 {#selecting-credentials}
 

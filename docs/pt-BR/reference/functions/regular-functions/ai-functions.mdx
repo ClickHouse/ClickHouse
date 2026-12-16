@@ -96,14 +96,43 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 | `provider`                | String | —      | Provedor do modelo. Compatível com: `'openai'`, `'anthropic'`. Veja a observação abaixo.                                                                                                                                                    |
 | `endpoint`                | String | —      | URL do endpoint da API.                                                                                                                                                                                                                     |
 | `model`                   | String | —      | Nome do modelo (por exemplo, `'gpt-4o-mini'`). Usado pelas funções de texto; as funções de embedding (`aiEmbed`, `aiSimilarity`) requerem `model` como argumento posicional e geram um erro se `model` for especificado na coleção nomeada. |
-| `api_key`                 | String | —      | Chave de autenticação do provedor. Opcional: quando omitida, o cabeçalho de autenticação não é enviado, o que permite apontar para servidores compatíveis com OpenAI que não exigem autenticação.                                              |
+| `api_key`                 | String | —      | Chave de autenticação do provedor. Opcional: quando omitida, o cabeçalho de autenticação não é enviado, o que permite apontar para servidores compatíveis com OpenAI que não exigem autenticação.                                           |
 | `max_tokens`              | UInt64 | `1024` | Número máximo de tokens de saída por chamada à API.                                                                                                                                                                                         |
 | `api_version`             | String | —      | String de versão da API. Usada pelo Anthropic (`'2023-06-01'`).                                                                                                                                                                             |
+| `headers.<label>.name`    | String | —      | Nome do cabeçalho HTTP personalizado. Use um rótulo diferente para cada cabeçalho.                                                                                                                                                          |
+| `headers.<label>.value`   | String | —      | Valor do cabeçalho HTTP personalizado correspondente.                                                                                                                                                                                       |
 | `allow_insecure_endpoint` | Bool   | `0`    | Permite usar um `endpoint` `http://` em texto simples em um host remoto. Veja [Segurança de transporte](#transport-security).                                                                                                               |
 
 <Note>
   Qualquer API compatível com OpenAI (por exemplo, vLLM, Ollama, LiteLLM) pode ser usada definindo `provider = 'openai'` e apontando o `endpoint` para o seu serviço.
 </Note>
+
+### Cabeçalhos HTTP personalizados {#custom-http-headers}
+
+Para um gateway que se autentica com um cabeçalho personalizado (por exemplo, `x-api-key`) em vez de autenticação Bearer,
+omita `api_key` e informe o cabeçalho na coleção nomeada. Os cabeçalhos personalizados são
+enviados tanto nas requisições de texto quanto nas de embedding:
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+A mesma subárvore `headers` pode ser definida em uma coleção nomeada configurada no servidor.
+Os nomes de cabeçalhos não diferenciam maiúsculas de minúsculas. Cabeçalhos personalizados não podem duplicar outro
+cabeçalho personalizado nem um cabeçalho de autenticação ou de versão da API gerado pelo provedor.
+Todos os cabeçalhos são validados pela política `http_forbid_headers` do servidor, incluindo
+as verificações de nomes de cabeçalho inválidos e de CR/LF nos valores.
 
 ### Selecionando credenciais {#selecting-credentials}
 

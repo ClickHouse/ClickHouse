@@ -99,11 +99,40 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 | `api_key`                 | String | —          | Clé d’authentification du fournisseur. Facultatif : si elle est omise, l’en-tête d’authentification n’est pas envoyé, ce qui permet de cibler des serveurs compatibles OpenAI qui ne nécessitent pas d’authentification.                                     |
 | `max_tokens`              | UInt64 | `1024`     | Nombre maximal de tokens de sortie par appel d’API.                                                                                                                                                                                                          |
 | `api_version`             | String | —          | Chaîne de version de l’API. Utilisée par Anthropic (`'2023-06-01'`).                                                                                                                                                                                         |
+| `headers.<label>.name`    | String | —          | Nom de l’en-tête HTTP personnalisé. Utilisez une étiquette distincte pour chaque en-tête.                                                                                                                                                                    |
+| `headers.<label>.value`   | String | —          | Valeur de l’en-tête HTTP personnalisé correspondant.                                                                                                                                                                                                         |
 | `allow_insecure_endpoint` | Bool   | `0`        | Autorise un `endpoint` en `http://` (plaintext, non chiffré) sur un hôte distant. Voir [Sécurité du transport](#transport-security).                                                                                                                         |
 
 <Note>
   Toute API compatible OpenAI (par ex. vLLM, Ollama, LiteLLM) peut être utilisée en définissant `provider = 'openai'` et en pointant `endpoint` vers votre service.
 </Note>
+
+### En-têtes HTTP personnalisés {#custom-http-headers}
+
+Pour une passerelle qui s&#39;authentifie à l&#39;aide d&#39;un en-tête personnalisé (par ex. `x-api-key`) plutôt que par une authentification Bearer,
+omettez `api_key` et indiquez l&#39;en-tête dans la collection nommée. Les en-têtes personnalisés sont
+envoyés aussi bien avec les requêtes de texte qu&#39;avec les requêtes de plongement vectoriel :
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+Le même sous-arbre `headers` peut être défini dans une collection nommée configurée côté serveur.
+Les noms d’en-têtes sont case-insensitive. Un en-tête personnalisé ne peut pas faire doublon avec un autre
+en-tête personnalisé, ni avec un en-tête d’authentification ou de version d’API généré par le fournisseur.
+Tous les en-têtes sont validés par la politique `http_forbid_headers` du serveur, y compris
+les vérifications portant sur les noms d’en-têtes invalides et la présence de CR/LF dans les valeurs.
 
 ### Sélection des identifiants {#selecting-credentials}
 

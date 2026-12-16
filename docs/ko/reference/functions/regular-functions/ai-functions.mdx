@@ -93,17 +93,46 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 
 | 매개변수                      | 유형     | 기본값    | 설명                                                                                                                                         |
 | ------------------------- | ------ | ------ | ------------------------------------------------------------------------------------------------------------------------------------------ |
-| `provider`                | String | —      | 모델 프로바이더입니다. 지원값: `'openai'`, `'anthropic'`. 아래 참고를 확인하십시오.                                                                                |
+| `provider`                | String | —      | 모델 provider입니다. 지원값: `'openai'`, `'anthropic'`. 아래 참고를 확인하십시오.                                                                                |
 | `endpoint`                | String | —      | API 엔드포인트 URL입니다.                                                                                                                          |
 | `model`                   | String | —      | 모델 이름입니다(예: `'gpt-4o-mini'`). 텍스트 함수에서 사용됩니다. 임베딩 함수(`aiEmbed`, `aiSimilarity`)는 위치 인수로 `model`이 필요하며, 명명된 컬렉션에 `model`이 지정된 경우 오류가 발생합니다. |
-| `api_key`                 | String | —      | 프로바이더 인증 키입니다. 선택 사항: 생략하면 auth header가 전송되지 않으므로 인증이 필요하지 않은 OpenAI 호환 서버를 대상으로 지정할 수 있습니다.                   |
+| `api_key`                 | String | —      | provider 인증 키입니다. 선택 사항: 생략하면 auth 헤더가 전송되지 않으므로 인증이 필요하지 않은 OpenAI 호환 서버를 대상으로 지정할 수 있습니다.                                               |
 | `max_tokens`              | UInt64 | `1024` | API 호출당 최대 출력 토큰 수입니다.                                                                                                                     |
 | `api_version`             | String | —      | API 버전 문자열입니다. Anthropic에서 사용됩니다(`'2023-06-01'`).                                                                                          |
+| `headers.<label>.name`    | String | —      | 사용자 정의 HTTP 헤더 이름입니다. 헤더마다 서로 다른 레이블을 사용하십시오.                                                                                              |
+| `headers.<label>.value`   | String | —      | 해당 사용자 정의 HTTP 헤더의 값입니다.                                                                                                                   |
 | `allow_insecure_endpoint` | Bool   | `0`    | 원격 호스트에서 평문 `http://` `endpoint` 사용을 허용합니다. [전송 보안](#transport-security)을 참조하십시오.                                                          |
 
 <Note>
   `provider = 'openai'`로 설정하고 `endpoint`가 해당 서비스를 가리키도록 지정하면 모든 OpenAI 호환 API(예: vLLM, Ollama, LiteLLM)를 사용할 수 있습니다.
 </Note>
+
+### 사용자 정의 HTTP 헤더 {#custom-http-headers}
+
+Bearer 인증 대신 사용자 정의 헤더(예: `x-api-key`)로 인증하는 게이트웨이를 사용한다면
+`api_key`를 생략하고 명명된 컬렉션에 헤더를 지정하십시오. 사용자 정의 헤더는
+텍스트 요청과 임베딩 요청에 모두 포함되어 전송됩니다:
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+동일한 `headers` 하위 트리(subtree)는 서버에 구성된 명명된 컬렉션에서도 설정할 수 있습니다.
+헤더 이름은 대소문자를 구분하지 않습니다. 사용자 정의 헤더는 다른
+사용자 정의 헤더나 provider가 생성하는 인증 헤더 또는 API 버전 헤더와 중복될 수 없습니다.
+모든 헤더는 서버의 `http_forbid_headers` 정책에 따라 검사되며, 이 검사에는
+유효하지 않은 헤더 이름 검사와 값에 포함된 CR/LF 검사도 포함됩니다.
 
 ### 자격 증명 선택 {#selecting-credentials}
 

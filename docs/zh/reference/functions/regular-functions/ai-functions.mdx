@@ -96,14 +96,43 @@ ALTER TABLE t REPLACE PARTITION ID '202610' FROM t_tmp;
 | `provider`                | String | —      | 模型提供商。支持：`'openai'`、`'anthropic'`。请参见下方说明。                                                                      |
 | `endpoint`                | String | —      | API 端点 URL。                                                                                                     |
 | `model`                   | String | —      | 模型名称 (例如 `'gpt-4o-mini'`)。由文本函数使用；嵌入向量函数 (`aiEmbed`、`aiSimilarity`) 要求将 `model` 作为位置参数，如果在命名集合中指定 `model`，则会报错。 |
-| `api_key`                 | String | —      | 提供商的身份验证密钥。可选：省略时不会发送身份验证请求头，因此可以将目标指向不需要身份验证的 OpenAI 兼容服务器。                                                    |
+| `api_key`                 | String | —      | 提供商的身份验证密钥。可选：省略时不会发送身份验证请求头，因此可以将目标指向不需要身份验证的兼容 OpenAI 的服务器。                                                    |
 | `max_tokens`              | UInt64 | `1024` | 每次 API 调用可输出的最大标记数。                                                                                             |
 | `api_version`             | String | —      | API 版本字符串。Anthropic 使用此参数 (`'2023-06-01'`) 。                                                                    |
+| `headers.<label>.name`    | String | —      | 自定义 HTTP 请求头的名称。每个请求头需使用不同的标签。                                                                                  |
+| `headers.<label>.value`   | String | —      | 对应自定义 HTTP 请求头的值。                                                                                               |
 | `allow_insecure_endpoint` | Bool   | `0`    | 允许在远程主机上使用明文 `http://` `endpoint`。请参见[传输安全](#transport-security)。                                               |
 
 <Note>
-  将 `provider` 设为 `'openai'`，并把 `endpoint` 指向你的服务，即可使用任何与 OpenAI 兼容的 API (例如 vLLM、Ollama、LiteLLM) 。
+  将 `provider` 设为 `'openai'`，并把 `endpoint` 指向你的服务，即可使用任何兼容 OpenAI 的 API (例如 vLLM、Ollama、LiteLLM) 。
 </Note>
+
+### 自定义 HTTP 请求头 {#custom-http-headers}
+
+如果 gateway 不使用 Bearer 身份验证，而是通过自定义请求头 (例如 `x-api-key`) 进行身份验证，
+请省略 `api_key`，并在命名集合中配置该请求头。文本请求和嵌入向量请求
+都会携带这些自定义请求头：
+
+```sql
+CREATE NAMED COLLECTION ai_gateway AS
+    provider = 'openai',
+    endpoint = 'https://gateway.example/v1/chat/completions',
+    model = 'gateway-model',
+    `headers.api_key.name` = 'x-api-key',
+    `headers.api_key.value` = 'gateway-key',
+    `headers.tenant.name` = 'X-Tenant',
+    `headers.tenant.value` = 'analytics-team';
+
+SELECT aiGenerate('Summarize the order status.', map('credentials', 'ai_gateway'));
+
+ALTER NAMED COLLECTION ai_gateway SET `headers.api_key.value` = 'replacement-key';
+```
+
+同样的 `headers` 子树也可以在服务器端配置的命名集合中设置。
+请求头名称不区分大小写。自定义请求头不能与其他自定义请求头重复，
+也不能与提供商生成的身份验证请求头或 API 版本请求头重复。
+所有请求头都会经过服务器 `http_forbid_headers` 策略的验证，包括
+检查请求头名称是否无效，以及值中是否包含 CR/LF 字符。
 
 ### 选择凭据 {#selecting-credentials}
 
