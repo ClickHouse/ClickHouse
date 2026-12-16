@@ -13064,8 +13064,11 @@ async function postImpl(cell, posted_request_num, query, targetResultEl, abortCo
             return { format, reply, display_error, response_ok: false, is_table, is_raw, is_chart, is_image, is_error, is_base64, image_mime, framing_kind, exception_carrier };
         } else if (!response.ok) {
             is_error = true;
-            targetResultEl.abandonProfileTraces();
             reply = await response.text();
+            /// A rejected profiler period override keeps the Flame pane: it holds the period selector
+            /// that the error message points to (see `renderError`), so the user can reset the period.
+            if (!(profile_traces && profiler_period_ns && reply.includes('query_profiler_')))
+                targetResultEl.abandonProfileTraces();
             if (posted_request_num != tab.reqNum) { return { cancelled: true }; }
 
             let has_exception = false;
