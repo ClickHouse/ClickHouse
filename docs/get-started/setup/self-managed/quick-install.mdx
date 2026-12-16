@@ -58,9 +58,9 @@ For Mac users: If you're getting errors that the developer of the binary can't b
 <Note>
 For Windows users: `clickhouse.exe` is an experimental native build of ClickHouse for Windows, and the port isn't finished.
 It is a build of the `master` branch, without `clickhousectl`, for x86-64 processors with AVX2. Windows 11 on ARM64 runs it under emulation.
-It has `clickhouse-local` and `clickhouse-client`, but not the server, and it lacks most of the integrations.
+It has `clickhouse-local`, `clickhouse-client` and the server, which runs in the foreground only, and it lacks most of the integrations.
 See [Build on Linux for Windows](/resources/develop-contribute/build/build-cross-windows#current-state) for the state of the port.
-To run the ClickHouse server on Windows, use the build for Linux in the
+To run the ClickHouse server on Windows in production, use the build for Linux in the
 [Windows Subsystem for Linux (WSL)](https://learn.microsoft.com/en-us/windows/wsl/about):
 run `wsl --install`, and then `curl https://clickhouse.com/ | sh` in the terminal of WSL.
 </Note>
@@ -89,8 +89,8 @@ start the ClickHouse server using the following command:
 ./clickhouse server
 ```
 
-The native build for Windows doesn't have the server. It can connect to a server on another machine
-with `.\clickhouse.exe client --host <host>`.
+On Windows, the command is `.\clickhouse.exe server`. The server runs in the console window until
+you press Ctrl+C.
 </Step>
 <Step title="Start clickhouse-client" id="start-clickhouse-client">
 

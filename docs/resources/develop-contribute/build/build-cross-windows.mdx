@@ -13,7 +13,8 @@ always cross-compiled, as they are for macOS and FreeBSD.
 :::note
 The Windows port is **not finished**. CI links `clickhouse.exe` on every pull request to
 `master` (not on backport pull requests to release branches) and then executes it under Wine
-(see [CI](#ci)) - `clickhouse-local` over a trivial query. On Windows itself, the binary has
+(see [CI](#ci)) - `clickhouse-local` over a trivial query, and the server with a client of it.
+On Windows itself, the binary has
 only been tried by hand (see [Try it on Windows](#try-it-on-windows)), and no test suite
 runs against it. [Remaining work](#remaining-work) is an inventory of what is left, by
 subsystem.
@@ -80,7 +81,7 @@ ninja -C build-windows clickhouse
 
 `ENABLE_LIBRARIES=OFF` is what keeps the optional third-party libraries - HDFS, the
 cloud storage SDKs and so on - out of the build. None of them has been looked at for
-Windows, and the client and local modes do not need them.
+Windows, and the client, the local mode and the server run without them.
 
 The resulting binaries are in the PE format and cannot be run on Linux. To test them without
 a Windows machine, use Wine - but note that an `x86_64` PE binary needs an `x86_64` host, or
@@ -168,8 +169,8 @@ What stands between a binary that links and one that works.
 
 **Run more of it.** CI executes `clickhouse.exe local --query "SELECT 1"` under Wine on every
 pull request - the startup path and one pipeline - plus the focused checks in
-`utils/windows-selftest`. Past that, there are only the few manual runs on Windows listed in
-[Try it on Windows](#try-it-on-windows). No test suite has been run, neither on Wine, which
+`utils/windows-selftest`, one of which runs the server. Past that, there are only the few
+manual runs on Windows listed in [Try it on Windows](#try-it-on-windows). No test suite has been run, neither on Wine, which
 stubs enough of the platform that some behaviour cannot be checked there at all (see
 [CI](#ci)), nor on Windows, where the binary that CI publishes can be run without a
 cross-build. Note for a development host that is
@@ -199,10 +200,22 @@ whose name contains a backslash on an object-storage disk therefore cannot be na
 completed by `clickhouse-disks.exe`. The fix is to do the path handling of `clickhouse-disks`
 in string space, with `std::filesystem` only for the `local` disk.
 
-**The `server` mode is rejected up front.** `clickhouse server` prints that the server is not
-supported on Windows and exits: its startup goes through `BaseDaemon`, which needs POSIX
-signals and `fork`. The `clickhouse-server` alias is not installed. `clickhouse-server-lib`
-itself is still built and linked, because `clickhouse-local` needs it.
+**The server runs in the foreground only.** `clickhouse.exe server` is an ordinary console
+program: it runs until it is asked to terminate, and there is no `--daemon` option, because
+that one is implemented with `fork`. So is the watchdog, the process that restarts the server
+or reports how it has ended: the server is not run under it, and asking for it with
+`CLICKHOUSE_WATCHDOG_ENABLE=1` is an error.
+
+Windows has no signals to ask a process to terminate with, so `BaseDaemon` takes the request
+from what there is instead: Ctrl+C and Ctrl+Break, the console being closed, the user logging
+off, the system shutting down, and `raise(SIGTERM)` of the C runtime, which is what
+`SYSTEM SHUTDOWN` does. The first request shuts the server down the way `SIGTERM` does on
+Linux, and the second one exits at once. After the console is closed Windows terminates the
+process in a few seconds whatever it does, so a server with a long shutdown has to be stopped
+with `SYSTEM SHUTDOWN` or Ctrl+C.
+
+Nothing handles a fault: where the server on Linux writes the stack trace of a crash to its
+log, on Windows the process just ends the way the system ends it.
 
 **No symlink aliases.** On Linux the install tree offers `clickhouse-client`, `clickhouse-local`
 and the rest as extensionless symlinks to `clickhouse`; next to `clickhouse.exe` such a symlink
@@ -295,8 +308,8 @@ The job is part of the `PR` and `MasterCI` workflows. The `BackportPR` and `Rele
 workflows do not run it, so a cherry-pick to a release branch can break the Windows build
 without a CI signal.
 
-The job then **runs** what it built, under Wine: `clickhouse.exe --version` and
-`clickhouse.exe local --query "SELECT 1"`. That is why this cross-build, alone among the ones
+The job then **runs** what it built, under Wine: `clickhouse.exe --version`,
+`clickhouse.exe local --query "SELECT 1"` and the server. That is why this cross-build, alone among the ones
 here, runs on an `amd64` runner - an `x86_64` PE needs an `x86_64` host, and the ARM build of
 Wine ships no `x86` emulator - and why `binary-builder` installs `wine64` on `amd64`.
 `clickhouse-local` answering a trivial query covers the whole startup path: configuration, the
@@ -316,6 +329,14 @@ and `common`, that the same step runs right after `clickhouse.exe`. It covers th
 `MSG_DONTWAIT`, which Winsock has no equivalent for, and the memory limit a job object imposes,
 which is what a Windows container caps a process with. Add a check there for anything the port
 implements that a query does not exercise.
+
+The step also runs `utils/windows-selftest/server.sh`. It starts `clickhouse.exe server`
+without a configuration file in an empty directory, queries it over HTTP from the host and
+over the native protocol with `clickhouse.exe client`, stops it with `SYSTEM SHUTDOWN`, after
+which the server has to exit with 0, and starts it again on the data that it has left. The
+server is the only program of the binary that listens, so its startup, the accept loops of its
+protocols and its shutdown are checked nowhere else. What the script does not do is to press
+Ctrl+C or to close the console: these come from a console, and the job runs without one.
 
 The step also runs `utils/windows-selftest/backup-non-ascii-names.sh`, which makes
 `clickhouse.exe local` back a table up to a `Disk` and to a `File` destination whose names are

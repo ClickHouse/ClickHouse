@@ -73,6 +73,12 @@
 #include <ucontext.h>
 #endif
 
+#if defined(OS_WINDOWS)
+#include <base/safeExit.h>
+#include <csignal>
+#include <Poco/UnWindows.h>
+#endif
+
 namespace fs = std::filesystem;
 
 namespace DB
@@ -82,10 +88,97 @@ namespace DB
         extern const int SYSTEM_ERROR;
         extern const int LOGICAL_ERROR;
         extern const int NOT_IMPLEMENTED;
+        extern const int CANNOT_SET_SIGNAL_HANDLER;
     }
 }
 
 using namespace DB;
+
+
+#if defined(OS_WINDOWS)
+
+/// Windows has no signals to ask a process to terminate with. What it has instead:
+///  - The events of the console: Ctrl+C, Ctrl+Break, the console being closed, the user logging off and the system
+///    shutting down. The system reports an event by calling a handler on a thread that it creates for that.
+///  - `raise(SIGTERM)` of the C runtime, which is what `SYSTEM SHUTDOWN` and `BaseDaemon::terminate` do. It calls
+///    the function set with `signal`, on the thread that calls `raise`.
+/// Neither interrupts a thread, so, unlike a signal handler, what runs on a request is ordinary code: it locks
+/// a mutex and writes to the log itself, and it needs neither the pipe nor the thread of `SignalListener`.
+namespace
+{
+
+std::mutex termination_request_mutex;
+std::condition_variable termination_request_cv;
+/// The daemon to terminate. A request can come at any time and on any thread, so the daemon puts itself here when
+/// it has set the handlers, and its destructor removes it under the mutex: a request that is being processed
+/// finishes before the daemon is destroyed, and a later one finds no daemon.
+BaseDaemon * termination_request_daemon = nullptr;
+size_t termination_requests = 0;
+
+/// (`Poco/UnWindows.h` undefines `TRUE` and `FALSE`, hence the bare 0 and 1.)
+BOOL WINAPI consoleControlHandler(DWORD control_type)
+{
+    switch (control_type)
+    {
+        case CTRL_C_EVENT:
+            return BaseDaemon::requestTermination(SIGINT, "Ctrl+C") ? 1 : 0;
+        case CTRL_BREAK_EVENT:
+            return BaseDaemon::requestTermination(SIGBREAK, "Ctrl+Break") ? 1 : 0;
+        case CTRL_CLOSE_EVENT:
+        case CTRL_LOGOFF_EVENT:
+        case CTRL_SHUTDOWN_EVENT:
+        {
+            std::string_view description = "the system shuts down";
+            if (control_type == CTRL_CLOSE_EVENT)
+                description = "the console is closed";
+            else if (control_type == CTRL_LOGOFF_EVENT)
+                description = "the user logs off";
+
+            if (!BaseDaemon::requestTermination(SIGTERM, description))
+                return 0;
+
+            /// After these events the system terminates the process as soon as the handler returns, and also when
+            /// the handler has not returned in a few seconds. So wait for the process to exit, which it does when
+            /// the main thread has shut the server down: the server has all of that time to do it.
+            WaitForSingleObject(GetCurrentProcess(), INFINITE);
+            return 1;
+        }
+        default:
+            return 0;
+    }
+}
+
+void terminateSignalHandler(int sig)
+{
+    /// The C runtime resets the action of the signal to the default one, which is to exit, before it calls this.
+    signal(sig, terminateSignalHandler);
+    BaseDaemon::requestTermination(sig, "SIGTERM");
+}
+
+}
+
+bool BaseDaemon::requestTermination(int sig, std::string_view description)
+{
+    std::lock_guard lock(termination_request_mutex);
+    if (!termination_request_daemon)
+        return false;
+
+    auto * log = &termination_request_daemon->logger();
+    ++termination_requests;
+    if (termination_requests > 1)
+    {
+        LOG_INFO(log, "Received second termination request ({}). Immediately terminate.", description);
+        /// Not `_exit`: `safeExit` gives the console back as it was (see `setSafeExitCallback` in programs/main.cpp).
+        safeExit(128 + sig);
+    }
+
+    LOG_INFO(log, "Received termination request ({})", description);
+    termination_request_daemon->onTerminateRequestSignal();
+    termination_request_cv.notify_all();
+    return true;
+}
+
+#endif
 
 
 [[maybe_unused]] static bool getenvBool(const char * name)
@@ -161,7 +254,23 @@ BaseDaemon::~BaseDaemon()
 {
     try
     {
-#if !defined(OS_WINDOWS)
+#if defined(OS_WINDOWS)
+        bool handlers_are_set = false;
+        {
+            /// Waits for a request that is being processed.
+            std::lock_guard lock(termination_request_mutex);
+            if (termination_request_daemon == this)
+            {
+                termination_request_daemon = nullptr;
+                handlers_are_set = true;
+            }
+        }
+        if (handlers_are_set)
+        {
+            signal(SIGTERM, SIG_DFL);
+            SetConsoleCtrlHandler(consoleControlHandler, 0);
+        }
+#else
         stopSignalListener();
         HandledSignals::instance().reset();
 #endif
@@ -205,16 +314,12 @@ std::string BaseDaemon::getDefaultConfigFileName() const
     return "config.xml";
 }
 
-/// `BaseDaemon` is the harness for `clickhouse-server` and `clickhouse-keeper`, neither of which
-/// is built for Windows: the parts below are POSIX process and signal management with no Windows
-/// counterpart - a `fork`-based watchdog, a signal-handler pipe, a walk of `/proc/self/fd`. The
-/// class itself still has to exist, because `SystemLog` and `AsynchronousMetrics` ask
-/// `BaseDaemon::tryGetInstance` whether they are running inside a daemon (on Windows they never
-/// are). So these report that they were not ported rather than pretending to have run.
 void BaseDaemon::closeFDs()
 {
 #if defined(OS_WINDOWS)
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "closeFDs is not implemented on Windows");
+    /// Nothing to close. On POSIX a process gets every descriptor that the process that started it has not marked
+    /// as close-on-exec. On Windows it gets only the handles that were made inheritable on purpose, which in
+    /// practice are the standard ones, and it has no supported way to list its handles to close the others.
 #else
 
 #if !defined(USE_XRAY)
@@ -537,10 +642,6 @@ extern const char * GIT_HASH;
 
 void BaseDaemon::initializeTerminationAndSignalProcessing()
 {
-#if defined(OS_WINDOWS)
-    throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Signal handling is not implemented on Windows");
-#else
-
     CrashWriter::initialize(config());
     if (config().getBool("send_crash_reports.enabled", false)
         && config().getBool("send_crash_reports.send_logical_errors", false)
@@ -559,6 +660,19 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
         };
     }
 
+#if defined(OS_WINDOWS)
+    /// Only the requests to terminate are handled, see `requestTermination`. A fault is reported by Structured
+    /// Exception Handling there, and nothing is set up for it: the process ends the way the system ends it.
+    {
+        std::lock_guard lock(termination_request_mutex);
+        termination_request_daemon = this;
+        termination_requests = 0;
+    }
+    if (!SetConsoleCtrlHandler(consoleControlHandler, 1))
+        throw Exception(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set the console control handler, error code: {}", GetLastError());
+    if (SIG_ERR == signal(SIGTERM, terminateSignalHandler))
+        throw ErrnoException(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set the handler of SIGTERM");
+#else
     /// We want to avoid SIGPIPE when working with sockets and pipes, and just handle return value/errno instead.
     blockSignals({SIGPIPE});
 
@@ -568,6 +682,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
     HandledSignals::instance().setupCommonTerminateRequestSignalHandlers();
     HandledSignals::instance().addSignalHandler({SIGHUP}, closeLogsSignalHandler, true);
     HandledSignals::instance().addSignalHandler({SIGCHLD}, childSignalHandler, true);
+#endif
 
     /// Set up Poco ErrorHandler for Poco Threads.
     static KillingErrorHandler killing_error_handler;
@@ -591,7 +706,6 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
 
     if (!executable_path.empty())
         stored_binary_hash = Elf(executable_path).getStoredBinaryHash();
-#endif
 #endif
 }
 
@@ -680,6 +794,9 @@ void BaseDaemon::waitForTerminationRequest()
 #if defined(OS_HAS_SIGNAL_HANDLERS)
     /// NOTE: as we already process signals via pipe, we don't have to block them with sigprocmask in threads
     signal_listener->waitForTerminationRequest();
+#elif defined(OS_WINDOWS)
+    std::unique_lock lock(termination_request_mutex);
+    termination_request_cv.wait(lock, [] { return termination_requests > 0; });
 #else
     /// There is no listener without signals, and nothing could deliver a termination request to it
     /// anyway: waiting here would block forever. Daemon-style entry points are not supported on

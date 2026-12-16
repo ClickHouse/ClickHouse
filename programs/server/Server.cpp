@@ -634,8 +634,12 @@ int mainEntryClickHouseServer(int argc, char ** argv)
 
             /// Other values disable watchdog explicitly.
         }
+#if !defined(OS_WINDOWS)
+        /// The watchdog is a process that forks the server and waits for it. Windows has no `fork`, so there it is
+        /// not set up by default, and asking for it explicitly is an error (see `BaseDaemon::setupWatchdog`).
         else if (!isatty(STDIN_FILENO) && !isatty(STDOUT_FILENO) && !isatty(STDERR_FILENO))
             app.shouldSetupWatchdog(argv[0]);
+#endif
     }
 
     try
