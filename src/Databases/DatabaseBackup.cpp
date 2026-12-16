@@ -961,7 +961,7 @@ void registerDatabaseBackup(DatabaseFactory & factory)
         if (args.mode == LoadingStrictnessLevel::ATTACH_FULL_DEFINITION)
         {
             auto disk = args.context->getDatabaseDisk();
-            auto path = DatabaseCatalog::getMetadataFilePath(args.database_name);
+            auto path = pathToGenericString(DatabaseCatalog::getMetadataFilePath(args.database_name));
             if (disk->existsFile(path))
             {
                 auto stored_ast = DatabaseOnDisk::parseQueryFromMetadata(nullptr, args.context, disk, path);
