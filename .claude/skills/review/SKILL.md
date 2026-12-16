@@ -258,14 +258,18 @@ Focus on problems — do not describe what was checked and found to be fine. Use
 **Findings** (omit if no findings)
 - Each finding must name the violated behavior/invariant/contract and its impact. Do not frame findings as checklist matches.
 - Each Blocker and Major, in the summary and in an inline comment, has the layout below. An inline comment is self-contained, because the author may read only it.
-  ```
+  ````
   - `File:Line(s)` <Impact>
-    - **Repro:** <```sql``` block>
+    - **Repro:**
+      ```sql
+      <statements>
+      ```
     - **Evidence:** <one line>
     - **Cause:** <defect>
-  ```
+  ````
   - **Impact**: one sentence (after the severity tag, if any) saying what a user or operator sees and when: a wrong result, an exception, a crash, data loss, a stuck job, a slowdown. The mechanism belongs in Cause.
-  - **Repro**: the smallest code block that shows it, with the expected and the actual result: a ```sql``` block whenever SQL can show it, otherwise a ```bash``` block with the commands. Prose steps only when neither can. When no runnable repro exists (a race, a failure path, an environment the review cannot set up), give the concrete input and the sequence of events that reach the defect.
+  - **Repro**: the smallest code block that shows it, with the expected and the actual result: a ```sql``` block whenever SQL can show it, otherwise a ```bash``` block with the commands. The block is complete: it runs as is on a fresh server and creates every table, user, grant and row it needs, with no setup described in comments or left out. Prose steps only when neither can. When no runnable repro exists (a race, a failure path, an environment the review cannot set up), give the concrete input and the sequence of events that reach the defect.
+  - A code block never shares a line with other text: its opening fence goes on its own line, indented to the text of its list item, as in the layout above.
   - **Evidence**: one short line, exactly one of `✅ Reproduced with <binary>` or `📖 Code reading: <reason it was not run>`. Name the binary by job and short commit in CI (`Fast test` of `b92c716f`, `Build (arm_asan_ubsan)` of `b92c716f`), or by path and build type in a local review. Outputs belong in Repro, not here.
   - **Cause**: the defect in the code, in a few sentences.
 - **❌ Blockers**: findings in the layout above.
