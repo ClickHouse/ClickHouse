@@ -24,7 +24,8 @@ definition="File('${CLICKHOUSE_TEST_UNIQUE_NAME}/definition')"
 function metadata() { echo "s3('${s3}/$1/.backup', 'test', 'testtest', 'LineAsString')"; }
 
 # The table definition (comment 'base') of `incremental` is read from `base`, which the user cannot read.
-# `full` and `other` are full backups the user can read, with the comments 'full' and 'other'.
+# `full`, `other` and `forged` are full backups the user can read, with the comments 'full', 'other' and 'forged',
+# and with 2, 3 and 4 rows.
 ${CLICKHOUSE_CLIENT} -m -q "
 DROP USER IF EXISTS ${user};
 DROP NAMED COLLECTION IF EXISTS ${nc};
@@ -42,9 +43,14 @@ INSERT INTO ${db}.t VALUES (7);
 BACKUP TABLE ${db}.t TO ${base} FORMAT Null;
 BACKUP TABLE ${db}.t TO S3('${s3}/incremental', 'test', 'testtest') SETTINGS base_backup = ${base} FORMAT Null;
 ALTER TABLE ${db}.t MODIFY COMMENT 'full';
+INSERT INTO ${db}.t VALUES (8);
 BACKUP TABLE ${db}.t TO S3('${s3}/full', 'test', 'testtest') FORMAT Null;
 ALTER TABLE ${db}.t MODIFY COMMENT 'other';
+INSERT INTO ${db}.t VALUES (9);
 BACKUP TABLE ${db}.t TO S3('${s3}/other', 'test', 'testtest') FORMAT Null;
+ALTER TABLE ${db}.t MODIFY COMMENT 'forged';
+INSERT INTO ${db}.t VALUES (10);
+BACKUP TABLE ${db}.t TO S3('${s3}/forged', 'test', 'testtest') FORMAT Null;
 "
 
 # Runs the query as `$1` and prints its error code, or the word `$2`.
@@ -63,7 +69,7 @@ function comment() { ${CLICKHOUSE_CLIENT} -q "SELECT comment FROM system.tables 
 function show_create()
 {
     ${CLICKHOUSE_CLIENT} -q "SHOW CREATE DATABASE $1 FORMAT TSVRaw" \
-        | sed -E -e 's/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/<uuid>/g' -e "s/${nc}/nc/g" -e "s/${db}/db/g"
+        | sed -E -e 's/[0-9a-f]{64}/<sha256>/g' -e "s/${nc}/nc/g" -e "s/${db}/db/g"
 }
 function repoint() { ${CLICKHOUSE_CLIENT} --user "${user}" -q "ALTER NAMED COLLECTION ${nc} SET url = '${s3}/$1'"; }
 function reattach()
@@ -84,11 +90,11 @@ echo '--- re-pointed to an incremental backup whose base the user cannot read'
 repoint incremental
 reattach
 
-echo '--- re-pointed to a forged metadata file that claims the backup the database was created over'
+echo '--- re-pointed to a backup whose metadata was written over to claim the UUID of the backup the database was created over'
 full_uuid=$(${CLICKHOUSE_CLIENT} -q "SELECT extract(line, '<uuid>([^<]+)</uuid>') FROM $(metadata full) WHERE match(line, '<uuid>')")
 content=$(${CLICKHOUSE_CLIENT} --param_uuid="${full_uuid}" -q "
     SELECT replaceRegexpOne(line, '<uuid>[^<]+</uuid>', concat('<uuid>', {uuid:String}, '</uuid>'))
-    FROM $(metadata incremental) FORMAT LineAsString")
+    FROM $(metadata forged) FORMAT LineAsString")
 ${CLICKHOUSE_CLIENT} -q "INSERT INTO FUNCTION $(metadata forged) SETTINGS s3_truncate_on_insert = 1 FORMAT LineAsString" <<< "${content}"
 repoint forged
 reattach
@@ -98,12 +104,13 @@ ${CLICKHOUSE_CLIENT} -q "ALTER DATABASE ${view} MODIFY COMMENT 'commented'"
 show_create "${view}"
 repoint other
 reattach
-run default altered "ALTER DATABASE ${view} MODIFY SETTING backup_uuids = '${full_uuid}'"
+wrong_pin=$(printf '0%.0s' {1..64})
+run default altered "ALTER DATABASE ${view} MODIFY SETTING backup_metadata_sha256 = '${wrong_pin}'"
 
 echo '--- an explicit pin of other backups is refused'
-run "${user}" created "CREATE DATABASE ${db}_wrong ENGINE = Backup('${db}', S3(${nc})) SETTINGS backup_uuids = '00000000-0000-0000-0000-000000000001'"
+run "${user}" created "CREATE DATABASE ${db}_wrong ENGINE = Backup('${db}', S3(${nc})) SETTINGS backup_metadata_sha256 = '${wrong_pin}'"
 run "${user}" created "CREATE DATABASE ${db}_wrong ON CLUSTER test_shard_localhost ENGINE = Backup('${db}', S3(${nc}))
-    SETTINGS backup_uuids = '00000000-0000-0000-0000-000000000001'"
+    SETTINGS backup_metadata_sha256 = '${wrong_pin}'"
 ${CLICKHOUSE_CLIENT} -q "SELECT count() FROM system.distributed_ddl_queue WHERE query LIKE '%${db}_wrong%'"
 
 echo '--- ON CLUSTER: the hosts, which run with no user, get the authorized backups in the query'
@@ -117,6 +124,16 @@ run default restored "RESTORE DATABASE ${view} AS ${db}_restored FROM ${definiti
 repoint full
 run default restored "RESTORE DATABASE ${view} AS ${db}_restored FROM ${definition} FORMAT Null"
 comment "${db}_restored"
+
+echo '--- created again over another backup, the database reads it through the storage policy of the same name'
+function storage_policy() { ${CLICKHOUSE_CLIENT} -q "SELECT storage_policy FROM system.tables WHERE database = '${view}' AND name = 't'"; }
+policy=$(storage_policy)
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM ${view}.t"
+${CLICKHOUSE_CLIENT} --user "${user}" -q "DROP DATABASE ${view}"
+repoint other
+run "${user}" created "CREATE DATABASE ${view} ENGINE = Backup('${db}', S3(${nc}))"
+${CLICKHOUSE_CLIENT} -q "SELECT count() FROM ${view}.t"
+[ "$(storage_policy)" = "${policy}" ] && echo 'the same storage policy'
 
 ${CLICKHOUSE_CLIENT} -m -q "
 DROP DATABASE IF EXISTS ${view};

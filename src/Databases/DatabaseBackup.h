@@ -10,7 +10,6 @@
 
 #include <Common/SecretString.h>
 #include <Common/VectorWithMemoryTracking.h>
-#include <Core/UUID.h>
 
 namespace DB
 {
@@ -28,9 +27,10 @@ public:
     {
         std::string database_name;
         SecretString backup_info;
-        /// The UUIDs of the backup and of its base backups, the backup first, as they were authorized when the
-        /// definition was introduced (setting `backup_uuids`). Empty for a definition stored before the pin existed.
-        VectorWithMemoryTracking<UUID> pinned_backup_chain;
+        /// The SHA-256 of the metadata of the backup and of its base backups, the backup first, as they were authorized
+        /// when the definition was introduced (setting `backup_metadata_sha256`). Empty for a definition stored before
+        /// the pin existed.
+        VectorWithMemoryTracking<String> pinned_backup_chain;
     };
 
     DatabaseBackup(const String & name, const String & metadata_path, const Configuration & config, ContextPtr context);
@@ -38,14 +38,14 @@ public:
     /// Opens the backup and its base backups as the user of `query_context`, which checks the rights on their locators,
     /// and refuses a definition that pins another chain. A preflight before an `ON CLUSTER` query is distributed or a
     /// definition found in a backup is created. Returns the authorized chain.
-    [[nodiscard]] static VectorWithMemoryTracking<UUID> parseAndAuthorizeLocator(const ASTStorage & storage, ContextPtr query_context);
+    [[nodiscard]] static VectorWithMemoryTracking<String> parseAndAuthorizeLocator(const ASTStorage & storage, ContextPtr query_context);
     /// Opens the backup and its base backups with the context of the query, which checks the rights on their locators,
-    /// and refuses them if `config` pins other ones. Returns their UUIDs, the backup first.
-    [[nodiscard]] static VectorWithMemoryTracking<UUID> authorizeBackup(const Configuration & config, ContextPtr query_context);
+    /// and refuses them if `config` pins other ones. Returns the SHA-256 of their metadata, the backup first.
+    [[nodiscard]] static VectorWithMemoryTracking<String> authorizeBackup(const Configuration & config, ContextPtr query_context);
     /// Writes `chain` into the definition, so that every later open of the database reads only that chain.
-    static void pinBackupChain(ASTStorage & storage, const VectorWithMemoryTracking<UUID> & chain);
+    static void pinBackupChain(ASTStorage & storage, const VectorWithMemoryTracking<String> & chain);
     /// Removes the pin from the definition of a `Backup` database; returns whether there was one.
-    [[nodiscard]] static bool removePinnedBackupChain(ASTCreateQuery & create);
+    [[nodiscard]] static bool tryRemovePinnedBackupChain(ASTCreateQuery & create);
     [[nodiscard]] static bool hasBuiltinSetting(std::string_view name);
 
     String getEngineName() const override { return "Backup"; }

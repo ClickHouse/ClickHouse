@@ -322,7 +322,7 @@ def test_database_backup_created_again_at_same_path_loads_without_tables():
         )
         == "0\n"
     )
-    assert instance.contains_in_log("BACKUP_UUID_MISMATCH")
+    assert instance.contains_in_log("BACKUP_METADATA_MISMATCH")
 
     instance.query("DROP DATABASE IF EXISTS test_database_backup SYNC")
     instance.query("DROP DATABASE IF EXISTS test_database SYNC")
@@ -416,9 +416,9 @@ def test_database_backup_metadata_with_quoted_locator_loads_on_restart():
         == "written by this server\n"
     )
 
-    # The definition of a database an older server created has no `backup_uuids`. Its backup restores, and the
+    # The definition of a database an older server created has no `backup_metadata_sha256`. Its backup restores, and the
     # restored database pins the backup it opens with the rights of the user who restores it.
-    assert "backup_uuids" not in instance.query(
+    assert "backup_metadata_sha256" not in instance.query(
         "SHOW CREATE DATABASE test_database_backup FORMAT TSVRaw"
     )
     instance.query(
@@ -431,7 +431,7 @@ def test_database_backup_metadata_with_quoted_locator_loads_on_restart():
         instance.query("SELECT id, value FROM test_database_restored.test_table")
         == "0\ttest_database.test_table\n"
     )
-    assert "SETTINGS backup_uuids = '" in instance.query(
+    assert "SETTINGS backup_metadata_sha256 = '" in instance.query(
         "SHOW CREATE DATABASE test_database_restored FORMAT TSVRaw"
     )
 

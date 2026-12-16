@@ -322,8 +322,8 @@ bool compareRestoredDatabaseDef(
     /// other backups.
     auto restored = boost::static_pointer_cast<ASTCreateQuery>(restored_database_create_query.clone());
     auto from_backup = boost::static_pointer_cast<ASTCreateQuery>(create_query_from_backup.clone());
-    const bool restored_had_pin = DatabaseBackup::removePinnedBackupChain(*restored);
-    const bool from_backup_had_pin = DatabaseBackup::removePinnedBackupChain(*from_backup);
+    const bool restored_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*restored);
+    const bool from_backup_had_pin = DatabaseBackup::tryRemovePinnedBackupChain(*from_backup);
     if (!restored_had_pin || from_backup_had_pin)
         return false;
     return compareRestoredTableDef(*restored, *from_backup, global_context);
@@ -449,17 +449,14 @@ bool isCreatedOnBackupMetadataOnlyStoragePolicy(const ASTCreateQuery & create_qu
     return policy && policy->isBackupMetadataOnly();
 }
 
-VectorWithMemoryTracking<UUID> openBaseBackups(const IBackup & backup)
+void openBaseBackups(const IBackup & backup)
 {
-    VectorWithMemoryTracking<UUID> chain{backup.getUUID()};
     UnorderedSetWithMemoryTracking<UUID> opened{backup.getUUID()};
     for (auto base_backup = backup.getBaseBackup(); base_backup; base_backup = base_backup->getBaseBackup())
     {
         if (!opened.insert(base_backup->getUUID()).second)
             throw Exception(ErrorCodes::BACKUP_DAMAGED, "Backup {}: Its base backups form a cycle", backup.getNameForLogging());
-        chain.push_back(base_backup->getUUID());
     }
-    return chain;
 }
 
 }

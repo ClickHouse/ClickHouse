@@ -421,7 +421,7 @@ void RestorerFromBackup::checkAccessForObjectsFoundInBackup() const
     /// (see `BackupImpl::getBaseBackupUnlocked`). Opening them here, with the user's context, checks those rights.
     if (mode == Mode::CHECK_ACCESS_ONLY)
     {
-        std::ignore = BackupUtils::openBaseBackups(*backup);
+        BackupUtils::openBaseBackups(*backup);
     }
 
     /// Whether the hosts that create the objects replace them by `Null` ones. Only a value in the query reaches the hosts of
