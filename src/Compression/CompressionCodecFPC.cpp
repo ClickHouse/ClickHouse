@@ -138,10 +138,11 @@ void registerCodecFPC(CompressionCodecFactory & factory)
             if (!literal || literal->value.getType() != Field::Types::Which::UInt64)
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "1st argument of codec 'FPC' must be unsigned integer");
 
-            level = static_cast<UInt8>(literal->value.safeGet<UInt8>());
-            if (level < 1 || level > CompressionCodecFPC::MAX_COMPRESSION_LEVEL)
+            const UInt64 level_value = literal->value.safeGet<UInt64>();
+            if (level_value < 1 || level_value > CompressionCodecFPC::MAX_COMPRESSION_LEVEL)
                 throw Exception(ErrorCodes::ILLEGAL_CODEC_PARAMETER, "Codec 'FPC' level must be between {} and {}",
                                 1, static_cast<int>(CompressionCodecFPC::MAX_COMPRESSION_LEVEL));
+            level = static_cast<UInt8>(level_value);
 
             if (arguments->children.size() == 2)
             {
