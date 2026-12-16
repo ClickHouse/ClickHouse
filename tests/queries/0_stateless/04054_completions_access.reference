@@ -34,3 +34,12 @@ ACCESS_DENIED
 0	0	1	1
 === SELECT(cluster) ON system.clusters: cluster names ===
 1	1	0	0
+=== SELECT(policy_name) ON system.storage_policies: storage policy names ===
+0	0	1	1
+=== Grants on other columns only: those columns are readable, the name columns are denied ===
+1
+1
+ACCESS_DENIED
+ACCESS_DENIED
+=== Grants on other columns only: no cluster or storage policy names ===
+0	0	0	0
