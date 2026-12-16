@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-fasttest, no-shared-merge-tree
+# Tags: no-parallel, no-fasttest, no-shared-merge-tree, no-random-detach
 # - no-parallel: the test takes every slot that the pool of merges gives to `OPTIMIZE` queries, and toggles
 #   the server-global fail point `merge_task_projection_stage_pause`.
 # - no-fasttest: a test that runs alone is kept out of the fast test.
 # - no-shared-merge-tree: the test is about `OPTIMIZE` of a `MergeTree` table.
+# - no-random-detach: the polling queries reattach the tables while the `OPTIMIZE` queries run in background clients,
+#   so these fail with `UNKNOWN_TABLE` or lose the merges that hold the slots.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh

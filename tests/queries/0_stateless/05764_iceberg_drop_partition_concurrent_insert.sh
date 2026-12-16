@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-random-detach
 # Tag no-fasttest: Iceberg needs Avro and S3.
 # Tag no-parallel: uses a server-wide failpoint.
+# Tag no-random-detach: the `DETACH` before the concurrent `INSERT` waits for the `ALTER` that the failpoint pauses,
+#   and the `INSERT` that would disable the failpoint never runs.
 
 # `ALTER TABLE ... DROP PARTITION` on Iceberg fixes the set of files to drop on its first attempt and keeps it on retry.
 # A file that a concurrent INSERT adds to the same partition after the discovery must survive the drop:
