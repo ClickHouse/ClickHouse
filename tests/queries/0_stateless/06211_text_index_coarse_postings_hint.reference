@@ -1,0 +1,16 @@
+coarse index adds a hint	1
+coarse index keeps the predicate	1
+exact index removes the predicate	0
+coarse index keeps the predicate of hasAllTokens	1
+coarse index keeps the predicate of LIKE	1
+coarse array index keeps the predicate of has	1
+exact array index removes the predicate of has	0
+no hint, no direct read	0
+coarse index has no count from the index	0
+exact index has count from the index	1
+results
+25	99575
+25	99575
+819
+819
+25

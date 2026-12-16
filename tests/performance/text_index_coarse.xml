@@ -1,0 +1,71 @@
+<test>
+    <!-- An `ngrams(3)` index with exact posting lists versus coarse posting lists of blocks of 16 and 128 rows. -->
+    <settings>
+        <use_skip_indexes_on_data_read>1</use_skip_indexes_on_data_read>
+        <query_plan_direct_read_from_text_index>1</query_plan_direct_read_from_text_index>
+        <use_query_condition_cache>0</use_query_condition_cache>
+        <query_plan_optimize_count_from_text_index>0</query_plan_optimize_count_from_text_index>
+        <use_text_index_postings_cache>0</use_text_index_postings_cache>
+    </settings>
+
+    <substitutions>
+        <substitution>
+            <name>table</name>
+            <values>
+                <value>t_text_index_coarse_exact</value>
+                <value>t_text_index_coarse_16</value>
+                <value>t_text_index_coarse_128</value>
+            </values>
+        </substitution>
+    </substitutions>
+
+    <create_query>
+        CREATE TABLE t_text_index_coarse_exact
+        (
+            text String,
+            INDEX idx (text) TYPE text(tokenizer = ngrams(3), posting_list_codec = 'pfor')
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+    </create_query>
+    <create_query>
+        CREATE TABLE t_text_index_coarse_16
+        (
+            text String,
+            INDEX idx (text) TYPE text(tokenizer = ngrams(3), posting_list_codec = 'pfor', coarse_granularity = 16)
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS allow_experimental_text_index_coarse_granularity = 1
+    </create_query>
+    <create_query>
+        CREATE TABLE t_text_index_coarse_128
+        (
+            text String,
+            INDEX idx (text) TYPE text(tokenizer = ngrams(3), posting_list_codec = 'pfor', coarse_granularity = 128)
+        )
+        ENGINE = MergeTree ORDER BY tuple()
+        SETTINGS allow_experimental_text_index_coarse_granularity = 1
+    </create_query>
+
+    <fill_query>
+        INSERT INTO t_text_index_coarse_exact
+        SELECT concat(
+            'user', toString(cityHash64(number, 1) % 100000),
+            ' ', ['login', 'logout', 'view', 'click'][cityHash64(number, 2) % 4 + 1],
+            ' code=', toString(cityHash64(number, 3) % 1000))
+        FROM numbers_mt(5000000)
+    </fill_query>
+    <fill_query>OPTIMIZE TABLE t_text_index_coarse_exact FINAL</fill_query>
+    <fill_query>INSERT INTO t_text_index_coarse_16 SELECT text FROM t_text_index_coarse_exact</fill_query>
+    <fill_query>OPTIMIZE TABLE t_text_index_coarse_16 FINAL</fill_query>
+    <fill_query>INSERT INTO t_text_index_coarse_128 SELECT text FROM t_text_index_coarse_exact</fill_query>
+    <fill_query>OPTIMIZE TABLE t_text_index_coarse_128 FINAL</fill_query>
+
+    <query>SELECT count() FROM {table} WHERE text LIKE '%user4242 %'</query>
+    <query>SELECT count() FROM {table} WHERE text LIKE '%code=123%'</query>
+    <query>SELECT count() FROM {table} WHERE hasAllTokens(text, 'logout code=12')</query>
+    <query>SELECT count() FROM {table} WHERE hasAnyTokens(text, 'logout')</query>
+
+    <drop_query>DROP TABLE IF EXISTS t_text_index_coarse_exact</drop_query>
+    <drop_query>DROP TABLE IF EXISTS t_text_index_coarse_16</drop_query>
+    <drop_query>DROP TABLE IF EXISTS t_text_index_coarse_128</drop_query>
+</test>

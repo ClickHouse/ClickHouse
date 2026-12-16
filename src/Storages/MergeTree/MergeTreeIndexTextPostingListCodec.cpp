@@ -8,6 +8,7 @@
 #include <roaring/roaring.hh>
 #include <roaring/roaring_array.h>
 
+#include <array>
 #include <cstring>
 #include <limits>
 
@@ -25,6 +26,7 @@ namespace ErrorCodes
 {
     extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int CORRUPTED_DATA;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -54,6 +56,21 @@ struct DecodedContainersStats
     size_t bitset_containers = 0;
     size_t run_containers = 0;
 };
+
+[[noreturn]] void throwCannotAllocateBitmap()
+{
+    throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot allocate memory for a posting list bitmap");
+}
+
+/// Throws if a block of `1 << coarse_shift` rows with id `max_block_id` does not fit into the `UInt32` row range.
+void checkCoarseBlockId(UInt32 max_block_id, UInt8 coarse_shift)
+{
+    if (max_block_id > (std::numeric_limits<UInt32>::max() >> coarse_shift))
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list: block id {} of {} rows exceeds the range of row ids", max_block_id, UInt64(1) << coarse_shift);
+    }
+}
 
 /// Builds a bitmap from strictly increasing row ids one container (2^16 row ids with the same high bits) at a time,
 /// with the container types `addMany` would create: arrays of up to `DEFAULT_MAX_SIZE` values, bitsets above it.
@@ -118,7 +135,7 @@ private:
 
         /// `ra_append` ignores a failure to grow the container directory, so grow it first.
         if (!roaring::internal::extend_array(&high_low_container, 1))
-            throwCannotAllocate();
+            throwCannotAllocateBitmap();
 
         if (roaring::internal::run_container_serialized_size_in_bytes(1)
                 < roaring::internal::array_container_serialized_size_in_bytes(static_cast<int32_t>(window_size))
@@ -126,7 +143,7 @@ private:
         {
             auto * run = roaring::internal::run_container_create_range(window[0], static_cast<UInt32>(window[window_size - 1]) + 1);
             if (!run)
-                throwCannotAllocate();
+                throwCannotAllocateBitmap();
 
             roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), run, RUN_CONTAINER_TYPE);
             ++stats.run_containers;
@@ -135,7 +152,7 @@ private:
         {
             auto * array = roaring::internal::array_container_create_given_capacity(static_cast<int32_t>(window_size));
             if (!array)
-                throwCannotAllocate();
+                throwCannotAllocateBitmap();
 
             memcpy(array->array, window.data(), window_size * sizeof(UInt16));
             array->cardinality = static_cast<int32_t>(window_size);
@@ -146,7 +163,7 @@ private:
         {
             auto * bitset = roaring::internal::bitset_container_create();
             if (!bitset)
-                throwCannotAllocate();
+                throwCannotAllocateBitmap();
 
             /// The word being filled is stored on every step and reset without a branch: a branch on the change
             /// of the word is taken at a position that depends on the data, and is mispredicted for irregular row ids.
@@ -168,11 +185,6 @@ private:
         window_size = 0;
     }
 
-    [[noreturn]] static void throwCannotAllocate()
-    {
-        throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot allocate memory for a posting list bitmap");
-    }
-
     PostingList & postings;
     /// The low 16 bits of the row ids of the container with high bits `key`.
     PODArray<UInt16> window;
@@ -182,6 +194,109 @@ private:
     DecodedContainersStats stats;
 };
 
+/// The smallest `coarse_shift` whose blocks are turned into run containers by `SortedBlockIdsBitmapBuilder`.
+/// Smaller blocks are expanded into row ids: a run of fewer than 16 rows takes more space than an array of them.
+constexpr UInt8 MIN_COARSE_SHIFT_FOR_RUNS = 4;
+
+/// Builds a bitmap from strictly increasing ids of blocks of `1 << coarse_shift` rows, with `coarse_shift`
+/// in [MIN_COARSE_SHIFT_FOR_RUNS, 16]. A block never crosses a container, so adjacent blocks of a container become runs.
+class SortedBlockIdsBitmapBuilder
+{
+public:
+    SortedBlockIdsBitmapBuilder(PostingList & postings_, UInt8 coarse_shift_)
+        : postings(postings_)
+        , coarse_shift(coarse_shift_)
+    {
+        chassert(postings.isEmpty());
+        chassert(coarse_shift >= MIN_COARSE_SHIFT_FOR_RUNS && coarse_shift <= 16);
+        /// Runs are separated by missing blocks, so a container has at most every second of its blocks as a run.
+        runs.resize(((size_t(1) << (16 - coarse_shift)) + 1) / 2);
+    }
+
+    void add(std::span<const UInt32> block_ids)
+    {
+        bool not_increasing = block_ids.front() < next_min_block_id;
+        for (size_t i = 1; i < block_ids.size(); ++i)
+            not_increasing |= block_ids[i] <= block_ids[i - 1];
+
+        if (not_increasing)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list segment: block ids are not strictly increasing");
+
+        checkCoarseBlockId(block_ids.back(), coarse_shift);
+        next_min_block_id = static_cast<UInt64>(block_ids.back()) + 1;
+
+        const UInt32 block_rows = UInt32(1) << coarse_shift;
+        for (const UInt32 block_id : block_ids)
+        {
+            const UInt32 new_key = block_id >> (16 - coarse_shift);
+            if (num_runs != 0 && new_key != key)
+                flush();
+            key = new_key;
+
+            const UInt32 start = (block_id << coarse_shift) & 0xFFFF;
+            if (num_runs != 0 && start == next_run_start)
+            {
+                runs[num_runs - 1].length = static_cast<UInt16>(runs[num_runs - 1].length + block_rows);
+            }
+            else
+            {
+                chassert(num_runs < runs.size());
+                runs[num_runs++] = {static_cast<UInt16>(start), static_cast<UInt16>(block_rows - 1)};
+            }
+            next_run_start = start + block_rows;
+        }
+    }
+
+    void finish()
+    {
+        if (num_runs != 0)
+            flush();
+    }
+
+private:
+    void flush()
+    {
+        auto & high_low_container = postings.roaring.high_low_container;
+
+        /// `ra_append` ignores a failure to grow the container directory, so grow it first.
+        if (!roaring::internal::extend_array(&high_low_container, 1))
+            throwCannotAllocateBitmap();
+
+        auto * run = roaring::internal::run_container_create_given_capacity(static_cast<int32_t>(num_runs));
+        if (!run)
+            throwCannotAllocateBitmap();
+
+        memcpy(run->runs, runs.data(), num_runs * sizeof(roaring::internal::rle16_t));
+        run->n_runs = static_cast<int32_t>(num_runs);
+        roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), run, RUN_CONTAINER_TYPE);
+        ++stats.run_containers;
+        num_runs = 0;
+    }
+
+    PostingList & postings;
+    const UInt8 coarse_shift;
+    /// The runs of the container with high bits `key`.
+    PODArray<roaring::internal::rle16_t> runs;
+    size_t num_runs = 0;
+    /// The low 16 bits of the row after the last run.
+    UInt32 next_run_start = 0;
+    UInt32 key = 0;
+    UInt64 next_min_block_id = 0;
+    DecodedContainersStats stats;
+};
+
+}
+
+void addCoarseBlocks(PostingList & postings, std::span<const UInt32> block_ids, UInt8 coarse_shift)
+{
+    chassert(coarse_shift != 0);
+    const UInt64 block_rows = UInt64(1) << coarse_shift;
+    for (const UInt32 block_id : block_ids)
+    {
+        checkCoarseBlockId(block_id, coarse_shift);
+        const UInt64 first_row = static_cast<UInt64>(block_id) << coarse_shift;
+        postings.addRange(first_row, first_row + block_rows);
+    }
 }
 
 static_assert(IPostingListEncoder::append_granularity % IPostingListBlockCodec::BLOCK_SIZE == 0,
@@ -294,27 +409,65 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
     return segment_data;
 }
 
-void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer)
+template <typename Callback>
+void SegmentedPostingListCodec::forEachDecodedBlock(SegmentData & segment_data, Callback && callback)
 {
-    auto segment_data = readSegmentData(in, max_cardinality, buffer);
-
     const size_t num_blocks = segment_data.header.cardinality / BLOCK_SIZE;
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
 
     block_values.resize(BLOCK_SIZE);
-    SortedRowIdsBitmapBuilder builder(postings, segment_data.header.cardinality);
 
     for (size_t i = 0; i < num_blocks; i++)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), BLOCK_SIZE));
-        builder.add(std::span(block_values.data(), BLOCK_SIZE));
+        callback(std::span<const UInt32>(block_values.data(), BLOCK_SIZE));
     }
     if (tail_size)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), tail_size));
-        builder.add(std::span(block_values.data(), tail_size));
+        callback(std::span<const UInt32>(block_values.data(), tail_size));
     }
-    builder.finish();
+}
+
+void SegmentedPostingListCodec::decode(
+    ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer, UInt8 coarse_shift)
+{
+    auto segment_data = readSegmentData(in, max_cardinality, buffer);
+
+    if (coarse_shift == 0)
+    {
+        SortedRowIdsBitmapBuilder builder(postings, segment_data.header.cardinality);
+        forEachDecodedBlock(segment_data, [&](std::span<const UInt32> row_ids) { builder.add(row_ids); });
+        builder.finish();
+    }
+    else if (coarse_shift >= MIN_COARSE_SHIFT_FOR_RUNS)
+    {
+        SortedBlockIdsBitmapBuilder builder(postings, coarse_shift);
+        forEachDecodedBlock(segment_data, [&](std::span<const UInt32> block_ids) { builder.add(block_ids); });
+        builder.finish();
+    }
+    else
+    {
+        /// Small blocks are expanded into their rows, which are added as ordinary row ids.
+        const UInt32 block_rows = UInt32(1) << coarse_shift;
+        std::array<UInt32, BLOCK_SIZE << (MIN_COARSE_SHIFT_FOR_RUNS - 1)> expanded_values;
+
+        SortedRowIdsBitmapBuilder builder(postings, static_cast<size_t>(segment_data.header.cardinality) << coarse_shift);
+        forEachDecodedBlock(segment_data, [&](std::span<const UInt32> block_ids)
+        {
+            UInt32 all_bits = 0;
+            for (const UInt32 block_id : block_ids)
+                all_bits |= block_id;
+            checkCoarseBlockId(all_bits, coarse_shift);
+
+            for (size_t i = 0; i < block_ids.size(); ++i)
+                for (UInt32 row = 0; row < block_rows; ++row)
+                    expanded_values[(i << coarse_shift) + row] = (block_ids[i] << coarse_shift) + row;
+
+            builder.add(std::span<const UInt32>(expanded_values.data(), block_ids.size() << coarse_shift));
+        });
+        builder.finish();
+    }
 }
 
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer)
@@ -417,10 +570,11 @@ void SegmentedPostingListEncoder::finalize(WriteBuffer & out, TokenPostingsInfo 
         info.header |= SingleBlock;
 }
 
-void SegmentedPostingListCodecBase::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer) const
+void SegmentedPostingListCodecBase::decode(
+    ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer, UInt8 coarse_shift) const
 {
     SegmentedPostingListCodec impl;
-    impl.decode(in, max_cardinality, postings, buffer);
+    impl.decode(in, max_cardinality, postings, buffer, coarse_shift);
 }
 
 void SegmentedPostingListCodecBase::decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer) const
@@ -507,8 +661,13 @@ static UInt64 getMaxPortableBitmapBytes(UInt64 max_cardinality)
     return 8 + 11 * max_cardinality;
 }
 
-void PostingListCodecNone::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer) const
+void PostingListCodecNone::decode(
+    ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer, UInt8 coarse_shift) const
 {
+    /// Coarse posting lists are rejected for this codec at index creation.
+    if (coarse_shift != 0)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Posting list codec 'none' does not support coarse posting lists");
+
     size_t num_bytes = 0;
     readVarUInt(num_bytes, in);
 
@@ -535,7 +694,7 @@ void PostingListCodecNone::decode(ReadBuffer & in, UInt64 max_cardinality, Posti
 void PostingListCodecNone::decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer) const
 {
     PostingList postings;
-    decode(in, max_cardinality, postings, buffer);
+    decode(in, max_cardinality, postings, buffer, /*coarse_shift=*/ 0);
 
     size_t old_size = row_ids.size();
     row_ids.resize(old_size + postings.cardinality());

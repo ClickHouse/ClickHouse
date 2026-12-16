@@ -157,6 +157,7 @@ public:
         MergeTreeIndexTextPreprocessorPtr preprocessor_,
         MergeTreeIndexTextPostprocessorPtr postprocessor_,
         bool has_positions_,
+        bool has_coarse_postings_,
         IsShadowingColumn is_column_shadowing_map_subcolumn_,
         JSONIndexArgumentTypes json_argument_types_,
         TextIndexAutomatonBudgetPtr automaton_budget_ = nullptr);
@@ -255,6 +256,9 @@ private:
 
     [[nodiscard]] TextIndexDirectReadMode getHintOrNoneMode() const;
 
+    /// `Exact`, or `getHintOrNoneMode` for an index with coarse postings, which never answers a predicate alone.
+    [[nodiscard]] TextIndexDirectReadMode getExactOrHintMode() const;
+
     bool traverseMapElementKeyNode(const RPNBuilderFunctionTreeNode & function_node, RPNElement & out) const;
     [[nodiscard]] bool traverseMapElementValueNode(
         const RPNBuilderFunctionTreeNode & function_node,
@@ -349,6 +353,9 @@ private:
     TextIndexAutomatonBudgetPtr automaton_budget;
     /// Whether the index has position data for phrase queries.
     bool has_positions = false;
+    /// Whether the posting lists of the index hold blocks of rows (see `coarse_granularity`): every matching row
+    /// is in its posting list, but so are the other rows of its block.
+    bool has_coarse_postings = false;
     /// Cache for tokens and their infos (cardinality, etc.)
     TextIndexTokensCachePtr tokens_cache;
     /// Cache for headers of the text index

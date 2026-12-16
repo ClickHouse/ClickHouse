@@ -56,6 +56,7 @@
 #include <base/PackedStringRef.h>
 #include <fmt/ranges.h>
 
+#include <bit>
 #include <limits>
 #include <numeric>
 
@@ -96,6 +97,7 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsTextIndexPostingListCodec text_index_posting_list_codec;
     extern const MergeTreeSettingsMergeTreeTextIndexSerializationVersion text_index_serialization_version;
     extern const MergeTreeSettingsBool enable_text_index_phrase_search;
+    extern const MergeTreeSettingsBool allow_experimental_text_index_coarse_granularity;
 }
 
 namespace Setting
@@ -110,6 +112,7 @@ namespace Setting
 static_assert(static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V0_Initial) == 0);
 static_assert(static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V1_WithCodec) == 1);
 static_assert(static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V2_WithPositions) == 2);
+static_assert(static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V3_WithCoarsePostings) == 3);
 static_assert(static_cast<UInt64>(IPostingListCodec::Type::None) == 0);
 static_assert(static_cast<UInt64>(IPostingListCodec::Type::Bitpacking) == 1);
 static_assert(static_cast<UInt64>(IPostingListCodec::Type::PFor) == 2);
@@ -123,6 +126,20 @@ static constexpr bool DEFAULT_POSITIONS = false;
 static constexpr UInt64 DEFAULT_POSITION_INCREMENT_GAP = 63;
 /// Keeps the gap a one-byte VarUInt and bounds the growth of positions.
 static constexpr UInt64 MAX_POSITION_INCREMENT_GAP = 127;
+
+/// A coarse block never crosses a container of a Roaring bitmap (2^16 rows), see `SortedRowIdsBitmapBuilder`.
+static constexpr UInt64 MIN_COARSE_GRANULARITY = 2;
+static constexpr UInt64 MAX_COARSE_GRANULARITY = 65536;
+
+static bool isValidCoarseGranularity(UInt64 granularity)
+{
+    return granularity >= MIN_COARSE_GRANULARITY && granularity <= MAX_COARSE_GRANULARITY && std::has_single_bit(granularity);
+}
+
+UInt8 MergeTreeIndexTextParams::coarseShift() const
+{
+    return coarse_granularity ? static_cast<UInt8>(std::countr_zero(coarse_granularity)) : 0;
+}
 
 static String formatTokensForLogs(const ITokenizer & tokenizer, const std::vector<String> & tokens)
 {
@@ -316,10 +333,11 @@ static void readVarUInts(ReadBuffer & istr, size_t count, Container & values)
         readVarUInt(values[i], istr);
 }
 
-/// A segment holds distinct row ids of its closed row range and no more row ids than the token has.
+/// A segment holds distinct values of its closed range and no more values than the token has.
+/// The values are blocks for a coarse index, so is the bound.
 static UInt64 getMaxSegmentCardinality(const TokenPostingsInfo & info, size_t segment_idx)
 {
-    const auto & range = info.ranges[segment_idx];
+    const auto range = info.getStoredRange(segment_idx);
     chassert(range.begin <= range.end);
     return std::min<UInt64>(info.cardinality, range.end - range.begin + 1);
 }
@@ -352,11 +370,14 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
         for (size_t i = 0; i < info.cardinality; ++i)
             readVarUInt(raw_postings_buffer[i], istr);
 
-        postings->addMany(info.cardinality, raw_postings_buffer.data());
+        if (info.coarse_shift == 0)
+            postings->addMany(info.cardinality, raw_postings_buffer.data());
+        else
+            addCoarseBlocks(*postings, {raw_postings_buffer.data(), info.cardinality}, info.coarse_shift);
     }
     else
     {
-        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, raw_data_buffer);
+        resolveCodec(info.header).decode(istr, getMaxSegmentCardinality(info, segment_idx), *postings, raw_data_buffer, info.coarse_shift);
     }
 
     checkSegmentRowRange(info, segment_idx, postings->cardinality(), postings->minimum(), postings->maximum());
@@ -365,6 +386,9 @@ PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, con
 
 void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx, PaddedPODArray<UInt32> & row_ids)
 {
+    if (info.coarse_shift != 0)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Posting lists of a coarse text index cannot be deserialized into an array of rows");
+
     checkPostingListFlags(info.header);
     size_t old_size = row_ids.size();
 
@@ -413,6 +437,19 @@ std::vector<size_t> TokenPostingsInfo::getBlocksToRead(const RowsRange & range) 
             blocks.emplace_back(i);
     }
     return blocks;
+}
+
+size_t TokenPostingsInfo::getRowsCardinality() const
+{
+    if (coarse_shift == 0 || ranges.empty())
+        return cardinality;
+
+    /// Every block holds `1 << coarse_shift` rows, and all of them lie inside the row ranges of the segments.
+    size_t rows_in_ranges = 0;
+    for (const auto & range : ranges)
+        rows_in_ranges += range.end - range.begin + 1;
+
+    return std::min(static_cast<size_t>(cardinality) << coarse_shift, rows_in_ranges);
 }
 
 size_t TokenPostingsInfo::bytesAllocated() const
@@ -745,10 +782,13 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
 
     auto text_index_header = loadHeader(*index_stream, condition_text, index_id_for_caches);
     TextIndexSerialization::checkPositionIncrementGap(*text_index_header, params);
+    /// The direct read mode of the query was chosen from the index definition.
+    TextIndexSerialization::checkCoarseGranularity(*text_index_header, params);
     auto postings_codec = PostingListCodecFactory::createPostingListCodec(text_index_header->codec_type);
     auto postings_serialization = PostingsSerialization(std::move(postings_codec), text_index_header->version);
     serialization_version = text_index_header->version;
     positions_codec = text_index_header->positions_codec;
+    coarse_shift = params.coarseShift();
 
     /// The stream opens its file on the first read, so a granule answered from the caches does not open it.
     const auto dictionary_substream = getSubstream(state.index, MergeTreeIndexSubstream::Type::TextIndexDictionary);
@@ -866,7 +906,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         }
 
         /// Deserialize only the token infos for matched tokens.
-        auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, block_tokens.size(), matched_indices);
+        auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, block_tokens.size(), matched_indices, coarse_shift);
 
         for (size_t i = 0; i < matched_indices.size(); ++i)
         {
@@ -1033,7 +1073,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
             }
 
             /// Deserialize only the token infos for matched tokens.
-            auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices);
+            auto infos = TextIndexSerialization::deserializeTokenInfos(*data_buffer, num_tokens, matched_indices, coarse_shift);
 
             for (size_t i = 0; i < matched_indices.size(); ++i)
             {
@@ -1477,6 +1517,9 @@ void TextIndexSerialization::serializeHeader(const TextIndexHeader & header, Wri
     if (header.has_positions && header.version < MergeTreeTextIndexSerializationVersion::V2_WithPositions)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index version {} does not support positions", static_cast<UInt64>(header.version));
 
+    if (header.coarse_granularity != 0 && header.version < MergeTreeTextIndexSerializationVersion::V3_WithCoarsePostings)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index version {} does not support coarse postings", static_cast<UInt64>(header.version));
+
     writeVarUInt(static_cast<UInt64>(header.version), ostr);
 
     if (header.version >= MergeTreeTextIndexSerializationVersion::V1_WithCodec)
@@ -1493,6 +1536,9 @@ void TextIndexSerialization::serializeHeader(const TextIndexHeader & header, Wri
             writeVarUInt(header.positions_block_size, ostr);
         }
     }
+
+    if (header.version >= MergeTreeTextIndexSerializationVersion::V3_WithCoarsePostings)
+        writeVarUInt(header.coarse_granularity, ostr);
 
     /// Sparse indexes are created with raw columns and bit-packed only by optimize.
     /// The write path never calls optimize, so expect the raw columns here.
@@ -1513,7 +1559,7 @@ TextIndexHeader TextIndexSerialization::deserializeHeaderPrefix(ReadBuffer & ist
     UInt64 version = 0;
     readVarUInt(version, istr);
 
-    if (version > static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V2_WithPositions))
+    if (version > static_cast<UInt64>(MergeTreeTextIndexSerializationVersion::V3_WithCoarsePostings))
         throw Exception(ErrorCodes::CORRUPTED_DATA, "Unsupported version of sparse index ({})", version);
 
     TextIndexHeader header;
@@ -1561,6 +1607,15 @@ TextIndexHeader TextIndexSerialization::deserializeHeaderPrefix(ReadBuffer & ist
         }
     }
 
+    if (header.version >= MergeTreeTextIndexSerializationVersion::V3_WithCoarsePostings)
+    {
+        readVarUInt(header.coarse_granularity, istr);
+        if (header.coarse_granularity != 0 && !isValidCoarseGranularity(header.coarse_granularity))
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Invalid coarse granularity {} in text index header", header.coarse_granularity);
+        if (header.coarse_granularity != 0 && header.codec_type == IPostingListCodec::Type::None)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Text index header has coarse granularity {} with posting list codec 'none'", header.coarse_granularity);
+    }
+
     return header;
 }
 
@@ -1570,6 +1625,14 @@ void TextIndexSerialization::checkPositionIncrementGap(const TextIndexHeader & h
         throw Exception(ErrorCodes::CORRUPTED_DATA,
             "Text index positions were built with position increment gap {}, but the index defines {}. The index must be rebuilt",
             static_cast<UInt64>(header.position_increment_gap), static_cast<UInt64>(params.position_increment_gap));
+}
+
+void TextIndexSerialization::checkCoarseGranularity(const TextIndexHeader & header, const MergeTreeIndexTextParams & params)
+{
+    if (header.coarse_granularity != params.coarse_granularity)
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Text index postings were built with coarse granularity {}, but the index defines {}. The index must be rebuilt",
+            header.coarse_granularity, params.coarse_granularity);
 }
 
 TextIndexHeader TextIndexSerialization::deserializeHeader(ReadBuffer & istr)
@@ -1590,10 +1653,24 @@ TextIndexHeader TextIndexSerialization::deserializeHeader(ReadBuffer & istr)
     return header;
 }
 
-TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr, bool with_postings)
+/// Converts a stored range of blocks of a coarse index to the range of their rows.
+static RowsRange blocksToRowsRange(const RowsRange & blocks, UInt8 coarse_shift)
+{
+    if (blocks.end > (std::numeric_limits<UInt32>::max() >> coarse_shift))
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in text index: block range [{}, {}] of a coarse posting list exceeds the maximum row id",
+            blocks.begin, blocks.end);
+    }
+
+    return RowsRange(blocks.begin << coarse_shift, ((blocks.end + 1) << coarse_shift) - 1);
+}
+
+TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift)
 {
     using enum PostingsSerialization::Flags;
     TokenPostingsInfo info;
+    info.coarse_shift = coarse_shift;
 
     readVarUInt(info.header, istr);
     readVarUInt(info.cardinality, istr);
@@ -1636,6 +1713,9 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
             readVarUInts(istr, info.cardinality, info.embedded_postings);
             info.offsets.emplace_back(0);
             info.ranges.emplace_back(info.embedded_postings.front(), info.embedded_postings.back());
+
+            if (coarse_shift != 0)
+                info.ranges.back() = blocksToRowsRange(info.ranges.back(), coarse_shift);
         }
     }
     else
@@ -1685,6 +1765,13 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
 
             info.offsets.emplace_back(offset_in_file);
             info.ranges.emplace_back(std::move(rows_range));
+        }
+
+        /// The checks above compare the stored values, so the ranges are converted only after them.
+        if (coarse_shift != 0)
+        {
+            for (auto & range : info.ranges)
+                range = blocksToRowsRange(range, coarse_shift);
         }
     }
     return info;
@@ -1753,7 +1840,8 @@ std::pair<ColumnPtr, UInt64> TextIndexSerialization::deserializeTokens(ReadBuffe
     }
 }
 
-std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(ReadBuffer & istr, size_t num_tokens, const std::vector<size_t> & matched_indices)
+std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
+    ReadBuffer & istr, size_t num_tokens, const std::vector<size_t> & matched_indices, UInt8 coarse_shift)
 {
     std::vector<TokenPostingsInfoPtr> result;
     result.reserve(matched_indices.size());
@@ -1772,7 +1860,7 @@ std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
             continue;
         }
 
-        auto info = deserializeTokenInfo(istr, /*with_postings=*/ true);
+        auto info = deserializeTokenInfo(istr, /*with_postings=*/ true, coarse_shift);
         result.emplace_back(std::make_shared<TokenPostingsInfo>(std::move(info)));
         ++j;
     }
@@ -1780,7 +1868,7 @@ std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
     return result;
 }
 
-DictionaryBlock TextIndexSerialization::deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings)
+DictionaryBlock TextIndexSerialization::deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift)
 {
     ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
 
@@ -1791,7 +1879,7 @@ DictionaryBlock TextIndexSerialization::deserializeDictionaryBlock(ReadBuffer & 
     token_infos.reserve(num_tokens);
 
     for (size_t i = 0; i < num_tokens; ++i)
-        token_infos.emplace_back(deserializeTokenInfo(istr, with_postings));
+        token_infos.emplace_back(deserializeTokenInfo(istr, with_postings, coarse_shift));
 
     return DictionaryBlock{std::move(tokens_column), std::move(token_infos), std::move(tokens_format)};
 }
@@ -1912,6 +2000,7 @@ void MergeTreeIndexGranuleTextWritable::serializeBinaryWithMultipleStreams(Merge
         .has_positions = params.enable_positions,
         .positions_codec = params.positions_codec,
         .position_increment_gap = params.position_increment_gap,
+        .coarse_granularity = params.coarse_granularity,
         .sparse_index = std::move(sparse_index_block),
     };
 
@@ -1935,6 +2024,7 @@ MergeTreeIndexTextGranuleBuilder::MergeTreeIndexTextGranuleBuilder(
     : params(std::move(params_))
     , tokenizer(tokenizer_)
     , posting_list_codec(posting_list_codec_)
+    , coarse_shift(params.coarseShift())
     , arena(std::make_unique<Arena>())
 {
 }
@@ -2137,7 +2227,7 @@ void MergeTreeIndexTextGranuleBuilder::addToken(std::string_view token, const Po
     /// Advanced even for a token the drop filter discards below, so that positions stay stable.
     const UInt32 token_position = context.enable_positions ? takeTokenPositions(1) : 0;
 
-    const auto row = static_cast<UInt32>(current_row);
+    const UInt32 row = currentPosting();
     auto packed_key = PackedStringRef::build(token.data(), token.size(), PackedStringRefHash{});
 
     /// Keep-set mode: the map is pre-seeded with the only tokens to keep, everything else is skipped.
@@ -2280,7 +2370,7 @@ void MergeTreeIndexTextGranuleBuilder::addDocumentsFromLowCardinality(
             {
                 const UInt32 first_position = context.enable_positions ? takeTokenPositions(static_cast<UInt32>(end - begin)) : 0;
                 for (size_t j = begin; j < end; ++j)
-                    builders[j]->add(static_cast<UInt32>(current_row), first_position + static_cast<UInt32>(j - begin), context);
+                    builders[j]->add(currentPosting(), first_position + static_cast<UInt32>(j - begin), context);
                 num_processed_tokens += end - begin;
             }
         }
@@ -2637,8 +2727,8 @@ MergeTreeIndexConditionPtr MergeTreeIndexText::createIndexCondition(const Action
 {
     return std::make_shared<MergeTreeIndexConditionText>(
         predicate, context, index.sample_block, normalized_index_column_name, tokenizer.get(),
-        preprocessor, postprocessor, params.enable_positions, getMapSubcolumnShadowingCheck(), collectJSONIndexArgumentTypes(*index.expression),
-        automaton_budget);
+        preprocessor, postprocessor, params.enable_positions, params.coarse_granularity != 0, getMapSubcolumnShadowingCheck(),
+        collectJSONIndexArgumentTypes(*index.expression), automaton_budget);
 }
 
 DataTypePtr MergeTreeIndexText::getNestedDataType(const DataTypePtr & data_type)
@@ -2667,6 +2757,7 @@ static const String ARGUMENT_DICTIONARY_BLOCK_SIZE = "dictionary_block_size";
 static const String ARGUMENT_POSTING_LIST_CODEC = "posting_list_codec";
 static const String ARGUMENT_POSITIONS = "support_phrase_search";
 static const String ARGUMENT_POSITION_INCREMENT_GAP = "position_increment_gap";
+static const String ARGUMENT_COARSE_GRANULARITY = "coarse_granularity";
 
 namespace
 {
@@ -2784,17 +2875,28 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
     auto posting_list_codec = PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name);
     bool has_codec = posting_list_codec && posting_list_codec->getType() != IPostingListCodec::Type::None;
 
+    UInt64 coarse_granularity = extractFieldOption<UInt64>(options, ARGUMENT_COARSE_GRANULARITY).value_or(0);
+
+    /// The validator checks the codec of the definition, but the table setting of the codec may change later.
+    if (coarse_granularity != 0 && !has_codec)
+        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+            "Text index argument '{}' requires a posting list codec other than 'none', set '{}' explicitly",
+            ARGUMENT_COARSE_GRANULARITY, ARGUMENT_POSTING_LIST_CODEC);
+
     /// The setting is a preference to preserve compatibility, not a hard constraint.
     /// If the setting contradicts the index features on the current version, the index features take precedence.
     using enum MergeTreeTextIndexSerializationVersion;
     MergeTreeTextIndexSerializationVersion min_version = V0_Initial;
-    MergeTreeTextIndexSerializationVersion max_version = V2_WithPositions;
+    MergeTreeTextIndexSerializationVersion max_version = V3_WithCoarsePostings;
 
     if (has_codec)
         min_version = V1_WithCodec;
 
     if (enable_positions)
         min_version = V2_WithPositions;
+
+    if (coarse_granularity != 0)
+        min_version = V3_WithCoarsePostings;
 
     const MergeTreeTextIndexSerializationVersion version_setting = settings[MergeTreeSetting::text_index_serialization_version];
     MergeTreeTextIndexSerializationVersion serialization_version = std::clamp(version_setting, min_version, max_version);
@@ -2808,7 +2910,8 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
         static_cast<UInt8>(position_increment_gap),
         std::move(preprocessor_ast),
         std::move(postprocessor_ast),
-        serialization_version};
+        serialization_version,
+        coarse_granularity};
 
     if (!options.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected text index arguments: {}", fmt::join(std::views::keys(options), ", "));
@@ -2828,7 +2931,7 @@ MergeTreeIndexSubstreams textIndexPotentialSubstreams()
     };
 }
 
-void textIndexValidator(const IndexDescription & index, bool /*is_stored_definition*/, const MergeTreeSettings & settings)
+void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings)
 {
     auto options = convertArgumentsToOptionsMap(index.arguments);
 
@@ -2892,7 +2995,31 @@ void textIndexValidator(const IndexDescription & index, bool /*is_stored_definit
 
     String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
         .value_or(settings[MergeTreeSetting::text_index_posting_list_codec].toString());
-    PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name);
+    auto posting_list_codec = PostingListCodecFactory::createPostingListCodec(posting_list_codec_name, index.name);
+
+    /// The default 0 keeps posting lists of single rows.
+    auto coarse_granularity = extractFieldOption<UInt64>(options, ARGUMENT_COARSE_GRANULARITY);
+    if (coarse_granularity && *coarse_granularity != 0)
+    {
+        if (!is_stored_definition && !settings[MergeTreeSetting::allow_experimental_text_index_coarse_granularity])
+            throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
+                "Text index argument '{}' is experimental. Set the MergeTree setting `allow_experimental_text_index_coarse_granularity` to enable it",
+                ARGUMENT_COARSE_GRANULARITY);
+
+        if (!isValidCoarseGranularity(*coarse_granularity))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be a power of two between {} and {}, but got {}",
+                ARGUMENT_COARSE_GRANULARITY, MIN_COARSE_GRANULARITY, MAX_COARSE_GRANULARITY, *coarse_granularity);
+
+        /// A coarse posting is a block of rows: its rows are expanded only by the codecs with packed blocks.
+        if (posting_list_codec->getType() == IPostingListCodec::Type::None)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' requires a posting list codec other than 'none'",
+                ARGUMENT_COARSE_GRANULARITY);
+
+        /// Positions are stored per row.
+        if (positions)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' cannot be combined with '{} = 1'",
+                ARGUMENT_COARSE_GRANULARITY, ARGUMENT_POSITIONS);
+    }
 
     if (!options.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unexpected text index arguments: {}", fmt::join(std::views::keys(options), ", "));

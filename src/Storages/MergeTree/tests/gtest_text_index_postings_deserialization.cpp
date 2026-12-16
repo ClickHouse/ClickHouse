@@ -40,7 +40,7 @@ PostingList decodePostings(const String & encoded)
     ReadBufferFromString in(encoded);
     PostingList postings;
     PaddedPODArray<char> buffer;
-    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
+    codec.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer, /*coarse_shift=*/ 0);
     return postings;
 }
 
@@ -63,9 +63,9 @@ PostingList decodeSegment(IPostingListCodec::Type type, const String & encoded)
     PostingList postings;
     PaddedPODArray<char> buffer;
     if (type == IPostingListCodec::Type::PFor)
-        PostingListCodecPFor{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
+        PostingListCodecPFor{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer, /*coarse_shift=*/ 0);
     else
-        PostingListCodecBitpacking{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer);
+        PostingListCodecBitpacking{}.decode(in, std::numeric_limits<UInt64>::max(), postings, buffer, /*coarse_shift=*/ 0);
     return postings;
 }
 

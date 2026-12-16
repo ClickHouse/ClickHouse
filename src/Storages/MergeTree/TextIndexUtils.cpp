@@ -571,6 +571,10 @@ MergeTextIndexesTask::MergeTextIndexesTask(
 
     const auto & text_index = typeid_cast<const MergeTreeIndexText &>(*index_ptr);
     params = text_index.getParams();
+
+    /// Block ids of a coarse index are never remapped: its segments must be built for the resulting part.
+    if (params.coarse_granularity != 0 && merged_part_offsets && !segments.empty())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Text index {} with coarse postings cannot be merged with remapped row ids", index_ptr->index.name);
     sparse_index_tokens = ColumnString::create();
     sparse_index_offsets = ColumnUInt64::create();
 
@@ -632,6 +636,7 @@ MergeTextIndexesTask::MergeTextIndexesTask(
         /// Only the version and codecs are needed here, so skip deserializing the sparse index.
         auto header = TextIndexSerialization::deserializeHeaderPrefix(*stream->getDataBuffer());
         TextIndexSerialization::checkPositionIncrementGap(header, params);
+        TextIndexSerialization::checkCoarseGranularity(header, params);
         source_postings_serializations.emplace_back(PostingListCodecFactory::createPostingListCodec(header.codec_type), header.version);
     }
 }
@@ -998,6 +1003,14 @@ void MergeTextIndexesTask::PostingsMergeQueue::processWindow(Window window)
 
     size_t num_distinct = out - (buffer.data() + old_size);
 
+    /// Two temporary segments of a coarse index may both hold the block where the first of them ends.
+    if (num_distinct != num_consumed && task.params.coarse_granularity != 0)
+    {
+        buffer.resize(old_size + num_distinct);
+        task.num_duplicate_row_ids += num_consumed - num_distinct;
+        return;
+    }
+
     /// Sources own disjoint row sets, so every consumed row id must have set its own bit.
     if (num_distinct != num_consumed)
     {
@@ -1216,13 +1229,15 @@ TokenPostingsInfo MergeTextIndexesTask::flushPostings(MergeTreeIndexWriterStream
         encoder->append(row_ids);
     });
 
-    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities without the dropped row ids.
+    /// Sources own disjoint row sets, so the merged cardinality must equal the sum of source cardinalities without the dropped row ids
+    /// (and without the blocks of a coarse index held by two temporary segments).
     size_t cardinality = encoder ? encoder->cardinality() : token_info.cardinality;
-    if (cardinality + num_dropped_row_ids != total_cardinality)
+    if (cardinality + num_dropped_row_ids + num_duplicate_row_ids != total_cardinality)
     {
         throw Exception(ErrorCodes::INCORRECT_DATA,
-            "Merged posting list has {} row ids and {} row ids of dropped rows while source posting lists have {} in total",
-            cardinality, num_dropped_row_ids, total_cardinality);
+            "Merged posting list has {} row ids, {} row ids of dropped rows and {} duplicate block ids "
+            "while source posting lists have {} in total",
+            cardinality, num_dropped_row_ids, num_duplicate_row_ids, total_cardinality);
     }
 
     if (encoder)
@@ -1246,6 +1261,7 @@ void MergeTextIndexesTask::flushPostingList()
         total_cardinality += source.info.cardinality;
 
     num_dropped_row_ids = 0;
+    num_duplicate_row_ids = 0;
     auto token_info = flushPostings(*postings_stream, total_cardinality);
 
     positions_merge->finish(token_info);
@@ -1397,6 +1413,7 @@ void MergeTextIndexesTask::finalize()
         .has_positions = params.enable_positions,
         .positions_codec = params.positions_codec,
         .position_increment_gap = params.position_increment_gap,
+        .coarse_granularity = params.coarse_granularity,
         .sparse_index = DictionarySparseIndex(std::move(sparse_index_tokens), std::move(sparse_index_offsets)),
     };
 

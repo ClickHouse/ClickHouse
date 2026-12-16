@@ -158,7 +158,8 @@ public:
     /// to reconstruct absolute row ids.
     ///
     /// `max_cardinality` bounds the sizes claimed by the segment header (see `readSegmentData`).
-    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer);
+    /// A non-zero `coarse_shift` expands every decoded block id into its `1 << coarse_shift` rows.
+    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer, UInt8 coarse_shift);
 
     /// The same, but appends the decoded row ids to the plain array,
     /// decoding blocks directly into the array without a roaring bitmap.
@@ -186,6 +187,10 @@ private:
     /// Reads a segment header and returns it together with the segment payload.
     /// Throws CORRUPTED_DATA if the header claims more than `max_cardinality` row ids or more payload bytes than they can take.
     SegmentData readSegmentData(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<char> & buffer);
+
+    /// Decodes the blocks of the segment one by one into `block_values` and passes each to `callback`.
+    template <typename Callback>
+    void forEachDecodedBlock(SegmentData & segment_data, Callback && callback);
 
     /// Number of row ids per segment.
     size_t segment_size = 0;
@@ -247,7 +252,8 @@ public:
     /// Creates a SegmentedPostingListEncoder whose block payloads are produced by this codec's block codec (see `getType`).
     [[nodiscard]] std::unique_ptr<IPostingListEncoder> createEncoder(size_t segment_size) const override;
 
-    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer) const override;
+    void decode(
+        ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer, UInt8 coarse_shift) const override;
     void decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer) const override;
 };
 
@@ -302,7 +308,8 @@ public:
     PostingListCodecNone() : IPostingListCodec(Type::None) {}
 
     [[nodiscard]] std::unique_ptr<IPostingListEncoder> createEncoder(size_t segment_size) const override;
-    void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer) const override;
+    void decode(
+        ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer, UInt8 coarse_shift) const override;
     void decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer) const override;
 };
 

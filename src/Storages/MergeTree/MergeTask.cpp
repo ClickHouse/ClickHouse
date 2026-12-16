@@ -1764,6 +1764,15 @@ bool MergeTask::needRebuildTextIndexes(const GlobalRuntimeContext & global_ctx)
     if (columns.has("_part_index"))
         return true;
 
+    /// The postings of a coarse index are ids of blocks of rows, which cannot be remapped to the rows of the merged part.
+    for (const auto & index : global_ctx.text_indexes_to_merge)
+    {
+        auto index_ptr = MergeTreeIndexFactory::instance().get(global_ctx.metadata_snapshot, index, *global_ctx.data_settings);
+        const auto * text_index = typeid_cast<const MergeTreeIndexText *>(index_ptr.get());
+        if (text_index && text_index->getParams().coarse_granularity != 0)
+            return true;
+    }
+
     if (global_ctx.rows_reduction == RowsReduction::None)
         return false;
 

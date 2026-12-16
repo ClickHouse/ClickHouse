@@ -287,7 +287,15 @@ void TextIndexAnalyzer::addTokenInfo(std::string_view token, TokenPostingsInfoPt
         tokens_with_postings.emplace(token);
         ProfileEvents::increment(ProfileEvents::TextIndexUsedEmbeddedPostings);
 
-        embedded_postings.emplace(token_info->embedded_postings.size(), token_info->embedded_postings.data());
+        if (token_info->coarse_shift == 0)
+        {
+            embedded_postings.emplace(token_info->embedded_postings.size(), token_info->embedded_postings.data());
+        }
+        else
+        {
+            embedded_postings.emplace();
+            addCoarseBlocks(*embedded_postings, token_info->embedded_postings, token_info->coarse_shift);
+        }
         if (readable_rows)
             embedded_postings = readable_rows->clipPostings(*embedded_postings);
     }
@@ -513,7 +521,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
                 if (hasReadPostings(token))
                     continue;
 
-                log_cardinality += std::log(static_cast<double>(it->second->cardinality));
+                log_cardinality += std::log(static_cast<double>(it->second->getRowsCardinality()));
                 ++num_unread;
             }
 
@@ -535,7 +543,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
                     if (hasReadPostings(token))
                         continue;
 
-                    not_in_any *= (1.0 - static_cast<double>(token_info->cardinality) / n);
+                    not_in_any *= (1.0 - static_cast<double>(token_info->getRowsCardinality()) / n);
                 }
 
                 return n * (1.0 - not_in_any);
@@ -552,7 +560,7 @@ double TextIndexAnalyzer::estimateQueryCardinality(const QueryBuilder & query_bu
                 /// all rows, which makes the union saturate at n.
                 double token_cardinality = (it == query_builder.tokens.end())
                     ? n
-                    : static_cast<double>(it->second->cardinality);
+                    : static_cast<double>(it->second->getRowsCardinality());
 
                 not_in_any *= (1.0 - token_cardinality / n);
             }

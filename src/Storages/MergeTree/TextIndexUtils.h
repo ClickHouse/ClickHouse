@@ -193,6 +193,9 @@ private:
 
     /// Number of the current token's row ids that belong to rows dropped by the merge.
     size_t num_dropped_row_ids = 0;
+    /// Number of the current token's block ids of a coarse index that two temporary segments both hold:
+    /// a segment of `BuildTextIndexTransform` may end in the middle of a block.
+    size_t num_duplicate_row_ids = 0;
 
     /// Sparse index accumulated for the task. Flushed only once in the end of the task.
     MutableColumnPtr sparse_index_tokens;

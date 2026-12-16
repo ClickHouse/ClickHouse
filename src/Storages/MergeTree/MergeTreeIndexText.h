@@ -103,6 +103,11 @@ struct MergeTreeIndexTextParams
     ASTPtr preprocessor;
     ASTPtr postprocessor;
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
+    /// If not zero, a posting is the number of a block of this many consecutive rows (a power of two), not a row.
+    UInt64 coarse_granularity = 0;
+
+    /// `log2(coarse_granularity)`: the shift from a row to its block. Zero for an exact index.
+    [[nodiscard]] UInt8 coarseShift() const;
 };
 
 using PostingList = roaring::Roaring;
@@ -232,8 +237,9 @@ struct PostingsSerialization
 
     /// Reads the `segment_idx`-th segment of the posting list described by `info` and checks it against the metadata:
     /// a segment cannot hold more row ids than the token or than its row range, and it starts and ends at the range bounds.
+    /// The postings of a coarse index (`info.coarse_shift != 0`) are expanded to all rows of their blocks.
     PostingListPtr deserializeToBitmap(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx);
-    /// The same, but appends the row ids to `row_ids`.
+    /// The same, but appends the stored values to `row_ids`. Not for a coarse index: they are block numbers.
     void deserializeToArray(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx, PaddedPODArray<UInt32> & row_ids);
     [[nodiscard]] const IPostingListCodec * getPostingListCodec() const { return posting_list_codec.get(); }
 
@@ -266,7 +272,12 @@ struct RowsRange
 struct TokenPostingsInfo
 {
     UInt64 header = 0;
+    /// The number of stored postings: rows, or blocks of rows for a coarse index.
     UInt32 cardinality = 0;
+    /// Shift from a row to its block of a coarse index, zero for an exact one. Not zero only after
+    /// `TextIndexSerialization::deserializeTokenInfo` with a shift: `ranges` are then rows, `cardinality`
+    /// and `embedded_postings` stay blocks.
+    UInt8 coarse_shift = 0;
 
     /// The majority of tokens have only one block,
     /// so use inlined vector to avoid heap allocations.
@@ -283,6 +294,13 @@ struct TokenPostingsInfo
 
     /// Returns indexes of posting list blocks to read for the given range of rows.
     [[nodiscard]] std::vector<size_t> getBlocksToRead(const RowsRange & range) const;
+    /// The number of rows the postings cover: `cardinality`, or an upper bound of it for a coarse index.
+    [[nodiscard]] size_t getRowsCardinality() const;
+    /// The stored range of the `idx`-th segment: `ranges[idx]` converted back to blocks for a coarse index.
+    [[nodiscard]] RowsRange getStoredRange(size_t idx) const
+    {
+        return RowsRange(ranges[idx].begin >> coarse_shift, ranges[idx].end >> coarse_shift);
+    }
     [[nodiscard]] size_t bytesAllocated() const;
 };
 
@@ -345,6 +363,8 @@ struct TextIndexHeader
     UInt8 positions_codec = 0;
     UInt8 position_increment_gap = 0;
     UInt64 positions_block_size = TextIndexBlockedPositionsCodec::BLOCK_SIZE;
+    /// The `coarse_granularity` of the index, persisted for version >= V3_WithCoarsePostings. Zero for an exact index.
+    UInt64 coarse_granularity = 0;
     DictionarySparseIndex sparse_index;
 };
 
@@ -378,14 +398,18 @@ struct TextIndexSerialization
     static TextIndexHeader deserializeHeaderPrefix(ReadBuffer & istr);
     /// Throws if the positions of a part were built with another gap than the index definition sets.
     static void checkPositionIncrementGap(const TextIndexHeader & header, const MergeTreeIndexTextParams & params);
+    /// Throws if the postings of a part were built with another `coarse_granularity` than the index definition sets.
+    static void checkCoarseGranularity(const TextIndexHeader & header, const MergeTreeIndexTextParams & params);
     /// If `with_postings` is false, embedded postings are skipped.
-    static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings);
+    /// With a `coarse_shift`, the row ranges of the segments are converted from blocks to rows (see `TokenPostingsInfo`).
+    static TokenPostingsInfo deserializeTokenInfo(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift = 0);
     /// Skips a token info without full deserialization and filling the fields.
     static void skipTokenInfo(ReadBuffer & istr);
 
     /// Deserializes `TokenPostingsInfo` only for tokens at the given sorted indices,
     /// skipping postings for others. Returns a vector parallel to `matched_indices`.
-    static std::vector<TokenPostingsInfoPtr> deserializeTokenInfos(ReadBuffer & istr, size_t num_tokens, const std::vector<size_t> & matched_indices);
+    static std::vector<TokenPostingsInfoPtr> deserializeTokenInfos(
+        ReadBuffer & istr, size_t num_tokens, const std::vector<size_t> & matched_indices, UInt8 coarse_shift = 0);
 
     /// Deserializes tokens from a dictionary block.
     /// Returns the tokens column and the tokens format.
@@ -393,7 +417,7 @@ struct TextIndexSerialization
 
     /// Deserializes a dictionary block into a new DictionaryBlock.
     /// If `with_postings` is false, embedded postings are skipped.
-    static DictionaryBlock deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings);
+    static DictionaryBlock deserializeDictionaryBlock(ReadBuffer & istr, bool with_postings, UInt8 coarse_shift = 0);
 };
 
 using TokenToPostingsMap = absl::flat_hash_map<String, PostingListPtr>;
@@ -460,6 +484,8 @@ private:
     MergeTreeTextIndexSerializationVersion serialization_version = MergeTreeTextIndexSerializationVersion::V0_Initial;
     /// Positions on-disk codec persisted in the header.
     UInt8 positions_codec = 0;
+    /// Shift from a row to its block for a coarse index, see `MergeTreeIndexTextParams::coarse_granularity`.
+    UInt8 coarse_shift = 0;
 };
 
 /// Text index granule created on writing of the index.
@@ -566,6 +592,9 @@ struct MergeTreeIndexTextGranuleBuilder
     void incrementCurrentRow();
     void setCurrentRow(size_t row);
 
+    /// The value added to the posting lists for the current row: the row, or its block for a coarse index.
+    [[nodiscard]] UInt32 currentPosting() const { return static_cast<UInt32>(current_row >> coarse_shift); }
+
     /// Takes `count` consecutive positions after the pending gap and returns the first.
     UInt32 takeTokenPositions(UInt32 count);
 
@@ -581,6 +610,8 @@ struct MergeTreeIndexTextGranuleBuilder
 
     bool is_empty = true;
     UInt64 current_row = 0;
+    /// See `MergeTreeIndexTextParams::coarseShift`.
+    UInt8 coarse_shift = 0;
     /// Position of the next token within the current row.
     UInt32 current_token_position = 0;
     /// Free positions to skip before the next token, set by `startElement`.

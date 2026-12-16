@@ -8,6 +8,7 @@ doc_type: 'reference'
 ---
 
 import { BetaBadge } from "/snippets/components/BetaBadge/BetaBadge.jsx";
+import { ExperimentalBadge } from "/snippets/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { CloudNotSupportedBadge } from "/snippets/components/CloudNotSupportedBadge/CloudNotSupportedBadge.jsx";
 
 Text indexes (also known as [inverted indexes](https://en.wikipedia.org/wiki/Inverted_index)) enable fast full-text search on text data.
@@ -95,6 +96,7 @@ CREATE TABLE table
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ] -- beta
+                                [, coarse_granularity = N ] -- experimental
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
@@ -139,6 +141,7 @@ ALTER TABLE table
                                 [, preprocessor = expression(str)]
                                 [, postprocessor = expression(str)]
                                 [, support_phrase_search = 0 | 1 ] -- beta
+                                [, coarse_granularity = N ] -- experimental
                                 -- Optional advanced parameters:
                                 [, dictionary_block_size = D]
                                 [, dictionary_block_frontcoding_compression = B]
@@ -766,6 +769,39 @@ SELECT count() FROM tab WHERE hasAnyTokens(lower(str), 'cli'); -- uses idx_ngram
 ```
 
 For example, one `Map` column can have a `keyValuePairs` index, a `mapKeys` index and a `mapValues` index at the same time.
+
+### Coarse posting lists {#coarse-granularity}
+
+<ExperimentalBadge/>
+
+Optional parameter `coarse_granularity` (default: `0`, off) makes the posting lists store blocks of rows instead of single rows.
+With `coarse_granularity = N`, a part is divided into blocks of `N` consecutive rows, and the posting list of a token holds the blocks that contain at least one row with the token.
+`N` must be a power of two between `2` and `65536`.
+
+Coarse posting lists are much smaller than exact ones for tokenizers that produce many tokens per row, such as `ngrams` and `sparseGrams`, because neighbouring rows usually share most of their tokens.
+For example, an `ngrams(3)` index over 16.7 million log lines takes 1.01 GiB with exact posting lists, and 375 MiB, 123 MiB, 35 MiB and 8.7 MiB with `coarse_granularity` set to `16`, `128`, `1024` and `8192`.
+A value between `16` and `128` is a good starting point for `ngrams` and `sparseGrams` indexes.
+
+A coarse index still skips the blocks without a token, but it also returns the other rows of the blocks that have it.
+Therefore:
+- The index is used only as a hint: the [direct read](#direct-read) keeps the original predicate, which is evaluated on the rows of the matching blocks, and [trivial count queries](#count-queries-perf) are not answered from the index.
+- Every merge of a part with a coarse index builds the text indexes of the merged part from its rows instead of merging the index files of the source parts.
+- The parameter requires a posting list codec other than `none`. Set `posting_list_codec` in the index definition, because the default codec can be changed by the table setting `text_index_posting_list_codec`.
+- The parameter cannot be combined with `support_phrase_search = 1`.
+
+Creating an index with `coarse_granularity` requires the MergeTree setting [`allow_experimental_text_index_coarse_granularity`](/reference/settings/merge-tree-settings/allow-experimental#allow_experimental_text_index_coarse_granularity).
+
+```sql
+CREATE TABLE tab
+(
+    key UInt64,
+    str String,
+    INDEX idx_ngrams str TYPE text(tokenizer = ngrams(3), posting_list_codec = 'pfor', coarse_granularity = 64)
+)
+ENGINE = MergeTree
+ORDER BY key
+SETTINGS allow_experimental_text_index_coarse_granularity = 1;
+```
 
 ## Using a Text Index {#using-a-text-index}
 
