@@ -145,7 +145,9 @@ bool mergeTreeReadCanBeShipped(const ReadFromMergeTree & read)
     /// different text-search queries, see https://github.com/ClickHouse/ClickHouse/issues/113664.
     /// `supportsBucketedRead` refuses a bucketed distributed read for the same reason, but nothing
     /// rejects an ordinary shipped fragment - `isSerializable` is unconditionally true for this step -
-    /// so the read has to be kept local here, as for Top-K above.
+    /// so the read has to be kept local here, as for Top-K above. `optimizeTreeSecondPass` applies the direct read only after
+    /// `applyParallelReplicas`, so that the replicas apply it themselves: a read has the tasks only if its plan is optimized
+    /// again with the setting turned on.
     if (!read.getIndexReadTasks().empty())
         return false;
 
@@ -169,21 +171,8 @@ static bool mergeTreeReadCanBeCoordinated(const ReadFromMergeTree & read)
     /// `createParallelReplicasPlan` checks the read's context, where the planner may have disabled parallel replicas.
     /// Only a coordinated read has to pass it: a read which is only shipped, like the broadcast side of a join or the
     /// read of an `IN` set, is executed whole by every replica.
-    if (!mergeTreeReadCanBeShipped(read) || !ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext()))
-        return false;
-
-    /// The functions over time series tags share the tags collector of the query context: `timeSeriesStoreTags` stores
-    /// the tags of a series, and the others look them up by the series id or group. A plan fragment does not carry that
-    /// state, so a replica looking up tags stored on another server fails with `Unknown identifier`. Such a function takes
-    /// the collector when it is built, before the plan is optimized, so a query that has one is not distributed until
-    /// the tags travel with the data: https://github.com/ClickHouse/ClickHouse/issues/136090.
-    const auto & context = read.getContext();
-    if (context->hasQueryContext() && context->getQueryContext()->hasTimeSeriesTagsCollector())
-    {
-        LOG_DEBUG(getLogger("ApplyParallelReplicas"), "Keeping the read of {} local: the query uses time series tags", read.getStorageID().getNameForLogs());
-        return false;
-    }
-    return true;
+    /// It also keeps a query that uses time series tags local, see `ClusterProxy::queryUsesTimeSeriesTags`.
+    return mergeTreeReadCanBeShipped(read) && ClusterProxy::canUseParallelReplicasOnInitiator(read.getContext());
 }
 
 /// The broadcast side of a shipped join is executed in full by every replica, so its MergeTree reads must
@@ -816,7 +805,7 @@ private:
         if (plan_fragment->getCurrentHeader()->columns() == 0)
         {
             auto adding_dummy = ActionsDAG::makeAddingConstantColumnActions(
-                String(fragment_dummy_result_name), std::make_shared<DataTypeUInt8>(), Field(0));
+                String(fragment_dummy_result_name), make_intrusive<DataTypeUInt8>(), Field(0));
             auto dummy_step = std::make_unique<ExpressionStep>(plan_fragment->getCurrentHeader(), std::move(adding_dummy));
             dummy_step->setStepDescription("Materialize dummy column of a distributed plan fragment");
             plan_fragment->addStep(std::move(dummy_step));

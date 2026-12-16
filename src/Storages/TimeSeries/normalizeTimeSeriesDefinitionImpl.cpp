@@ -241,7 +241,7 @@ namespace
                     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD,
                         "{}: Column `{}` must have type SimpleAggregateFunction(timeSeriesGroupArray, {}), got {}",
                         table_id.getNameForLogs(), TimeSeriesColumnNames::Histograms,
-                        TimeSeriesHistogramsColumns::makeHistogramsArrayType(std::make_shared<DataTypeDateTime64>(3))->getName(), column_type->getName());
+                        TimeSeriesHistogramsColumns::makeHistogramsArrayType(make_intrusive<DataTypeDateTime64>(3))->getName(), column_type->getName());
                 setOrCheckDataType(timestamp_type, timestamp_src, histograms_timestamp_type, "samples inner column `histograms`", "timestamp", table_id);
             }
         }
@@ -498,12 +498,12 @@ namespace
 
         /// Apply defaults for unset types.
         if (!types.timestamp_type)
-            types.timestamp_type = std::make_shared<DataTypeDateTime64>(3);
+            types.timestamp_type = make_intrusive<DataTypeDateTime64>(3);
         if (!types.value_type)
-            types.value_type = std::make_shared<DataTypeFloat64>();
+            types.value_type = make_intrusive<DataTypeFloat64>();
         if (!types.id_type)
-            types.id_type = std::make_shared<DataTypeTuple>(
-                DataTypes{std::make_shared<DataTypeUInt64>(), std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeUUID>())});
+            types.id_type = make_intrusive<DataTypeTuple>(
+                DataTypes{make_intrusive<DataTypeUInt64>(), make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeUUID>())});
         /// Validate types.
         {
             WhichDataType ts_which{*types.timestamp_type};
@@ -691,30 +691,45 @@ namespace
         return index;
     }
 
-    /// The generated partition key of a samples table with buckets of samples: one partition per month. `toDateTime` makes the key
-    /// work for any type of the timestamps, and the timezone is named because `toYYYYMM` counts from local midnight, so a change
-    /// of the server timezone would otherwise move the meaning of the partition values already written.
-    ASTPtr getDefaultSamplesPartitionKey()
+    /// The generated partition key of a samples table with buckets of samples, as the given version spells it: one partition per month.
+    /// `toDateTime` or `toDateTime64` makes the key work for any type of the timestamps, and the timezone is named because `toYYYYMM`
+    /// counts from local midnight, so a change of the server timezone would otherwise move the meaning of the partition values
+    /// already written. With end-inclusive buckets the column `bucket` is the end of a bucket, so the month is taken a second
+    /// earlier: a bucket ending at midnight of the first day of a month belongs to the previous month, as its samples do.
+    /// `toDateTime64` is used there because `toDateTime` wraps around for the timestamps before 1970 or after 2106.
+    ASTPtr getDefaultSamplesPartitionKey(UInt64 version)
     {
+        if (version >= TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS)
+        {
+            return makeASTFunction("toYYYYMM", makeASTOperator("minus",
+                makeASTFunction("toDateTime64", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(static_cast<UInt64>(0)), make_intrusive<ASTLiteral>(String{"UTC"})),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(1))));
+        }
         return makeASTFunction("toYYYYMM",
             makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})));
     }
 
     /// The generated partition key of a tags table with a row per time bucket: one partition per month, as for the samples table.
-    ASTPtr getDefaultTagsPartitionKey()
+    ASTPtr getDefaultTagsPartitionKey(UInt64 version)
     {
-        return getDefaultSamplesPartitionKey();
+        return getDefaultSamplesPartitionKey(version);
     }
 
     /// The generated partition key of an inner recent samples table, as the given version spells it: 5-hour intervals
-    /// of the start of the bucket (with buckets of samples) or of the timestamp (earlier versions).
+    /// of the column `bucket` (with buckets of samples) or of the timestamp (earlier versions).
     /// `toDateTime` makes the key work for any type of the timestamps (e.g. a raw `UInt32`).
     /// `toStartOfInterval` counts hours from local midnight, so from `MIN_WITH_UTC_PARTITION_KEY` the
     /// timezone is named instead of being taken from the server.
+    /// With end-inclusive buckets the interval is taken a second before the end of the bucket, as for the samples table
+    /// (see getDefaultSamplesPartitionKey).
     ASTPtr getDefaultRecentSamplesPartitionKey(UInt64 version)
     {
         ASTPtr time;
-        if (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
+        if (version >= TimeSeriesVersion::MIN_WITH_END_INCLUSIVE_BUCKETS)
+            time = makeASTOperator("minus",
+                makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"})),
+                make_intrusive<ASTLiteral>(static_cast<UInt64>(1)));
+        else if (version >= TimeSeriesVersion::MIN_WITH_BUCKETED_SAMPLES)
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket), make_intrusive<ASTLiteral>(String{"UTC"}));
         else if (version >= TimeSeriesVersion::MIN_WITH_UTC_PARTITION_KEY)
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Timestamp), make_intrusive<ASTLiteral>(String{"UTC"}));
@@ -724,15 +739,16 @@ namespace
     }
 
     /// The generated TTL expression of an inner recent samples table: a row expires when all its samples are older than
-    /// `recent_samples_ttl_seconds`. The samples of a row of a table with buckets of samples have timestamps in
-    /// [bucket, bucket + bucket_step), so the TTL counts from the start of the bucket plus the step.
+    /// `recent_samples_ttl_seconds`. For a table with buckets of samples the TTL counts from the end of the bucket:
+    /// the column `bucket` if the buckets are end-inclusive, otherwise `bucket` plus the step.
     ASTPtr getRecentSamplesTTLFromSettings(const TimeSeriesSettings & settings)
     {
         UInt64 ttl_seconds = settings[TimeSeriesSetting::recent_samples_ttl_seconds];
         ASTPtr time;
         if (settings.hasBucketedSamples())
         {
-            ttl_seconds += settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
+            if (!settings.hasEndInclusiveBuckets())
+                ttl_seconds += settings[TimeSeriesSetting::recent_samples_bucket_step_seconds];
             time = makeASTFunction("toDateTime", make_intrusive<ASTIdentifier>(TimeSeriesColumnNames::Bucket));
         }
         else
@@ -1420,7 +1436,7 @@ namespace
                         const auto & partition_by = settings[TimeSeriesSetting::samples_partition_by].value;
                         String expected_partition_by = partition_by
                             ? partition_by->formatWithSecretsOneLine()
-                            : getDefaultSamplesPartitionKey()->formatWithSecretsOneLine();
+                            : getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version])->formatWithSecretsOneLine();
                         if (partitioning_equals(expected_partition_by))
                             inner_engine.reset(inner_engine.partition_by);
                     }
@@ -1485,7 +1501,7 @@ namespace
                     const auto & partition_by = settings[TimeSeriesSetting::tags_partition_by].value;
                     String expected_partition_by = partition_by
                         ? partition_by->formatWithSecretsOneLine()
-                        : getDefaultTagsPartitionKey()->formatWithSecretsOneLine();
+                        : getDefaultTagsPartitionKey(settings[TimeSeriesSetting::version])->formatWithSecretsOneLine();
                     if (partitioning_equals(expected_partition_by))
                         inner_engine.reset(inner_engine.partition_by);
                 }
@@ -1514,7 +1530,7 @@ namespace
     /// The type of the samples in a row of a samples table with buckets of samples: `Array(Tuple(timestamp <timestamp_type>, value <value_type>))`.
     DataTypePtr makeSamplesType(const DataTypePtr & timestamp_type, const DataTypePtr & value_type)
     {
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(
             DataTypes{timestamp_type, value_type}, Strings{TimeSeriesColumnNames::Timestamp, TimeSeriesColumnNames::Value}));
     }
 
@@ -1813,11 +1829,11 @@ namespace
         DataTypePtr id_type = type_from_outer(TimeSeriesColumnNames::ID);
         chassert(timestamp_type || value_type || id_type);
         if (!timestamp_type)
-            timestamp_type = std::make_shared<DataTypeDateTime64>(3);
+            timestamp_type = make_intrusive<DataTypeDateTime64>(3);
         if (!value_type)
-            value_type = std::make_shared<DataTypeFloat64>();
+            value_type = make_intrusive<DataTypeFloat64>();
         if (!id_type)
-            id_type = std::make_shared<DataTypeUUID>();
+            id_type = make_intrusive<DataTypeUUID>();
 
         for (auto inner_table_kind : getTargetKinds())
         {
@@ -1939,8 +1955,8 @@ namespace
         /// Replace the prealpha flat outer columns with a single `time_series` column.
         auto time_series_decl = make_intrusive<ASTColumnDeclaration>();
         time_series_decl->name = TimeSeriesColumnNames::TimeSeries;
-        time_series_decl->setType(dataTypeToAST(std::make_shared<DataTypeArray>(
-            std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}))));
+        time_series_decl->setType(dataTypeToAST(make_intrusive<DataTypeArray>(
+            make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}))));
 
         auto new_outer_list = make_intrusive<ASTExpressionList>();
         new_outer_list->children.push_back(std::move(time_series_decl));
@@ -2201,7 +2217,7 @@ namespace
                     else if (bucketed && !has_partition_by())
                     {
                         /// Otherwise a declared partition key is kept; if there is none, the default one (one partition per month) is used.
-                        set_partition_by(getDefaultSamplesPartitionKey());
+                        set_partition_by(getDefaultSamplesPartitionKey(settings[TimeSeriesSetting::version]));
                     }
                     break;
                 }
@@ -2287,7 +2303,7 @@ namespace
                 {
                     /// Otherwise a declared partition key is kept; if there is none, the default one is used. It is one partition per month,
                     /// as for the samples table: the tags of a month can be dropped together with its samples.
-                    set_partition_by(getDefaultTagsPartitionKey());
+                    set_partition_by(getDefaultTagsPartitionKey(settings[TimeSeriesSetting::version]));
                 }
                 break;
             }
@@ -2749,7 +2765,8 @@ namespace
                 for (const auto * setting :
                      {&TimeSeriesSetting::id_generator,
                       &TimeSeriesSetting::samples_partition_by,
-                      &TimeSeriesSetting::recent_samples_partition_by})
+                      &TimeSeriesSetting::recent_samples_partition_by,
+                      &TimeSeriesSetting::tags_partition_by})
                     if (const auto & expression = inherited_settings[*setting].value)
                         check_copied_definition(*expression);
             }
@@ -2830,21 +2847,21 @@ namespace
             result.add(ColumnDescription{name, std::move(type)});
         };
 
-        add_column(TimeSeriesColumnNames::MetricName, std::make_shared<DataTypeString>());
+        add_column(TimeSeriesColumnNames::MetricName, make_intrusive<DataTypeString>());
 
         add_column(TimeSeriesColumnNames::Tags,
-                   std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()));
+                   make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()));
 
         add_column(TimeSeriesColumnNames::getOuterSamples(version),
-            std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type})));
+            make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type})));
 
         if (version >= TimeSeriesVersion::MIN_WITH_NATIVE_HISTOGRAMS)
             add_column(TimeSeriesColumnNames::Histograms, TimeSeriesHistogramsColumns::makeHistogramsArrayType(timestamp_type));
 
-        add_column(TimeSeriesColumnNames::MetricFamily, std::make_shared<DataTypeString>());
-        add_column(TimeSeriesColumnNames::Type, std::make_shared<DataTypeString>());
-        add_column(TimeSeriesColumnNames::Unit, std::make_shared<DataTypeString>());
-        add_column(TimeSeriesColumnNames::Help, std::make_shared<DataTypeString>());
+        add_column(TimeSeriesColumnNames::MetricFamily, make_intrusive<DataTypeString>());
+        add_column(TimeSeriesColumnNames::Type, make_intrusive<DataTypeString>());
+        add_column(TimeSeriesColumnNames::Unit, make_intrusive<DataTypeString>());
+        add_column(TimeSeriesColumnNames::Help, make_intrusive<DataTypeString>());
 
         return result;
     }
