@@ -32,8 +32,6 @@ struct SerializedSetsRegistry
     bool for_autopr_plan_matching = false;
 };
 
-class ColumnSet;
-
 struct DeserializedSetsRegistry
 {
     struct Hashing
@@ -41,7 +39,8 @@ struct DeserializedSetsRegistry
         UInt64 operator()(const FutureSet::Hash & key) const { return key.low64 ^ key.high64; }
     };
 
-    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnSet *>, Hashing> sets;
+    /// Owning: a pass may remove the node that holds a column before QueryPlan::makeSets fills it.
+    UnorderedMapWithMemoryTracking<FutureSet::Hash, ListWithMemoryTracking<ColumnPtr>, Hashing> sets;
 };
 
 }
