@@ -1,0 +1,3 @@
+the probe limit ends the walk at the rows it has measured	1	1
+an input with no serialized size is not split	1	1
+a row that fills the budget exactly is a batch of one	1	1
