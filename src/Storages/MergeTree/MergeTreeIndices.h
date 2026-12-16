@@ -475,6 +475,11 @@ void ginIndexValidator(const IndexDescription & index, bool is_stored_definition
 
 MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const IndexDescription & index, const MergeTreeSettings & settings);
 void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings);
+/// Phrase search needs the block index that only a posting list codec writes, so a text index with `support_phrase_search = 1`
+/// cannot use the codec `none`, from its argument or from the table setting. Like `bloomFilterIndexTextCheckTotalSize`, the check
+/// is done only for indexes being declared or changed, not for an index inherited from `old_index` that already had the codec `none`.
+void textIndexCheckPhraseSearchCodec(
+    const IndexDescription & index, const MergeTreeSettings & settings, const IndexDescription * old_index, const MergeTreeSettings & old_settings);
 MergeTreeIndexSubstreams textIndexPotentialSubstreams();
 
 String getIndexFileName(const String & index_name, bool escape_filename);

@@ -1002,6 +1002,7 @@ Maximum estimated memory retained by a text index builder before flushing a temp
     DECLARE(TextIndexPostingListCodec, text_index_posting_list_codec, TextIndexPostingListCodec::PFor, R"(
 Default posting list codec for text indexes. One of `none`, `bitpacking`, `pfor`.
 Can be overridden by explicit `posting_list_codec` index argument.
+A text index with `support_phrase_search = 1` cannot use `none`, because phrase search needs a posting list codec.
 )", 0, \
         {"26.11", "none", "pfor", "Use the `pfor` posting list codec for text indexes by default"}, \
         {"26.6", "none", "none", "New setting"}) \

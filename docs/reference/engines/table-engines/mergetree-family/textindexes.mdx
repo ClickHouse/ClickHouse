@@ -643,6 +643,7 @@ Parameter `support_phrase_search` (default: `0`) controls whether the index stor
 When set to `1`, the index additionally stores positional data (in a `.pos` file) which enables exact phrase matching via direct reads for the [`hasPhrase`](#functions-example-hasphrase) function.
 Storing positions increases the on-disk size of the index and the write cost, so it is opt-in.
 Creating an index with `support_phrase_search = 1` requires the MergeTree setting `enable_text_index_phrase_search` (enabled by default).
+Phrase search also requires a posting list codec: an index with `support_phrase_search = 1` is rejected when its posting list codec is `none`, whether it comes from the index argument `posting_list_codec` or from the table setting [`text_index_posting_list_codec`](/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec). Changing that table setting to `none` is rejected for the same reason. A phrase search over parts written with the codec `none`, for example by an index declared before this check, throws an exception: rebuild the index with a posting list codec.
 Set `support_phrase_search = 0` (the default) to keep the posting-list-only storage; text indexes created without this argument remain position-less.
 The stored positions can be inspected in the column `positions` of the table function [mergeTreeTextIndex](/reference/functions/table-functions/mergeTreeTextIndex).
 
@@ -1735,7 +1736,7 @@ During a rolling upgrade, pin the format with the [`compatibility`](/reference/s
 
 The posting list codec is not controlled by `text_index_serialization_version`. Parts written with the `pfor` codec cannot be read by servers older than 26.10.
 
-Since 26.11, `pfor` is the default for the [`text_index_posting_list_codec`](/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec) setting. During a rolling upgrade, set [`compatibility`](/reference/settings/session-settings/compatibility#compatibility) to a version older than 26.11 on the upgraded servers. The default then reverts to `none`, and they keep writing parts that older servers can read.
+Since 26.11, `pfor` is the default for the [`text_index_posting_list_codec`](/reference/settings/merge-tree-settings/text-index#text_index_posting_list_codec) setting. During a rolling upgrade, set [`compatibility`](/reference/settings/session-settings/compatibility#compatibility) to a version older than 26.11 on the upgraded servers. The default then reverts to `none`, and they keep writing parts that older servers can read. A text index with `support_phrase_search = 1` then needs an explicit `posting_list_codec`, because it cannot use `none`.
 
 ## Text Indexes vs Bloom-Filter-Based Indexes {#text-index-vs-bloom-filter-indexes}
 
