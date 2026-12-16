@@ -26,6 +26,7 @@
 #include <Common/assert_cast.h>
 #include <Common/typeid_cast.h>
 #include <base/getL2CacheSize.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Interpreters/AggregationCommon.h>
 #include <Interpreters/HashTablesStatistics.h>
@@ -340,7 +341,7 @@ constexpr size_t DUPLICATES_BLOCK_BYTES = 16; /// SSE2, NEON
 /// The size of the cache of the recent keys (see `routeValues`): a few frequent keys fit, and it stays in L1.
 constexpr size_t RECENT_KEYS_BITS = 6;
 
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
 /// Appends to `keys` the values (zero-extended to `Key`) of the rows from `row` (> 0) that differ from their previous rows,
 /// four vectors at a time, and advances `row` past them. Stores whole vectors, so `keys` needs room for all the rows.
 template <typename T, typename Key>
@@ -352,13 +353,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
     constexpr size_t lanes = COMPRESS_ROWS<sizeof(Key)>;
     constexpr size_t vector_bytes = lanes * sizeof(Key);
     using Unit = std::conditional_t<COMPRESS_DWORDS<sizeof(Key)>, UInt32, UInt8>;
-    using Units = Unit __attribute__((vector_size(vector_bytes)));
-    using Control = UInt8 __attribute__((vector_size(vector_bytes / sizeof(Unit))));
+    using Units = VectorType<Unit, vector_bytes / sizeof(Unit)>;
+    using Control = UInt8VectorType<vector_bytes / sizeof(Unit)>;
     constexpr size_t vectors = 4;
     constexpr size_t rows_per_step = vectors * lanes;
-    using Values = T __attribute__((ext_vector_type(lanes)));
-    using Keys = Key __attribute__((ext_vector_type(lanes)));
-    using Lanes = bool __attribute__((ext_vector_type(lanes)));
+    using Values = VectorType<T, lanes>;
+    using Keys = VectorType<Key, lanes>;
 
     for (; row + rows_per_step <= end; row += rows_per_step)
     {
@@ -367,15 +367,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
         UInt32 any = 0;
         if constexpr (sizeof(T) < 4)
         {
-            using StepValues = T __attribute__((ext_vector_type(rows_per_step)));
-            using StepRows = bool __attribute__((ext_vector_type(rows_per_step)));
-            using StepMask = std::conditional_t<rows_per_step <= 16, UInt16, UInt32>;
-            static_assert(sizeof(StepRows) == sizeof(StepMask));
+            using StepValues = VectorType<T, rows_per_step>;
             StepValues current;
             StepValues previous;
-            memcpy(&current, position, sizeof(current));
-            memcpy(&previous, position - sizeof(T), sizeof(previous));
-            any = __builtin_bit_cast(StepMask, __builtin_convertvector(current != previous, StepRows));
+            SIMD::load(current, position);
+            SIMD::load(previous, position - sizeof(T));
+            any = SIMD::bitMask<rows_per_step>(SIMD::notEqual(current, previous));
             for (size_t i = 0; i < vectors; ++i)
                 masks[i] = (any >> (i * lanes)) & ((1U << lanes) - 1);
         }
@@ -385,9 +382,9 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
             {
                 Values current;
                 Values previous;
-                memcpy(&current, position + i * sizeof(Values), sizeof(current));
-                memcpy(&previous, position + i * sizeof(Values) - sizeof(T), sizeof(previous));
-                masks[i] = __builtin_bit_cast(UInt8, __builtin_convertvector(current != previous, Lanes)) & ((1U << lanes) - 1);
+                SIMD::load(current, position + i * sizeof(Values));
+                SIMD::load(previous, position + i * sizeof(Values) - sizeof(T));
+                masks[i] = SIMD::bitMaskOfNonZero(Values(current ^ previous));
                 any |= masks[i];
             }
         }
@@ -398,12 +395,12 @@ ALWAYS_INLINE size_t appendDistinctFromPrevious(const char * bytes, size_t & row
         for (size_t i = 0; i < vectors; ++i)
         {
             Values values;
-            memcpy(&values, position + i * sizeof(Values), sizeof(values));
+            SIMD::load(values, position + i * sizeof(Values));
             Control control;
-            memcpy(&control, compress_table<sizeof(Key)>[masks[i]].data(), sizeof(control));
+            SIMD::load(control, compress_table<sizeof(Key)>[masks[i]].data());
             const Units compacted
                 = permute(__builtin_bit_cast(Units, __builtin_convertvector(values, Keys)), __builtin_convertvector(control, Units));
-            memcpy(keys + num_keys, &compacted, sizeof(compacted));
+            SIMD::store(keys + num_keys, compacted);
             num_keys += std::popcount(masks[i]);
         }
     }
@@ -665,7 +662,7 @@ public:
             }
             else if (skip_duplicates)
             {
-#if defined(__SSSE3__) || (defined(__aarch64__) && defined(__ARM_NEON))
+#if defined(__SSSE3__) || CH_SIMD_ARM
                 if constexpr ((std::is_same_v<Key, UInt32> && sizeof(T) <= 4) || (std::is_same_v<Key, UInt64> && sizeof(T) == 8))
                 {
                     size_t row = begin;
