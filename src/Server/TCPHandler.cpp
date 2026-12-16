@@ -994,6 +994,12 @@ void TCPHandler::runImpl()
             /// Processing Query
             std::tie(query_state->parsed_query, query_state->io) = executeQuery(query_state->query, query_state->query_context, QueryFlags{}, query_state->stage);
 
+            /// `executeQuery` applied the `SETTINGS` clause of the query to the context.
+            {
+                std::lock_guard lock(*callback_mutex);
+                query_state->allow_partial_result_on_first_cancel = query_state->query_context->getSettingsRef()[Setting::partial_result_on_first_cancel];
+            }
+
             after_check_cancelled.restart();
             after_send_progress.restart();
 
