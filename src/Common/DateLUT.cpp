@@ -451,22 +451,39 @@ DateLUT::DateLUT()
 }
 
 
+const DateLUTImpl * DateLUT::tryInstance(std::string_view time_zone)
+{
+    if (time_zone.empty() || time_zone == "UTC")
+        return &instance(time_zone);
+    return getInstance().tryGetImplementation(time_zone);
+}
+
+
 const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
+{
+    if (const auto * impl = tryGetImplementation(time_zone))
+        return *impl;
+
+    throw DB::Exception(
+        DB::ErrorCodes::BAD_ARGUMENTS,
+        "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
+        "spelled `Fixed/UTC±HH:MM:SS`, which has to be a whole number of quarters of an hour, no "
+        "further from UTC than 14 hours",
+        time_zone);
+}
+
+
+const DateLUTImpl * DateLUT::tryGetImplementation(std::string_view time_zone) const
 {
     std::string name(time_zone);
     {
         std::lock_guard lock(mutex);
         if (auto it = impls.find(name); it != impls.end())
-            return *it->second;
+            return it->second.get();
     }
 
     if (!DateLUTImpl::isSupportedTimeZoneName(time_zone))
-        throw DB::Exception(
-            DB::ErrorCodes::BAD_ARGUMENTS,
-            "Time zone {} is not supported. Use a name from `system.time_zones`, or a fixed UTC offset "
-            "spelled `Fixed/UTC±HH:MM:SS`, which has to be a whole number of quarters of an hour, no "
-            "further from UTC than 14 hours",
-            time_zone);
+        return nullptr;
 
     /// Lives as long as the process, not the query that first named this time zone.
     ServerOwnedMemoryScope not_charged_to_the_query;
@@ -475,7 +492,7 @@ const DateLUTImpl & DateLUT::getImplementation(std::string_view time_zone) const
 
     std::lock_guard lock(mutex);
     /// If another thread has built the same time zone meanwhile, its table is kept and `impl` is freed.
-    return *impls.try_emplace(std::move(name), std::move(impl)).first->second;
+    return impls.try_emplace(std::move(name), std::move(impl)).first->second.get();
 }
 
 DateLUT & DateLUT::getInstance()
