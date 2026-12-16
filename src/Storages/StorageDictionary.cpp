@@ -70,6 +70,17 @@ namespace
         return {};
     }
 
+    /// Keys of the named collection of a dictionary source that choose which data it reads.
+    /// SQL added to the source over a collection that stores one of them requires `SHOW NAMED COLLECTIONS SECRETS`.
+    NamedCollectionDataKeys getDictionarySourceDataKeys(const String & source_type)
+    {
+        if (source_type == "clickhouse" || source_type == "mysql")
+            return {"db", "database", "table", "query", "where"};
+        if (source_type == "postgresql")
+            return {"db", "database", "schema", "table", "query", "where"};
+        return {};
+    }
+
     void checkNamesAndTypesCompatibleWithDictionary(const String & dictionary_name, const ColumnsDescription & columns, const DictionaryStructure & dictionary_structure)
     {
         auto dictionary_names_and_types = StorageDictionary::getNamesAndTypes(dictionary_structure, false);
@@ -422,7 +433,9 @@ void registerStorageDictionary(StorageFactory & factory)
                 *abstract_dictionary_configuration,
                 "dictionary.source." + source_type,
                 local_context,
-                getDictionarySourceDestinationKeys(source_type));
+                getDictionarySourceDestinationKeys(source_type),
+                getDictionarySourceDataKeys(source_type),
+                /* applies_dictionary_settings= */ source_type == "clickhouse");
             auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
 
             bool lazy_load = external_dictionaries_loader.isObjectLazy(*abstract_dictionary_configuration, "dictionary")
