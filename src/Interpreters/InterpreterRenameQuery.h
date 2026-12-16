@@ -79,6 +79,11 @@ public:
     /// `InterpreterCreateQuery` and the pre-swap check above). Never set this for a user rename.
     void setSkipAccessCheck(bool skip) { skip_access_check = skip; }
 
+    /// Skip the check that no row policy restricts the rows of the renamed tables for the user. Only for an internal
+    /// exchange that puts a new version of a table under the name of the table, as a refresh of a materialized view
+    /// does: the row policies belong to the name, so they apply to the new version. Never set this for a user rename.
+    void setSkipRowPolicyCheck(bool skip) { skip_row_policy_check = skip; }
+
     void extendQueryLogElemImpl(QueryLogElement & elem, const ASTPtr & ast, ContextPtr) const override;
 
     bool renamedInsteadOfExchange() const { return renamed_instead_of_exchange; }
@@ -98,6 +103,7 @@ private:
     ASTPtr query_ptr;
     bool renamed_instead_of_exchange{false};
     bool skip_access_check{false};
+    bool skip_row_policy_check{false};
     PreSwapCheck pre_swap_check;
 };
 
