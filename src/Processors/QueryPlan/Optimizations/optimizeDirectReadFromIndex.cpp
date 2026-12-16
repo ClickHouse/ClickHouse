@@ -1276,7 +1276,6 @@ struct BloomSlicedHintDAG
 struct BloomSlicedHintPredicate
 {
     String index_name;
-    String index_column_name;
     BloomSlicedTokenPredicate predicate;
 };
 
@@ -1305,7 +1304,6 @@ std::optional<BloomSlicedHintPredicate> tryCreateBloomSlicedTokenPredicate(
         {
             return BloomSlicedHintPredicate{
                 .index_name = info.index->index->index.name,
-                .index_column_name = info.index->index->index.column_names.front(),
                 .predicate = std::move(*predicate)};
         }
     }
@@ -1340,20 +1338,25 @@ std::optional<BloomSlicedHintDAG> buildBloomSlicedHintDAG(
 
     BloomSlicedHintDAG result;
     UnorderedMapWithMemoryTracking<String, const ActionsDAG::Node *> virtual_column_to_node;
-    NameSet used_index_columns;
 
+    /// Hint columns already registered for reading, e.g. by the `PREWHERE` hint when the `WHERE` hint is built.
+    /// A column must not be registered twice, the reader would throw "already added for reading".
+    NameSet registered_virtual_columns;
+    for (const auto & [_, task] : read_from_merge_tree_step.getIndexReadTasks())
+        for (const auto & column : task.columns)
+            registered_virtual_columns.insert(column.name);
+
+    /// Every conjunct gets its own hint column, also several conjuncts on the same indexed column:
+    /// the reader produces one bitmap per virtual column, and the hints are AND-ed.
     for (const auto & predicate : predicates)
     {
-        if (used_index_columns.contains(predicate.index_column_name))
-            continue;
-
         auto info_it = bloom_sliced_index_read_infos.find(predicate.index_name);
         if (info_it == bloom_sliced_index_read_infos.end() || !info_it->second.is_materialized)
             continue;
 
         auto & condition = typeid_cast<MergeTreeIndexConditionBloomSliced &>(*info_it->second.index->condition_template->generateUnsubstituted());
         auto virtual_column_name = condition.replaceToVirtualColumn(predicate.predicate, predicate.index_name);
-        if (virtual_column_to_node.contains(virtual_column_name))
+        if (virtual_column_to_node.contains(virtual_column_name) || registered_virtual_columns.contains(virtual_column_name))
             continue;
 
         /// The fail-open default is load-bearing: whenever the reader does not produce the hint
@@ -1375,8 +1378,6 @@ std::optional<BloomSlicedHintDAG> buildBloomSlicedHintDAG(
         if (task_inserted)
             task_it->second.index = *info_it->second.index;
         task_it->second.columns.push_back(std::move(virtual_column));
-
-        used_index_columns.insert(predicate.index_column_name);
     }
 
     if (virtual_column_to_node.empty())
@@ -1471,7 +1472,7 @@ PrewhereInfoPtr prependBloomSlicedHintToPrewhereInfo(
     return result;
 }
 
-bool processAndOptimizeBloomSlicedIndexFunctionsInPrewhere(
+void processAndOptimizeBloomSlicedIndexFunctionsInPrewhere(
     ReadFromMergeTree & read_from_merge_tree_step,
     const PrewhereInfoPtr & prewhere_info,
     const BloomSlicedIndexReadInfos & bloom_sliced_index_read_infos)
@@ -1482,13 +1483,12 @@ bool processAndOptimizeBloomSlicedIndexFunctionsInPrewhere(
 
     auto hint = buildBloomSlicedHintDAG(read_from_merge_tree_step, predicates, bloom_sliced_index_read_infos);
     if (!hint)
-        return false;
+        return;
 
     auto index_read_tasks = std::move(hint->index_read_tasks);
     auto modified_prewhere_info = prependBloomSlicedHintToPrewhereInfo(read_from_merge_tree_step, std::move(*hint), prewhere_info);
     read_from_merge_tree_step.createReadTasksForTextIndex(std::move(index_read_tasks), /*removed_columns=*/ {});
     read_from_merge_tree_step.updatePrewhereInfo(modified_prewhere_info);
-    return true;
 }
 
 const ActionsDAG::Node * processAndOptimizeBloomSlicedIndexFunctionsInWhere(
@@ -1617,7 +1617,6 @@ void processAndOptimizeIndexFunctions(
 
     /// --- PREWHERE ---
     bool prewhere_optimized = false;
-    bool bloom_sliced_prewhere_optimized = false;
     if (auto prewhere_info = read_from_merge_tree_step->getPrewhereInfo(); prewhere_info && rewrite_read_filters)
     {
         /// virtual-column/direct-read rewrite is pointless for a deferred PREWHERE (the filter never runs during reading)
@@ -1630,7 +1629,7 @@ void processAndOptimizeIndexFunctions(
 
         /// The hint registers index read tasks, so it must not be added twice to a revisited step.
         if (!bloom_sliced_index_read_infos.empty() && !already_has_direct_read && !is_deferred_after_final)
-            bloom_sliced_prewhere_optimized = processAndOptimizeBloomSlicedIndexFunctionsInPrewhere(
+            processAndOptimizeBloomSlicedIndexFunctionsInPrewhere(
                 *read_from_merge_tree_step, read_from_merge_tree_step->getPrewhereInfo(), bloom_sliced_index_read_infos);
     }
 
@@ -1722,7 +1721,9 @@ void processAndOptimizeIndexFunctions(
                     *read_from_merge_tree_step, filter_dag, text_index_infos, filter_step->getFilterColumnName(), direct_read_allowed);
             }
 
-            if (!bloom_sliced_index_read_infos.empty() && !bloom_sliced_prewhere_optimized && !already_has_direct_read)
+            /// Independent of a `PREWHERE` hint: the hint columns of `WHERE` are appended to it,
+            /// skipping the ones the `PREWHERE` hint already reads (see `buildBloomSlicedHintDAG`).
+            if (!bloom_sliced_index_read_infos.empty() && !already_has_direct_read)
             {
                 const String & current_filter_column_name = result_filter_node ? result_filter_node->result_name : filter_step->getFilterColumnName();
                 if (const auto * hinted_filter_node = processAndOptimizeBloomSlicedIndexFunctionsInWhere(
