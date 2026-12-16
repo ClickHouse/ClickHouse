@@ -18,7 +18,6 @@
 #include <Analyzer/Utils.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
-#include <Common/checkStackSize.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/quoteString.h>
 #include <Functions/FunctionFactory.h>
@@ -30,11 +29,8 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/ExecuteScalarSubqueriesVisitor.h>
 #include <Interpreters/PreparedSets.h>
-#include <Parsers/ASTAsterisk.h>
-#include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/ASTQualifiedAsterisk.h>
 #include <Planner/CollectSets.h>
 #include <Planner/CollectTableExpressionData.h>
 #include <Planner/Planner.h>
