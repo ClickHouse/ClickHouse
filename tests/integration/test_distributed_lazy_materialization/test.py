@@ -233,6 +233,57 @@ def test_cancellation_wakes_waiting_candidate():
     assert _run(f"{query_id}-after-cancel") == EXPECTED
 
 
+def test_kill_of_waiting_shard_query():
+    # `shard1` has sent its candidates and waits for the initiator's answer, which comes only once the paused
+    # `shard2` submits too. Killing the waiting shard query must not wait for `shard2`.
+    shard2.query(f"SYSTEM ENABLE FAILPOINT {PAUSE_FAILPOINT}")
+    query_id = f"distributed-lazy-kill-shard-{uuid.uuid4()}"
+    executor = ThreadPoolExecutor(max_workers=1)
+    try:
+        future = executor.submit(
+            lambda: initiator.query_and_get_error(
+                f"{SELECT_QUERY} SETTINGS {_settings()}",
+                query_id=query_id,
+                timeout=60,
+            )
+        )
+        shard2.query(f"SYSTEM WAIT FAILPOINT {PAUSE_FAILPOINT} PAUSE")
+
+        waiting_events = initiator.query_with_retry(
+            "SELECT tuple("
+            "ProfileEvents['DistributedTopKCandidateRows'], "
+            "ProfileEvents['DistributedTopKSelectedRows']) "
+            f"FROM system.processes WHERE query_id = '{query_id}'",
+            retry_count=30,
+            sleep_time=0.1,
+            check_callback=lambda value: value.startswith("(3,0)"),
+        )
+        assert waiting_events.startswith("(3,0)")
+
+        # `shard2` stays paused, so a `SYNC` kill that waited for the coordination response would hit the timeout.
+        shard1.query(
+            f"KILL QUERY WHERE initial_query_id = '{query_id}' AND is_initial_query = 0 SYNC",
+            timeout=20,
+        )
+        assert (
+            shard1.query(
+                f"SELECT count() FROM system.processes WHERE initial_query_id = '{query_id}'"
+            )
+            == "0\n"
+        )
+    finally:
+        shard2.query(f"SYSTEM NOTIFY FAILPOINT {PAUSE_FAILPOINT}")
+        shard2.query(f"SYSTEM DISABLE FAILPOINT {PAUSE_FAILPOINT}")
+
+    try:
+        # The initiator fails, as one of its shards was killed.
+        future.result(timeout=30)
+    finally:
+        executor.shutdown(wait=True)
+
+    assert _run(f"{query_id}-after-kill") == EXPECTED
+
+
 def test_competing_replicas_commit_first_candidate_set():
     # `shard2` stalls before submitting its candidates, so the hedged request starts `shard1`
     # for the same shard. Only the first complete candidate set may commit: every row of
