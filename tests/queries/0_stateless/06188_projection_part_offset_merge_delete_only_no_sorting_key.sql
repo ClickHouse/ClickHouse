@@ -16,7 +16,7 @@ OPTIMIZE TABLE t_proj_no_key FINAL DEDUPLICATE;
 SELECT count(), uniqExact(id, offset) FROM (SELECT id, _part_offset AS offset FROM t_proj_no_key UNION ALL SELECT id, _parent_part_offset FROM mergeTreeProjection(currentDatabase(), t_proj_no_key, p));
 SELECT count() FROM t_proj_no_key WHERE v = 7 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1;
 
--- the merge changes the layout of a dynamic column, so a projection with a key over it is built again
+-- a key over the layout of a dynamic column changes in a merge: the projection is rebuilt
 CREATE TABLE t_proj_no_key_dynamic (id UInt64, d Dynamic(max_types = 1), PROJECTION p (SELECT id, d, _part_offset ORDER BY isDynamicElementInSharedData(d)))
 ENGINE = MergeTree ORDER BY tuple()
 SETTINGS index_granularity = 1, max_bytes_to_merge_at_max_space_in_pool = 1, merge_text_indexes_and_projections_on_delete_only_merges = 1, deduplicate_merge_projection_mode = 'rebuild';
