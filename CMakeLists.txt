@@ -79,6 +79,8 @@ if (NOT EXISTS "${ClickHouse_SOURCE_DIR}/contrib/sysroot/README.md")
 endif ()
 
 option(ENABLE_CHECK_HEAVY_BUILDS "Don't allow C++ translation units to compile too long or to take too much memory while compiling." OFF)
+# The compiler launchers as a program instead of scripts (sets COMPILER_LAUNCHER_DIR).
+include (cmake/compiler_launcher.cmake)
 if (ENABLE_CHECK_HEAVY_BUILDS)
     enable_heavy_build_check_if_needed()
 endif ()
@@ -370,8 +372,12 @@ if (ENABLE_BUILD_PATH_MAPPING)
     # the source directory through the link `.clickhouse-source` (see the script): the same wherever the build directory is.
     file (REMOVE "${CMAKE_BINARY_DIR}/.clickhouse-source")
     file (CREATE_LINK "${PROJECT_SOURCE_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source" SYMBOLIC)
-    set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
-    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/cmake/relative_source_path.sh")
+    if (COMPILER_LAUNCHER_DIR)
+        set (RELATIVE_SOURCE_PATH_LAUNCHER "${COMPILER_LAUNCHER_DIR}/relative_source_path")
+    else ()
+        set (RELATIVE_SOURCE_PATH_LAUNCHER "${PROJECT_SOURCE_DIR}/cmake/relative_source_path.sh")
+    endif ()
+    if (NOT USING_DUMMY_LAUNCHERS AND NOT CMAKE_CXX_COMPILER_LAUNCHER MATCHES "/relative_source_path(\\.sh)?(;|$)")
         set (CMAKE_CXX_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_CXX_COMPILER_LAUNCHER})
         set (CMAKE_C_COMPILER_LAUNCHER "${RELATIVE_SOURCE_PATH_LAUNCHER}" ${CMAKE_C_COMPILER_LAUNCHER})
         # The heavy build check (ENABLE_CHECK_HEAVY_BUILDS, on in CI) is already on and restores the launcher it saved
