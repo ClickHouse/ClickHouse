@@ -1522,7 +1522,8 @@ Lance::DatasetOptions LanceMetadata::getDatasetOptions(const ContextPtr & local_
         dataset_path = resolvePathRelativelyToBase(dataset_path, object_storage->getCommonKeyPrefix());
     dataset_path = fs::absolute(dataset_path).lexically_normal().string();
 
-    if (local_context)
+    /// Like `DataLakeConfiguration::assertLocalPathCorrect` and the `file` table function, `clickhouse-local` reads any path.
+    if (local_context && local_context->getApplicationType() != Context::ApplicationType::LOCAL)
     {
         const auto user_files_path = local_context->getUserFilesPath();
         if (!fileOrSymlinkPathStartsWith(dataset_path, user_files_path) || !pathStartsWith(dataset_path, user_files_path))
