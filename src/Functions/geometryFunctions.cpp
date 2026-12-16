@@ -305,8 +305,9 @@ std::optional<GeometryArgument::Type> GeometryArgument::classify(const DataTypeP
     {
         if (variant->getVariants().empty())
             return {};
+        /// A `String` alternative is a geometry as well: a WKT or a WKB, as a `String` argument is.
         for (const DataTypePtr & alternative : variant->getVariants())
-            if (!kindOfDataType(alternative, unnamed_arrays_are_areas))
+            if (!isString(alternative) && !kindOfDataType(alternative, unnamed_arrays_are_areas))
                 return {};
         res.can_be_null = true;
         return res;
@@ -341,13 +342,17 @@ struct GeometryArgument::Impl
     /// A geometry data type.
     std::optional<ColumnGeometries> geometries;
 
-    /// A `Variant` of geometry data types: its alternatives by the global discriminator.
+    /// A `Variant` of geometry data types and of `String`: its alternatives by the global discriminator.
+    /// The kind of a `String` alternative is not known, and its column is in `alternative_strings`.
     const ColumnVariant * variant = nullptr;
-    VectorWithMemoryTracking<GeometryKind> alternative_kinds;
+    VectorWithMemoryTracking<std::optional<GeometryKind>> alternative_kinds;
     VectorWithMemoryTracking<std::unique_ptr<ColumnGeometries>> alternatives;
+    VectorWithMemoryTracking<const ColumnString *> alternative_strings;
 
-    /// Strings.
+    /// Strings: the column of a `String` argument, or of the row of a `Variant` that is a `String`.
     const ColumnString * strings = nullptr;
+    /// Whether the geometry that the last call returned was parsed from a string.
+    bool last_is_parsed = false;
     Geo::Geometry parsed;
     Geo::Geometry buffer;
     Geo::Vector<Geo::Part> parsed_parts;
@@ -421,8 +426,18 @@ GeometryArgument::GeometryArgument(
     else if (const auto * variant_type = typeid_cast<const DataTypeVariant *>(nested_type.get()))
     {
         state.variant = &typeid_cast<const ColumnVariant &>(*state.column);
-        for (const DataTypePtr & alternative : variant_type->getVariants())
-            state.alternative_kinds.push_back(*kindOfDataType(alternative, options.unnamed_arrays_are_areas));
+        const auto & alternative_types = variant_type->getVariants();
+        state.alternative_strings.resize(alternative_types.size());
+        for (size_t i = 0; i < alternative_types.size(); ++i)
+        {
+            if (isString(alternative_types[i]))
+            {
+                state.alternative_kinds.push_back(std::nullopt);
+                state.alternative_strings[i] = &typeid_cast<const ColumnString &>(state.variant->getVariantByGlobalDiscriminator(i));
+            }
+            else
+                state.alternative_kinds.push_back(kindOfDataType(alternative_types[i], options.unnamed_arrays_are_areas));
+        }
         state.alternatives.resize(state.alternative_kinds.size());
     }
     else
@@ -440,18 +455,20 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
 
     if (state.is_const)
         row = 0;
+    state.last_is_parsed = false;
     if (state.null_map && (*state.null_map)[row])
         return false;
 
-    if (state.strings)
+    /// The geometry of the row `row` of the argument from the string `string_row` of `strings`.
+    auto parse = [&](const ColumnString & strings, size_t string_row)
     {
-        if (state.empty_string_is_null && state.strings->getDataAt(row).empty())
+        if (state.empty_string_is_null && strings.getDataAt(string_row).empty())
             return false;
 
         if (row != state.parsed_row)
         {
             state.parsed_row = no_row;
-            readGeometryFromString(state.strings->getDataAt(row), state.parsed, &state.parsed_srid);
+            readGeometryFromString(strings.getDataAt(string_row), state.parsed, &state.parsed_srid);
 
             /// The geometry of a text of hundreds of megabytes is gone through a few times more. Every pass is
             /// linear and has no look at the query in its loop, so the query is looked at between the passes.
@@ -465,8 +482,12 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
             state.parsed_row = row;
         }
         view = state.parsed_view;
+        state.last_is_parsed = true;
         return true;
-    }
+    };
+
+    if (state.strings)
+        return parse(*state.strings, row);
 
     if (state.variant)
     {
@@ -476,12 +497,15 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
         if (discriminator >= state.alternatives.size())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unknown type of geometry {}", static_cast<UInt32>(discriminator));
 
+        if (const ColumnString * alternative_strings = state.alternative_strings[discriminator])
+            return parse(*alternative_strings, state.variant->offsetAt(row));
+
         auto & alternative = state.alternatives[discriminator];
         if (!alternative)
         {
             /// An alternative is a column of its own with only the rows of this alternative:
             /// its geometries are prepared when the first row of the alternative is met.
-            const GeometryKind kind = state.alternative_kinds[discriminator];
+            const GeometryKind kind = *state.alternative_kinds[discriminator];
             const ColumnPtr & column = state.variant->getVariantPtrByGlobalDiscriminator(discriminator);
             alternative = std::make_unique<ColumnGeometries>(
                 column, kind, state.correction, column->size(), /* check_finite= */ false, /* skip_empty_rings_= */ true);
@@ -531,7 +555,7 @@ bool GeometryArgument::get(size_t row, Geo::GeometryView & view)
 
 Int32 GeometryArgument::getSRID() const
 {
-    return impl->strings ? impl->parsed_srid : 0;
+    return impl->last_is_parsed ? impl->parsed_srid : 0;
 }
 
 UInt64 GeometryArgument::getMagnitude() const

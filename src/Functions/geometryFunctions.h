@@ -624,7 +624,8 @@ FunctionDocumentation geometryFunctionDocumentation(
 
 
 /** The geometries of the rows of an argument of any type that holds geometries: a geometry data type, `Geometry`
-  * (or another `Variant` of geometry data types), or `String` with a text or a binary representation of a geometry.
+  * (or another `Variant` of geometry data types, which can have `String` among them), or `String` with a text or a binary
+  * representation of a geometry.
   */
 class GeometryArgument
 {
