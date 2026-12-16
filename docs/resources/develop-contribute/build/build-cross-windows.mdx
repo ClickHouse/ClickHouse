@@ -337,6 +337,9 @@ which the server has to exit with 0, and starts it again on the data that it has
 server is the only program of the binary that listens, so its startup, the accept loops of its
 protocols and its shutdown are checked nowhere else. What the script does not do is to press
 Ctrl+C or to close the console: these come from a console, and the job runs without one.
+It runs the clients with `--tcp_keep_alive_timeout 0`, because of another limit of Wine: of the
+socket options of TCP, Wine 9.0 implements only `TCP_NODELAY`, and a connection that sets the
+keepalive timeout (`TCP_KEEPIDLE`, which Windows has) fails there with `Protocol not available`.
 
 The step also runs `utils/windows-selftest/backup-non-ascii-names.sh`, which makes
 `clickhouse.exe local` back a table up to a `Disk` and to a `File` destination whose names are

@@ -27,6 +27,12 @@ postgresql_port=29419
 # How long the server may take to start or to stop, in seconds.
 timeout=300
 
+# What every client is run with. Without the keepalive timeout: with it, a connection sets the option
+# `TCP_KEEPIDLE` on its socket, which Windows has, and which Wine fails with "Protocol not available",
+# because the only socket option of TCP that it implements is `TCP_NODELAY`. The setting is passed with
+# the query as well, so it is also for the connection of the server to itself.
+client_options=(--port "$tcp_port" --tcp_keep_alive_timeout 0)
+
 rm -rf "$work_dir"
 mkdir -p "$work_dir"
 cd "$work_dir"
@@ -104,7 +110,7 @@ check()
 
 shutdown_server()
 {
-    if ! "$@" client --port "$tcp_port" --query "SYSTEM SHUTDOWN"
+    if ! "$@" client "${client_options[@]}" --query "SYSTEM SHUTDOWN"
     then
         echo "FAILED: SYSTEM SHUTDOWN"
         return 1
@@ -122,21 +128,21 @@ run()
         "$(curl --silent --show-error --max-time 60 "http://127.0.0.1:$http_port/?query=SELECT%201")"
 
     check "queries over the native protocol" $'1000\t499500' \
-        "$(client "$@" client --port "$tcp_port" --query "
+        "$(client "$@" client "${client_options[@]}" --query "
             CREATE TABLE t (x UInt64) ENGINE = MergeTree ORDER BY x;
             INSERT INTO t SELECT number FROM numbers(1000);
             SELECT count(), sum(x) FROM t")"
 
     # The server is a client of itself here.
     check "a query to itself" "1000" \
-        "$(client "$@" client --port "$tcp_port" --query "SELECT count() FROM remote('127.0.0.1:$tcp_port', default.t)")"
+        "$(client "$@" client "${client_options[@]}" --query "SELECT count() FROM remote('127.0.0.1:$tcp_port', default.t)")"
 
     shutdown_server "$@" || return 1
 
     start_server "$@" || return 1
 
     check "the table after a restart" $'1000\t499500' \
-        "$(client "$@" client --port "$tcp_port" --query "SELECT count(), sum(x) FROM t")"
+        "$(client "$@" client "${client_options[@]}" --query "SELECT count(), sum(x) FROM t")"
 
     shutdown_server "$@" || return 1
 
