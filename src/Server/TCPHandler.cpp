@@ -2770,8 +2770,10 @@ QueryCoordinationResponse TCPHandler::receiveQueryCoordinationResponse(
     /// stops the wait instead of holding `callback_mutex` (and with it the cancellation of the query) until the
     /// response arrives. Nothing has been read from the socket when this throws, so the connection stays at a packet boundary.
     const QueryStatusPtr process_list_element = state.query_context->getProcessListElement();
+    /// A zero `receive_timeout` means no limit, as for the blocking socket read.
+    const UInt64 receive_timeout_us = static_cast<UInt64>(receive_timeout.totalMicroseconds());
     const UInt64 poll_timeout_us = std::max<UInt64>(
-        5000, std::min<UInt64>(interactive_delay, static_cast<UInt64>(receive_timeout.totalMicroseconds())));
+        5000, receive_timeout_us ? std::min<UInt64>(interactive_delay, receive_timeout_us) : interactive_delay);
     Stopwatch watch;
     while (!in->poll(poll_timeout_us))
     {
@@ -2779,7 +2781,7 @@ QueryCoordinationResponse TCPHandler::receiveQueryCoordinationResponse(
             process_list_element->throwIfKilled();
 
         const UInt64 elapsed_us = watch.elapsedMicroseconds();
-        if (elapsed_us > static_cast<UInt64>(receive_timeout.totalMicroseconds()))
+        if (receive_timeout_us && elapsed_us > receive_timeout_us)
             throw NetException(
                 ErrorCodes::SOCKET_TIMEOUT,
                 "Timeout exceeded while waiting for a query coordination response from the client. Waited for {} seconds, timeout is {} seconds.",
