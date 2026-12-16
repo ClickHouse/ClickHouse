@@ -97,7 +97,7 @@ ACCESS_DENIED
 -- 49 view() written in the query with the credentials, filter keyed by the table function alias
 1
 -- 50 view with stored credentials inlined by the analyzer, custom key over a column the view hides, replica slice
-2
+UNKNOWN_IDENTIFIER
 -- 51 view with stored credentials over two replicas, custom key over a column the view hides
 2
 -- 52 the same, custom key over another value
@@ -105,4 +105,10 @@ ACCESS_DENIED
 -- 53 ordinary view over a parameterized view without credentials, filter keyed by the table
 1
 -- 54 the same, inlined by the analyzer
+1
+-- 55 view with stored credentials, analyzer_inline_views = 1, custom key over a view column, replica slice
+1
+-- 56 the same view read by two shards of three replicas, custom key over a view column
+4
+-- 57 view with stored credentials, analyzer_inline_views = 1, filter keyed by the view itself
 1

@@ -300,6 +300,16 @@ run "$u_low" "SELECT count() FROM v_over_pv SETTINGS analyzer_inline_views = 0, 
 echo "-- 54 the same, inlined by the analyzer"
 run "$u_low" "SELECT count() FROM v_over_pv SETTINGS analyzer_inline_views = 1, additional_table_filters = {'$DB.t': 'public_label = ''customer_1'''}"
 
+# Such a view is not inlined: the custom key and a filter keyed by the view apply to the columns of the view.
+echo "-- 55 view with stored credentials, analyzer_inline_views = 1, custom key over a view column, replica slice"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 2, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id', parallel_replicas_count = 2, parallel_replica_offset = 1"
+
+echo "-- 56 the same view read by two shards of three replicas, custom key over a view column"
+run "$u_cred" "SELECT count() FROM cluster('test_cluster_two_shard_three_replicas_localhost', '$DB', v_cred_remote) SETTINGS $P, analyzer_inline_views = 1, automatic_parallel_replicas_mode = 0, max_parallel_replicas = 3, allow_experimental_parallel_reading_from_replicas = 1, parallel_replicas_mode = 'custom_key_sampling', parallel_replicas_custom_key = 'id'"
+
+echo "-- 57 view with stored credentials, analyzer_inline_views = 1, filter keyed by the view itself"
+run "$u_cred" "SELECT count() FROM v_cred_remote SETTINGS $P, analyzer_inline_views = 1, additional_table_filters = {'$DB.v_cred_remote': 'id = 1'}"
+
 $CLICKHOUSE_CLIENT -n -q "
 DROP TABLE IF EXISTS d_none_sample;
 DROP TABLE IF EXISTS d_def_sample;

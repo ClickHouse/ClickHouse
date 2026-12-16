@@ -377,8 +377,7 @@ void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, 
         || !settings[Setting::parallel_replicas_custom_key].value.empty();
     if (!has_filters && !has_custom_key)
         return;
-    const auto & query = metadata.getSelectQuery().inner_query;
-    if (!query || !readsTableFunctionWithSecrets(*query))
+    if (!StorageView::readsTableFunctionWithStoredCredentials(metadata))
         return;
     if (has_filters)
         view_context.resetSettingsToDefaultValue({"additional_table_filters"});
@@ -1233,6 +1232,12 @@ Used for implementing views (for more information, see the `CREATE VIEW query`).
         .related = {"MaterializedView"}});
 }
 
+bool StorageView::readsTableFunctionWithStoredCredentials(const StorageInMemoryMetadata & metadata)
+{
+    const auto & query = metadata.getSelectQuery().inner_query;
+    return query && readsTableFunctionWithSecrets(*query);
+}
+
 ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const StorageSnapshotPtr &storage_snapshot)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
@@ -1241,7 +1246,6 @@ ContextPtr StorageView::getViewSubqueryContext(ContextPtr context, const Storage
     view_settings[Setting::max_result_bytes] = 0;
     view_settings[Setting::extremes] = false;
     view_context->setSettings(view_settings);
-    dropInvokerFiltersIfBodyReadsWithStoredCredentials(*view_context, *storage_snapshot->metadata);
     /// The inlined view body is the inner query of the view, just like in `getViewContext`:
     /// e.g. it must read the table itself, not the inserted block of a materialized view.
     view_context->setIsViewInnerQuery(true);
