@@ -48,12 +48,14 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTConstraintDeclaration.h>
 #include <Parsers/ASTCopyQuery.h>
+#include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTCreateIndexQuery.h>
 #include <Parsers/ASTCreateNamedCollectionQuery.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateResourceQuery.h>
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
+#include <Parsers/ASTCreateWasmFunctionQuery.h>
 #include <Parsers/ASTCreateWorkloadQuery.h>
 #include <Parsers/ASTDataType.h>
 #include <Parsers/ASTDeleteQuery.h>
@@ -76,6 +78,7 @@
 #include <Parsers/ASTInterpolateElement.h>
 #include <Parsers/ASTKillQueryQuery.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTNameTypePair.h>
 #include <Parsers/ASTOptimizeQuery.h>
 #include <Parsers/ASTOrderByElement.h>
 #include <Parsers/ASTPartition.h>
@@ -9913,7 +9916,8 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
         }
         /// INSERT INTO FUNCTION: swap the table function within its group
         fuzzTableFunctionName(insert_query->table_function);
-        fuzz(insert_query->children);
+        /// PARTITION BY is the only replaceable member (e.g. by the -State wrappers), the others are names, lists or deep queries
+        fuzzChildrenWithAlias(*insert_query, insert_query->partition_by);
 
         /// Wrap an `INSERT ... SELECT` into a plain table in `EXPLAIN PLAN` / `EXPLAIN PIPELINE`
         /// (the non-executing kinds) to exercise the insert-select pipeline planner.
@@ -11580,6 +11584,19 @@ void QueryFuzzer::fuzz(ASTPtr & ast)
     {
         /// CREATE / ALTER HANDLER: the handler's query can be replaced the same way
         fuzzChildrenWithAlias(*create_handler, create_handler->query);
+    }
+    /// The ASTDataType branch replaces the type node, keep the type members on it
+    else if (auto * name_type = typeid_cast<ASTNameTypePair *>(ast.get()))
+    {
+        fuzzChildrenWithAlias(*name_type, name_type->type);
+    }
+    else if (auto * create_driver_function = typeid_cast<ASTCreateFunctionWithDriverQuery *>(ast.get()))
+    {
+        fuzzChildrenWithAlias(*create_driver_function, create_driver_function->return_type_ast);
+    }
+    else if (auto * create_wasm_function = typeid_cast<ASTCreateWasmFunctionQuery *>(ast.get()))
+    {
+        fuzzChildrenWithAlias(*create_wasm_function, create_wasm_function->result_type_ast);
     }
     else if (auto * drop_function = typeid_cast<ASTDropFunctionQuery *>(ast.get()))
     {
