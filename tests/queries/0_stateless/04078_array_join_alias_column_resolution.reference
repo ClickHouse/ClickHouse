@@ -6,3 +6,41 @@ unaliased array join
 x	10
 y	20
 z	30
+qualified identifiers
+x	x	String	String
+y	y	String	String
+z	z	String	String
+x	10
+y	20
+z	30
+columns of the table under aliased array join
+x	['x','y']	['x','y']
+y	['x','y']	['x','y']
+z	['z']	['z']
+not element-wise aliases
+2	[1]
+2	[2,3,4]
+3	5
+3	6
+3	7
+10	2	['x','y']	('x',10)
+20	2	['x','y']	('y',20)
+10	('x',10)
+20	('y',20)
+declared type of the alias
+x	10	x	LowCardinality(String)	UInt64	String
+y	20	y	LowCardinality(String)	UInt64	String
+z	30	z	LowCardinality(String)	UInt64	String
+x	10	x	LowCardinality(String)	UInt64	String
+y	20	y	LowCardinality(String)	UInt64	String
+z	30	z	LowCardinality(String)	UInt64	String
+alias of the joined table
+r1
+r2
+r1
+r2
+l1
+r1	['l1']
+r2	['l1']
+consecutive array joins
+1
