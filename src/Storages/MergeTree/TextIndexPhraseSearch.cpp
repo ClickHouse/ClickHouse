@@ -320,7 +320,7 @@ TextIndexTokenPositions readTokenPositions(
         return positions;
     }
 
-    positions.stream = sources.positions_file.openStream();
+    positions.stream = sources.positions_file.openStream(token_info);
     auto & stream = *positions.stream;
 
     /// Checked before seeking: an offset outside the stream would leave the buffer out of range.
@@ -563,7 +563,7 @@ std::optional<TextIndexPositionsFile> TextIndexPositionsFile::find(
     return TextIndexPositionsFile(index, part_info, settings, *positions_substream);
 }
 
-std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream() const
+std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream(const TokenPostingsInfo & token_info) const
 {
     /// use_page_cache_lookahead: the stream reads one token's positions forward, and its read range ends with them.
     /// The file is opened by the first read.
@@ -572,7 +572,7 @@ std::unique_ptr<MergeTreeReaderStream> TextIndexPositionsFile::openStream() cons
         index->getFileName(),
         substream,
         *settings,
-        /*expected_buffer_size=*/ std::nullopt,
+        /*expected_buffer_size=*/ token_info.position_bytes,
         /*use_page_cache_lookahead=*/ true);
 }
 

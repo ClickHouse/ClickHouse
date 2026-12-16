@@ -1499,7 +1499,8 @@ static MergeTreeReaderSettings makeTextIndexReaderSettings(
     if (!use_page_cache_lookahead && !reader_settings.use_page_cache_lookahead_for_text_index)
         settings.read_settings.page_cache_settings.lookahead_blocks = 1;
 
-    if (expected_buffer_size && (substream_type == TextIndexDictionary || substream_type == TextIndexPostings))
+    if (expected_buffer_size
+        && (substream_type == TextIndexDictionary || substream_type == TextIndexPostings || substream_type == TextIndexPositions))
     {
         constexpr size_t min_buffer_size = 16 * 1024;
 
