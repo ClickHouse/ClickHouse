@@ -668,9 +668,10 @@ set(CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} -fstrict-vtable-pointers")
 # Do not remove this after that bug is fixed: our own code reaches `unreachable` too when a place marked unreachable
 # (`__builtin_unreachable`, `std::unreachable`) is reached by mistake, for example after a call that was expected not to
 # return, and stopping there is better than continuing with wrong results.
+# Compile-only: CMAKE_*_FLAGS also reach the link step, where clang warns that `-mllvm` is unused.
+# The C/C++ code of Rust crates gets them in contrib/corrosion-cmake.
 set (TRAP_UNREACHABLE_FLAGS "-mllvm -trap-unreachable -mllvm -no-trap-after-noreturn")
-set (CMAKE_C_FLAGS "${CMAKE_C_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
-set (CMAKE_CXX_FLAGS "${CMAKE_CXX_FLAGS} ${TRAP_UNREACHABLE_FLAGS}")
+add_compile_options ("$<$<COMPILE_LANGUAGE:C,CXX>:SHELL:${TRAP_UNREACHABLE_FLAGS}>")
 
 # CFI requires ThinLTO. Validate here, after ENABLE_THINLTO has been resolved by
 # the option() call above. sanitize.cmake is included earlier (before the option()

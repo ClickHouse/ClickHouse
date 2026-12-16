@@ -200,7 +200,7 @@ private:
     struct PhraseChunk
     {
         size_t begin = 0;
-        PaddedPODArrayPtr matching;
+        PODArrayPtr matching;
     };
     std::vector<PhraseChunk> phrase_chunks;
 
