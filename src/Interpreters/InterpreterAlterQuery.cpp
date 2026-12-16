@@ -20,6 +20,7 @@
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
@@ -54,11 +55,14 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
+#include <Storages/StorageAlias.h>
+#include <Storages/StorageMaterializedView.h>
 #include <Storages/StorageProxy.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
+#include <Functions/TypeMismatchStrictness.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionFactory.h>
 #include <Functions/UserDefined/UserDefinedSQLFunctionVisitor.h>
 
@@ -563,6 +567,27 @@ void checkStatisticsMutationsAreAllowed(const MutationCommands & commands, const
     }
 }
 
+/// `MergeTree` queues a mutation and executes it in the background, the other engines execute it in `mutate`.
+/// A materialized view and an alias forward `mutate` to their target.
+bool mutationRunsInBackground(StoragePtr storage)
+{
+    for (size_t depth = 0; depth < max_storage_proxy_depth; ++depth)
+    {
+        if (!storage)
+            return false;
+        if (castStorage<MergeTreeData>(storage, DeferredTable::Load))
+            return true;
+        if (auto view = castStorage<StorageMaterializedView>(storage, DeferredTable::Load))
+            storage = view->getTargetTable();
+        else if (auto alias = castStorage<StorageAlias>(storage, DeferredTable::Load))
+            storage = alias->getTargetTable();
+        else
+            return false;
+    }
+    /// A longer chain is validated strictly, which is valid for every target.
+    return true;
+}
+
 BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table, const ContextPtr & context, bool no_ddl_lock)
 {
     BlockIO res;
@@ -645,7 +670,14 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
                 MutationsInterpreter::Settings mutation_settings(false);
                 auto validation_context = Context::createCopy(context);
                 validation_context->setAnalyzingBackgroundExpressions(true);
-                MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                {
+                    /// A queued mutation executes later with other settings, so it is validated strictly,
+                    /// which holds under any `variant_throw_on_type_mismatch`.
+                    std::optional<TypeMismatchStrictnessOverride> background_strictness;
+                    if (mutationRunsInBackground(table) && !isSecondaryDDLReplay(context))
+                        background_strictness.emplace(/*variant_throw_on_type_mismatch=*/ true, /*dynamic_throw_on_type_mismatch=*/ true);
+                    MutationsInterpreter(table, metadata_snapshot, *mutation_commands, validation_context, mutation_settings).validate();
+                }
                 context->onQueryExecutionStarted();
                 table->mutate(*mutation_commands, context);
             }
