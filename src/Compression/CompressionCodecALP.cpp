@@ -806,7 +806,7 @@ private:
         return estimateEncodedSizeImpl(source, float_count, params);
     }
 
-    static ALWAYS_INLINE size_t estimateEncodedSizeImpl(const T * const source, const UInt32 float_count, const EncodingParams & params)
+    static size_t estimateEncodedSizeImpl(const T * const source, const UInt32 float_count, const EncodingParams & params)
     {
         Int64 min = std::numeric_limits<Int64>::max();
         Int64 max = std::numeric_limits<Int64>::min();
@@ -837,7 +837,7 @@ private:
     X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static size_t
     estimateEncodedSizeImpl_x86_64_v4(const T * const source, const UInt32 float_count, const EncodingParams & params)
     {
-        return estimateEncodedSizeImpl(source, float_count, params);
+        [[clang::always_inline]] return estimateEncodedSizeImpl(source, float_count, params);
     }
 #endif
 
@@ -854,29 +854,6 @@ private:
         return bits;
     }
 };
-
-/// `Int64` → `Float64` conversion doesn't vectorise on AVX2, so this loop is also compiled for AVX-512.
-MULTITARGET_FUNCTION_X86_V4(
-    MULTITARGET_FUNCTION_HEADER(template <FLOAT T> void),
-    decodeValuesImpl,
-    MULTITARGET_FUNCTION_BODY( /// NOLINT
-        (const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest) {
-            for (size_t i = 0; i < float_count; ++i, dest += sizeof(T))
-                unalignedStoreLittleEndian<T>(dest, ALPFloatUtils::decodeValue<T>(encoded[i], exponent, fraction));
-        }))
-
-template <FLOAT T>
-void decodeValues(const Int64 * encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * dest)
-{
-#if USE_X86_64_MULTITARGET_CODE
-    if (isArchSupported(TargetArch::x86_64_v4))
-    {
-        decodeValuesImpl_x86_64_v4<T>(encoded, exponent, fraction, float_count, dest);
-        return;
-    }
-#endif
-    decodeValuesImpl<T>(encoded, exponent, fraction, float_count, dest);
-}
 
 template <FLOAT T>
 class ALPCodecDecoder
@@ -984,7 +961,12 @@ private:
 
         /// Write decoded values to output buffer
         char * dest_start = dest;
-        decodeValues<T>(block.encoded, exponent, fraction, float_count, dest);
+#if USE_X86_64_MULTITARGET_CODE
+        if (isArchSupported(TargetArch::x86_64_v4))
+            decodeValues_x86_64_v4(block.encoded, exponent, fraction, float_count, dest);
+        else
+#endif
+            decodeValues(block.encoded, exponent, fraction, float_count, dest);
         dest += float_count * sizeof(T);
 
         /// Write exceptions into corresponding positions in output buffer
@@ -1005,6 +987,22 @@ private:
             unalignedStoreLittleEndian<T>(dest_start + dest_offset, exception_value);
         }
     }
+
+    static void
+    decodeValues(const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest)
+    {
+        for (size_t i = 0; i < float_count; ++i, dest += sizeof(T))
+            unalignedStoreLittleEndian<T>(dest, ALPFloatUtils::decodeValue<T>(encoded[i], exponent, fraction));
+    }
+
+#if USE_X86_64_MULTITARGET_CODE
+    /// `Int64` -> `Float64` conversion doesn't vectorise on AVX2, so the loop is also compiled for AVX-512.
+    X86_64_V4_FUNCTION_SPECIFIC_ATTRIBUTE static void
+    decodeValues_x86_64_v4(const Int64 * encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * dest)
+    {
+        [[clang::always_inline]] decodeValues(encoded, exponent, fraction, float_count, dest);
+    }
+#endif
 
     void bitUnpackEncodedFloats(const char * source, const UInt8 bits, const Int64 frame_of_reference)
     {
