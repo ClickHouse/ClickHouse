@@ -321,6 +321,17 @@ def detect_cgroup_version():
     return None
 
 CGROUP_VERSION = detect_cgroup_version()
+if CGROUP_VERSION == 2:
+    def cgroup_path(cgroup_name: str):
+        # A cgroup holding processes cannot enable controllers for children, so per-test cgroups are siblings of ours.
+        with open("/proc/self/cgroup", "r") as f:
+            cgroup_line = next(line for line in f if line.startswith("0::"))
+        return os.path.join("/sys/fs/cgroup", os.path.dirname(cgroup_line[3:].strip().lstrip("/")), cgroup_name)
+    CGROUP_LIMIT_FILE, CGROUP_PROCS_FILE = "memory.max", "cgroup.procs"
+else:
+    def cgroup_path(cgroup_name: str):
+        return os.path.join("/sys/fs/cgroup/memory", cgroup_name)
+    CGROUP_LIMIT_FILE, CGROUP_PROCS_FILE = "memory.limit_in_bytes", "tasks"
 
 
 BASH = "/bin/bash"
@@ -2698,24 +2709,12 @@ def setup_cgroup_with_memory_limit_cb(cgroup_name: str, memory_limit_bytes: int)
 
         try:
             # NOTE: will not work locally, since I did not find a way to propagate cgroup.subtree_control into the user unit
-            if CGROUP_VERSION == 2:
-                CGROUP_ROOT = "/sys/fs/cgroup"
-                cgroup_path = os.path.join(CGROUP_ROOT, cgroup_name)
-                os.makedirs(cgroup_path, exist_ok=True)
-
-                with open(os.path.join(cgroup_path, "memory.max"), "w") as f:
-                    f.write(str(memory_limit_bytes))
-                with open(os.path.join(cgroup_path, "cgroup.procs"), "w") as f:
-                    f.write(str(os.getpid()))
-            else:  # v1
-                CGROUP_ROOT = "/sys/fs/cgroup/memory"
-                cgroup_path = os.path.join(CGROUP_ROOT, cgroup_name)
-                os.makedirs(cgroup_path, exist_ok=True)
-
-                with open(os.path.join(cgroup_path, "memory.limit_in_bytes"), "w") as f:
-                    f.write(str(memory_limit_bytes))
-                with open(os.path.join(cgroup_path, "tasks"), "w") as f:
-                    f.write(str(os.getpid()))
+            path = cgroup_path(cgroup_name)
+            os.makedirs(path, exist_ok=True)
+            with open(os.path.join(path, CGROUP_LIMIT_FILE), "w") as f:
+                f.write(str(memory_limit_bytes))
+            with open(os.path.join(path, CGROUP_PROCS_FILE), "w") as f:
+                f.write(str(os.getpid()))
         except Exception as e:
             print(f"Failed to configure cgroup {cgroup_name}: {e}", file=sys.stderr)
             # Exit child safely without running exec
@@ -2728,26 +2727,9 @@ def cleanup_cgroup(cgroup_name: str):
         return
 
     try:
-        if CGROUP_VERSION == 2:
-            # Read current process cgroup to find user slice
-            with open("/proc/self/cgroup", "r") as f:
-                cgroup_line = f.read().strip()
-            current_cgroup = cgroup_line.split("::")[1] if "::" in cgroup_line else ""
-
-            if not current_cgroup:
-                return
-
-            CGROUP_ROOT = "/sys/fs/cgroup"
-            cgroup_path = os.path.join(CGROUP_ROOT, current_cgroup.lstrip("/"), cgroup_name)
-
-            if os.path.exists(cgroup_path):
-                os.rmdir(cgroup_path)
-        else:  # v1
-            CGROUP_ROOT = "/sys/fs/cgroup/memory"
-            cgroup_path = os.path.join(CGROUP_ROOT, cgroup_name)
-
-            if os.path.exists(cgroup_path):
-                os.rmdir(cgroup_path)
+        path = cgroup_path(cgroup_name)
+        if os.path.exists(path):
+            os.rmdir(path)
     except Exception as e:
         print(f"Failed to cleanup cgroup {cgroup_name}: {e}", file=sys.stderr)
 
