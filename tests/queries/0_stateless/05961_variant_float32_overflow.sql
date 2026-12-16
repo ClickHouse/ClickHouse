@@ -59,6 +59,8 @@ INSERT INTO t_variant_float_overflow VALUES (concat('1e', '100'));
 SELECT v, variantType(v) FROM t_variant_float_overflow;
 DROP TABLE t_variant_float_overflow;
 
+-- The Values input is parsed on the server here, the same as an INSERT with server-side parsing.
+SELECT v FROM format(Values, 'v Variant(Array(Nullable(Float32)))', '([1e100])'); -- { serverError TYPE_MISMATCH }
 SELECT v, variantType(v) FROM values('v Variant(Array(Nullable(Float32)))', [NULL, 1.5]);
 SELECT v, variantType(v) FROM values('v Variant(Tuple(Nullable(Float32), UInt64), Tuple(Nullable(Float64), Float32))', (1e100, 16777217));
 SELECT v, variantType(v) FROM values('v Variant(Tuple(Nullable(Float32), UInt64), Tuple(Nullable(Float64), Float32))', (NULL, 16777217));
@@ -66,3 +68,9 @@ SELECT v, variantType(v) FROM values('v Variant(Array(LowCardinality(Nullable(Fl
 SELECT v, variantType(v) FROM values('v Variant(Array(LowCardinality(Nullable(Float32))))', [NULL, 1.5]);
 SELECT v, variantType(v) FROM values('v Variant(Tuple(LowCardinality(Nullable(Float32)), UInt64), Tuple(Nullable(Float64), Float32))', (1e100, 16777217));
 SELECT v, variantType(v) FROM values('v Variant(Tuple(LowCardinality(Nullable(Float32)), UInt64), Tuple(Nullable(Float64), Float32))', (NULL, 16777217));
+
+-- `1e400` overflows Float64 as well. Text input still sees that the number is not spelled as infinity and rejects it
+-- without a wider alternative; JSON input checks the value as Float64, where it is already infinity, and keeps it.
+SELECT '1e400'::Variant(Float32); -- { serverError INCORRECT_DATA }
+SELECT v FROM format(CSV, 'v Variant(Float32)', '1e400'); -- { serverError INCORRECT_DATA }
+SELECT JSONExtract('"1e400"', 'Variant(Float32)');
