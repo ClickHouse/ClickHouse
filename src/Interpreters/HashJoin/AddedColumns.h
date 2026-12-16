@@ -30,7 +30,7 @@ struct JoinOnKeyColumns
     Columns materialized_keys_holder;
     ColumnRawPtrs key_columns;
 
-    ConstNullMapPtr null_map;
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
 
     /// Only rows where mask == true can be joined
@@ -50,7 +50,7 @@ struct JoinOnKeyColumns
 };
 
 /// `JoinOnKeyColumns::buildRowSkipData` for the given NULL key map and ON-section mask.
-const UInt8 * buildRowSkipData(ConstNullMapPtr null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
+const UInt8 * buildRowSkipData(std::optional<NullMapView> null_map, const JoinCommon::JoinMask & mask, IColumn::Filter & buffer);
 
 struct LazyOutput
 {
@@ -76,6 +76,7 @@ struct LazyOutput
 
     bool join_data_sorted = false;
     bool output_by_row_list = false;
+    bool gather_selected_rows = false;
 
     ColumnAccessIndexes output_access_indexes;
     std::optional<size_t> row_store_row_length;
@@ -102,7 +103,7 @@ struct LazyOutput
     [[nodiscard]] size_t buildOutput(
         size_t size_to_reserve,
         const Block & left_block,
-        const IColumn::Offsets & left_offsets,
+        IColumn::OffsetsView left_offsets,
         MutableColumns & columns,
         const UInt64 * row_refs_begin,
         const UInt64 * row_refs_end,
@@ -114,7 +115,7 @@ struct LazyOutput
 
     [[nodiscard]] size_t buildOutputFromBlocksLimitAndOffset(
         MutableColumns & columns, const UInt64 * row_refs_begin, const UInt64 * row_refs_end,
-        const PaddedPODArray<UInt64> & left_sizes, const IColumn::Offsets & left_offsets,
+        PaddedSpan<const UInt64> left_sizes, IColumn::OffsetsView left_offsets,
         size_t rows_offset, size_t rows_limit, size_t bytes_limit) const;
 };
 
@@ -162,6 +163,8 @@ public:
         , additional_filter_required_rhs_pos(additional_filter_required_rhs_pos_)
         , rows_to_add(left_block_.rows())
         , enable_prefetch(join.enableSoftwarePrefetch())
+        , amac_mode(join.getTableJoin().hashJoinAmacMode())
+        , allow_reordering(!join.preservesLeftBlockOrder())
         , is_join_get(is_join_get_)
     {
         size_t num_columns_to_add = block_with_columns_to_add.columns();
@@ -265,11 +268,14 @@ public:
     size_t rows_to_add;
     bool need_filter = false;
     bool enable_prefetch = true;
+    HashJoinAmacMode amac_mode;
+    bool allow_reordering;
 
     MutableColumns columns;
     IColumn::Offsets offsets_to_replicate;
     IColumn::Filter filter;
-    /// For every row with a match, if we set filter[row] = 1, we also add this row to `matched_rows` for faster ScatteredBlock::filter().
+    /// Left row positions in ascending order, or in output order for `LazyOutput::gather_selected_rows`.
+    /// When all rows are kept, only the count matters.
     IColumn::Offsets matched_rows;
 
     /// for lazy

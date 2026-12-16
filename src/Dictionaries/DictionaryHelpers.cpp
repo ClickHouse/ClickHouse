@@ -53,7 +53,8 @@ DictionaryDefaultValues::DictionaryDefaultValues(
         if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(values))
         {
             values = &nullable_column->getNestedColumn();
-            null_map = nullable_column->getNullMapData().data();
+            if (auto nullable_null_map = nullable_column->tryGetNullMapData())
+                null_map = nullable_null_map->data();
         }
 
         if (typeid(*values) != typeid(result_column))
@@ -164,6 +165,7 @@ void DictionaryDefaultValues::fillValues(char * values, size_t value_size, const
         case 8: selectDefaultValuesImpl<UInt64>(values, states, size, default_values, is_constant); break;
         case 16: fillDefaultValuesImpl<16>(values, states, size, default_values, is_constant); break;
         case 32: fillDefaultValuesImpl<32>(values, states, size, default_values, is_constant); break;
+        case 64: fillDefaultValuesImpl<64>(values, states, size, default_values, is_constant); break;
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of a value of a dictionary attribute: {}", value_size);
     }
@@ -255,6 +257,7 @@ void gatherDictionaryValues(
         case 8: gatherDictionaryValuesImpl<8>(values, data_of_shards, shards, element_indexes, size); break;
         case 16: gatherDictionaryValuesImpl<16>(values, data_of_shards, shards, element_indexes, size); break;
         case 32: gatherDictionaryValuesImpl<32>(values, data_of_shards, shards, element_indexes, size); break;
+        case 64: gatherDictionaryValuesImpl<64>(values, data_of_shards, shards, element_indexes, size); break;
         default:
             throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected size of a value of a dictionary attribute: {}", value_size);
     }
@@ -348,7 +351,7 @@ void insertDictionaryColumnValues(
 
 MutableColumns deserializeColumnsFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end)
 {
@@ -372,7 +375,7 @@ MutableColumns deserializeColumnsFromKeys(
 
 ColumnsWithTypeAndName deserializeColumnsWithTypeAndNameFromKeys(
     const DictionaryStructure & dictionary_structure,
-    const PaddedPODArray<std::string_view> & keys,
+    PaddedSpan<const std::string_view> keys,
     size_t start,
     size_t end)
 {

@@ -745,6 +745,19 @@ df.show()
 </Tab>
 </Tabs>
 
+### Read consistency {#read-consistency}
+
+A read is not a single point-in-time snapshot. Each Spark task runs its own query, and each query sees the data that exists when that task starts. Rows inserted while a read is running may or may not be returned.
+
+To read up to a fixed point in time, filter on an insert-time column, for example `inserted_at DateTime DEFAULT now()`:
+
+```scala
+spark.table("clickhouse.default.example_table")
+  .where("inserted_at <= timestamp'2026-12-16 12:00:00'")
+```
+
+The filter is pushed down to every task, so all tasks use the same cutoff. The cutoff applies to the row's timestamp, not to when its insert was committed: an insert that commits after the read has started can still contain rows stamped before the cutoff.
+
 ## Write data {#write-data}
 
 <Warning>

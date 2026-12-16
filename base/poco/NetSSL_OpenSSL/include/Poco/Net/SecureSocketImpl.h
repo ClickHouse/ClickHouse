@@ -177,6 +177,16 @@ namespace Net
         const std::string & getPeerHostName() const;
         /// Returns the peer host name.
 
+        std::string getServerNameIndication() const;
+        /// Returns the host name of the Server Name Indication (SNI) extension of this connection.
+        ///
+        /// On a server-side socket this is the name that the client asked for in its ClientHello,
+        /// or an empty string if the client sent none. It is known once the SSL handshake has been
+        /// performed; before that an empty string is returned.
+        ///
+        /// A connection that resumes a session of TLS 1.2 or older reports the name of the handshake
+        /// that established the session: OpenSSL does not take the name from a resuming ClientHello.
+
         Session::Ptr currentSession();
         /// Returns the SSL session of the current connection,
         /// for reuse in a future connection (if session caching
@@ -211,14 +221,16 @@ namespace Net
         /// Returns true while the handshake is still owed, so that a caller
         /// can tell that any I/O it starts would run the handshake first.
 
-        int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
-        int sendNow(const void * buffer, int length);
-        int receiveNow(void * buffer, int length);
-        void throwHeldSendError();
+        [[nodiscard]] int waitForSendOrReceive(Poco::Timespan & timeout, int mode);
+        [[nodiscard]] int sendNow(const void * buffer, int length);
+        [[nodiscard]] int receiveNow(void * buffer, int length);
+        [[noreturn]] void throwHeldSendError();
+        [[nodiscard]] Poco::UInt64 bytesSentNow() const;
         /// The non-blocking calls of `SocketImpl` after the handshake; the first call installs a
         /// `NonBlockingFilterBIO`. `sendNow` writes one record at a time, only into an empty queue.
         /// The wait also reports data that OpenSSL has decrypted (`SSL_pending`). The wait and a
-        /// blocking receive send the queued bytes while they wait for data.
+        /// blocking receive send the queued bytes while they wait for data. `bytesSentNow` is the
+        /// count of the transport socket, to which the filter sends.
 
 
         void setBioMethod(const BIO_METHOD * method);

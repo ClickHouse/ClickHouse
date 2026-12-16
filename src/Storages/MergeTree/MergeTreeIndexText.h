@@ -666,7 +666,6 @@ public:
     [[nodiscard]] bool isTextIndex() const override { return true; }
 
     [[nodiscard]] MergeTreeIndexSubstreams getSubstreams() const override;
-    [[nodiscard]] MergeTreeIndexSubstreams getPotentialSubstreams() const override;
     using IMergeTreeIndex::getPhysicalFormat;
     [[nodiscard]] MergeTreeIndexFormat getPhysicalFormat(
         const MergeTreeDataPartChecksums & checksums,
