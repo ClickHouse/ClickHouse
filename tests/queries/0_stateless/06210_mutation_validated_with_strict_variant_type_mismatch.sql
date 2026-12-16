@@ -15,6 +15,9 @@ SELECT count() FROM t_mut_variant WHERE hasPhrase(c0, 'want came sound', 'unicod
 ALTER TABLE t_mut_variant DELETE WHERE hasPhrase(c0, 'want came sound', 'unicodeWord'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 DELETE FROM t_mut_variant IN PARTITION tuple() WHERE hasPhrase(c0, 'want came sound', 'unicodeWord') SETTINGS lightweight_delete_mode = 'alter_update'; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 ALTER TABLE t_mut_variant UPDATE c1 = hasPhrase(c0, 'want came sound', 'unicodeWord') WHERE 1; -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+-- An Alias forwards the mutation to its MergeTree target.
+CREATE TABLE t_mut_variant_alias ENGINE = Alias(t_mut_variant);
+ALTER TABLE t_mut_variant_alias DELETE WHERE hasPhrase(c0, 'want came sound', 'unicodeWord'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 SELECT count(), countIf(NOT is_done) FROM system.mutations WHERE database = currentDatabase() AND table = 't_mut_variant';
 SELECT c0 FROM t_mut_variant;
 
@@ -34,7 +37,14 @@ CREATE TABLE t_mut_variant_mem (c0 Variant(IPv6, UInt128), c1 Nullable(UInt8) DE
 INSERT INTO t_mut_variant_mem (c0) VALUES ('::1'::IPv6);
 ALTER TABLE t_mut_variant_mem UPDATE c1 = hasPhrase(c0, 'want came sound', 'unicodeWord') WHERE 1 SETTINGS mutations_sync = 2;
 SELECT c1 FROM t_mut_variant_mem;
+-- So does an Alias of the Memory table.
+CREATE TABLE t_mut_variant_mem_alias ENGINE = Alias(t_mut_variant_mem);
+INSERT INTO t_mut_variant_mem (c0) VALUES ('::1'::IPv6);
+ALTER TABLE t_mut_variant_mem_alias UPDATE c1 = hasPhrase(c0, 'want came sound', 'unicodeWord') WHERE 1 SETTINGS mutations_sync = 2;
+SELECT count(), countIf(c1 IS NULL) FROM t_mut_variant_mem;
 
+DROP TABLE t_mut_variant_alias;
+DROP TABLE t_mut_variant_mem_alias;
 DROP TABLE t_mut_variant;
 DROP TABLE t_mut_variant_r;
 DROP TABLE t_mut_variant_mv;
