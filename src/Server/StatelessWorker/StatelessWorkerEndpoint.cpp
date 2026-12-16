@@ -239,7 +239,7 @@ namespace
 {
 
 /// Limits against a corrupt batch; real ones are far below them.
-constexpr size_t max_worker_payloads = 10000;
+constexpr size_t max_worker_payloads = 1000;
 constexpr size_t max_worker_payload_blobs = 10000000;
 
 void writeWorkerPayloads(const WorkerPayloadsPtr & payloads, WriteBuffer & out)

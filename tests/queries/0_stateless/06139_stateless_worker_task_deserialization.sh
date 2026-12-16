@@ -11,8 +11,8 @@
 # DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION (6) and
 # DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES (5) in src/Core/ProtocolDefines.h.
 #
-# Every count and every string length below stays under 128, so each one is a single varuint byte,
-# and a binary string is its length followed by its bytes: "\0000" is therefore the empty string.
+# Every count and every string length below stays under 128, so each one is a single varuint byte
+# (except the blob count spelled out in its case), and a binary string is its length followed by its bytes: "\0000" is therefore the empty string.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -78,3 +78,14 @@ start_tasks "filter_descriptor_without_exchange" "${DESCRIPTOR_HEAD}\0000\0000\0
 # reads on into the truncated second descriptor. A worker that stopped refusing an empty exchange id
 # would answer this for both cases, which makes the two answers differ only because of that check.
 start_tasks "filter_descriptor_with_exchange_truncated" "${DESCRIPTOR_HEAD}\0001\0145\0000\0000"
+
+# Version 6 adds the worker payloads of each stage right after its plan: a count, then for each payload a name
+# and its blobs. This head is version 6 with one stage (empty name and plan), up to its payload count.
+PAYLOADS_HEAD="\0006\0000\0000\0000\0001\0000\0000"
+
+# Two payloads named "p", each without blobs. A step finds its payload by name, so the second would be ignored.
+start_tasks "duplicate_worker_payload_name" "${PAYLOADS_HEAD}\0002\0001\0160\0000\0001\0160\0000"
+
+# One payload named "p" that claims 10000001 blobs (a four-byte varuint), one more than a batch may hold. The
+# worker refuses the count before it reads a blob.
+start_tasks "too_many_worker_payload_blobs" "${PAYLOADS_HEAD}\0001\0001\0160\0201\0255\0342\0004"

@@ -123,10 +123,9 @@ namespace FailPoints
 }
 
 /// The payloads that the `worker_payload_builders` of `stage` build for `tasks`, the tasks of the stage on one worker.
+/// Called only for a stage that has builders.
 static WorkerPayloadsPtr buildWorkerPayloads(const DistributedQueryStage & stage, const VectorWithMemoryTracking<const DistributedQueryTask *> & tasks)
 {
-    if (stage.worker_payload_builders.empty())
-        return nullptr;
     auto payloads = std::make_shared<WorkerPayloads>();
     for (const auto & builder : stage.worker_payload_builders)
         builder->build(tasks, *payloads);
