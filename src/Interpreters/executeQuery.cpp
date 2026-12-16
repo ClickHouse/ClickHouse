@@ -43,6 +43,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTParallelWithQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -2694,6 +2695,7 @@ static BlockIO executeQueryImpl(
     QueryProcessingStage::Enum stage,
     ReadBufferUniquePtr & istr,
     ASTPtr & out_ast,
+    ASTPtr & out_ast_for_fuzzer,
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
     QueryResultDetails & result_details)
@@ -3744,6 +3746,10 @@ static BlockIO executeQueryImpl(
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
+                /// The fuzzer starts from the statement as sent, before the interpreter rewrites it in place
+                if (out_ast && !internal && static_cast<double>(settings[Setting::ast_fuzzer_runs]) > 0)
+                    out_ast_for_fuzzer = out_ast->clone();
+
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
                         out_ast,
@@ -4149,20 +4155,33 @@ static bool isReadOnlyQuery(const ASTPtr & ast)
         || kind == IAST::QueryKind::Exists;
 }
 
-/// Also looks into the statements of `PARALLEL WITH` and `EXECUTE AS`, which the fuzzer fuzzes as well.
-static bool createsDatabase(const IAST & ast)
+/// Nothing else drops the fuzzer's copies of a database or a table, so they are dropped together with the original.
+/// The statements of `PARALLEL WITH` and `EXECUTE AS` run as internal queries, which are not fuzzed.
+static void collectDropQueriesForFuzzedCopies(const ASTPtr & ast, const ContextPtr & context, ASTs & drop_queries)
 {
-    if (const auto * create = ast.as<ASTCreateQuery>())
-        return create->database && !create->table;
-    if (ast.as<ASTParallelWithQuery>())
+    if (const auto * drop = ast->as<ASTDropQuery>())
     {
-        for (const auto & child : ast.children)
-            if (createsDatabase(*child))
-                return true;
+        auto [fuzzer, lock] = getGlobalASTFuzzer();
+        for (const auto & single : drop->getRewrittenASTsOfSingleTable(ast))
+        {
+            auto single_ast = single->clone();
+            auto & single_drop = single_ast->as<ASTDropQuery &>();
+            /// The drops run in a context of their own, whose current database is not the seed's.
+            if (single_drop.table && !single_drop.database && !single_drop.isTemporary())
+                single_drop.setDatabase(context->getCurrentDatabase());
+            for (auto & query : fuzzer->getDropQueriesForFuzzedTables(single_drop))
+                drop_queries.push_back(std::move(query));
+        }
     }
-    else if (const auto * execute_as = ast.as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
-        return createsDatabase(*execute_as->subquery);
-    return false;
+    else if (ast->as<ASTParallelWithQuery>())
+    {
+        for (const auto & child : ast->children)
+            collectDropQueriesForFuzzedCopies(child, context, drop_queries);
+    }
+    else if (const auto * execute_as = ast->as<ASTExecuteAsQuery>(); execute_as && execute_as->subquery)
+    {
+        collectDropQueriesForFuzzedCopies(execute_as->subquery, context, drop_queries);
+    }
 }
 
 static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr & context, Float64 ast_fuzzer_runs_value, bool any_query)
@@ -4202,10 +4221,6 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         return;
     }
 
-    /// A fuzzed copy of a database is a database of its own, which outlives the test that created it: nothing on the server drops it.
-    if (createsDatabase(*ast))
-        return;
-
     size_t num_runs = static_cast<size_t>(ast_fuzzer_runs_value);
     double fractional = ast_fuzzer_runs_value - static_cast<double>(num_runs);
     if (fractional > 0)
@@ -4215,7 +4230,10 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             ++num_runs;
     }
 
-    if (num_runs == 0)
+    ASTs drop_queries_for_copies;
+    collectDropQueriesForFuzzedCopies(ast, context, drop_queries_for_copies);
+
+    if (num_runs == 0 && drop_queries_for_copies.empty())
         return;
 
     auto logger = getLogger("ASTFuzzer");
@@ -4233,7 +4251,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
 
     ASTPtr base_ast = ast;
 
-    for (size_t i = 0; i < num_runs; ++i)
+    for (size_t i = 0; i < drop_queries_for_copies.size() + num_runs; ++i)
     {
         if (CurrentMetrics::get(CurrentMetrics::IsServerShuttingDown))
         {
@@ -4254,8 +4272,14 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             break;
         }
 
+        const bool is_drop_of_copy = i < drop_queries_for_copies.size();
         ASTPtr fuzzed_ast;
         NameToNameMap fuzzed_query_params;
+        if (is_drop_of_copy)
+        {
+            fuzzed_ast = drop_queries_for_copies[i];
+        }
+        else
         {
             auto [fuzzer, lock] = getGlobalASTFuzzer();
             fuzzer->oracle_mode = context->getSettingsRef()[Setting::ast_fuzzer_oracle];
@@ -4342,7 +4366,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
 
         try
         {
-            fuzz_session_context = Context::createCopy(context);
+            /// A copy was made by an internal `CREATE`, which needs no grant, so it is dropped with the same rights.
+            fuzz_session_context = Context::createCopy(is_drop_of_copy ? context->getGlobalContext() : context);
             fuzz_session_context->makeSessionContext();
             /// Like a real session context, it has no query context: the copied one leads to the seed query's session.
             fuzz_session_context->setQueryContext({});
@@ -4501,7 +4526,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             }
 
             finish_iteration(/*succeeded=*/true);
-            base_ast = fuzzed_ast;
+            if (!is_drop_of_copy)
+                base_ast = fuzzed_ast;
         }
         catch (const Exception & e)
         {
@@ -4575,13 +4601,14 @@ std::pair<ASTPtr, BlockIO> executeQuery(
             /*should_throw*/ true);
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     BlockIO res;
     auto implicit_tcl_executor = std::make_shared<ImplicitTransactionControlExecutor>();
     ReadBufferUniquePtr no_input_buffer;
     QueryResultDetails local_result_details;
     if (!result_details)
         result_details = &local_result_details;
-    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, implicit_tcl_executor, {}, *result_details);
+    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, ast_for_fuzzer, implicit_tcl_executor, {}, *result_details);
     if (const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
     {
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
@@ -4640,7 +4667,7 @@ std::pair<ASTPtr, BlockIO> executeQuery(
         });
     }
 
-    addASTFuzzerFinishCallback(res, ast, context, flags);
+    addASTFuzzerFinishCallback(res, ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
     return std::make_pair(std::move(ast), std::move(res));
 }
@@ -5084,6 +5111,7 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     /// Declared before the pipeline and the output format that write into it, so it outlives them.
     std::unique_ptr<WriteBuffer> out_file_buf;
     WriteBuffer * out_file_forwarding_buf = nullptr;
@@ -5209,7 +5237,7 @@ void executeQuery(
 
     try
     {
-        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, implicit_tcl_executor, http_continue_callback, result_details);
+        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details);
     }
     catch (...)
     {
@@ -5484,7 +5512,7 @@ void executeQuery(
         if (implicit_tcl_executor->transactionRunning())
             implicit_tcl_executor->commit(context);
 
-        run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+        run_ast_fuzzer = makeASTFuzzerRunner(ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
         /// Last, so a failure of anything above leaves the compressed file unfinished.
         if (out_file_buf)
