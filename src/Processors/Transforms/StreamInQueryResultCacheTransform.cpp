@@ -1,4 +1,5 @@
 #include <Processors/Transforms/StreamInQueryResultCacheTransform.h>
+#include <Interpreters/ProcessList.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
 
@@ -75,7 +76,8 @@ void StreamInQueryResultCacheTransform::onFinish()
 
     /// All streams of the subquery are finished. If the result is incomplete (a consumer stopped reading it early), the writer
     /// knows that and doesn't store it. The enclosing query calls `finalizeWriteInQueryResultCache` later, which is a no-op then.
-    if (!subquery_completion->finalize_when_subquery_finishes || subquery_completion->has_exception || isCancelled())
+    if (!subquery_completion->query_status || subquery_completion->query_status->isReadingCancelled()
+        || subquery_completion->has_exception || isCancelled())
         return;
 
     query_result_cache_writer->finalizeWrite();

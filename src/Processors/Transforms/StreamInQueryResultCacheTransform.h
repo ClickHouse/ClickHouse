@@ -8,6 +8,9 @@
 namespace DB
 {
 
+class QueryStatus;
+using QueryStatusPtr = std::shared_ptr<QueryStatus>;
+
 /// State shared by all `StreamInQueryResultCacheTransform`s of one subquery which owns a herd token (one transform per stream,
 /// including the totals and extremes streams). The subquery result is complete as soon as all these streams are finished,
 /// which may happen long before the enclosing query finishes (and calls `finalizeWriteInQueryResultCache`). Then the result is
@@ -16,17 +19,18 @@ namespace DB
 struct StreamInQueryResultCacheSubqueryCompletion
 {
     StreamInQueryResultCacheSubqueryCompletion(
-        std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_, bool finalize_when_subquery_finishes_)
+        std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder_, QueryStatusPtr query_status_)
         : herd_token_holder(std::move(herd_token_holder_))
-        , finalize_when_subquery_finishes(finalize_when_subquery_finishes_)
+        , query_status(std::move(query_status_))
     {
     }
 
     const std::shared_ptr<QueryResultCacheHerdTokenHolder> herd_token_holder;
-    /// If false, the result is stored only in `finalizeWriteInQueryResultCache`, i.e. after the enclosing query finished. This is the
-    /// case with `partial_result_on_first_cancel`: the first cancellation stops the sources before the cache transforms learn about
-    /// it, so a subquery may finish with a truncated result which looks complete.
-    const bool finalize_when_subquery_finishes;
+    /// With `partial_result_on_first_cancel`, the client's first cancellation stops the sources before the cache transforms learn
+    /// about it, so a subquery may finish with a truncated result which looks complete. `PipelineExecutor::cancelReading` marks
+    /// the process list element before it stops any source, so the result is stored early only if the mark is not set. Otherwise
+    /// (or without a process list element) it is stored in `finalizeWriteInQueryResultCache`, after the enclosing query finished.
+    const QueryStatusPtr query_status;
     /// Number of transforms which are not finished yet. Incremented when a transform is created, i.e. while the pipeline is
     /// built, before any of them can finish.
     std::atomic<size_t> unfinished_streams{0};

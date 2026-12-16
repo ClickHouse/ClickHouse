@@ -245,6 +245,9 @@ void PipelineExecutor::cancelReading()
     if (!cancelled_reading)
     {
         cancelled_reading = true;
+        /// Before the sources are cancelled, so that a processor which finishes without seeing the mark has a complete input.
+        if (process_list_element)
+            process_list_element->markReadingCancelled();
         graph->cancel(IProcessor::CancelReason::PartialResult);
     }
 }

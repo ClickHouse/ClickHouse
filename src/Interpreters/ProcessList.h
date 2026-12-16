@@ -162,6 +162,10 @@ protected:
     /// even if the query itself is exempt (e.g. `SELECT (SELECT sum(x) FROM t)` reads only `system.one` on its own).
     std::atomic<bool> executed_non_exempt_scalar_subquery = false;
 
+    /// The executor of this query was asked to stop reading and return a partial result (`partial_result_on_first_cancel`).
+    /// Set before the cancellation reaches any processor, see `markReadingCancelled`.
+    std::atomic<bool> reading_cancelled = false;
+
     /// Used to externally check for the query time limits
     /// They are saved in the constructor to limit the overhead of each call to checkTimeLimit()
     ExecutionSpeedLimits limits;
@@ -323,6 +327,11 @@ public:
     /// See `executed_non_exempt_scalar_subquery`.
     void markNonExemptScalarSubqueryExecuted() { executed_non_exempt_scalar_subquery.store(true, std::memory_order_relaxed); }
     bool hasExecutedNonExemptScalarSubquery() const { return executed_non_exempt_scalar_subquery.load(std::memory_order_relaxed); }
+
+    /// Called by `PipelineExecutor::cancelReading` before it cancels the processors. A processor which finishes and sees false
+    /// here knows that no source of this query has been stopped for a partial result yet, so what it has read is complete.
+    void markReadingCancelled() { reading_cancelled.store(true); }
+    bool isReadingCancelled() const { return reading_cancelled.load(); }
 
     void throwProperExceptionIfNeeded(const UInt64 & max_execution_time_us, const UInt64 & elapsed_ns);
 
