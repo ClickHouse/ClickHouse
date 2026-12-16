@@ -1,0 +1,32 @@
+1 contents in SETTINGS
+OK
+2 contents are hidden
+4	0
+0
+CREATE TABLE t (`key` UInt64) ENGINE = RabbitMQ(collection, rabbitmq_client_key_pem = '[HIDDEN]') SETTINGS rabbitmq_ca_pem = '[HIDDEN]'
+3 contents in a collection created by SQL
+OK
+4 empty contents as an override of the collection
+BAD_ARGUMENTS `rabbitmq_ca_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_cert_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_key_pem` of the named collection cannot be dropped
+5 empty contents in SETTINGS over the collection
+BAD_ARGUMENTS `rabbitmq_ca_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_cert_pem` of the named collection cannot be dropped
+BAD_ARGUMENTS `rabbitmq_client_key_pem` of the named collection cannot be dropped
+6 empty contents over a collection without contents
+OK
+7 contents together with the path of the collection
+BAD_ARGUMENTS `rabbitmq_ca_file` and `rabbitmq_ca_pem`
+BAD_ARGUMENTS `rabbitmq_client_cert_file` and `rabbitmq_client_cert_pem`
+BAD_ARGUMENTS `rabbitmq_client_key_file` and `rabbitmq_client_key_pem`
+8 client certificate without its key
+BAD_ARGUMENTS must be specified together
+9 key of another certificate
+BAD_ARGUMENTS Cannot use the private key of
+10 contents that are not a certificate
+BAD_ARGUMENTS Cannot read the certificates of
+11 contents that are not a key
+BAD_ARGUMENTS Cannot read the private key of
+12 contents without TLS
+BAD_ARGUMENTS without a TLS connection
