@@ -36,6 +36,7 @@
 #include <Interpreters/Cache/QueryConditionCacheTimeConditions.h>
 #include <Interpreters/Cluster.h>
 #include <Interpreters/ClusterProxy/distributedIndexAnalysis.h>
+#include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
@@ -944,22 +945,27 @@ static void setAnalyzedSkipIndexReadRanges(
     }
 }
 
-/// Bounds the task size of a pool of a read by parallel replicas, in order or not.
+/// The upper bound of the task size of a read by parallel replicas.
 /// A replica asks the coordinator for one task per thread at once. If that is more than its share, the replica that
 /// starts first (e.g. the initiator with a local plan) takes the whole read before the others ask. Bound the batch by
 /// `sum_marks / replicas^2`, which also leaves something to steal for every other replica. A replica may always take
 /// the smallest segment, though: a read too small for that is not worth balancing, and smaller tasks would only add
 /// requests to the coordinator.
+static size_t minMarksPerTaskCapForParallelReplicas(size_t sum_marks, size_t threads, size_t replicas, size_t min_read_task_size)
+{
+    const size_t max_marks_per_batch
+        = std::max<size_t>(sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
+    return std::max<size_t>(min_read_task_size, max_marks_per_batch / std::max<size_t>(threads, 1));
+}
+
+/// Applies that bound to the settings of a pool of such a read, in order or not.
 static void boundTaskSizeForParallelReplicas(MergeTreeReadPoolBase::PoolSettings & pool_settings, const Settings & settings)
 {
     if (pool_settings.total_query_nodes <= 1)
         return;
 
-    const size_t replicas = pool_settings.total_query_nodes;
-    const size_t max_marks_per_batch = std::max<size_t>(
-        pool_settings.sum_marks / (replicas * replicas), MergeTreeReadPoolParallelReplicas::mark_segment_size_borders.front());
-    pool_settings.max_min_marks_per_task = std::max<size_t>(
-        settings[Setting::merge_tree_min_read_task_size], max_marks_per_batch / std::max<size_t>(pool_settings.threads, 1));
+    pool_settings.max_min_marks_per_task = minMarksPerTaskCapForParallelReplicas(
+        pool_settings.sum_marks, pool_settings.threads, pool_settings.total_query_nodes, settings[Setting::merge_tree_min_read_task_size]);
     pool_settings.min_marks_for_concurrent_read
         = std::min(pool_settings.min_marks_for_concurrent_read, pool_settings.max_min_marks_per_task);
 }
@@ -1685,6 +1691,79 @@ struct PartRangesReadInfo
     }
 };
 
+/// How many streams a read in order of the given parts uses when `num_streams` are requested.
+size_t numStreamsForReadInOrder(size_t num_streams, const PartRangesReadInfo & info, size_t parts)
+{
+    if (num_streams > 1)
+    {
+        /// Reduce num_streams if requested value is unnecessarily large.
+        ///
+        /// Additional increase of streams number in case of skewed parts, like it's
+        /// done in `spreadMarkRangesAmongStreams` won't affect overall performance
+        /// due to the single downstream `MergingSortedTransform`.
+        /// As in `spreadMarkRangesAmongStreams`, the comparison avoids the overflow of
+        /// `num_streams * info.min_marks_for_concurrent_read`.
+        if (info.sum_marks / info.min_marks_for_concurrent_read < num_streams && parts < num_streams)
+        {
+            num_streams = std::max(
+                info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0), parts);
+        }
+    }
+    return num_streams;
+}
+
+}
+
+size_t ReadFromMergeTree::getTasksForParallelReplicas(const RangesInDataParts & parts_with_ranges, size_t streams, size_t replicas) const
+{
+    const auto & settings = context->getSettingsRef();
+    PartRangesReadInfo info(parts_with_ranges, settings, *data_settings);
+    if (info.sum_marks == 0)
+        return 0;
+
+    const bool in_order = query_info.input_order_info != nullptr;
+    streams = std::max<size_t>(streams, 1);
+    if (in_order)
+        streams = numStreamsForReadInOrder(streams, info, parts_with_ranges.size());
+
+    const size_t min_read_task_size = settings[Setting::merge_tree_min_read_task_size];
+    const size_t bound
+        = replicas > 1 ? minMarksPerTaskCapForParallelReplicas(info.sum_marks, streams, replicas, min_read_task_size) : 0;
+
+    size_t min_marks_per_task = info.min_marks_for_concurrent_read;
+    if (bound)
+    {
+        /// For a part on a remote disk a pool raises the task by the size of the columns it reads
+        /// (`merge_tree_min_bytes_per_task_for_remote_reading`), but to no more than
+        /// `sum_marks / (threads * replicas) / 2` (see `calculateMinMarksPerTask`). The sizes are not looked at here.
+        /// A read not in order with raised tasks still has two of them for every stream of every replica, so it passes
+        /// the check with either size and is counted in the smallest tasks. The pool of a read in order uses the biggest
+        /// task of any of its parts for all of them, and a request of a small read is limited by the task, not by the
+        /// bound: such a read is counted in the biggest tasks a pool may use.
+        if (in_order && std::ranges::any_of(parts_with_ranges, [](const auto & part) { return part.data_part->isStoredOnRemoteDisk(); }))
+            min_marks_per_task = std::max(min_marks_per_task, info.sum_marks / (streams * replicas) / 2);
+        min_marks_per_task = std::min(min_marks_per_task, bound);
+    }
+    min_marks_per_task = std::max<size_t>(min_marks_per_task, 1);
+
+    if (!in_order)
+        return info.sum_marks / min_marks_per_task;
+
+    /// A read in order has a pool for every stream (a read without the local plan is counted the same). A request to a
+    /// pool gets the same number of marks of each of its parts: a task, or the bound of a request divided among the parts
+    /// if a task of each would be more than the bound (see `MergeTreeReadPoolParallelReplicasInOrder`). So a pool has
+    /// tasks for as long as a part of it lasts. This is an estimate: the parts are taken as equal, and every stream as
+    /// reading `parts / streams` of them, rounded up. One stream has one pool of all the parts, which lasts exactly as
+    /// long as the biggest of them.
+    const size_t parts_of_stream = (parts_with_ranges.size() + streams - 1) / streams;
+    const size_t marks_of_part
+        = streams == 1 ? *std::ranges::max_element(info.sum_marks_in_parts) : info.sum_marks / streams / parts_of_stream;
+
+    size_t marks_of_part_in_request = min_marks_per_task;
+    if (bound)
+        marks_of_part_in_request = std::min(marks_of_part_in_request, std::max(bound / parts_of_stream, min_read_task_size));
+
+    return streams * (marks_of_part / marks_of_part_in_request);
 }
 
 /// The expression of the first `prefix_size` sorting key columns. It keeps its input columns.
@@ -1971,6 +2050,7 @@ static std::optional<size_t> estimateReadBytes(
 
     const bool use_subcolumn_sizes = settings[Setting::allow_calculating_subcolumns_sizes_for_merge_tree_reading];
     const auto & virtuals = storage_snapshot->metadata->virtuals;
+    const auto & table_columns = storage_snapshot->metadata->getColumns();
 
     /// A metadata-only `ALTER TABLE ... RENAME COLUMN` does not rewrite the part: until the mutation
     /// is applied the part still holds the old name, and the reader resolves the new name through
@@ -2005,7 +2085,7 @@ static std::optional<size_t> estimateReadBytes(
         /// The name of a requested column as it is stored in this particular part.
         auto try_get_column_in_part = [&](const String & col_name) -> std::optional<NameAndTypePair>
         {
-            auto col = data_part.tryGetColumn(col_name);
+            auto col = data_part.tryGetColumnForTable(col_name, table_columns);
 
             if (!alter_conversions)
                 return col;
@@ -2018,9 +2098,9 @@ static std::optional<size_t> estimateReadBytes(
             if (!col && alter_conversions->isColumnRenamed(name_in_part))
             {
                 name_in_part = alter_conversions->getColumnOldName(name_in_part);
-                col = data_part.tryGetColumn(col_in_storage->isSubcolumn()
-                    ? Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName())
-                    : name_in_part);
+                col = col_in_storage->isSubcolumn()
+                    ? data_part.tryGetColumn(Nested::concatenateName(name_in_part, col_in_storage->getSubcolumnName()))
+                    : data_part.getColumnsDescription().tryGetPhysical(name_in_part);
             }
 
             /// A pending `DROP COLUMN` leaves the data in the part, but it is stale: the reader treats
@@ -2549,21 +2629,7 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         have_input_columns_removed_after_prewhere = restorePrewhereInputs(query_info.row_level_filter.get(), query_info.prewhere_info.get(), sorting_columns);
     }
 
-    if (num_streams > 1)
-    {
-        /// Reduce num_streams if requested value is unnecessarily large.
-        ///
-        /// Additional increase of streams number in case of skewed parts, like it's
-        /// done in `spreadMarkRangesAmongStreams` won't affect overall performance
-        /// due to the single downstream `MergingSortedTransform`.
-        /// As in `spreadMarkRangesAmongStreams`, the comparison avoids the overflow of
-        /// `num_streams * info.min_marks_for_concurrent_read`.
-        if (info.sum_marks / info.min_marks_for_concurrent_read < num_streams && parts_with_ranges.size() < num_streams)
-        {
-            num_streams = std::max(
-                info.sum_marks / info.min_marks_for_concurrent_read + (info.sum_marks % info.min_marks_for_concurrent_read != 0), parts_with_ranges.size());
-        }
-    }
+    num_streams = numStreamsForReadInOrder(num_streams, info, parts_with_ranges.size());
 
     bool need_preliminary_merge = (parts_with_ranges.size() > settings[Setting::read_in_order_two_level_merge_threshold]);
 
@@ -2729,6 +2795,11 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreamsWithOrder(
         /// time, so `read_in_order_use_buffering = 0` must disable it like it disables
         /// the buffering before `MergingSortedTransform`.
         if (!settings[Setting::read_in_order_use_buffering])
+            return false;
+
+        /// 0 is the value under `compatibility` below 26.12, so it must give the plan of
+        /// those versions.
+        if (settings[Setting::read_in_order_max_bytes_to_prefetch] == 0)
             return false;
 
         /// With `read_in_order_use_virtual_row_per_block`, the sources emit zero-row virtual-row
@@ -4664,7 +4735,10 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             && (!distributed_index_analysis_min_indexes_bytes_to_activate || get_indexes_size() >= distributed_index_analysis_min_indexes_bytes_to_activate)
             /// When `distributed_index_analysis_only_on_coordinator` is set, restrict distributed index analysis to the coordinator (initial query).
             /// Otherwise, subqueries in the predicate (e.g. `IN (SELECT ...)`) on follower replicas would each independently trigger distributed index analysis, causing O(N^2) queries.
-            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator]);
+            && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator])
+            /// The replicas analyze the indexes with `mergeTreeAnalyzeIndexes`, which is refused for a user
+            /// whose rows of the table are restricted by a row policy. Such a query analyzes the indexes locally.
+            && !getEffectiveRowPolicyFilter(data, context_);
 
         if (!distributed_index_analysis_enabled)
         {
@@ -5766,12 +5840,17 @@ static bool isFilledFromDefaultInSomePart(
 #endif
             );
 
-        const auto name_in_part = alter_conversions && alter_conversions->isColumnRenamed(column_name)
-            ? alter_conversions->getColumnOldName(column_name)
-            : column_name;
+        const bool is_renamed = alter_conversions && alter_conversions->isColumnRenamed(column_name);
+        const auto name_in_part = is_renamed ? alter_conversions->getColumnOldName(column_name) : column_name;
 
         const bool share_nested = (*data_part.storage.getSettings())[MergeTreeSetting::share_nested_offsets];
-        const auto column_in_part = data_part.tryGetColumn(name_in_part);
+        /// A column of the table that has the name of a subcolumn of another column (`a.size0` next to an `Array`
+        /// column `a`) is filled from its default in a part that does not hold it, see `tryGetColumnForTable`.
+        /// The old name of a pending `RENAME COLUMN` was the name of a column, but the current metadata does not
+        /// declare it any more, so it is looked up only among the columns of the part, not among their subcolumns.
+        const auto column_in_part = is_renamed
+            ? data_part.getColumnsDescription().tryGetPhysical(name_in_part)
+            : data_part.tryGetColumnForTable(name_in_part, metadata->getColumns());
         if (!column_in_part || (alter_conversions && alter_conversions->isColumnDropped(name_in_part, share_nested)))
             return true;
 
@@ -6276,7 +6355,7 @@ void ReadFromMergeTree::readDistributedReadTaskBuckets(const BuildQueryPipelineS
     for (size_t lane = 0; lane < num_lanes; ++lane)
     {
         DistributedReadBucket bucket;
-        bucket.marks.deserialize(buf, DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+        bucket.marks.deserialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
         readBinary(bucket.needs_merge, buf);
         if (bucket.needs_merge)
         {
@@ -7857,9 +7936,11 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
     /// Pruning parts decides by itself whether the read is large enough to load statistics.
     /// It prunes the parts whose statistics are in memory regardless, before the primary key is probed below.
     RangesInDataParts parts_with_deferred_statistics;
+    NameSet deferred_statistics_columns;
     res.parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
         res.parts, getStorageMetadata(), query_info, mutations_snapshot, indexes->key_condition,
-        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics);
+        min_marks_per_part_to_load_statistics, getContext(), log, unused_stats, &parts_with_deferred_statistics,
+        &deferred_statistics_columns);
 
     if (!selectivity_estimator_columns || !settings[Setting::use_statistics] || !getStorageMetadata()->hasStatistics())
     {
@@ -7873,8 +7954,10 @@ ReadFromMergeTree::PartsForPrewhere ReadFromMergeTree::getPartsForPrewhere(const
         res.parts, getStorageMetadata(), indexes->key_condition, min_marks_to_load_statistics(res.parts), settings, log);
 
     /// The statistics are loaded for ordering the conditions anyway, so prune the parts whose statistics
-    /// were not loaded above as well. The other parts were already checked and are not checked again.
-    if (res.use_statistics && !parts_with_deferred_statistics.empty())
+    /// were not loaded above as well, if ordering loads every statistic their pruning needs. The others were checked above.
+    if (res.use_statistics && !parts_with_deferred_statistics.empty()
+        && std::ranges::all_of(deferred_statistics_columns, [&](const String & column)
+            { return std::ranges::find(*selectivity_estimator_columns, column) != selectivity_estimator_columns->end(); }))
     {
         const auto kept_parts = MergeTreeDataSelectExecutor::filterPartsByStatistics(
             parts_with_deferred_statistics, getStorageMetadata(), query_info, mutations_snapshot, /*key_condition=*/nullptr,
@@ -7908,6 +7991,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
     if (parts.size() == parts_before_pruning)
         return data.getColumnSizes(columns, calculate_subcolumn_sizes);
 
+    const auto & table_columns = getStorageMetadata()->getColumns();
     IStorage::ColumnSizeByName result;
     if (calculate_subcolumn_sizes)
     {
@@ -7916,7 +8000,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         for (const auto & part : parts)
             data_parts.push_back(part.data_part);
         MergeTreeData::addColumnSizesOfParts(
-            data_parts, columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
+            data_parts, columns, table_columns, /* with_columns = */ true, getContext()->getSettingsRef()[Setting::max_threads], result);
     }
     else
     {
@@ -7924,7 +8008,7 @@ IStorage::ColumnSizeByName ReadFromMergeTree::getColumnSizesForPrewhere(
         {
             for (const auto & column_name : columns)
             {
-                if (const auto column = part.data_part->tryGetColumn(column_name))
+                if (const auto column = part.data_part->tryGetColumnForTable(column_name, table_columns))
                     result[column_name].add(part.data_part->getColumnSize(column->getNameInStorage()));
             }
         }
@@ -8592,7 +8676,7 @@ VectorWithMemoryTracking<String> ReadFromMergeTree::serializeDistributedReadBuck
         for (size_t i = start; i < end; ++i)
         {
             const auto & bucket = distributed_read_buckets[i];
-            bucket.marks.serialize(buf, DBMS_PARALLEL_REPLICAS_PROTOCOL_VERSION);
+            bucket.marks.serialize(buf, DBMS_DISTRIBUTED_PLAN_READ_BUCKET_MARKS_VERSION);
             writeBinary(bucket.needs_merge, buf);
             if (bucket.needs_merge)
             {

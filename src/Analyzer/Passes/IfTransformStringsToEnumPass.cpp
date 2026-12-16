@@ -4,6 +4,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/InDepthQueryTreeVisitor.h>
 #include <Analyzer/Utils.h>
+#include <Common/assert_cast.h>
 #include <Core/Settings.h>
 
 #include <DataTypes/DataTypeArray.h>
@@ -164,15 +165,14 @@ public:
             if (!isArray(literal_to->getResultType()) || !isString(literal_default->getResultType()))
                 return;
 
+            /// The Enum names are the `Field` values, which keep the zero padding of `FixedString`, and a `Nullable`
+            /// element makes the result `Nullable(String)`, which the `toString` of the Enum does not keep.
+            if (!isString(assert_cast<const DataTypeArray &>(*literal_to->getResultType()).getNestedType()))
+                return;
+
             auto array_to = literal_to->getValue().safeGet<Array>();
 
             if (array_to.empty())
-                return;
-
-            if (!std::all_of(
-                    array_to.begin(),
-                    array_to.end(),
-                    [](const auto & field) { return field.getType() == Field::Types::Which::String; }))
                 return;
 
             /// collect possible string values
@@ -182,6 +182,10 @@ public:
                 string_values.insert(value.safeGet<std::string>());
 
             string_values.insert(literal_default->getValue().safeGet<std::string>());
+
+            /// `getEnumType` builds at most an `Enum16`, which holds 65536 distinct values.
+            if (string_values.size() > 65536)
+                return;
 
             changeTransformArguments(*function_modified_transform_node, string_values, context);
             wrapIntoToString(*function_node, std::move(modified_transform_node), context);

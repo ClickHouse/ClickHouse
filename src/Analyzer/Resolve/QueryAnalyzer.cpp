@@ -111,6 +111,7 @@ namespace Setting
     extern const SettingsBool analyzer_compatibility_prefer_alias_over_subcolumn;
     extern const SettingsBool analyzer_compatibility_allow_cte_redefinition;
     extern const SettingsBool enable_streaming_queries;
+    extern const SettingsBool group_by_unwrap_nested_tuples;
     extern const SettingsBool analyzer_compatibility_join_using_top_level_identifier;
     extern const SettingsBool analyzer_compatibility_multiple_joins_qualify_column_names;
     extern const SettingsBool analyzer_inline_views;
@@ -1284,7 +1285,7 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
     return false;
 }
 
-[[maybe_unused]] static void validateWatermarkSettings(
+static void validateWatermarkSettings(
     const WatermarkSettings & watermark,
     const StorageSnapshotPtr & storage_snapshot,
     IdentifierResolveScope & scope)
@@ -1330,7 +1331,7 @@ static bool hasTableExpressionNode(const QueryTreeNodePtr & node)
             "WATERMARK expression is computed for each row, so it cannot contain aggregate functions, window functions or arrayJoin");
 }
 
-[[maybe_unused]] static void validateWindowSettings(
+static void validateWindowSettings(
     const StreamSettings & stream_settings,
     const StorageSnapshotPtr & storage_snapshot)
 {
@@ -1405,39 +1406,54 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
     }
 }
 
-std::pair<bool, UInt64> QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into)
+QueryAnalyzer::MaxOrdinaryExpressionsResult QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(QueryTreeNodePtr & node, QueryTreeNodes & into)
 {
     checkStackSize();
 
-    if (node->as<ColumnNode>())
+    if (const auto * column_node = node->as<ColumnNode>())
     {
+        /// A lambda parameter is not a valid GROUP BY key: report its binding lambda instead.
+        if (auto column_source = column_node->getColumnSourceOrNull();
+            column_source && column_source->getNodeType() == QueryTreeNodeType::LAMBDA_ARGS)
+            return {false, {column_source.get()}, 0};
+
         into.push_back(node);
-        return {false, 1};
+        return {false, {}, 1};
+    }
+
+    /// A lambda is never a key itself: keys come from its body, where its own parameters are bound.
+    if (auto * lambda_node = node->as<LambdaNode>())
+    {
+        auto body_result = recursivelyCollectMaxOrdinaryExpressions(lambda_node->getExpression(), into);
+        body_result.referenced_lambda_arguments.erase(&lambda_node->getArguments());
+        return body_result;
     }
 
     auto * function = node->as<FunctionNode>();
 
     if (!function)
-        return {false, 0};
+        return {false, {}, 0};
 
     // We don't need to have GROUPING under GROUP BY ALL, so we treat GROUPING
     // as an aggregate function for GROUP BY ALL expansion
     if (function->isAggregationCall() || function->isWindowCall() || Poco::icompare(function->getFunctionName(), "grouping") == 0)
-        return {true, 0};
+        return {true, {}, 0};
 
     UInt64 pushed_children = 0;
     bool has_aggregate = false;
+    std::unordered_set<const IQueryTreeNode *> referenced_lambda_arguments;
 
     for (auto & child : function->getArguments().getNodes())
     {
-        auto [child_has_aggregate, child_pushed_children] = recursivelyCollectMaxOrdinaryExpressions(child, into);
-        has_aggregate |= child_has_aggregate;
-        pushed_children += child_pushed_children;
+        auto child_result = recursivelyCollectMaxOrdinaryExpressions(child, into);
+        has_aggregate |= child_result.has_aggregate;
+        pushed_children += child_result.pushed_children;
+        referenced_lambda_arguments.merge(child_result.referenced_lambda_arguments);
     }
 
-    /// The current function is not aggregate function and there is no aggregate function in its arguments,
-    /// so use the current function to replace its arguments
-    if (!has_aggregate)
+    /// Without aggregates or unbound lambda parameters below it, the current function replaces its
+    /// arguments as a single key.
+    if (!has_aggregate && referenced_lambda_arguments.empty())
     {
         for (UInt64 i = 0; i < pushed_children; i++)
             into.pop_back();
@@ -1446,7 +1462,7 @@ std::pair<bool, UInt64> QueryAnalyzer::recursivelyCollectMaxOrdinaryExpressions(
         pushed_children = 1;
     }
 
-    return {has_aggregate, pushed_children};
+    return {has_aggregate, std::move(referenced_lambda_arguments), pushed_children};
 }
 
 /** Expand GROUP BY ALL by extracting all the SELECT-ed expressions that are not aggregate functions.
@@ -5416,25 +5432,45 @@ void QueryAnalyzer::validateSortingKeyType(const DataTypePtr & sorting_key_type,
 namespace
 {
 
-void expandTuplesInList(QueryTreeNodes & key_list)
+void expandTupleKey(const QueryTreeNodePtr & key, bool unwrap_nested, QueryTreeNodes & expanded_keys)
+{
+    const auto * function = key->as<FunctionNode>();
+    /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
+    if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
+        function = constant->getSourceExpression()->as<FunctionNode>();
+
+    if (function == nullptr || function->getFunctionName() != "tuple")
+    {
+        expanded_keys.push_back(key);
+        return;
+    }
+
+    /// The element of a one-element tuple stays one key, so wrapping a key in `tuple(...)` keeps it whole.
+    const auto & arguments = function->getArguments().getNodes();
+    if (!unwrap_nested || arguments.size() == 1)
+    {
+        expanded_keys.insert(expanded_keys.end(), arguments.begin(), arguments.end());
+        return;
+    }
+
+    for (const auto & argument : arguments)
+        expandTupleKey(argument, unwrap_nested, expanded_keys);
+}
+
+void expandTuplesInList(QueryTreeNodes & key_list, bool unwrap_nested)
 {
     QueryTreeNodes expanded_keys;
     expanded_keys.reserve(key_list.size());
-    for (auto const & key : key_list)
-    {
-        const auto * function = key->as<FunctionNode>();
-        /// a `tuple` that the query does not write is folded into a constant when its arguments are constants
-        if (const auto * constant = key->as<ConstantNode>(); constant && constant->hasSourceExpression() && !constant->getSourceExpression()->hasOriginalAST())
-            function = constant->getSourceExpression()->as<FunctionNode>();
-
-        if (function != nullptr && function->getFunctionName() == "tuple")
-        {
-            std::copy(function->getArguments().begin(), function->getArguments().end(), std::back_inserter(expanded_keys));
-        }
-        else
-            expanded_keys.push_back(key);
-    }
+    for (const auto & key : key_list)
+        expandTupleKey(key, unwrap_nested, expanded_keys);
     key_list = std::move(expanded_keys);
+}
+
+/// With `ROLLUP`, `CUBE` and `GROUPING SETS` a nested tuple stays one key, because there the keys define the subtotals.
+bool unwrapNestedTupleKeys(const QueryNode & query_node, const ContextPtr & context)
+{
+    return context->getSettingsRef()[Setting::group_by_unwrap_nested_tuples] && !query_node.isGroupByWithRollup()
+        && !query_node.isGroupByWithCube() && !query_node.isGroupByWithGroupingSets();
 }
 
 bool nodeSupportsConvertToNullable(const QueryTreeNodePtr & node)
@@ -5970,6 +6006,7 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
 void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types)
 {
     QueryTreeNodes nullable_group_by_keys;
+    const bool unwrap_nested = unwrapNestedTupleKeys(query_node_typed, scope.context);
 
     if (query_node_typed.isGroupByWithGroupingSets())
     {
@@ -5982,7 +6019,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
             // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
             // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
             auto & group_by_list = grouping_sets_keys_list_node->as<ListNode &>().getNodes();
-            expandTuplesInList(group_by_list);
+            expandTuplesInList(group_by_list, unwrap_nested);
         }
 
         for (const auto & grouping_set : query_node_typed.getGroupBy().getNodes())
@@ -6007,7 +6044,7 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
         // Remove redundant calls to `tuple` function. It simplifies checking if expression is an aggregation key.
         // It's required to support queries like: SELECT number FROM numbers(3) GROUP BY (number, number % 2)
         auto & group_by_list = query_node_typed.getGroupBy().getNodes();
-        expandTuplesInList(group_by_list);
+        expandTuplesInList(group_by_list, unwrap_nested);
 
         for (const auto & group_by_elem : query_node_typed.getGroupBy().getNodes())
         {
@@ -7995,11 +8032,9 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     /// Get the view's inner query AST.
     const auto & storage_snapshot = table_node->getStorageSnapshot();
 
-    /// Inlining would make a sealed view transparent to all optimizations.
-    if (view->isSealed(*storage_snapshot->metadata, scope.context))
-        return;
-
     /// An inlined `DEFINER` / `NONE` body could be shipped to parallel replicas, and its own query context would have no owner.
+    /// Inlining would also make a sealed view transparent to all optimizations, and only such views can be sealed
+    /// (see `StorageView::isSealed`).
     const auto & view_metadata = *storage_snapshot->metadata;
     if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
         return;
@@ -9148,7 +9183,7 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     /// `GROUP BY` rejects, would be silently accepted. See https://github.com/ClickHouse/ClickHouse/issues/83433.
     if (was_group_by_all)
     {
-        expandTuplesInList(query_node_typed.getGroupBy().getNodes());
+        expandTuplesInList(query_node_typed.getGroupBy().getNodes(), unwrapNestedTupleKeys(query_node_typed, scope.context));
 
         /// Only the acceptance check is optional; the tuple expansion above is not.
         if (scope.context->getSettingsRef()[Setting::validate_group_by_all_key_types])

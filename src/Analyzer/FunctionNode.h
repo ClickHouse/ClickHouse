@@ -233,7 +233,6 @@ public:
       */
     void resolveAsWindowFunction(GeneralWindowFunctionPtr window_function_value);
 
-    [[nodiscard]] QueryTreeNodeType getNodeType() const override { return QueryTreeNodeType::FUNCTION; }
 
     [[nodiscard]] DataTypePtr getResultType() const override
     {

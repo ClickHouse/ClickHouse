@@ -28,7 +28,7 @@ JoinNode::JoinNode(QueryTreeNodePtr left_table_expression_,
     JoinStrictness strictness_,
     JoinKind kind_,
     bool is_using_join_expression_)
-    : ITableExpressionNode(children_size)
+    : ITableExpressionNode(QueryTreeNodeType::JOIN, children_size)
     , locality(locality_)
     , strictness(strictness_)
     , kind(kind_)
@@ -237,13 +237,13 @@ void JoinNode::crossToInner(const QueryTreeNodePtr & join_expression_)
 
 
 CrossJoinNode::CrossJoinNode(QueryTreeNodePtr table_expression)
-    : ITableExpressionNode(1)
+    : ITableExpressionNode(QueryTreeNodeType::CROSS_JOIN, 1)
 {
     children = {std::move(table_expression)};
 }
 
 CrossJoinNode::CrossJoinNode(QueryTreeNodes table_expressions, JoinTypes join_types_)
-    : ITableExpressionNode(table_expressions.size())
+    : ITableExpressionNode(QueryTreeNodeType::CROSS_JOIN, table_expressions.size())
     , join_types(std::move(join_types_))
 {
     children = std::move(table_expressions);
