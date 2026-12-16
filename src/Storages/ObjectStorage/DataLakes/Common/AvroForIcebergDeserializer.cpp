@@ -69,7 +69,7 @@ template <typename ValueColumn>
 struct FieldIdMapColumn
 {
     const ColumnArray * array;
-    const ColumnInt32::Container * keys;
+    const ColumnInt32 * keys;
     const ValueColumn * values;
 };
 
@@ -86,7 +86,7 @@ std::optional<FieldIdMapColumn<ValueColumn>> tryGetFieldIdMapColumn(const IColum
     const auto * values = typeid_cast<const ValueColumn *>(&key_value->getColumn(1));
     if (!keys || !values)
         return std::nullopt;
-    return FieldIdMapColumn<ValueColumn>{array, &keys->getData(), values};
+    return FieldIdMapColumn<ValueColumn>{array, keys, values};
 }
 
 }
@@ -311,7 +311,7 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
             const size_t end = begin + map->array->getSize(row_index);
             const auto & counts = map->values->getData();
             for (size_t i = begin; i < end; ++i)
-                columns_infos[(*map->keys)[i]].*count_of_column = counts[i];
+                columns_infos[map->keys->getElement(i)].*count_of_column = counts[i];
             continue;
         }
 
@@ -343,7 +343,7 @@ ParsedManifestFileEntryPtr AvroForIcebergDeserializer::createParsedManifestFileE
             const size_t end = begin + map->array->getSize(row_index);
             for (size_t i = begin; i < end; ++i)
             {
-                auto & bounds = value_for_bounds[(*map->keys)[i]];
+                auto & bounds = value_for_bounds[map->keys->getElement(i)];
                 (is_lower_bound ? bounds.first : bounds.second) = Field(map->values->getDataAt(i));
             }
             continue;
