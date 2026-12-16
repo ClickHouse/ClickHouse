@@ -4,6 +4,7 @@
 #include <AggregateFunctions/Combinators/IAggregateFunctionCombinator.h>
 
 #include <algorithm>
+#include <boost/algorithm/string/trim.hpp>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -30,7 +31,9 @@
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/MaterializedCTE.h>
+#include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
 #include <Storages/IStorage.h>
@@ -196,11 +199,38 @@ bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const Conte
     const auto & table_function_factory = TableFunctionFactory::instance();
     const auto & aggregate_function_factory = AggregateFunctionFactory::instance();
     const auto & combinator_factory = AggregateFunctionCombinatorFactory::instance();
+    /// Whether an aggregate function is deterministic depends on its parameters (`groupArraySample` is
+    /// deterministic only with an explicit seed), which cannot be resolved from the AST, so it is assumed not to be.
+    auto is_non_deterministic_aggregate_function_name = [&](String name)
+    {
+        while (auto combinator = combinator_factory.tryFindSuffix(name))
+            name.resize(name.size() - combinator->getName().size());
+        return name == "groupArraySample";
+    };
+
     auto is_non_deterministic_ast = [&](const IAST & ast)
     {
         const auto * function = ast.as<ASTFunction>();
         if (!function)
             return false;
+
+        /// `arrayReduce('groupArraySample(10)', ...)` names an aggregate function in its first argument: only the built
+        /// function knows it, its overload resolver reports it to be deterministic. If the name is not a literal string,
+        /// the function is assumed to be non-deterministic.
+        const String canonical_name = function_factory.getCanonicalNameIfAny(function->name);
+        if (canonical_name == "arrayReduce" || canonical_name == "arrayReduceInRanges" || canonical_name == "initializeAggregation")
+        {
+            const auto * arguments = function->arguments ? function->arguments->as<ASTExpressionList>() : nullptr;
+            const auto * name_literal = arguments && !arguments->children.empty() ? arguments->children.front()->as<ASTLiteral>() : nullptr;
+            if (!name_literal || name_literal->value.getType() != Field::Types::String)
+                return true;
+
+            String aggregate_function_name = name_literal->value.safeGet<String>();
+            if (auto parameters_pos = aggregate_function_name.find('('); parameters_pos != String::npos)
+                aggregate_function_name.resize(parameters_pos);
+            boost::algorithm::trim(aggregate_function_name);
+            return is_non_deterministic_aggregate_function_name(aggregate_function_name);
+        }
 
         if (auto resolver = function_factory.tryGet(function->name, context))
             return !resolver->isDeterministicInScopeOfQuery();
@@ -208,15 +238,8 @@ bool hasNonDeterministicFunctions(const QueryTreeNodePtr & subquery, const Conte
         if (auto table_function = table_function_factory.tryGet(function->name, context))
             return !table_function->isDeterministicInScopeOfQuery();
 
-        /// Whether an aggregate function is deterministic depends on its parameters (`groupArraySample` is
-        /// deterministic only with an explicit seed), which cannot be resolved from the AST, so it is assumed not to be.
         if (aggregate_function_factory.isAggregateFunctionName(function->name))
-        {
-            String nested_name = function->name;
-            while (auto combinator = combinator_factory.tryFindSuffix(nested_name))
-                nested_name.resize(nested_name.size() - combinator->getName().size());
-            return nested_name == "groupArraySample";
-        }
+            return is_non_deterministic_aggregate_function_name(function->name);
 
         return false;
     };
