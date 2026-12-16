@@ -242,14 +242,15 @@ class ElOraculoDeTablas:
     # is built by the merges, which fail on every retry when its expression divides by a value of the part,
     # e.g. `modulo(365, c1)` over a row with `c1 = 0`, and `TABLE_SIZE_LIMIT_EXCEEDED`: while a table is over a
     # `max_table_size_*` limit, it refuses every merge or mutation whose new part is larger than the parts it replaces.
-    # A function in such an expression fails the same way on a value of the part: `ARGUMENT_OUT_OF_BOUND` (`range`),
-    # `TOO_LARGE_ARRAY_SIZE` (`arrayResize`), `TOO_LARGE_STRING_SIZE` (`repeat`, `MODIFY COLUMN` to a shorter `FixedString`),
-    # `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`), `CANNOT_COMPILE_REGEXP` (a non-constant pattern),
+    # A function in such an expression fails the same way on a value of the part: `CANNOT_COMPILE_REGEXP` (a non-constant pattern),
     # `UNKNOWN_ELEMENT_OF_ENUM` (`MODIFY COLUMN` to an `Enum` without the value) and `throwIf`
-    DATA_CONVERSION_ERRORS = "(6, 25, 26, 27, 38, 41, 69, 70, 72, 128, 130, 131, 153, 190, 321, 349, 376, 386, 395, 407, 427, 441, 467, 675, 676, 691, 1016)"
-    # `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over '') and `INCORRECT_DATA` (to `JSON`, `base64Decode`)
-    # are data errors only when a function throws them: reading a truncated or corrupted part throws them too
-    DATA_FUNCTION_ERRORS = "(32, 117)"
+    DATA_CONVERSION_ERRORS = "(6, 25, 26, 27, 38, 41, 70, 72, 130, 153, 321, 349, 376, 386, 395, 407, 427, 441, 467, 675, 676, 691, 1016)"
+    # Data errors only when a function throws them, because reading a truncated or corrupted part throws them too:
+    # `ATTEMPT_TO_READ_AFTER_EOF` (`MODIFY COLUMN` from `String` to a number over ''), `ARGUMENT_OUT_OF_BOUND` (`range`, a seek),
+    # `INCORRECT_DATA` (to `JSON`, `base64Decode`), `TOO_LARGE_ARRAY_SIZE` (`arrayResize`, array offsets),
+    # `TOO_LARGE_STRING_SIZE` (`repeat`, `MODIFY COLUMN` to a shorter `FixedString`, string sizes)
+    # and `SIZES_OF_ARRAYS_DONT_MATCH` (`arrayMap`, `arrayZip`, `Nested` offsets)
+    DATA_FUNCTION_ERRORS = "(32, 69, 117, 128, 131, 190)"
     # The same errors in a replicated mutation or merge, which records them in its queue entry too. The code is only in the text.
     # `FAULT_INJECTED` (710) comes from the fail points BuzzHouse enables, and `MEMORY_LIMIT_EXCEEDED` (241) with
     # `fault injected` from `memory_tracker_fault_probability`, which the task retries
