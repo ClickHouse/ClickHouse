@@ -1,4 +1,4 @@
--- Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas
+-- Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas, no-ordinary-database
 -- A query plan cache hit must be limited by the `max_threads` of the current query. The cap stored
 -- with the plan is replaced, not cleared: a plan without a cap is not limited at all, and a
 -- `UNION ALL` of two one-stream reads would then run on two threads with `max_threads = 1`.

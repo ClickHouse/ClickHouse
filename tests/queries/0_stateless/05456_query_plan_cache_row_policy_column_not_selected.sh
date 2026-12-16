@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas
+# Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas, no-ordinary-database
 # Regression test for row policies over columns the query does not select, in a cacheable plan:
 # 1. The policy pushed into the read of a `MergeTree` table consumes the column only the policy reads,
 #    while the read placeholder of the cached plan still lists it, so materializing the plan failed with

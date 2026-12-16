@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas
+# Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas, no-ordinary-database
 # The query plan cache is a single, server-wide cache that this test inspects via the global
 # `SYSTEM DROP QUERY PLAN CACHE` and exact `QueryPlanCacheHits` counts (no-parallel). Whether a
 # second run hits depends on the exact logical plan, which random settings perturb. The cache only

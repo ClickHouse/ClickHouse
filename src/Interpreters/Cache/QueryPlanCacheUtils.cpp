@@ -60,6 +60,7 @@
 #include <Storages/StorageProxy.h>
 #include <Storages/StorageView.h>
 #include <TableFunctions/TableFunctionFactory.h>
+#include <WindowFunctions/WindowFunctionFactory.h>
 
 #include <base/scope_guard.h>
 
@@ -747,6 +748,11 @@ bool isFunctionUnsafeForPlanCache(const ASTFunction & function, const ContextPtr
         return true;
 
     if (AggregateFunctionFactory::instance().isAggregateFunctionName(function.name))
+        return false;
+
+    /// Window functions that are not aggregate functions (`row_number`, `lagInFrame`, ...) are
+    /// computed by `WindowStep` at execution time; nothing about them is frozen into the plan.
+    if (WindowFunctionFactory::instance().isWindowFunctionName(function.name))
         return false;
 
     /// Names that the analyzer resolves itself, without any factory.

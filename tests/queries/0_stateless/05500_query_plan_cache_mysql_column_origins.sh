@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas
+# Tags: no-fasttest, no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas, no-ordinary-database
 # Tag no-fasttest: requires mysql client
 # The column definitions sent over the MySQL protocol report the table column each result column
 # comes from. A query executed through the query plan cache must report the same origins as with

@@ -62,7 +62,7 @@ $CLICKHOUSE_CLIENT --query "
 "
 $CLICKHOUSE_CLIENT --query "SYSTEM DROP QUERY PLAN CACHE"
 echo "-- boundary <= 3 (rows 1,2,3): $(run_user "$QUERY")"
-run_user "$QUERY" > /dev/null
+run_user "$QUERY" > /dev/null || exit 1
 echo "-- hits after a repeat (must be 0, not cached): $(hits_of_last_run 'SELECT sum(x) FROM')"
 
 echo "-- 2. redefining the UDF changes the enforced boundary without a stale cache hit"
@@ -77,7 +77,7 @@ $CLICKHOUSE_CLIENT --query "
 "
 $CLICKHOUSE_CLIENT --query "SYSTEM DROP QUERY PLAN CACHE"
 echo "-- boundary = 2 (rows 1,2): $(run_user "$QUERY")"
-run_user "$QUERY" > /dev/null
+run_user "$QUERY" > /dev/null || exit 1
 echo "-- hits after a repeat (must be 0, not cached): $(hits_of_last_run 'SELECT sum(x) FROM')"
 # Correctness: moving the boundary must take effect immediately - there is no stale cached plan.
 $CLICKHOUSE_CLIENT --query "INSERT INTO ${CLICKHOUSE_DATABASE}.policy_limits_udf VALUES (4)"

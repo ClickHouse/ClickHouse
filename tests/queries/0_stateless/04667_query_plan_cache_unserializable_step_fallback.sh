@@ -62,7 +62,7 @@ echo "-- result: $(run "$JOIN_QUERY" | tr '\t' ' ')"
 # Three rows of `t_left` looked up in `t_join` by key. Executing the cacheable logical plan instead
 # would read all 100000 rows of `t_join`, because a key-value lookup join is not used there.
 echo "-- hits and read_rows (must be 0 3 - not cached, and the direct lookup is used): $(stats_of_last_run 'SELECT k, v FROM')"
-run "$JOIN_QUERY" > /dev/null
+run "$JOIN_QUERY" > /dev/null || exit 1
 echo "-- hits and read_rows of a second run (must be 0 3 - still not cached): $(stats_of_last_run 'SELECT k, v FROM')"
 
 echo "-- 2. the same query with the plan cache disabled behaves identically"
@@ -72,8 +72,8 @@ echo "-- hits and read_rows: $(stats_of_last_run 'SELECT k, v FROM')"
 echo "-- 3. once the plan can be serialized again, the same query is cached"
 $CLICKHOUSE_CLIENT --query "SYSTEM DISABLE FAILPOINT query_plan_cache_serialization_not_implemented"
 $CLICKHOUSE_CLIENT --query "SYSTEM DROP QUERY PLAN CACHE"
-run "$JOIN_QUERY" > /dev/null
-run "$JOIN_QUERY" > /dev/null
+run "$JOIN_QUERY" > /dev/null || exit 1
+run "$JOIN_QUERY" > /dev/null || exit 1
 echo "-- hits and read_rows of the second run (must be 1 100003, cached and executed from the plan): $(stats_of_last_run 'SELECT k, v FROM')"
 
 $CLICKHOUSE_CLIENT --query "

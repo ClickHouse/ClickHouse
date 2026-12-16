@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas
+# Tags: no-parallel, no-random-settings, no-random-merge-tree-settings, no-old-analyzer, no-parallel-replicas, no-ordinary-database
 # Regression: the plan cache must not store plans whose filters are invisible to its eligibility checks
 # and dependency tracking:
 #   - a row policy calling a non-deterministic function (e.g. `today`) is planned into the cached

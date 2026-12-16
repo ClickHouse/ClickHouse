@@ -2099,7 +2099,8 @@ static std::unique_ptr<IInterpreter> tryInterpretWithQueryPlanCache(
     if (!query_plan_cache->set(*key, std::move(entry), settings[Setting::query_plan_cache_size_in_bytes_quota]))
     {
         /// The entry was not admitted: the user's `query_plan_cache_size_in_bytes_quota` has no
-        /// room for it, or it is larger than the whole cache. These states persist across
+        /// room for it, it is larger than the whole cache, or the cache evicted it at once because
+        /// protected entries fill most of it. These states persist across
         /// identical executions, so executing the cacheable logical plan here would make the query
         /// permanently slower (ordinary planner behaviors - trivial count, direct-join lookups -
         /// are switched off in it) with no compensating hit ever. Fall back to the normal

@@ -248,10 +248,6 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
     try
     {
         Base::set(key, entry_ptr);
-        /// A synchronous eviction inside `Base::set` (the cache was full of protected entries) is
-        /// still an admission: it is transient cache pressure, not a state that makes this query
-        /// permanently non-storable, so it does not force the caller off the cacheable-plan path.
-        return true;
     }
     catch (...)
     {
@@ -270,6 +266,17 @@ bool QueryPlanCache::set(const QueryPlanCacheKey & key, QueryPlanCacheEntry entr
         }
         throw;
     }
+
+    /// `Base::set` may evict the entry it has just installed: `SLRUCachePolicy` puts a new entry
+    /// into the probationary queue, and `removeOverflow` evicts it at once when the protected queue
+    /// holds most of the cache. That eviction runs `onEntryRemoval`, which erases the weight record
+    /// of the key. Such a state can persist across identical executions (the protected entries stay
+    /// protected while they are hit), so report the entry as not admitted: the caller then falls back
+    /// to normal planning instead of executing the cacheable logical plan with no possible hit.
+    /// `admission_mutex` keeps other `set` calls out, so the record can only be ours or gone.
+    std::lock_guard lock(per_user_mutex);
+    const auto it = entry_weights.find(key);
+    return it != entry_weights.end() && it->second.entry == entry_ptr.get();
 }
 
 void QueryPlanCache::remove(const QueryPlanCacheKey & key, const MappedPtr & entry)
