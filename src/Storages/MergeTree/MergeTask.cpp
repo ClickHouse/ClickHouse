@@ -353,15 +353,15 @@ static bool storesNestedMemberAsNonArray(
             continue;
 
         String name_in_part = conversions.isColumnRenamed(column.name) ? conversions.getColumnOldName(column.name) : column.name;
-        if (conversions.isColumnDropped(name_in_part, /*share_nested_offsets=*/ true))
-            continue;
 
-        auto column_in_part = columns_in_part.tryGetPhysical(name_in_part);
+        /// What a pending `DROP COLUMN` or `CLEAR COLUMN` drops is not read from the part.
+        const bool dropped = conversions.isColumnDropped(name_in_part, /*share_nested_offsets=*/ true);
+        auto column_in_part = dropped ? std::nullopt : columns_in_part.tryGetPhysical(name_in_part);
         if (column_in_part && !isArray(column_in_part->type))
             return true;
 
-        /// The part may omit the column and fill it from a frozen default of another type, which is converted on read
-        /// as a stored column of that type is.
+        /// The part may omit the column, or a pending command may drop it, and fill it from a frozen default of another
+        /// type (a freeze after a pending clear applies too), which is converted on read as a stored column of that type is.
         if (!column_in_part)
         {
             auto frozen = tryGetFrozenColumnDefault(
@@ -369,6 +369,9 @@ static bool storesNestedMemberAsNonArray(
             if (frozen && !isArray(DataTypeFactory::instance().get(frozen->type_name)))
                 return true;
         }
+
+        if (dropped)
+            continue;
 
         for (const auto & patch : patches)
         {
