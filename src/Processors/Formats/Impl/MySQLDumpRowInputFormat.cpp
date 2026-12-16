@@ -557,7 +557,6 @@ static void readQuotedBytes(ReadBuffer & in, PaddedPODArray<UInt8> & bytes, bool
             throw Exception(ErrorCodes::INCORRECT_DATA, "A BIT value has more than {} bytes", sizeof(UInt64));
     };
 
-    /// Whether the last byte read is the first byte of a two-byte character in `charset`.
     bool after_lead_byte = false;
     assertChar('\'', in);
     while (!in.eof())
