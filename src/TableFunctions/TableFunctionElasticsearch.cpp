@@ -278,10 +278,10 @@ SELECT * FROM elasticsearch(my_elasticsearch, index = 'logs');
 
 - The function is read-only; `INSERT` is not supported.
 - Only the `query` argument is sent to Elasticsearch. Aggregations, sorting, `size`, highlighting and other parts of a search body are not available; use SQL instead.
-- Documents are read in index order, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
+- Documents are returned in the order in which Elasticsearch stores them, not by relevance, and there is no `_score`. For example, `query('{"match": ...}')` with `LIMIT 10` returns some 10 matching documents, not the 10 best ones.
 - The `JSON` column holds the `_source` of each document. Values that exist only in the index are not available: multi-fields such as `title.keyword`, `copy_to` fields, runtime fields and stored fields.
 - `WHERE` is applied in ClickHouse to the downloaded documents and compares the stored values. To filter on the Elasticsearch side, and for full-text search, use `query`.
-- A `knn` query without `k` returns as many nearest neighbors as `page_size` (10000 by default), because Elasticsearch uses the page size as `k`. Set `k` in the query to get the number of neighbors you need.
+- A `knn` query returns up to `k` nearest neighbors from each shard, so an index with several shards returns more than `k` documents. Without `k`, Elasticsearch uses `page_size` as `k`.
 - Use absolute dates in `query`. Relative dates such as `now-1h` are evaluated again for each page, so documents near the boundary can be skipped.
 - Requires Elasticsearch 7.12 or later. OpenSearch is not supported.
 
@@ -318,7 +318,7 @@ INSERT INTO target SELECT document
 FROM elasticsearch('https://localhost:9200', 'logs', query('{"range": {"@timestamp": {"gte": "2026-01-01", "lt": "2026-02-01"}}}'));
 ```
 
-Choose a field that follows the order in which the documents are stored, usually the ingestion or event time. If the index has `index.sort`, use its first sort field. With another field, the copy can be slower than with one query.
+Choose the field the index is sorted by (`index.sort`), or the ingestion or event time if the index has no `index.sort`. With another field, the copy can be slower than with one query.
 
 ## Related {#related}
 
