@@ -463,7 +463,7 @@ void MergeTreeReaderTextIndex::prefetchPostings(size_t from_row)
         if (cache_kind && postings_cache && postings_cache->contains(TextIndexPostingsCache::hash(index_id, offset, static_cast<UInt8>(*cache_kind))))
             return true;
 
-        auto slot = budget->tryAcquire();
+        auto slot = budget->tryAcquire(/*share=*/ 1);
         if (!slot)
             return false;
 
@@ -1081,6 +1081,7 @@ TextIndexPhraseStream & MergeTreeReaderTextIndex::getPhraseStream(size_t column_
             .max_parallel_reads = settings.text_index_max_parallel_token_reads,
             .prefetch_budget = getPrefetchBudget(),
             .priority = settings.read_settings.priority,
+            .min_bytes_for_seek = getIndexMinBytesForSeek(settings, *data_part_info_for_read->getDataPartStorage()),
         };
         stream = TextIndexPhraseStream::create(*search_queries[column_idx], sources);
     }

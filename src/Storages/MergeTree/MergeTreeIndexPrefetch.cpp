@@ -73,18 +73,25 @@ bool canPrefetchIndex(const IndexPrefetchBudget * budget, const MergeTreeReaderS
     return read_settings.local_fs_settings.prefetch;
 }
 
+size_t getIndexMinBytesForSeek(const MergeTreeReaderSettings & settings, const IDataPartStorage & part_storage)
+{
+    return part_storage.isStoredOnRemoteDisk() ? settings.read_settings.remote_fs_settings.min_bytes_for_seek : 0;
+}
+
 IndexStreamsWindow::IndexStreamsWindow(
     StreamFactory make_stream_,
     size_t window_,
     IndexPrefetchBudget * budget_,
     ProfileEvents::Event prefetch_event_,
     Priority priority_,
+    size_t min_bytes_for_seek_,
     MergeTreeReaderStream * first_stream)
     : make_stream(std::move(make_stream_))
     , window(budget_ && window_ > 1 ? window_ : 1)
     , budget(window > 1 ? budget_ : nullptr)
     , prefetch_event(prefetch_event_)
     , priority(priority_)
+    , min_bytes_for_seek(min_bytes_for_seek_)
 {
     /// No reallocation, so the indexes and the streams stay valid.
     streams.reserve(window);
@@ -141,13 +148,23 @@ std::optional<size_t> IndexStreamsWindow::findStream(const std::function<bool(UI
 }
 
 void IndexStreamsWindow::startPrefetches(
-    const std::vector<UInt64> & offsets, const std::function<bool(UInt64)> & is_wanted, std::optional<size_t> excluded, size_t share)
+    const std::vector<UInt64> & offsets,
+    const std::function<bool(UInt64)> & is_wanted,
+    std::optional<size_t> excluded,
+    size_t share,
+    std::optional<UInt64> previous)
 {
     if (!budget)
         return;
 
     for (UInt64 offset : offsets)
     {
+        /// `get` hands out the stream of the previous offset for this one: it continues its request, a prefetch would open one more.
+        const bool reached_by_reading_on = previous && *previous < offset && offset - *previous < min_bytes_for_seek;
+        previous = offset;
+        if (reached_by_reading_on)
+            continue;
+
         if (std::ranges::any_of(streams, [&](const auto & stream) { return stream.offset == offset; }))
             continue;
 
@@ -170,7 +187,7 @@ void IndexStreamsWindow::startPrefetches(
 
 void IndexStreamsWindow::prefetch(const std::vector<UInt64> & offsets, size_t share)
 {
-    startPrefetches(offsets, /*is_wanted=*/ {}, /*excluded=*/ std::nullopt, share);
+    startPrefetches(offsets, /*is_wanted=*/ {}, /*excluded=*/ std::nullopt, share, /*previous=*/ std::nullopt);
 }
 
 MergeTreeReaderStream & IndexStreamsWindow::get(UInt64 offset, const std::vector<UInt64> & upcoming)
@@ -197,7 +214,7 @@ MergeTreeReaderStream & IndexStreamsWindow::get(UInt64 offset, const std::vector
     entry.stream->seekToMark(MarkInCompressedFile{offset, 0});
     last_used = index;
 
-    startPrefetches(upcoming, is_wanted, index, /*share=*/ 1);
+    startPrefetches(upcoming, is_wanted, index, /*share=*/ 1, /*previous=*/ offset);
     return *entry.stream;
 }
 

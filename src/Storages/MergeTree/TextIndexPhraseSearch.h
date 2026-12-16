@@ -124,6 +124,8 @@ struct TextIndexPhraseSources
     size_t max_parallel_reads = 1;
     IndexPrefetchBudget * prefetch_budget = nullptr;
     Priority priority = {};
+    /// See `getIndexMinBytesForSeek`.
+    size_t min_bytes_for_seek = 0;
 };
 
 /// The phrase search of one query in one part, kept across windows like the lazy cursors: each window intersects

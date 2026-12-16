@@ -46,7 +46,7 @@ public:
     explicit IndexPrefetchBudget(size_t limit_) : limit(limit_) {}
 
     /// Empty when `limit / share` prefetches are in flight: a share of 2 leaves half of the limit to others.
-    IndexPrefetchSlot tryAcquire(size_t share = 1);
+    IndexPrefetchSlot tryAcquire(size_t share);
 
 private:
     friend class IndexPrefetchSlot;
@@ -65,9 +65,14 @@ constexpr size_t INDEX_LOOK_AHEAD_PREFETCH_SHARE = 2;
 /// as `MergeTreeReaderWide` requires for its columns.
 bool canPrefetchIndex(const IndexPrefetchBudget * budget, const MergeTreeReaderSettings & settings, const IDataPartStorage & part_storage);
 
+/// How far ahead a stream of the part reaches the next item by reading on, without a new request: the
+/// `remote_read_min_bytes_for_seek` of the reads of object storage, 0 on a local disk.
+size_t getIndexMinBytesForSeek(const MergeTreeReaderSettings & settings, const IDataPartStorage & part_storage);
+
 /// Reads the items of one index substream of a part, identified by their offsets in the file, through up to `window`
-/// streams: while one item is read, the next ones are prefetched on the other streams. Without a budget or with a window
-/// of 1 there is one stream and no prefetch. A stream returned by `get` is valid until the next call.
+/// streams: while one item is read, the next ones are prefetched on the other streams. An item that starts less than
+/// `min_bytes_for_seek` after the one before it is not prefetched: the stream of that one reads on to it. Without a budget
+/// or with a window of 1 there is one stream and no prefetch. A stream returned by `get` is valid until the next call.
 class IndexStreamsWindow
 {
 public:
@@ -80,7 +85,8 @@ public:
         IndexPrefetchBudget * budget_,
         ProfileEvents::Event prefetch_event_,
         Priority priority_,
-        MergeTreeReaderStream * first_stream = nullptr);
+        size_t min_bytes_for_seek_,
+        MergeTreeReaderStream * first_stream);
 
     ~IndexStreamsWindow();
 
@@ -89,12 +95,12 @@ public:
     /// Whether `prefetch` would find a stream for one more offset.
     bool hasFreeStream() const;
 
-    /// Starts reads at `offsets`, in this order, on the streams without a read in flight. Offsets in flight are skipped.
-    void prefetch(const std::vector<UInt64> & offsets, size_t share = 1);
+    /// Starts reads at `offsets`, in this order, on the streams without a read in flight. Offsets in flight are skipped,
+    /// as are those that the stream of the offset before reaches by reading on.
+    void prefetch(const std::vector<UInt64> & offsets, size_t share);
 
-    /// The stream positioned at `offset`: the one that prefetched it, else a free one that seeks now. Then starts reads
-    /// at `upcoming`, the next needed offsets; a stream that waits for an offset that is not among them counts as free.
-    MergeTreeReaderStream & get(UInt64 offset, const std::vector<UInt64> & upcoming = {});
+    /// Returns a stream at `offset`, using its prefetch if any, and prefetches `upcoming`, dropping prefetches of other offsets if needed.
+    MergeTreeReaderStream & get(UInt64 offset, const std::vector<UInt64> & upcoming);
 
 private:
     struct Stream
@@ -108,13 +114,20 @@ private:
 
     /// A stream to read at a new offset, `nullopt` if there is none. `is_wanted` tells which reads in flight to keep.
     std::optional<size_t> findStream(const std::function<bool(UInt64)> & is_wanted, std::optional<size_t> excluded);
-    void startPrefetches(const std::vector<UInt64> & offsets, const std::function<bool(UInt64)> & is_wanted, std::optional<size_t> excluded, size_t share);
+    /// `previous` is the offset read before the first of `offsets`, if any.
+    void startPrefetches(
+        const std::vector<UInt64> & offsets,
+        const std::function<bool(UInt64)> & is_wanted,
+        std::optional<size_t> excluded,
+        size_t share,
+        std::optional<UInt64> previous);
 
     const StreamFactory make_stream;
     const size_t window;
     IndexPrefetchBudget * const budget;
     const ProfileEvents::Event prefetch_event;
     const Priority priority;
+    const size_t min_bytes_for_seek;
 
     std::vector<Stream> streams;
     /// The stream returned by the last `get`: the first choice for the next read, which may continue its request.

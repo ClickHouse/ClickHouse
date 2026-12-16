@@ -554,8 +554,7 @@ void IMergeTreeIndexGranule::deserializeBinaryWithMultipleStreams(MergeTreeIndex
     deserializeBinary(*stream->getDataBuffer(), state.version);
 }
 
-std::vector<IndexPrefetchSlot> IMergeTreeIndexGranule::prefetchBinaryWithMultipleStreams(
-    MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority)
+std::vector<IndexPrefetchSlot> IMergeTreeIndexGranule::prefetchWithMultipleStreams(MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority)
 {
     std::vector<IndexPrefetchSlot> slots;
     if (!canPrefetchIndex(state.prefetch_budget, state.reader_settings, *state.part_info.getDataPartStorage()))

@@ -128,10 +128,9 @@ struct IMergeTreeIndexGranule
     virtual void deserializeBinaryWithMultipleStreams(MergeTreeIndexInputStreams & streams, MergeTreeIndexDeserializationState & state);
 
     /// Starts reading what `deserializeBinaryWithMultipleStreams` reads first, the streams being positioned at the granule.
-    /// Used by the look-ahead of the read pool. Returns the slots of the prefetches that the granule does not keep itself,
-    /// to be held until the granule is read. The default prefetches every stream.
-    virtual std::vector<IndexPrefetchSlot> prefetchBinaryWithMultipleStreams(
-        MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority);
+    /// Used by the look-ahead of the read pool, in the prefetch thread pool. Returns the slots of the prefetches that the
+    /// granule does not keep itself, to be held until the granule is read.
+    virtual std::vector<IndexPrefetchSlot> prefetchWithMultipleStreams(MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority);
 
     [[nodiscard]] virtual bool empty() const = 0;
 

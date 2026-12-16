@@ -36,7 +36,7 @@ public:
         /// from the marks read is reported as a corrupt part by readers that validate or load parts.
         bool interruptible_marks_read_,
         /// Set only for the analysis on data read with `use_skip_indexes_prefetch`, see `IndexPrefetchBudget`.
-        IndexPrefetchBudget * prefetch_budget_ = nullptr);
+        IndexPrefetchBudget * prefetch_budget_);
     virtual ~MergeTreeIndexReader();
 
     void read(
@@ -47,7 +47,7 @@ public:
         const IndexReadTask * index_read_task);
     void read(size_t mark, size_t current_granule_num, MergeTreeIndexBulkGranulesPtr & granules);
     void adjustRightMark(size_t right_mark);
-    /// Starts reading the granule at `from_mark` (see `IMergeTreeIndexGranule::prefetchBinaryWithMultipleStreams`). The next
+    /// Starts reading the granule at `from_mark` (see `IMergeTreeIndexGranule::prefetchWithMultipleStreams`). The next
     /// `read` of that mark consumes the prefetch, a read of another mark drops it.
     void prefetchBeginOfRange(size_t from_mark, const IMergeTreeIndexCondition * condition, Priority priority);
     const StreamMap & getStreams() { return streams; }

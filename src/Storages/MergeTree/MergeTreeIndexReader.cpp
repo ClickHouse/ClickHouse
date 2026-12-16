@@ -263,7 +263,7 @@ void MergeTreeIndexReader::prefetchBeginOfRange(size_t from_mark, const IMergeTr
     prefetched_mark = from_mark;
     prefetched_granule = index->createIndexGranule();
     auto state = makeDeserializationState(condition, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
-    prefetch_slots = prefetched_granule->prefetchBinaryWithMultipleStreams(streams, state, priority);
+    prefetch_slots = prefetched_granule->prefetchWithMultipleStreams(streams, state, priority);
 }
 
 MergeTreeIndexDeserializationState MergeTreeIndexReader::makeDeserializationState(

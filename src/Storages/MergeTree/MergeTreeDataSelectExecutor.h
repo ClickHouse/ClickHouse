@@ -158,9 +158,9 @@ public:
         PartialDisjunctionResult & partial_disjunction_result,
         const QueryStatusPtr & query_status,
         LoggerPtr log,
-        IndexPrefetchBudget * prefetch_budget = nullptr,
+        IndexPrefetchBudget * prefetch_budget,
         /// The reader that `createSkipIndexReader` made for the same `ranges`, if any.
-        MergeTreeIndexReader * prefetched_reader = nullptr);
+        MergeTreeIndexReader * prefetched_reader);
 
     /// The reader of the index over `ranges` that `filterMarksUsingIndex` uses.
     static std::unique_ptr<MergeTreeIndexReader> createSkipIndexReader(

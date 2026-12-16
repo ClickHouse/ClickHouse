@@ -15,12 +15,15 @@ SET allow_prefetched_read_pool_for_remote_filesystem = 0, max_threads = 1;
 SET use_page_cache_for_disks_without_file_cache = 0, use_page_cache_for_object_storage = 0, use_uncompressed_cache = 0;
 SET use_text_index_header_cache = 1, use_text_index_tokens_cache = 1, use_text_index_negative_tokens_cache = 1, use_text_index_postings_cache = 1;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
+-- Otherwise no item of these small indexes is prefetched: the stream of the item before reaches it by reading on.
+SET remote_read_min_bytes_for_seek = 0;
 
 DROP TABLE IF EXISTS t_text_prefetch_on;
 DROP TABLE IF EXISTS t_text_prefetch_off;
 DROP TABLE IF EXISTS t_text_prefetch_seq;
 DROP TABLE IF EXISTS t_text_prefetch_limit;
 DROP TABLE IF EXISTS t_text_prefetch_missing;
+DROP TABLE IF EXISTS t_text_prefetch_near;
 
 -- 1000 tokens of 10 rows each: posting lists of one segment, in dictionary blocks of 16 tokens.
 CREATE TABLE t_text_prefetch_on
@@ -36,18 +39,21 @@ CREATE TABLE t_text_prefetch_off AS t_text_prefetch_on;
 CREATE TABLE t_text_prefetch_seq AS t_text_prefetch_on;
 CREATE TABLE t_text_prefetch_limit AS t_text_prefetch_on;
 CREATE TABLE t_text_prefetch_missing AS t_text_prefetch_on;
+CREATE TABLE t_text_prefetch_near AS t_text_prefetch_on;
 
 INSERT INTO t_text_prefetch_on SELECT number, concat('tok', toString(number % 1000)) FROM numbers(10000);
 INSERT INTO t_text_prefetch_off SELECT number, concat('tok', toString(number % 1000)) FROM numbers(10000);
 INSERT INTO t_text_prefetch_seq SELECT number, concat('tok', toString(number % 1000)) FROM numbers(10000);
 INSERT INTO t_text_prefetch_limit SELECT number, concat('tok', toString(number % 1000)) FROM numbers(10000);
 INSERT INTO t_text_prefetch_missing SELECT number, concat('tok', toString(number % 1000)) FROM numbers(10000);
+INSERT INTO t_text_prefetch_near SELECT number, concat('tok', toString(number % 1000)) FROM numbers(10000);
 
 OPTIMIZE TABLE t_text_prefetch_on FINAL;
 OPTIMIZE TABLE t_text_prefetch_off FINAL;
 OPTIMIZE TABLE t_text_prefetch_seq FINAL;
 OPTIMIZE TABLE t_text_prefetch_limit FINAL;
 OPTIMIZE TABLE t_text_prefetch_missing FINAL;
+OPTIMIZE TABLE t_text_prefetch_near FINAL;
 
 -- Three tokens in three dictionary blocks.
 SELECT count() FROM t_text_prefetch_on WHERE hasAnyTokens(message, ['tok1', 'tok500', 'tok999'])
@@ -64,6 +70,9 @@ SETTINGS log_comment = '06156_warm';
 -- `tok00` is missing and read first: the analysis stops after the first block.
 SELECT count() FROM t_text_prefetch_missing WHERE hasAllTokens(message, ['tok00', 'tok100', 'tok200', 'tok300', 'tok400', 'tok500', 'tok600'])
 SETTINGS log_comment = '06156_missing';
+-- The three blocks are read in the order of the file, each one less than `remote_read_min_bytes_for_seek` after the one before.
+SELECT count() FROM t_text_prefetch_near WHERE hasAnyTokens(message, ['tok1', 'tok500', 'tok999'])
+SETTINGS remote_read_min_bytes_for_seek = 4194304, log_comment = '06156_near';
 
 SYSTEM FLUSH LOGS query_log;
 
@@ -85,6 +94,10 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comm
 SELECT 'missing token', ProfileEvents['TextIndexDictionaryPrefetches'] <= 2
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06156_missing';
+
+SELECT 'read on', ProfileEvents['TextIndexDictionaryPrefetches']
+FROM system.query_log
+WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '06156_near';
 
 -- The prefetch does not change what the caches see.
 SELECT 'tokens cache', uniqExact(ProfileEvents['TextIndexTokensCacheHits'], ProfileEvents['TextIndexTokensCacheMisses'])
@@ -110,3 +123,4 @@ DROP TABLE t_text_prefetch_off;
 DROP TABLE t_text_prefetch_seq;
 DROP TABLE t_text_prefetch_limit;
 DROP TABLE t_text_prefetch_missing;
+DROP TABLE t_text_prefetch_near;

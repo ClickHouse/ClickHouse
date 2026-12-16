@@ -15,6 +15,8 @@ SET use_page_cache_for_disks_without_file_cache = 0, use_page_cache_for_object_s
 SET use_text_index_header_cache = 1, use_text_index_tokens_cache = 1, use_text_index_postings_cache = 1;
 SET text_index_hint_max_selectivity = 1;
 SET merge_tree_read_split_ranges_into_intersecting_and_non_intersecting_injection_probability = 0;
+-- Otherwise no item of this small index is prefetched: the stream of the item before reaches it by reading on.
+SET remote_read_min_bytes_for_seek = 0;
 
 DROP TABLE IF EXISTS t_text_prefetch_phrase;
 

@@ -45,6 +45,8 @@ SELECT count() FROM t_skip_index_look_ahead WHERE hasToken(message, 'tok7') SETT
 SELECT count() FROM t_skip_index_look_ahead WHERE x = 7 SETTINGS log_comment = '06158_bloom';
 SELECT count() FROM t_skip_index_look_ahead WHERE hasToken(message, 'tok8') SETTINGS use_skip_indexes_on_data_read = 0, log_comment = '06158_text_planning';
 SELECT count() FROM t_skip_index_look_ahead WHERE x = 8 SETTINGS use_skip_indexes_on_data_read = 0, log_comment = '06158_bloom_planning';
+-- No task fits in the memory of the prefetches of the columns: the look-ahead of the indexes does not depend on it.
+SELECT count() FROM t_skip_index_look_ahead WHERE x = 6 SETTINGS filesystem_prefetch_max_memory_usage = 1, log_comment = '06158_bloom_no_column_prefetch';
 
 SYSTEM FLUSH LOGS query_log;
 

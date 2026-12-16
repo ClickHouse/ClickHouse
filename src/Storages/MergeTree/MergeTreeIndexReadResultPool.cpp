@@ -397,7 +397,8 @@ SkipIndexReadResultPtr MergeTreeSkipIndexReader::read(
                     no_disjunctions,
                     context->getProcessListElementSafe(),
                     log,
-                    prefetch_budget.get());
+                    prefetch_budget.get(),
+                    /*prefetched_reader=*/ nullptr);
                 ranges = intersectWithInput(filtered_ranges, ranges);
                 if (ranges.getNumberOfMarks() < total_granules)
                     add_used_index(index_helper->index.name);
@@ -1135,6 +1136,8 @@ MergeTreeIndexReadResultPool::getOrBuildIndexReadResult(
                 {
                     std::lock_guard entry_lock(prefetched_entry->mutex);
                     prefetched_entry->taken = true;
+                    if (prefetched_entry->exception)
+                        std::rethrow_exception(prefetched_entry->exception);
                     prefetched = std::exchange(prefetched_entry->index, std::nullopt);
                 }
 
@@ -1201,15 +1204,28 @@ void MergeTreeIndexReadResultPool::prefetch(
     }
 
     std::lock_guard entry_lock(entry->mutex);
-    if (!entry->taken)
+    if (entry->taken)
+        return;
+
+    try
+    {
         entry->index = skip_index_reader->prefetch(part_info, input, metadata_snapshot, all_updated_columns, value_updated_columns, priority);
+    }
+    catch (...)
+    {
+        entry->exception = std::current_exception();
+    }
 }
 
 void MergeTreeIndexReadResultPool::clear(size_t part_index)
 {
     std::lock_guard lock(index_read_result_registry_mutex);
     index_read_result_registry.erase(part_index);
-    prefetched_skip_indexes.erase(part_index);
+
+    /// A look-ahead of the part that starts after it is done finds the entry and does nothing.
+    auto done = std::make_shared<PrefetchedSkipIndexEntry>();
+    done->taken = true;
+    prefetched_skip_indexes[part_index] = std::move(done);
 }
 
 void MergeTreeIndexReadResultPool::cancel() noexcept

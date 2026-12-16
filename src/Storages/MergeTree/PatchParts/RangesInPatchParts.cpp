@@ -431,7 +431,8 @@ MaybeMinMaxStats getPatchMinMaxStats(const DataPartPtr & patch_part, const MarkR
         /*vector_similarity_index_cache=*/ nullptr,
         settings,
         /// This reader's caller reports a cancellation exception as a broken part.
-        /*interruptible_marks_read=*/ false);
+        /*interruptible_marks_read=*/ false,
+        /*prefetch_budget=*/ nullptr);
 
     MergeTreeIndexGranulePtr granule = nullptr;
     MinMaxStats result(ranges.size());

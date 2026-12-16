@@ -94,7 +94,7 @@ public:
         const StorageMetadataPtr & metadata_snapshot,
         const NameSet & all_updated_columns,
         const NameSet & value_updated_columns,
-        PrefetchedSkipIndex * prefetched = nullptr);
+        PrefetchedSkipIndex * prefetched);
 
     /// Creates the reader of the first index that `read` evaluates on the part and requests the beginning of the index.
     /// Only that index: the next ones are evaluated on what the previous ones leave. Nothing without a budget, with
@@ -423,12 +423,13 @@ private:
     SharedMutex index_read_result_registry_mutex;
 
     /// The result of `prefetch` for a part. The builder of the part sets `taken` and takes `index`: a prefetch that
-    /// has not started by then does nothing, one in progress is waited for on `mutex`.
+    /// has not started by then does nothing, one in progress is waited for on `mutex`. The builder throws `exception`.
     struct PrefetchedSkipIndexEntry
     {
         std::mutex mutex;
         bool taken = false;
         std::optional<PrefetchedSkipIndex> index;
+        std::exception_ptr exception;
     };
 
     /// Under `index_read_result_registry_mutex`. Declared after `skip_index_reader`: the readers hold slots of its budget.

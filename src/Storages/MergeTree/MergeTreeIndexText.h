@@ -414,10 +414,9 @@ public:
     void deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version) override;
     void deserializeBinaryWithMultipleStreams(MergeTreeIndexInputStreams & streams, MergeTreeIndexDeserializationState & state) override;
 
-    /// Goes down the caches as far as they reach and starts the first reads of the next level: the header,
-    /// else the first dictionary blocks of the tokens missing in the tokens cache and the postings of the cached ones.
-    std::vector<IndexPrefetchSlot> prefetchBinaryWithMultipleStreams(
-        MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority) override;
+    /// Reads the header if it is not cached, then starts the first dictionary blocks of the tokens missing in the tokens
+    /// cache and the postings of the cached ones.
+    std::vector<IndexPrefetchSlot> prefetchWithMultipleStreams(MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority) override;
 
     [[nodiscard]] bool empty() const override { return is_empty; }
     [[nodiscard]] size_t memoryUsageBytes() const override;
@@ -454,12 +453,13 @@ private:
     void analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state);
 
     /// The streams of the dictionary and of the postings, created on first use and released at the end of the analysis.
-    /// The reads of a window have `priority`, by default the one of the reader settings.
-    IndexStreamsWindow & getDictionaryWindow(const MergeTreeIndexDeserializationState & state, std::optional<Priority> priority = {});
-    IndexStreamsWindow & getPostingsWindow(const MergeTreeIndexDeserializationState & state, std::optional<Priority> priority = {});
+    /// The reads of a window have `priority`.
+    IndexStreamsWindow & getDictionaryWindow(const MergeTreeIndexDeserializationState & state, Priority priority);
+    IndexStreamsWindow & getPostingsWindow(const MergeTreeIndexDeserializationState & state, Priority priority);
+
     /// Starts the reads of the single-segment posting lists of `tokens` that the analysis will read, rarest first.
-    void prefetchPostings(
-        std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> tokens, const MergeTreeIndexDeserializationState & state, size_t share = 1);
+    void prefetchPostings(std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> tokens, const MergeTreeIndexDeserializationState & state, size_t share);
+
     /// Whether the postings of the token are read by `analyzePostings`.
     [[nodiscard]] bool needsPostingsRead(std::string_view token, const TokenPostingsInfo & token_info) const;
 

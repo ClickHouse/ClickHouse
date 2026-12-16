@@ -1662,7 +1662,9 @@ bool MergeTreeDataSelectExecutor::analyzeSinglePart(
                     params.use_skip_indexes_for_disjunctions,
                     partial_eval_results,
                     params.query_status,
-                    log);
+                    log,
+                    /*prefetch_budget=*/ nullptr,
+                    /*prefetched_reader=*/ nullptr);
 
                 if (ranges.ranges.getNumberOfMarks() < total_granules)
                     stats.used_skip_indexes[index_idx] = true;
@@ -4028,7 +4030,8 @@ MergeTreeIndexBulkGranulesMinMaxPtr MergeTreeDataSelectExecutor::getMinMaxIndexG
             uncompressed_cache,
             vector_similarity_index_cache,
             reader_settings,
-            /*interruptible_marks_read=*/ true);
+            /*interruptible_marks_read=*/ true,
+            /*prefetch_budget=*/ nullptr);
 
     auto min_max_granules = std::make_shared<MergeTreeIndexBulkGranulesMinMax>(skip_index_minmax->index.name,
                                     skip_index_minmax->index.sample_block, skip_index_granularity, direction,

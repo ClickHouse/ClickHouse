@@ -729,7 +729,7 @@ void MergeTreeIndexGranuleText::deserializeBinaryWithMultipleStreams(MergeTreeIn
     is_empty = false;
     analyzer = std::make_unique<TextIndexAnalyzer>(condition_text);
 
-    /// The streams of the windows read only during the analysis, including those started by `prefetchBinaryWithMultipleStreams`.
+    /// The streams of the windows read only during the analysis, including those started by `prefetchWithMultipleStreams`.
     SCOPE_EXIT({
         dictionary_window.reset();
         postings_window.reset();
@@ -798,7 +798,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
 
     /// The postings of the cached tokens are read while the dictionary blocks of the other tokens are.
     const auto & cached_token_infos = analyzer->getAllTokenInfos();
-    prefetchPostings({cached_token_infos.begin(), cached_token_infos.end()}, state);
+    prefetchPostings({cached_token_infos.begin(), cached_token_infos.end()}, state, /*share=*/ 1);
 
     LOG_TEST(getLogger("MergeTreeIndexGranuleText"), "Reading tokens {} from part {}",
         formatTokensForLogs(*condition_text.getTokenizer(), tokens_to_read), state.part_info.getDataPartStorage()->getFullPath());
@@ -835,7 +835,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         it->second.emplace_back(token);
     }
 
-    auto & window = getDictionaryWindow(state);
+    auto & window = getDictionaryWindow(state, state.reader_settings.read_settings.priority);
 
     /// The offsets of the blocks after the `i`-th one that still have a needed token, as many as the window prefetches.
     auto next_blocks = [&](size_t i)
@@ -901,7 +901,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
             return;
         }
 
-        prefetchPostings(std::move(found_tokens), state);
+        prefetchPostings(std::move(found_tokens), state, /*share=*/ 1);
     }
 
     cardinalities_cache->update(analyzer->getAllTokenInfos(), analyzer->getMissingTokens(), state.part_info.getRowCount());
@@ -981,7 +981,8 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForPatterns(
 
             /// TODO(ahmadov): Include the byte size of token infos into dictionary block to avoid multi-seek.
             UInt64 offset_in_file = sparse_index.getOffsetInFile(block_idx);
-            auto * data_buffer = getDictionaryWindow(state).get(offset_in_file).getDataBuffer();
+            auto & window = getDictionaryWindow(state, state.reader_settings.read_settings.priority);
+            auto * data_buffer = window.get(offset_in_file, /*upcoming=*/ {}).getDataBuffer();
 
             ProfileEvents::increment(ProfileEvents::TextIndexReadDictionaryBlocks);
             auto tokens_column = TextIndexSerialization::deserializeTokens(*data_buffer).first;
@@ -1178,7 +1179,7 @@ void MergeTreeIndexGranuleText::analyzePostings(PostingsSerialization & postings
         return lhs.second->cardinality < rhs.second->cardinality;
     });
 
-    auto & window = getPostingsWindow(state);
+    auto & window = getPostingsWindow(state, state.reader_settings.read_settings.priority);
     const auto & condition_text = assert_cast<const MergeTreeIndexConditionText &>(*state.condition);
 
     /// The positions in `tokens_to_read` of the lists that are not in the postings cache: only they are prefetched.
@@ -1235,7 +1236,7 @@ void MergeTreeIndexGranuleText::prefetchPostings(
     if (!state.text_index_read_postings || analyzer->alwaysFalse())
         return;
 
-    auto & window = getPostingsWindow(state);
+    auto & window = getPostingsWindow(state, state.reader_settings.read_settings.priority);
     if (!window.hasFreeStream())
         return;
 
@@ -1273,7 +1274,7 @@ IndexPrefetchBudget * getPrefetchBudget(const MergeTreeIndexDeserializationState
 
 }
 
-IndexStreamsWindow & MergeTreeIndexGranuleText::getDictionaryWindow(const MergeTreeIndexDeserializationState & state, std::optional<Priority> priority)
+IndexStreamsWindow & MergeTreeIndexGranuleText::getDictionaryWindow(const MergeTreeIndexDeserializationState & state, Priority priority)
 {
     if (!dictionary_window)
     {
@@ -1297,13 +1298,15 @@ IndexStreamsWindow & MergeTreeIndexGranuleText::getDictionaryWindow(const MergeT
             state.reader_settings.text_index_max_parallel_token_reads,
             getPrefetchBudget(state),
             ProfileEvents::TextIndexDictionaryPrefetches,
-            priority.value_or(state.reader_settings.read_settings.priority));
+            priority,
+            getIndexMinBytesForSeek(state.reader_settings, *state.part_info.getDataPartStorage()),
+            /*first_stream=*/ nullptr);
     }
 
     return *dictionary_window;
 }
 
-IndexStreamsWindow & MergeTreeIndexGranuleText::getPostingsWindow(const MergeTreeIndexDeserializationState & state, std::optional<Priority> priority)
+IndexStreamsWindow & MergeTreeIndexGranuleText::getPostingsWindow(const MergeTreeIndexDeserializationState & state, Priority priority)
 {
     if (!postings_window)
     {
@@ -1324,13 +1327,15 @@ IndexStreamsWindow & MergeTreeIndexGranuleText::getPostingsWindow(const MergeTre
             state.reader_settings.text_index_max_parallel_token_reads,
             getPrefetchBudget(state),
             ProfileEvents::TextIndexPostingsPrefetches,
-            priority.value_or(state.reader_settings.read_settings.priority));
+            priority,
+            getIndexMinBytesForSeek(state.reader_settings, *state.part_info.getDataPartStorage()),
+            /*first_stream=*/ nullptr);
     }
 
     return *postings_window;
 }
 
-std::vector<IndexPrefetchSlot> MergeTreeIndexGranuleText::prefetchBinaryWithMultipleStreams(
+std::vector<IndexPrefetchSlot> MergeTreeIndexGranuleText::prefetchWithMultipleStreams(
     MergeTreeIndexInputStreams & streams, const MergeTreeIndexDeserializationState & state, Priority priority)
 {
     std::vector<IndexPrefetchSlot> slots;
@@ -1342,19 +1347,13 @@ std::vector<IndexPrefetchSlot> MergeTreeIndexGranuleText::prefetchBinaryWithMult
     if (index_id_for_caches.empty())
         index_id_for_caches = makeIndexIdForCaches(state.part_info, state.index);
 
-    /// The lookups only read the caches: they load nothing and count no hits or misses.
+    /// The look-ahead runs in the prefetch thread pool, so it waits for the header itself: the dictionary blocks after it
+    /// are the next request of the analysis. The header goes to the header cache of the condition, where the analysis finds it.
     auto header = condition_text.headerCache()->get(TextIndexHeaderCache::hash(index_id_for_caches));
     if (!header)
     {
-        auto * index_stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
-        if (auto slot = budget->tryAcquire(INDEX_LOOK_AHEAD_PREFETCH_SHARE))
-        {
-            index_stream->seekToStart();
-            index_stream->getDataBuffer()->prefetch(priority);
-            slots.push_back(std::move(slot));
-            ProfileEvents::increment(ProfileEvents::SkipIndexPrefetches);
-        }
-        return slots;
+        header = loadHeader(*streams.at(MergeTreeIndexSubstream::Type::Regular), condition_text, index_id_for_caches);
+        ProfileEvents::increment(ProfileEvents::SkipIndexPrefetches);
     }
 
     /// Replaced by the analyzer of `deserializeBinaryWithMultipleStreams`, it tells which tokens the analysis will read.
@@ -1368,6 +1367,7 @@ std::vector<IndexPrefetchSlot> MergeTreeIndexGranuleText::prefetchBinaryWithMult
     for (const auto & token : all_search_tokens)
         keys.emplace_back(TextIndexTokensCache::hash(index_id_for_caches, token));
 
+    /// The lookup only reads the cache: it loads nothing and counts no hits or misses.
     auto cached_infos = condition_text.tokensCache()->getMany(keys);
     std::vector<std::pair<std::string_view, TokenPostingsInfoPtr>> cached_tokens;
     std::vector<String> tokens_to_read;

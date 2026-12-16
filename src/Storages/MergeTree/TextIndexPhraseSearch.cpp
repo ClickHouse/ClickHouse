@@ -352,6 +352,7 @@ std::vector<TextIndexBlockedPositionsCodec::Directory> readPositionsDirectories(
         sources.prefetch_budget,
         ProfileEvents::TextIndexPositionsPrefetches,
         sources.priority,
+        sources.min_bytes_for_seek,
         &sources.positions_stream);
 
     std::vector<TextIndexBlockedPositionsCodec::Directory> directories(num_tokens);
