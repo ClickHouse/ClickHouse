@@ -494,6 +494,12 @@ namespace
                 if (isNaN(value))
                     cannotConvertValue(toString(value), TypeName<SrcType>, TypeName<DestType>);
             }
+            if constexpr (is_floating_point<SrcType> && is_floating_point<DestType>)
+            {
+                /// `boost::numeric_cast` rejects an infinity as an overflow, but every floating-point type has it.
+                if (!isFinite(value))
+                    return static_cast<DestType>(value);
+            }
             DestType result{};
             try
             {
