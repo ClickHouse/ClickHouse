@@ -230,3 +230,48 @@ SET NAMES sjis;
 SET TIME_ZONE='+00:00', NAMES utf8mb4;
 INSERT INTO `t` VALUES (6,'$$, unhex('955C5A'), $$');
 $$)) ORDER BY id;
+
+-- A SET statement that goes on after a versioned comment does not hide its assignments.
+SELECT hex(s) FROM format(MySQLDump, 's String',
+    $$/*!40101 SET */ sql_mode='NO_BACKSLASH_ESCAPES';
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT hex(s) FROM format(MySQLDump, 's String', concat(
+    $$/*!40101 SET */ NAMES sjis;
+INSERT INTO t VALUES ('$$, unhex('955C5A'), $$');$$));
+
+-- A user variable assigned in an expression or by another statement is not restored from an older value.
+SELECT hex(s) FROM format(MySQLDump, 's String',
+    $$SET @mode='';
+SET @unused=(@mode:='NO_BACKSLASH_ESCAPES');
+SET sql_mode=@mode;
+INSERT INTO t VALUES ('A\ZB');$$);
+
+SELECT id, hex(s) FROM format(MySQLDump, 'id Int32, s String', $$SET @mode='';
+SELECT 'NO_BACKSLASH_ESCAPES' INTO @mode;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (1,'A\ZB');
+SET sql_mode='', @mode='';
+DO @mode:='NO_BACKSLASH_ESCAPES';
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (2,'A\ZB');
+SET sql_mode='', @mode='';
+/*!50717 SELECT 'NO_BACKSLASH_ESCAPES' INTO @mode */;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (3,'A\ZB');
+SET sql_mode='', @mode='';
+SET @a=1, @b=(@mode:='NO_BACKSLASH_ESCAPES');
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (4,'A\ZB');
+SET sql_mode='';
+PREPARE s FROM 'SET sql_mode=''NO_BACKSLASH_ESCAPES''';
+EXECUTE s;
+INSERT INTO `t` VALUES (5,'A\ZB');
+SET NAMES utf8mb4, sql_mode='', @mode='';
+SELECT 1 INTO @other;
+/*!50013 DEFINER=`root`@`localhost` SQL SECURITY DEFINER */;
+SET sql_mode=@mode;
+INSERT INTO `t` VALUES (6,'A\ZB');
+/* comment */ COMMIT;
+INSERT INTO `t` VALUES (7,'A\ZB');
+$$) ORDER BY id;

@@ -270,7 +270,7 @@ static void skipQuery(ReadBuffer & in)
 namespace
 {
 
-/// A token of a `SET` statement. Words and quoted strings are in lower case, and a quoted string keeps its escapes.
+/// A token of a statement. Words and quoted strings are in lower case, and a quoted string keeps its escapes.
 struct SetToken
 {
     enum Kind : uint8_t
@@ -325,7 +325,7 @@ std::pair<size_t, bool> readCommentVersion(std::string_view text)
     return {length, version <= mysql_version};
 }
 
-/// Splits the code of a `SET` statement into tokens as MySQL reads it: comments are skipped, and outside a versioned comment
+/// Splits the code of a statement into tokens as MySQL reads it: comments are skipped, and outside a versioned comment
 /// the code of a versioned comment is read. `backslash_escapes` is empty if the reader does not know the `sql_mode`.
 SetStatement tokenizeSetStatement(std::string_view text, bool inside_versioned_comment, std::optional<bool> backslash_escapes)
 {
@@ -506,6 +506,31 @@ std::optional<MySQLDumpSessionState> evaluateSetValue(std::span<const SetToken> 
     return {};
 }
 
+/// Forget the user variables that a statement names, e.g. `@mode` in `SET @unused = (@mode := '')` or `SELECT '' INTO @mode`.
+void forgetNamedVariables(const SetTokens & tokens, MySQLDumpSession & session)
+{
+    for (size_t i = 0; i + 1 < tokens.size(); ++i)
+    {
+        if (tokens[i].isSymbol('@') && tokens[i + 1].kind != SetToken::Symbol && (i == 0 || !tokens[i - 1].isSymbol('@')))
+            session.variables.erase(tokens[i + 1].text);
+    }
+}
+
+void forgetSession(MySQLDumpSession & session)
+{
+    session.state = MySQLDumpSessionState{std::nullopt, std::nullopt};
+    session.variables.clear();
+}
+
+/// Apply a statement other than `SET`, whose first word is `first_word`. A prepared statement or a procedure can change any setting.
+void applyOtherStatement(std::string_view first_word, const SetTokens & tokens, MySQLDumpSession & session)
+{
+    if (first_word == "execute" || first_word == "call")
+        forgetSession(session);
+    else
+        forgetNamedVariables(tokens, session);
+}
+
 /// Apply a `SET` statement, from its token `first`, to `character_set_client`, `sql_mode` and user variables. MySQL changes nothing
 /// if one assignment fails, so the values that the statement assigns become unknown, unless the reader knows each assignment.
 void applySetStatement(std::string_view text, const SetStatement & statement, size_t first, MySQLDumpSession & session)
@@ -656,13 +681,13 @@ void applySetStatement(std::string_view text, const SetStatement & statement, si
             session.state.charset.reset();
         if (lower.contains("sql_mode"))
             session.state.backslash_escapes.reset();
-        for (size_t i = first; i + 1 < tokens.size(); ++i)
-        {
-            if (tokens[i].isSymbol('@') && tokens[i + 1].kind != SetToken::Symbol && (i == 0 || !tokens[i - 1].isSymbol('@')))
-                session.variables.erase(tokens[i + 1].text);
-        }
+        forgetNamedVariables(tokens, session);
         return;
     }
+
+    /// An expression that the reader cannot evaluate can assign a variable, e.g. `(@mode := '')`.
+    if (!certain)
+        forgetNamedVariables(tokens, session);
 
     for (const auto & assignment : assignments)
     {
@@ -706,8 +731,21 @@ static void readVersionedComment(ReadBuffer & in, MySQLDumpSession * session)
         return;
 
     SetStatement statement = tokenizeSetStatement(code, /*inside_versioned_comment=*/ true, backslash_escapes);
-    if (statement.tokens.empty() || !statement.tokens[0].isWord("set"))
+    if (statement.tokens.empty())
         return;
+    if (!statement.tokens[0].isWord("set"))
+    {
+        applyOtherStatement(statement.tokens[0].text, statement.tokens, *session);
+        return;
+    }
+
+    /// The statement goes on after the comment, e.g. `/*!40101 SET */ sql_mode = ''`, so the reader cannot tell what it does.
+    skipWhitespaceIfAny(in);
+    if (!in.eof() && *in.position() != ';')
+    {
+        forgetSession(*session);
+        return;
+    }
     statement.certain = statement.certain && runs;
     applySetStatement(code, statement, 1, *session);
 }
@@ -740,22 +778,8 @@ static bool skipUntilRowStartedWithOneOfKeywords(
                 keyword.push_back(*in.position());
                 ++in.position();
             }
-            if (boost::to_lower_copy(keyword) == "set")
-            {
-                String statement;
-                const std::optional<bool> backslash_escapes = session ? session->state.backslash_escapes : true;
-                copyStatement(in, session ? &statement : nullptr, /*until_end_of_comment=*/ false, backslash_escapes != false);
-                skipWhitespaceIfAny(in);
-                if (session)
-                    applySetStatement(statement, tokenizeSetStatement(statement, /*inside_versioned_comment=*/ false, backslash_escapes), 0, *session);
-                continue;
-            }
-
-            String rest;
-            readStringUntilWhitespace(rest, in);
-            keyword += rest;
             boost::to_lower(keyword);
-            if (keywords.contains(keyword))
+            if ((in.eof() || isWhitespaceASCII(*in.position())) && keywords.contains(keyword))
             {
                 if (keyword_out)
                     *keyword_out = keyword;
@@ -763,7 +787,17 @@ static bool skipUntilRowStartedWithOneOfKeywords(
                 /// Note that position in the buffer is located after keyword.
                 return true;
             }
-            skipQuery(in);
+
+            String text;
+            const std::optional<bool> backslash_escapes = session ? session->state.backslash_escapes : true;
+            copyStatement(in, session ? &text : nullptr, /*until_end_of_comment=*/ false, backslash_escapes != false);
+            if (!session)
+                continue;
+            const SetStatement statement = tokenizeSetStatement(text, /*inside_versioned_comment=*/ false, backslash_escapes);
+            if (keyword == "set")
+                applySetStatement(text, statement, 0, *session);
+            else
+                applyOtherStatement(keyword, statement.tokens, *session);
         }
     }
 }
