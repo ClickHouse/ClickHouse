@@ -547,7 +547,7 @@ estimateDirectRelationStats(QueryPlan::Node & node, const ActionsDAG::Node * fil
                         analyzed_result = single_node_read->getAnalyzedResultForEstimation();
                 }
             }
-            else
+            else if (options.analyze_reads)
             {
                 /// Range analysis normally enforces throwing read limits and memoizes its result.
                 /// At this stage, however, later planning may make the executed read exempt from those

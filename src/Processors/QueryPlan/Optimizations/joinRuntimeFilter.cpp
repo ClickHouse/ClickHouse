@@ -184,7 +184,9 @@ static void estimatePassRatios(
     const QueryPlanOptimizationSettings & optimization_settings)
 {
     chassert(descriptors.size() == probe_keys.size());
-    const RelationStatsOptions options{.find_single_node_read = &optimization_settings.find_single_node_read};
+    /// The distinct counts below need only column statistics. With a throwing `max_rows_to_read`, an index analysis here
+    /// would be for the estimate only, and the read would run it again.
+    const RelationStatsOptions options{.find_single_node_read = &optimization_settings.find_single_node_read, .analyze_reads = false};
     const auto probe_stats = estimateReadRowsCount(probe_node, options).column_stats;
     const auto build_stats = estimateReadRowsCount(build_node, options).column_stats;
     /// Ranking keys can use estimates that `ColumnStats::distinctCount` rejects, including counts clamped to estimated rows.
