@@ -801,7 +801,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 if (command.type == ASTAlterCommand::DELETE || command.type == ASTAlterCommand::UPDATE)
                 {
                     checkNoRowPolicyForSetOperands(child, default_database, context, throw_if_unresolved);
-                    checkAccessToMutationSubqueries(child, default_database, context);
+                    checkAccessToMutationSubqueries(child, default_database, context, throw_if_unresolved);
                 }
             }
 

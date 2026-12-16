@@ -128,6 +128,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_STATISTICS;
     extern const int INCORRECT_QUERY;
     extern const int UNKNOWN_TABLE;
+    extern const int UNKNOWN_DATABASE;
 }
 
 void checkNoRowPolicyForSetOperands(
@@ -177,7 +178,8 @@ void checkNoRowPolicyForSetOperands(
     check(ast, check);
 }
 
-void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String & default_database, const ContextPtr & context)
+void checkAccessToMutationSubqueries(
+    const ASTPtr & mutation_ast, const String & default_database, const ContextPtr & context, bool throw_if_unresolved)
 {
     /// A context without a user has full access.
     const auto user_id = context->getUserID();
@@ -224,15 +226,18 @@ void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String &
                     analysis_context,
                     /*allow_compound_table_identifier_qualification=*/ false);
                 auto * table_node = resolved.resolved_identifier ? resolved.resolved_identifier->as<TableNode>() : nullptr;
-                if (!table_node)
-                    throw Exception(
-                        ErrorCodes::UNKNOWN_TABLE,
-                        "Table {} on the right side of IN does not exist on the initiator, so the initiator cannot check the access "
-                        "of the user to it. Run the query on a host that has this table",
-                        table_identifier->formatForErrorMessage());
 
                 /// The planner uses a `Set` table as a ready set, and reads the ordinary columns of any other table.
-                if (auto * storage_set = castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load).get())
+                if (!table_node)
+                {
+                    if (throw_if_unresolved)
+                        throw Exception(
+                            ErrorCodes::UNKNOWN_TABLE,
+                            "Table {} on the right side of IN does not exist on the initiator, so the initiator cannot check the access "
+                            "of the user to it. Run the query on a host that has this table",
+                            table_identifier->formatForErrorMessage());
+                }
+                else if (auto * storage_set = castStorage<StorageSet>(table_node->getStorage(), DeferredTable::Load).get())
                 {
                     storage_set->checkNoRowPolicy(analysis_context);
                 }
@@ -257,29 +262,32 @@ void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String &
         return;
 
     /// Building a query checks the access to everything that it reads.
-    try
+    const auto build = [&](const auto & query, const SelectQueryOptions & options)
     {
-        for (auto & subquery : subqueries)
+        try
         {
-            normalizeSetOperations(subquery, analysis_context);
-            InterpreterSelectQueryAnalyzer interpreter(
-                subquery, analysis_context, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
+            InterpreterSelectQueryAnalyzer interpreter(query, analysis_context, options);
             interpreter.buildQueryPipeline();
         }
+        catch (Exception & e)
+        {
+            if (!throw_if_unresolved && (e.code() == ErrorCodes::UNKNOWN_TABLE || e.code() == ErrorCodes::UNKNOWN_DATABASE))
+                return;
+            e.addMessage(
+                "While checking the access of the user to the tables that the subqueries of the mutation read: the hosts of ON CLUSTER "
+                "can run the mutation without the user");
+            throw;
+        }
+    };
 
-        for (const auto & table_read : table_reads)
-        {
-            InterpreterSelectQueryAnalyzer interpreter(table_read, analysis_context, SelectQueryOptions());
-            interpreter.buildQueryPipeline();
-        }
-    }
-    catch (Exception & e)
+    for (auto & subquery : subqueries)
     {
-        e.addMessage(
-            "While checking the access of the user to the tables that the subqueries of the mutation read: the hosts of ON CLUSTER "
-            "can run the mutation without the user");
-        throw;
+        normalizeSetOperations(subquery, analysis_context);
+        build(subquery, SelectQueryOptions().allowCompoundTableIdentifierQualification(false));
     }
+
+    for (const auto & table_read : table_reads)
+        build(table_read, SelectQueryOptions());
 }
 
 /// Stored SQL text always carries explicit modes, so the `*_default_mode` fallbacks are not reached in

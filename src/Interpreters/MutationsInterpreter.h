@@ -95,7 +95,9 @@ void checkNoRowPolicyForSetOperands(
 
 /// Builds the subqueries of `mutation_ast` and the tables on the right side of `IN` (except `Set` tables) as the user of
 /// `context`, resolving names as a host does. For the initiator of `ON CLUSTER`: the hosts can run the mutation without the user.
-void checkAccessToMutationSubqueries(const ASTPtr & mutation_ast, const String & default_database, const ContextPtr & context);
+/// A table that the initiator does not have is refused only if `throw_if_unresolved`; otherwise the hosts check it as the user.
+void checkAccessToMutationSubqueries(
+    const ASTPtr & mutation_ast, const String & default_database, const ContextPtr & context, bool throw_if_unresolved);
 
 /// Create an input stream that will read data from storage and apply mutation commands (UPDATEs, DELETEs, MATERIALIZEs)
 /// to this data.

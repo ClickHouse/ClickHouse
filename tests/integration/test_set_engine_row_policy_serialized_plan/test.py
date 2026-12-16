@@ -462,3 +462,40 @@ def test_on_cluster_mutation_defers_worker_only_set_to_worker(started_cluster):
     assert (
         initial_user_worker.query("SELECT groupArray(k) FROM iu_data_rp") == "[2,3]\n"
     )
+
+    # The same for a subquery over tables which exist only on the worker.
+    initial_user_worker.query(
+        "CREATE TABLE iu_src (k UInt64) ENGINE = MergeTree ORDER BY k"
+    )
+    initial_user_worker.query("INSERT INTO iu_src VALUES (2)")
+    initial_user_worker.query("CREATE DATABASE iu_private")
+    initial_user_worker.query(
+        "CREATE TABLE iu_private.secret (k UInt64) ENGINE = MergeTree ORDER BY k"
+    )
+    initial_user_worker.query("INSERT INTO iu_private.secret VALUES (3)")
+
+    unresolved_subquery_error = initial_user_initiator.query_and_get_error(
+        "ALTER TABLE default.iu_data_rp ON CLUSTER initial_user_worker_only "
+        "DELETE WHERE k IN (SELECT k FROM iu_src)",
+        user="iu_mutator",
+    )
+    assert "UNKNOWN_TABLE" in unresolved_subquery_error
+
+    secret_error = initial_user_initiator.query_and_get_error(
+        "ALTER TABLE default.iu_data_rp ON CLUSTER initial_user_worker_only "
+        "DELETE WHERE k IN (SELECT k FROM iu_private.secret) "
+        "SETTINGS mutations_sync = 2, distributed_ddl_entry_format_version = 8",
+        user="iu_mutator",
+    )
+    assert_privilege_error(secret_error, "SELECT", "iu_private.secret")
+    assert (
+        initial_user_worker.query("SELECT groupArray(k) FROM iu_data_rp") == "[2,3]\n"
+    )
+
+    initial_user_initiator.query(
+        "ALTER TABLE default.iu_data_rp ON CLUSTER initial_user_worker_only "
+        "DELETE WHERE k IN (SELECT k FROM iu_src) "
+        "SETTINGS mutations_sync = 2, distributed_ddl_entry_format_version = 8",
+        user="iu_mutator",
+    )
+    assert initial_user_worker.query("SELECT groupArray(k) FROM iu_data_rp") == "[3]\n"

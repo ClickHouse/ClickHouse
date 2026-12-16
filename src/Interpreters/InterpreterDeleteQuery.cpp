@@ -228,7 +228,7 @@ BlockIO InterpreterDeleteQuery::execute()
             params.additional_access_check = [captured_query_ptr = query_ptr, table_id, context = getContext()](const String &, bool throw_if_unresolved)
             {
                 checkNoRowPolicyForSetOperands(captured_query_ptr, table_id.database_name, context, throw_if_unresolved);
-                checkAccessToMutationSubqueries(captured_query_ptr, table_id.database_name, context);
+                checkAccessToMutationSubqueries(captured_query_ptr, table_id.database_name, context, throw_if_unresolved);
             };
             return executeDDLQueryOnCluster(query_ptr, getContext(), params);
         }
