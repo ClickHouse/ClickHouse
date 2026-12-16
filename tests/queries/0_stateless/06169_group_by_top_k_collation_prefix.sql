@@ -48,3 +48,18 @@ GROUP BY s ORDER BY s ASC NULLS LAST COLLATE 'en' LIMIT 3;
 -- Cyrillic keys have no primary ranks, so `Collator::compare` decides them.
 SELECT s, count() FROM (SELECT toLowCardinality(concat('д', toString(number % 100))) AS s FROM numbers(32768)) GROUP BY s ORDER BY s ASC COLLATE 'ru' LIMIT 3;
 SELECT s, count() FROM (SELECT toNullable(concat('д', toString(number % 100))) AS s FROM numbers(32768)) GROUP BY s ORDER BY s DESC COLLATE 'ru' LIMIT 3;
+
+-- The blocks of a wide part share its dictionary. Both parts have 101 entries, and the best key of the second one has
+-- the dictionary position of the worst key of the first one.
+DROP TABLE IF EXISTS t_prefix_parts;
+CREATE TABLE t_prefix_parts (lc LowCardinality(String)) ENGINE = MergeTree ORDER BY tuple()
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0;
+SYSTEM STOP MERGES t_prefix_parts;
+INSERT INTO t_prefix_parts SELECT concat('д', toString(100 + number % 100)) FROM numbers(20000);
+INSERT INTO t_prefix_parts SELECT concat('б', toString(199 - number % 100)) FROM numbers(20000);
+SELECT lc, count() FROM t_prefix_parts GROUP BY lc ORDER BY lc ASC COLLATE 'ru' LIMIT 3;
+SELECT lc, count() FROM t_prefix_parts GROUP BY lc ORDER BY lc DESC COLLATE 'ru' LIMIT 3;
+DROP TABLE t_prefix_parts;
+-- Without a shared dictionary, each block has its own: the same positions, other keys.
+SELECT s, count() FROM (SELECT toLowCardinality(if(intDiv(number, 1024) % 2 = 0, concat('д', toString(100 + number % 100)), concat('б', toString(199 - number % 100)))) AS s FROM numbers(4096))
+GROUP BY s ORDER BY s ASC COLLATE 'ru' LIMIT 3;

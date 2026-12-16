@@ -241,6 +241,41 @@ private:
     std::array<unsigned char, sizeof(UInt64)> boundary_ranks{};
 };
 
+/// The key of a row of a `LowCardinality(String)` or `LowCardinality(Nullable(String))` column; the row is not NULL.
+std::string_view lowCardinalityStringAt(const IColumn & column, size_t row)
+{
+    const auto & low_cardinality = assert_cast<const ColumnLowCardinality &>(column);
+    const auto & strings = assert_cast<const ColumnString &>(*low_cardinality.getDictionary().getNestedNotNullableColumn());
+    return strings.getDataAt(low_cardinality.getIndexAt(row));
+}
+
+/// `RankedBoundary` for the dictionary entries of a `LowCardinality` key with `String` values. The NULL entry is
+/// decided by the null direction alone.
+class RankedEntries
+{
+public:
+    RankedEntries(const ColumnLowCardinality & column, const ColumnString & strings_, const RankedBoundary & ranked_, UInt8 null_rejected_)
+        : strings(strings_)
+        , ranked(ranked_)
+        , has_null(column.nestedIsNullable())
+        , null_index(has_null ? column.getDictionary().getNullValueIndex() : 0)
+        , null_rejected(null_rejected_)
+    {
+    }
+
+    [[nodiscard]] UInt8 rejects(size_t entry) const
+    {
+        return has_null && entry == null_index ? null_rejected : ranked.rejects(strings.getDataAt(entry));
+    }
+
+private:
+    const ColumnString & strings;
+    const RankedBoundary & ranked;
+    bool has_null;
+    size_t null_index;
+    UInt8 null_rejected;
+};
+
 }
 
 TopKAggregationHeapBase::TopKAggregationHeapBase() = default;
@@ -393,6 +428,8 @@ void TopKAggregationHeapBase::freezeBase()
     rejected_keys.reset();
     skip_bitmap = {};
     entry_rejected = {};
+    entries_reusable = false;
+    entries_boundary = {};
     skip_compare_rows = {};
     skip_compare_results = {};
     batch_columns = {};
@@ -422,6 +459,54 @@ const UInt8 * TopKAggregationHeapBase::startBatch(const ColumnRawPtrs & key_colu
     else
         std::fill(skip_bitmap.data() + begin, skip_bitmap.data() + end, 0);
     return skip_bitmap.data();
+}
+
+const UInt8 * TopKAggregationHeapBase::startBatchByEntry(const ColumnRawPtrs & key_columns, size_t begin, size_t end)
+{
+    chassert(!frozen);
+    if (!has_collators || is_composite || !hasBoundary() || boundaryColumn().isNullAt(boundaryRow()))
+        return nullptr;
+
+    const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(key_columns[0]);
+    if (!low_cardinality || end - begin < low_cardinality->getDictionary().size())
+        return nullptr;
+    const auto * strings = typeid_cast<const ColumnString *>(low_cardinality->getDictionary().getNestedNotNullableColumn().get());
+    if (!strings)
+        return nullptr;
+
+    batch_columns.assign(key_columns.begin(), key_columns.begin() + directions.size());
+    batch_typed_data = nullptr;
+    batch_end = end;
+    /// After the boundary moves, `recheckRow` compares the kept entries again, without the bitmap.
+    skip_bitmap_filled = true;
+    skip_bitmap_stale = false;
+    return decideEntries(*low_cardinality, *strings);
+}
+
+const UInt8 * TopKAggregationHeapBase::decideEntries(const ColumnLowCardinality & column, const ColumnString & strings)
+{
+    const auto & dictionary = column.getDictionary();
+    const std::string_view boundary = lowCardinalityStringAt(boundaryColumn(), boundaryRow());
+    const bool shared = column.isSharedDictionary();
+    const UInt128 dictionary_hash = shared ? dictionary.getHash() : UInt128{};
+    if (shared && entries_reusable && entries_dictionary_hash == dictionary_hash && entry_rejected.size() == dictionary.size()
+        && std::string_view(entries_boundary) == boundary)
+        return entry_rejected.data();
+
+    entries_reusable = false;
+    const RankedBoundary ranked(*collators[0], boundary, directions[0]);
+    const RankedEntries entries(column, strings, ranked, directions[0] * nulls_directions[0] > 0);
+    entry_rejected.resize(dictionary.size());
+    for (size_t entry = 0; entry < dictionary.size(); ++entry)
+        entry_rejected[entry] = entries.rejects(entry);
+
+    if (shared)
+    {
+        entries_boundary.assign(boundary);
+        entries_dictionary_hash = dictionary_hash;
+        entries_reusable = true;
+    }
+    return entry_rejected.data();
 }
 
 bool TopKAggregationHeapBase::recheckRow(size_t row)
@@ -510,38 +595,26 @@ bool TopKAggregationHeapBase::fillSkipBitmapRanked(size_t begin, size_t end)
 
     if (const auto * low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
     {
-        const auto & dictionary = low_cardinality->getDictionary();
-        const auto * strings = typeid_cast<const ColumnString *>(dictionary.getNestedNotNullableColumn().get());
+        const auto * strings = typeid_cast<const ColumnString *>(low_cardinality->getDictionary().getNestedNotNullableColumn().get());
         if (!strings)
             return false;
 
-        const auto & boundary_low_cardinality = assert_cast<const ColumnLowCardinality &>(boundary_column);
-        const auto & boundary_strings = assert_cast<const ColumnString &>(*boundary_low_cardinality.getDictionary().getNestedNotNullableColumn());
-        const RankedBoundary ranked(collator, boundary_strings.getDataAt(boundary_low_cardinality.getIndexAt(boundary_index)), direction);
-        const bool has_null = low_cardinality->nestedIsNullable();
-        const size_t null_index = has_null ? dictionary.getNullValueIndex() : 0;
-        auto rejects = [&](size_t entry) -> UInt8
-        {
-            return has_null && entry == null_index ? null_rejected : ranked.rejects(strings->getDataAt(entry));
-        };
-
         /// A row ranks as its dictionary entry, so with at least as many rows as entries, decide each entry once.
-        if (end - begin < dictionary.size())
+        if (end - begin < low_cardinality->getDictionary().size())
         {
+            const RankedBoundary ranked(collator, lowCardinalityStringAt(boundary_column, boundary_index), direction);
+            const RankedEntries entries(*low_cardinality, *strings, ranked, null_rejected);
             for (size_t row = begin; row < end; ++row)
-                bitmap[row] = rejects(low_cardinality->getIndexAt(row));
+                bitmap[row] = entries.rejects(low_cardinality->getIndexAt(row));
             return true;
         }
 
-        entry_rejected.resize(dictionary.size());
-        for (size_t entry = 0; entry < dictionary.size(); ++entry)
-            entry_rejected[entry] = rejects(entry);
-
+        const UInt8 * rejected = decideEntries(*low_cardinality, *strings);
         auto fill = [&]<typename Index>()
         {
             const Index * indexes = assert_cast<const ColumnVector<Index> &>(low_cardinality->getIndexes()).getData().data();
             for (size_t row = begin; row < end; ++row)
-                bitmap[row] = entry_rejected[indexes[row]];
+                bitmap[row] = rejected[indexes[row]];
         };
         switch (low_cardinality->getSizeOfIndexType())
         {

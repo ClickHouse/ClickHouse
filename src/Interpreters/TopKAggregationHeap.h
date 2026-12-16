@@ -8,6 +8,7 @@
 #include <type_traits>
 #include <vector>
 
+#include <Common/StringWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include <base/defines.h>
@@ -29,6 +30,8 @@ namespace DB
 class ITopKThresholdTracker;
 using TopKThresholdTrackerPtr = std::shared_ptr<ITopKThresholdTracker>;
 struct TopKRejectedKeyCache;
+class ColumnLowCardinality;
+class ColumnString;
 
 /** The tightest skip boundary any aggregation thread has published, shared by all
   * per-thread top-K sets of one `Aggregator`. A set at capacity K with boundary B proves
@@ -136,6 +139,19 @@ struct TopKAggregationHeapBase
         return skip_bitmap_stale && hasBoundary() && recheckRow(row);
     }
 
+    /// `startBatch` for a loop that visits every dictionary position of a single collated `LowCardinality(String)` key once,
+    /// at its first row. Returns a byte per dictionary entry, set when the boundary rejects the entry, or null when the
+    /// heap does not decide this batch by entry; then the loop uses `startBatch`.
+    const UInt8 * startBatchByEntry(const ColumnRawPtrs & key_columns, size_t begin, size_t end);
+
+    /// `shouldSkip` for a batch started by `startBatchByEntry`, for the first row of a dictionary entry.
+    [[nodiscard]] ALWAYS_INLINE bool shouldSkipEntry(const UInt8 * entries, size_t entry, size_t row)
+    {
+        if (entries[entry])
+            return true;
+        return skip_bitmap_stale && hasBoundary() && recheckRow(row);
+    }
+
 protected:
     static constexpr size_t invalid_row = static_cast<size_t>(-1);
 
@@ -186,6 +202,9 @@ protected:
     /// Scratch buffers; members only to avoid per-batch/per-trim allocation.
     std::vector<UInt8> skip_bitmap;         /// per-row skip decisions of the current batch
     VectorWithMemoryTracking<UInt8> entry_rejected; /// per dictionary entry of a `LowCardinality` batch column: whether the boundary rejects it
+    bool entries_reusable = false;          /// `entry_rejected` holds the decisions for the shared dictionary and boundary below
+    UInt128 entries_dictionary_hash{};
+    StringWithMemoryTracking entries_boundary;
     bool skip_bitmap_stale = false;         /// the boundary moved since the bitmap was filled, or there was none
     bool skip_bitmap_filled = false;        /// the bitmap of the current batch was compared with a boundary
     size_t batch_end = 0;                   /// the end of the current batch
@@ -396,6 +415,10 @@ private:
     /// `fillSkipBitmap` for a single collated `String` key, also inside `Nullable` or `LowCardinality`, through the
     /// collator's primary ranks. Returns false and marks nothing for other keys and for a NULL boundary.
     bool fillSkipBitmapRanked(size_t begin, size_t end);
+
+    /// Decides every dictionary entry of the `LowCardinality` batch column against the boundary, which is not NULL, into
+    /// `entry_rejected`. Batches that share a dictionary (the blocks of a wide part) reuse the decisions until the boundary moves.
+    const UInt8 * decideEntries(const ColumnLowCardinality & column, const ColumnString & strings);
 
     /// Compares the row with the boundary key.
     [[nodiscard, gnu::hot]] bool aboveBoundary(size_t row) const;

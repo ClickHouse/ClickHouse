@@ -1602,6 +1602,25 @@ public:
         return false;
     }
 
+    /// `startBatch` for a loop that passes to `skipEntry` the first row of every dictionary position of a `LowCardinality`
+    /// key. Null when the heap does not decide the batch by dictionary entry; then the loop uses `startBatch`.
+    const UInt8 * startBatchByEntry(const ColumnRawPtrs & key_columns, size_t begin, size_t end)
+    {
+        if constexpr (enabled)
+        {
+            skip_entries = heap.startBatchByEntry(key_columns, begin, end);
+            batch_rows = end - begin;
+        }
+        return skip_entries;
+    }
+
+    [[nodiscard]] ALWAYS_INLINE bool skipEntry(size_t entry, size_t row) const
+    {
+        if constexpr (enabled)
+            return heap.shouldSkipEntry(skip_entries, entry, row);
+        return false;
+    }
+
     template <typename State, typename EmplaceResult>
     ALWAYS_INLINE void admit(State & state, size_t row, EmplaceResult & emplace_result, size_t rows = 1)
     {
@@ -1637,6 +1656,7 @@ public:
 private:
     Heap & heap;
     const UInt8 * skip_bitmap = nullptr;
+    const UInt8 * skip_entries = nullptr;
     size_t batch_rows = 0;
     size_t admitted_rows = 0;
 };
@@ -1954,30 +1974,45 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
             {
                 if (!no_more_keys)
                 {
-                    /// A dictionary position has one key, so the heap decides all its rows at once: the bitmap marks
-                    /// them all or none, and `skip` re-decides the position at its first row.
-                    const UInt8 * skip_rows = top_k_rows.startBatch(key_columns, row_begin, row_end);
-                    state.template forEachPositionCount</*skip_marked_rows=*/true>(row_begin, row_end,
-                        [&](size_t first_row, UInt64 count)
+                    auto count_position = [&](size_t first_row, UInt64 count)
+                    {
+                        auto emplace_result = state.emplaceKey(method.data, first_row, *aggregates_pool);
+                        top_k_rows.admit(state, first_row, emplace_result, count);
+
+                        if (emplace_result.isInserted())
+                            getInlineCountState(emplace_result.getMapped()) = count;
+                        else
+                            getInlineCountState(emplace_result.getMapped()) += count;
+
+                        if (top_k_rows.needsTrim())
                         {
-                            if (top_k_rows.skip(first_row))
-                                return;
+                            trimHeapAndPruneHashTable(method, nullptr, first_row);
+                            state.resetCache();
+                        }
+                    };
 
-                            auto emplace_result = state.emplaceKey(method.data, first_row, *aggregates_pool);
-                            top_k_rows.admit(state, first_row, emplace_result, count);
-
-                            if (emplace_result.isInserted())
-                                getInlineCountState(emplace_result.getMapped()) = count;
-                            else
-                                getInlineCountState(emplace_result.getMapped()) += count;
-
-                            if (top_k_rows.needsTrim())
+                    /// A dictionary position has one key, so the heap decides all its rows at once: either by its
+                    /// dictionary entry, or the bitmap marks them all or none. `skip` re-decides the position at its first row.
+                    if (top_k_rows.startBatchByEntry(key_columns, row_begin, row_end))
+                    {
+                        state.forEachPositionCount(row_begin, row_end,
+                            [&](size_t first_row, UInt64 count)
                             {
-                                trimHeapAndPruneHashTable(method, nullptr, first_row);
-                                state.resetCache();
-                            }
-                        },
-                        skip_rows);
+                                if (!top_k_rows.skipEntry(state.getIndexAt(first_row), first_row))
+                                    count_position(first_row, count);
+                            });
+                    }
+                    else
+                    {
+                        const UInt8 * skip_rows = top_k_rows.startBatch(key_columns, row_begin, row_end);
+                        state.template forEachPositionCount</*skip_marked_rows=*/true>(row_begin, row_end,
+                            [&](size_t first_row, UInt64 count)
+                            {
+                                if (!top_k_rows.skip(first_row))
+                                    count_position(first_row, count);
+                            },
+                            skip_rows);
+                    }
                     top_k_rows.finish(row_end - row_begin);
                     return;
                 }
