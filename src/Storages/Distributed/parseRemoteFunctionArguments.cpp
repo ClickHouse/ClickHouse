@@ -437,7 +437,8 @@ ParsedRemoteFunctionArguments parseRemoteFunctionArguments(
             /* bind_host= */ "",
             /* priority= */ Priority{1},
             /* cluster_name= */ "",
-            /* cluster_secret= */ ""
+            /* cluster_secret= */ "",
+            /* credentials_from_server_config= */ named_collection && areConnectionCredentialsFromServerConfig(*named_collection)
         };
         cluster = std::make_shared<Cluster>(context->getSettingsRef(), names, params);
     }

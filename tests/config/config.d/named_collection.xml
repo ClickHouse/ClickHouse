@@ -17,6 +17,12 @@
             <host>127.0.0.{1,2}</host>
             <table>remote_test</table>
         </remote2>
+        <remote_this_server_as_default>
+            <host>127.0.0.2</host>
+            <port>9000</port>
+            <user>default</user>
+            <database>system</database>
+        </remote_this_server_as_default>
         <clickhouse_dictionary>
             <host>localhost</host>
             <user>default</user>

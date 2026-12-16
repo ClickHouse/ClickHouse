@@ -46,7 +46,7 @@ public:
         /// with `user` and `password`, but by `definer` (`DEFINER`) or without a user, with full access (`NONE`).
         const std::optional<SQLSecurityType> sql_security_type = std::nullopt;
         const std::optional<std::string> definer = std::nullopt;
-        /// The dictionary is defined in the configuration of the server, not with `CREATE DICTIONARY`.
+        /// The dictionary, or the named collection it uses, is defined in the configuration of the server.
         /// See `Connection::setCredentialsFromServerConfig`.
         const bool credentials_from_server_config = false;
     };

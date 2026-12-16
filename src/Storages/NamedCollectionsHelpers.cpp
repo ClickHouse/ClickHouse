@@ -527,6 +527,20 @@ MutableNamedCollectionPtr tryGetNamedCollectionWithOverrides(
     return collection_copy;
 }
 
+bool areConnectionCredentialsFromServerConfig(const NamedCollection & collection)
+{
+    if (collection.getSourceId() != NamedCollection::SourceId::CONFIG)
+        return false;
+    if (!collection.hasAny({"user", "username"}))
+        return false;
+    for (const char * key : {"addresses_expr", "host", "hostname", "port", "user", "username", "password"})
+    {
+        if (collection.isQueryOverridden(key))
+            return false;
+    }
+    return true;
+}
+
 String appendFilenameToNamedCollectionURL(const String & url, const String & filename)
 {
     if (filename.starts_with('/'))

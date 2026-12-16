@@ -1143,6 +1143,7 @@ static DatabaseRemoteClusters buildClusters(
     const String & username,
     std::string_view password,
     bool secure,
+    bool credentials_from_server_config,
     bool limit_total_addresses,
     ContextPtr context)
 {
@@ -1195,7 +1196,8 @@ static DatabaseRemoteClusters buildClusters(
         /* bind_host = */ "",
         /* priority = */ Priority{1},
         /* cluster_name = */ "",
-        /* cluster_secret = */ ""};
+        /* cluster_secret = */ "",
+        credentials_from_server_config};
 
     auto all_replicas_cluster = std::make_shared<Cluster>(context->getSettingsRef(), names, params);
 
@@ -1230,6 +1232,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         String remote_database;
         String username = "default";
         SecretString password;
+        bool credentials_from_server_config = false;
 
         if (auto named_collection = tryGetNamedCollectionWithOverrides(engine_args, args.context, mysqlPostgreSQLSecretArguments(3)))
         {
@@ -1252,6 +1255,7 @@ void registerDatabaseRemote(DatabaseFactory & factory)
             remote_database = named_collection->getAnyOrDefault<String>({"database", "db"}, "default");
             username = named_collection->getAnyOrDefault<String>({"username", "user"}, "default");
             password = named_collection->getOrDefault<SecretString>("password");
+            credentials_from_server_config = areConnectionCredentialsFromServerConfig(*named_collection);
         }
         else
         {
@@ -1275,7 +1279,13 @@ void registerDatabaseRemote(DatabaseFactory & factory)
         /// A short `ATTACH DATABASE` reads the definition the server stored itself, like loading on startup.
         const bool is_stored_definition = args.isLoadingFromExistingMetadata() || args.create_query.attach_short_syntax;
         auto clusters = buildClusters(
-            addresses_expr, username, password, secure, /* limit_total_addresses = */ !is_stored_definition, args.context);
+            addresses_expr,
+            username,
+            password,
+            secure,
+            credentials_from_server_config,
+            /* limit_total_addresses = */ !is_stored_definition,
+            args.context);
 
         auto database = std::make_shared<DatabaseRemote>(
             args.context,

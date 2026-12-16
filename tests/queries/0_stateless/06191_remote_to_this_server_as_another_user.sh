@@ -88,4 +88,30 @@ $CLICKHOUSE_CLIENT --query "
     DROP NAMED COLLECTION ${nc};
 "
 
+# A named collection from the server configuration that sets the user, when the query overrides none of the credentials.
+echo "named collection from the server configuration"
+nc_conf="remote_this_server_as_default"
+db_conf="db_conf_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT --query "
+    DROP DATABASE IF EXISTS ${db_conf};
+    CREATE TABLE d_src (k UInt64, v UInt64) ENGINE = MergeTree ORDER BY k;
+    INSERT INTO d_src VALUES (1, 10);
+    CREATE TABLE r_conf (dummy UInt8) ENGINE = Remote(${nc_conf}, table = 'one');
+    CREATE DATABASE ${db_conf} ENGINE = Remote(${nc_conf});
+    CREATE DICTIONARY d_conf (k UInt64, v UInt64) PRIMARY KEY k
+        SOURCE(CLICKHOUSE(NAME ${nc_conf} DB '${CLICKHOUSE_DATABASE}' TABLE 'd_src')) LAYOUT(FLAT()) LIFETIME(0);
+    GRANT NAMED COLLECTION ON ${nc_conf} TO ${bob};
+    GRANT NAMED COLLECTION, SHOW NAMED COLLECTIONS SECRETS ON remote1 TO ${bob};
+    GRANT SELECT ON ${CLICKHOUSE_DATABASE}.r_conf TO ${bob};
+    GRANT SELECT ON ${db_conf}.* TO ${bob};
+    GRANT dictGet ON ${CLICKHOUSE_DATABASE}.d_conf TO ${bob};
+"
+run "$bob" "SELECT count() FROM remote(${nc_conf}, table = 'one')"
+run "default" "SELECT count() FROM remote(${nc_conf}, table = 'one', user = '${svc}')"
+run "$bob" "SELECT count() FROM remote(remote1, database = 'system', table = 'one')"
+run "$bob" "SELECT count() FROM r_conf"
+run "$bob" "SELECT count() FROM ${db_conf}.one"
+run "$bob" "SELECT dictGet('${CLICKHOUSE_DATABASE}.d_conf', 'v', toUInt64(1))"
+$CLICKHOUSE_CLIENT --query "DROP DICTIONARY d_conf; DROP DATABASE ${db_conf}; DROP TABLE r_conf"
+
 $CLICKHOUSE_CLIENT --query "DROP TABLE r_svc; DROP USER ${svc}, ${bob}"

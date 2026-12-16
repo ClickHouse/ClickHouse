@@ -415,6 +415,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
                 .secure = endpoint.secure,
                 .sql_security_type = sql_security.type,
                 .definer = sql_security.definer,
+                .credentials_from_server_config = areConnectionCredentialsFromServerConfig(*named_collection),
             });
         }
         else

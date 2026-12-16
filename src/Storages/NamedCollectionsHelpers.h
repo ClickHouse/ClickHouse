@@ -112,6 +112,8 @@ std::map<String, Field> getParamsMapFromAST(ASTs asts, ContextPtr context);
 
 HTTPHeaderEntries getHeadersFromNamedCollection(const NamedCollection & collection);
 
+bool areConnectionCredentialsFromServerConfig(const NamedCollection & collection);
+
 /// Appends `filename` to the `url` of a named collection. Throws `BAD_ARGUMENTS` if `filename` is absolute:
 /// it would replace the whole URL, including the host the stored credentials are sent to.
 String appendFilenameToNamedCollectionURL(const String & url, const String & filename);
