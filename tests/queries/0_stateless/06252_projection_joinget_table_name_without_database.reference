@@ -1,0 +1,22 @@
+create
+p	SELECT joinGet(\'db.jx\', \'x\', k) AS j, count() GROUP BY j
+q	SELECT joinGetOrNull(db.jx, \'x\', k) AS j, count() GROUP BY j
+query from the other database
+7	2
+7	2
+query from the database of the table
+1
+1	2
+1	2
+1	2
+create as select
+1	1
+merge that rebuilds the projection
+1
+1	1
+alter
+p	SELECT joinGet(db.jx, \'x\', k) AS j, count() GROUP BY j
+1	1
+p	{'index_granularity':'4096'}
+alias
+expression

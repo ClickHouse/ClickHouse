@@ -1,0 +1,111 @@
+#include <Interpreters/qualifyJoinGetTableNames.h>
+
+#include <Core/QualifiedTableName.h>
+#include <Interpreters/misc.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
+#include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTSelectQuery.h>
+
+
+namespace DB
+{
+
+namespace ErrorCodes
+{
+    extern const int BAD_ARGUMENTS;
+}
+
+namespace
+{
+
+/// Collects the aliases of one query scope. A nested query, including an operand of `UNION`, has its own scope: its aliases
+/// are not visible here, so they must not hide a table name of this scope.
+void collectScopeAliases(const IAST & ast, std::unordered_set<String> & aliases)
+{
+    if (String alias = ast.tryGetAlias(); !alias.empty())
+        aliases.insert(std::move(alias));
+    for (const auto & child : ast.children)
+        if (child && !child->as<ASTSelectQuery>())
+            collectScopeAliases(*child, aliases);
+}
+
+}
+
+void qualifyJoinGetTableNames(
+    IAST & ast,
+    const String & database,
+    const std::unordered_set<String> & scope_aliases,
+    bool refuse_expressions,
+    std::string_view where)
+{
+    if (ast.as<ASTSelectQuery>())
+    {
+        std::unordered_set<String> aliases;
+        collectScopeAliases(ast, aliases);
+        for (const auto & child : ast.children)
+            if (child)
+                qualifyJoinGetTableNames(*child, database, aliases, refuse_expressions, where);
+        return;
+    }
+
+    if (auto * function = ast.as<ASTFunction>(); function && function->arguments && functionIsJoinGet(function->name)
+        && !function->arguments->children.empty())
+    {
+        auto & table_argument = function->arguments->children[0];
+        auto throw_not_a_table_name = [&]
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The table argument of {} in {} must be a table name, not an expression, write the table name instead",
+                function->name, where);
+        };
+        auto throw_alias = [&](const String & alias)
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The table argument of {} in {} cannot be the alias `{}`, write the table name instead",
+                function->name, where, alias);
+        };
+
+        if (const auto * identifier = table_argument->as<ASTIdentifier>())
+        {
+            /// A compound identifier is a qualified name unless it starts with an alias, and a parameterized name is only known when
+            /// the query runs.
+            if (!identifier->compound() && !identifier->isParam())
+            {
+                /// An alias of the same scope takes precedence over a table name, and its value can name a table in the
+                /// current database of the evaluation, which is not known here.
+                if (scope_aliases.contains(identifier->name()))
+                    throw_alias(identifier->name());
+                table_argument = make_intrusive<ASTIdentifier>(std::vector<String>{database, identifier->name()});
+            }
+            else if (refuse_expressions && identifier->isParam())
+                throw_not_a_table_name();
+            else if (refuse_expressions && scope_aliases.contains(identifier->name_parts.front()))
+                throw_alias(identifier->name_parts.front());
+        }
+        else if (auto * literal = table_argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
+        {
+            auto qualified_table_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
+            if (qualified_table_name && qualified_table_name->database.empty())
+            {
+                qualified_table_name->database = database;
+                literal->value = qualified_table_name->getFullName();
+            }
+        }
+        else if (refuse_expressions && !table_argument->as<ASTLiteral>())
+            throw_not_a_table_name();
+    }
+
+    for (const auto & child : ast.children)
+        if (child)
+            qualifyJoinGetTableNames(*child, database, scope_aliases, refuse_expressions, where);
+}
+
+void qualifyJoinGetTableNamesInProjection(IAST & projection_query, const String & database)
+{
+    std::unordered_set<String> aliases;
+    collectScopeAliases(projection_query, aliases);
+    qualifyJoinGetTableNames(projection_query, database, aliases, /*refuse_expressions=*/ true, "a projection");
+}
+
+}

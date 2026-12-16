@@ -53,6 +53,7 @@
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectIntersectExceptQuery.h>
@@ -93,6 +94,7 @@
 #include <Interpreters/InterpreterRenameQuery.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
 #include <Interpreters/parseColumnsListForTableFunction.h>
+#include <Interpreters/qualifyJoinGetTableNames.h>
 #include <Interpreters/TemporaryReplaceTableName.h>
 
 #include <Access/Common/AccessRightsElement.h>
@@ -1456,12 +1458,22 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
         }
 
         if (create.columns_list->projections)
+        {
+            /// A bare `joinGet` table is otherwise looked up in the current database of each evaluation: insert, merge,
+            /// mutation, the reading query.
+            const String current_database = getContext()->getCurrentDatabase();
+            const bool qualify_join_get = mode == LoadingStrictnessLevel::CREATE && is_fresh_definition && !current_database.empty();
             for (const auto & projection_ast : create.columns_list->projections->children)
             {
+                auto * declaration = projection_ast->as<ASTProjectionDeclaration>();
+                if (qualify_join_get && declaration && declaration->query)
+                    qualifyJoinGetTableNamesInProjection(*declaration->query, current_database);
+
                 auto projection = ProjectionDescription::getProjectionFromAST(
                     projection_ast, properties.columns, nullptr, getContext(), mode);
                 properties.projections.add(std::move(projection));
             }
+        }
 
         /// Do not let a `CHECK` constraint that can never be evaluated (it contains a subquery) into the metadata.
         /// Validate the raw AST before `getConstraintsDescription`: its `TreeRewriter` expands UDFs and executes

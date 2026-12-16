@@ -22,6 +22,7 @@
 #include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
+#include <Interpreters/DDLTask.h>
 #include <Interpreters/ExpandedASTBudget.h>
 #include <Interpreters/FunctionNameNormalizer.h>
 #include <Interpreters/replaceLegacyToTime.h>
@@ -34,10 +35,12 @@
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/QueryMetadataCache.h>
 #include <Interpreters/executeDDLQueryOnCluster.h>
+#include <Interpreters/qualifyJoinGetTableNames.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTAssignment.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTProjectionDeclaration.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTColumnDeclaration.h>
 #include <Parsers/ASTSetQuery.h>
@@ -782,6 +785,20 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 streaming_table->checkDefinerNotFromNamedCollection(sql_security);
         }
         InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
+    }
+
+    /// As on `CREATE`, before the query is sent to the hosts of `ON CLUSTER` or to the replicas, which replay it as written.
+    if (const String current_database = getContext()->getCurrentDatabase();
+        !current_database.empty() && !isSecondaryDDLReplay(getContext()))
+    {
+        for (const auto & child : alter.command_list->children)
+        {
+            auto * command_ast = child->as<ASTAlterCommand>();
+            if (!command_ast || command_ast->type != ASTAlterCommand::ADD_PROJECTION || !command_ast->projection_decl)
+                continue;
+            if (auto * declaration = command_ast->projection_decl->as<ASTProjectionDeclaration>(); declaration && declaration->query)
+                qualifyJoinGetTableNamesInProjection(*declaration->query, current_database);
+        }
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
