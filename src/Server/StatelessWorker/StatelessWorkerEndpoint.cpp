@@ -13,7 +13,6 @@
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <QueryPipeline/DistributedPlanExecutor.h>
 #include <Core/ProtocolDefines.h>
-#include <algorithm>
 #include <unordered_set>
 
 namespace DB
@@ -327,15 +326,8 @@ void serializeTaskBatch(const DistributedQueryTaskBatch & batch, WriteBuffer & o
             writeStreamSources(stream_sources, out);
             writeRuntimeFilterDescriptors(task.runtime_filter_descriptors, out);
         }
+        writeWorkerPayloads(stage.worker_payloads, out);
     }
-
-    /// The payloads of the stages follow the stages, only when a stage has any. A worker that does not know them reads
-    /// the batch without them and ignores the rest of the body, so the batch stays readable at the same version.
-    const bool has_payloads = std::ranges::any_of(
-        batch.stages, [](const auto & stage) { return stage.worker_payloads && !stage.worker_payloads->empty(); });
-    if (has_payloads)
-        for (const auto & stage : batch.stages)
-            writeWorkerPayloads(stage.worker_payloads, out);
 }
 
 void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
@@ -364,6 +356,7 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
     batch.stages.resize(stages_size);
 
     size_t batch_tasks = 0;
+    size_t batch_blobs = 0;
     for (auto & stage : batch.stages)
     {
         readStringBinary(stage.name, in);
@@ -386,14 +379,7 @@ void deserializeTaskBatch(DistributedQueryTaskBatch & batch, ReadBuffer & in)
             readStreamSources(stream_sources, in);
             readRuntimeFilterDescriptors(task.runtime_filter_descriptors, in);
         }
-    }
-
-    /// The payloads of the stages, one list per stage, when the coordinator sent any.
-    if (!in.eof())
-    {
-        size_t batch_blobs = 0;
-        for (auto & stage : batch.stages)
-            stage.worker_payloads = readWorkerPayloads(in, batch_blobs);
+        stage.worker_payloads = readWorkerPayloads(in, batch_blobs);
     }
 }
 

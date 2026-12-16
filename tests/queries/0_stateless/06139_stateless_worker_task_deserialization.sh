@@ -79,9 +79,8 @@ start_tasks "filter_descriptor_without_exchange" "${DESCRIPTOR_HEAD}\0000\0000\0
 # would answer this for both cases, which makes the two answers differ only because of that check.
 start_tasks "filter_descriptor_with_exchange_truncated" "${DESCRIPTOR_HEAD}\0001\0145\0000\0000"
 
-# The worker payloads follow the stages of a batch: for each stage a count, then for each payload a name and its
-# blobs. This is the whole batch of TASK_HEAD, with no stream sources and no runtime filter descriptors, so the payloads
-# of its one stage come next.
+# The worker payloads of a stage follow its tasks: a count, then for each payload a name and its blobs. This is the
+# task of TASK_HEAD with no stream sources and no runtime filter descriptors, so the payloads of its stage come next.
 BATCH="${TASK_HEAD}\0000\0000"
 
 # Two payloads named "p", each without blobs. A step finds its payload by name, so the second would be ignored.

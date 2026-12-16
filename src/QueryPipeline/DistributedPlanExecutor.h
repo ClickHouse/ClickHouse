@@ -256,7 +256,7 @@ struct DistributedQueryTaskBatch
         String name;
         SerializedQueryPlanPtr serialized_query_plan;
         VectorWithMemoryTracking<Task> tasks;
-        /// What the `worker_payload_builders` of the stage built for this worker, written after all stages of the batch.
+        /// What the `worker_payload_builders` of the stage built for this worker, written after the tasks of the stage.
         /// Null when the stage has none.
         WorkerPayloadsPtr worker_payloads;
     };

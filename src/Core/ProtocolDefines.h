@@ -337,10 +337,8 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_JOIN_INPUT_
 /// Version 2 added per-stream streaming-exchange ports to exchange_stream_sources.
 /// Version 3 added the error code of a failed task to its status reply.
 /// Version 4 added runtime filter receive descriptors to the task.
-/// Version 5 added the batched start of a query's tasks on one worker (`start_tasks`).
-/// The data that the tasks of a stage share on the worker (`WorkerPayload`) follows the stages of a batch, only when a
-/// stage has any. A worker that does not know it reads the batch without it and ignores the rest of the body, so it needs
-/// no new version.
+/// Version 5 added the batched start of a query's tasks on one worker (`start_tasks`), with the data that the tasks of
+/// each stage share on the worker (`WorkerPayload`) after the tasks of the stage.
 static constexpr auto DBMS_DISTRIBUTED_TASK_SERIALIZATION_VERSION = 5;
 /// First distributed-task serialization version that carries the runtime filter receive descriptors.
 static constexpr auto DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_RUNTIME_FILTERS = 4;
