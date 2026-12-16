@@ -22,7 +22,7 @@ INSERT INTO t_plan_based SELECT number, number * 7 FROM numbers(100000);
 INSERT INTO t_hash_left SELECT number FROM numbers(600000);
 INSERT INTO t_hash_right SELECT number, number * 7 FROM numbers(600000);
 
--- Plan-based parallel replicas do not compile the body of a lambda.
+-- Query-based parallel replicas compile the lambda in both plans; the plan_based case covers the plan-based ones.
 SET enable_parallel_replicas = 1, max_parallel_replicas = 3, parallel_replicas_plan_based = 0,
     cluster_for_parallel_replicas = 'test_cluster_one_shard_three_replicas_localhost',
     parallel_replicas_for_non_replicated_merge_tree = 1, parallel_replicas_local_plan = 1,
@@ -51,7 +51,7 @@ SELECT k % 10 AS g, count() FROM t_folded WHERE arrayExists(x -> (x * 3 + 5) % 1
 FORMAT Null SETTINGS automatic_parallel_replicas_mode = 1, compile_expressions = 0, log_comment = '05999_key_folded_interpreted';
 
 -- Plan-based parallel replicas keep the lambda uncompiled only in the plan with parallel replicas, so the two plans must match on the body as built.
--- Once they match, the plan with parallel replicas runs, so the lambda is interpreted.
+-- Once they match, the plan with parallel replicas runs (the thresholds are ignored), so the lambda is interpreted.
 SELECT k % 10 AS g, count() FROM t_plan_based WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v]) GROUP BY g
 FORMAT Null SETTINGS parallel_replicas_plan_based = 1, automatic_parallel_replicas_remember_boundary = 0, automatic_parallel_replicas_ignore_thresholds = 1, automatic_parallel_replicas_mode = 2, compile_expressions = 0, log_comment = '05999_key_plan_based_collect';
 SELECT k % 10 AS g, count() FROM t_plan_based WHERE arrayExists(x -> (x * 3 + 5) % 11 > 2, [k, v]) GROUP BY g
