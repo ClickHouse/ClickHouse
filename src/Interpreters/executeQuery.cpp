@@ -4323,7 +4323,12 @@ static void dropFuzzedCopiesOfDroppedOriginals(const ContextMutablePtr & context
                 /// The copy may have been renamed.
                 auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.copy.uuid);
                 if (!database || (copy.copy.table.empty() != !table))
+                {
+                    /// A detached copy keeps its UUID mapping until it is dropped, and an `ATTACH` brings it back.
+                    if (DatabaseCatalog::instance().hasUUIDMapping(copy.copy.uuid))
+                        FuzzedCopies::instance().add(std::move(copy));
                     continue;
+                }
                 copy.copy.database = table ? table->getStorageID().database_name : database->getDatabaseName();
                 if (table)
                     copy.copy.table = table->getStorageID().table_name;
@@ -4550,7 +4555,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
                     /// An original that is already gone leaves its copy with the next drop.
                     auto original = tryGetFuzzedObject(new_copy.original.database, new_copy.original.table, context);
                     FuzzedCopies::instance().add(
-                        {std::move(*copy), original ? std::move(*original) : new_copy.original, new_copy.is_dictionary, succeeded && !new_copy.if_not_exists});
+                        {std::move(*copy), original.value_or(new_copy.original), new_copy.is_dictionary, succeeded && !new_copy.if_not_exists});
                 }
                 catch (...)
                 {
