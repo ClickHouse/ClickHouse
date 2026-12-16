@@ -34,6 +34,7 @@
 #include <arpa/inet.h>
 #endif
 #include <array>
+#include <optional>
 
 
 namespace DB
@@ -76,7 +77,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -150,7 +151,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -301,13 +302,14 @@ public:
 
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        const NullMap * null_map = nullptr;
-        if (column->isNullable())
+        std::optional<NullMapView> null_map;
+        const bool is_nullable = column->isNullable();
+        if (is_nullable)
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
-            null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = &column_nullable->getNullMapData();
+            null_map_column = column_nullable->tryGetNullMapColumnPtr();
+            null_map = column_nullable->tryGetNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)
@@ -315,15 +317,15 @@ public:
             if (cast_ipv4_ipv6_default_on_conversion_error)
             {
                 auto result = convertToIPv6<IPStringToNumExceptionMode::Default, ColumnFixedString>(column, null_map);
-                if (null_map && !result->isNullable())
+                if (is_nullable && !result->isNullable())
                     return ColumnNullable::create(result, null_map_column);
                 return result;
             }
         }
 
         auto result = convertToIPv6<exception_mode, ColumnFixedString>(column, null_map);
-        if (null_map && !result->isNullable())
-            return ColumnNullable::create(IColumn::mutate(result), IColumn::mutate(null_map_column));
+        if (is_nullable && !result->isNullable())
+            return ColumnNullable::create(IColumn::mutate(result), null_map_column ? IColumn::mutate(null_map_column) : MutableColumnPtr{});
         return result;
     }
 
@@ -347,7 +349,7 @@ private:
 
         if (const ColumnType * col = typeid_cast<const ColumnType *>(column.get()))
         {
-            const typename ColumnType::Container & vec_in = col->getData();
+            typename ColumnType::ContainerView vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 
@@ -392,7 +394,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -467,13 +469,14 @@ public:
 
         ColumnPtr column = arguments[0].column;
         ColumnPtr null_map_column;
-        const NullMap * null_map = nullptr;
-        if (column->isNullable())
+        std::optional<NullMapView> null_map;
+        const bool is_nullable = column->isNullable();
+        if (is_nullable)
         {
             const auto * column_nullable = assert_cast<const ColumnNullable *>(column.get());
             column = column_nullable->getNestedColumnPtr();
-            null_map_column = column_nullable->getNullMapColumnPtr();
-            null_map = &column_nullable->getNullMapData();
+            null_map_column = column_nullable->tryGetNullMapColumnPtr();
+            null_map = column_nullable->tryGetNullMapData();
         }
 
         if constexpr (exception_mode == IPStringToNumExceptionMode::Throw)
@@ -481,15 +484,15 @@ public:
             if (cast_ipv4_ipv6_default_on_conversion_error)
             {
                 auto result = convertToIPv4<IPStringToNumExceptionMode::Default, ColumnUInt32>(column, null_map);
-                if (null_map && !result->isNullable())
+                if (is_nullable && !result->isNullable())
                     return ColumnNullable::create(result, null_map_column);
                 return result;
             }
         }
 
         auto result = convertToIPv4<exception_mode, ColumnUInt32>(column, null_map);
-        if (null_map && !result->isNullable())
-            return ColumnNullable::create(IColumn::mutate(result), IColumn::mutate(null_map_column));
+        if (is_nullable && !result->isNullable())
+            return ColumnNullable::create(IColumn::mutate(result), null_map_column ? IColumn::mutate(null_map_column) : MutableColumnPtr{});
         return result;
     }
 
@@ -597,7 +600,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     static void formatMAC(UInt64 mac, UInt8 * out)
@@ -626,7 +629,7 @@ public:
 
         if (const ColumnUInt64 * col = typeid_cast<const ColumnUInt64 *>(column.get()))
         {
-            const ColumnUInt64::Container & vec_in = col->getData();
+            ColumnUInt64::ContainerView vec_in = col->getData();
 
             auto col_res = ColumnString::create();
 
@@ -726,7 +729,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -742,8 +745,8 @@ public:
             ColumnUInt64::Container & vec_res = col_res->getData();
             vec_res.resize(input_rows_count);
 
-            const ColumnString::Chars & vec_src = col->getChars();
-            const ColumnString::Offsets & offsets_src = col->getOffsets();
+            ColumnString::CharsView vec_src = col->getChars();
+            ColumnString::OffsetsView offsets_src = col->getOffsets();
             size_t prev_offset = 0;
 
             for (size_t i = 0; i < input_rows_count; ++i)
@@ -1059,8 +1062,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        const ColumnString::Chars & vec_src = input_column->getChars();
-        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
+        ColumnString::CharsView vec_src = input_column->getChars();
+        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
         size_t prev_offset = 0;
         ColumnString::Offset result = 0;
 
@@ -1100,7 +1103,7 @@ public:
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        return make_intrusive<DataTypeUInt8>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -1117,8 +1120,8 @@ public:
         ColumnUInt8::Container & vec_res = col_res->getData();
         vec_res.resize(input_rows_count);
 
-        const ColumnString::Chars & vec_src = input_column->getChars();
-        const ColumnString::Offsets & offsets_src = input_column->getOffsets();
+        ColumnString::CharsView vec_src = input_column->getChars();
+        ColumnString::OffsetsView offsets_src = input_column->getOffsets();
         ColumnString::Offset prev_offset = 0;
         char buffer[IPV6_BINARY_LENGTH];
 
