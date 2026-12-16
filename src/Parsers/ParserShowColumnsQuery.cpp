@@ -1,11 +1,11 @@
 #include <Parsers/ParserShowColumnsQuery.h>
 
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTShowColumnsQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
-#include <Parsers/parseDatabaseAndTableName.h>
 
 
 namespace DB
@@ -14,6 +14,10 @@ namespace DB
 bool ParserShowColumnsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
     ASTPtr like;
+    ASTPtr from1;
+    ASTPtr from2;
+
+    String from2_str;
 
     auto query = make_intrusive<ASTShowColumnsQuery>();
 
@@ -29,10 +33,28 @@ bool ParserShowColumnsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     if (!(ParserKeyword(Keyword::COLUMNS).ignore(pos, expected) || ParserKeyword(Keyword::FIELDS).ignore(pos, expected)))
         return false;
 
-    if (!(ParserKeyword(Keyword::FROM).ignore(pos, expected) || ParserKeyword(Keyword::IN).ignore(pos, expected)))
+    if (ParserKeyword(Keyword::FROM).ignore(pos, expected) || ParserKeyword(Keyword::IN).ignore(pos, expected))
+    {
+        if (!ParserCompoundIdentifier().parse(pos, from1, expected))
+            return false;
+    }
+    else
         return false;
-    if (!parseTableNameWithOptionalFromDatabase(pos, expected, query->database, query->table))
+
+    const auto * table_id = from1->as<ASTIdentifier>();
+    if (!table_id)
         return false;
+    query->table = table_id->shortName();
+    if (table_id->compound())
+        query->database = table_id->name_parts[0];
+    else
+    {
+        if (ParserKeyword(Keyword::FROM).ignore(pos, expected) || ParserKeyword(Keyword::IN).ignore(pos, expected))
+            if (!ParserIdentifier().parse(pos, from2, expected))
+                return false;
+        tryGetIdentifierNameInto(from2, from2_str);
+        query->database = from2_str;
+    }
 
     if (ParserKeyword(Keyword::NOT).ignore(pos, expected))
         query->not_like = true;
@@ -56,10 +78,7 @@ bool ParserShowColumnsQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
             return false;
 
     if (like)
-    {
         query->like = like->as<ASTLiteral &>().value.safeGet<String>();
-        query->has_like = true;
-    }
 
     node = query;
 

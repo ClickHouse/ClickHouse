@@ -36,8 +36,7 @@ namespace
 constexpr char preprocessor_lambda_arg[] = "__text_index_x";
 constexpr char preprocessor_column_name[] = "__text_index_column";
 
-/// A null `index_expression` reads the index column through a placeholder identifier.
-ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & expression_ast, const ASTPtr & index_expression)
+ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & expression_ast, bool replace_index_column)
 {
     chassert(index.column_names.size() == 1);
     chassert(index.data_types.size() == 1);
@@ -56,7 +55,9 @@ ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & e
         replaceExpressionToIdentifier(new_expression, index.column_names.front(), preprocessor_lambda_arg);
 
         /// Create the array argument of arrayMap function.
-        ASTPtr array_map_arg = index_expression ? index_expression : make_intrusive<ASTIdentifier>(preprocessor_column_name);
+        auto array_map_arg = replace_index_column
+            ? make_intrusive<ASTIdentifier>(preprocessor_column_name)
+            : index.expression_list_ast->children.front();
 
         /// Pack preprocessor expression into lambda.
         return makeASTFunction("arrayMap",
@@ -64,7 +65,7 @@ ASTPtr convertASTForIndexColumn(const IndexDescription & index, const ASTPtr & e
             array_map_arg);
     }
 
-    if (!index_expression)
+    if (replace_index_column)
     {
         ASTPtr new_expression = expression_ast->clone();
         replaceExpressionToIdentifier(new_expression, index.column_names.front(), preprocessor_column_name);
@@ -125,20 +126,19 @@ ActionsDAG createActionsDAGForPreprocessor(
 
 MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression_ast, const IndexDescription & index_description)
     : index_column_type(index_description.data_types.front())
-    , expression_ast_for_index_column(convertASTForIndexColumn(index_description, expression_ast, nullptr))
-    , index_expression_ast(index_description.expression_list_ast->children.front()->clone())
+    , expression_ast_for_index_column(convertASTForIndexColumn(index_description, expression_ast, true))
     /// Use source index columns to execute index and preprocessor expressions.
     , original_actions(createActionsDAGForPreprocessor(
         index_description.expression->getRequiredColumnsWithTypes(),
         index_description.column_names.front(),
         index_column_type,
-        convertASTForIndexColumn(index_description, expression_ast, index_expression_ast)))
+        convertASTForIndexColumn(index_description, expression_ast, false)))
     /// Assume that index expression is already executed and use a placeholder column to execute preprocessor expression.
     , actions_for_index_column(createActionsDAGForPreprocessor(
         {{preprocessor_column_name, index_column_type}},
         preprocessor_column_name,
         index_column_type,
-        convertASTForIndexColumn(index_description, expression_ast, nullptr)))
+        convertASTForIndexColumn(index_description, expression_ast, true)))
     /// Take constant string and execute preprocessor expression.
     , actions_for_constant(createActionsDAGForPreprocessor(
         {{preprocessor_column_name, std::make_shared<DataTypeString>()}},
@@ -148,19 +148,19 @@ MergeTreeIndexTextPreprocessor::MergeTreeIndexTextPreprocessor(ASTPtr expression
 {
     if (expression_ast)
     {
-        /// Only ASCII lower/upper applied directly to the index column maps 1:1 by byte, so a token contains
-        /// the same substrings as the original string and an ILIKE served from the dictionary agrees with
-        /// ILIKE on the column. Nested expressions and lowerUTF8/upperUTF8 do not: ICU full case mapping turns
-        /// non-ASCII characters into ASCII letters (`ß` into `SS`), inventing tokens that contain a needle
-        /// which ILIKE never finds in the row, so the index would report rows the predicate rejects.
+        /// Detect pure case-folding preprocessors of the exact form lower(expr), lowerUTF8(expr),
+        /// upper(expr), or upperUTF8(expr), where expr is the index expression itself.
+        /// Nested expressions such as lower(trim(col)) are not considered pure case folding
+        /// because the additional transformation would change the dictionary tokens in a way
+        /// that the ILIKE case-insensitive regex can no longer match them correctly.
         const auto * func = expression_ast->as<ASTFunction>();
         if (func && func->arguments && func->arguments->children.size() == 1)
         {
             const auto & name = getFunctionCanonicalNameIfAny(func->name);
-            if (name == "lower" || name == "upper")
+            if (name == "lower" || name == "lowerUTF8" || name == "upper" || name == "upperUTF8")
             {
                 const auto & arg = func->arguments->children.front();
-                is_ascii_lower_or_upper = arg->getColumnName() == index_description.column_names.front();
+                is_lower_or_upper = arg->getColumnName() == index_description.column_names.front();
             }
         }
     }

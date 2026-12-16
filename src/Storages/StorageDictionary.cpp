@@ -14,8 +14,7 @@
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
-#include <Processors/QueryPlan/QueryPlan.h>
-#include <Processors/QueryPlan/ReadFromDictionaryStep.h>
+#include <QueryPipeline/Pipe.h>
 #include <Dictionaries/getDictionaryConfigurationFromAST.h>
 #include <IO/WriteHelpers.h>
 #include <Parsers/ASTCreateQuery.h>
@@ -23,8 +22,6 @@
 #include <Dictionaries/SystemDictionaryUUIDs.h>
 #endif
 #include <Storages/AlterCommands.h>
-#include <Storages/SelectQueryInfo.h>
-#include <Storages/StorageSnapshot.h>
 #include <Storages/checkAndGetLiteralArgument.h>
 #include <Storages/NamedCollectionsHelpers.h>
 #include <Core/ServerSettings.h>
@@ -79,14 +76,8 @@ NamesAndTypesList StorageDictionary::getNamesAndTypes(const DictionaryStructure 
 
     if (dictionary_structure.id)
     {
-        if (validate_id_type)
-        {
-            /// A simple key is always materialized as `UInt64`, so a `LowCardinality` wrapper around it is equivalent.
-            const auto & id_type = removeLowCardinality(dictionary_structure.id->type);
-
-            if (id_type->getTypeId() != TypeIndex::UInt64)
-                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect type of ID column: must be UInt64, but it is {}", id_type->getFamilyName());
-        }
+        if (validate_id_type && dictionary_structure.id->type->getTypeId() != TypeIndex::UInt64)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Incorrect type of ID column: must be UInt64, but it is {}", dictionary_structure.id->type->getFamilyName());
 
         dictionary_names_and_types.emplace_back(dictionary_structure.id->name, std::make_shared<DataTypeUInt64>());
     }
@@ -209,21 +200,17 @@ void StorageDictionary::checkTableCanBeDetached() const
     checkTableCanBeDropped(getContext());
 }
 
-void StorageDictionary::readImpl(
-    QueryPlan & query_plan,
+Pipe StorageDictionary::read(
     const Names & column_names,
-    const StorageSnapshotPtr & storage_snapshot,
-    SelectQueryInfo & query_info,
+    const StorageSnapshotPtr & /*storage_snapshot*/,
+    SelectQueryInfo & /*query_info*/,
     ContextPtr local_context,
     QueryProcessingStage::Enum /*processed_stage*/,
     const size_t max_block_size,
-    const size_t num_streams)
+    const size_t threads)
 {
     auto dictionary = getDictionary(local_context);
-    auto header = std::make_shared<const Block>(dictionary->getReadHeader(storage_snapshot->getSampleBlockForColumns(column_names)));
-
-    query_plan.addStep(std::make_unique<ReadFromDictionaryStep>(
-        std::move(header), shared_from_this(), std::move(dictionary), column_names, max_block_size, num_streams, query_info.storage_limits, local_context));
+    return dictionary->read(column_names, max_block_size, threads);
 }
 
 void StorageDictionary::checkDictionaryAccess(const StorageID & dictionary_id, const ContextPtr & local_context)
@@ -349,9 +336,9 @@ void StorageDictionary::checkAlterIsPossible(const AlterCommands & commands, Con
     }
 }
 
-void StorageDictionary::alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder & lock_holder, DDLGuardPtr & ddl_guard)
+void StorageDictionary::alter(const AlterCommands & params, ContextPtr alter_context, AlterLockHolder & lock_holder)
 {
-    IStorage::alter(params, alter_context, lock_holder, ddl_guard);
+    IStorage::alter(params, alter_context, lock_holder);
 
     if (location == Location::Custom)
         return;
@@ -411,7 +398,7 @@ void registerStorageDictionary(StorageFactory & factory)
                 *abstract_dictionary_configuration, "dictionary.source." + source_type, local_context);
             auto result_storage = std::make_shared<StorageDictionary>(dictionary_id, abstract_dictionary_configuration, local_context);
 
-            bool lazy_load = external_dictionaries_loader.getObjectLazyLoadOverride(*abstract_dictionary_configuration, "dictionary")
+            bool lazy_load = external_dictionaries_loader.isObjectLazy(*abstract_dictionary_configuration, "dictionary")
                 .value_or(local_context->getServerSettings()[ServerSetting::dictionaries_lazy_load].value);
             if (args.mode <= LoadingStrictnessLevel::CREATE && !lazy_load)
             {
@@ -448,7 +435,6 @@ void registerStorageDictionary(StorageFactory & factory)
         return std::make_shared<StorageDictionary>(
             args.table_id, dictionary_name, args.columns, args.comment, StorageDictionary::Location::Custom, local_context);
     },
-    SecretArgumentsSpec{},
     {},
     Documentation{
         .description = R"DOCS_MD(

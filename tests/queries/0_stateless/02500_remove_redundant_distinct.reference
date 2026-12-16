@@ -79,18 +79,21 @@ Expression (Project names)
     Sorting (Sorting for ORDER BY)
       Expression (Before ORDER BY)
         Distinct (Preliminary DISTINCT)
-          Expression ((Projection + Post Join Actions))
-            Join (JOIN FillRightFirst)
-              Expression ((Left Pre Join Actions + (Change column names to column identifiers + Project names)))
-                Distinct (DISTINCT)
-                  Distinct (Preliminary DISTINCT)
-                    Expression ((Projection + Change column names to column identifiers))
-                      ReadFromSystemNumbers
-              Expression ((Right Pre Join Actions + (Change column names to column identifiers + Project names)))
-                Distinct (DISTINCT)
-                  Distinct (Preliminary DISTINCT)
-                    Expression ((Projection + Change column names to column identifiers))
-                      ReadFromSystemNumbers
+          Expression (Projection)
+            Expression (Post Join Actions)
+              Join (JOIN FillRightFirst)
+                Expression (Left Pre Join Actions)
+                  Expression ((Change column names to column identifiers + Project names))
+                    Distinct (DISTINCT)
+                      Distinct (Preliminary DISTINCT)
+                        Expression ((Projection + Change column names to column identifiers))
+                          ReadFromSystemNumbers
+                Expression (Right Pre Join Actions)
+                  Expression ((Change column names to column identifiers + Project names))
+                    Distinct (DISTINCT)
+                      Distinct (Preliminary DISTINCT)
+                        Expression ((Projection + Change column names to column identifiers))
+                          ReadFromSystemNumbers
 -- execute
 0	0
 0	1
@@ -207,7 +210,6 @@ FROM
 )
 WHERE arrayJoin(cities) IN ['Berlin', 'Bensheim']
 ORDER BY cities
-SETTINGS query_plan_fuse_filter_into_array_join = 0
 -- explain
 Expression (Project names)
   Distinct (DISTINCT)
@@ -215,13 +217,11 @@ Expression (Project names)
       Expression (Before ORDER BY)
         Distinct (Preliminary DISTINCT)
           Expression (Projection)
-            Filter (WHERE)
-              ArrayJoin (ARRAY JOIN)
-                Expression ((Before ARRAY JOIN + (Change column names to column identifiers + Project names)))
-                  Distinct (DISTINCT)
-                    Distinct (Preliminary DISTINCT)
-                      Expression ((Projection + Change column names to column identifiers))
-                        ReadFromSystemOne
+            Filter ((WHERE + (Change column names to column identifiers + Project names)))
+              Distinct (DISTINCT)
+                Distinct (Preliminary DISTINCT)
+                  Expression ((Projection + Change column names to column identifiers))
+                    ReadFromSystemOne
 -- execute
 ['Istanbul','Berlin','Bensheim']
 -- GROUP BY before DISTINCT with on the same columns => remove DISTINCT
@@ -247,12 +247,15 @@ Expression ((Project names + (Projection + (Change column names to column identi
   Sorting (Sorting for ORDER BY)
     Expression ((Before ORDER BY + Projection))
       Aggregating
-        Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-          Join (JOIN FillRightFirst)
-            Expression ((Left Pre Join Actions + Change column names to column identifiers))
-              ReadFromSystemNumbers
-            Expression ((Right Pre Join Actions + Change column names to column identifiers))
-              ReadFromSystemNumbers
+        Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+          Expression (Post Join Actions)
+            Join (JOIN FillRightFirst)
+              Expression (Left Pre Join Actions)
+                Expression (Change column names to column identifiers)
+                  ReadFromSystemNumbers
+              Expression (Right Pre Join Actions)
+                Expression (Change column names to column identifiers)
+                  ReadFromSystemNumbers
 -- execute
 0
 1
@@ -283,12 +286,15 @@ Expression (Project names)
         Sorting (Sorting for ORDER BY)
           Expression ((Before ORDER BY + Projection))
             Aggregating
-              Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                Join (JOIN FillRightFirst)
-                  Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                    ReadFromSystemNumbers
-                  Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                    ReadFromSystemNumbers
+              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                Expression (Post Join Actions)
+                  Join (JOIN FillRightFirst)
+                    Expression (Left Pre Join Actions)
+                      Expression (Change column names to column identifiers)
+                        ReadFromSystemNumbers
+                    Expression (Right Pre Join Actions)
+                      Expression (Change column names to column identifiers)
+                        ReadFromSystemNumbers
 -- execute
 12
 -- GROUP BY WITH ROLLUP before DISTINCT with on different columns => do _not_ remove DISTINCT
@@ -318,12 +324,15 @@ Expression (Project names)
           Expression ((Before ORDER BY + Projection))
             Rollup
               Aggregating
-                Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                  Join (JOIN FillRightFirst)
-                    Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
-                    Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                  Expression (Post Join Actions)
+                    Join (JOIN FillRightFirst)
+                      Expression (Left Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
+                      Expression (Right Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
 -- execute
 12
 36
@@ -354,12 +363,15 @@ Expression (Project names)
           Expression ((Before ORDER BY + Projection))
             Rollup
               Aggregating
-                Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                  Join (JOIN FillRightFirst)
-                    Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
-                    Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                  Expression (Post Join Actions)
+                    Join (JOIN FillRightFirst)
+                      Expression (Left Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
+                      Expression (Right Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
 -- execute
 0
 1
@@ -391,12 +403,15 @@ Expression (Project names)
           Expression ((Before ORDER BY + Projection))
             Cube
               Aggregating
-                Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                  Join (JOIN FillRightFirst)
-                    Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
-                    Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                  Expression (Post Join Actions)
+                    Join (JOIN FillRightFirst)
+                      Expression (Left Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
+                      Expression (Right Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
 -- execute
 12
 36
@@ -427,12 +442,15 @@ Expression (Project names)
           Expression ((Before ORDER BY + Projection))
             Cube
               Aggregating
-                Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                  Join (JOIN FillRightFirst)
-                    Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
-                    Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                  Expression (Post Join Actions)
+                    Join (JOIN FillRightFirst)
+                      Expression (Left Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
+                      Expression (Right Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
 -- execute
 0
 1
@@ -463,12 +481,15 @@ Expression (Project names)
         Sorting (Sorting for ORDER BY)
           Expression ((Before ORDER BY + Projection))
             Aggregating
-              Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                Join (JOIN FillRightFirst)
-                  Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                    ReadFromSystemNumbers
-                  Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                    ReadFromSystemNumbers
+              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                Expression (Post Join Actions)
+                  Join (JOIN FillRightFirst)
+                    Expression (Left Pre Join Actions)
+                      Expression (Change column names to column identifiers)
+                        ReadFromSystemNumbers
+                    Expression (Right Pre Join Actions)
+                      Expression (Change column names to column identifiers)
+                        ReadFromSystemNumbers
 -- execute
 0
 1
@@ -499,12 +520,15 @@ Expression (Project names)
         Sorting (Sorting for ORDER BY)
           Expression ((Before ORDER BY + Projection))
             Aggregating
-              Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                Join (JOIN FillRightFirst)
-                  Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                    ReadFromSystemNumbers
-                  Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                    ReadFromSystemNumbers
+              Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                Expression (Post Join Actions)
+                  Join (JOIN FillRightFirst)
+                    Expression (Left Pre Join Actions)
+                      Expression (Change column names to column identifiers)
+                        ReadFromSystemNumbers
+                    Expression (Right Pre Join Actions)
+                      Expression (Change column names to column identifiers)
+                        ReadFromSystemNumbers
 -- execute
 0
 1
@@ -572,12 +596,15 @@ Expression (Project names)
           Expression ((Before ORDER BY + Projection))
             TotalsHaving
               Aggregating
-                Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-                  Join (JOIN FillRightFirst)
-                    Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
-                    Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                      ReadFromSystemNumbers
+                Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+                  Expression (Post Join Actions)
+                    Join (JOIN FillRightFirst)
+                      Expression (Left Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
+                      Expression (Right Pre Join Actions)
+                        Expression (Change column names to column identifiers)
+                          ReadFromSystemNumbers
 -- execute
 12
 
@@ -606,12 +633,15 @@ Expression ((Project names + (Projection + (Change column names to column identi
     Expression ((Before ORDER BY + Projection))
       TotalsHaving
         Aggregating
-          Expression (((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))) + Post Join Actions))
-            Join (JOIN FillRightFirst)
-              Expression ((Left Pre Join Actions + Change column names to column identifiers))
-                ReadFromSystemNumbers
-              Expression ((Right Pre Join Actions + Change column names to column identifiers))
-                ReadFromSystemNumbers
+          Expression ((Before GROUP BY + (Change column names to column identifiers + (Project names + Projection))))
+            Expression (Post Join Actions)
+              Join (JOIN FillRightFirst)
+                Expression (Left Pre Join Actions)
+                  Expression (Change column names to column identifiers)
+                    ReadFromSystemNumbers
+                Expression (Right Pre Join Actions)
+                  Expression (Change column names to column identifiers)
+                    ReadFromSystemNumbers
 -- execute
 0
 1
