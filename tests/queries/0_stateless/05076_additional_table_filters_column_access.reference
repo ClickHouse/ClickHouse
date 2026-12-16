@@ -80,3 +80,19 @@ ACCESS_DENIED
 100
 -- 41 SQL SECURITY NONE view with SAMPLE read through Distributed by three followers in sampling_key mode
 100
+-- 42 view with stored credentials, control
+2
+-- 43 view with stored credentials, filter keyed by the table function alias over a column the view hides
+2
+-- 44 view with stored credentials inlined by the analyzer, filter keyed by the table function alias
+2
+-- 45 view with stored credentials, filter keyed by the table read by the table function
+2
+-- 46 view with stored credentials, filter keyed by the view itself
+1
+-- 47 view without SQL SECURITY over url() with credential headers, filter keyed by the table function alias
+2
+-- 48 parameterized view with stored credentials, filter keyed by the table function alias
+2
+-- 49 view() written in the query with the credentials, filter keyed by the table function alias
+1
