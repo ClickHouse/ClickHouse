@@ -33,6 +33,11 @@ ArrowFlightConnection::ArrowFlightConnection(const StorageArrowFlight::Configura
 {
 }
 
+String ArrowFlightConnection::getTarget() const
+{
+    return (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port);
+}
+
 void ArrowFlightConnection::setDeadline(grpc::ClientContext & context, UInt64 timeout_sec)
 {
     /// Zero means no deadline.
@@ -137,7 +142,7 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
     }
 
     /// An IPv6 address is enclosed in brackets in a gRPC target.
-    const String target = (host.contains(':') && !host.starts_with('[')) ? fmt::format("[{}]:{}", host, port) : fmt::format("{}:{}", host, port);
+    const String target = getTarget();
 
     grpc::ChannelArguments arguments;
     /// As the Arrow Flight client: a message is not limited in size.
@@ -159,7 +164,8 @@ void ArrowFlightConnection::connect(UInt64 timeout_sec) const
         credentials = grpc::InsecureChannelCredentials();
     }
 
-    auto new_stub = arrow::flight::protocol::FlightService::NewStub(grpc::CreateCustomChannel(target, credentials, arguments));
+    /// The prefix gRPC adds to a target that is not a URI of one of its resolvers: without it, `unix:8815` is a Unix socket.
+    auto new_stub = arrow::flight::protocol::FlightService::NewStub(grpc::CreateCustomChannel("dns:///" + target, credentials, arguments));
 
     String new_authorization;
     if (use_basic_authentication)

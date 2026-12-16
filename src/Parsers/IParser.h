@@ -11,6 +11,8 @@
 #include <base/types.h>
 #include <Common/Exception.h>
 #include <Common/checkStackSize.h>
+#include <Common/SetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -19,6 +21,7 @@ namespace DB
 struct LiteralTokenMap;
 struct FailedKeywordReadings;
 struct FailedSubqueryReadings;
+struct FailedLiteralReadings;
 
 namespace ErrorCodes
 {
@@ -68,7 +71,7 @@ struct HighlightedRange
 /// Expand string_like, string_similar_to, and string_regexp ranges into character-level sub-ranges
 /// with string, string_escape, and string_metacharacter highlight types.
 /// Other ranges are passed through unchanged.
-std::vector<HighlightedRange> expandHighlights(const std::set<HighlightedRange> & highlights);
+VectorWithMemoryTracking<HighlightedRange> expandHighlights(const SetWithMemoryTracking<HighlightedRange> & highlights);
 
 
 /** Collects variants, how parser could proceed further at rightmost position.
@@ -81,7 +84,7 @@ struct Expected
     const char * max_parsed_pos = nullptr;
 
     bool enable_highlighting = false;
-    std::set<HighlightedRange> highlights;
+    SetWithMemoryTracking<HighlightedRange> highlights;
 
     /// Optional map for capturing literal token positions during parsing.
     /// Used by ValuesBlockInputFormat for ConstantExpressionTemplate construction
@@ -94,6 +97,9 @@ struct Expected
 
     /// Positions of opening brackets where `ParserSubquery` failed in this parse; copies share it.
     std::shared_ptr<FailedSubqueryReadings> failed_subquery_readings;
+
+    /// Opening brackets where reading a literal failed in this parse; copies share it.
+    std::shared_ptr<FailedLiteralReadings> failed_literal_readings;
 
     /// 'description' should be statically allocated string.
     ALWAYS_INLINE void add(const char * current_pos, const char * description)

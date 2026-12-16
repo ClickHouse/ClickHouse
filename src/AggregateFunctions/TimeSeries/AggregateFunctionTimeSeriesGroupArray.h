@@ -1,10 +1,10 @@
 #pragma once
 
 #include <AggregateFunctions/IAggregateFunction.h>
-#include <AggregateFunctions/TimeSeries/timeseriesMaxValueForDuplicateTimestamp.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypesDecimal.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TimeSeries/TimeSeriesDuplicateTimestampRule.h>
 #include <Columns/ColumnVector.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/Arena.h>
@@ -31,7 +31,8 @@ namespace ErrorCodes
 
 /// Aggregate function sorting pairs (timestamp, values) by timestamp.
 /// If there are pairs with the same timestamp then the function keeps only a pair with the biggest value,
-/// where a NaN value loses to any other value (see `timeseriesMaxValueForDuplicateTimestamp`).
+/// where a NaN value loses to any number and the stale marker to any quiet NaN
+/// (see `TimeSeriesDuplicateTimestampRule::floatSampleWinner`).
 /// Samples can be passed in three ways: as two scalar arguments (timestamp, value),
 /// as two arrays (Array(timestamp), Array(value)), or as a single array of pairs Array(Tuple(timestamp, value)).
 template <typename TimestampType, typename ValueType>
@@ -120,7 +121,7 @@ public:
             {
                 while (n > 0 && timestamp_ptr[0] == elements.back().timestamp) [[unlikely]]
                 {
-                    elements.back().value = timeseriesMaxValueForDuplicateTimestamp(elements.back().value, value_ptr[0]);
+                    elements.back().value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(elements.back().value, value_ptr[0]);
                     ++timestamp_ptr;
                     ++value_ptr;
                     --n;
@@ -175,7 +176,7 @@ public:
                         {
                             dst[w--] = Element{
                                 .timestamp = lhs_ts,
-                                .value = timeseriesMaxValueForDuplicateTimestamp(dst[i].value, value_ptr[j])};
+                                .value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(dst[i].value, value_ptr[j])};
                             --i;
                             --j;
                         }
@@ -212,7 +213,7 @@ public:
                 Element & last = elements.back();
                 if (timestamp == last.timestamp)
                 {
-                    last.value = timeseriesMaxValueForDuplicateTimestamp(last.value, value);
+                    last.value = TimeSeriesDuplicateTimestampRule::floatSampleWinner(last.value, value);
                     return;
                 }
                 sorted = false;
@@ -297,7 +298,7 @@ public:
             {
                 if (elements[i].timestamp == elements[last_unique].timestamp)
                     elements[last_unique].value
-                        = timeseriesMaxValueForDuplicateTimestamp(elements[last_unique].value, elements[i].value);
+                        = TimeSeriesDuplicateTimestampRule::floatSampleWinner(elements[last_unique].value, elements[i].value);
                 else
                     elements[++last_unique] = elements[i];
             }
@@ -327,14 +328,14 @@ public:
             const auto & array_type = typeid_cast<const DataTypeArray &>(*argument_types_[0]);
             const auto & tuple_type = typeid_cast<const DataTypeTuple &>(*array_type.getNestedType());
             if (tuple_type.hasExplicitNames())
-                return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
-            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeTuple>(tuple_type.getElements()));
+                return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements(), tuple_type.getElementNames()));
+            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(tuple_type.getElements()));
         }
 
         const bool arrays_passed = (argument_types_[1]->getTypeId() == TypeIndex::Array);
         const auto & timestamp_type = arrays_passed ? typeid_cast<const DataTypeArray *>(argument_types_[0].get())->getNestedType() : argument_types_[0];
         const auto & value_type = arrays_passed ? typeid_cast<const DataTypeArray *>(argument_types_[1].get())->getNestedType() : argument_types_[1];
-        return std::make_shared<DataTypeArray>(make_shared<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeTuple>(DataTypes{timestamp_type, value_type}));
     }
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
