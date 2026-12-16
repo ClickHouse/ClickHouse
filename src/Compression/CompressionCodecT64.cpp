@@ -120,6 +120,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_CODEC_PARAMETER;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -403,6 +404,52 @@ ALWAYS_INLINE void loadPartialLine(MatrixLine & line, const char * src, UInt32 p
     }
 }
 
+/// Inverse of `transpose64x8` reading only the first `num_bits` planes (the rest are 0): bit i of plane p becomes bit p of byte i.
+template <size_t... i>
+ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std::index_sequence<i...>)
+{
+    using Bytes8 = UInt8 __attribute__((vector_size(8)));
+    using Bytes64 = UInt8 __attribute__((vector_size(64)));
+    using Lanes64 = bool __attribute__((ext_vector_type(64)));
+
+    /// Output byte i takes bit i % 8 of plane byte i / 8.
+    constexpr Bytes64 pattern = {static_cast<UInt8>(1u << (i % 8))...};
+    constexpr bool little = std::endian::native == std::endian::little;
+
+    Bytes64 output = {};
+#if defined(__aarch64__)
+    /// 1 << bit in every byte, for the highest plane first.
+    using Bytes16 = UInt8 __attribute__((vector_size(16)));
+    Bytes16 weight = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    weight <<= num_bits - 1;
+#endif
+
+    for (UInt32 bit = num_bits; bit > 0; --bit)
+    {
+        Bytes8 plane;
+        memcpy(&plane, &matrix[bit - 1], sizeof(plane));
+        const Bytes64 expanded = __builtin_shufflevector(plane, plane, (little ? i / 8 : 7 - i / 8)...);
+        /// 1 where the bit is set.
+        const Bytes64 hit = __builtin_convertvector(__builtin_convertvector(expanded & pattern, Lanes64), Bytes64);
+#if defined(__aarch64__)
+        /// One `bit` (bitwise insert) per 16 bytes.
+        const Bytes64 wide_weight = __builtin_shufflevector(weight, weight, (i % 16)...);
+        output = (output & ~wide_weight) | (-hit & wide_weight);
+        weight >>= 1;
+#else
+        /// Double the bits gathered so far and add the new one.
+        output = output + output + hit;
+#endif
+    }
+
+    memcpy(matrix, &output, sizeof(output));
+}
+
+ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits)
+{
+    reverseTransposePlanes(matrix, num_bits, std::make_index_sequence<64>{});
+}
+
 template <size_t N>
 ALWAYS_INLINE void loadPlanes(UInt64 (&matrix)[N], const char * src, UInt32 num_bits)
 {
@@ -450,7 +497,7 @@ void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((
 
         /// Always the plane loop. The shuffle measured slower here even at six to eight planes.
         if (full || part_bits)
-            T64Transpose::reverseTransposePlanes(matrix, num_bits);
+            reverseTransposePlanes(matrix, num_bits);
 
         const auto * values = reinterpret_cast<const unsigned char *>(matrix);
         for (UInt32 col = 0; col < tail; ++col)
@@ -483,7 +530,7 @@ void), reverseTransposeImpl, MULTITARGET_FUNCTION_BODY((
         if (full && part_bits >= 4)
             T64Transpose::active::reverseTranspose64x8(matrix_line);
         else
-            T64Transpose::reverseTransposePlanes(matrix_line, part_bits);
+            reverseTransposePlanes(matrix_line, part_bits);
     }
 
     T64Transpose::active::reverseTransposeMatrixBytes(matrix, dst, tail, common_negative, common_positive, sign_bit);
@@ -502,6 +549,9 @@ ALWAYS_INLINE void reverseTranspose(const char * src, char * dst, UInt32 num_bit
     }
 #endif
     {
+#if defined(__aarch64__)
+        [[clang::always_inline]]
+#endif
         reverseTransposeImpl<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit, tail);
     }
 }
@@ -1314,6 +1364,14 @@ UInt32 CompressionCodecT64::doDecompressData(const char * src, UInt32 src_size, 
     UInt8 bit_flag = cookie >> 7;
     UInt8 mask_flag = (cookie >> 5) & 0x2;
     auto saved_variant = static_cast<Variant>(bit_flag | mask_flag);
+    /// The variant is chosen by the data, not by the codec, so the gate of the variants is checked here.
+    if (refuse_gated_codecs && isMaskVariant(saved_variant))
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "The 'byte_mask' and 'bit_mask' variants of codec T64 are not accepted in compressed data received from a client or "
+            "another server, because they are gated by the '{}' setting. You can allow them with the "
+            "'allow_experimental_codecs_in_received_data' setting",
+            MASK_VARIANTS_GATE_SETTING_NAME);
     TypeIndex saved_type_id = deserializeTypeId(cookie & 0x3F);
 
     switch (baseType(saved_type_id))

@@ -146,6 +146,7 @@ DECLARE_SETTING_MULTI_ENUM_WITH_RENAME(JoinAlgorithm, QueryPlanJoinAlgorithm)
 DECLARE_SETTING_MULTI_ENUM(JoinOrderAlgorithm)
 DECLARE_SETTING_ENUM(JoinOrderConflictDetector)
 DECLARE_SETTING_ENUM(HashJoinLayout)
+DECLARE_SETTING_ENUM(HashJoinAmacMode)
 
 /// Which rows should be included in TOTALS.
 enum class TotalsMode : uint8_t
@@ -347,7 +348,13 @@ DECLARE_SETTING_ENUM_WITH_RENAME(ArrowCompression, FormatSettingsEnums::ArrowCom
 
 DECLARE_SETTING_ENUM_WITH_RENAME(ArrowUnsupportedTypes, FormatSettingsEnums::ArrowUnsupportedTypes)
 
+DECLARE_SETTING_ENUM_WITH_RENAME(ChartType, FormatSettingsEnums::ChartType)
+
+DECLARE_SETTING_ENUM_WITH_RENAME(ChartOutput, FormatSettingsEnums::ChartOutput)
+
 DECLARE_SETTING_ENUM_WITH_RENAME(ORCCompression, FormatSettingsEnums::ORCCompression)
+
+DECLARE_SETTING_ENUM_WITH_RENAME(VortexCompression, FormatSettingsEnums::VortexCompression)
 
 enum class Dialect : uint8_t
 {

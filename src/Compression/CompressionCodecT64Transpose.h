@@ -1,6 +1,5 @@
 #pragma once
 
-#include <bit>
 #include <cstring>
 #include <type_traits>
 #include <utility>
@@ -83,44 +82,6 @@ T reverseTransposeBytes(const UInt64 * matrix, UInt32 col)
     return static_cast<T>(value);
 }
 
-/// Inverse of `transpose64x8` reading only the first `num_bits` planes (the rest are 0): bit i of plane p becomes bit p of byte i.
-/// Please do not touch this function unless you really know what you are doing – it's tightly vectorised.
-inline ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits)
-{
-    /// pattern[i] = 1 << (i % 8): the bit of output byte i inside its plane byte.
-    static constexpr UInt8 pattern[64] = {
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-        1, 2, 4, 8, 16, 32, 64, 128, 1, 2, 4, 8, 16, 32, 64, 128, ///
-    };
-
-    /// For every output i in 0..63, if bit i of the word matrix[bit] is set, set bit bit in output[i].
-    /// Below is a fancy way to do `output[i] |= ((matrix[bit] >> i) & 1) << bit;`.
-    UInt8 output[64] = {};
-    const auto * bytes = reinterpret_cast<const unsigned char *>(matrix);
-    for (UInt32 bit = 0; bit < num_bits; ++bit)
-    {
-        const UInt8 weight = static_cast<UInt8>(1u << bit);
-
-        /// Splat each plane byte over a 32-bit lane so the test loop vectorises as 64 lanes.
-        UInt32 expanded[16];
-        for (UInt32 lane = 0; lane < 16; ++lane)
-        {
-            UInt32 byte_index = lane / 2;
-            if constexpr (std::endian::native == std::endian::big)
-                byte_index = 7 - byte_index;
-            expanded[lane] = bytes[8 * bit + byte_index] * 0x01010101u;
-        }
-
-        const auto * expanded_bytes = reinterpret_cast<const unsigned char *>(expanded);
-        for (UInt32 i = 0; i < 64; ++i)
-            output[i] |= (expanded_bytes[i] & pattern[i]) ? weight : 0;
-    }
-
-    memcpy(matrix, output, sizeof(output));
-}
-
 
 namespace scalar
 {
@@ -189,7 +150,7 @@ reverseTransposeMatrixBytes(const UInt64 * matrix, char * dst, UInt32 tail, T co
 namespace simd
 {
 
-using ByteVec [[gnu::vector_size(64)]] = UInt8;
+using ByteVec = UInt8 __attribute__((vector_size(64)));
 
 /// Move the byte at position 8 * j + b to 8 * b + j, i.e. transpose the 8x8 tile of bytes formed by
 /// eight consecutive 64-bit lanes. Self-inverse, so one helper serves both directions. The vector is
@@ -204,10 +165,7 @@ ALWAYS_INLINE void transposeByteLanes(UInt64 * lanes, std::index_sequence<i...>)
     memcpy(lanes, &vec, sizeof(vec));
 }
 
-inline ALWAYS_INLINE void transposeByteLanes(UInt64 * lanes)
-{
-    transposeByteLanes(lanes, std::make_index_sequence<64>{});
-}
+inline ALWAYS_INLINE void transposeByteLanes(UInt64 * lanes) { transposeByteLanes(lanes, std::make_index_sequence<64>{}); }
 
 /// The same index exchange one level down: bit 8 * j + b of a lane moves to 8 * b + j, via three
 /// delta swaps (Hacker's Delight 7-3). Also self-inverse.

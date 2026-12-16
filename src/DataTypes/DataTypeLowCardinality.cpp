@@ -162,7 +162,7 @@ SerializationPtr DataTypeLowCardinality::doGetSerialization(const SerializationI
 
 DataTypePtr DataTypeLowCardinality::doCloneWithChildren(const DataTypes & new_children) const
 {
-    return std::make_shared<DataTypeLowCardinality>(new_children[0]);
+    return make_intrusive<DataTypeLowCardinality>(new_children[0]);
 }
 
 
@@ -172,7 +172,7 @@ static DataTypePtr create(const ASTPtr & arguments)
         throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
                         "LowCardinality data type family must have single argument - type of elements");
 
-    return std::make_shared<DataTypeLowCardinality>(DataTypeFactory::instance().get(arguments->children[0]));
+    return make_intrusive<DataTypeLowCardinality>(DataTypeFactory::instance().get(arguments->children[0]));
 }
 
 void registerDataTypeLowCardinality(DataTypeFactory & factory)
