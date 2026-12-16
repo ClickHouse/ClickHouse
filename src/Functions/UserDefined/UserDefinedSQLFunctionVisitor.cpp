@@ -20,6 +20,7 @@
 #include <Parsers/ASTCreateSQLFunctionQuery.h>
 #include <Parsers/ASTCreateFunctionWithDriverQuery.h>
 #include <Parsers/ASTCreateWasmFunctionQuery.h>
+#include <Parsers/ASTDictionaryAttributeDeclaration.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
@@ -69,6 +70,11 @@ void UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_)
 
 bool UserDefinedSQLFunctionVisitor::visit(ASTPtr & ast, ContextPtr context_, ExpandedASTBudget & budget)
 {
+    /// A dictionary attribute `EXPRESSION` is kept as written: it is text for the dictionary source,
+    /// where a string literal is SQL text.
+    if (ast->as<ASTDictionaryAttributeDeclaration>())
+        return false;
+
     /// The codec of `TTL ... RECOMPRESS` is not an expression, and a codec might have the same name as a function.
     const auto * ttl_element = ast->template as<ASTTTLElement>();
 

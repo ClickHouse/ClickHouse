@@ -604,7 +604,7 @@ private:
 
                     if (combined_mask.empty())
                     {
-                        combined_mask.assign(*filter_description.data);
+                        combined_mask.assign(filter_description.data->begin(), filter_description.data->end());
                     }
                     else
                     {

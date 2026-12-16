@@ -144,8 +144,8 @@ void CheckConstraintsTransform::onConsume(Chunk chunk)
 
                 /// Check if constraint value is nullable
                 const auto & null_map = column_nullable->getNullMapColumn();
-                const PaddedPODArray<UInt8> & null_map_data = null_map.getData();
-                bool null_map_contains_null = !memoryIsZero(null_map_data.raw_data(), 0, null_map_data.size() * sizeof(UInt8));
+                PaddedSpan<const UInt8> null_map_data = null_map.getData();
+                bool null_map_contains_null = !memoryIsZero(null_map_data.data(), 0, null_map_data.size() * sizeof(UInt8));
 
                 if (null_map_contains_null)
                     throw Exception(

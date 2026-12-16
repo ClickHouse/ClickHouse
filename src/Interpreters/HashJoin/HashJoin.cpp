@@ -1154,7 +1154,7 @@ bool HashJoin::addBlockToJoin(const Block & source_block, size_t /* num_rows */,
                 key_columns.push_back(all_key_columns[name].get());
 
             /// We will insert to the map only keys, where all components are not NULL.
-            ConstNullMapPtr null_map{};
+            std::optional<NullMapView> null_map;
             ColumnPtr null_map_holder = extractNestedColumnsAndNullMap(key_columns, null_map);
 
             /// If RIGHT or FULL save blocks with nulls for NotJoinedBlocks
@@ -1295,7 +1295,6 @@ void HashJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_
     const Int64 current_memory_usage = JoinCommon::getCurrentQueryMemoryUsage();
     const Int64 memory_usage_before = memory_usage_before_adding_blocks.load(std::memory_order_relaxed);
     const Int64 query_memory_usage_delta = current_memory_usage - memory_usage_before;
-    const Int64 max_total_bytes_for_query = memory_usage_before ? table_join->getMaxMemoryUsage() : 0;
 
     if (!force_optimize)
     {
@@ -1307,13 +1306,7 @@ void HashJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_
             return;
         }
 
-        /** If accounted data size is more than half of `max_bytes_in_join`
-        * or query memory consumption growth from the beginning of adding blocks (estimation of memory consumed by join using memory tracker)
-        * is bigger than half of all memory available for query,
-        * then shrink stored blocks to fit.
-        */
-        const bool should_shrink = (max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2)
-            || (max_total_bytes_for_query && query_memory_usage_delta > max_total_bytes_for_query / 2);
+        const bool should_shrink = max_total_bytes_in_join && total_bytes_in_join > max_total_bytes_in_join / 2;
         if (!should_shrink)
             return;
 
@@ -1330,11 +1323,10 @@ void HashJoin::shrinkStoredBlocksToFit(size_t & total_bytes_in_join, bool force_
 
     LOG_DEBUG(
         log,
-        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} {} by memory tracker",
+        "Shrinking stored blocks, memory consumption is {} {} calculated by join, {} by memory tracker",
         ReadableSize(total_bytes_in_join),
         max_total_bytes_in_join ? fmt::format("/ {}", ReadableSize(max_total_bytes_in_join)) : "",
-        ReadableSize(query_memory_usage_delta),
-        max_total_bytes_for_query ? fmt::format("/ {}", ReadableSize(max_total_bytes_for_query)) : "");
+        ReadableSize(query_memory_usage_delta));
 
     /// The other build streams catch up on their next call.
     shrinkBuildStreamBlocks(data->build_streams[stream]);
@@ -1922,9 +1914,9 @@ private:
         {
             const auto & holder = nullmaps[i];
             const auto * columns = holder.columns;
-            ConstNullMapPtr nullmap = nullptr;
+            std::optional<NullMapView> nullmap;
             if (holder.column)
-                nullmap = &assert_cast<const ColumnUInt8 &>(*holder.column).getData();
+                nullmap = assert_cast<const ColumnUInt8 &>(*holder.column).getData();
 
             /// Iterate only the selector's rows to avoid emitting rows outside this partition.
             for (size_t row : columns->selector)

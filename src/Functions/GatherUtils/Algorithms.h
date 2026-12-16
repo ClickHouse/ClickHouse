@@ -13,6 +13,8 @@
 #include <Functions/GatherUtils/sliceHasImplAnyAll.h>
 #include <Common/PaddedSpan.h>
 
+#include <optional>
+
 
 namespace DB::ErrorCodes
 {
@@ -327,7 +329,9 @@ void NO_INLINE sliceDynamicOffsetUnbounded(Source && src, Sink && sink, const IC
 {
     const bool is_null = offset_column.onlyNull();
     const auto * nullable = typeid_cast<const ColumnNullable *>(&offset_column);
-    const ColumnUInt8::Container * null_map = nullable ? &nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (nullable)
+        null_map = nullable->getNullMapData();
     const IColumn * nested_column = nullable ? &nullable->getNestedColumn() : &offset_column;
 
     while (!src.isEnd())
@@ -359,24 +363,26 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 static void sliceDynamicOffsetBoundedImpl(Source && src, Sink && sink, const IColumn * offset_column, const IColumn * length_column)
 {
     const bool is_offset_null = !offset_column || offset_column->onlyNull();
-    const ColumnUInt8::Container * offset_null_map = nullptr;
+    std::optional<NullMapView> offset_null_map;
     const IColumn * offset_nested_column = nullptr;
 
     if (!is_offset_null)
     {
         const auto * offset_nullable = typeid_cast<const ColumnNullable *>(offset_column);
-        offset_null_map = offset_nullable ? &offset_nullable->getNullMapData() : nullptr;
+        if (offset_nullable)
+            offset_null_map = offset_nullable->getNullMapData();
         offset_nested_column = offset_nullable ? &offset_nullable->getNestedColumn() : offset_column;
     }
 
     const bool is_length_null = !length_column || length_column->onlyNull();
-    const ColumnUInt8::Container * length_null_map = nullptr;
+    std::optional<NullMapView> length_null_map;
     const IColumn * length_nested_column = nullptr;
 
     if (!is_length_null)
     {
         const auto * length_nullable = typeid_cast<const ColumnNullable *>(length_column);
-        length_null_map = length_nullable ? &length_nullable->getNullMapData() : nullptr;
+        if (length_nullable)
+            length_null_map = length_nullable->getNullMapData();
         length_nested_column = length_nullable ? &length_nullable->getNestedColumn() : length_column;
     }
 
@@ -689,7 +695,9 @@ NO_SANITIZE_UNSIGNED_OVERFLOW
 void NO_INLINE resizeDynamicSize(ArraySource && array_source, ValueSource && value_source, Sink && sink, const IColumn & size_column)
 {
     const auto * size_nullable = typeid_cast<const ColumnNullable *>(&size_column);
-    const NullMap * size_null_map = size_nullable ? &size_nullable->getNullMapData() : nullptr;
+    std::optional<NullMapView> size_null_map;
+    if (size_nullable)
+        size_null_map = size_nullable->getNullMapData();
     const IColumn * size_nested_column = size_nullable ? &size_nullable->getNestedColumn() : &size_column;
 
     while (!sink.isEnd())

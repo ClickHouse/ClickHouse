@@ -219,7 +219,7 @@ void updateTTLInfoValue(MergeTreeDataPartTTLInfo & ttl_info, time_t value, bool 
 template <bool with_where, typename TTLType, typename WhereColumnType, typename ValueExtractor>
 void updateTTLInfo(
     MergeTreeDataPartTTLInfo & ttl_info,
-    const PaddedPODArray<TTLType> & ttl_data,
+    PaddedSpan<const TTLType> ttl_data,
     const WhereColumnType * where_column,
     bool zero_ttl_never_expires,
     ValueExtractor && value_extractor)

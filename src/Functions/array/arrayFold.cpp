@@ -198,23 +198,8 @@ public:
         ///   row2: ['elem4']
         ///   --> Selector will contain [0, 0, 1, 0].
         IColumn::Selector selector(num_elements_in_array_col);
-        size_t max_array_size = 0; /// cardinality of the array with the most elements in the first array argument
-        size_t cur_element_in_cur_array = 0;
-        for (ssize_t i = 0; i < num_elements_in_array_col; ++i)
-        {
-            /// This loop is O(total array elements) and also runs uninterruptibly inside executeImpl().
-            if ((i & 0xFFFFF) == 0)
-                checkQueryTimeLimit(process_list_element);
-
-            selector[i] = cur_element_in_cur_array;
-            ++cur_element_in_cur_array;
-            max_array_size = std::max(cur_element_in_cur_array, max_array_size);
-            while (first_row_with_non_empty_array < num_rows && cur_element_in_cur_array >= offsets[first_row_with_non_empty_array] - offsets[first_row_with_non_empty_array - 1])
-            {
-                ++first_row_with_non_empty_array;
-                cur_element_in_cur_array = 0;
-            }
-        }
+        /// cardinality of the array with the most elements in the first array argument
+        const size_t max_array_size = fillSelector(selector, offsets, num_rows, first_row_with_non_empty_array, process_list_element);
 
         /// max_array_size cannot exceed the total number of array elements; if it does, the selector
         /// computation above is corrupt - bail out before scatter() allocates that many slices.
@@ -340,6 +325,49 @@ private:
     {
         if (process_list_element && !process_list_element->checkTimeLimit())
             throw Exception(ErrorCodes::TIMEOUT_EXCEEDED, "Timeout exceeded: elapsed time limit reached in function {}", name);
+    }
+
+    /// Fills the selector (it is described at the place of the call) for the arrays with these offsets,
+    /// and returns the cardinality of the array with the most elements.
+    ///
+    /// It is a function of its own, and it checks the time limit between chunks of elements instead of inside the loop
+    /// over the elements, so that what the loop updates for every element stays in registers. Inside `executeImpl`,
+    /// with a call in the loop, the x86-64 build runs out of registers and updates the maximum in memory
+    /// for every element, which costs about three CPU cycles per array element.
+    static NO_INLINE size_t fillSelector(
+        IColumn::Selector & selector,
+        ColumnArray::OffsetsView offsets,
+        ssize_t num_rows,
+        ssize_t first_row_with_non_empty_array,
+        const QueryStatusPtr & process_list_element)
+    {
+        const ssize_t num_elements = selector.size();
+        UInt64 * selector_data = selector.data();
+
+        size_t max_array_size = 0;
+        size_t cur_element_in_cur_array = 0;
+
+        /// This loop is O(total array elements) and also runs uninterruptibly inside `executeImpl`.
+        static constexpr ssize_t elements_between_time_limit_checks = 0x100000;
+        for (ssize_t chunk_begin = 0; chunk_begin < num_elements; chunk_begin += elements_between_time_limit_checks)
+        {
+            checkQueryTimeLimit(process_list_element);
+
+            const ssize_t chunk_end = std::min(chunk_begin + elements_between_time_limit_checks, num_elements);
+            for (ssize_t i = chunk_begin; i < chunk_end; ++i)
+            {
+                selector_data[i] = cur_element_in_cur_array;
+                ++cur_element_in_cur_array;
+                max_array_size = std::max(cur_element_in_cur_array, max_array_size);
+                while (first_row_with_non_empty_array < num_rows && cur_element_in_cur_array >= offsets[first_row_with_non_empty_array] - offsets[first_row_with_non_empty_array - 1])
+                {
+                    ++first_row_with_non_empty_array;
+                    cur_element_in_cur_array = 0;
+                }
+            }
+        }
+
+        return max_array_size;
     }
 
     [[nodiscard]] String getName() const override

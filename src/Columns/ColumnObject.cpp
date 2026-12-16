@@ -895,8 +895,10 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
     std::sort(src_dynamic_paths_for_shared_data.begin(), src_dynamic_paths_for_shared_data.end());
 
     /// Check if src object doesn't have any paths in shared data in specified range.
-    const auto & src_shared_data_offsets = src_object_column.getSharedDataOffsets();
-    if (src_shared_data_offsets[static_cast<ssize_t>(start) - 1] == src_shared_data_offsets[static_cast<ssize_t>(start) + length - 1])
+    /// The offsets of the source are not kept in a variable across the insertion,
+    /// because the source can be this column, and then the insertion moves them.
+    if (auto src_shared_data_offsets = src_object_column.getSharedDataOffsets();
+        src_shared_data_offsets[static_cast<ssize_t>(start) - 1] == src_shared_data_offsets[static_cast<ssize_t>(start) + length - 1])
     {
         size_t current_size = size();
 
@@ -938,6 +940,7 @@ void ColumnObject::insertFromSharedDataAndFillRemainingDynamicPaths(const DB::Co
         size_t current_size = shared_data_offsets.size();
         /// Use separate index to iterate over sorted src_dynamic_paths_for_shared_data.
         size_t src_dynamic_paths_for_shared_data_index = 0;
+        auto src_shared_data_offsets = src_object_column.getSharedDataOffsets();
         size_t offset = src_shared_data_offsets[static_cast<ssize_t>(row) - 1];
         size_t end = src_shared_data_offsets[row];
         for (size_t i = offset; i != end; ++i)

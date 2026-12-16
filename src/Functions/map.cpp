@@ -20,6 +20,8 @@
 #include <Common/HashTable/HashSet.h>
 #include <Common/assert_cast.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -75,9 +77,20 @@ public:
         return 0;
     }
 
-    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName &) const override
+    [[nodiscard]] bool isInjective(const ColumnsWithTypeAndName & arguments) const override
     {
-        return true;
+        if (!allow_lossy_numeric_supertype)
+            return true;
+
+        /// The lossy numeric supertype can cast different arguments to the same value.
+        DataTypes keys;
+        DataTypes values;
+        for (size_t i = 0; i + 1 < arguments.size(); i += 2)
+        {
+            keys.push_back(arguments[i].type);
+            values.push_back(arguments[i + 1].type);
+        }
+        return !usesLossyNumericSupertype(keys) && !usesLossyNumericSupertype(values);
     }
 
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -284,8 +297,8 @@ public:
         {
             if (const auto * nullable = checkAndGetColumn<ColumnNullable>(data_keys.get()))
             {
-                const auto * null_map = &nullable->getNullMapData();
-                if (null_map && !memoryIsZero(null_map->data(), 0, null_map->size()))
+                auto null_map = nullable->getNullMapData();
+                if (!memoryIsZero(null_map.data(), 0, null_map.size()))
                     throw Exception(
                         ErrorCodes::BAD_ARGUMENTS, "The nested column of first argument in function {} must not contain NULLs", getName());
 
@@ -511,7 +524,7 @@ private:
 
     struct NullCheck
     {
-        const NullMap * nulls = nullptr;
+        std::optional<NullMapView> nulls;
         bool always = false;
 
         [[nodiscard]] bool isNullAt(size_t row) const { return always || (nulls && (*nulls)[row]); }
@@ -520,11 +533,11 @@ private:
     static NullCheck makeNullCheck(const DataTypePtr & type, const IColumn & column)
     {
         if (isAlwaysNullOrEmpty(type))
-            return {.nulls = nullptr, .always = true};
+            return {.nulls = std::nullopt, .always = true};
 
         /// A constant keeps its null bit inside the `ColumnConst`, out of reach of a null map.
         if (isColumnConst(column))
-            return {.nulls = nullptr, .always = column.onlyNull()};
+            return {.nulls = std::nullopt, .always = column.onlyNull()};
 
         return {.nulls = getNullMap(column), .always = false};
     }
@@ -568,7 +581,7 @@ private:
         const auto needle_nulls = makeNullCheck(needle_type, *needle);
 
         ColumnPtr equals_result;
-        const PaddedPODArray<UInt8> * equals_data = nullptr;
+        std::optional<PaddedSpan<const UInt8>> equals_data;
 
         /// `=` yields `NULL` against a `NULL` operand, so it says nothing when one side is all `NULL`.
         if (!element_nulls.always && !needle_nulls.always)
@@ -579,7 +592,7 @@ private:
                 ->convertToFullColumnIfConst();
 
             const auto * nullable_result = checkAndGetColumn<ColumnNullable>(equals_result.get());
-            equals_data = &assert_cast<const ColumnUInt8 &>(
+            equals_data = assert_cast<const ColumnUInt8 &>(
                 nullable_result ? nullable_result->getNestedColumn() : *equals_result).getData();
         }
 
@@ -599,10 +612,11 @@ private:
         return matches;
     }
 
-    static const NullMap * getNullMap(const IColumn & column)
+    static std::optional<NullMapView> getNullMap(const IColumn & column)
     {
-        const auto * nullable = checkAndGetColumn<ColumnNullable>(&column);
-        return nullable ? &nullable->getNullMapData() : nullptr;
+        if (const auto * nullable = checkAndGetColumn<ColumnNullable>(&column))
+            return nullable->getNullMapData();
+        return std::nullopt;
     }
 
     FunctionOverloadResolverPtr function_equals;

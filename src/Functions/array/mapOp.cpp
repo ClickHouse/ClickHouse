@@ -32,8 +32,8 @@ struct TupArg
 {
     const ColumnPtr & key_column;
     const ColumnPtr & val_column;
-    const IColumn::Offsets & key_offsets;
-    const IColumn::Offsets & val_offsets;
+    IColumn::OffsetsView key_offsets;
+    IColumn::OffsetsView val_offsets;
     bool is_const;
 };
 using TupleMaps = VectorWithMemoryTracking<TupArg>;

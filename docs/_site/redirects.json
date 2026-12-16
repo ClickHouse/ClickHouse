@@ -1640,6 +1640,10 @@
     "source": "/changelogs/26.7"
   },
   {
+    "destination": "/resources/changelogs/cloud/release-notes/26_8",
+    "source": "/changelogs/26.8"
+  },
+  {
     "destination": "/chdb/reference/data-formats",
     "source": "/chdb/data-formats"
   },

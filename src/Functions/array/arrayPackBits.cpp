@@ -132,7 +132,7 @@ struct ArrayPackBitsImpl
     static ColumnPtr
     execute(const ColumnArray & array, ColumnPtr mapped, const ColumnWithTypeAndName * fixed_arguments [[maybe_unused]] = nullptr)
     {
-        const ColumnArray::Offsets & offsets = array.getOffsets();
+        ColumnArray::OffsetsView offsets = array.getOffsets();
         const size_t num_rows = offsets.size();
 
         /// Number of bits taken from each lambda result. Without grouping every element contributes a single bit.

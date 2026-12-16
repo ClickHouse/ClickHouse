@@ -3272,7 +3272,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
         DataTypes branch_types;
         Columns branch_columns;
         VectorWithMemoryTracking<ColumnPtr> branch_null_map_columns(num_children); /// keeps the null maps alive
-        VectorWithMemoryTracking<const NullMap *> branch_null_maps(num_children, nullptr);
+        VectorWithMemoryTracking<std::optional<NullMapView>> branch_null_maps(num_children);
         branch_types.reserve(num_children);
         branch_columns.reserve(num_children);
         for (size_t i = 0; i < num_children; ++i)
@@ -3293,7 +3293,7 @@ ColumnWithTypeAndName ORCColumnToCHColumn::readColumnFromORCColumn(
             if (orc_union_column->children[i]->hasNulls)
             {
                 branch_null_map_columns[i] = readByteMapFromORCColumn(orc_union_column->children[i]);
-                branch_null_maps[i] = &assert_cast<const ColumnUInt8 &>(*branch_null_map_columns[i]).getData();
+                branch_null_maps[i] = assert_cast<const ColumnUInt8 &>(*branch_null_map_columns[i]).getData();
             }
 
             /// A dictionary-encoded branch read without a hint comes back as

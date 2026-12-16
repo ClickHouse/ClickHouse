@@ -613,8 +613,6 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
 
     /// Iterate over the range and perform insertion.
     const auto & src_variant_column = dynamic_src.getVariantColumn();
-    const auto & src_local_discriminators = src_variant_column.getLocalDiscriminators();
-    const auto & src_offsets = src_variant_column.getOffsets();
     const auto & src_variant_columns = src_variant_column.getVariants();
     const auto src_shared_variant_discr = dynamic_src.getSharedVariantDiscriminator();
     const auto src_shared_variant_local_discr = src_variant_column.localDiscriminatorByGlobal(src_shared_variant_discr);
@@ -623,6 +621,9 @@ void ColumnDynamic::doInsertRangeFrom(const IColumn & src_, size_t start, size_t
     local_discriminators.reserve(local_discriminators.size() + length);
     auto & offsets = variant_col.getOffsets();
     offsets.reserve(offsets.size() + length);
+    /// The spans of the source are taken after the reservation, so they stay valid if the source is this column.
+    auto src_local_discriminators = src_variant_column.getLocalDiscriminators();
+    auto src_offsets = src_variant_column.getOffsets();
     auto & variant_columns = variant_col.getVariants();
     const auto shared_variant_discr = getSharedVariantDiscriminator();
     const auto shared_variant_local_discr = variant_col.localDiscriminatorByGlobal(shared_variant_discr);

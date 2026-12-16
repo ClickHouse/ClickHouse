@@ -1101,12 +1101,12 @@ ColumnPtr convertDynamicToVariant(const ColumnPtr & dynamic, const DataTypeVaria
     return ColumnVariant::create(written_variant.getLocalDiscriminatorsPtr(), written_variant.getOffsetsPtr(), variants, local_to_global);
 }
 
-const ColumnString & unwrapLeaf(const IColumn & column, const NullMap *& out_null_map)
+const ColumnString & unwrapLeaf(const IColumn & column, std::optional<NullMapView> & out_null_map)
 {
     const IColumn * inner = &column;
     if (const auto * nullable = typeid_cast<const ColumnNullable *>(&column))
     {
-        out_null_map = &nullable->getNullMapData();
+        out_null_map = nullable->getNullMapData();
         inner = &nullable->getNestedColumn();
     }
     const auto * string = typeid_cast<const ColumnString *>(inner);
@@ -1673,10 +1673,10 @@ void decodeVariantColumn(
         return;
     }
 
-    const NullMap * metadata_nulls = nullptr;
+    std::optional<NullMapView> metadata_nulls;
     const ColumnString & metadata_strings = unwrapLeaf(metadata, metadata_nulls);
 
-    const NullMap * value_nulls = nullptr;
+    std::optional<NullMapView> value_nulls;
     const ColumnString & value_strings = unwrapLeaf(value, value_nulls);
 
     VariantValueDecoder decoder(output_type, column_name, settings);

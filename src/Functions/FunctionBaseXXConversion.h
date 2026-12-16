@@ -44,7 +44,7 @@ struct BaseXXEncode
     template <bool /* with_size_optimization */>
     static void processString(const ColumnString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t, size_t max_input_size, const std::function<void()> & check_cancellation, size_t & work_since_check)
     {
-        const ColumnString::Offsets & src_offsets = src_column.getOffsets();
+        ColumnString::OffsetsView src_offsets = src_column.getOffsets();
 
         /// Validate the input sizes before allocating the result buffer. getBufferSize() reserves roughly
         /// twice the whole input, so an oversized block must be rejected with TOO_LARGE_STRING_SIZE before
@@ -147,7 +147,7 @@ struct BaseXXDecode
     template <bool with_size_optimization>
     static void processString(const ColumnString & src_column, ColumnString::MutablePtr & dst_column, size_t input_rows_count, size_t expected_size, size_t max_input_size, const std::function<void()> & check_cancellation, size_t & work_since_check)
     {
-        const ColumnString::Offsets & src_offsets = src_column.getOffsets();
+        ColumnString::OffsetsView src_offsets = src_column.getOffsets();
 
         auto & dst_data = dst_column->getChars();
         auto & dst_offsets = dst_column->getOffsets();

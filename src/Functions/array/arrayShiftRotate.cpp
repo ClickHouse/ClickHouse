@@ -260,7 +260,7 @@ struct ArrayRotateImpl
         size_t batch_size = array.getData().size();
 
         IColumn::Permutation permutation(batch_size);
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
 
         IColumn::Offset current_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
@@ -309,7 +309,7 @@ struct ArrayShiftImpl
     static ColumnPtr
     execute(const ColumnArray & array, ColumnPtr shift_column, ColumnPtr default_column, size_t input_column_rows)
     {
-        const IColumn::Offsets & offsets = array.getOffsets();
+        IColumn::OffsetsView offsets = array.getOffsets();
         const IColumn & array_data = array.getData();
         const size_t data_size = array_data.size();
 

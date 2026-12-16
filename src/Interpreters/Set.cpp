@@ -326,10 +326,10 @@ std::unique_ptr<DiskSetBuilder> Set::createDiskSetBuilderWithKeys(
     return builder;
 }
 
-void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, ConstNullMapPtr null_map) const
+void Set::executeDiskSet(const ColumnRawPtrs & key_columns, ColumnUInt8::Container & vec_res, bool negative, std::optional<NullMapView> null_map) const
 {
     const size_t rows = vec_res.size();
-    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/nullptr);
+    auto keys = compute_disk_set_keys(key_columns, key_sizes, rows, /*null_map=*/std::nullopt);
 
     disk_set->containsBatch(*keys, {vec_res.data(), rows});
 
@@ -345,7 +345,7 @@ size_t NO_INLINE Set::insertFromBlockImpl(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    ConstNullMapPtr null_map,
+    std::optional<NullMapView> null_map,
     ColumnUInt8::Container * out_filter,
     ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
@@ -376,7 +376,7 @@ size_t NO_INLINE Set::insertFromBlockImplCase(
     const ColumnRawPtrs & key_columns,
     size_t rows,
     SetVariants & variants,
-    [[maybe_unused]] ConstNullMapPtr null_map,
+    [[maybe_unused]] std::optional<NullMapView> null_map,
     [[maybe_unused]] ColumnUInt8::Container * out_filter,
     [[maybe_unused]] ColumnUInt64::Container * out_new_rows,
     size_t max_keys)
@@ -476,7 +476,7 @@ void Set::setHeader(const ColumnsWithTypeAndName & header)
     }
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
     {
@@ -583,7 +583,7 @@ bool Set::insertFromColumnsImpl(const Columns & columns, SetKeyColumns & holder,
     rows_taken = rows;
 
     /// We will insert to the Set only keys, where all components are not NULL.
-    ConstNullMapPtr null_map{};
+    std::optional<NullMapView> null_map;
     ColumnPtr null_map_holder;
     if (!transform_null_in)
         null_map_holder = extractNestedColumnsAndNullMap(holder.key_columns, null_map);
@@ -837,7 +837,9 @@ ColumnPtr Set::execute(const ColumnsWithTypeAndName & columns, bool negative) co
         key_columns.emplace_back(materialized_columns.back().get());
     }
 
-    const auto * null_map = non_member_rows ? &assert_cast<const ColumnUInt8 &>(*non_member_rows).getData() : nullptr;
+    std::optional<NullMapView> null_map;
+    if (non_member_rows)
+        null_map = assert_cast<const ColumnUInt8 &>(*non_member_rows).getData();
 
     /// Hash tables compare floating point keys bitwise, but `-0.` is equal to `0.`.
     replaceNegativeZeros(key_columns, materialized_columns);
@@ -919,7 +921,7 @@ void NO_INLINE Set::executeImpl(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     /// `execute` casts most keys with `castColumnAccurateOrNull`, so a probe without NULLs has an all-zero null map.
     if (null_map && !memoryIsZero(null_map->data(), 0, rows))
@@ -936,7 +938,7 @@ void NO_INLINE Set::executeImplCase(
     ColumnUInt8::Container & vec_res,
     bool negative,
     size_t rows,
-    ConstNullMapPtr null_map) const
+    std::optional<NullMapView> null_map) const
 {
     Arena pool;
     typename Method::State state(key_columns, key_sizes, nullptr, {.skips_rows = has_null_map});

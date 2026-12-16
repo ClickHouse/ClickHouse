@@ -176,14 +176,15 @@ void AggregatingInOrderTransform::consume(Chunk chunk)
 
     Int64 current_memory_usage = 0;
 
-    Aggregator::AggregateColumnsConstData aggregate_columns_data(params->params.aggregates_size);
+    Aggregator::AggregateColumnsConstData aggregate_columns_data;
     if (params->params.only_merge)
     {
-        for (size_t i = 0, j = 0; i < columns.size(); ++i)
+        aggregate_columns_data.reserve(params->params.aggregates_size);
+        for (size_t i = 0; i < columns.size(); ++i)
         {
             if (!aggregates_mask[i])
                 continue;
-            aggregate_columns_data[j++] = &typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData();
+            aggregate_columns_data.push_back(typeid_cast<const ColumnAggregateFunction &>(*columns[i]).getData());
         }
     }
 

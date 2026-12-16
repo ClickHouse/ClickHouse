@@ -101,7 +101,7 @@ private:
         {
             auto col_to = ColumnString::create();
 
-            const typename ColumnVector<T>::Container & vec_from = col_from->getData();
+            typename ColumnVector<T>::ContainerView vec_from = col_from->getData();
             ColumnString::Chars & data_to = col_to->getChars();
             ColumnString::Offsets & offsets_to = col_to->getOffsets();
             data_to.resize(input_rows_count * 2);
@@ -156,7 +156,7 @@ public:
             typename ColumnVector<T>::Container & res_values = col_values->getData();
             ColumnArray::Offsets & res_offsets = col_offsets->getData();
 
-            const typename ColumnVector<T>::Container & vec_from = col_from->getData();
+            typename ColumnVector<T>::ContainerView vec_from = col_from->getData();
             size_t size = vec_from.size();
             res_offsets.resize(size);
             res_values.reserve(size * 2);
@@ -244,7 +244,7 @@ public:
         auto & result_array_values_data = result_array_values->getData();
         auto & result_array_offsets_data = result_array_offsets->getData();
 
-        auto & vec_from = col_from->getData();
+        const auto & vec_from = col_from->getData();
         result_array_offsets_data.resize(input_rows_count);
         result_array_values_data.reserve(input_rows_count * 2);
 

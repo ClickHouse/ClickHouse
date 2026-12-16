@@ -278,7 +278,7 @@ public:
         {
             const auto & map_column = assert_cast<const ColumnMap &>(*columns[0]);
             const auto & map_nested_tuple = map_column.getNestedData();
-            const IColumn::Offsets & map_array_offsets = map_column.getNestedColumn().getOffsets();
+            IColumn::OffsetsView map_array_offsets = map_column.getNestedColumn().getOffsets();
             const size_t offset = row_num == 0 ? 0 : map_array_offsets[row_num - 1];
             const size_t size = map_array_offsets[row_num] - offset;
 

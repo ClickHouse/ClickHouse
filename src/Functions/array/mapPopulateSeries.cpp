@@ -17,6 +17,8 @@
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
 
+#include <optional>
+
 
 namespace DB
 {
@@ -185,7 +187,9 @@ private:
         auto & result_offsets_column_typed = assert_cast<ColumnVector<ColumnArray::Offset> &>(*result_offset_column);
         auto & result_offsets_data = result_offsets_column_typed.getData();
 
-        const PaddedPODArray<KeyType> * max_key_data = max_key_column ? &assert_cast<const ColumnVector<KeyType> &>(*max_key_column).getData() : nullptr;
+        std::optional<PaddedSpan<const KeyType>> max_key_data;
+        if (max_key_column)
+            max_key_data = assert_cast<const ColumnVector<KeyType> &>(*max_key_column).getData();
 
         PaddedPODArray<std::pair<KeyType, ValueType>> sorted_keys_values;
 

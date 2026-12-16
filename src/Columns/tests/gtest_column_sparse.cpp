@@ -514,7 +514,8 @@ TEST(ColumnSparse, IndexSortedRows)
 
         /// A copy of the column's own offsets: equal values in a distinct object.
         auto own_rows = ColumnUInt64::create();
-        own_rows->getData().assign(sparse.getOffsetsData());
+        const auto sparse_offsets = sparse.getOffsetsData();
+        own_rows->getData().assign(sparse_offsets.begin(), sparse_offsets.end());
 
         auto sparse_dst = sparse.index(*own_rows, 0);
         auto full_dst = full_src->index(*own_rows, 0);

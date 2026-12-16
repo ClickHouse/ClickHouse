@@ -123,6 +123,10 @@ private:
     Decimal64 samples_bucket_step{0};
     std::optional<Decimal64> recent_samples_bucket_step;
 
+    /// The step of the buckets of the tags table with the scale of `timestamp_type`.
+    /// Here zero means a table of an earlier version storing one row per time series.
+    Decimal64 tags_bucket_step{0};
+
     /// The type of the `histograms` column of the samples blocks (see `TimeSeriesHistogramsColumns::makeHistogramsArrayType`) and
     /// the `native_histogram_bucket_limit` setting. Set when `has_histograms_column` is set; only the type is used when
     /// `insert_histograms` is not.

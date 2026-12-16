@@ -21,10 +21,8 @@
 #include "Poco/Net/HTTPRequest.h"
 #include "Poco/Net/HTTPResponse.h"
 #include "Poco/Net/NetException.h"
-#include "Poco/NumberFormatter.h"
 
 
-using Poco::NumberFormatter;
 using Poco::IllegalStateException;
 
 
@@ -131,21 +129,6 @@ X509 * HTTPSClientSession::serverCertificate()
 {
 	SecureStreamSocket sss(socket());
 	return sss.peerCertificate();
-}
-
-
-std::string HTTPSClientSession::proxyRequestPrefix() const
-{
-	std::string result("https://");
-	result.append(getHost());
-	/// Do not append default by default, since this may break some servers.
-	/// One example of such server is GCS (Google Cloud Storage).
-	if (getPort() != HTTPS_PORT)
-	{
-		result.append(":");
-		NumberFormatter::append(result, getPort());
-	}
-	return result;
 }
 
 

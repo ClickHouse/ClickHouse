@@ -272,7 +272,7 @@ public:
     }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
     const AssociativeApplierImpl<Op, N - 1> next;
 };
 
@@ -288,7 +288,7 @@ public:
     [[nodiscard]] ResultValueType apply(const size_t i) const { return !!vec[i]; }
 
 private:
-    const UInt8Container & vec;
+    ColumnUInt8::ContainerView vec;
 };
 
 
@@ -344,7 +344,7 @@ struct TernaryValueBuilderImpl<Type, Types...>
         }
         else if (const auto column = typeid_cast<const ColumnVector<Type> *>(x))
         {
-            auto &column_data = column->getData();
+            const auto & column_data = column->getData();
 
             for (size_t i = 0; i < size; ++i)
             {

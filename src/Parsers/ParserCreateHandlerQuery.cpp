@@ -296,6 +296,26 @@ Drops the handler with the specified name.
 
 The [`system.handlers`](/reference/system-tables/handlers) table lists all SQL-defined handlers. The [`system.query_log`](/reference/system-tables/query_log) table records the handler name and the HTTP request path (without the query string) of each query in the `http_handler_name` and `http_request_url` columns.
 
+## Backup and restore {#backup-and-restore}
+
+Handlers are included in a backup through the `system.handlers` table, as part of `BACKUP ALL`, `BACKUP DATABASE system` or explicitly:
+
+```sql
+BACKUP TABLE system.handlers TO Disk('backups', 'handlers.zip');
+RESTORE TABLE system.handlers FROM Disk('backups', 'handlers.zip');
+```
+
+The backup keeps the `CREATE HANDLER` statement of every handler as it is stored, including the secrets in its query, like the definition of a table. With Keeper storage, `BACKUP ... ON CLUSTER` writes the same handlers for every replica sharing the storage, and during `RESTORE ... ON CLUSTER` one replica restores the handlers that the backup holds for all the replicas sharing the storage, while the other replicas pick them up from Keeper. If the backup was taken from hosts with local storages and holds different definitions of the same handler for different hosts, restoring it into a shared storage is refused.
+
+Restoring handlers requires the `CREATE HANDLER` grant, and every handler in the backup is checked against the user who restores it in the same way as if that user created it, including the grants for its `DEFINER` and `SQL SECURITY`, and the `readonly` and `allow_ddl` settings; the definer is not required to exist, because users are restored on their own. `RESTORE ... ON CLUSTER` of handlers requires a user with full access, like `CREATE HANDLER ... ON CLUSTER`, and if the backup holds a handler with `SQL SECURITY NONE`, also the `NAMED COLLECTION` grant, because the query of such a handler can use any named collection.
+
+The `create_handler` setting of `RESTORE` selects what happens to a handler that already exists:
+- `'if-not-exists'` (the default) keeps the existing handler;
+- `'create'` fails the restore;
+- `'replace'` gives the existing handler the definition from the backup, as `ALTER HANDLER` would, and additionally requires the `ALTER HANDLER` grant.
+
+A restored handler must not be ambiguous with a different existing handler, as for `CREATE HANDLER`. Handlers are restored together with the data of tables, so they are skipped with `structure_only` or `restore_table_data = 0`.
+
 ## Example {#example}
 
 ```sql

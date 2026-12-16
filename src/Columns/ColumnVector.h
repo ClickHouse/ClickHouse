@@ -348,7 +348,7 @@ public:
         return data;
     }
 
-    const Container & getData() const
+    ContainerView getData() const
     {
         return data;
     }

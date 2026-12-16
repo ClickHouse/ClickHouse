@@ -582,7 +582,7 @@ void prepareColumnNullable(
     const ColumnNullable * column_nullable = assert_cast<const ColumnNullable *>(column.get());
     ColumnPtr nested_column = column_nullable->getNestedColumnPtr();
     DataTypePtr nested_type = assert_cast<const DataTypeNullable *>(type.get())->getNestedType();
-    const NullMap & null_map = column_nullable->getNullMapData();
+    NullMapView null_map = column_nullable->getNullMapData();
 
     size_t child_states_begin = states.size();
     size_t child_schema_idx = schemas.size();

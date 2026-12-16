@@ -1,0 +1,5 @@
+CREATE DICTIONARY default.d_udf\n(\n    `k` UInt64,\n    `v` String DEFAULT \'\' EXPRESSION default_second(dictGetString(\'default.d_query\', \'v\', k), v)\n)\nPRIMARY KEY k\nSOURCE(CLICKHOUSE(TABLE \'src\'))\nLIFETIME(MIN 0 MAX 0)\nLAYOUT(FLAT())
+INFINITE_LOOP
+c
+a
+v
