@@ -365,6 +365,22 @@ What remains:
 - a `getcpu` system call per large allocation and once per 256 calls of a thread (the patch asks the kernel directly);
 - the page size is a compile-time constant in `micron`, 64 KiB on AArch64, whatever the kernel has.
 
+Reported to the authors on 2026-12-16, each with a small program that shows it on the unpatched allocator:
+
+- https://github.com/rfgplk/fibmalloc/issues/6: the spin lock for the whole process in `abc::query_size`, which every
+  `realloc` takes too (6 µs of CPU time per call with 16 threads, 17 ns with one);
+- https://github.com/rfgplk/fibmalloc/issues/7: two or more large blocks alive per thread (300 KiB: 3.6 µs per block
+  one at a time, 36 µs two at a time, 244 µs with 16 threads);
+- https://github.com/rfgplk/fibmalloc/issues/8: aligned requests are padded although the plain block would have the
+  alignment (a page aligned to a page takes three; 256 KiB aligned to 64 bytes becomes a mapping);
+- https://github.com/rfgplk/fibmalloc/issues/9: two kernel mappings per large block, so `malloc` returns null after
+  about 32 thousand of them with the default `vm.max_map_count`, and the reservation holds 131072 of them;
+- https://github.com/rfgplk/fibmalloc/issues/10: the C `realloc` always moves the block, also to the same size;
+- https://github.com/rfgplk/fibmalloc/issues/11: the spin lock behind a full inbox (7 µs per `free` with 16 threads
+  that free the blocks of a waiting thread, 42 ns with one);
+- https://github.com/rfgplk/fibmalloc/issues/12: no empty windows are kept on AArch64;
+- https://github.com/rfgplk/micron.cpp/issues/2: the build with clang on AArch64 when AES is enabled.
+
 ## The C++ port and the C fork
 
 With the same options, the allocator of `base/allocator` (the C++ port of the fork in `contrib/jemalloc`) is at parity
