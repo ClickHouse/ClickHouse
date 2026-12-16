@@ -1076,6 +1076,8 @@ void registerCSVSchemaReader(FormatFactory & factory)
                 result += fmt::format(", column_names_for_schema_inference={}, try_detect_header={}", settings.column_names_for_schema_inference, settings.csv.try_detect_header);
             return result;
         });
+        if (!with_names && !with_types)
+            factory.registerNumRowsDependOnColumnNamesChecker(format_name, [](const FormatSettings & settings) { return settings.csv.try_detect_header; });
     };
 
     registerWithNamesAndTypes("CSV", register_func);
