@@ -60,7 +60,8 @@ private:
         size_t max_dynamic_paths_upper_bound_,
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
-        const StatisticsPtr & statistics_ = {});
+        const StatisticsPtr & statistics_ = {},
+        UInt64 dynamic_structure_id_ = 0);
 
     ColumnObject(const ColumnObject & other);
 
@@ -81,7 +82,8 @@ public:
         size_t max_dynamic_paths_upper_bound_,
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
-        const StatisticsPtr & statistics_ = {});
+        const StatisticsPtr & statistics_ = {},
+        UInt64 dynamic_structure_id_ = 0);
 
     static MutablePtr create(
         UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_,
@@ -91,7 +93,8 @@ public:
         size_t max_dynamic_paths_upper_bound_,
         size_t global_max_dynamic_paths_,
         size_t max_dynamic_types_,
-        const StatisticsPtr & statistics_ = {});
+        const StatisticsPtr & statistics_ = {},
+        UInt64 dynamic_structure_id_ = 0);
 
     static MutablePtr create(UnorderedMapWithMemoryTracking<String, MutableColumnPtr> typed_paths_, size_t max_dynamic_paths_, size_t max_dynamic_types_);
 
@@ -212,6 +215,10 @@ public:
     void chooseDynamicStructureForMerge(const VectorWithMemoryTracking<ColumnPtr> & source_columns, std::optional<size_t> max_dynamic_subcolumns) override;
     void fixDynamicStructure() override;
 
+    /// Non-zero if the dynamic structure is fixed: dynamic paths cannot be added or removed while the column has data.
+    /// Copies and clones keep the id, so columns with the same id have the same set of dynamic paths.
+    UInt64 getDynamicStructureId() const { return dynamic_structure_id; }
+
     const PathToColumnMap & getTypedPaths() const { return typed_paths; }
     PathToColumnMap & getTypedPaths() { return typed_paths; }
 
@@ -220,19 +227,10 @@ public:
     const VectorWithMemoryTracking<IColumn *> & getSortedTypedPathColumns() const { return sorted_typed_path_columns; }
 
     const PathToColumnMap & getDynamicPaths() const { return dynamic_paths; }
-    /// Mutable access allows to change the set of dynamic paths and their columns, so it updates the dynamic structure version.
-    PathToColumnMap & getDynamicPaths()
-    {
-        updateDynamicStructureVersion();
-        return dynamic_paths;
-    }
+    PathToColumnMap & getDynamicPaths() { return dynamic_paths; }
 
     const PathToDynamicColumnPtrMap & getDynamicPathsPtrs() const { return dynamic_paths_ptrs; }
-    PathToDynamicColumnPtrMap & getDynamicPathsPtrs()
-    {
-        updateDynamicStructureVersion();
-        return dynamic_paths_ptrs;
-    }
+    PathToDynamicColumnPtrMap & getDynamicPathsPtrs() { return dynamic_paths_ptrs; }
 
     /// Dynamic path names in sorted order, so that all paths under a prefix form one range.
     const SetWithMemoryTracking<std::string_view> & getSortedDynamicPaths() const { return sorted_dynamic_paths; }
@@ -397,37 +395,41 @@ public:
     };
 
 private:
+    using SortedDynamicPathColumns = VectorWithMemoryTracking<std::pair<std::string_view, ColumnDynamic *>>;
 
-    /// Correspondence between dynamic paths of a source column and of this column used in `insertFrom` and `insertRangeFrom`.
-    /// Building it requires looking up every source dynamic path by name, so it's cached and reused while the dynamic structure
-    /// of both columns stays the same. It matters for merges, they insert from the same source columns row by row.
+    /// Correspondence between the dynamic paths of a source column and of this column, both with fixed dynamic structure.
+    /// Holds positions in `sorted_dynamic_path_columns`, so it depends only on the two dynamic structures.
     struct InsertFromMapping
     {
-        /// Dynamic structure version of this column the mapping was built for.
-        UInt64 version = 0;
-        /// Pairs (source dynamic path column, our dynamic path column) for source dynamic paths that are our dynamic paths too.
-        VectorWithMemoryTracking<std::pair<const ColumnDynamic *, ColumnDynamic *>> dynamic_paths;
-        /// Source dynamic paths that should be inserted into our shared data, sorted by path.
-        VectorWithMemoryTracking<std::pair<std::string_view, const ColumnDynamic *>> src_dynamic_paths_for_shared_data;
-        /// Our dynamic paths that are not dynamic paths in the source column.
-        VectorWithMemoryTracking<ColumnDynamic *> dynamic_paths_missing_in_src;
-        /// True if the limit on dynamic paths is reached and the set of dynamic paths is the same for both columns,
-        /// so we can insert into shared data from the source shared data directly.
-        bool insert_shared_data_directly = false;
+        /// Pairs (source position, our position) of the common dynamic paths.
+        VectorWithMemoryTracking<std::pair<size_t, size_t>> common_dynamic_paths;
+        /// Positions of the source dynamic paths we don't have, they go to our shared data.
+        VectorWithMemoryTracking<size_t> src_dynamic_paths_for_shared_data;
+        /// Positions of our dynamic paths the source doesn't have.
+        VectorWithMemoryTracking<size_t> dynamic_paths_missing_in_src;
 
+        bool sameDynamicPaths() const { return src_dynamic_paths_for_shared_data.empty() && dynamic_paths_missing_in_src.empty(); }
         bool operator==(const InsertFromMapping &) const = default;
     };
 
-    /// Returns the mapping for inserting from the source column. Adds new dynamic paths from the source if the limit allows.
     const InsertFromMapping & getInsertFromMapping(const ColumnObject & src_object_column);
-    void fillInsertFromMapping(const ColumnObject & src_object_column, InsertFromMapping & mapping) const;
+    InsertFromMapping buildInsertFromMapping(const ColumnObject & src_object_column) const;
+    /// Inserts dynamic paths and shared data when both columns have fixed dynamic structure.
+    void insertDynamicPathsAndSharedDataFromFixedStructure(const ColumnObject & src_object_column, size_t start, size_t length);
 
-    /// Returns a value that was never returned before.
-    static UInt64 generateDynamicStructureVersion();
-    /// Must be called after any change of the set of dynamic paths, their columns or the limit on their number.
-    void updateDynamicStructureVersion() { dynamic_structure_version = generateDynamicStructureVersion(); }
+    void unfixDynamicStructure();
+    void rebuildSortedDynamicPathColumns();
 
-    void insertFromSharedDataAndFillRemainingDynamicPaths(const ColumnObject & src_object_column, const InsertFromMapping & mapping, size_t start, size_t length);
+    /// `src_dynamic_paths_for_shared_data` - sorted source dynamic paths that go to our shared data, indexable, elements are
+    /// pairs (path, column). `for_each_dynamic_path_to_fill` - calls its argument for each our dynamic path that may still
+    /// lack the inserted rows and must be filled with defaults.
+    template <typename SrcDynamicPathsForSharedData, typename ForEachDynamicPathToFill>
+    void insertFromSharedDataAndFillRemainingDynamicPaths(
+        const ColumnObject & src_object_column,
+        const SrcDynamicPathsForSharedData & src_dynamic_paths_for_shared_data,
+        ForEachDynamicPathToFill && for_each_dynamic_path_to_fill,
+        size_t start,
+        size_t length);
     void serializePathAndValueIntoArena(Arena & arena, const char *& begin, std::string_view path, std::string_view value, std::string_view & res) const;
     void serializeDynamicPathsAndSharedDataIntoArena(size_t n, Arena & arena, const char *& begin, std::string_view & res) const;
     void deserializeDynamicPathsAndSharedDataFromArena(ReadBuffer & in);
@@ -479,11 +481,11 @@ private:
     /// Calculated during serializing of data part in MergeTree. Used to determine the set of dynamic paths for the merged part.
     StatisticsPtr statistics;
 
-    /// Identifies the current dynamic structure of this column: the set of dynamic paths, their columns and the limit on their number.
-    /// Every change of the structure sets a value that was never used before (copies get a new value too), so the same version
-    /// can't belong to another column or to another structure of this column, even if the column is allocated at the same address.
-    UInt64 dynamic_structure_version = generateDynamicStructureVersion();
-    /// Cached mappings for inserts from other columns: (source dynamic structure version) -> mapping. Not copied with the column.
+    /// See `getDynamicStructureId`. If it's non-zero, max_dynamic_paths == dynamic_paths.size().
+    UInt64 dynamic_structure_id = 0;
+    /// Dynamic paths and their columns in sorted order. Filled only while the dynamic structure is fixed.
+    SortedDynamicPathColumns sorted_dynamic_path_columns;
+    /// Mappings for inserts while both columns have fixed dynamic structure: (source dynamic structure id) -> mapping.
     UnorderedMapWithMemoryTracking<UInt64, InsertFromMapping> insert_from_mappings;
 };
 
