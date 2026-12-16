@@ -98,6 +98,16 @@ public:
         return previous_approx_bytes_read_for_chunk;
     }
 
+    size_t getApproxRowsReadForChunk() const override
+    {
+        return previous_approx_rows_read_for_chunk;
+    }
+
+    std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const override
+    {
+        return approx_rows_and_bytes_read_after_last_chunk;
+    }
+
     void setBucketsToRead(const FileBucketInfoPtr & buckets_to_read_) override;
 
     std::optional<std::pair<VectorWithMemoryTracking<size_t>, size_t>> getMatchedBuckets() const override;
@@ -151,6 +161,10 @@ private:
 
     BlockMissingValues previous_block_missing_values;
     size_t previous_approx_bytes_read_for_chunk = 0;
+    size_t previous_approx_rows_read_for_chunk = 0;
+    /// Set only when `read` returns no chunk, see `ReadManager::read`. Not left at the values of the last chunk:
+    /// those were reported with the chunk, and a cancelled read can end before `read` returns no chunk.
+    std::pair<size_t, size_t> approx_rows_and_bytes_read_after_last_chunk;
 
     void readFileFooterIfNeeded();
     void initializeIfNeeded();
