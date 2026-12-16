@@ -69,3 +69,19 @@ echo "SQL UDF with IN a parameter, not allowed: $(run "SELECT sum(n) FROM $URL W
 $CLICKHOUSE_CLIENT -q "CREATE OR REPLACE FUNCTION $UDF AS (v) -> v IN in_set"
 echo "SQL UDF with IN a table, not allowed: $(run "SELECT sum(n) FROM $URL WHERE $UDF(n)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
 $CLICKHOUSE_CLIENT -q "DROP FUNCTION $UDF"
+# A SQL user-defined function that returns a subquery is a scalar subquery, like an alias of a subquery: the set is built
+# from its value, computed before the query is sent to the replicas.
+UDF="set_udf_${CLICKHOUSE_DATABASE}"
+$CLICKHOUSE_CLIENT -q "CREATE FUNCTION $UDF AS () -> (SELECT [1, 3])"
+echo "IN a SQL UDF returning a subquery, not allowed: $(run "SELECT sum(n) FROM $URL WHERE n IN $UDF()" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN an alias of a SQL UDF returning a subquery, not allowed: $(run "WITH $UDF() AS s SELECT sum(n) FROM $URL WHERE n IN s" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+$CLICKHOUSE_CLIENT -q "DROP FUNCTION $UDF"
+# An unused alias of the WITH section is never resolved.
+echo "IN in an unused WITH alias, not allowed: $(run "WITH n IN (SELECT arrayJoin([1, 3])) AS unused SELECT sum(n) FROM $URL" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# The settings of a subquery decide how its identifiers are resolved: with `enable_global_with_statement = 0` the outer
+# alias `in_set` is not visible, so `in_set` is the table.
+echo "IN a table hidden by an outer alias, not allowed: $(run "WITH [1] AS in_set SELECT * FROM (SELECT sum(n) FROM $URL WHERE n IN in_set SETTINGS enable_global_with_statement = 0)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN a table hidden by an outer alias in a nested subquery, not allowed: $(run "WITH [1] AS in_set SELECT sum(n) FROM $URL WHERE (SELECT 1 IN in_set SETTINGS enable_global_with_statement = 0)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+echo "IN an outer alias of constants in a nested subquery, not allowed: $(run "WITH [1] AS in_set SELECT sum(n) FROM $URL WHERE (SELECT 1 IN in_set)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"
+# So do they for `EXISTS`.
+echo "EXISTS rewritten to IN by a subquery, not allowed: $(run "SELECT * FROM (SELECT sum(n) FROM $URL WHERE EXISTS (SELECT arrayJoin([1, 3]) AS v WHERE v = 1) SETTINGS execute_exists_as_scalar_subquery = 0)" "enable_parallel_replicas = 1, parallel_replicas_allow_in_with_subquery = 0")"

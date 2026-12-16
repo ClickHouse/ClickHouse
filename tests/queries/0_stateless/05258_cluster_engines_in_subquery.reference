@@ -11,8 +11,15 @@ IN constants, not allowed: ReadFromCluster 4
 IN an alias of constants, not allowed: ReadFromCluster 4
 IN a transitive alias of constants, not allowed: ReadFromCluster 4
 IN an outer alias of constants in a subquery, not allowed: ReadFromCluster 4
-IN an alias of a scalar subquery, not allowed: ReadFromURL 4
+IN an alias of a scalar subquery, not allowed: ReadFromCluster 4
 SQL UDF without a subquery, not allowed: ReadFromCluster 4
 SQL UDF with a scalar subquery, not allowed: ReadFromCluster 6
 SQL UDF with IN a parameter, not allowed: ReadFromCluster 4
 SQL UDF with IN a table, not allowed: ReadFromURL 4
+IN a SQL UDF returning a subquery, not allowed: ReadFromCluster 4
+IN an alias of a SQL UDF returning a subquery, not allowed: ReadFromCluster 4
+IN in an unused WITH alias, not allowed: ReadFromCluster 6
+IN a table hidden by an outer alias, not allowed: ReadFromURL 4
+IN a table hidden by an outer alias in a nested subquery, not allowed: ReadFromURL 6
+IN an outer alias of constants in a nested subquery, not allowed: ReadFromCluster 6
+EXISTS rewritten to IN by a subquery, not allowed: ReadFromURL 6
