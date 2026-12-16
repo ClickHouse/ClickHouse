@@ -800,7 +800,6 @@ TEST_F(DistributedQueryTest, InMemoryExchangeStreamWithoutColumns)
 namespace DB::ErrorCodes
 {
 extern const int INCORRECT_DATA;
-extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -982,8 +981,9 @@ TEST(DistributedTaskSerialization, WorkerPayloadsRoundTrip)
     EXPECT_EQ(serializeBatch(restored), bytes);
 }
 
-/// A batch of version 5 has no payloads: it still reads, and a stage with payloads cannot be written at it.
-TEST(DistributedTaskSerialization, WorkerPayloadsNeedVersion6)
+/// A batch of version 5 has no payloads and still reads. Writing payloads at version 5 is a `LOGICAL_ERROR`, which aborts
+/// debug and sanitizer builds, so it is not tested here.
+TEST(DistributedTaskSerialization, TaskBatchOfVersion5HasNoPayloads)
 {
     auto batch = makeBatch();
     batch.serialization_version = DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES;
@@ -995,17 +995,4 @@ TEST(DistributedTaskSerialization, WorkerPayloadsNeedVersion6)
     EXPECT_EQ(restored.serialization_version, DBMS_MIN_DISTRIBUTED_TASK_SERIALIZATION_VERSION_WITH_TASK_BATCHES);
     ASSERT_EQ(restored.stages.size(), 2u);
     EXPECT_FALSE(restored.stages[0].worker_payloads);
-
-    auto payloads = std::make_shared<WorkerPayloads>();
-    payloads->push_back({"first", {std::make_shared<const String>("blob")}});
-    batch.stages[0].worker_payloads = payloads;
-    try
-    {
-        serializeBatch(batch);
-        ADD_FAILURE() << "payloads were written at version 5";
-    }
-    catch (const Exception & e)
-    {
-        EXPECT_EQ(e.code(), ErrorCodes::LOGICAL_ERROR);
-    }
 }
