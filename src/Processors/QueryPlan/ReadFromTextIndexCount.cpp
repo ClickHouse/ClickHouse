@@ -171,8 +171,8 @@ UInt64 countPhraseInPart(
     const auto & analyzer = granule.getAnalyzer();
     const auto & query_builder = analyzer.getQueryBuilder(search_query);
 
-    auto positions_stream = makeTextIndexPositionsStream(index, index_format, part_info, reader_settings);
-    if (!positions_stream || query_builder.is_failed)
+    const auto positions_file = TextIndexPositionsFile::find(index, index_format, part_info, reader_settings);
+    if (!positions_file || query_builder.is_failed)
         return 0;
 
     auto phrase = TextIndexPhraseTokens::resolve(analyzer.getAllTokenInfos(), search_query.getPhraseTokens());
@@ -206,7 +206,7 @@ UInt64 countPhraseInPart(
         },
         .postings_serialization = postings_serialization,
         .postings_cache = resolved.condition->postingsCache().get(),
-        .positions_stream = *positions_stream,
+        .positions_file = *positions_file,
     };
 
     std::shared_ptr<TextIndexPhraseStream> stream;
@@ -521,7 +521,7 @@ constexpr size_t phrase_slice_rows = 64 * TextIndexPhraseChunkMatcher::PHRASE_CA
 SharedHeader makeCountHeader(const String & count_column_name)
 {
     auto agg_count = std::make_shared<AggregateFunctionCount>(DataTypes{});
-    auto type = std::make_shared<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{});
+    auto type = make_intrusive<DataTypeAggregateFunction>(agg_count, DataTypes{}, Array{});
     return std::make_shared<const Block>(Block{{type->createColumn(), type, count_column_name}});
 }
 

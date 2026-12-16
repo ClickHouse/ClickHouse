@@ -21,6 +21,8 @@ Active l’optimisation de [GROUP BY](/fr/reference/statements/select/group-by) 
 
 Elle s’applique également à un unique `uniqExact` (ou `count(DISTINCT)`) sans `GROUP BY` sur une table triée selon son argument : les valeurs distinctes sont comptées au fil de leur arrivée, dans l’ordre, et ne sont donc pas conservées en mémoire. Avec plusieurs fils d’exécution, la lecture est divisée en plages de la clé de tri, comptées en parallèle ; lorsque cette division est impossible (par exemple, pour un argument à virgule flottante ou une fonction de la clé de tri), l’agrégation habituelle est utilisée.
 
+Avec plusieurs fils d’exécution, la lecture d’une part, ou de parts dont les plages de la clé de tri ne se chevauchent pas, peut être divisée en plages des premières colonnes de la clé primaire qui sont des clés `GROUP BY`. Chaque plage est alors agrégée par son propre fil d’exécution, sans fusion finale.
+
 Les projections sont choisies avant l’ordre d’agrégation. Si une [projection](/fr/reference/engines/table-engines/mergetree-family/mergetree#projections) lit moins de granules que la table, elle est utilisée même si elle n’est pas triée selon la clé `GROUP BY`, et l’agrégation conserve alors tous les groupes en mémoire au lieu d’agréger dans l’ordre.
 
 Valeurs possibles :

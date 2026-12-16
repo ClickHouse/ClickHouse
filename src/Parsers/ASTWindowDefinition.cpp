@@ -187,16 +187,6 @@ void ASTWindowDefinition::formatImpl(WriteBuffer & ostr, const FormatSettings & 
         writeASTNewLine(ostr, format_frame.indent - 1);
 }
 
-std::string ASTWindowDefinition::getDefaultWindowName() const
-{
-    WriteBufferFromOwnString ostr;
-    FormatSettings settings{true /* one_line */};
-    FormatState state;
-    FormatStateStacked format_frame;
-    formatImpl(ostr, settings, state, format_frame);
-    return ostr.str();
-}
-
 ASTPtr ASTWindowListElement::clone() const
 {
     auto result = make_intrusive<ASTWindowListElement>();
@@ -391,6 +381,8 @@ void ASTWindowDefinition::readJSON(const Poco::JSON::Object & json)
         if (frame_begin_type != WindowFrame::BoundaryType::Offset && frame_begin_offset)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'frame_begin_offset' is only valid for an Offset frame boundary during AST JSON deserialization");
 
+        if (!r.has("frame_begin_preceding"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'frame_begin_preceding' for a non-default-frame window during AST JSON deserialization");
         frame_begin_preceding = r.getBool("frame_begin_preceding");
         if (frame_begin_type != WindowFrame::BoundaryType::Offset && !frame_begin_preceding)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
@@ -409,6 +401,8 @@ void ASTWindowDefinition::readJSON(const Poco::JSON::Object & json)
         if (frame_end_type != WindowFrame::BoundaryType::Offset && frame_end_offset)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "'frame_end_offset' is only valid for an Offset frame boundary during AST JSON deserialization");
 
+        if (!r.has("frame_end_preceding"))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Missing 'frame_end_preceding' for a non-default-frame window during AST JSON deserialization");
         frame_end_preceding = r.getBool("frame_end_preceding");
         if (frame_end_type != WindowFrame::BoundaryType::Offset && frame_end_preceding)
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
