@@ -531,7 +531,7 @@ ConstantExpressionTemplate::Cache::getFromCacheOrConstruct(const DataTypePtr & r
     auto token_info_vec = extractLiteralTokens(expression_, token_map, context);
     ASTPtr expression = expression_->clone();
     ReplaceLiteralsVisitor visitor(context, token_info_vec);
-    visitor.visit(expression, result_column_type->isNullable() || null_as_default);
+    visitor.visit(expression, canContainNull(*result_column_type) || null_as_default);
     ReplaceQueryParameterVisitor param_visitor(context->getQueryParameters());
     param_visitor.visit(expression);
 
