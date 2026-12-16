@@ -352,6 +352,8 @@ String ITableFunction::getAzureURIForAccessCheck(const String & container_url, c
     /// The scheme and the host are case-insensitive, so they are matched in lower case.
     String uri = prefix + blob_path;
     const size_t authority_end = uri.find('/', scheme_end + scheme_delimiter.size());
+    if (authority_end == String::npos)
+        return {};
     std::transform(uri.begin(), uri.begin() + authority_end, uri.begin(), toLowerIfAlphaASCII);
     return uri;
 }
