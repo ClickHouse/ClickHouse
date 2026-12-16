@@ -1,4 +1,6 @@
--- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-fasttest
+-- Tags: zookeeper, no-parallel, no-shared-merge-tree, no-fasttest, no-random-detach
+-- Tag no-random-detach: the test pins one outcome of an `INSERT` that ends with `UNKNOWN_STATUS_OF_INSERT`; when a reattachment
+--   restarts the replica in between, `count()` returns 5 instead of 10.
 
 # no-shared-merge-tree: quorum logic is specifit to replicated tables
 
