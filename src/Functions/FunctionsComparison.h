@@ -1448,13 +1448,24 @@ private:
             if (isEnum(enum_type))
             {
                 /// Still reject a name that is not an element of the `Enum`, as the conversion of the constant would.
+                /// The constant is valid if either its exact bytes or the bytes without the trailing zeros are a name.
                 const Field fixed_string_value = left_const ? left_const->getField() : right_const->getField();
                 if (params.validate_enum_literals_in_operators && fixed_string_value.getType() == Field::Types::String)
                 {
-                    std::string_view enum_name = fixed_string_value.safeGet<String>();
-                    while (!enum_name.empty() && enum_name.back() == '\0')
-                        enum_name.remove_suffix(1);
-                    (void)dynamic_cast<const IDataTypeEnum &>(*enum_type).castToValue(Field(String(enum_name)));
+                    const String & exact_name = fixed_string_value.safeGet<String>();
+                    auto is_enum_name = [&]<typename T>(const DataTypeEnum<T> * enum_data_type)
+                    {
+                        T value;
+                        return enum_data_type && enum_data_type->tryGetValue(value, exact_name);
+                    };
+                    if (!is_enum_name(typeid_cast<const DataTypeEnum8 *>(enum_type.get()))
+                        && !is_enum_name(typeid_cast<const DataTypeEnum16 *>(enum_type.get())))
+                    {
+                        std::string_view enum_name = exact_name;
+                        while (!enum_name.empty() && enum_name.back() == '\0')
+                            enum_name.remove_suffix(1);
+                        (void)dynamic_cast<const IDataTypeEnum &>(*enum_type).castToValue(Field(String(enum_name)));
+                    }
                 }
                 return nullptr;
             }
