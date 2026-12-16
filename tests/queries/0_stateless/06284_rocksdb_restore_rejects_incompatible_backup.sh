@@ -31,10 +31,12 @@ DIR="${CLICKHOUSE_USER_FILES_UNIQUE}_$$"
 rm -rf "${DIR:?}"
 
 # A statement that must succeed, reported rather than trusted: a setup that silently failed would
-# leave a later count at 0, which a rejection arm would read as its own pass.
+# leave a later count at 0, which a rejection arm would read as its own pass. The arguments after
+# the statement are options of the client.
 ok() {
-    local out
-    out=$(${CLICKHOUSE_CLIENT} -q "$1" 2>&1) && [ -z "$out" ] || echo "FAILED (unexpected): $1 -> $out"
+    local out query=$1
+    shift
+    out=$(${CLICKHOUSE_CLIENT} "$@" -q "$query" 2>&1) && [ -z "$out" ] || echo "FAILED (unexpected): $query -> $out"
 }
 # A statement that must be rejected. The error code name is printed, and so is anything else, so
 # neither a success nor a different error can pass as this rejection.
@@ -80,9 +82,12 @@ rows layout_dst
 drop layout_src; drop layout_dst
 
 # One writable and one read_only table over one explicit rocksdb_dir.
-ok "CREATE TABLE shared_rw (k UInt64, v String) ENGINE = EmbeddedRocksDB(0, '${DIR}', 0) PRIMARY KEY k"
+# ast_fuzzer_runs = 0: the stress profile enables the server-side AST fuzzer, which clones a CREATE
+# TABLE under a `__fuzz_N` name and never drops the clone. A read_only clone keeps the rocksdb_dir that
+# this test removes at its end, so the server cannot attach it at the next start.
+ok "CREATE TABLE shared_rw (k UInt64, v String) ENGINE = EmbeddedRocksDB(0, '${DIR}', 0) PRIMARY KEY k" --ast_fuzzer_runs 0
 ok "INSERT INTO shared_rw VALUES (1, 'a'), (2, 'b'), (3, 'c')"
-ok "CREATE TABLE shared_ro (k UInt64, v String) ENGINE = EmbeddedRocksDB(0, '${DIR}', 1) PRIMARY KEY k"
+ok "CREATE TABLE shared_ro (k UInt64, v String) ENGINE = EmbeddedRocksDB(0, '${DIR}', 1) PRIMARY KEY k" --ast_fuzzer_runs 0
 echo "--- the read_only table serves the shared directory, so its backup carries rows ---"
 rows shared_ro
 

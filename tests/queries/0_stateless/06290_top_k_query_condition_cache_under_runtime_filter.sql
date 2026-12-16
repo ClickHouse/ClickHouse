@@ -46,6 +46,10 @@ SET input_format_parquet_preserve_order = 0;
 -- One granule per block: the `WHERE` filter then sees whole granules and records the ones it empties.
 SET max_block_size = 64;
 SET max_threads = 1;
+-- With `use_skip_indexes_on_data_read`, the read pool drops the marks beyond the TopK threshold when it
+-- cuts a task (`IndexReadRangesRefiner`), before PREWHERE reads them, so they are never recorded. On a
+-- remote disk the part is two tasks of 16 marks, and the TopK entry of leg 1 would keep marks 16 to 31.
+SET use_indexes_refiner_in_read_pools = 0;
 
 DROP TABLE IF EXISTS t_06290;
 DROP TABLE IF EXISTS u_06290;

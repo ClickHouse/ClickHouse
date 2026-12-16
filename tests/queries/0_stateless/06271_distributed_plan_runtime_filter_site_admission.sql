@@ -1,5 +1,7 @@
--- Tags: no-old-analyzer
+-- Tags: no-old-analyzer, no-shared-merge-tree
 -- Tag no-old-analyzer: a distributed query plan, and the runtime-filter exchanges wired into it, are built only by the analyzer.
+-- Tag no-shared-merge-tree: it skips the test in the jobs of the ClickHouse Cloud build. There a distributed plan reads a
+-- table with `ReadFromMergeTreeAtWorker`, which gives no row or column estimate, so the refusal by distinct values cannot happen.
 
 -- `siteAdmitsRuntimeFilterTransport` (src/Processors/QueryPlan/Optimizations/RuntimeFilterExchangeWiring.cpp)
 -- decides whether sending a join runtime filter to an apply site can still prune anything there.
