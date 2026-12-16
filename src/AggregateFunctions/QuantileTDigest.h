@@ -431,6 +431,10 @@ public:
 
             if (current_x >= x)
             {
+                /// Level 1 is the last centroid: past 2^53 the rank of an earlier one can round up to `count`.
+                if (x >= count)
+                    return checkOverflow<ResultType>(centroids.back().mean);
+
                 /// Special handling of singletons.
                 Float64 left = prev_x + 0.5 * (prev_count == 1);
                 Float64 right = current_x - 0.5 * (c.count == 1);
@@ -499,7 +503,9 @@ public:
 
                 while (current_x >= x)
                 {
-                    if (x <= left)
+                    if (x >= count)
+                        result[levels_permutation[result_num]] = checkOverflow<ResultType>(centroids.back().mean);
+                    else if (x <= left)
                         result[levels_permutation[result_num]] = checkOverflow<ResultType>(prev_mean);
                     else if (x >= right)
                         result[levels_permutation[result_num]] = checkOverflow<ResultType>(c.mean);
