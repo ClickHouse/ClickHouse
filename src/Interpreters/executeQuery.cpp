@@ -43,6 +43,7 @@
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTCreateQuery.h>
+#include <Parsers/ASTDropQuery.h>
 #include <Parsers/ASTAlterQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
 #include <Parsers/ASTShowProcesslistQuery.h>
@@ -2693,6 +2694,7 @@ static BlockIO executeQueryImpl(
     QueryProcessingStage::Enum stage,
     ReadBufferUniquePtr & istr,
     ASTPtr & out_ast,
+    ASTPtr & out_ast_for_fuzzer,
     ImplicitTransactionControlExecutorPtr implicit_tcl_executor,
     HTTPContinueCallback http_continue_callback,
     QueryResultDetails & result_details)
@@ -3743,6 +3745,10 @@ static BlockIO executeQueryImpl(
                 if (QueryPlanLogCapture::canCapturePlan(context, out_ast, query, internal))
                     context->enablePlanLogCapture(QueryPlanLogCapture::collectedStatisticsFromSettings(settings));
 
+                /// The fuzzer starts from the statement as sent, before the interpreter rewrites it in place
+                if (out_ast && !internal && static_cast<double>(settings[Setting::ast_fuzzer_runs]) > 0)
+                    out_ast_for_fuzzer = out_ast->clone();
+
                 if (out_ast)
                     interpreter = InterpreterFactory::instance().get(
                         out_ast,
@@ -4195,7 +4201,15 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             ++num_runs;
     }
 
-    if (num_runs == 0)
+    /// A copy of a database is a database of its own, so it is dropped together with the original
+    ASTs drop_queries_for_copies;
+    if (const auto * drop = ast->as<ASTDropQuery>(); drop && drop->database && !drop->table)
+    {
+        auto [fuzzer, lock] = getGlobalASTFuzzer();
+        drop_queries_for_copies = fuzzer->getDropQueriesForFuzzedTables(*drop);
+    }
+
+    if (num_runs == 0 && drop_queries_for_copies.empty())
         return;
 
     auto logger = getLogger("ASTFuzzer");
@@ -4213,7 +4227,7 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
 
     ASTPtr base_ast = ast;
 
-    for (size_t i = 0; i < num_runs; ++i)
+    for (size_t i = 0; i < drop_queries_for_copies.size() + num_runs; ++i)
     {
         if (CurrentMetrics::get(CurrentMetrics::IsServerShuttingDown))
         {
@@ -4234,8 +4248,14 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             break;
         }
 
+        const bool is_drop_of_copy = i < drop_queries_for_copies.size();
         ASTPtr fuzzed_ast;
         NameToNameMap fuzzed_query_params;
+        if (is_drop_of_copy)
+        {
+            fuzzed_ast = drop_queries_for_copies[i];
+        }
+        else
         {
             auto [fuzzer, lock] = getGlobalASTFuzzer();
             fuzzer->oracle_mode = context->getSettingsRef()[Setting::ast_fuzzer_oracle];
@@ -4481,7 +4501,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
             }
 
             finish_iteration(/*succeeded=*/true);
-            base_ast = fuzzed_ast;
+            if (!is_drop_of_copy)
+                base_ast = fuzzed_ast;
         }
         catch (const Exception & e)
         {
@@ -4555,13 +4576,14 @@ std::pair<ASTPtr, BlockIO> executeQuery(
             /*should_throw*/ true);
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     BlockIO res;
     auto implicit_tcl_executor = std::make_shared<ImplicitTransactionControlExecutor>();
     ReadBufferUniquePtr no_input_buffer;
     QueryResultDetails local_result_details;
     if (!result_details)
         result_details = &local_result_details;
-    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, implicit_tcl_executor, {}, *result_details);
+    res = executeQueryImpl(query.data(), query.data() + query.size(), context, flags, stage, no_input_buffer, ast, ast_for_fuzzer, implicit_tcl_executor, {}, *result_details);
     if (const auto * ast_query_with_output = dynamic_cast<const ASTQueryWithOutput *>(ast.get()))
     {
         String format_name = resolveOutputFormatName(context, ast_query_with_output);
@@ -4620,7 +4642,7 @@ std::pair<ASTPtr, BlockIO> executeQuery(
         });
     }
 
-    addASTFuzzerFinishCallback(res, ast, context, flags);
+    addASTFuzzerFinishCallback(res, ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
     return std::make_pair(std::move(ast), std::move(res));
 }
@@ -5064,6 +5086,7 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    ASTPtr ast_for_fuzzer;
     /// Declared before the pipeline and the output format that write into it, so it outlives them.
     std::unique_ptr<WriteBuffer> out_file_buf;
     WriteBuffer * out_file_forwarding_buf = nullptr;
@@ -5189,7 +5212,7 @@ void executeQuery(
 
     try
     {
-        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, implicit_tcl_executor, http_continue_callback, result_details);
+        streams = executeQueryImpl(begin, end, context, flags, QueryProcessingStage::Complete, istr, ast, ast_for_fuzzer, implicit_tcl_executor, http_continue_callback, result_details);
     }
     catch (...)
     {
@@ -5464,7 +5487,7 @@ void executeQuery(
         if (implicit_tcl_executor->transactionRunning())
             implicit_tcl_executor->commit(context);
 
-        run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+        run_ast_fuzzer = makeASTFuzzerRunner(ast_for_fuzzer ? ast_for_fuzzer : ast, context, flags);
 
         /// Last, so a failure of anything above leaves the compressed file unfinished.
         if (out_file_buf)
