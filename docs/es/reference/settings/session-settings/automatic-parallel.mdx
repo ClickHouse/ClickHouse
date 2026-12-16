@@ -19,9 +19,19 @@ Esta configuración está disponible en [system.settings](/es/reference/system-t
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración: para pruebas, ignora el límite de threads de lectura del modelo de costes de réplicas paralelas automáticas, de modo que las lecturas pequeñas se decidan mediante la comparación en lugar de resolverse por cortocircuito a causa del límite."}]}]} />
 
-Para pruebas del modelo de costes de réplicas paralelas automáticas: ignora el límite de threads que una lectura puede ocupar de forma útil (derivado de `merge_tree_min_bytes_per_task_for_remote_reading`). Si no se ignora, este límite fija ambos lados de la comparación en el mismo valor cuando una lectura es demasiado pequeña para ocupar `max_threads`, por lo que la comparación se reduce a `0 > output_bytes / replicas` y la consulta se resuelve antes de recurrir al modelo de costes.
+Para pruebas del modelo de costes de réplicas paralelas automáticas: ignora los dos umbrales que resuelven una lectura pequeña antes de comparar los dos planes. Uno es el límite de threads que una lectura puede ocupar de forma útil (derivado de `merge_tree_min_bytes_per_task_for_remote_reading`), que fija ambos lados de la comparación en el mismo valor cuando una lectura es demasiado pequeña para ocupar `max_threads`. El otro es el valor automático de `automatic_parallel_replicas_min_bytes_per_replica`; un valor establecido explícitamente se sigue aplicando. Sin este parámetro, una consulta sobre una tabla pequeña nunca se distribuye, independientemente de lo que indique la comparación de los dos planes.
 
-Deliberadamente NO afecta a `automatic_parallel_replicas_min_bytes_per_replica`: establézcalo en 0 para desactivar esa condición, que es precisamente su finalidad. Tampoco modifica el dimensionamiento de las tareas de lectura ni impide que se vuelvan a recopilar las estadísticas que hayan sufrido deriva: una decisión tomada con estadísticas desactualizadas no es una decisión tomada por el modelo de costes.
+Tampoco modifica el dimensionamiento de las tareas de lectura ni impide que se vuelvan a recopilar las estadísticas que hayan sufrido deriva.
+
+## automatic_parallel_replicas_max_counted_ranges {#automatic_parallel_replicas_max_counted_ranges}
+
+<SettingsInfoBlock type="UInt64" default_value="1000000" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1000000"},{"label": "Nuevo ajuste."}]}]} />
+
+Número de rangos de bloques comprimidos que conservan las réplicas paralelas automáticas para medir los bytes que lee una consulta mientras
+recopilan sus estadísticas. Cuando se supera este valor, se contabilizan los bytes de los rangos conservados, se liberan los rangos y el
+conteo vuelve a empezar, por lo que un bloque leído tanto antes como después se contabiliza dos veces. 0 significa sin límite.
 
 ## automatic_parallel_replicas_max_duplicated_read_ratio {#automatic_parallel_replicas_max_duplicated_read_ratio}
 
@@ -42,12 +52,20 @@ Establézcalo en 1 para aceptar cualquier cantidad de lectura duplicada, lo que 
 
 ## automatic_parallel_replicas_min_bytes_per_replica {#automatic_parallel_replicas_min_bytes_per_replica}
 
-<SettingsInfoBlock type="UInt64" default_value="1048576" />
+<SettingsInfoBlock type="UInt64Auto" default_value="auto" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.1"},{"label": "1048576"},{"label": "Mejor valor predeterminado derivado de los resultados de las pruebas"}]}, {"id": "row-2","items": [{"label": "25.12"},{"label": "0"},{"label": "Nueva configuración"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "auto"},{"label": "De forma predeterminada, el umbral se elige automáticamente en proporción a `max_threads`"}]}, {"id": "row-2","items": [{"label": "26.1"},{"label": "1048576"},{"label": "Mejor valor predeterminado basado en los resultados de las pruebas"}]}, {"id": "row-3","items": [{"label": "25.12"},{"label": "0"},{"label": "Nueva configuración"}]}]} />
 
-Umbral de bytes que deben leerse por réplica para habilitar automáticamente las réplicas paralelas (se aplica solo cuando `automatic_parallel_replicas_mode`=1). 0 significa que no hay umbral.
-El número total de bytes que deben leerse se calcula a partir de las estadísticas recopiladas.
+Umbral de bytes que deben leerse por réplica para aplicar la optimización de réplicas paralelas automáticas (solo se aplica cuando `automatic_parallel_replicas_mode`=1). `auto` significa que el umbral es `automatic_parallel_replicas_min_bytes_per_replica_thread` (16 MiB de forma predeterminada) por cada uno de los `max_threads` thread, de modo que aumenta con el tamaño de las réplicas. 0 significa que no hay umbral.
+El número total de bytes que deben leerse se estima a partir de las estadísticas recopiladas.
+
+## automatic_parallel_replicas_min_bytes_per_replica_thread {#automatic_parallel_replicas_min_bytes_per_replica_thread}
+
+<SettingsInfoBlock type="UInt64" default_value="16777216" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "16777216"},{"label": "Nueva configuración"}]}]} />
+
+El umbral automático de bytes que se deben leer por réplica (`automatic_parallel_replicas_min_bytes_per_replica` = `auto`) equivale a esta cantidad de bytes por cada uno de los `max_threads` thread: si cada thread de una réplica lee aproximadamente menos de esta cantidad, distribuir una lectura podría costar más de lo que ahorra. 0 significa que no hay umbral automático. No tiene efecto cuando `automatic_parallel_replicas_min_bytes_per_replica` se establece en un valor numérico.
 
 ## automatic_parallel_replicas_mode {#automatic_parallel_replicas_mode}
 
