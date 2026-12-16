@@ -23,6 +23,8 @@ def test_azure_commit_after_a_lost_response(started_cluster_iceberg_with_spark, 
     instance.query(f"SYSTEM ENABLE FAILPOINT {FAILPOINT}")
     try:
         instance.query(f"INSERT INTO {table_name} VALUES (2)", settings=settings)
+        # The failpoint fires once and then disables itself, so the answer was lost.
+        assert instance.query(f"SELECT enabled FROM system.fail_points WHERE name = '{FAILPOINT}'") == "0\n"
     finally:
         instance.query(f"SYSTEM DISABLE FAILPOINT {FAILPOINT}")
 

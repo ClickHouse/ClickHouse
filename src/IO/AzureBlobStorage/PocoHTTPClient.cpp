@@ -588,9 +588,9 @@ std::unique_ptr<Azure::Core::Http::RawResponse> PocoAzureHTTPClient::makeRequest
 
         int status = static_cast<int>(poco_response.getStatus());
 
-        /// Test-only: lose the answer to an applied conditional write. The condition comes first, so that another request
-        /// does not use up the failpoint.
-        if (status < 300 && method == Poco::Net::HTTPRequest::HTTP_PUT
+        /// Test-only: lose the answer to an applied conditional write. Put Blob, Put Block List and ADLS Create answer 201.
+        /// The condition comes first, so that another request does not use up the failpoint.
+        if (status == Poco::Net::HTTPResponse::HTTP_CREATED && method == Poco::Net::HTTPRequest::HTTP_PUT
             && (poco_request.has("If-None-Match") || poco_request.has("If-Match")))
         {
             fiu_do_on(DB::FailPoints::azure_inject_lost_response_of_conditional_write_once,
