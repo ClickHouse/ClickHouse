@@ -106,9 +106,10 @@ ColumnsCache makeSLRUCache(size_t max_size_in_bytes)
     return ColumnsCache("SLRU", CurrentMetrics::ColumnsCacheBytes, CurrentMetrics::ColumnsCacheEntries, max_size_in_bytes, /*max_count=*/ 0, /*size_ratio=*/ 0.5);
 }
 
-/// Lowers the hard limit of `total_memory_tracker` to 1 byte, so that every tracked allocation exceeds it,
-/// and restores it on destruction. For a thread without a `ThreadStatus`, whose every allocation goes to
-/// `total_memory_tracker` at once.
+/// Lowers the hard limit of `total_memory_tracker` to 1 byte above the memory it tracks now, so that every
+/// tracked allocation exceeds it, and restores it on destruction. The counters are left as they are: they
+/// account for the memory that is allocated already, the cache of the test included. For a thread without
+/// a `ThreadStatus`, whose every allocation goes to `total_memory_tracker` at once.
 struct GlobalMemoryLimitOfOneByte
 {
     const Int64 saved_hard_limit = total_memory_tracker.getHardLimit();
@@ -117,8 +118,11 @@ struct GlobalMemoryLimitOfOneByte
     GlobalMemoryLimitOfOneByte()
     {
         CurrentMemoryTracker::setMinAllocationSizeBytesToThrow(1);
-        total_memory_tracker.resetCounters();
-        total_memory_tracker.setHardLimit(1);
+        /// A hard limit of 0 means no limit.
+        Int64 limit = total_memory_tracker.get() + 1;
+        if (limit == 0)
+            limit = 1;
+        total_memory_tracker.setHardLimit(limit);
     }
 
     ~GlobalMemoryLimitOfOneByte()
@@ -1043,6 +1047,11 @@ TEST(ColumnsCache, WriteDuringRemoveTableLeavesNoIndexBehind)
     };
     cache.removeTable(c.table_uuid);
     cache.on_removal_staged_for_test = nullptr;
+
+    /// Before any eviction, which would erase the stripe of an entry the removal left behind.
+    EXPECT_EQ(cache.count(), 0u);
+    EXPECT_EQ(cache.sizeInBytes(), 0u);
+    EXPECT_FALSE(cache.containsPart(c.table_uuid, c.part));
 
     cache.setConfiguredMaxSizeInBytes(0);
     EXPECT_EQ(cache.count(), 0u);
