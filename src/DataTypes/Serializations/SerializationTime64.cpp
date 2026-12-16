@@ -1,4 +1,5 @@
 #include <Common/SipHash.h>
+#include <DataTypes/DataTypeTime64.h>
 #include <DataTypes/Serializations/SerializationTime64.h>
 
 #include <Columns/ColumnVector.h>
@@ -25,9 +26,6 @@ extern const int NOT_IMPLEMENTED;
 namespace
 {
 
-/// 999:59:59, the largest `Time64` value in whole seconds.
-constexpr Int128 max_time_seconds = 999 * 3600 + 59 * 60 + 59;
-
 /// An integer token is a number of ticks; an out-of-range value saturates to the `Time64` range
 /// or, when `saturate_on_overflow` is false, fails.
 template <typename ReturnType>
@@ -38,8 +36,7 @@ ReturnType readTime64TicksText(Time64 & x, UInt32 scale, ReadBuffer & istr, bool
         readIntText128Saturating(ticks, istr);
     else if (!readIntText128Saturating<bool>(ticks, istr))
         return false;
-    const Int128 multiplier = DecimalUtils::scaleMultiplier<Time64::NativeType>(scale);
-    const Int128 max_ticks = max_time_seconds * multiplier + multiplier - 1;
+    const Int128 max_ticks = maxTicksForTime64(DecimalUtils::scaleMultiplier<Time64::NativeType>(scale));
     if constexpr (!std::is_same_v<ReturnType, void>)
     {
         if (!saturate_on_overflow && (ticks < -max_ticks || ticks > max_ticks))

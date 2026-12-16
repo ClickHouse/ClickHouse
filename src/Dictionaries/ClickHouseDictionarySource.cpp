@@ -483,7 +483,7 @@ void registerDictionarySourceClickHouse(DictionarySourceFactory & factory)
     };
 
     /// `secure` chooses the default port when the collection stores no `port`.
-    factory.registerSource("clickhouse", create_table_source, SecretArgumentsSpec{.secret_keys = {"password"}, .destination_keys = {"host", "port", "secure"}}, Documentation{
+    factory.registerSource("clickhouse", create_table_source, SecretArgumentsSpec{.secret_keys = {"password"}, .destination_keys = {"host", "port", "secure"}, .data_keys = {"db", "database", "table", "query", "where"}, .applies_dictionary_settings = true}, Documentation{
         .description = R"DOCS_MD(
 # ClickHouse dictionary source
 
