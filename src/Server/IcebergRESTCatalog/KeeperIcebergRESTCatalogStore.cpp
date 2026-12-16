@@ -531,27 +531,52 @@ std::optional<Strings> KeeperIcebergRESTCatalogStore::listTables(const IcebergNa
 bool KeeperIcebergRESTCatalogStore::dropTable(const IcebergNamespaceName & ns, const String & table)
 {
     auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::dropTable");
+    return removeTable(ns, table, std::nullopt) == RemoveTableResult::Removed;
+}
+
+KeeperIcebergRESTCatalogStore::RemoveTableResult KeeperIcebergRESTCatalogStore::unregisterTable(
+    const IcebergNamespaceName & ns, const String & table, const IcebergTablePointer & expected)
+{
+    auto component_guard = Coordination::setCurrentComponent("KeeperIcebergRESTCatalogStore::unregisterTable");
+    return removeTable(ns, table, expected);
+}
+
+KeeperIcebergRESTCatalogStore::RemoveTableResult KeeperIcebergRESTCatalogStore::removeTable(
+    const IcebergNamespaceName & ns, const String & table, const std::optional<IcebergTablePointer> & expected)
+{
     auto zookeeper = getZooKeeper();
 
     /// The table node holds the uuid and the table location. Both are needed to find the other nodes.
     const auto path = tablePath(ns, table);
     String data;
     if (!zookeeper->tryGet(path, data))
-        return false;
+        return RemoveTableResult::TableMissing;
     const auto node = tableNodeFromJSON(data, path);
+
+    /// Drop removes whatever table has this name now. Version -1 matches any version.
+    String uuid_to_remove = node.uuid;
+    int32_t expected_version = -1;
+
+    /// Unregister removes only the table that the caller read, and only if nobody committed to it since.
+    /// Each commit increases version of uuid node, so Keeper refuses the remove when the version differs.
+    if (expected)
+    {
+        uuid_to_remove = expected->uuid;
+        expected_version = expected->version.toInt32();
+    }
 
     /// Remove all nodes in one transaction.
     Coordination::Requests ops;
 
-    /// Guard child first. It pins the name to the uuid read above. A table re-created under the same name has another guard child.
-    ops.emplace_back(zkutil::makeRemoveRequest(tableGuardPath(ns, table, node.uuid), -1));
+    /// Guard child first. It pins the name to the uuid. A table re-created under the same name has another guard child.
+    ops.emplace_back(zkutil::makeRemoveRequest(tableGuardPath(ns, table, uuid_to_remove), -1));
 
     /// Table node.
     ops.emplace_back(zkutil::makeRemoveRequest(path, -1));
     const size_t last_table_op = ops.size() - 1;
 
     /// Uuid node.
-    ops.emplace_back(zkutil::makeRemoveRequest(tableUuidPath(node.uuid), -1));
+    ops.emplace_back(zkutil::makeRemoveRequest(tableUuidPath(uuid_to_remove), expected_version));
 
     /// Location node. This frees the location for other tables.
     ops.emplace_back(zkutil::makeRemoveRequest(locationPath(node.location), -1));
@@ -559,11 +584,15 @@ bool KeeperIcebergRESTCatalogStore::dropTable(const IcebergNamespaceName & ns, c
     Coordination::Responses responses;
     const auto code = zookeeper->tryMulti(ops, responses);
     if (code == Coordination::Error::ZOK)
-        return true;
+        return RemoveTableResult::Removed;
+
+    /// Only the uuid node remove checks a version, so a commit happened after the caller read `expected`.
+    if (code == Coordination::Error::ZBADVERSION)
+        return RemoveTableResult::VersionMismatch;
 
     /// The guard child or the table node is already gone. The table was dropped or renamed concurrently.
     if (code == Coordination::Error::ZNONODE && zkutil::getFailedOpIndex(code, responses) <= last_table_op)
-        return false;
+        return RemoveTableResult::TableMissing;
 
     /// Anything else is a Keeper error, such as a lost session.
     zkutil::KeeperMultiException::check(code, ops, responses);

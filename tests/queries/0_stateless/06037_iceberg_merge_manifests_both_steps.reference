@@ -1,0 +1,26 @@
+--- the setting disables both steps
+1	0
+1	0
+1	0
+--- both steps in one insert
+0	2
+1	1
+1	1	1
+2	1	2
+3	2	7
+3	3
+3	4
+3	6
+--- the next insert merges the manifests of both steps
+0	4
+1	0
+1	1	1
+2	1	2
+3	2	7
+4	1	5
+--- DROP PARTITION
+0	2
+1	0
+1	1	1
+2	1	2
+4	1	5

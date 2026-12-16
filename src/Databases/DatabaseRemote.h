@@ -138,6 +138,9 @@ protected:
     };
     virtual ProxyClusters getProxyClusters() const { return {cluster, remote_only_cluster}; }
 
+    /// The `Cluster` engine has no user of its own, so it keeps the real user.
+    virtual bool hasOwnCredentials() const { return true; }
+
     /// Build a `Distributed` storage that forwards to `remote_database.table_name` on the remote
     /// server, inferring the column structure from it. Returns `nullptr` if the table genuinely
     /// does not exist. When `throw_on_error` is set, a transport/authentication failure is
@@ -192,7 +195,10 @@ private:
     /// `ignore_visibility` (meaningful only together with `only_table`) answers from the local shard
     /// regardless of whether the caller is allowed to see the table; see
     /// `isTableExistIgnoringVisibility`.
-    Strings fetchTablesList(ContextPtr local_context, const String * only_table = nullptr, bool ignore_visibility = false) const;
+    /// `wait_for_local_tables = false` lists a local shard with its `getAllTableNames`, which does not
+    /// wait for the tables to load.
+    Strings fetchTablesList(
+        ContextPtr local_context, const String * only_table = nullptr, bool ignore_visibility = false, bool wait_for_local_tables = true) const;
 
     /// Whether `remote_database.table_name` exists at all, ignoring whether the caller is allowed to
     /// see it. Used by an outer `Remote` database whose local shard is this database: `isTableExist`

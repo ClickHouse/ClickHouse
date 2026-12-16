@@ -79,6 +79,7 @@ void DatabaseMemory::dropTable(
     bool /*sync*/,
     bool /*if_exists*/)
 {
+    auto component_guard = Coordination::setCurrentComponent("DatabaseMemory::dropTable");
     ensurePopulated();
     StoragePtr table;
     {
