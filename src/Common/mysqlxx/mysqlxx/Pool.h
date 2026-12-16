@@ -9,10 +9,8 @@
 
 #include <Poco/Exception.h>
 #include <Poco/Logger.h>
-#include <Poco/Util/Application.h>
 
 #include <mysqlxx/Connection.h>
-#include <mysqlxx/SSLParams.h>
 
 
 /// NOLINTBEGIN(modernize-macro-to-enum)
@@ -80,7 +78,7 @@ public:
             decrementRefCount();
         }
 
-        [[nodiscard]] bool isNull() const
+        bool isNull() const
         {
             return data == nullptr;
         }
@@ -115,7 +113,7 @@ public:
             incrementRefCount();
         }
 
-        [[nodiscard]] std::string getDescription() const
+        std::string getDescription() const
         {
             if (pool)
                 return pool->getDescription();
@@ -136,7 +134,7 @@ public:
         void forceConnected() const;
 
         /// Connects to database. If connection is failed then returns false.
-        [[nodiscard]] bool tryForceConnected() const;
+        bool tryForceConnected() const;
 
         void incrementRefCount();
         void decrementRefCount();
@@ -169,14 +167,16 @@ public:
          const std::string & user_,
          const std::string & password_,
          unsigned port_,
-         const SSLParams & ssl_params_ = {},
+         const std::string & ssl_ca_ = "",
+         const std::string & ssl_cert_ = "",
+         const std::string & ssl_key_ = "",
          const std::string & socket_ = "",
          unsigned connect_timeout_ = MYSQLXX_DEFAULT_TIMEOUT,
          unsigned rw_timeout_ = MYSQLXX_DEFAULT_RW_TIMEOUT,
          unsigned default_connections_ = MYSQLXX_POOL_DEFAULT_START_CONNECTIONS,
          unsigned max_connections_ = MYSQLXX_POOL_DEFAULT_MAX_CONNECTIONS,
-         bool opt_reconnect_ = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT,
-         bool enable_compression_ = false);
+         unsigned enable_local_infile_ = MYSQLXX_DEFAULT_ENABLE_LOCAL_INFILE,
+         bool opt_reconnect_ = MYSQLXX_DEFAULT_MYSQL_OPT_RECONNECT);
 
     Pool(const Pool & other)
         : default_connections{other.default_connections},
@@ -185,8 +185,8 @@ public:
           user{other.user}, password{other.password},
           port{other.port}, socket{other.socket},
           connect_timeout{other.connect_timeout}, rw_timeout{other.rw_timeout},
-          ssl_params(other.ssl_params), opt_reconnect(other.opt_reconnect),
-          enable_compression{other.enable_compression}
+          ssl_ca(other.ssl_ca), ssl_cert(other.ssl_cert), ssl_key(other.ssl_key),
+          enable_local_infile{other.enable_local_infile}, opt_reconnect(other.opt_reconnect)
     {}
 
     Pool & operator=(const Pool &) = delete;
@@ -244,9 +244,11 @@ private:
     std::string socket;
     unsigned connect_timeout;
     unsigned rw_timeout;
-    SSLParams ssl_params;
+    std::string ssl_ca;
+    std::string ssl_cert;
+    std::string ssl_key;
+    bool enable_local_infile;
     bool opt_reconnect;
-    bool enable_compression;
 
     /// True if connection was established at least once.
     bool was_successful{false};
