@@ -13,6 +13,7 @@
 #include <Common/typeid_cast.h>
 #include <Common/thread_local_rng.h>
 #include <Common/SensitiveDataMasker.h>
+#include <Common/maskURIPassword.h>
 #include <Common/FailPoint.h>
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/FieldVisitorToString.h>
@@ -25,13 +26,13 @@
 #include <Interpreters/AsynchronousInsertQueue.h>
 #include <Interpreters/Cache/QueryResultCache.h>
 #include <Interpreters/Cache/QueryResultCacheOnDisk.h>
+#include <IO/BufferWithOwnMemory.h>
 #include <IO/WriteBufferFromVector.h>
 #include <IO/LimitReadBuffer.h>
 #include <IO/ReadBuffer.h>
 #include <IO/MemoryReadWriteBuffer.h>
 #include <IO/copyData.h>
 
-#include <Processors/ProcessorsProfileLogInfo.h>
 #include <QueryPipeline/BlockIO.h>
 #include <Processors/Transforms/getSourceFromASTInsertQuery.h>
 #include <Processors/Formats/Impl/NullFormat.h>
@@ -85,7 +86,6 @@
 #include <Interpreters/NormalizeSelectWithUnionQueryVisitor.h>
 #include <Interpreters/QueryConstructionSettings.h>
 #include <Interpreters/ProcessList.h>
-#include <Interpreters/ProcessorsProfileLog.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
 #include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
@@ -98,6 +98,7 @@
 #include <Interpreters/SelectQueryOptions.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/executeQuery.h>
+#include <Interpreters/reattachRandomTables.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/QueryMetadataCache.h>
@@ -223,6 +224,8 @@ namespace Setting
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 output_format_compression_level;
+    extern const SettingsMaxThreads max_generic_compression_threads;
+    extern const SettingsSnappyMode snappy_mode;
     extern const SettingsString polyglot_dialect;
     extern const SettingsBool enable_logsql_dialect;
     extern const SettingsString logsql_database;
@@ -319,7 +322,7 @@ namespace FailPoints
     extern const char segfault_write_access[];
 }
 
-static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
+[[maybe_unused]] static TSA_NO_THREAD_SAFETY_ANALYSIS void triggerSanitizerError()
 {
 #if defined(ADDRESS_SANITIZER)
     const auto data = std::make_unique_for_overwrite<char[]>(16);
@@ -543,6 +546,8 @@ addStatusInfoToQueryLogElement(QueryLogElement & element, const QueryStatusInfo 
         element.spilled_to_disk = std::move(counters.spilled_to_disk);
     }
 
+    element.stateless_worker_cluster = context_ptr->getStatelessWorkerClusterForQueryLog();
+
     addPrivilegesInfoToQueryLogElement(element, context_ptr);
 }
 
@@ -566,6 +571,15 @@ static String httpRequestURLForLogging(const ContextPtr & context)
     return String(stripQueryAndFragment(url));
 }
 
+/// `IAST::formatForLogging` for the query text in `system.query_log` and the like: credentials anywhere in the text,
+/// like in a URL in a string literal, are hidden too (`maskCredentialsInText`), before the text is cut.
+static String formatASTForQueryLog(const IAST & ast, size_t max_length = 0)
+{
+    String text = ast.formatForLogging();
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
 String formatQueryForLogging(const String & query, const Settings & settings)
 {
     const char * pos = query.data();
@@ -584,7 +598,7 @@ String formatQueryForLogging(const String & query, const Settings & settings)
         settings[Setting::max_parser_depth],
         settings[Setting::max_parser_backtracks],
         /*skip_insignificant*/ true);
-    return ast ? ast->formatForLogging(settings[Setting::log_queries_cut_to_length]) : "";
+    return ast ? formatASTForQueryLog(*ast, settings[Setting::log_queries_cut_to_length]) : "";
 }
 
 QueryLogElement logQueryStart(
@@ -614,7 +628,7 @@ QueryLogElement logQueryStart(
     elem.current_database = context->getCurrentDatabase();
     elem.query = query_for_logging;
     if (query_ast && settings[Setting::log_formatted_queries])
-        elem.formatted_query = query_ast->formatForLogging();
+        elem.formatted_query = formatASTForQueryLog(*query_ast);
     elem.normalized_query_hash = normalized_query_hash;
     elem.query_kind = query_ast ? query_ast->getQueryKind() : IAST::QueryKind::Select;
 
@@ -733,13 +747,13 @@ static void logQueryMetricLogFinish(ContextPtr context, bool internal, String qu
     }
 }
 
-static ResultProgress flushQueryProgress(const QueryPipeline & pipeline, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
+static ResultProgress flushQueryProgress(BlockIO & io, bool pulling_pipeline, const ProgressCallback & progress_callback, QueryStatusPtr process_list_elem)
 {
     ResultProgress res(0, 0, 0);
 
     if (pulling_pipeline)
     {
-        pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
+        io.pipeline.tryGetResultRowsAndBytes(res.result_rows, res.result_bytes);
     }
     else if (process_list_elem) /// will be used only for ordinary INSERT queries
     {
@@ -757,6 +771,7 @@ static ResultProgress flushQueryProgress(const QueryPipeline & pipeline, bool pu
         Progress p;
         p.incrementPiecewiseAtomically(Progress{res});
         progress_callback(p);
+        io.result_progress_reported = true;
     }
 
     return res;
@@ -769,12 +784,6 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// Always called (it's a no-op if no cache writers exist in the pipeline), because subqueries may have
     /// opted in to caching via explicit SETTINGS use_query_cache = true even when the outer query doesn't use the cache.
     query_pipeline.finalizeWriteInQueryResultCache();
-
-    VectorWithMemoryTracking<ProcessorsProfileLogInfo> processors_profile_infos = getProcessorsProfileLogInfo(query_pipeline.getProcessors());
-
-    /// The pipeline is reset below, so its dump can only be logged here.
-    if (!processors_profile_infos.empty())
-        logProcessorsPipeline(context, query_pipeline.getProcessors());
 
     std::optional<ResultProgress> result_progress;
     if (pulling_pipeline)
@@ -794,9 +803,7 @@ static QueryPipelineFinalizedInfo finalizeQueryPipelineBeforeLogging(QueryPipeli
     /// Update performance counters before logging to query_log
     CurrentThread::finalizePerformanceCounters();
 
-    return QueryPipelineFinalizedInfo{
-        .result_progress = std::move(result_progress),
-        .processors_profile_infos = std::move(processors_profile_infos)};
+    return QueryPipelineFinalizedInfo{.result_progress = std::move(result_progress)};
 }
 
 static bool isAsyncInsertFlush(const ASTPtr & query_ast)
@@ -913,6 +920,28 @@ static void excludeFromOuterQueryQuota(const ASTPtr & query_ast, const QueryStat
 }
 
 
+/// The text of a query for logging: `query_masking_rules`, then `maskCredentialsInText`, then cut. Masked before it is
+/// cut, which could leave a partial credential that is no longer recognized.
+static String maskQueryTextForLogging(const String & query, size_t max_length)
+{
+    String text = wipeSensitiveDataAndCutToLength(query, 0, true);
+    maskCredentialsInText(text);
+    return wipeSensitiveDataAndCutToLength(std::move(text), max_length, false);
+}
+
+/// The one-line format of `ast` with its secrets hidden, but without `query_masking_rules`.
+static String formatHidingSecretsOnly(const IAST & ast)
+{
+    WriteBufferFromOwnString buf;
+    IAST::FormatSettings settings(/*one_line=*/ true);
+    settings.show_secrets = false;
+    settings.print_pretty_type_names = false;
+    settings.identifier_quoting_rule = IdentifierQuotingRule::WhenNecessary;
+    settings.identifier_quoting_style = IdentifierQuotingStyle::Backticks;
+    ast.format(buf, settings);
+    return buf.str();
+}
+
 /// The document is written into a buffer that grows from here up to the limit, rather than
 /// starting at `DBMS_DEFAULT_BUFFER_SIZE`, which every plan would then allocate in full.
 static constexpr size_t PLAN_RENDER_INITIAL_CHUNK_SIZE = 4096;
@@ -922,6 +951,7 @@ static void writeQueryPlanError(String & query_plan, String reason)
 {
     /// The reason can be the message of any exception thrown while rendering the plan, which may
     /// quote what it was rendering.
+    maskSecretsInText(reason);
     if (auto masker = SensitiveDataMasker::getInstance())
         masker->wipeSensitiveData(reason);
 
@@ -1010,7 +1040,7 @@ static void logSQLSecurityOverriddenBodies(
         row.exception = elem.exception;
 
         row.current_database = body->current_database;
-        row.query = body->query->formatForLogging(max_query_length);
+        row.query = formatASTForQueryLog(*body->query, max_query_length);
         row.normalized_query_hash = normalizedQueryHash(row.query, false);
         row.query_kind = body->query->getQueryKind();
 
@@ -1069,7 +1099,8 @@ static void logQueryFinishImpl(
                 result_progress.result_bytes = progress_out.written_bytes;
             }
 
-            if (auto progress_callback = context->getProgressCallback())
+            if (auto progress_callback = context->getProgressCallback();
+                progress_callback && !query_pipeline_finalized_info.result_progress_reported)
             {
                 Progress p;
                 p.incrementPiecewiseAtomically(Progress{result_progress});
@@ -1158,9 +1189,6 @@ static void logQueryFinishImpl(
         }
         query_span->finish(time);
     }
-
-    if (!query_pipeline_finalized_info.processors_profile_infos.empty())
-        logProcessorProfile(context, query_pipeline_finalized_info.processors_profile_infos);
 }
 
 void logQueryFinish(
@@ -1357,7 +1385,7 @@ void logExceptionBeforeStart(
     {
         elem.query_kind = ast->getQueryKind();
         if (settings[Setting::log_formatted_queries])
-            elem.formatted_query = ast->formatForLogging();
+            elem.formatted_query = formatASTForQueryLog(*ast);
     }
 
     addPrivilegesInfoToQueryLogElement(elem, context);
@@ -2944,28 +2972,19 @@ static BlockIO executeQueryImpl(
 
                 String formatted1 = format_ast(out_ast);
 
-                /// The query can become more verbose after formatting, so:
-                size_t size_t_max = -1;
-                size_t new_max_query_size = 0;
-                if (max_query_size_for_query_text == 0)
-                    new_max_query_size = 0;
-                else if (max_query_size_for_query_text > (size_t_max - 1000) / 2)
-                    new_max_query_size = size_t_max;
-                else
-                    new_max_query_size = 1000 + 2 * max_query_size_for_query_text;
-
                 ASTPtr ast2;
                 try
                 {
-                    /// Reparse with the same limits the query text itself was parsed with: a server-owned
+                    /// Reparse with the same depth and backtracking limits the query text itself was parsed with: a server-owned
                     /// query (see `QueryFlags::parse_server_owned_query_without_limits`) may exceed the
                     /// caller's parser limits, and this verification must not reject what the main parse accepted.
+                    /// No size limit: the formatted text can be much longer than the query, e.g. `x BETWEEN a AND b` prints `x` twice.
                     ast2 = parseQuery(
                         parser,
                         formatted1.data(),
                         formatted1.data() + formatted1.size(),
                         "",
-                        new_max_query_size,
+                        /*max_query_size=*/0,
                         max_parser_depth_for_query_text,
                         max_parser_backtracks_for_query_text);
                 }
@@ -3103,14 +3122,20 @@ static BlockIO executeQueryImpl(
         /// MUST go before any modification (except for prepared statements,
         /// since it substitute parameters and without them query does not contain
         /// parameters), to keep query as-is in query_log and server log.
+        /// Credentials anywhere in the text, like in a URL in a string literal, are hidden by `maskCredentialsInText`
+        /// before the text is cut, which could leave a partial credential it no longer recognizes.
         if (out_ast && out_ast->hasSecretParts())
         {
-            /// IAST::formatForLogging() wipes secret parts in AST and then calls wipeSensitiveDataAndCutToLength().
-            query_for_logging = out_ast->formatForLogging(log_queries_cut_to_length);
+            /// An error can quote a value the query text hides, like a setting value it rejects: the messages of
+            /// the query hide these values too. Compared without `query_masking_rules`, whose replacements would
+            /// stop the comparison.
+            CurrentThread::attachQuerySecrets(collectHiddenValues(out_ast->formatWithSecretsOneLine(), formatHidingSecretsOnly(*out_ast)));
+
+            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
         }
         else
         {
-            query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         }
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3124,7 +3149,7 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = wipeSensitiveDataAndCutToLength(query, log_queries_cut_to_length, true);
+        query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
@@ -3217,6 +3242,15 @@ static BlockIO executeQueryImpl(
             }
 
             const auto client_interface = context->getClientInfo().interface;
+
+            if (client_interface == ClientInfo::Interface::HTTP
+                && !boost::iequals(settings[Setting::framing_output_format].value, "None"))
+            {
+                const auto * query_with_output = dynamic_cast<const ASTQueryWithOutput *>(out_ast.get());
+                if (query_with_output && query_with_output->out_file)
+                    context->setSetting("framing_output_format", String("None"));
+            }
+
             const bool run_query_in_background = settings[Setting::run_query_in_background].value;
 
             /// The query itself may contain `SETTINGS run_query_in_background = 1`.
@@ -3382,6 +3416,10 @@ static BlockIO executeQueryImpl(
             process_list_entry = context->getProcessList().insert(query_for_logging, normalized_query_hash, out_ast.get(), context, start_watch.getStart(), internal);
             context->setProcessListElement(process_list_entry->getQueryStatus());
         }
+
+        /// For testing. Must be done before the query obtains any storage, otherwise `DETACH ... SYNC` would wait for it.
+        if (!internal && !flags.background && client_info.query_kind == ClientInfo::QueryKind::INITIAL_QUERY)
+            reattachRandomTablesInCurrentDatabase(context);
 
         /// Load external tables if they were provided
         context->initializeExternalTablesIfSet();
@@ -3998,7 +4036,7 @@ static BlockIO executeQueryImpl(
             };
 
             auto exception_callback =
-                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & query_pipeline) mutable
+                [start_watch, elem, context, out_ast, internal, log_as_internal, my_quota(quota), quota_ignored, quota_profile_events_charged, normalized_query_hash, implicit_tcl_executor, query_span](bool log_error, const QueryPipeline & /*query_pipeline*/) mutable
             {
                 if (implicit_tcl_executor->transactionRunning())
                 {
@@ -4020,22 +4058,6 @@ static BlockIO executeQueryImpl(
                 logQueryException(elem, context, start_watch, out_ast, query_span, internal, log_as_internal, log_error,
                     /* charge_quota_profile_events = */ (!quota_ignored || chargesExemptQueryProfileEvents(context->getProcessListElementSafe()))
                         && !quota_profile_events_charged->exchange(true));
-
-                if (query_pipeline.initialized())
-                {
-                    /// The query may have failed with MEMORY_LIMIT_EXCEEDED, try to preserve original exception
-                    LockMemoryExceptionInThread lock_memory_tracker(VariableContext::Process);
-                    try
-                    {
-                        logProcessorProfile(context, query_pipeline.getProcessors(), elem.exception_code, elem.exception);
-                    }
-                    catch (...)
-                    {
-                        /// The message string and the logger are created before tryLogCurrentException takes its own lock
-                        LockMemoryExceptionInThread lock_memory_tracker_global(VariableContext::Global);
-                        tryLogCurrentException(getLogger("executeQuery"), "while writing processors_profile_log");
-                    }
-                }
             };
 
             res.finalize_query_pipeline = std::move(finish_callback_finalize_pipeline);
@@ -4103,6 +4125,16 @@ static String resolveOutputFormatName(const ContextPtr & context, const ASTQuery
         return format_override;
     if (ast_query_with_output && ast_query_with_output->format_ast != nullptr)
         return getIdentifierName(ast_query_with_output->format_ast);
+    /// HTTP only: a native client writes its `INTO OUTFILE` itself, in a format it may still change (`\G`).
+    /// For `stdin`, `tryGetFormatFromFileName` would inspect the server's own file descriptor 0.
+    if (ast_query_with_output && ast_query_with_output->out_file
+        && context->getClientInfo().interface == ClientInfo::Interface::HTTP)
+    {
+        const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+        if (out_file != "stdin")
+            if (auto format_from_file_name = FormatFactory::instance().tryGetFormatFromFileName(out_file))
+                return *format_from_file_name;
+    }
     return context->getDefaultFormat();
 }
 
@@ -4292,6 +4324,8 @@ static void executeASTFuzzerQueries(const ASTPtr & ast, const ContextMutablePtr 
         {
             fuzz_session_context = Context::createCopy(context);
             fuzz_session_context->makeSessionContext();
+            /// Like a real session context, it has no query context: the copied one leads to the seed query's session.
+            fuzz_session_context->setQueryContext({});
             /// Reset the transaction (if any) on the fuzz session context to isolate
             /// fuzzed queries from the caller's transaction state. The transaction pointer
             /// was copied as a shared_ptr in the copy constructor (see `InterpreterTransactionControlQuery::executeBegin`
@@ -4594,6 +4628,27 @@ std::pair<ASTPtr, BlockIO> executeQuery(
 namespace
 {
 
+/// Forwards into a buffer it does not own and, unlike the compression buffers, never finalizes or cancels it.
+class ForwardingWriteBuffer final : public BufferWithOwnMemory<WriteBuffer>
+{
+public:
+    explicit ForwardingWriteBuffer(WriteBuffer & out_) : out(out_) {}
+
+private:
+    void nextImpl() override { out.write(working_buffer.begin(), offset()); }
+
+    WriteBuffer & out;
+};
+
+/// The content type of some formats depends on the settings: for example, `JSONEachRow` is a JSON document
+/// with `output_format_json_array_of_rows`, and `Chart` is either text or an image.
+String getContentTypeOfOutputFormat(
+    const String & format_name, const ContextPtr & context, const std::optional<FormatSettings> & output_format_settings)
+{
+    return FormatFactory::instance().getContentType(
+        format_name, output_format_settings ? *output_format_settings : getFormatSettings(context));
+}
+
 /// Framing formats (see IFramingFormat.h) multiplex data, totals, extremes, progress, logs,
 /// and profile events packets in a single output stream. They are currently implemented
 /// for the HTTP protocol only and are ignored for other interfaces.
@@ -4615,13 +4670,14 @@ namespace
 /// `checkIfOutputFormatMayProduceRawBytes`.
 bool outputFormatProducesText(
     const String & format_name,
-    const std::optional<FormatSettings> & output_format_settings,
     const FormatSettings & format_settings,
     const Block & header)
 {
     if (FormatFactory::instance().checkIfOutputFormatMayProduceRawBytes(format_name, format_settings, header))
         return false;
-    const String content_type = FormatFactory::instance().getContentType(format_name, output_format_settings);
+    /// The content type of the settings of the query, the same as in the headers of the response:
+    /// the `Chart` format is text with `chart_output = 'unicode'`, and it is an image without the settings.
+    const String content_type = FormatFactory::instance().getContentType(format_name, format_settings);
     return content_type.starts_with("text/") || content_type.contains("charset=");
 }
 
@@ -4653,7 +4709,7 @@ FramingFormatPtr createFramingFormatIfApplicable(
     /// (for example a mistyped `default_format` on an `INSERT`, which formats no output).
     if (!carries_no_payload)
     {
-        binary_payload = !outputFormatProducesText(format_name, output_format_settings, format_settings, header);
+        binary_payload = !outputFormatProducesText(format_name, format_settings, header);
     }
 
     auto framing = createFramingFormat(
@@ -4769,6 +4825,47 @@ void setFramingQueues(IFramingFormat & framing, const ContextMutablePtr & contex
             queues.profile_events_queue, getFQDNOrHostName(), context->getSettingsRef()[Setting::interactive_delay]);
 }
 
+/// The output format is created after the query is interpreted, but the contexts copied during
+/// interpretation (nested pipelines, sinks running their own `INSERT`) already hold the progress callback.
+/// The progress made before the format exists (scalar subqueries, the `INSERT` of `CREATE ... AS SELECT`,
+/// the inner query of `EXECUTE AS`) is kept and handed to the format once it is set.
+class OutputFormatForProgress
+{
+public:
+    void set(OutputFormatPtr format_)
+    {
+        std::lock_guard lock(mutex);
+        format = std::move(format_);
+        if (format)
+        {
+            /// Replaces what the format took from the process list element at creation: the summary
+            /// got exactly the progress kept here, including the inner queries the element does not see.
+            format->setProgress(std::move(progress_before_format));
+            progress_before_format.reset();
+        }
+    }
+
+    void onProgress(const Progress & progress)
+    {
+        OutputFormatPtr current;
+        {
+            std::lock_guard lock(mutex);
+            if (!format)
+            {
+                progress_before_format.incrementPiecewiseAtomically(progress);
+                return;
+            }
+            current = format;
+        }
+        current->onProgress(progress);
+    }
+
+private:
+    std::mutex mutex;
+    OutputFormatPtr format;
+    Progress progress_before_format;
+};
+
 }
 
 std::future<void> executeQueryInBackground(std::string_view query, ContextMutablePtr context)
@@ -4811,7 +4908,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
     auto background_query_execution_started = std::make_shared<ExecutionStart>();
     background_context->setQueryExecutionStartedCallback([background_query_execution_started] { background_query_execution_started->setStarted(); });
 
-    context->getBackgroundQueryPool().scheduleOrThrow([query_text = String(query), background_context, background_query_execution_started]
+    context->getBackgroundQueryPool().scheduleOrThrow(NamedJob{ThreadName::BACKGROUND_QUERY, [query_text = String(query), background_context, background_query_execution_started]
     {
         try
         {
@@ -4856,7 +4953,7 @@ std::future<void> executeQueryInBackground(std::string_view query, ContextMutabl
             tryLogCurrentException("executeQueryInBackground");
             background_query_execution_started->setException(std::current_exception());
         }
-    });
+    }});
 
     return background_query_execution_started->promise.get_future();
 }
@@ -4967,6 +5064,9 @@ void executeQuery(
     });
 
     ASTPtr ast;
+    /// Declared before the pipeline and the output format that write into it, so it outlives them.
+    std::unique_ptr<WriteBuffer> out_file_buf;
+    WriteBuffer * out_file_forwarding_buf = nullptr;
     BlockIO streams;
     String format_name;
     OutputFormatPtr output_format;
@@ -5035,7 +5135,7 @@ void executeQuery(
                     /// Force an update of the headers before we start writing
                     result_details.content_type = framing
                         ? framing->getContentType()
-                        : FormatFactory::instance().getContentType(format_name, output_format_settings);
+                        : getContentTypeOfOutputFormat(format_name, context, output_format_settings);
                     result_details.framed = framing != nullptr;
                     result_details.format = format_name;
 
@@ -5069,6 +5169,23 @@ void executeQuery(
         }
     };
     auto implicit_tcl_executor = std::make_shared<ImplicitTransactionControlExecutor>();
+
+    /// Everything that reports progress through the context reaches the output format too, not only the
+    /// caller's callback (`X-ClickHouse-Summary`), so the format sees the same counters as the summary.
+    auto caller_progress_callback = context->getProgressCallback();
+    auto output_format_for_progress = std::make_shared<OutputFormatForProgress>();
+    context->setProgressCallback([caller_progress_callback, output_format_for_progress](const Progress & progress)
+    {
+        if (caller_progress_callback)
+            caller_progress_callback(progress);
+        output_format_for_progress->onProgress(progress);
+    });
+    /// The context may serve the next query (startup scripts), and the format must not outlive the response.
+    SCOPE_EXIT({
+        output_format_for_progress->set(nullptr);
+        /// Moved: a copy could allocate and throw out of the scope guard.
+        context->setProgressCallback(std::move(caller_progress_callback));
+    });
 
     try
     {
@@ -5180,13 +5297,8 @@ void executeQuery(
         /// Route progress to the framing format so `progress` packets are emitted during execution
         /// (relevant for a long-running `INSERT`); the logs and profile events accumulated in the
         /// queues are drained when the framing format is finalized after the query-finish logging.
-        auto previous_progress_callback = context->getProgressCallback();
-        pipeline.setProgressCallback([captured_output_format = output_format, previous_progress_callback] (const Progress & progress)
-        {
-            if (previous_progress_callback)
-                previous_progress_callback(progress);
-            captured_output_format->onProgress(progress);
-        });
+        output_format_for_progress->set(output_format);
+        pipeline.setProgressCallback(context->getProgressCallback());
 
         result_details.content_type = framing->getContentType();
         result_details.framed = true;
@@ -5215,7 +5327,44 @@ void executeQuery(
 
             WriteBuffer * out_buf = &ostr;
             if (ast_query_with_output && ast_query_with_output->out_file)
-                throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+            {
+                if (context->getClientInfo().interface != ClientInfo::Interface::HTTP)
+                    throw Exception(ErrorCodes::INTO_OUTFILE_NOT_ALLOWED, "INTO OUTFILE is not allowed");
+
+                const String & out_file = ast_query_with_output->out_file->as<ASTLiteral &>().value.safeGet<String>();
+                String compression_method_name;
+                if (ast_query_with_output->compression)
+                    compression_method_name = ast_query_with_output->compression->as<ASTLiteral &>().value.safeGet<String>();
+
+                const CompressionMethod compression_method = chooseCompressionMethod(out_file, compression_method_name);
+                const auto & settings = context->getSettingsRef();
+                UInt64 compression_level = settings[Setting::output_format_compression_level];
+                if (ast_query_with_output->compression_level)
+                {
+                    const bool is_integer = ast_query_with_output->compression_level->as<ASTLiteral &>().value.tryGet<UInt64>(compression_level);
+                    const auto range = getCompressionLevelRange(compression_method);
+                    if (!is_integer || compression_level < range.first || compression_level > range.second)
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "Invalid compression level, must be positive integer in range {}-{}", range.first, range.second);
+                }
+
+                if (compression_method != CompressionMethod::None)
+                {
+                    auto forwarding_buf = std::make_unique<ForwardingWriteBuffer>(ostr);
+                    out_file_forwarding_buf = forwarding_buf.get();
+                    out_file_buf = wrapWriteBufferWithCompressionMethod(
+                        std::move(forwarding_buf),
+                        compression_method,
+                        static_cast<int>(compression_level),
+                        /*zstd_window_log=*/ 0,
+                        settings[Setting::snappy_mode],
+                        DBMS_DEFAULT_BUFFER_SIZE, /*existing_memory=*/ nullptr, /*alignment=*/ 0, /*compress_empty=*/ true,
+                        settings[Setting::max_generic_compression_threads]);
+                    out_buf = out_file_buf.get();
+                }
+
+                result_details.out_file = out_file;
+            }
 
             const Block header = pipeline.getHeader();
 
@@ -5254,20 +5403,22 @@ void executeQuery(
 
             output_format->setAutoFlush();
 
-            /// Save previous progress callback if any. TODO Do it more conveniently.
-            auto previous_progress_callback = context->getProgressCallback();
+            /// NOTE The progress callback takes shared ownership of 'out' until this function returns.
+            output_format_for_progress->set(output_format);
+            pipeline.setProgressCallback(context->getProgressCallback());
 
-            /// NOTE Progress callback takes shared ownership of 'out'.
-            pipeline.setProgressCallback([output_format, previous_progress_callback] (const Progress & progress)
+            String format_content_type = getContentTypeOfOutputFormat(format_name, context, output_format_settings);
+            if (output_format->getFraming())
             {
-                if (previous_progress_callback)
-                    previous_progress_callback(progress);
-                output_format->onProgress(progress);
-            });
-
-            result_details.content_type = output_format->getFraming()
-                ? output_format->getFraming()->getContentType()
-                : FormatFactory::instance().getContentType(format_name, output_format_settings);
+                /// The response has the content type of the framing format,
+                /// and the content type of the payload is told separately.
+                result_details.content_type = output_format->getFraming()->getContentType();
+                result_details.format_content_type = std::move(format_content_type);
+            }
+            else
+            {
+                result_details.content_type = std::move(format_content_type);
+            }
             result_details.framed = output_format->getFraming() != nullptr;
             result_details.format = format_name;
 
@@ -5314,6 +5465,10 @@ void executeQuery(
             implicit_tcl_executor->commit(context);
 
         run_ast_fuzzer = makeASTFuzzerRunner(ast, context, flags);
+
+        /// Last, so a failure of anything above leaves the compressed file unfinished.
+        if (out_file_buf)
+            out_file_buf->finalize();
     }
     catch (...)
     {
@@ -5322,7 +5477,14 @@ void executeQuery(
         /// due to possible exceptions in functions called below (passed as parameter here)
         streams.onException();
 
-        if (handle_exception_in_output_format)
+        if (out_file_buf)
+        {
+            /// A compression buffer canceled over an open nested buffer flushes its trailer into it.
+            out_file_forwarding_buf->cancel();
+            out_file_buf->cancel();
+        }
+        /// The `INTO OUTFILE` file never carries the exception: the HTTP response reports it.
+        else if (handle_exception_in_output_format && !result_details.out_file)
         {
             update_format_on_exception_if_needed();
             if (output_format)
@@ -5356,7 +5518,8 @@ void executeQuery(
             ///   4. run the HTTP `query_finish_callback`, which closes the response stream.
             finishExecutedQuery(streams, [&]()
             {
-                auto progress_callback = context->getProgressCallback();
+                /// The final counters go to `writeFinalProgress` below, not to `onProgress` once more.
+                auto progress_callback = caller_progress_callback;
 
                 /// Forward the final progress flush (`result_rows` / `result_bytes` / `memory_usage`)
                 /// to the framing format too, so the framed stream ends with a `progress` packet
@@ -5380,7 +5543,7 @@ void executeQuery(
                     captured_output_format->writeFinalProgress(progress);
                 };
 
-                flushQueryProgress(pipeline, pulling_pipeline, progress_callback, context->getProcessListElement());
+                flushQueryProgress(streams, pulling_pipeline, progress_callback, context->getProcessListElement());
 
                 /// Test-only: emulate a failure after the final counters were stashed in the framing
                 /// format (see `writeFinalProgress` above) but before the query fully finished - the
@@ -5449,7 +5612,7 @@ void executeQuery(
             {
                 /// Flush the progress (result_rows/result_bytes) before query_finish_callback sends the final HTTP header,
                 /// so the X-ClickHouse-Summary header is correct.
-                flushQueryProgress(pipeline, pulling_pipeline, context->getProgressCallback(), context->getProcessListElement());
+                flushQueryProgress(streams, pulling_pipeline, caller_progress_callback, context->getProcessListElement());
                 query_finish_callback();
             };
         }

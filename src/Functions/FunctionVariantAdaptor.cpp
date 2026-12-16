@@ -79,7 +79,7 @@ static void removeLowCardinalityFromResult(DataTypePtr & result_type, ColumnPtr 
 /// Expand a function result back to pre-filter size. The nested function may return an input column
 /// unchanged (e.g. concat of one String arg), so `column` can alias the input variant subcolumn;
 /// mutate() clones it when shared, unlike assumeMutable() which would expand it in place.
-static ColumnPtr expandColumnByFilter(ColumnPtr column, const PaddedPODArray<UInt8> & filter)
+static ColumnPtr expandColumnByFilter(ColumnPtr column, PaddedSpan<const UInt8> filter)
 {
     auto mutable_column = IColumn::mutate(std::move(column));
     mutable_column->expand(filter, false);
@@ -699,7 +699,7 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
     {
         if (!shouldThrowOnVariantTypeMismatch())
         {
-            return_type = makeNullable(std::make_shared<DataTypeNothing>());
+            return_type = makeNullable(make_intrusive<DataTypeNothing>());
             return;
         }
 
@@ -754,7 +754,7 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
             else
                 flattened_types.push_back(removeNullable(type));
         }
-        return_type = std::make_shared<DataTypeVariant>(flattened_types);
+        return_type = make_intrusive<DataTypeVariant>(flattened_types);
     }
 }
 

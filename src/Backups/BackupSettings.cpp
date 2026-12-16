@@ -37,6 +37,7 @@ namespace ErrorCodes
     M(String, password) \
     M(String, s3_storage_class) \
     M(Bool, structure_only) \
+    M(Bool, backup_create_database_for_tables) \
     M(Bool, async) \
     M(Bool, decrypt_files_from_encrypted_disks) \
     M(Bool, deduplicate_files) \
@@ -56,6 +57,9 @@ namespace ErrorCodes
     M(Bool, allow_checksums_from_remote_paths) \
     M(BackupDataFileNameGeneratorType, data_file_name_generator) \
     M(Bool, backup_data_from_refreshable_materialized_view_targets) \
+    M(Bool, backup_use_packed_format) \
+    M(UInt64, backup_pack_size) \
+    M(UInt64, backup_pack_min_size) \
     M(OptionalBool, backup_named_collections) \
     LIST_OF_CLOUD_BACKUP_SETTINGS(M) \
     M(Bool, internal) \
@@ -181,7 +185,7 @@ void BackupSettings::copySettingsToQuery(ASTBackupQuery & query) const
 
     /// Read from the incoming clause before it is replaced.
     const auto core_default_names = extractCoreSettingsFromQuery(query).default_names;
-    query.settings = makeSettingsClauseForOtherHosts(std::move(changes), core_settings, core_default_names);
+    query.setSettings(makeSettingsClauseForOtherHosts(std::move(changes), core_settings, core_default_names));
 
     auto base_backup_name = base_backup_info ? base_backup_info->toAST() : nullptr;
     if (base_backup_name)
@@ -189,7 +193,7 @@ void BackupSettings::copySettingsToQuery(ASTBackupQuery & query) const
     else
         query.reset(query.base_backup_name);
 
-    query.cluster_host_ids = !cluster_host_ids.empty() ? Util::clusterHostIDsToAST(cluster_host_ids) : nullptr;
+    query.setClusterHostIDs(!cluster_host_ids.empty() ? Util::clusterHostIDsToAST(cluster_host_ids) : nullptr);
 }
 
 std::map<String, String> BackupSettings::getSerializedSettings() const

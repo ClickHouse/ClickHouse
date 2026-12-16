@@ -36,10 +36,17 @@ struct QueryResultDetails
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_created_at = {};
     std::optional<std::chrono::time_point<std::chrono::system_clock>> query_cache_entry_expires_at = {};
     std::unordered_map<String, String> additional_headers = {};
+    /// The file name of the query's `INTO OUTFILE` clause when the result is sent as that file (HTTP only).
+    std::optional<String> out_file = {};
     /// Whether the response is a stream of packets produced by a framing format (see
     /// `framing_output_format`). The HTTP handler uses it to fail closed: once such a response
     /// has started closing, nothing may be appended to it (see `HTTPHandler::trySendExceptionToClient`).
     bool framed = false;
+    /// The content type of the output format of a framed response. There `content_type` is the one of the
+    /// framing format, so it does not tell what the payload of the `data` packets is. The name of the format
+    /// does not tell it either if the content type depends on the settings: the `Chart` format writes
+    /// an image or a text. The HTTP handler sends it in the `X-ClickHouse-Format-Content-Type` header.
+    std::optional<String> format_content_type = {};
     /// The table columns the result columns come from, one per result column. Filled only for `SELECT` queries
     /// executed with `QueryFlags::collect_result_column_origins`, and empty if they are unknown.
     ResultColumnOrigins result_column_origins = {};

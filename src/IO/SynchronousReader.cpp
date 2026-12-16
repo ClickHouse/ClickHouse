@@ -5,7 +5,10 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 #include <Common/Stopwatch.h>
-#include <unistd.h>
+#include <base/errnoToString.h>
+#include <unordered_map>
+#include <mutex>
+#include <IO/PlatformFileIO.h>
 #include <fcntl.h>
 
 
@@ -63,7 +66,7 @@ IAsynchronousReader::Result SynchronousReader::read(Request request)
 
         {
             CurrentMetrics::Increment metric_increment{CurrentMetrics::Read};
-            res = ::pread(fd, request.buf, request.size, request.offset);
+            res = platformPRead(fd, request.buf, request.size, request.offset);
         }
         if (!res)
             break;

@@ -16,6 +16,13 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DB="$CLICKHOUSE_DATABASE"
 
+# `t_encrypted` names `${DB}_anonymous`, a disk that only `t_anonymous` defines, so it cannot be loaded after a restart
+# if the stress test leaves it behind (an ignored DROP, a fuzzed copy, a test stopped midway). The tables live in a
+# Memory database, which keeps no metadata on disk; the fuzzer is off so it does not copy that database either.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --ast_fuzzer_any_query=0"
+${CLICKHOUSE_CLIENT} -q "DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE_1}; CREATE DATABASE ${CLICKHOUSE_DATABASE_1} ENGINE = Memory" || exit 1
+CLICKHOUSE_CLIENT=${CLICKHOUSE_CLIENT/--database=$CLICKHOUSE_DATABASE/--database=$CLICKHOUSE_DATABASE_1}
+
 $CLICKHOUSE_CLIENT --use_native_gcs=1 --s3_allow_server_credentials_in_user_queries=1 -m -q "
     CREATE TABLE t_adc (x UInt8) ENGINE = MergeTree ORDER BY tuple()
     SETTINGS disk = disk(name = '${DB}_adc', type = gcs,
@@ -42,4 +49,4 @@ $CLICKHOUSE_CLIENT --s3_allow_server_credentials_in_user_queries=0 -m -q "
     SELECT name FROM system.tables WHERE database = currentDatabase() ORDER BY name;
 "
 
-$CLICKHOUSE_CLIENT -q "DROP TABLE t_encrypted; DROP TABLE t_anonymous; DROP TABLE t_adc_ro; DROP TABLE t_adc"
+$CLICKHOUSE_CLIENT -q "DROP DATABASE ${CLICKHOUSE_DATABASE_1}"
