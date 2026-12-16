@@ -126,18 +126,10 @@ def test_insert_select(start_cluster, cluster_name, max_parallel_replicas, local
         assert(number_of_queries == f"{executed_queries}\n")
 
 
-def check_inserted_once(target_table, source_table, populate_count):
-    """Every row of the source is in the target, once."""
-    node1.query(f"SYSTEM SYNC REPLICA {target_table} LIGHTWEIGHT")
-    assert node1.query(f"SELECT count(), uniqExact(key) FROM {target_table}") == f"{populate_count}\t{populate_count}\n"
-    assert (
-        node1.query(f"SELECT * FROM {target_table} ORDER BY key EXCEPT SELECT * FROM {source_table} ORDER BY key")
-        == ""
-    )
+# TODO: Change protocol so we can check if all tables are present on a node
+#       If not, then we can skip such nodes
+#       Currently, we'll just fail
 
-
-# A replica without the source or the target table fails analyzing the `INSERT` before it is given ranges to read, so it
-# is excluded, and the other replicas insert its share.
 @pytest.mark.parametrize(
     "cluster_name,max_parallel_replicas,local_plan",
     [
@@ -153,17 +145,18 @@ def test_insert_select_no_table(start_cluster, cluster_name, max_parallel_replic
     target_table = "t_target"
     create_tables(target_table, populate_count=0, skip_last_replica=False)
 
-    node1.query(
-        f"INSERT INTO {target_table} SELECT * FROM {source_table}",
-        settings={
-            "parallel_distributed_insert_select": 2,
-            "enable_parallel_replicas": 2,
-            "max_parallel_replicas": max_parallel_replicas,
-            "cluster_for_parallel_replicas": cluster_name,
-            "parallel_replicas_local_plan": local_plan,
-        },
-    )
-    check_inserted_once(target_table, source_table, populate_count)
+    with pytest.raises(QueryRuntimeException) as e:
+        node1.query(
+            f"INSERT INTO {target_table} SELECT * FROM {source_table}",
+            settings={
+                "parallel_distributed_insert_select": 2,
+                "enable_parallel_replicas": 2,
+                "max_parallel_replicas": max_parallel_replicas,
+                "cluster_for_parallel_replicas": cluster_name,
+                "parallel_replicas_local_plan": local_plan,
+            },
+        )
+    assert(e.value.returncode == 60) # UNKNOWN_TABLE
 
 
 @pytest.mark.parametrize(
@@ -181,17 +174,18 @@ def test_insert_select_no_target_table(start_cluster, cluster_name, max_parallel
     target_table = "t_target"
     create_tables(target_table, populate_count=0, skip_last_replica=True)
 
-    node1.query(
-        f"INSERT INTO {target_table} SELECT * FROM {source_table}",
-        settings={
-            "parallel_distributed_insert_select": 2,
-            "enable_parallel_replicas": 2,
-            "max_parallel_replicas": max_parallel_replicas,
-            "cluster_for_parallel_replicas": cluster_name,
-            "parallel_replicas_local_plan": local_plan,
-        },
-    )
-    check_inserted_once(target_table, source_table, populate_count)
+    with pytest.raises(QueryRuntimeException) as e:
+        node1.query(
+            f"INSERT INTO {target_table} SELECT * FROM {source_table}",
+            settings={
+                "parallel_distributed_insert_select": 2,
+                "enable_parallel_replicas": 2,
+                "max_parallel_replicas": max_parallel_replicas,
+                "cluster_for_parallel_replicas": cluster_name,
+                "parallel_replicas_local_plan": local_plan,
+            },
+        )
+    assert(e.value.returncode == 60) # UNKNOWN_TABLE
 
 
 @pytest.mark.parametrize(
@@ -488,6 +482,7 @@ def test_insert_select_time_series_independent_uuids(start_cluster, local_plan):
             "cluster_for_parallel_replicas": "test_1_shard_3_replicas",
             "parallel_replicas_for_non_replicated_merge_tree": 1,
             "parallel_replicas_local_plan": local_plan,
+            "enable_analyzer": 1,
         },
         query_id=query_id,
     )
@@ -509,6 +504,7 @@ def test_insert_select_time_series_independent_uuids(start_cluster, local_plan):
             "parallel_replicas_for_non_replicated_merge_tree": 1,
             "parallel_replicas_local_plan": local_plan,
             "automatic_parallel_replicas_mode": 0,
+            "enable_analyzer": 1,
         },
     ) == "10000\t49995000\n"
 
@@ -527,6 +523,7 @@ def test_insert_select_time_series_independent_uuids(start_cluster, local_plan):
                 "parallel_replicas_local_plan": local_plan,
                 "parallel_replicas_plan_based": 1,
                 "automatic_parallel_replicas_mode": 0,
+                "enable_analyzer": 1,
             },
         )
         assert result == "10000\t49995000\n"

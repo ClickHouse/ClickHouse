@@ -125,35 +125,15 @@ void IcebergRESTCatalogWarehouseRegistry::checkStorageAccess(const String & name
     }
 }
 
-IcebergRESTCatalogWarehouseRegistry::CreateResult
-IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRESTCatalogWarehouseDefinition definition)
+bool IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRESTCatalogWarehouseDefinition definition)
 {
+    /// Nothing is stored until the role has been assumed and the location has been read.
+    checkStorageAccess(name, definition);
+
     auto component_guard = Coordination::setCurrentComponent("IcebergRESTCatalogWarehouseRegistry::create");
     auto zookeeper = keeper_config.getZooKeeper(*context);
     const auto path = keeper_config.warehousePath(name);
     zookeeper->createAncestors(path);
-
-    /// Definition of an existing warehouse is not used. Its location and role are not checked.
-    if (zookeeper->exists(path))
-        return CreateResult::AlreadyExists;
-
-    /// Each create bumps version of parent node. Version is read before the overlap check.
-    Coordination::Stat parent_stat;
-    zookeeper->sync(keeper_config.zookeeper_path);
-    zookeeper->get(keeper_config.zookeeper_path, &parent_stat);
-
-    /// Tables stay inside base location of their warehouse. Disjoint base locations keep tables of two warehouses apart.
-    for (const auto & [other_name, other] : list())
-        if (other_name != name && locationsOverlap(definition.base_location, other.base_location))
-            throw Exception(
-                ErrorCodes::BAD_ARGUMENTS,
-                "Base location {} overlaps base location {} of warehouse {}",
-                definition.base_location,
-                other.base_location,
-                other_name);
-
-    /// Nothing is stored until the role has been assumed and the location has been read.
-    checkStorageAccess(name, definition);
 
     definition.uuid = UUIDHelpers::generateV4();
 
@@ -164,20 +144,14 @@ IcebergRESTCatalogWarehouseRegistry::create(const String & name, IcebergRESTCata
     ops.emplace_back(zkutil::makeCreateRequest(root, "", zkutil::CreateMode::Persistent));
     ops.emplace_back(zkutil::makeCreateRequest(root + "/namespaces", "", zkutil::CreateMode::Persistent));
     ops.emplace_back(zkutil::makeCreateRequest(root + "/tables_by_uuid", "", zkutil::CreateMode::Persistent));
-    ops.emplace_back(zkutil::makeCreateRequest(root + "/locations", "", zkutil::CreateMode::Persistent));
-    /// Version check fails this create if another warehouse was created after the overlap check started.
-    /// It goes last, so an existing warehouse name is reported first.
-    ops.emplace_back(zkutil::makeSetRequest(keeper_config.zookeeper_path, "", parent_stat.version));
     Coordination::Responses responses;
     const auto code = zookeeper->tryMulti(ops, responses);
     if (code == Coordination::Error::ZNODEEXISTS)
-        return CreateResult::AlreadyExists;
-    if (code == Coordination::Error::ZBADVERSION)
-        return CreateResult::Conflict;
+        return false;
     zkutil::KeeperMultiException::check(code, ops, responses);
 
     LOG_INFO(log, "Created warehouse {} at {}", name, definition.base_location);
-    return CreateResult::Created;
+    return true;
 }
 
 IcebergRESTCatalogWarehouseRegistry::ReplaceCredentialResult
@@ -230,7 +204,6 @@ IcebergRESTCatalogWarehouseRegistry::DropResult IcebergRESTCatalogWarehouseRegis
     Coordination::Requests ops;
     ops.emplace_back(zkutil::makeRemoveRequest(root + "/namespaces", -1));
     ops.emplace_back(zkutil::makeRemoveRequest(root + "/tables_by_uuid", -1));
-    ops.emplace_back(zkutil::makeRemoveRequest(root + "/locations", -1));
     ops.emplace_back(zkutil::makeRemoveRequest(root, -1));
     ops.emplace_back(zkutil::makeRemoveRequest(path, -1));
     Coordination::Responses responses;

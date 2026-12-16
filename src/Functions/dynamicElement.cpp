@@ -78,7 +78,7 @@ public:
         auto return_type = makeExtractedSubcolumnsNullableOrLowCardinalityNullableSafe(getRequestedType(arguments[1].column));
 
         for (; count_arrays; --count_arrays)
-            return_type = make_intrusive<DataTypeArray>(return_type);
+            return_type = std::make_shared<DataTypeArray>(return_type);
 
         return return_type;
     }

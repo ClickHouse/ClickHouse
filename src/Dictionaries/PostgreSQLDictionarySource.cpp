@@ -207,7 +207,7 @@ std::string PostgreSQLDictionarySource::doInvalidateQuery(const std::string & re
 
     Block invalidate_sample_block;
     ColumnPtr column(ColumnString::create());
-    invalidate_sample_block.insert(ColumnWithTypeAndName(column, make_intrusive<DataTypeString>(), "Sample Block"));
+    invalidate_sample_block.insert(ColumnWithTypeAndName(column, std::make_shared<DataTypeString>(), "Sample Block"));
 
     QueryPipeline pipeline(std::make_unique<PostgreSQLSource<>>(pool->get(), request, std::make_shared<const Block>(std::move(invalidate_sample_block)), 1));
     return readInvalidateQuery(pipeline);
@@ -425,7 +425,7 @@ void registerDictionarySourcePostgreSQL(DictionarySourceFactory & factory)
 #endif
     };
 
-    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}, .destination_keys = {"host", "port"}, .data_keys = {"db", "database", "schema", "table", "query", "where"}}, Documentation{
+    factory.registerSource("postgresql", create_table_source, SecretArgumentsSpec{.secret_keys = {"password", "sslrootcert_pem", "sslcert_pem", "sslkey_pem"}, .destination_keys = {"host", "port"}}, Documentation{
         .description = R"DOCS_MD(
 # PostgreSQL dictionary source
 
@@ -495,7 +495,7 @@ Setting fields:
 | `sslrootcert_pem` | Contents of the CA certificate that the PostgreSQL server certificate is verified against. Optional. |
 | `sslcert_pem` | Contents of the client certificate, for certificate-based authentication. Optional. |
 | `sslkey_pem` | Contents of the private key belonging to `sslcert_pem`. Optional. |
-| `sslrootcert`, `sslcert`, `sslkey` | The same credentials as paths to files on the server. Only allowed for a dictionary defined in a server configuration file, or through a named collection defined there, see below. Optional. Unless both a client certificate and a client key are configured, ClickHouse sends `sslcertmode=disable`, so `libpq` does not use the service account's ambient default certificate or key (`~/.postgresql/postgresql.{crt,key}`). |
+| `sslrootcert`, `sslcert`, `sslkey` | The same credentials as paths to files on the server. Only allowed for a dictionary defined in a server configuration file, or through a named collection defined there, see below. Optional. |
 
 <Note>
 The `table` or `where` fields cannot be used together with the `query` field. And either one of the `table` or `query` fields must be declared.

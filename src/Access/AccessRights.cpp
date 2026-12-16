@@ -114,16 +114,14 @@ namespace
                 size_t count_elements_with_diff_columns = sorted.countElementsWithDifferenceInColumnOnly(i);
                 if (count_elements_with_diff_columns == 1)
                 {
-                    auto element = sorted[i];
-                    /// Not written: deprecated source privileges parse back as `READ, WRITE`, and `READ, WRITE ON *` implies them.
-                    const AccessFlags deprecated_source_flags = AccessFlags::allDeprecatedSourceFlags();
-                    element.access_flags -= deprecated_source_flags;
+                    const auto & element = sorted[i];
                     if (element.access_flags)
                     {
                         /// Keep `ALL` as one element: every version parses it, unlike a list of this version's access types.
-                        if (element.access_flags.contains(AccessFlags::allFlags() - deprecated_source_flags))
+                        const bool all_granted = element.access_flags.contains(AccessFlags::allFlags());
+                        if (all_granted)
                         {
-                            element.access_flags = AccessFlags::allFlags();
+                            /// Easy case: one Element is converted to one AccessRightsElement.
                             res.emplace_back(element.getResult());
                         }
                         else
@@ -1232,9 +1230,12 @@ private:
     {
         if (rhs.children)
         {
-            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+            {
+                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+                lhs_child.makeUnionRec(result_child, rhs_child);
+            }
         }
 
         if (children)
@@ -1255,9 +1256,12 @@ private:
     {
         if (rhs.children)
         {
-            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+            {
+                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+                lhs_child.makeIntersectionRec(result_child, rhs_child);
+            }
         }
 
         if (children)
@@ -1279,9 +1283,12 @@ private:
     {
         if (rhs.children)
         {
-            /// Only adds the children of `rhs` to `this`: the loop below merges each pair of children once.
             for (auto & rhs_child : *rhs.children)
-                getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+            {
+                auto & result_child = result.getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+                auto & lhs_child = getLeaf(rhs_child.node_name, rhs_child.level, !rhs_child.isLeaf());
+                lhs_child.makeDifferenceRec(result_child, rhs_child);
+            }
         }
 
         if (children)

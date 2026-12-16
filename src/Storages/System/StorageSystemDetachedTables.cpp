@@ -198,11 +198,11 @@ StorageSystemDetachedTables::StorageSystemDetachedTables(const StorageID & table
     StorageInMemoryMetadata storage_metadata;
 
     auto description = ColumnsDescription{
-        ColumnDescription{"database", make_intrusive<DataTypeString>(), "The name of the database the table is in."},
-        ColumnDescription{"table", make_intrusive<DataTypeString>(), "Table name."},
-        ColumnDescription{"uuid", make_intrusive<DataTypeUUID>(), "Table uuid (Atomic database)."},
-        ColumnDescription{"metadata_path", make_intrusive<DataTypeString>(), "Path to the table metadata in the file system."},
-        ColumnDescription{"is_permanently", make_intrusive<DataTypeUInt8>(), "Table was detached permanently."},
+        ColumnDescription{"database", std::make_shared<DataTypeString>(), "The name of the database the table is in."},
+        ColumnDescription{"table", std::make_shared<DataTypeString>(), "Table name."},
+        ColumnDescription{"uuid", std::make_shared<DataTypeUUID>(), "Table uuid (Atomic database)."},
+        ColumnDescription{"metadata_path", std::make_shared<DataTypeString>(), "Path to the table metadata in the file system."},
+        ColumnDescription{"is_permanently", std::make_shared<DataTypeUInt8>(), "Table was detached permanently."},
     };
 
     storage_metadata.setColumns(std::move(description));
@@ -214,8 +214,8 @@ StorageSystemDetachedTables::StorageSystemDetachedTables(const StorageID & table
 VirtualColumnsDescription StorageSystemDetachedTables::createVirtuals()
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_database", std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
     return desc;
 }
 

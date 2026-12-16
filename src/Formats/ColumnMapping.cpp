@@ -20,15 +20,15 @@ namespace
 {
 template <typename TSearchFunc>
 void addColumnsInternal(
-    Names & names_of_columns,
+    std::vector<String> & names_of_columns,
     ColumnMapping::OptionalIndexes & column_indexes_for_input_fields,
-    VectorWithMemoryTracking<size_t> & not_presented_columns,
+    std::vector<size_t> & not_presented_columns,
     std::span<const String> column_names,
     const FormatSettings & settings,
     size_t size,
     TSearchFunc find)
 {
-    VectorWithMemoryTracking<bool> read_columns(size, false);
+    std::vector<bool> read_columns(size, false);
 
     for (const auto & name : column_names)
     {
@@ -119,7 +119,7 @@ void ColumnMapping::addColumns(std::span<const String> column_names, const Block
         });
 }
 
-void ColumnMapping::insertDefaultsForNotSeenColumnsImpl(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns)
+void ColumnMapping::insertDefaultsForNotSeenColumns(MutableColumns & columns, const DataTypes & data_types, std::span<UInt8> read_columns)
 {
     for (auto index : not_presented_columns)
     {

@@ -6,7 +6,7 @@
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataOperationsHolder.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/Local/MetadataStorageFromDiskTransactionOperations.h>
 #include <Disks/DiskObjectStorage/MetadataStorages/MetadataStorageTransactionState.h>
-#include <Disks/DiskObjectStorage/MetadataStorages/IRemovalQueue.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/InMemoryRemovalQueue.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/StoredObject.h>
 #include <Disks/IDisk.h>
 
@@ -14,8 +14,6 @@
 #include <Common/SharedMutex.h>
 
 #include <base/defines.h>
-
-#include <Poco/Util/AbstractConfiguration.h>
 
 namespace DB
 {
@@ -32,12 +30,39 @@ private:
     const std::string compatible_key_prefix;
     const ObjectStorageKeyGeneratorPtr key_generator;
 
-    const RemovalQueuePtr objects_to_remove;
+    mutable std::mutex removed_objects_mutex;
+    InMemoryRemovalQueue objects_to_remove TSA_GUARDED_BY(removed_objects_mutex);
+
+    static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
+    static constexpr std::string_view REMOVAL_LOG_FILE = ".metadata/blobs_to_remove.log";
+
+    enum RemovalLogVersion : UInt32
+    {
+        V0 = 0, /// initial binary format
+    };
+
+    static constexpr RemovalLogVersion REMOVAL_LOG_CURRENT_VERSION = RemovalLogVersion::V0;
+
+    enum RemovalLogEntryType : UInt8
+    {
+        ADD = 0,
+        REMOVED = 1,
+    };
+
+    /// Persistence for the removal queue. Returns true if compaction is needed (version mismatch or truncated entries).
+    bool loadRemovalLog() TSA_REQUIRES(removed_objects_mutex);
+    void appendToRemovalLog(RemovalLogEntryType entry_type, const StoredObjects & blobs) TSA_REQUIRES(removed_objects_mutex);
+    void compactRemovalLog() TSA_REQUIRES(removed_objects_mutex);
+
+    /// Number of REMOVED entries in the log that haven't been compacted yet.
+    size_t removal_log_stale_entries TSA_GUARDED_BY(removed_objects_mutex) = 0;
+
+    bool persist_removal_queue;
+    size_t removal_log_compaction_threshold;
+    LoggerPtr log;
 
 public:
-    static constexpr std::string_view SYSTEM_METADATA_DIR = ".metadata";
-
-    MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, const Poco::Util::AbstractConfiguration & config, const std::string & config_prefix);
+    MetadataStorageFromDisk(DiskPtr disk_, String compatible_key_prefix_, ObjectStorageKeyGeneratorPtr key_generator_, bool persist_removal_queue_, size_t removal_log_compaction_threshold_);
 
     MetadataTransactionPtr createTransaction() override;
 
@@ -62,6 +87,8 @@ public:
     Poco::Timestamp getLastModified(const std::string & path) const override;
 
     time_t getLastChanged(const std::string & path) const override;
+
+    bool supportsChmod() const override { return disk->supportsChmod(); }
 
     bool supportsStat() const override { return disk->supportsStat(); }
 
@@ -95,6 +122,7 @@ public:
 
     BlobsToRemove getBlobsToRemove(const ClusterConfigurationPtr & cluster, int64_t max_count) override;
     int64_t recordAsRemoved(const StoredObjects & blobs) override;
+    bool hasPendingRemovalBlobs(const StoredObjects & blobs) const override;
     int64_t getDeadBlobsQueueEstimate() override;
 
     /// The storage has a single location, so there is never anything to replicate.
@@ -107,7 +135,7 @@ private:
     MetadataStorageFromDisk & metadata_storage;
 
     /// We collect all removed in transaction blobs here. After successful tx commit
-    /// these blobs will be scheduled for background removal (into the removal queue of the storage).
+    /// these blobs will be scheduled for background removal (into in-memory queue of outdated blobs).
     StoredObjects objects_to_remove;
     MetadataOperationsHolder operations;
 
@@ -126,6 +154,10 @@ public:
     void addBlobToMetadata(const std::string & path, const StoredObject & object) override;
 
     void setLastModified(const std::string & path, const Poco::Timestamp & timestamp) override;
+
+    [[nodiscard]] bool supportsChmod() const override { return metadata_storage.supportsChmod(); }
+
+    void chmod(const String & path, mode_t mode) override;
 
     void setReadOnly(const std::string & path) override;
 
