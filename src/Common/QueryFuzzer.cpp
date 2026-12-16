@@ -4109,7 +4109,7 @@ void QueryFuzzer::fuzzProjectionDeclaration(ASTProjectionDeclaration & projectio
                 /// ASTProjectionSelectQuery stores ORDER BY as either a bare ASTOrderByElement
                 /// (single key) or an ASTFunction("tuple", arguments=ASTExpressionList)
                 /// (multiple keys) — never as a bare ASTExpressionList like ASTSelectQuery.
-                auto * as_func = select->orderBy().get()->as<ASTFunction>();
+                auto * as_func = select->orderBy()->as<ASTFunction>();
                 if (as_func && as_func->name == "tuple" && as_func->arguments)
                 {
                     fuzzOrderByList(as_func->arguments.get(), 0);
@@ -5786,7 +5786,7 @@ ASTPtr QueryFuzzer::fuzzLiteralUnderExpressionList(ASTPtr child)
 /// Note that it removes them even if the child is not a literal
 ASTPtr QueryFuzzer::reverseLiteralFuzzing(ASTPtr child)
 {
-    if (auto * function = child.get()->as<ASTFunction>())
+    if (auto * function = child->as<ASTFunction>())
     {
         static const std::unordered_set<String> can_be_reverted{
             "blockSerializedSize",
