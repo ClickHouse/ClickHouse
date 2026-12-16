@@ -205,7 +205,7 @@ public:
     /// The context of the row policies of this query, see `createRowPolicyContext`. Its functions may keep it weakly,
     /// so the plan of the query keeps it alive. Null until the first `getRowPolicyContext`.
     ContextPtr getRowPolicyContext();
-    const ContextPtr & getRowPolicyContextIfCreated() const { return row_policy_context; }
+    [[nodiscard]] const ContextPtr & getRowPolicyContextIfCreated() const { return row_policy_context; }
 
     PreparedSets & getPreparedSets() { return prepared_sets; }
 

@@ -259,6 +259,15 @@ TableExpressionNodePtr getPrewhereTableExpression(const QueryTreeNodePtr & prewh
 /// Update mutable context for subquery execution
 void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context);
 
+/// Collect every name an identifier of the expression may resolve through: each dot-joined run of
+/// the parts of a compound identifier, also with leading parts dropped (a `table.column` or
+/// `db.table.column` qualifier). The parts are split on dots again, because an identifier built from
+/// a column name (e.g. `my.json.b` for a subcolumn of the column `my.json`) may keep the dots inside a
+/// single part, while the analyzer resolves it part by part. Returns false if the expression contains
+/// a wildcard, a column matcher, or a parameterized identifier - those may reference columns not
+/// named in the AST.
+bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names);
+
 /// A row policy filters rows by the result of its subqueries, so the reader's settings must not make them read only part
 /// of a table or stop early. Set the overflow modes to `throw`, `skip_unavailable_shards` and the parallel replicas
 /// settings to 0 and `additional_table_filters` to empty, and pin them with `CONST` constraints so that a nested

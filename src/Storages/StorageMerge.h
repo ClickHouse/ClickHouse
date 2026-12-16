@@ -348,7 +348,7 @@ private:
 
         /// The context of the policy, see `createRowPolicyContext`; null if the policy reads no table (`rowPolicyMayReadTables`).
         /// Its functions may keep it weakly.
-        const ContextPtr & getRowPolicyContext() const { return row_policy_context; }
+        [[nodiscard]] const ContextPtr & getRowPolicyContext() const { return row_policy_context; }
 
     private:
         std::string filter_column_name; // complex filter, may contain logic operations

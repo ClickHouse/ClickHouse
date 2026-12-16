@@ -15,7 +15,7 @@
 #include <Analyzer/Resolve/QueryAnalyzer.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
-#include <base/find_symbols.h>
+#include <Analyzer/Utils.h>
 #include <Columns/IColumn.h>
 #include <Columns/ColumnConst.h>
 #include <Common/checkStackSize.h>
@@ -83,53 +83,6 @@ struct CoreAnalysisResult
     /// The `IN (subquery)` sets of the expression, left unbuilt when `build_subquery_sets` is false.
     PreparedSets::Subqueries unbuilt_subquery_sets;
 };
-
-/// Collect every name an identifier of the expression may resolve through: each dot-joined run of
-/// the parts of a compound identifier, also with leading parts dropped (a `table.column` or
-/// `db.table.column` qualifier). The parts are split on dots again, because an identifier built from
-/// a column name (e.g. `my.json.b` for a subcolumn of the column `my.json`) may keep the dots inside a
-/// single part, while the analyzer resolves it part by part. Returns false if the expression contains
-/// a wildcard, a column matcher, or a parameterized identifier - those may reference columns not
-/// named in the AST.
-static bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names)
-{
-    checkStackSize();
-
-    if (ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>()
-        || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()
-        || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>())
-        return false;
-
-    if (const auto * identifier = ast.as<ASTIdentifier>())
-    {
-        if (identifier->isParam())
-            return false;
-
-        std::vector<String> parts;
-        for (const auto & name_part : identifier->name_parts)
-            splitInto<'.'>(parts, name_part);
-
-        for (size_t begin = 0; begin < parts.size(); ++begin)
-        {
-            String name;
-            for (size_t end = begin; end < parts.size(); ++end)
-            {
-                if (end != begin)
-                    name += '.';
-                name += parts[end];
-                prefixes.insert(name);
-            }
-            full_names.insert(name);
-        }
-        return true;
-    }
-
-    for (const auto & child : ast.children)
-        if (!collectReferencedNames(*child, prefixes, full_names))
-            return false;
-
-    return true;
-}
 
 /// Narrow `available_columns` down to the columns the expression may reference, so that the
 /// synthetic table the expression is analyzed over does not have to describe every column of a

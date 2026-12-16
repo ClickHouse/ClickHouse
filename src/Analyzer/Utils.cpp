@@ -49,6 +49,7 @@
 #include <Common/checkStackSize.h>
 #include <Common/typeid_cast.h>
 
+#include <base/find_symbols.h>
 #include <base/unit.h>
 
 #include <AggregateFunctions/AggregateFunctionFactory.h>
@@ -1422,6 +1423,46 @@ void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context)
     mutable_context->setSettings(subquery_settings);
 }
 
+bool collectReferencedNames(const IAST & ast, NameSet & prefixes, NameSet & full_names)
+{
+    checkStackSize();
+
+    if (ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>()
+        || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()
+        || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>())
+        return false;
+
+    if (const auto * identifier = ast.as<ASTIdentifier>())
+    {
+        if (identifier->isParam())
+            return false;
+
+        std::vector<String> parts;
+        for (const auto & name_part : identifier->name_parts)
+            splitInto<'.'>(parts, name_part);
+
+        for (size_t begin = 0; begin < parts.size(); ++begin)
+        {
+            String name;
+            for (size_t end = begin; end < parts.size(); ++end)
+            {
+                if (end != begin)
+                    name += '.';
+                name += parts[end];
+                prefixes.insert(name);
+            }
+            full_names.insert(name);
+        }
+        return true;
+    }
+
+    for (const auto & child : ast.children)
+        if (!collectReferencedNames(*child, prefixes, full_names))
+            return false;
+
+    return true;
+}
+
 namespace
 {
 
@@ -1482,51 +1523,22 @@ bool expressionMayReadTables(const IAST & ast)
     return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return expressionMayReadTables(*child); });
 }
 
-bool holdsColumnsMatcher(const IAST & ast)
-{
-    if (ast.as<ASTAsterisk>() || ast.as<ASTQualifiedAsterisk>() || ast.as<ASTColumnsRegexpMatcher>() || ast.as<ASTColumnsListMatcher>()
-        || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>())
-        return true;
-
-    return std::ranges::any_of(ast.children, [](const ASTPtr & child) { return holdsColumnsMatcher(*child); });
-}
-
-void collectIdentifiedAliasColumns(const IAST & ast, const ColumnsDescription & columns, Names & aliases)
-{
-    if (const auto * identifier = ast.as<ASTIdentifier>())
-    {
-        /// `a.b.c` may be the column `a.b.c`, a subcolumn of `a.b` or of `a`, or any of them qualified by a table or a database.
-        const auto & parts = identifier->name_parts;
-        for (size_t begin = 0; begin < parts.size(); ++begin)
-        {
-            String name;
-            for (size_t end = begin; end < parts.size(); ++end)
-            {
-                if (!name.empty())
-                    name += '.';
-                name += parts[end];
-                if (columns.hasAlias(name))
-                    aliases.push_back(name);
-            }
-        }
-        return;
-    }
-
-    for (const auto & child : ast.children)
-        collectIdentifiedAliasColumns(*child, columns, aliases);
-}
-
 void collectReferencedAliasColumns(const IAST & ast, const ColumnsDescription & columns, Names & aliases)
 {
-    if (holdsColumnsMatcher(ast))
+    NameSet prefixes;
+    NameSet full_names;
+    if (!collectReferencedNames(ast, prefixes, full_names))
     {
+        /// A matcher or a query parameter may use any column.
         for (const auto & column : columns)
             if (column.default_desc.kind == ColumnDefaultKind::Alias)
                 aliases.push_back(column.name);
         return;
     }
 
-    collectIdentifiedAliasColumns(ast, columns, aliases);
+    for (const auto & name : prefixes)
+        if (columns.hasAlias(name))
+            aliases.push_back(name);
 }
 
 }
@@ -1566,7 +1578,7 @@ bool isRestrictedForRowPolicySubquery(const Context & context)
         Field min_value;
         Field max_value;
         VectorWithMemoryTracking<Field> disallowed_values;
-        SettingConstraintWritability writability;
+        SettingConstraintWritability writability = SettingConstraintWritability::WRITABLE;
         /// With the default settings, so that `readonly` does not hide the constraint.
         constraints_and_profiles->constraints.get(default_settings, name, min_value, max_value, disallowed_values, writability);
         return writability == SettingConstraintWritability::CONST && settings.get(name) == default_settings.get(name);

@@ -8,6 +8,7 @@
 
 DROP TABLE IF EXISTS rp_alias;
 DROP TABLE IF EXISTS rp_alias_qualified;
+DROP TABLE IF EXISTS rp_alias_quoted;
 DROP TABLE IF EXISTS rp_denied;
 DROP TABLE IF EXISTS rp_denied2;
 DROP TABLE IF EXISTS rp_allowed;
@@ -104,6 +105,7 @@ CREATE TABLE rp_transfer AS rp_plain;
 CREATE TABLE rp_hint AS rp_plain;
 CREATE TABLE rp_alias (id UInt64, payload String, hidden UInt8 ALIAS id IN rp_denied) ENGINE = Memory;
 CREATE TABLE rp_alias_qualified AS rp_alias;
+CREATE TABLE rp_alias_quoted (id UInt64, payload String, a Tuple(v UInt8) ALIAS tuple(id IN rp_denied)) ENGINE = Memory;
 INSERT INTO rp_set SELECT * FROM rp_plain;
 INSERT INTO rp_distinct SELECT * FROM rp_plain;
 INSERT INTO rp_group SELECT * FROM rp_plain;
@@ -128,6 +130,7 @@ INSERT INTO rp_transfer SELECT * FROM rp_plain;
 INSERT INTO rp_hint SELECT * FROM rp_plain;
 INSERT INTO rp_alias (id, payload) SELECT * FROM rp_plain;
 INSERT INTO rp_alias_qualified (id, payload) SELECT * FROM rp_plain;
+INSERT INTO rp_alias_quoted (id, payload) SELECT * FROM rp_plain;
 
 CREATE TABLE rp_proj (id UInt64, payload String, PROJECTION by_payload (SELECT id, payload ORDER BY payload)) ENGINE = MergeTree ORDER BY id;
 CREATE TABLE rp_proj_scalar (id UInt64, payload String, PROJECTION by_payload (SELECT id, payload ORDER BY payload)) ENGINE = MergeTree ORDER BY id;
@@ -148,7 +151,7 @@ CREATE VIEW rp_dv_invoker SQL SECURITY INVOKER
 -- Row policies are keyed on {name, database, table}, so DROP TABLE does not remove them.
 DROP ROW POLICY IF EXISTS rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
     rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
-    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified, rp_transfer, rp_hint;
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified, rp_alias_quoted, rp_transfer, rp_hint;
 
 CREATE ROW POLICY rp_p ON rp_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
 CREATE ROW POLICY rp_p ON rp_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
@@ -176,6 +179,7 @@ CREATE ROW POLICY rp_p ON rp_proj_scalar USING NOT has((SELECT groupArray(id) FR
 CREATE ROW POLICY rp_p ON rp_in_table USING id NOT IN rp_denied TO ALL;
 CREATE ROW POLICY rp_p ON rp_alias USING NOT hidden TO ALL;
 CREATE ROW POLICY rp_p ON rp_alias_qualified USING NOT rp_alias_qualified.hidden TO ALL;
+CREATE ROW POLICY rp_p ON rp_alias_quoted USING NOT `a.v` TO ALL;
 CREATE ROW POLICY rp_p ON rp_transfer USING id NOT IN (SELECT id FROM rp_denied_dist WHERE id GLOBAL IN (SELECT id FROM rp_filter)) TO ALL;
 CREATE ROW POLICY rp_p ON rp_hint USING indexHint(id NOT IN (SELECT id FROM rp_denied)) AND id NOT IN (SELECT id FROM rp_denied) TO ALL;
 
@@ -202,6 +206,7 @@ SELECT groupArray(id) FROM (SELECT id FROM rp_proj_scalar ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_in_table ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_alias ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_alias_qualified ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_alias_quoted ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_transfer ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_hint ORDER BY id);
 
@@ -211,6 +216,7 @@ SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_bytes_in_set = 1
 SELECT id FROM rp_in_table ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_alias ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_alias_qualified ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id FROM rp_alias_quoted ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_hint ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 SELECT '-- operators in the subquery';
@@ -306,7 +312,7 @@ SELECT groupArray(id) FROM (SELECT id FROM mergeTreeProjection(currentDatabase()
 
 DROP ROW POLICY rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
     rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
-    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified, rp_transfer, rp_hint;
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar, rp_in_table, rp_alias, rp_alias_qualified, rp_alias_quoted, rp_transfer, rp_hint;
 
 DROP VIEW rp_view_set;
 DROP VIEW rp_view_distinct;
@@ -316,6 +322,7 @@ DROP TABLE rp_merge_set;
 DROP TABLE rp_merge_distinct;
 DROP TABLE rp_alias;
 DROP TABLE rp_alias_qualified;
+DROP TABLE rp_alias_quoted;
 DROP TABLE rp_denied;
 DROP TABLE rp_denied2;
 DROP TABLE rp_allowed;
