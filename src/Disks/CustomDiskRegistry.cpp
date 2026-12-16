@@ -1,6 +1,8 @@
 #include <Disks/CustomDiskRegistry.h>
 
 #include <Disks/IDisk.h>
+#include <Disks/DiskObjectStorage/DiskObjectStorage.h>
+#include <Disks/ReadOnlyDiskWrapper.h>
 #include <Interpreters/FileCache/FileCacheFactory.h>
 #include <Common/Exception.h>
 #include <Common/FailPoint.h>
@@ -176,6 +178,20 @@ CustomDiskRegistry::PendingShutdown CustomDiskRegistry::release(const String & n
         disk_to_shutdown.lingering_node = node_source.extract(node_source.begin());
     }
 
+    /// The disk wrapped by a `cache` layer, see `wasReleased`. `read_only = true` wraps the disk built for the same definition.
+    String wrapped_disk_name;
+    if (disk)
+    {
+        DiskPtr inner = disk;
+        if (dynamic_cast<const ReadOnlyDiskWrapper *>(inner.get()))
+            inner = inner->getDelegateDiskIfExists();
+        if (const auto * object_disk = dynamic_cast<const DiskObjectStorage *>(inner.get()))
+        {
+            if (auto wrapped = object_disk->getWrappedDisk())
+                wrapped_disk_name = wrapped->getName();
+        }
+    }
+
     std::lock_guard lock(mutex);
 
     if (disk && !shutdown_called && !thread)
@@ -184,7 +200,7 @@ CustomDiskRegistry::PendingShutdown CustomDiskRegistry::release(const String & n
     /// If something below throws, the name stays here, which is harmless: `wasReleased` only makes
     /// `SYSTEM WAIT BLOBS CLEANUP` wait for the shutdown of a disk with this name, and there is none.
     if (disk)
-        released_names.insert(name);
+        released_names.insert_or_assign(name, std::move(wrapped_disk_name));
 
     auto pending_name = names_pending_shutdown.insert(name);
     if (disk)
@@ -224,10 +240,14 @@ void CustomDiskRegistry::rememberBuiltDefinition(UInt128 settings_hash)
     built_definitions.insert(settings_hash);
 }
 
-bool CustomDiskRegistry::wasReleased(const String & name) const
+bool CustomDiskRegistry::wasReleased(const String & name, String & wrapped_disk_name) const
 {
     std::lock_guard lock(mutex);
-    return released_names.contains(name);
+    auto it = released_names.find(name);
+    if (it == released_names.end())
+        return false;
+    wrapped_disk_name = it->second;
+    return true;
 }
 
 bool CustomDiskRegistry::isBuiltDefinition(UInt128 settings_hash) const
@@ -312,11 +332,21 @@ std::optional<DiskPtr> CustomDiskRegistry::tryTakeReleasedDisk(
     /// Created before the disk is taken: if it cannot be, the disk stays a lingering one, which is still tracked.
     registration = getOrCreateLocked(name, nested);
 
-    DiskPtr disk = std::move(it->second);
-    lingering_disks.erase(it);
+    /// The disk stays lingering and retiring until `finishTakingReleasedDisk`, i.e. until it is in the selector: if it cannot
+    /// be added there, it is still tracked, and the registration above, destroyed by the caller, releases nothing but the name.
+    /// It is not shut down meanwhile, because the returned pointer references it.
+    return it->second;
+}
+
+void CustomDiskRegistry::finishTakingReleasedDisk(const String & name, const DiskPtr & disk)
+{
+    std::lock_guard lock(mutex);
+
+    auto it = lingering_disks.find(name);
+    if (it != lingering_disks.end() && it->second == disk)
+        lingering_disks.erase(it);
     std::erase_if(retiring_disks, [&](const auto & retiring_disk) { return retiring_disk.second.lock() == disk; });
     LOG_DEBUG(log, "Custom disk {} is used again before it was shut down", backQuote(name));
-    return disk;
 }
 
 std::vector<std::pair<String, DiskPtr>> CustomDiskRegistry::getRetiringDisks()

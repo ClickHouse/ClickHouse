@@ -9065,6 +9065,7 @@ std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::getOrCreateCustomDisk(
 
             /// The old disk is not shut down yet because something still references it: use it again.
             disk = std::move(*released_disk);
+            const bool reused_released_disk = disk != nullptr;
             if (!disk)
             {
                 /// `addToDiskMap` rejects a writable disk that stores data in the same place as another disk of the
@@ -9104,6 +9105,10 @@ std::pair<DiskPtr, CustomDiskRegistrationPtr> Context::getOrCreateCustomDisk(
             }
             chassert(disk->isCustomDisk());
             const_cast<DiskSelector *>(disk_selector.get())->addToDiskMap(name, disk);
+            /// The registry keeps tracking a reused disk until it is in the selector: if it cannot be added there,
+            /// `new_registration` is destroyed and the disk stays a released one, to be shut down or used again later.
+            if (reused_released_disk)
+                shared->custom_disk_registry.finishTakingReleasedDisk(name, disk);
             return {disk, std::move(new_registration)};
         }
 
@@ -9205,22 +9210,41 @@ CustomDiskRegistrationPtr Context::getCustomDiskRegistrationOfStoragePolicy(cons
 
 DiskPtr Context::getDiskOrWaitForReleasedCustomDisk(const String & name) const
 {
+    String disk_name = name;
+    bool is_wrapped_disk = false;
+    while (true)
     {
-        std::lock_guard lock(shared->storage_policies_mutex);
-        /// A disk found here is not shut down while it is referenced, see `CustomDiskRegistry::scheduleShutdown`.
-        if (auto disk = getDiskSelector(lock)->tryGet(name))
-            return disk;
+        {
+            std::lock_guard lock(shared->storage_policies_mutex);
+            /// A disk found here is not shut down while it is referenced, see `CustomDiskRegistry::scheduleShutdown`.
+            if (auto disk = getDiskSelector(lock)->tryGet(disk_name))
+                return disk;
+        }
+
+        String wrapped_disk_name;
+        if (!shared->custom_disk_registry.wasReleased(disk_name, wrapped_disk_name))
+        {
+            /// The disk wrapped by a released `cache` layer is neither registered nor released, e.g. it was removed
+            /// from the configuration: nothing is left to wait for.
+            if (is_wrapped_disk)
+                return nullptr;
+            throw Exception(ErrorCodes::UNKNOWN_DISK, "Unknown disk {}", disk_name);
+        }
+
+        if (!shared->custom_disk_registry.waitForShutdown(disk_name, /* settings_hash = */ 0))
+            throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
+                "The custom disk '{}' is not used by any table or database anymore, but it is still referenced and not shut down, "
+                "so its blobs pending removal are not removed yet", disk_name);
+
+        /// The shutdown of a `cache` layer drains only the queue of its cache entries. The blobs removed through it are queued in
+        /// the metadata of the wrapped disk, so wait for that disk as well: for its cleanup if it is still registered (as the
+        /// cleanup of a registered `cache` layer does, see `BlobKillerThread::triggerAndWait`), or for its shutdown if it was
+        /// released too.
+        if (wrapped_disk_name.empty())
+            return nullptr;
+        disk_name = std::move(wrapped_disk_name);
+        is_wrapped_disk = true;
     }
-
-    if (!shared->custom_disk_registry.wasReleased(name))
-        throw Exception(ErrorCodes::UNKNOWN_DISK, "Unknown disk {}", name);
-
-    if (!shared->custom_disk_registry.waitForShutdown(name, /* settings_hash = */ 0))
-        throw Exception(ErrorCodes::TIMEOUT_EXCEEDED,
-            "The custom disk '{}' is not used by any table or database anymore, but it is still referenced and not shut down, "
-            "so its blobs pending removal are not removed yet", name);
-
-    return nullptr;
 }
 
 void Context::releaseCustomDisk(const String & name) const

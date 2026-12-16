@@ -90,9 +90,12 @@ public:
     /// used again instead of creating a new disk with the same name. nullptr if there is none.
     /// std::nullopt if the disk `name` is being shut down, and `waitForShutdown` has to be called first.
     /// A returned disk gets `registration`, as from `getOrCreate`, at the same time: a disk taken from here
-    /// without a registration would not be tracked by anything.
+    /// without a registration would not be tracked by anything. The disk stays tracked as a released one until
+    /// `finishTakingReleasedDisk`, which has to be called once it is in the selector.
     std::optional<DiskPtr> tryTakeReleasedDisk(
         const String & name, CustomDiskRegistrations & nested, CustomDiskRegistrationPtr & registration);
+    /// Stops tracking the disk returned by `tryTakeReleasedDisk` as a released one. Does not throw.
+    void finishTakingReleasedDisk(const String & name, const DiskPtr & disk);
 
     /// The released disks that are not shut down yet: scheduled for shutdown, being shut down, or still referenced
     /// by something else. They may still write to their storage, so a new disk must not use the same storage
@@ -114,7 +117,9 @@ public:
 
     /// Whether a disk named `name` has been released by this server. The name stays known after the disk is shut down, so
     /// that `SYSTEM WAIT BLOBS CLEANUP` can tell such a disk from an unknown one, see `Context::getDiskOrWaitForReleasedCustomDisk`.
-    bool wasReleased(const String & name) const;
+    /// If it was a `cache` layer, `wrapped_disk_name` is set to the name of the disk it wrapped: the shutdown of a `cache` layer
+    /// drains only its own queue, while the blobs removed through it are queued in the metadata of the wrapped disk.
+    bool wasReleased(const String & name, String & wrapped_disk_name) const;
 
     /// Waits for the scheduled shutdowns and shuts down the disks still waiting for their references to
     /// go away. The disks released after that are shut down in place.
@@ -151,8 +156,8 @@ private:
     std::map<String, DiskPtr> lingering_disks TSA_GUARDED_BY(mutex);
     std::set<UInt128> definitions_loaded_from_existing_metadata TSA_GUARDED_BY(mutex);
     std::set<UInt128> built_definitions TSA_GUARDED_BY(mutex);
-    /// The names of the disks passed to `release`, see `wasReleased`.
-    std::set<String> released_names TSA_GUARDED_BY(mutex);
+    /// The names of the disks passed to `release`, with the names of the disks they wrapped, see `wasReleased`.
+    std::map<String, String> released_names TSA_GUARDED_BY(mutex);
     /// The disks passed to `release`, see `getRetiringDisks`. A disk is destroyed only after it is shut
     /// down, so it is retiring while its pointer has not expired.
     std::multimap<String, std::weak_ptr<IDisk>> retiring_disks TSA_GUARDED_BY(mutex);

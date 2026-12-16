@@ -2213,7 +2213,9 @@ public:
     CustomDiskRegistrationPtr getCustomDiskRegistrationOfStoragePolicy(const String & policy_name) const;
     /// The disk `name`, for `SYSTEM WAIT BLOBS CLEANUP`. If there is no such disk, but a custom disk with this name has been
     /// released (the last table or database using it is gone), waits until it is shut down, which drains its queue of blobs
-    /// to remove (`BlobKillerThread::shutdown`), and returns nullptr. Throws `UNKNOWN_DISK` if there is no such disk otherwise.
+    /// to remove (`BlobKillerThread::shutdown`), and returns nullptr. For a released `cache` layer, continues with the disk it
+    /// wrapped: returns it if it is registered, so that its cleanup is waited for, or waits for its shutdown if it was released.
+    /// Throws `UNKNOWN_DISK` if there is no such disk otherwise.
     DiskPtr getDiskOrWaitForReleasedCustomDisk(const String & name) const;
     /// Unregisters a custom disk. Called by ~CustomDiskRegistration, do not call directly.
     void releaseCustomDisk(const String & name) const;
