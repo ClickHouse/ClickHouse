@@ -266,6 +266,7 @@ void AlterConversions::addMutationCommand(const MutationCommand & command, const
         ++number_of_alter_mutations;
         version_of_alter_mutation = command.mutation_version;
         addUpdatedColumns(command, all_updated_columns);
+        addUpdatedColumns(command, columns_modified_by_alter_mutations);
     }
     else if (command.type == UPDATE || command.type == DELETE)
     {

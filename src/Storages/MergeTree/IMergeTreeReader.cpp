@@ -459,8 +459,15 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
             for (const auto & column : additional_columns)
                 if (column.column && !unconverted_names.contains(column.name))
                     parents.insert(column);
+            Names missing_inputs;
+            for (const auto & name : dag->getRequiredColumnsNames())
+            {
+                const auto * column = additional_columns.findByName(name);
+                if (!column || !column->column)
+                    missing_inputs.push_back(name);
+            }
             auto extracting_subcolumns_dag
-                = createSubcolumnsExtractionActions(parents, dag->getRequiredColumnsNames(), context_copy, &combined_columns);
+                = createSubcolumnsExtractionActions(parents, missing_inputs, context_copy, &combined_columns);
             dag = ActionsDAG::merge(std::move(extracting_subcolumns_dag), std::move(*dag));
             dag->addMaterializingOutputActions(/*materialize_sparse=*/ false);
             auto actions = std::make_shared<ExpressionActions>(

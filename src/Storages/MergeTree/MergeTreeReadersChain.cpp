@@ -823,19 +823,13 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
         if (has_missing_key_columns)
         {
             /// Runs from `readPatches`, before `executeActionsBeforePrewhere` converts the read columns. The columns it skips
-            /// stay unconverted here, and so do the columns a patch is applied to before conversions.
+            /// stay unconverted here. A patch written before a pending ALTER stores a key computed without its conversions,
+            /// so then the columns pending ALTERs change stay unconverted too.
             auto & first_reader = range_readers.front();
             const auto * first_step = first_reader.getPrewhereInfo();
-
-            NameSet patched_before_conversions;
-            for (const auto & columns_for_patch : getColumnsForPatches(result_header, read_result.columns))
-            {
-                for (const auto & column_for_patch : columns_for_patch)
-                {
-                    if (column_for_patch.order == ColumnForPatch::Order::BeforeConversions)
-                        patched_before_conversions.insert(column_for_patch.column_name);
-                }
-            }
+            const auto alter_conversions = first_reader.getReader()->data_part_info_for_read->getAlterConversions();
+            bool has_patch_before_alter = std::ranges::any_of(
+                patch_readers, [](const auto & patch_reader) { return !patch_reader->getPatchPart().perform_alter_conversions; });
 
             auto columns_with_defaults = read_result.columns;
             Columns saved(columns_with_defaults.size());
@@ -847,7 +841,9 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
                 bool skipped_by_step = first_step && !first_step->perform_alter_conversions
                     && first_step->columns_overwritten_by_chain.contains(name_in_storage)
                     && !columns_consumed_by_chain_actions.contains(name_in_storage);
-                if (skipped_by_step || patched_before_conversions.contains(result_header.getByPosition(column_pos).name))
+                bool changed_after_patch = has_patch_before_alter
+                    && (!alter_conversions || alter_conversions->getColumnsModifiedByAlterMutations().contains(name_in_storage));
+                if (skipped_by_step || changed_after_patch)
                 {
                     unconverted_columns.insert(name_in_storage);
                     saved[column_pos] = columns_with_defaults[column_pos];

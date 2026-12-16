@@ -13,6 +13,7 @@ DROP TABLE IF EXISTS t_on_fly_rename;
 DROP TABLE IF EXISTS t_patch_key;
 DROP TABLE IF EXISTS t_patch_key_alter;
 DROP TABLE IF EXISTS t_patch_key_on_fly;
+DROP TABLE IF EXISTS t_shadow_on_fly;
 
 -- A Tuple element added by a MODIFY COLUMN whose mutation has not run yet.
 CREATE TABLE t_pending_compact (a UInt64, tp Tuple(p UInt64)) ENGINE = MergeTree ORDER BY a SETTINGS min_bytes_for_wide_part = 10000000000;
@@ -135,6 +136,9 @@ UPDATE t_patch_key_alter SET v = '100' WHERE id = 1 SETTINGS enable_lightweight_
 ALTER TABLE t_patch_key_alter MODIFY COLUMN v UInt64 SETTINGS mutations_sync = 0, alter_sync = 0;
 SELECT count() > 0 FROM system.mutations WHERE database = currentDatabase() AND table = 't_patch_key_alter' AND NOT is_done;
 SELECT id, e, v FROM t_patch_key_alter ORDER BY id SETTINGS apply_patch_parts = 1;
+-- A second patch, of `tp`, written after the pending ALTER.
+UPDATE t_patch_key_alter SET tp = tuple(4, 9) WHERE id = 1 SETTINGS enable_lightweight_update = 1;
+SELECT id, tp, v FROM t_patch_key_alter ORDER BY id SETTINGS apply_patch_parts = 1;
 
 -- The same with a pending on-fly UPDATE of another column before the ALTER.
 CREATE TABLE t_patch_key_on_fly (id UInt64, tp Tuple(p UInt64), v String, y UInt8) ENGINE = MergeTree ORDER BY id
@@ -150,6 +154,15 @@ UPDATE t_patch_key_on_fly SET v = 'bar' WHERE id = 1 SETTINGS enable_lightweight
 SELECT count() FROM system.parts WHERE database = currentDatabase() AND table = 't_patch_key_on_fly' AND active AND name LIKE 'patch-%';
 SELECT id, e, v FROM t_patch_key_on_fly ORDER BY id SETTINGS apply_patch_parts = 1, apply_mutations_on_fly = 1;
 
+-- A column named `a.x` that a pending on-fly UPDATE overwrites (with its own value), next to a `JSON` column `a` with the path `x`.
+CREATE TABLE t_shadow_on_fly (id UInt8, `a.x` UInt8, a JSON(x UInt8), y UInt8) ENGINE = MergeTree ORDER BY id;
+INSERT INTO t_shadow_on_fly VALUES (1, 5, '{"x":7}', 0);
+SYSTEM STOP MERGES t_shadow_on_fly;
+ALTER TABLE t_shadow_on_fly UPDATE `a.x` = 5 WHERE 1 SETTINGS mutations_sync = 0;
+ALTER TABLE t_shadow_on_fly MODIFY COLUMN y Nullable(UInt8) SETTINGS mutations_sync = 0, alter_sync = 0;
+ALTER TABLE t_shadow_on_fly ADD COLUMN d UInt8 DEFAULT `a.x` + 10;
+SELECT id, `a.x`, d FROM t_shadow_on_fly SETTINGS apply_mutations_on_fly = 1;
+
 DROP TABLE t_pending_compact;
 DROP TABLE t_pending_wide;
 DROP TABLE t_metadata_only;
@@ -161,6 +174,7 @@ DROP TABLE t_on_fly_rename;
 DROP TABLE t_patch_key;
 DROP TABLE t_patch_key_alter;
 DROP TABLE t_patch_key_on_fly;
+DROP TABLE t_shadow_on_fly;
 
 -- A part whose `a.x` lacks `y`, next to a `JSON` column `a` with the typed path `x.y` (the full `ATTACH` emulates an older version).
 SET allow_deprecated_database_ordinary = 1;
