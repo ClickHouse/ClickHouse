@@ -1970,11 +1970,13 @@ void TCPHandler::processOrdinaryQuery(QueryState & state)
                 state.query_context->setSetting(name, *value);
         }
 
-        /// The result of a streaming query is shown as soon as it arrives, as the client does in `initOutputFormat`.
+        /// The result of a streaming query is shown as soon as it arrives, and all of it, as the client does in `initOutputFormat`:
+        /// a `Pretty` format would drop every row after `output_format_pretty_max_rows`, even an explicit one.
         if (state.parsed_query && hasStreamingTableExpression(*state.parsed_query))
         {
             state.query_context->setSetting("output_format_pretty_squash_consecutive_ms", Field(0));
             state.query_context->setSetting("output_format_pretty_squash_max_wait_ms", Field(0));
+            state.query_context->setSetting("output_format_pretty_max_rows", Field(std::numeric_limits<UInt64>::max()));
         }
 
         /// The result is encoded in the same format as with the HTTP interface. Nothing is written with `discard_query_data`.
