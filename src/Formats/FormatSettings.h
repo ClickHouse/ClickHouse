@@ -315,6 +315,8 @@ struct FormatSettings : FormatSettingsEnums
     bool allow_special_bool_values_inside_variant = false;
     /// If not null, the non-throwing readers of an integer into `Time` and `Time64` set it to true when they saturate an out-of-range value.
     bool * time_overflow_saturated = nullptr;
+    /// If true, a Variant tries its variants in the fallback order of SerializationVariant.
+    bool variant_text_fallback_order = false;
 
     using CSV = CSVFormatSettings;
     CSV csv{};

@@ -110,7 +110,7 @@ SerializationVariant::SerializationVariant(
     , variant_serializations(variant_serializations_)
     , variant_names(variant_names_)
     , deserialize_text_order(getVariantsDeserializeTextOrder(variant_types_))
-    , deserialize_text_fallback_positions(getVariantsDeserializeTextFallbackPositions(variant_types_, deserialize_text_order))
+    , deserialize_text_fallback_order(getVariantsDeserializeTextFallbackOrder(variant_types_))
     , variant_name(variant_name_)
 {
 }
@@ -1135,18 +1135,9 @@ VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTex
     return getVariantsOrderByPriority(variant_types, getTypesTextDeserializePriorityMap());
 }
 
-VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextFallbackPositions(const DataTypes & variant_types, const VectorWithMemoryTracking<size_t> & order)
+VectorWithMemoryTracking<size_t> SerializationVariant::getVariantsDeserializeTextFallbackOrder(const DataTypes & variant_types)
 {
-    auto fallback_order = getVariantsOrderByPriority(variant_types, getTypesTextDeserializeFallbackPriorityMap());
-    VectorWithMemoryTracking<size_t> position_by_discr(variant_types.size());
-    for (size_t i = 0; i != fallback_order.size(); ++i)
-        position_by_discr[fallback_order[i]] = i;
-
-    VectorWithMemoryTracking<size_t> positions;
-    positions.reserve(order.size());
-    for (size_t global_discr : order)
-        positions.push_back(position_by_discr[global_discr]);
-    return positions;
+    return getVariantsOrderByPriority(variant_types, getTypesTextDeserializeFallbackPriorityMap());
 }
 
 
@@ -1160,55 +1151,58 @@ bool SerializationVariant::tryDeserializeVariantFromField(
     FormatSettings modified_settings = settings;
     modified_settings.allow_special_bool_values = settings.allow_special_bool_values_inside_variant;
     bool time_overflow_saturated = false;
-    modified_settings.time_overflow_saturated = &time_overflow_saturated;
-    auto insert_discriminator = [&](size_t global_discr, size_t offset)
+    size_t prev_size = 0;
+
+    /// Reads the field into the first variant of the order that takes it, without inserting its discriminator.
+    auto read_first_variant = [&](const VectorWithMemoryTracking<size_t> & order) -> std::optional<size_t>
     {
-        column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global_discr)));
-        column_variant.getOffsets().push_back(offset);
+        for (size_t global_discr : order)
+        {
+            time_overflow_saturated = false;
+            ReadBufferFromString variant_buf(field);
+            auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
+            prev_size = variant_column.size();
+            if (try_deserialize_nested(variant_column, variant_serializations[global_discr], variant_buf, modified_settings) && variant_buf.eof())
+                return global_discr;
+            if (variant_column.size() > prev_size)
+            {
+                variant_column.popBack(variant_column.size() - prev_size);
+            }
+        }
+        return std::nullopt;
     };
 
-    /// Once a variant takes the value only by saturating an out-of-range `Time` or `Time64` value,
-    /// the variant first in the fallback order is chosen, and the caller is told so that an enclosing
-    /// Variant chooses by its fallback order as well.
-    std::optional<size_t> chosen;
-    size_t chosen_offset = 0;
-    for (size_t i = 0; i != deserialize_text_order.size(); ++i)
+    auto insert_discriminator = [&](size_t global_discr)
     {
-        if (chosen && deserialize_text_fallback_positions[i] > deserialize_text_fallback_positions[*chosen])
-            continue;
-        size_t global_discr = deserialize_text_order[i];
-        time_overflow_saturated = false;
-        ReadBufferFromString variant_buf(field);
-        auto & variant_column = column_variant.getVariantByGlobalDiscriminator(global_discr);
-        size_t prev_size = variant_column.size();
-        if (try_deserialize_nested(variant_column, variant_serializations[global_discr], variant_buf, modified_settings) && variant_buf.eof())
+        column_variant.getLocalDiscriminators().push_back(column_variant.localDiscriminatorByGlobal(static_cast<ColumnVariant::Discriminator>(global_discr)));
+        column_variant.getOffsets().push_back(prev_size);
+        return true;
+    };
+
+    if (!settings.variant_text_fallback_order)
+    {
+        modified_settings.time_overflow_saturated = &time_overflow_saturated;
+        auto global_discr = read_first_variant(deserialize_text_order);
+        if (!global_discr)
+            return false;
+
+        /// A value taken only by saturating an out-of-range `Time` or `Time64` value is read again with the
+        /// fallback order in this Variant and in the nested ones, by the enclosing Variant if there is one.
+        if (!time_overflow_saturated || settings.time_overflow_saturated)
         {
-            if (!chosen && !time_overflow_saturated)
-            {
-                insert_discriminator(global_discr, prev_size);
-                return true;
-            }
-            if (chosen)
-            {
-                auto & chosen_column = column_variant.getVariantByGlobalDiscriminator(deserialize_text_order[*chosen]);
-                chosen_column.popBack(chosen_column.size() - chosen_offset);
-            }
-            chosen = i;
-            chosen_offset = prev_size;
-            continue;
+            if (time_overflow_saturated)
+                *settings.time_overflow_saturated = true;
+            return insert_discriminator(*global_discr);
         }
-        if (variant_column.size() > prev_size)
-        {
-            variant_column.popBack(variant_column.size() - prev_size);
-        }
+
+        auto & variant_column = column_variant.getVariantByGlobalDiscriminator(*global_discr);
+        variant_column.popBack(variant_column.size() - prev_size);
     }
 
-    if (!chosen)
-        return false;
-    insert_discriminator(deserialize_text_order[*chosen], chosen_offset);
-    if (settings.time_overflow_saturated)
-        *settings.time_overflow_saturated = true;
-    return true;
+    modified_settings.time_overflow_saturated = nullptr;
+    modified_settings.variant_text_fallback_order = true;
+    auto global_discr = read_first_variant(deserialize_text_fallback_order);
+    return global_discr && insert_discriminator(*global_discr);
 }
 
 bool SerializationVariant::tryDeserializeImpl(
@@ -1571,7 +1565,7 @@ size_t SerializationVariant::allocatedBytes() const
         bytes += name.capacity();
     bytes += variant_types.capacity() * sizeof(DataTypePtr);
     bytes += deserialize_text_order.capacity() * sizeof(size_t);
-    bytes += deserialize_text_fallback_positions.capacity() * sizeof(size_t);
+    bytes += deserialize_text_fallback_order.capacity() * sizeof(size_t);
     bytes += variant_name.capacity();
     return bytes;
 }

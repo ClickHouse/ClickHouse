@@ -84,6 +84,10 @@ Out of range
 999:59:59	Time
 [\'00:00:42\']	Array(Variant(String, Time))
 [\'2023-11-14 22:13:20\']	Array(DateTime)
+(\'999:59:59\',257,\'00:00:42\')	Tuple(Time, UInt64, Time)
+(3600000,\'257\',\'42\')	Tuple(Int128, Variant(BFloat16, String), String)
+(\'999:59:59\',\'257\')	Tuple(Time, Variant(BFloat16, String))
+(\'999:59:59\',256)	Tuple(Time, Variant(BFloat16, String))
 [[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[[\'999:59:59\']]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]]
 1700000000	String
 -999:59:59	Time

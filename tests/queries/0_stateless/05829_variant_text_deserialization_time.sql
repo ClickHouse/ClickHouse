@@ -66,6 +66,8 @@ SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Tuple(Tim
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Tuple(Time, UInt64, Time), Tuple(IntervalDay, Float64, Float32), Tuple(String, String, String))', '{"v":[3600000,9007199254740993,42]}\n{"v":[3599999,9007199254740993,42]}') ORDER BY 1;
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(IntervalDay, Time)', '{"v":3600000}\n{"v":3599999}') ORDER BY 1;
 SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Array(Variant(Time, String)), Array(DateTime))', '{"v":[1700000000]}\n{"v":[42]}') ORDER BY 1;
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Tuple(Time, UInt64, Time), Tuple(Int128, Variant(BFloat16, String), String))', '{"v":[3600000,257,42]}\n{"v":[3599999,257,42]}') ORDER BY 1;
+SELECT toString(v), variantType(v) FROM format(JSONEachRow, 'v Variant(Tuple(Time, Variant(BFloat16, String)), Tuple(UUID, UUID))', '{"v":[3600000,257]}\n{"v":[3599999,257]}') ORDER BY 1;
 -- The parsing work must not double with each nested Variant.
 SELECT toString(v) FROM format(JSONEachRow, concat('v ', repeat('Variant(Array(', 40), 'Time', repeat('))', 40)), concat('{"v":', repeat('[', 40), '1700000000', repeat(']', 40), '}'));
 SELECT toString(v), variantType(v) FROM format(TSV, 'v Variant(String, Time)', '1700000000');
