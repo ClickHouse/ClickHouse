@@ -10,6 +10,7 @@ DROP TABLE IF EXISTS t_negate_i128;
 DROP TABLE IF EXISTS t_negate_desc;
 DROP TABLE IF EXISTS t_negate_ab;
 DROP TABLE IF EXISTS t_negate_proj;
+DROP TABLE IF EXISTS t_negate_part;
 
 CREATE TABLE t_negate_i64 (x Int64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_negate_i64 VALUES (1), (2), (3), (9223372036854775807);
@@ -78,6 +79,14 @@ SELECT 'equal keys at both ends';
 -- `intDiv(-x, 3)` maps the minimum and the maximum to the same key, at the two ends of the sorting key.
 SELECT intDiv(-x, 3) AS k, count() FROM t_negate_i64 GROUP BY k ORDER BY k SETTINGS optimize_aggregation_in_order = 1;
 
+SELECT 'minimum in an excluded partition';
+CREATE TABLE t_negate_part (k UInt8, x Int64) ENGINE = MergeTree PARTITION BY k ORDER BY x;
+INSERT INTO t_negate_part VALUES (1, 5), (1, 6), (2, -9223372036854775808), (2, 7);
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_part WHERE k = 1 ORDER BY -x SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%Read type: InReverseOrder%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_part WHERE k = 2 ORDER BY -x SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0) WHERE explain ILIKE '%Read type: In%Order%';
+SELECT x FROM t_negate_part WHERE k = 1 ORDER BY -x SETTINGS optimize_read_in_order = 1;
+SELECT x FROM t_negate_part WHERE k = 2 ORDER BY -x SETTINGS optimize_read_in_order = 1;
+
 DROP TABLE t_negate_i64;
 DROP TABLE t_negate_i32;
 DROP TABLE t_negate_d64;
@@ -86,3 +95,4 @@ DROP TABLE t_negate_i128;
 DROP TABLE t_negate_desc;
 DROP TABLE t_negate_ab;
 DROP TABLE t_negate_proj;
+DROP TABLE t_negate_part;

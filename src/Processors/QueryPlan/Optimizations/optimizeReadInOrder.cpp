@@ -692,7 +692,7 @@ bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position
         return requires_check;
     const size_t size
         = removeLowCardinalityAndNullable(reading->getStorageMetadata()->getSortingKey().data_types.at(0))->getSizeOfValueInMemory();
-    return size > sizeof(Int64) || std::ranges::any_of(reading->getParts(), [&](const RangesInDataPart & part)
+    return size > sizeof(Int64) || std::ranges::any_of(reading->getOrCreateAnalyzedResult()->parts_with_ranges, [&](const auto & part)
     {
         const auto index = part.data_part->getIndex();
         return index->empty() || index->front()->empty() || index->front()->isNullAt(0)
