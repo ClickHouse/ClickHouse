@@ -1047,6 +1047,16 @@ def test_timeseries_columns_have_uuids(started_cluster):
     before = table_column_uuids(node_1, "uuid_timeseries")
     assert before
     assert all(uuid != "00000000-0000-0000-0000-000000000000" for uuid in before.values())
+    outer_uuid = node_1.query(
+        "SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries'"
+    ).strip()
+    inner_before = node_1.query(
+        f"SELECT table, name, uuid FROM system.columns WHERE database = currentDatabase() "
+        f"AND table LIKE '%{outer_uuid}' ORDER BY table, name"
+    ).strip()
+    assert inner_before
+    for row in inner_before.splitlines():
+        assert row.split("\t")[2] != "00000000-0000-0000-0000-000000000000"
 
     node_1.query("DETACH TABLE uuid_timeseries")
     node_1.query("ATTACH TABLE uuid_timeseries", settings={"enable_time_series_table": 1})
@@ -1056,6 +1066,11 @@ def test_timeseries_columns_have_uuids(started_cluster):
     node_1.restart_clickhouse()
     after_restart = table_column_uuids(node_1, "uuid_timeseries")
     assert after_restart == before
+    inner_after = node_1.query(
+        f"SELECT table, name, uuid FROM system.columns WHERE database = currentDatabase() "
+        f"AND table LIKE '%{outer_uuid}' ORDER BY table, name"
+    ).strip()
+    assert inner_after == inner_before
 
     # Explicit inner-column identities must not leak through rendered definitions.
     node_1.query("DROP TABLE IF EXISTS uuid_timeseries_inner_show")
@@ -1065,6 +1080,13 @@ def test_timeseries_columns_have_uuids(started_cluster):
         settings={"enable_time_series_table": 1},
     )
     assert "COLUMN_UUID" not in node_1.query("SHOW CREATE TABLE uuid_timeseries_inner_show")
+    explicit_inner_uuid = node_1.query(
+        "SELECT uuid FROM system.columns WHERE database = currentDatabase() "
+        "AND table LIKE '.inner_id.tags.%' AND table LIKE '%' || "
+        "(SELECT uuid FROM system.tables WHERE database = currentDatabase() AND table = 'uuid_timeseries_inner_show') "
+        "AND name = 'id'"
+    ).strip()
+    assert explicit_inner_uuid == "88888888-8888-8888-8888-888888888888"
     create_query = node_1.query(
         "SELECT create_table_query FROM system.tables "
         "WHERE database = currentDatabase() AND table = 'uuid_timeseries_inner_show'"
