@@ -1,4 +1,5 @@
--- Tags: long
+-- Tags: long, no-msan
+-- no-msan: its 1296 joins take more than 600 s under MSan, mostly to analyze and plan each join.
 -- Hash joins must agree across key types, layouts and AMAC modes, and match counts computed without a join.
 -- Check block boundaries, zero keys and runs of rows skipped by `NULL` keys or false `ON` conditions.
 
