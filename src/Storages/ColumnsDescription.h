@@ -394,8 +394,7 @@ void getDefaultExpressionInfoInto(const ASTColumnDeclaration & col_decl, const D
 /// arrayJoin function.
 /// insert_time_default_columns lists the DEFAULT/MATERIALIZED columns whose stored value is computed
 /// from the expression; their expressions must not reference virtual columns.
-/// With `reject_always_failing_defaults`, also reject the defaults that fail every time they are computed. Pass it only
-/// for a definition the user writes now; `allow_default_expressions_that_always_fail` turns it off.
+/// With `reject_always_failing_defaults`, also reject the defaults that fail every time they are computed; only for new user definitions.
 void validateColumnsDefaults(ASTPtr default_expr_list, const NamesAndTypesList & all_columns, ContextPtr context, const NameSet & insert_time_default_columns = {});
 Block validateColumnsDefaultsAndGetSampleBlock(
     ASTPtr default_expr_list,

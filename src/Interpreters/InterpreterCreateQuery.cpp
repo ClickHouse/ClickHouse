@@ -1425,7 +1425,6 @@ InterpreterCreateQuery::TableProperties InterpreterCreateQuery::getTableProperti
             /// An ordinary view and an external-target (`TO`) materialized view never evaluate their own
             /// column defaults over an insert block (a `TO` MV forwards inserts to the target using the
             /// target metadata), so a default over a virtual column is inert there and must not be rejected.
-            /// For the same reason, a default there that always fails is never computed, so it is not rejected either.
             const bool check_defaults_over_virtual_columns
                 = !(create.is_ordinary_view || create.is_materialized_view_with_external_target());
             properties.columns = getColumnsDescription(

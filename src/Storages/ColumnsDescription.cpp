@@ -1669,7 +1669,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(
         table_column_names,
         insert_time_default_columns);
 
-    /// The check below needs the actions, which are built only for the sample block.
     chassert(get_sample_block || !reject_always_failing_defaults);
     if (!get_sample_block)
         return {};
@@ -1701,10 +1700,9 @@ std::optional<Block> validateDefaultsWithAnalyzer(
         if (action.type == ActionsDAG::ActionType::ARRAY_JOIN)
             throw Exception(ErrorCodes::THERE_IS_NO_DEFAULT_VALUE, "Unsupported default value that requires ARRAY JOIN action");
 
-    /// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it. Executing the
-    /// expressions on empty columns finds such failures, but not the ones that depend on values. A function that may act on
-    /// its environment or is not deterministic is not executed: its arguments are, and a placeholder stands for it. A query
-    /// computes its header the same way, so a default rejected here fails every query that computes it.
+    /// Analysis only derives types, so a default that always fails, such as an impossible cast, passes it; running it on
+    /// empty columns finds that. An unsafe function is not run: its arguments are, and a placeholder stands for it. Query
+    /// headers are computed the same way, so a default rejected here fails every query that computes it.
     if (reject_always_failing_defaults && !context->getSettingsRef()[Setting::allow_default_expressions_that_always_fail])
     {
         auto is_lambda
@@ -1731,8 +1729,7 @@ std::optional<Block> validateDefaultsWithAnalyzer(
             if (node.type == ActionsDAG::ActionType::INPUT)
                 node_to_column[&node] = {node.result_type->createColumn(), node.result_type, node.result_name};
 
-        /// Children first, so that a failure names the innermost default containing it. The outputs are keyed by the node under
-        /// their aliases, because another default reaches that node, not the alias.
+        /// Children first, so a failure names the innermost default; keyed by the node under the aliases, which other defaults reach.
         UnorderedMapWithMemoryTracking<const ActionsDAG::Node *, VectorWithMemoryTracking<size_t>> outputs_of_node;
         for (size_t i = 0; i != outputs.size(); ++i)
             outputs_of_node[skipAliases(outputs[i])].push_back(i);
@@ -1749,7 +1746,6 @@ std::optional<Block> validateDefaultsWithAnalyzer(
                 {
                     try
                     {
-                        /// Arguments first, so that a failure under an unsafe function is still found.
                         visitNodesPostOrder(
                             {outputs[i]},
                             [&](const ActionsDAG::Node * node)

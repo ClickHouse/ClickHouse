@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # A table stored with a default that always fails, before the check, keeps working; writing that default anew is rejected.
-# SQL can no longer write such a definition, so the stored metadata is edited.
+# The stored metadata is edited, so that the staging does not depend on the setting under test.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
