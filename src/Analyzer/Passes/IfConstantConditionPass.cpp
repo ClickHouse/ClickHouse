@@ -68,6 +68,8 @@ std::optional<bool> tryGetConstantCondition(const ConstantNode & constant_node)
             return value.safeGet<UInt64>() != 0;
         case Field::Types::Bool:
             return value.safeGet<bool>();
+        case Field::Types::Null:
+            return false;
         default:
             return {};
     }
