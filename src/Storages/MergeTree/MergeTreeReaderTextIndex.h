@@ -8,6 +8,7 @@
 #include <Storages/MergeTree/TextIndexPositionCodec.h>
 #include <Storages/MergeTree/TextIndexBlockedPositionsCodec.h>
 #include <Storages/MergeTree/TextIndexCache.h>
+#include <Storages/MergeTree/TextIndexPhraseSearch.h>
 #include <Interpreters/ExpressionActions.h>
 
 #include <absl/container/flat_hash_map.h>
@@ -18,7 +19,6 @@ namespace DB
 
 class TextIndexAnalyzer;
 class MergeTreeIndexConditionText;
-struct TextIndexPhraseStream;
 
 using PostingsBlocksMap = absl::flat_hash_map<std::string_view, absl::btree_map<size_t, PostingListPtr>>;
 
@@ -132,7 +132,7 @@ private:
 
     /// Fills a phrase virtual column from positional data (.pos), matching only the rows of the window.
     void applyPostingsPhrase(IColumn & column, size_t column_idx, size_t row_offset, size_t num_rows);
-    void initializePositionsStream();
+    void initializePositionsFile();
 
     /// The column's phrase stream, able to match rows from `begin` on.
     TextIndexPhraseStream & getPhraseStream(size_t column_idx, size_t begin);
@@ -165,8 +165,8 @@ private:
     /// A separate stream is created for each token to read postings blocks continuously without additional seeks.
     absl::flat_hash_map<std::string_view, std::unique_ptr<MergeTreeReaderStream>> postings_streams;
 
-    /// Stream for position data (.pos file) used for phrase queries.
-    std::unique_ptr<MergeTreeReaderStream> positions_stream;
+    /// The position data (.pos file), of which a stream is opened for each token of a phrase query. Empty if the part has no positions.
+    std::optional<TextIndexPositionsFile> positions_file;
 
     /// Current row position used when continuing reads across multiple calls.
     size_t current_row = 0;
