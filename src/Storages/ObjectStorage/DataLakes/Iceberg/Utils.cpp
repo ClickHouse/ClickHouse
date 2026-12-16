@@ -534,7 +534,12 @@ bool tryWriteVersionHintFile(
             LockMemoryExceptionInThread lock(VariableContext::Global);
             tryLogCurrentException(
                 getLogger("IcebergWrites"), fmt::format("Cannot read version hint {}", storage_version_hint_path), LogsLevel::warning);
-            return false;
+            if (assert_version_exactly)
+                return false;
+            /// The metadata file written with `If-None-Match: *` is the commit itself, as in the advance failure
+            /// below: reporting a failure would make the caller clean up files the committed snapshot references,
+            /// or commit the same change a second time. The hint stays stale until the next writer advances it.
+            return true;
         }
 
         /// second, let's check exit conditions on the hint's state
@@ -3176,8 +3181,11 @@ std::tuple<ASTPtr, ASTPtr, String> getPartitionAndSortingKeyASTsFromMetadata(con
             if (sort_order->getValue<Int64>(f_order_id) != default_sort_order_id)
                 continue;
 
-            /// `ORDER BY` is omitted entirely if any field cannot be represented. Table `ORDER BY` has no
-            /// `NULLS FIRST/LAST`, and `CREATE TABLE` writes `nulls-first`, so any other null order is unrepresentable.
+            /// `ORDER BY` is omitted entirely if any field cannot be represented. `null-order` does not affect
+            /// representability: table `ORDER BY` has no `NULLS FIRST/LAST`, and a table created from the definition
+            /// gets ClickHouse's placement (NULLs greater than any value: `asc` with `nulls-last`, `desc` with
+            /// `nulls-first`, see `createEmptyMetadataFile`). Rejecting the other placement would make
+            /// `SHOW CREATE TABLE` fail for the Spark and PyIceberg default (`asc` with `nulls-first`).
             bool representable = true;
             std::vector<String> expressions;
             const auto sort_fields = sort_order->getArray(f_fields);
@@ -3185,7 +3193,7 @@ std::tuple<ASTPtr, ASTPtr, String> getPartitionAndSortingKeyASTsFromMetadata(con
             {
                 const auto sort_field = sort_fields->getObject(field_index);
                 auto expression = formatIcebergTransformExpression(sort_field, source_id_to_column_name);
-                if (!expression || Poco::toLower(sort_field->getValue<String>("null-order")) != "nulls-first")
+                if (!expression)
                 {
                     representable = false;
                     continue;

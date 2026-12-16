@@ -71,6 +71,8 @@ bool writeMetadataFile(
     DB::ContextPtr context);
 
 /// Advances the hint, creating it when requested; exact mode confirms that it resolves to this metadata file.
+/// Without exact mode it always returns true: the metadata file is already the commit, and a hint that cannot be
+/// read or advanced stays stale until the next writer advances it.
 bool tryWriteVersionHintFile(
     const IcebergPathResolver & resolver,
     const DB::GeneratedMetadataFileWithInfo & metadata_file_info,

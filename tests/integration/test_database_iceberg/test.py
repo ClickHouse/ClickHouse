@@ -20,7 +20,7 @@ from pyiceberg.catalog import load_catalog
 from pyiceberg.exceptions import NamespaceAlreadyExistsError
 from pyiceberg.partitioning import PartitionField, PartitionSpec
 from pyiceberg.schema import Schema
-from pyiceberg.table.sorting import NullOrder, SortField, SortOrder
+from pyiceberg.table.sorting import SortField, SortOrder
 from pyiceberg.transforms import BucketTransform, DayTransform, IdentityTransform, TruncateTransform
 from pyiceberg.types import (
     DoubleType,
@@ -2590,10 +2590,20 @@ def test_on_cluster_ddl_rejected_for_datalake_catalog(started_cluster):
 
     node2.query(f"DROP DATABASE IF EXISTS {CATALOG_NAME}")
     try:
-        node2.query_and_get_error(
+        # The initiator node2 has no catalog database. Check the status of the worker on node1, which has it,
+        # so that an error of node2 or a failure before the dispatch cannot pass for the rejection.
+        status = node2.query(
             f"CREATE TABLE {qualified} ON CLUSTER cluster_simple (x String) {engine}",
-            settings=ddl_settings,
+            settings={**ddl_settings, "distributed_ddl_output_mode": "never_throw"},
         )
+        host_errors = {
+            fields[0]: fields[3]
+            for fields in (line.split("\t") for line in status.strip().split("\n"))
+        }
+        assert "node1" in host_errors, status
+        assert (
+            "ON CLUSTER is not supported for DataLakeCatalog" in host_errors["node1"]
+        ), status
 
         catalog = load_catalog_impl(started_cluster)
         existing_namespaces = {".".join(ns) for ns in catalog.list_namespaces()}
@@ -3699,15 +3709,11 @@ def test_unsupported_catalog_keys(started_cluster, unsupported_key):
                 )
             )
         ),
+        # A sort field on a nested column cannot be represented; `null-order` does not affect representability.
         sort_order=SortOrder(
             SortField(
-                source_id=1,
+                source_id=3 if unsupported_key == "sort" else 1,
                 transform=IdentityTransform(),
-                null_order=(
-                    NullOrder.NULLS_LAST
-                    if unsupported_key == "sort"
-                    else NullOrder.NULLS_FIRST
-                ),
             )
         ),
     )
