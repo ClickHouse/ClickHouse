@@ -183,6 +183,8 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
 
         {"applied_rules", make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>()), "Names of the query rewrite rules (see system.query_rules) that were applied to the query, in the order they were applied. Empty if no rule matched."},
         {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, serialized as JSON, with per-step runtime statistics. Only filled when the `log_query_plans` setting is enabled, and empty for `QueryStart` rows, because no plan exists yet at that point. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+
+        {"stateless_worker_cluster", low_cardinality_string, "The Stateless Workers cluster that the query allocated workers from for its distributed plans: the cluster's alias if it has one, otherwise its name. The cluster is selected by the `distributed_plan_worker_cluster` setting. The name is resolved from the server configuration when the query selects its cluster, so a later configuration reload does not change it. Empty in `QueryStart` rows, for a query that allocated no Stateless Workers, and for the default cluster when it has neither an alias nor a `default_cluster_name`."},
     };
 }
 
@@ -447,6 +449,8 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
             }
         }
     }
+
+    typeid_cast<ColumnLowCardinality &>(*columns[i++]).insertData(stateless_worker_cluster.data(), stateless_worker_cluster.size());
 }
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)
