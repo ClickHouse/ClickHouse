@@ -1157,13 +1157,32 @@ private:
             block.encoded_right[i] = static_cast<Unsigned>(value & right_part_mask); /// right part is what remains after removing the left
         }
 
-        /// Replace every left part with the lowest matching dictionary index. No match: index 0 and an exception.
+        /// A smaller dictionary needs fewer compares per value
+        if (dict_params.dict_size <= 2)
+            replaceLeftPartsWithIndices<2>(float_count);
+        else if (dict_params.dict_size <= 4)
+            replaceLeftPartsWithIndices<4>(float_count);
+        else
+            replaceLeftPartsWithIndices<ALP_RD_MAX_DICT_SIZE>(float_count);
+
+        /// Fill remaining positions with zeros (if any), FFOR always encodes 1024 values even if block is partial
+        std::fill(block.encoded_left + float_count, block.encoded_left + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+        std::fill(block.encoded_right + float_count, block.encoded_right + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+        std::fill(block.is_exception + float_count, block.is_exception + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
+
+        block.exceptions_count = ALPUtils<T>::collectExceptionIndices(block.is_exception, block.exception_indices);
+    }
+
+    /// Replace every left part with the lowest matching dictionary index. No match: index 0 and an exception.
+    template <Int32 dict_size_limit>
+    ALWAYS_INLINE void replaceLeftPartsWithIndices(const UInt16 float_count)
+    {
         for (UInt16 i = 0; i < float_count; ++i)
         {
             const UInt16 left_part = block.encoded_left[i];
             UInt16 dict_index = 0;
             bool found = false;
-            for (Int32 d = ALP_RD_MAX_DICT_SIZE - 1; d >= 0; --d)
+            for (Int32 d = dict_size_limit - 1; d >= 0; --d)
             {
                 const bool matches = left_part == dict_params.left_parts[d];
                 dict_index = matches ? static_cast<UInt16>(d) : dict_index;
@@ -1172,13 +1191,6 @@ private:
             block.encoded_left[i] = dict_index;
             block.is_exception[i] = !found;
         }
-
-        /// Fill remaining positions with zeros (if any), FFOR always encodes 1024 values even if block is partial
-        std::fill(block.encoded_left + float_count, block.encoded_left + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
-        std::fill(block.encoded_right + float_count, block.encoded_right + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
-        std::fill(block.is_exception + float_count, block.is_exception + ALP_BLOCK_MAX_FLOAT_COUNT, 0);
-
-        block.exceptions_count = ALPUtils<T>::collectExceptionIndices(block.is_exception, block.exception_indices);
     }
 
     void estimateDictParams(const char * source, const UInt32 float_count)
@@ -1368,6 +1380,22 @@ private:
         std::fill(dict_params.left_parts + dict_size, std::end(dict_params.left_parts), dict_params.left_parts[0]);
     }
 
+    template <UInt8 dict_size_limit>
+    ALWAYS_INLINE void replaceIndicesWithLeftParts(const UInt16 float_count)
+    {
+#if defined(__aarch64__) && !defined(DEBUG_OR_SANITIZER_BUILD)
+#pragma clang loop vectorize(enable)
+#endif
+        for (UInt16 i = 0; i < float_count; ++i)
+        {
+            const UInt16 dict_index = block.encoded_left[i];
+            UInt16 left_part = dict_params.left_parts[0];
+            for (UInt8 d = 1; d < dict_size_limit; ++d)
+                left_part = dict_index == d ? dict_params.left_parts[d] : left_part;
+            block.encoded_left[i] = left_part;
+        }
+    }
+
     void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
     {
         if (unlikely(source + ALP_RD_UNENCODED_BLOCK_HEADER_SIZE > source_end))
@@ -1424,17 +1452,13 @@ private:
                 max_dict_index,
                 static_cast<UInt16>(dict_size));
 
-#if defined(__aarch64__) && !defined(DEBUG_OR_SANITIZER_BUILD)
-#pragma clang loop vectorize(enable)
-#endif
-        for (UInt16 i = 0; i < float_count; ++i)
-        {
-            const UInt16 dict_index = block.encoded_left[i];
-            UInt16 left_part = dict_params.left_parts[0];
-            for (UInt8 d = 1; d < ALP_RD_MAX_DICT_SIZE; ++d)
-                left_part = dict_index == d ? dict_params.left_parts[d] : left_part;
-            block.encoded_left[i] = left_part;
-        }
+        /// A smaller dictionary needs fewer compares per value
+        if (dict_size <= 2)
+            replaceIndicesWithLeftParts<2>(float_count);
+        else if (dict_size <= 4)
+            replaceIndicesWithLeftParts<4>(float_count);
+        else
+            replaceIndicesWithLeftParts<ALP_RD_MAX_DICT_SIZE>(float_count);
 
         /// Write decoded values to output buffer
         char * const dest_start = dest;
