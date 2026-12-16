@@ -7,7 +7,6 @@
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <set>
 #include <thread>
 #include <utility>
 #include <Common/scope_guard_safe.h>
@@ -16,6 +15,7 @@
 #include <Common/LockMemoryExceptionInThread.h>
 #include <Common/MapWithMemoryTracking.h>
 #include <Common/UnorderedMapWithMemoryTracking.h>
+#include <Common/SetWithMemoryTracking.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
 #include <Common/VectorWithMemoryTracking.h>
 #include <QueryPipeline/receiveExchangeStreams.h>
@@ -1264,17 +1264,29 @@ protected:
         return new_context;
     }
 
-    /// The latest end of a task of one stage, in microseconds since the epoch; 0 while none ended.
-    using StageFinishTime = std::shared_ptr<std::atomic<Int64>>;
+    /// When the tasks of one stage ended, for its span. Kept only when the query is traced.
+    struct StageTiming
+    {
+        explicit StageTiming(size_t tasks_) : tasks(tasks_) {}
 
-    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads, const StageFinishTime & stage_finish_time)
+        /// The number of tasks of the stage.
+        const size_t tasks;
+        /// The number of its tasks that ended, successfully or not.
+        std::atomic<size_t> finished_tasks = 0;
+        /// The latest end of one of its tasks, in microseconds since the epoch.
+        std::atomic<Int64> latest_finish_us = 0;
+    };
+    using StageTimingPtr = std::shared_ptr<StageTiming>;
+
+    /// `stage_timing` is null when the query is not traced.
+    std::future<void> startTask(const DistributedQueryTaskDescription & task_description, VectorWithMemoryTracking<std::thread> & threads, const StageTimingPtr & stage_timing)
     {
         std::promise<void> task_promise;
         std::future<void> future = task_promise.get_future();
 
         /// A raw thread inherits no tracing context (unlike a `ThreadPool` job), so hand the initiator's context over explicitly.
         threads.emplace_back([promise = std::move(task_promise), query_id = unique_query_id, task_description, ctx = context, cancellation = this->cancellation, stage_wakeup = this->stage_wakeup,
-            parent_trace_context = OpenTelemetry::CurrentContext(), stage_finish_time]() mutable
+            parent_trace_context = OpenTelemetry::CurrentContext(), stage_timing]() mutable
         {
             ThreadStatus thread_status;
             /// A guard, not a `TracingContextHolder`: the holder would log a span of its own for this
@@ -1284,14 +1296,18 @@ protected:
             /// The task attaches its own query context and thread group inside executeTask (matching
             /// the worker path), so this thread is intentionally not attached to the initiator group.
 
-            /// Recorded before the promise is fulfilled, so it is set once `waitForStage` sees the stage done.
-            auto record_finish_time = [&stage_finish_time]
+            /// Recorded before the promise is fulfilled, so it is set once `waitForStage` sees the stage done. The end time is
+            /// stored before the task is counted, so it is complete once every task is counted.
+            auto record_finish_time = [&stage_timing]
             {
+                if (!stage_timing)
+                    return;
                 const Int64 now_us = std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::system_clock::now().time_since_epoch()).count();
-                Int64 latest_us = stage_finish_time->load();
-                while (latest_us < now_us && !stage_finish_time->compare_exchange_weak(latest_us, now_us))
+                Int64 latest_us = stage_timing->latest_finish_us.load();
+                while (latest_us < now_us && !stage_timing->latest_finish_us.compare_exchange_weak(latest_us, now_us))
                 {
                 }
+                ++stage_timing->finished_tasks;
             };
 
             try
@@ -1325,13 +1341,17 @@ protected:
         auto & started_threads = stage_threads[stage_name];
         started_tasks.reserve(stage.tasks.size());
         started_threads.reserve(stage.tasks.size());
-        auto stage_finish_time = std::make_shared<std::atomic<Int64>>(0);
-        stage_finish_times[stage_name] = stage_finish_time;
+        StageTimingPtr stage_timing;
+        if (execution_span.isTraceEnabled())
+        {
+            stage_timing = std::make_shared<StageTiming>(stage.tasks.size());
+            stage_timings[stage_name] = stage_timing;
+        }
 
         for (const auto & task : stage.tasks)
         {
             task_description.task = task;
-            started_tasks.emplace_back(startTask(task_description, started_threads, stage_finish_time).share());
+            started_tasks.emplace_back(startTask(task_description, started_threads, stage_timing).share());
             /// Fails the stage once its first task has started (05407).
             fiu_do_on(FailPoints::distributed_plan_local_start_stage_fails_after_first_task,
             {
@@ -1342,13 +1362,11 @@ protected:
 
     std::optional<std::chrono::system_clock::time_point> getStageFinishTime(const String & stage_name) override
     {
-        const auto it = stage_finish_times.find(stage_name);
-        if (it == stage_finish_times.end())
+        /// Only once every task of the stage ended: a stage nobody waits for can still be running.
+        const auto it = stage_timings.find(stage_name);
+        if (it == stage_timings.end() || it->second->tasks == 0 || it->second->finished_tasks.load() != it->second->tasks)
             return {};
-        const Int64 finish_time_us = it->second->load();
-        if (finish_time_us == 0)
-            return {};
-        return std::chrono::system_clock::time_point(std::chrono::microseconds(finish_time_us));
+        return std::chrono::system_clock::time_point(std::chrono::microseconds(it->second->latest_finish_us.load()));
     }
 
     bool waitForStage(const String & stage_name, std::optional<UInt64> timeout_ms) override
@@ -1426,7 +1444,7 @@ private:
 
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::shared_future<void>>> stage_tasks;
     UnorderedMapWithMemoryTracking<String, VectorWithMemoryTracking<std::thread>> stage_threads;
-    UnorderedMapWithMemoryTracking<String, StageFinishTime> stage_finish_times;
+    UnorderedMapWithMemoryTracking<String, StageTimingPtr> stage_timings;
 };
 
 
@@ -1776,6 +1794,7 @@ static std::string_view exchangeKindName(ExchangeDescription::Kind kind)
         case ExchangeDescription::Kind::Persisted: return "Persisted";
         case ExchangeDescription::Kind::Streaming: return "Streaming";
     }
+    UNREACHABLE();
 }
 
 DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_query_id_, const DistributedQueryPlan & distributed_query_plan_, ContextPtr context_, DistributedQueryCancellationPtr cancellation_, StageWakeupPtr stage_wakeup_)
@@ -1797,7 +1816,7 @@ DistributedQueryPlanExecutor::DistributedQueryPlanExecutor(const UUID & unique_q
     for (const auto & [_, stage] : distributed_query_plan.stages)
         tasks_count += stage.tasks.size();
 
-    std::vector<String> edges; // STYLE_CHECK_ALLOW_STD_CONTAINERS: a few short strings, sorted and joined right away
+    VectorWithMemoryTracking<String> edges;
     for (const auto & [consumer, dependencies] : distributed_query_plan.stage_depends_on)
     {
         for (const auto & [producer, exchange_id] : dependencies)
@@ -1850,7 +1869,7 @@ String DistributedQueryPlanExecutor::dependsOnAttribute(const String & stage_nam
     if (it == distributed_query_plan.stage_depends_on.end())
         return {};
 
-    std::vector<String> producers; // STYLE_CHECK_ALLOW_STD_CONTAINERS: a few short strings, sorted and joined right away
+    VectorWithMemoryTracking<String> producers;
     for (const auto & [producer, _] : it->second)
         producers.push_back(producer);
     std::sort(producers.begin(), producers.end());
@@ -1868,7 +1887,7 @@ UInt64 DistributedQueryPlanExecutor::startStageSpan(const String & stage_name, c
         return 0;
 
     /// The kinds of the exchanges the stage writes to, distinct and sorted; normally one.
-    std::set<std::string_view> kinds; // STYLE_CHECK_ALLOW_STD_CONTAINERS: at most two entries
+    SetWithMemoryTracking<std::string_view> kinds;
     for (const auto & task : stage.tasks)
     {
         for (const auto & output_stream : task.output_exchange_streams)

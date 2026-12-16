@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-old-analyzer, distributed
+# no-fasttest: the remote distributed plan needs the stateless worker configuration.
 # no-old-analyzer: make_distributed_plan requires the analyzer.
 #
 # A distributed plan query (make_distributed_plan = 1) is a DAG of stages, each split into tasks.
@@ -147,9 +148,49 @@ function check_execution_spans_under_initiator
     return 0
 }
 
+# The number of `DistributedPlanTask::execute` spans of the trace that end after the stage span they belong to.
+# A stage span ends at the end of its last task, so it is 0. Without any task span under a stage span, it says so. The task spans are reached from their stage span
+# through the parent_span_id chain, whose depth depends on the thread pool, so the links are walked here.
+function tasks_ending_after_their_stage
+{
+    local _trace_id="$1"
+    ${CLICKHOUSE_CLIENT} -q "
+        with UUIDNumToString(toFixedString(unhex('$_trace_id'), 16)) as t
+        select span_id, parent_span_id, operation_name, finish_time_us
+        from system.opentelemetry_span_log
+        where finish_date >= yesterday() and trace_id = t" \
+    | awk -F'\t' '
+        { parent[$1] = $2; operation[$1] = $3; finish[$1] = $4 }
+        END {
+            late = 0
+            linked = 0
+            for (span in operation)
+            {
+                if (operation[span] != "DistributedPlanTask::execute")
+                    continue
+                cur = span
+                for (step = 0; step < 64 && cur in parent; ++step)
+                {
+                    cur = parent[cur]
+                    if (operation[cur] == "DistributedPlanStage::execute")
+                    {
+                        ++linked
+                        if (finish[span] + 0 > finish[cur] + 0)
+                            ++late
+                        break
+                    }
+                }
+            }
+            if (linked == 0)
+                print "no task span under a stage span"
+            else
+                print late
+        }'
+}
+
 # $1 - execute_locally, $2 - the expression to aggregate, $3 - expected status of the execution span,
 # $4 - allowed statuses of the stage spans, $5 - expected minimum counts (see span_counts_query),
-# $6 - label for the output.
+# $6 - label for the output, $7 - 1 to check the end of the stage spans against their in-process tasks.
 function run_check
 {
     local _execute_locally="$1"
@@ -159,6 +200,7 @@ function run_check
     local _expected
     read -ra _expected <<< "$5"
     local _label="$6"
+    local _check_stage_ends="${7:-0}"
 
     local _query_id="$CLICKHOUSE_TEST_UNIQUE_NAME-$_execute_locally-$_execution_status"
     local _trace_id
@@ -193,10 +235,14 @@ function run_check
     fi
     # Every stage span of the trace must be a well-formed child of the execution span: exact.
     echo "$_label: stage spans outside the execution span: ${_counts[2]:-?}"
+    if [[ $_check_stage_ends -eq 1 ]]; then
+        echo "$_label: task spans ending after their stage span: $(tasks_ending_after_their_stage "$_trace_id")"
+    fi
 }
 
 run_check 0 "" "OK" "'OK'" "1 1" "stateless workers"
-run_check 1 "" "OK" "'OK'" "1 1" "local execution"
+# In-process tasks are children of their stage span, so the end of a stage is checked against them.
+run_check 1 "" "OK" "'OK'" "1 1" "local execution" 1
 # A task fails: the execution span records the failure. The stages that finished before it are OK,
 # the others are left UNSET: the failure is on the execution span, not on a stage.
 run_check 0 "throwIf(x = 5, 'injected task failure')" "ERROR" "'OK', 'UNSET'" "1 1" "failing task"
