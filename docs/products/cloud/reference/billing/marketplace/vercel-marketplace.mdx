@@ -54,7 +54,7 @@ Connect the resource to a Vercel project. Vercel adds this environment variable 
 |---|---|
 | `CLICKHOUSE_HOST` | The full URL of the service, for example `https://abc.us-east-1.aws.clickhouse.cloud:8443` |
 
-There is no password: a deployment logs in with a short-lived token, see [Connect with a short-lived token](#connect-with-a-token).
+Vercel adds no password: a deployment logs in with a short-lived token, see [Connect with a short-lived token](#connect-with-a-token).
 
 To use it locally, link the directory to your Vercel project, then pull the variables. The token needs the project's OIDC token, so it works only on Vercel or in a directory linked to the project:
 
@@ -136,7 +136,7 @@ Connect the resource to a Vercel project. Vercel adds these environment variable
 | `PGUSER_READONLY` | The read-only user |
 | `PGUSER_ADMIN` | The admin user |
 
-There is no password: a deployment logs in as one of the two users with a short-lived token, see [Connect with a short-lived token](#connect-with-a-token).
+Vercel adds no password: a deployment logs in as one of the two users with a short-lived token, see [Connect with a short-lived token](#connect-with-a-token).
 
 </Step>
 <Step title="Query from Next.js" id="postgres-nextjs">
@@ -202,7 +202,7 @@ Its **Deploy with Vercel** button provisions a database and deploys a todo list.
 
 ## Connect with a short-lived token {#connect-with-a-token}
 
-A resource has no password. A Vercel Function logs in with a short-lived token that Vercel mints for the resource. Get the token with `getIntegrationToken` from [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). It uses the deployment's [Vercel OIDC token](https://vercel.com/docs/oidc), so the resource must be connected to the project in the environment you deploy to.
+Vercel gets no password for a resource. A Vercel Function logs in with a short-lived token that Vercel mints for the resource. Get the token with `getIntegrationToken` from [`@vercel/integrations`](https://www.npmjs.com/package/@vercel/integrations). It uses the deployment's [Vercel OIDC token](https://vercel.com/docs/oidc), so the resource must be connected to the project in the environment you deploy to.
 
 The first argument of `getIntegrationToken` names the resource: the product alias (`clickhouse` or `clickhouse-postgres`) for a connection without an environment variable prefix, the alias and the prefix for one with it (for example `clickhouse/ANALYTICS`), or its Vercel resource ID (`store_…` or `ir_…`). See the [package README](https://www.npmjs.com/package/@vercel/integrations).
 
@@ -274,7 +274,7 @@ While the old installation is being deleted, you may not be able to install the 
 
 Check that the resource is connected to the project, and that the variables are enabled for the environment you deploy to. Then redeploy: a deployment only sees variables that existed when it was built.
 
-Without the variables, the ClickHouse client connects to `localhost:8123`, and the Postgres client to `localhost`.
+Without the variables, the ClickHouse client connects to `localhost:8123`, and the Postgres client to `localhost`. If the resource isn't connected in that environment, `getIntegrationToken` fails first, with `not_found`.
 
 ### I can't use SAML SSO or invite members {#members-and-sso}
 
