@@ -1483,8 +1483,31 @@ StorageMetadataPtr StorageSimpleReplicatedMergeTree::getMetadataAsOfDataVersion(
         "the metadata of the table has version {}",
         data_version, source_parts.front()->name, source_parts.back()->name, alter_version - 1, current_metadata->getMetadataVersion());
 
-    return std::make_shared<const StorageInMemoryMetadata>(
-        buildMetadataFromKeeper(metadata_str, columns_str, static_cast<Int32>(alter_version - 1), current_metadata, getContext()));
+    auto metadata_as_of_data_version
+        = buildMetadataFromKeeper(metadata_str, columns_str, static_cast<Int32>(alter_version - 1), current_metadata, getContext());
+
+    /// The previous metadata defines how the data of the source parts is read, but not what is removed from the data.
+    /// An `ALTER` that changes a `TTL` (for example, `REMOVE TTL`) can create no mutation, so the previous `TTL` is not
+    /// replaced by anything when the previous metadata is used, and the merge would remove rows by the rule that the table
+    /// does not have anymore. A `TTL` is kept only if the table has the same one now, otherwise it is not applied until
+    /// the mutations are applied to the part and it is merged with the current metadata.
+    auto format_ttl = [](const ASTPtr & ast) { return ast ? ast->formatIgnoringRedundantParentheses() : String{}; };
+
+    if (format_ttl(metadata_as_of_data_version.table_ttl.definition_ast) != format_ttl(current_metadata->table_ttl.definition_ast))
+        metadata_as_of_data_version.table_ttl = TTLTableDescription{};
+
+    const auto current_column_ttls = current_metadata->columns.getColumnTTLs();
+    for (const auto & [column_name, ttl_ast] : metadata_as_of_data_version.columns.getColumnTTLs())
+    {
+        auto current_ttl = current_column_ttls.find(column_name);
+        if (current_ttl != current_column_ttls.end() && format_ttl(current_ttl->second) == format_ttl(ttl_ast))
+            continue;
+
+        metadata_as_of_data_version.columns.modify(column_name, [](ColumnDescription & column) { column.ttl.reset(); });
+        metadata_as_of_data_version.column_ttls_by_name.erase(column_name);
+    }
+
+    return std::make_shared<const StorageInMemoryMetadata>(std::move(metadata_as_of_data_version));
 }
 
 bool StorageSimpleReplicatedMergeTree::applyMetadataFromKeeper(

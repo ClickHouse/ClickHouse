@@ -657,7 +657,7 @@ private:
     /// If the replica does not have the rows of the part, and the part is replaced by a part that the replica has to obtain,
     /// the latter takes over the time since which the rows are missing. Returns the iterator to the next part.
     /// Requires `state_mutex`.
-    std::map<String, MissingPart>::iterator forgetReplacedMissingPart(std::map<String, MissingPart>::iterator it);
+    std::map<String, MissingPart>::iterator forgetReplacedMissingPart(std::map<String, MissingPart>::iterator it, const DataPartsAnyLock & parts_lock);
     /// Remembers what the entry of a part that the replica does not have tells: how the part was created, whether the replica
     /// has its source parts, and since when the replica does not have its rows, see `PartEntry::getRowsMissingSince`.
     /// Returns true if the replica has found out that it has the source parts.

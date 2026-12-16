@@ -1249,7 +1249,7 @@ void StorageSimpleReplicatedMergeTree::restoreDataFromBackup(
         }
         syncWithKeeper(getZooKeeper());
 
-        bool is_empty;
+        bool is_empty = false;
         {
             /// The parts of the common set that this replica does not have yet are the data of the table as well.
             /// Both are checked under `state_mutex`: `finishPartTask` removes a part from `missing_parts` under it only after
@@ -1774,7 +1774,7 @@ void StorageSimpleReplicatedMergeTree::reconcileParts(const zkutil::ZooKeeperPtr
         for (auto it = missing_parts.begin(); it != missing_parts.end();)
         {
             if (!it->second.is_processing && !hasCommonPart(it->second.info, it->first))
-                it = forgetReplacedMissingPart(it);
+                it = forgetReplacedMissingPart(it, parts_lock);
             else
                 ++it;
         }
@@ -2003,20 +2003,35 @@ void StorageSimpleReplicatedMergeTree::loadEntriesOfNewMissingParts(const zkutil
 }
 
 std::map<String, StorageSimpleReplicatedMergeTree::MissingPart>::iterator StorageSimpleReplicatedMergeTree::forgetReplacedMissingPart(
-    std::map<String, MissingPart>::iterator it)
+    std::map<String, MissingPart>::iterator it, const DataPartsAnyLock & parts_lock)
 {
     const auto & part_state = it->second;
 
-    /// If the replica has the source parts of the part, it has the rows of the part.
-    if (!part_state.has_source_parts)
+    const String containing_part_name = getContainingCommonPart(part_state.info);
+    if (!containing_part_name.empty() && containing_part_name != it->first)
     {
-        const String containing_part_name = getContainingCommonPart(part_state.info);
-        if (!containing_part_name.empty() && containing_part_name != it->first)
+        const auto containing_info = MergeTreePartInfo::fromPartName(containing_part_name, format_version);
+
+        /// A marker of a removed range is not in `missing_parts`: the rows are removed from the table.
+        /// If the replica has the part that contains this part, it has obtained the rows.
+        if (!isDropMarker(containing_info) && !getActiveContainingPart(containing_info, DataPartState::Active, parts_lock))
         {
-            /// If the replica has the part that contains this part, it has obtained the rows.
-            /// And a marker of a removed range is not in `missing_parts`: the rows are removed from the table.
+            /// The replacement can be in the common set in memory already, while `reconcileParts` has not created its entry yet:
+            /// the common set and `missing_parts` are updated in separate scopes of `state_mutex`. The entry is created here,
+            /// so the rows of this part never look obtained (for `SYSTEM SYNC REPLICA`, for example) before they are.
             auto containing_it = missing_parts.find(containing_part_name);
-            if (containing_it != missing_parts.end())
+            if (containing_it == missing_parts.end())
+            {
+                const time_t now = time(nullptr);
+                MissingPart missing_part;
+                missing_part.info = containing_info;
+                missing_part.first_seen_time = now;
+                missing_part.rows_missing_since = now;
+                containing_it = missing_parts.emplace(containing_part_name, std::move(missing_part)).first;
+            }
+
+            /// If the replica has the source parts of the part, it has the rows of the part.
+            if (!part_state.has_source_parts)
                 containing_it->second.rows_missing_since = std::min(containing_it->second.rows_missing_since, part_state.rows_missing_since);
         }
     }
@@ -3324,7 +3339,7 @@ void StorageSimpleReplicatedMergeTree::finishPartTask(const String & target_part
                 {
                     /// The part was replaced in the common set while the task was running, and the task has obtained something else
                     /// (a source part, for example).
-                    forgetReplacedMissingPart(it);
+                    forgetReplacedMissingPart(it, readLockParts());
                 }
                 else
                 {
