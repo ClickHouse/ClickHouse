@@ -474,6 +474,8 @@ It is applicable when selecting data from tables using the following table engin
 - `CollapsingMergeTree`
 - `VersionedCollapsingMergeTree`
 
+Since version 27.1, `FINAL` written on a view applies to the tables that the view's query reads, as the [final](/reference/settings/session-settings/other#final) setting does. Earlier versions ignored it.
+
 `SELECT` queries with `FINAL` are executed in parallel. The [max_final_threads](/reference/settings/session-settings/max#max_final_threads) setting limits the number of threads used.
 
 ### Drawbacks {#drawbacks}
@@ -1645,6 +1647,8 @@ Approximated query processing can be useful in the following cases:
 <Note>
 You can only use sampling with the tables in the [MergeTree](/reference/engines/table-engines/mergetree-family/mergetree) family, and only if the sampling expression was specified during table creation (see [MergeTree engine](/reference/engines/table-engines/mergetree-family/mergetree#table_engine-mergetree-creating-a-table)).
 </Note>
+
+Since version 27.1, `SAMPLE` written on a view applies to the table that each `SELECT` of the view reads. A view that reads several tables in one `SELECT`, or no table, does not support sampling. Earlier versions ignored `SAMPLE` on a view.
 
 The features of data sampling are listed below:
 
