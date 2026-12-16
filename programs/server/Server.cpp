@@ -546,6 +546,8 @@ namespace ServerSetting
     extern const ServerSettingsBool skip_check_for_incorrect_settings;
     extern const ServerSettingsUInt64 query_cache_max_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entries;
+    extern const ServerSettingsUInt64 partial_aggregate_cache_max_size_in_bytes;
+    extern const ServerSettingsUInt64 partial_aggregate_cache_max_entries;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_bytes;
     extern const ServerSettingsUInt64 query_cache_max_entry_size_in_rows;
     extern const ServerSettingsString logger_log;
@@ -2679,8 +2681,8 @@ try
     }
     global_context->setQueryResultCache(query_result_cache_max_size_in_bytes, query_result_cache_max_entries, query_result_cache_max_entry_size_in_bytes, query_result_cache_max_entry_size_in_rows);
 
-    size_t partial_aggregate_cache_max_size = config().getUInt64("partial_aggregate_cache.max_size_in_bytes", DEFAULT_PARTIAL_AGGREGATE_CACHE_MAX_SIZE);
-    size_t partial_aggregate_cache_max_entries = config().getUInt64("partial_aggregate_cache.max_entries", DEFAULT_PARTIAL_AGGREGATE_CACHE_MAX_ENTRIES);
+    size_t partial_aggregate_cache_max_size = server_settings[ServerSetting::partial_aggregate_cache_max_size_in_bytes];
+    size_t partial_aggregate_cache_max_entries = server_settings[ServerSetting::partial_aggregate_cache_max_entries];
     if (partial_aggregate_cache_max_size > max_cache_size)
     {
         partial_aggregate_cache_max_size = max_cache_size;
