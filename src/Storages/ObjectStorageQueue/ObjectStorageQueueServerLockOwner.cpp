@@ -318,7 +318,7 @@ void ObjectStorageQueueServerLockOwnerHolder::addOwnerNotExistsCheckRequest(
     zkutil::addCheckNotExistsRequest(requests, zk_client, getOwnerPath(owner_id_));
 }
 
-NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session)
+ObjectStorageQueueServerLockOwnerHolder::OwnersState ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session)
 {
     Strings owner_ids;
     auto code = cleanup_session->tryGetChildren(owners_path, owner_ids);
@@ -330,7 +330,7 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
     /// Zero means that batching is disabled.
     const size_t batch_size = keeper_multiread_batch_size ? keeper_multiread_batch_size : owner_ids.size();
 
-    NameSet alive_owners;
+    OwnersState owners;
     for (size_t batch_begin = 0; batch_begin < owner_ids.size(); batch_begin += batch_size)
     {
         const size_t batch_end = std::min(owner_ids.size(), batch_begin + batch_size);
@@ -358,7 +358,7 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
                 && response.stat.mtime + static_cast<Int64>(owner_timeout_seconds) * 1000 < keeper_time_ms;
             if (!is_silent)
             {
-                alive_owners.insert(id);
+                owners.alive.insert(id);
                 continue;
             }
 
@@ -367,7 +367,7 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
                 LOG_TRACE(
                     log, "Keeping silent lock owner {}: this server did not reach keeper for its whole timeout yet ({} seconds)",
                     id, owner_timeout_seconds);
-                alive_owners.insert(id);
+                owners.alive.insert(id);
                 continue;
             }
 
@@ -376,10 +376,11 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
 
             if (code == Coordination::Error::ZBADVERSION)
             {
-                alive_owners.insert(id);
+                owners.alive.insert(id);
             }
             else if (code == Coordination::Error::ZOK || code == Coordination::Error::ZNONODE)
             {
+                owners.removed.insert(id);
                 LOG_INFO(
                     log, "Removed lock owner {} as dead: it was not updated for {} seconds (timeout: {} seconds, owner: {})",
                     id, (keeper_time_ms - response.stat.mtime) / 1000, owner_timeout_seconds, response.data);
@@ -388,7 +389,7 @@ NameSet ObjectStorageQueueServerLockOwnerHolder::removeDeadOwners(Int64 keeper_t
                 throw zkutil::KeeperException::fromPath(code, owner_path);
         }
     }
-    return alive_owners;
+    return owners;
 }
 
 }

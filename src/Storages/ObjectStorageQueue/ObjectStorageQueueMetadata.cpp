@@ -1662,7 +1662,7 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
     /// The current time is taken from keeper, to compare it with the modification
     /// time of an owner node without depending on the local clock: the cleanup lock
     /// was created by keeper a moment ago.
-    const auto alive_lock_owners = server_lock_owner.removeDeadOwners(cleanup_lock_stat.ctime, cleanup_session);
+    const auto lock_owners = server_lock_owner.removeDeadOwners(cleanup_lock_stat.ctime, cleanup_session);
 
     Strings persistent_processing_nodes;
     auto code = cleanup_session->tryGetChildren(zookeeper_persistent_processing_path, persistent_processing_nodes);
@@ -1710,11 +1710,14 @@ void ObjectStorageQueueMetadata::cleanupPersistentProcessingNodes(
             }
 
             /// A lock of a dead owner is released at once, no matter how old the lock is.
-            /// A lock created after the cleanup lock is skipped: its owner could register after the owners were listed.
+            /// All locks of an owner which this pass removed are released together, so that a bucket
+            /// is never released while a file in it is still taken. For an owner which was not listed,
+            /// a lock created after the cleanup lock is skipped: the owner could register after the listing.
             const auto owner_id_of_lock = ObjectStorageQueueIFileMetadata::ProcessorInfo::fromString(response[i].data).owner_id;
-            if (!owner_id_of_lock.empty()
-                && !alive_lock_owners.contains(owner_id_of_lock)
-                && response[i].stat.czxid < cleanup_lock_stat.czxid)
+            const bool owner_is_dead = !owner_id_of_lock.empty()
+                && (lock_owners.removed.contains(owner_id_of_lock)
+                    || (!lock_owners.alive.contains(owner_id_of_lock) && response[i].stat.czxid < cleanup_lock_stat.czxid));
+            if (owner_is_dead)
             {
                 nodes_to_remove.push_back({get_batch[i], response[i].stat.version, owner_id_of_lock});
                 continue;

@@ -105,11 +105,17 @@ public:
     /// True if lock owners are not used.
     [[nodiscard]] bool isCurrentOwner(const ObjectStorageQueueServerLockOwner & owner) const;
 
+    struct OwnersState
+    {
+        /// Owners whose node exists.
+        NameSet alive;
+        /// Owners whose node was removed by this call. They cannot take locks anymore.
+        NameSet removed;
+    };
     /// Remove owners which did not update their node for longer than their timeout.
-    /// Returns the ids of the owners which are alive.
     /// `cleanup_session` is the keeper session which holds the cleanup lock. It is used without
     /// retries: a new session does not hold the lock, so any keeper error ends the cleanup pass.
-    NameSet removeDeadOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session);
+    OwnersState removeDeadOwners(Int64 keeper_time_ms, const zkutil::ZooKeeper::Ptr & cleanup_session);
     /// Add a check that the owner with this id does not exist, for a request which releases its lock.
     void addOwnerNotExistsCheckRequest(
         Coordination::Requests & requests,
