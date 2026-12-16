@@ -103,6 +103,39 @@
             <nats_secure>1</nats_secure>
             <nats_ca_file>/etc/clickhouse-server/no_such_ca.pem</nats_ca_file>
         </nats_config_unreadable_certificate>
+        <!-- RabbitMQ TLS material the operator selected: the server's own certificate and key, so they load,
+             and a table which passes the source policy reaches the connection attempt. -->
+        <rabbitmq_config_certificates>
+            <rabbitmq_host_port>127.0.0.1:1</rabbitmq_host_port>
+            <rabbitmq_username>u</rabbitmq_username>
+            <rabbitmq_password>p</rabbitmq_password>
+            <rabbitmq_exchange_name>e</rabbitmq_exchange_name>
+            <rabbitmq_format>JSONEachRow</rabbitmq_format>
+            <rabbitmq_secure>1</rabbitmq_secure>
+            <rabbitmq_ca_file>/etc/clickhouse-server/server.crt</rabbitmq_ca_file>
+            <rabbitmq_client_cert_file>/etc/clickhouse-server/server.crt</rabbitmq_client_cert_file>
+            <rabbitmq_client_key_file>/etc/clickhouse-server/server.key</rabbitmq_client_key_file>
+        </rabbitmq_config_certificates>
+        <!-- A client certificate without its key. -->
+        <rabbitmq_config_certificate_without_key>
+            <rabbitmq_host_port>127.0.0.1:1</rabbitmq_host_port>
+            <rabbitmq_username>u</rabbitmq_username>
+            <rabbitmq_password>p</rabbitmq_password>
+            <rabbitmq_exchange_name>e</rabbitmq_exchange_name>
+            <rabbitmq_format>JSONEachRow</rabbitmq_format>
+            <rabbitmq_secure>1</rabbitmq_secure>
+            <rabbitmq_client_cert_file>/etc/clickhouse-server/server.crt</rabbitmq_client_cert_file>
+        </rabbitmq_config_certificate_without_key>
+        <!-- A CA path that does not exist, so loading the certificates fails. -->
+        <rabbitmq_config_unreadable_certificate>
+            <rabbitmq_host_port>127.0.0.1:1</rabbitmq_host_port>
+            <rabbitmq_username>u</rabbitmq_username>
+            <rabbitmq_password>p</rabbitmq_password>
+            <rabbitmq_exchange_name>e</rabbitmq_exchange_name>
+            <rabbitmq_format>JSONEachRow</rabbitmq_format>
+            <rabbitmq_secure>1</rabbitmq_secure>
+            <rabbitmq_ca_file>/etc/clickhouse-server/no_such_ca.pem</rabbitmq_ca_file>
+        </rabbitmq_config_unreadable_certificate>
         <!-- A collection without credentials: an empty `nats_credentials` has nothing to drop there. -->
         <nats_config_no_credentials>
             <nats_url>127.0.0.1:1</nats_url>
