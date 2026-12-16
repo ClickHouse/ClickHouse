@@ -12,6 +12,7 @@ gzip-again	20000	199990000	0	19999
 INCORRECT_DATA
 s3	20000	199990000	0	19999
 s3-again	20000	199990000	0	19999
+s3-unpinned	20000	199990000	0	19999
 s3-rewritten	20000	259990000	3000	22999
 first	0	1
 again	1	0
@@ -25,4 +26,5 @@ gzip	0	0
 gzip-again	0	0
 s3	0	1
 s3-again	1	0
+s3-unpinned	0	0
 s3-rewritten	0	1

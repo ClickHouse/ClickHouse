@@ -2201,6 +2201,8 @@ StorageObjectStorageSource::ReaderHolder StorageObjectStorageSource::createReade
         row_lineage_columns = getMaterializedRowLineageColumns(*object_info, read_from_format_info, format_name);
 
         CompressionMethod compression_method = {};
+        /// Only `createReadBuffer` pins a read to the ETag. The buffer of a file in an archive reads the whole archive.
+        object_info->relative_path_with_metadata.read_pinned_to_etag = false;
         if (input_format_does_not_read_file)
         {
             /// `One` produces a single row per object without consuming the underlying `ReadBuffer`.
@@ -3212,6 +3214,9 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// cross-generation data.
     if ((validate_etag_on_read || pin_read_to_etag_for_page_cache) && object_info.metadata.has_value())
         stored_object.etag = object_info.metadata->etag;
+    /// A read of an explicit version does not check the ETag (`ReadBufferFromS3`), and the null version of a bucket with
+    /// suspended versioning can be overwritten.
+    object_info.read_pinned_to_etag = !stored_object.etag.empty() && !reads_explicit_object_version;
     /// The distributed cache keys on the content cache token whether or not this read validates the etag. The cache
     /// server also checks the etag of its own `GET` against the token if it is an etag, so it needs to know the kind.
     if (use_distributed_cache)

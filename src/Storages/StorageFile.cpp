@@ -2899,9 +2899,10 @@ Chunk StorageFileSource::generate()
                 md.etag_is_strong = current_file_version_settled;
                 object_with_metadata.emplace(current_path, std::move(md));
                 /// The path of a local file is absolute, so it identifies the file on the server, which reads it with its
-                /// own permissions.
+                /// own permissions. The file is open, and a settled version is checked again after the open (see above).
                 object_with_metadata->path_for_content_cache = current_path;
                 object_with_metadata->credentials_identity_for_content_cache = String{};
+                object_with_metadata->read_pinned_to_etag = true;
                 if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                 {
                     object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;
@@ -4124,6 +4125,7 @@ public:
                     object_with_metadata.emplace(path, std::move(md));
                     object_with_metadata->path_for_content_cache = path;
                     object_with_metadata->credentials_identity_for_content_cache = String{};
+                    object_with_metadata->read_pinned_to_etag = true;
                     if (auto table_uuid = getColumnsCacheTableUUIDOfExternalFile(storage->getStorageID()))
                     {
                         object_with_metadata->storage_type_for_content_cache = ObjectStorageType::Local;

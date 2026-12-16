@@ -947,6 +947,8 @@ void VortexBlockInputFormat::resetReadBuffer()
     /// Same here: the buffer the scan tasks read through is about to be released.
     closeReader();
     IInputFormat::resetReadBuffer();
+    /// The key is of the file of this buffer.
+    metadata_cache.reset();
 }
 
 const BlockMissingValues * VortexBlockInputFormat::getMissingValues() const

@@ -6,6 +6,8 @@
 #include <Common/CurrentMetrics.h>
 #include <Common/ProfileEvents.h>
 
+#include <fmt/format.h>
+
 #include <vortex_ffi.h>
 
 namespace CurrentMetrics
@@ -43,8 +45,13 @@ std::optional<String> VortexMetadataCache::makeKey(const RelativePathWithMetadat
     auto token = object.metadata->getContentCacheToken();
     if (!token)
         return std::nullopt;
-    /// Neither a path nor an identity has a zero byte, so the key splits into its parts in one way only.
-    return *object.path_for_content_cache + '\0' + *object.credentials_identity_for_content_cache + '\0' + *token;
+    /// An immutable content id needs no check of the read.
+    if (object.metadata->isEtagUsableAsCacheKey() && !object.read_pinned_to_etag)
+        return std::nullopt;
+    /// Each part has its length before it, so that the key splits into its parts in one way only, whatever bytes they have.
+    const String & path = *object.path_for_content_cache;
+    const String & identity = *object.credentials_identity_for_content_cache;
+    return fmt::format("{}:{}{}:{}{}:{}", path.size(), path, identity.size(), identity, token->size(), *token);
 }
 
 VortexMetadataCache::MappedPtr VortexMetadataCache::getFooter(const String & key)

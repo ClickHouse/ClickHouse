@@ -207,6 +207,11 @@ struct RelativePathWithMetadata
     /// reader can be allowed to list the objects but not to read them, so the Vortex metadata cache, which answers
     /// without a request, is not used for an object without it.
     std::optional<String> credentials_identity_for_content_cache;
+    /// Whether the read gets the bytes of the version that `metadata->etag` names or fails. It does if every request of
+    /// an object storage read checks the ETag (see `createReadBuffer`), or if the version of a local file is taken again
+    /// after the file is opened. Otherwise the bytes can be of another version, so the Vortex metadata cache, which
+    /// keeps what it parses from them under the ETag, is not used.
+    bool read_pinned_to_etag = false;
     /// The type of the storage, which decides the source grant required to see the entries of the
     /// columns cache. It stays `None` for an object that the columns cache does not take, see
     /// `getColumnsCacheTableUUIDOfExternalFile`.

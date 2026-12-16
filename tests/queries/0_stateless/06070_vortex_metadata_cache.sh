@@ -5,8 +5,8 @@
 # The parsed footer of a Vortex file is cached under the path and the version of the file: the first read of a file is
 # a miss and the next one a hit, and after the file is rewritten in place a read is a miss again and returns the new
 # rows. A local file modified in the last seconds, whose version does not identify its content yet, a file that comes
-# whole with the read of its footer, a file read through decompression, and a read with `use_vortex_metadata_cache` = 0
-# do not use the cache.
+# whole with the read of its footer, a file read through decompression, an object read without the check of its ETag,
+# and a read with `use_vortex_metadata_cache` = 0 do not use the cache.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -73,6 +73,8 @@ ${CLICKHOUSE_CLIENT} --query "
 write_s3 0
 query s3 "${S3}"
 query s3-again "${S3}"
+# A read that does not check the ETag can get the bytes of another version of the object.
+query s3-unpinned "${S3}" 'SETTINGS s3_validate_etag_on_read = 0'
 write_s3 3000
 query s3-rewritten "${S3}"
 

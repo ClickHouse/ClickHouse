@@ -43,7 +43,9 @@ public:
     /// (`RelativePathWithMetadata::path_for_content_cache`), because an object of another bucket or endpoint can have
     /// the same relative path and the same version token. It also has the identity of the credentials of the read
     /// (`RelativePathWithMetadata::credentials_identity_for_content_cache`), because a hit answers without a request
-    /// with them.
+    /// with them. A version token that is an ETag gives a key only if the read checks it
+    /// (`RelativePathWithMetadata::read_pinned_to_etag`). Otherwise a miss can keep the footer of another version
+    /// under it, and a hit can open the bytes of another version with it.
     static std::optional<String> makeKey(const RelativePathWithMetadata & object);
 
     /// The footer under `key`, or null. Counts the hit or the miss.
