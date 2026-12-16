@@ -2857,7 +2857,8 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 chassert(access_check_dist_node);
                                 auto referenced_columns = collectSelectedColumnsFromTable(
                                     access_check_tree, underlying_dist->getStorageID(), query_context);
-                                for (auto & column_name : collectColumnsReadByAliasColumns(access_check_dist_node, referenced_columns, query_context))
+                                /// Resolved on the table node of the shipped tree, so the check sees the expressions that run.
+                                for (auto & column_name : collectColumnsReadByAliasColumns(dist_table_node, referenced_columns, query_context))
                                     referenced_columns.push_back(std::move(column_name));
                                 const auto & access_check_dist_table = access_check_dist_node->as<TableNode &>();
                                 checkAccessRights(
