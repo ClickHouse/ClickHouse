@@ -3,6 +3,7 @@
 #include <AggregateFunctions/IAggregateFunction.h>
 #include <AggregateFunctions/SingleValueData.h>
 #include <AggregateFunctions/SingleValueDataTuple.h>
+#include <Columns/ColumnFixedSizeHelper.h>
 #include <Columns/ColumnTuple.h>
 #include <Common/CacheLine.h>
 #include <Common/HashTable/Prefetching.h>
@@ -13,6 +14,7 @@
 #include <DataTypes/IDataType.h>
 #include <DataTypes/TypeTree.h>
 #include <DataTypes/getLeastSupertype.h>
+#include <base/unaligned.h>
 
 #include <variant>
 
@@ -56,6 +58,57 @@ public:
     static bool allocatesMemoryInArena(TypeIndex, const ResultLayout &)
     {
         return ResultType::allocatesMemoryInArena() || ValueType::allocatesMemoryInArena();
+    }
+};
+
+/// The numeric result of `argMin` and `argMax`, stored as the unsigned integer `Storage` of the same width.
+template <typename Storage_>
+struct ArgMinMaxResultOfWidth
+{
+    using Storage = Storage_;
+
+    Storage value{};
+    bool has_value = false;
+
+    static constexpr bool allocatesMemoryInArena() { return false; }
+
+    [[nodiscard]] bool has() const { return has_value; }
+    [[nodiscard]] Storage get() const { return value; }
+
+    void set(const IColumn & column, size_t row_num, Arena *)
+    {
+        has_value = true;
+        value = unalignedLoad<Storage>(
+            static_cast<const ColumnFixedSizeHelper &>(column).getRawDataBegin<sizeof(Storage)>() + row_num * sizeof(Storage));
+    }
+
+    void set(const ArgMinMaxResultOfWidth & to, Arena *)
+    {
+        if (to.has_value)
+        {
+            has_value = true;
+            value = to.value;
+        }
+    }
+
+    void write(WriteBuffer & out, const ISerialization &) const
+    {
+        writeBinary(has_value, out);
+        if (has_value)
+            writeBinaryLittleEndian(value, out);
+    }
+
+    void read(ReadBuffer & buf, const ISerialization &, const DataTypePtr &, Arena *)
+    {
+        readBinary(has_value, buf);
+        if (has_value)
+            readBinaryLittleEndian(value, buf);
+    }
+
+    void insertResultInto(IColumn & to, const DataTypePtr &) const
+    {
+        const size_t size = to.size();
+        unalignedStore<Storage>(static_cast<ColumnFixedSizeHelper &>(to).resizeRawData<sizeof(Storage)>(size + 1) + size * sizeof(Storage), value);
     }
 };
 
@@ -149,6 +202,16 @@ NO_INLINE void validateArgMinMaxValueType(const DataTypePtr & type_val, const St
 template <typename Data>
 constexpr bool has_runtime_result_type
     = std::is_same_v<std::remove_cvref_t<decltype(std::declval<const Data &>().result())>, SingleValueDataBase>;
+
+template <typename Result>
+constexpr bool is_result_of_width = false;
+
+template <typename Storage>
+constexpr bool is_result_of_width<ArgMinMaxResultOfWidth<Storage>> = true;
+
+/// Whether the result of `Data` is an `ArgMinMaxResultOfWidth`.
+template <typename Data>
+constexpr bool has_result_of_width = is_result_of_width<std::remove_cvref_t<decltype(std::declval<const Data &>().result())>>;
 
 /// Prefetches the cache lines that `[begin, begin + size)` intersects, at most `max_lines` of them.
 ALWAYS_INLINE inline void prefetchLines(const void * begin, size_t size, size_t max_lines)
@@ -383,8 +446,16 @@ public:
         if constexpr (has_runtime_result_type<Data>)
         {
             if (result_type_index == TypeIndex::String)
+                insertResultsWithPrefetch<true, true>(row_begin, row_end, places, place_offset, to, arena);
+            else
+                insertResultsWithPrefetch<true, false>(row_begin, row_end, places, place_offset, to, arena);
+            return;
+        }
+        if constexpr (has_result_of_width<Data>)
+        {
+            if (!return_both)
             {
-                insertStringResultsWithPrefetch<true>(row_begin, row_end, places, place_offset, to, arena);
+                insertResultsOfWidth(row_begin, row_end, places, place_offset, to);
                 return;
             }
         }
@@ -397,8 +468,16 @@ public:
         if constexpr (has_runtime_result_type<Data>)
         {
             if (result_type_index == TypeIndex::String)
+                insertResultsWithPrefetch<false, true>(row_begin, row_end, places, place_offset, to, arena);
+            else
+                insertResultsWithPrefetch<false, false>(row_begin, row_end, places, place_offset, to, arena);
+            return;
+        }
+        if constexpr (has_result_of_width<Data>)
+        {
+            if (!return_both)
             {
-                insertStringResultsWithPrefetch<false>(row_begin, row_end, places, place_offset, to, arena);
+                insertResultsOfWidth(row_begin, row_end, places, place_offset, to);
                 return;
             }
         }
@@ -412,8 +491,22 @@ private:
     static constexpr size_t max_state_lines = sizeof(Data) / CH_CACHE_LINE_SIZE + 2;
     static constexpr size_t max_value_lines = 4;
 
-    template <bool destroy>
-    void insertStringResultsWithPrefetch(
+    void insertResultsOfWidth(size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to) const
+    {
+        static_assert(std::is_trivially_destructible_v<Data>);
+        using Storage = typename std::remove_cvref_t<decltype(std::declval<const Data &>().result())>::Storage;
+        const size_t old_size = to.size();
+        char * dst = static_cast<ColumnFixedSizeHelper &>(to).resizeRawData<sizeof(Storage)>(old_size + (row_end - row_begin))
+            + old_size * sizeof(Storage);
+        for (size_t i = row_begin; i < row_end; ++i)
+        {
+            unalignedStore<Storage>(dst, this->data(places[i] + place_offset).result().get());
+            dst += sizeof(Storage);
+        }
+    }
+
+    template <bool destroy, bool prefetch_string_values>
+    void insertResultsWithPrefetch(
         size_t row_begin, size_t row_end, const AggregateDataPtr * places, size_t place_offset, IColumn & to, Arena * arena) const
     {
         size_t i = row_begin;
@@ -423,7 +516,7 @@ private:
             {
                 if (i + state_prefetch_distance < row_end)
                     prefetchLines(places[i + state_prefetch_distance] + place_offset, sizeof(Data), max_state_lines);
-                if (i + value_prefetch_distance < row_end)
+                if (prefetch_string_values && i + value_prefetch_distance < row_end)
                 {
                     const std::string_view value = assert_cast<const SingleValueDataString &>(
                         this->data(places[i + value_prefetch_distance] + place_offset).result()).getValueOutsideState();
@@ -445,104 +538,81 @@ private:
 };
 
 
-template <bool isMin, typename ResultType>
-IAggregateFunction * createWithTwoTypesSecond(const DataTypes & argument_types, const Array & parameters, const bool return_both) //NOLINT(misc-unused-parameters)
+template <bool isMin, typename ResultType, typename ValueType>
+IAggregateFunction * createWithResultOfWidth(const DataTypes & argument_types, const Array & parameters, const bool return_both)
 {
-    const DataTypePtr & value_type = argument_types[1];
-    WhichDataType which_value(value_type);
+    using Data = AggregateFunctionArgMinMaxData<ArgMinMaxResultOfWidth<ResultType>, SingleValueDataFixed<ValueType>>;
+    return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+}
 
-    if (which_value.idx == TypeIndex::UInt8)
+template <bool isMin, typename ResultType>
+IAggregateFunction * createWithTwoTypesSecond(const DataTypes & argument_types, const Array & parameters, const bool return_both)
+{
+    switch (WhichDataType(argument_types[1]).idx)
     {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt8>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
+        case TypeIndex::UInt8:
+            return createWithResultOfWidth<isMin, ResultType, UInt8>(argument_types, parameters, return_both);
+        case TypeIndex::UInt16:
+        case TypeIndex::Date:
+            return createWithResultOfWidth<isMin, ResultType, UInt16>(argument_types, parameters, return_both);
+        case TypeIndex::UInt32:
+        case TypeIndex::DateTime:
+            return createWithResultOfWidth<isMin, ResultType, UInt32>(argument_types, parameters, return_both);
+        case TypeIndex::UInt64:
+            return createWithResultOfWidth<isMin, ResultType, UInt64>(argument_types, parameters, return_both);
+        case TypeIndex::Int8:
+            return createWithResultOfWidth<isMin, ResultType, Int8>(argument_types, parameters, return_both);
+        case TypeIndex::Int16:
+            return createWithResultOfWidth<isMin, ResultType, Int16>(argument_types, parameters, return_both);
+        case TypeIndex::Int32:
+        case TypeIndex::Date32:
+        case TypeIndex::Time:
+            return createWithResultOfWidth<isMin, ResultType, Int32>(argument_types, parameters, return_both);
+        case TypeIndex::Int64:
+            return createWithResultOfWidth<isMin, ResultType, Int64>(argument_types, parameters, return_both);
+        case TypeIndex::Float32:
+            return createWithResultOfWidth<isMin, ResultType, Float32>(argument_types, parameters, return_both);
+        case TypeIndex::Float64:
+            return createWithResultOfWidth<isMin, ResultType, Float64>(argument_types, parameters, return_both);
+        case TypeIndex::DateTime64:
+            return createWithResultOfWidth<isMin, ResultType, DateTime64>(argument_types, parameters, return_both);
+        default:
+            return nullptr;
     }
-    if (which_value.idx == TypeIndex::UInt16)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt16>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::UInt32)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::UInt64)
-    {
-       using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt64>>;
-       return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::Int8)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int8>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::Int16)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int16>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::Int32)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::Int64)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Int64>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::Float32)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Float32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::Float64)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<Float64>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::Date)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt16>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-    if (which_value.idx == TypeIndex::DateTime)
-    {
-        using Data = AggregateFunctionArgMinMaxData<SingleValueDataFixed<ResultType>, SingleValueDataFixed<UInt32>>;
-        return new AggregateFunctionArgMinMax<Data, isMin>(argument_types, parameters, return_both);
-    }
-
-    return nullptr;
 }
 
 template <bool isMin>
 IAggregateFunction * createWithTwoTypes(const DataTypes & argument_types, const Array & parameters, const bool return_both)
 {
     const DataTypePtr & result_type = argument_types[0];
-    WhichDataType which_result(result_type);
-
-    if (which_result.idx == TypeIndex::UInt8)
-        return createWithTwoTypesSecond<isMin, UInt8>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::UInt16)
-        return createWithTwoTypesSecond<isMin, UInt16>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::UInt32)
-        return createWithTwoTypesSecond<isMin, UInt32>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::UInt64)
-        return createWithTwoTypesSecond<isMin, UInt64>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::Int8)
-        return createWithTwoTypesSecond<isMin, Int8>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::Int16)
-        return createWithTwoTypesSecond<isMin, Int16>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::Int32)
-        return createWithTwoTypesSecond<isMin, Int32>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::Int64)
-        return createWithTwoTypesSecond<isMin, Int64>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::Float32)
-        return createWithTwoTypesSecond<isMin, Float32>(argument_types, parameters, return_both);
-    if (which_result.idx == TypeIndex::Float64)
-        return createWithTwoTypesSecond<isMin, Float64>(argument_types, parameters, return_both);
-
-    return nullptr;
+    switch (WhichDataType(result_type).idx)
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::Int8:
+            return createWithTwoTypesSecond<isMin, UInt8>(argument_types, parameters, return_both);
+        case TypeIndex::UInt16:
+        case TypeIndex::Int16:
+        case TypeIndex::Date:
+            return createWithTwoTypesSecond<isMin, UInt16>(argument_types, parameters, return_both);
+        case TypeIndex::UInt32:
+        case TypeIndex::Int32:
+        case TypeIndex::Float32:
+        case TypeIndex::Date32:
+        case TypeIndex::DateTime:
+        case TypeIndex::Time:
+        case TypeIndex::Decimal32:
+        case TypeIndex::IPv4:
+            return createWithTwoTypesSecond<isMin, UInt32>(argument_types, parameters, return_both);
+        case TypeIndex::UInt64:
+        case TypeIndex::Int64:
+        case TypeIndex::Float64:
+        case TypeIndex::DateTime64:
+        case TypeIndex::Time64:
+        case TypeIndex::Decimal64:
+            return createWithTwoTypesSecond<isMin, UInt64>(argument_types, parameters, return_both);
+        default:
+            return nullptr;
+    }
 }
 
 
