@@ -27,6 +27,7 @@
 #include <Core/Defines.h>
 
 #include <Columns/IColumn.h>
+#include <Columns/replaceNegativeZeros.h>
 
 #include <Common/Arena.h>
 #include <Common/PODArray.h>
@@ -462,8 +463,8 @@ private:
 
     /// Serializes the key columns of the row into a contiguous chunk of the arena. Lookups use the
     /// serialized key itself rather than its hash, so distinct keys are never merged.
-    /// Keys are compared by their binary representation, like `GROUP BY` and `DISTINCT` do:
-    /// for floating point keys `0.0` and `-0.0` are distinct keys, and NaNs with different payloads too.
+    /// Keys are compared by their binary representation, like in `GROUP BY` and `DISTINCT`, after negative zeros are replaced
+    /// in `collectStepCandidates`: NaNs with different payloads are distinct keys.
     std::string_view serializeKey(const Columns & columns, size_t row, Arena & arena) const
     {
         const char * begin = nullptr;
@@ -475,7 +476,10 @@ private:
 
     void collectStepCandidates(const Chunk & chunk, StepCandidates & candidates)
     {
-        const auto & chunk_columns = chunk.getColumns();
+        /// Hash keys treat `-0.` and `0.` as one key, as in `GROUP BY` and `IN`.
+        Columns chunk_columns = chunk.getColumns();
+        for (auto key_column_index : key_column_indices)
+            chunk_columns[key_column_index] = replaceNegativeZeros(chunk_columns[key_column_index]);
         size_t rows = chunk.getNumRows();
         size_t columns_size = candidates.columns.size();
 
