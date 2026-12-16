@@ -4643,12 +4643,16 @@ namespace
                         return std::nullopt;
                     throw Exception(ErrorCodes::BAD_ARGUMENTS, "Empty enum field");
                 }
-                int max_abs = std::abs(enum_descriptor->value(0)->number());
+                int min_number = enum_descriptor->value(0)->number();
+                int max_number = min_number;
                 for (int i = 1; i != enum_descriptor->value_count(); ++i)
-                    max_abs = std::max(std::abs(enum_descriptor->value(i)->number()), max_abs);
-                if (max_abs < 128)
+                {
+                    min_number = std::min(enum_descriptor->value(i)->number(), min_number);
+                    max_number = std::max(enum_descriptor->value(i)->number(), max_number);
+                }
+                if (min_number >= std::numeric_limits<Int8>::min() && max_number <= std::numeric_limits<Int8>::max())
                     return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int8>(enum_descriptor)};
-                if (max_abs < 32768)
+                if (min_number >= std::numeric_limits<Int16>::min() && max_number <= std::numeric_limits<Int16>::max())
                     return NameAndTypePair{std::string(field_descriptor->name()), getEnumDataType<Int16>(enum_descriptor)};
 
                 if (skip_unsupported_fields)
