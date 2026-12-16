@@ -139,21 +139,21 @@ ${CLICKHOUSE_LOCAL} --config-file "${config_other}" --query "
     SYSTEM FLUSH LOGS query_log;
 
     -- The lookups of an existing and of a nonexistent value read the same.
-    SELECT arm,
+    SELECT lookup,
         countIf(side = 'real') = 1 AND countIf(side = 'fake') = 1,
         anyIf(read_rows, side = 'real') > 0,
         anyIf(read_rows, side = 'real') = anyIf(read_rows, side = 'fake'),
         anyIf(read_bytes, side = 'real') = anyIf(read_bytes, side = 'fake')
     FROM
     (
-        SELECT splitByChar('_', log_comment)[2] AS side, arrayStringConcat(arraySlice(splitByChar('_', log_comment), 3), '_') AS arm,
+        SELECT splitByChar('_', log_comment)[2] AS side, arrayStringConcat(arraySlice(splitByChar('_', log_comment), 3), '_') AS lookup,
             read_rows, read_bytes
         FROM system.query_log
         WHERE type = 'QueryFinish' AND current_database = currentDatabase()
             AND (startsWith(log_comment, '04550_real_') OR startsWith(log_comment, '04550_fake_'))
     )
-    GROUP BY arm
-    ORDER BY arm;
+    GROUP BY lookup
+    ORDER BY lookup;
 "
 
 rm -rf "${test_dir}"
