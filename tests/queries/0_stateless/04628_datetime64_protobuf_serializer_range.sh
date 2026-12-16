@@ -23,7 +23,8 @@ FILE_FRAC="${CLICKHOUSE_TEST_UNIQUE_NAME}_frac.pb"
 FILE_TICKS="${CLICKHOUSE_TEST_UNIQUE_NAME}_ticks.pb"
 FILE_SCALE0="${CLICKHOUSE_TEST_UNIQUE_NAME}_scale0.pb"
 FILE_DOUBLE="${CLICKHOUSE_TEST_UNIQUE_NAME}_double.pb"
-trap 'rm -f "${FILE_BEFORE}" "${FILE_AFTER}" "${FILE_MAX}" "${FILE_PAST_MAX}" "${FILE_SECONDS}" "${FILE_TRUNC}" "${FILE_FRAC_EPOCH}" "${FILE_FRAC}" "${FILE_TICKS}" "${FILE_SCALE0}" "${FILE_DOUBLE}"' EXIT
+FILE_FRAC_BEFORE="${CLICKHOUSE_TEST_UNIQUE_NAME}_frac_before.pb"
+trap 'rm -f "${FILE_BEFORE}" "${FILE_AFTER}" "${FILE_MAX}" "${FILE_PAST_MAX}" "${FILE_SECONDS}" "${FILE_TRUNC}" "${FILE_FRAC_EPOCH}" "${FILE_FRAC}" "${FILE_TICKS}" "${FILE_SCALE0}" "${FILE_DOUBLE}" "${FILE_FRAC_BEFORE}"' EXIT
 
 echo '-- pre-epoch (Unix seconds)'
 ${CLICKHOUSE_LOCAL} --query "
@@ -56,6 +57,23 @@ SETTINGS date_time_input_format = 'best_effort', engine_file_truncate_on_insert 
 FORMAT TSV
 2020-01-01 00:00:00.123+00"
 ${CLICKHOUSE_LOCAL} --query "SELECT * FROM file('${FILE_TRUNC}', 'Protobuf', 't DateTime64(3, \\'UTC\\')')"
+
+echo '-- default output truncates pre-epoch subseconds toward zero, like toUnixTimestamp'
+${CLICKHOUSE_LOCAL} --query "
+INSERT INTO FUNCTION file('${FILE_FRAC_BEFORE}', 'Protobuf', 't DateTime64(3, \\'UTC\\')')
+SETTINGS engine_file_truncate_on_insert = 1
+SELECT toDateTime64(x, 3, 'UTC') FROM values('x String', '1969-12-31 23:59:59.500', '1969-12-31 23:59:58.500')"
+${CLICKHOUSE_LOCAL} --query "SELECT * FROM file('${FILE_FRAC_BEFORE}', 'Protobuf', 't Int64')"
+${CLICKHOUSE_LOCAL} --query "SELECT * FROM file('${FILE_FRAC_BEFORE}', 'Protobuf', 't DateTime64(3, \\'UTC\\')')"
+
+echo '-- scaled ticks keep pre-epoch subseconds'
+${CLICKHOUSE_LOCAL} --query "
+INSERT INTO FUNCTION file('${FILE_FRAC_BEFORE}', 'Protobuf', 't DateTime64(3, \\'UTC\\')')
+SETTINGS engine_file_truncate_on_insert = 1, output_format_protobuf_datetime64_scale = 3
+SELECT toDateTime64(x, 3, 'UTC') FROM values('x String', '1969-12-31 23:59:59.500', '1969-12-31 23:59:58.500')"
+${CLICKHOUSE_LOCAL} --query "
+SELECT * FROM file('${FILE_FRAC_BEFORE}', 'Protobuf', 't DateTime64(3, \\'UTC\\')')
+SETTINGS input_format_protobuf_datetime64_scale = 3"
 
 echo '-- documented upper bound at precision 7 (scaled ticks)'
 ${CLICKHOUSE_LOCAL} --query "
