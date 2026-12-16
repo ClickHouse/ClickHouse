@@ -1,4 +1,4 @@
--- with group_by_use_nulls the projection is resolved last, INTERPOLATE must still see its arrayJoin
+-- with group_by_use_nulls the projection is resolved after INTERPOLATE
 SET group_by_use_nulls = 1;
 
 SELECT n, v, arrayJoin([7]) AS a FROM (SELECT number * 2 AS n, number * 100 AS v FROM numbers(3)) GROUP BY GROUPING SETS ((n, v)) ORDER BY n WITH FILL INTERPOLATE (v AS v + a);
