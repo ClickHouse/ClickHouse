@@ -9,9 +9,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# About two levels of the parser per call: deeper than the built-in limit of 1000.
+# About five levels of the parser per addition (the parentheses are kept when the default is formatted): deeper than
+# the built-in limit of 1000, while the depth of the AST stays small enough for the analyzer to resolve it within the
+# stack of the sanitizer builds.
 DEEP_EXPRESSION=1
-for _ in $(seq 520); do DEEP_EXPRESSION="abs($DEEP_EXPRESSION)"; done
+for _ in $(seq 210); do DEEP_EXPRESSION="($DEEP_EXPRESSION) + 1"; done
 
 # A default that fits the built-in limit is frozen as usual.
 SHALLOW_EXPRESSION=1
