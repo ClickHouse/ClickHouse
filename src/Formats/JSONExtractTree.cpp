@@ -1795,6 +1795,13 @@ public:
                 }
             }
 
+            if (insert_settings.reject_partial_tuples && it != array.end())
+            {
+                set_size(old_size);
+                error = fmt::format("cannot read Tuple of size {} from a longer JSON array", nested.size());
+                return false;
+            }
+
             set_size_after_success(old_size + static_cast<size_t>(were_valid_elements));
             return were_valid_elements;
         }
@@ -2004,6 +2011,8 @@ public:
                 auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
                 size_t prev_size = variant.size();
                 narrow_float_overflow = false;
+                /// After an overflow, a shorter tuple member must not drop the values that the overflowing member had.
+                strict_settings.reject_partial_tuples = insert_settings.reject_partial_tuples || any_narrow_float_overflow;
                 if (variant_nodes[i]->insertResultToColumn(variant, element, strict_settings, format_settings, error))
                 {
                     if (narrow_float_overflow)
@@ -2033,6 +2042,7 @@ public:
             auto & variant = column_variant.getVariantByGlobalDiscriminator(i);
             size_t prev_size = variant.size();
             narrow_float_overflow = false;
+            lenient_settings.reject_partial_tuples = insert_settings.reject_partial_tuples || any_narrow_float_overflow;
             if (variant_nodes[i]->insertResultToColumn(variant, element, lenient_settings, format_settings, error))
             {
                 if (narrow_float_overflow)
