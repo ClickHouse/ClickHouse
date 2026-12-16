@@ -235,10 +235,10 @@ class ElOraculoDeTablas:
                 raise ValueError(message)
 
     # A replica with `always_fetch_merged_part` never merges and fails each assigned merge with `NO_REPLICA_HAS_PART` until another
-    # replica has the merged part, forever when it is the only one. The last occurrence of a setting wins
+    # replica has the merged part, forever when it is the only one. Only the last clause, `SETTINGS`, sets it; the last assignment wins
     ALWAYS_FETCH_MERGED_PART_ON = (
-        "arrayElement(extractAll(engine_full, 'always_fetch_merged_part = [^ ,]+'), -1) IN "
-        "('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')"
+        "arrayElement(extractAll(extract(engine_full, '.* SETTINGS (.*)'), '(?:^|, )(always_fetch_merged_part = [^ ,]+)'), -1) "
+        "IN ('always_fetch_merged_part = 1', 'always_fetch_merged_part = true')"
     )
     ALWAYS_FETCH_MERGED_PART_TABLE = f"(database, table) IN (SELECT database, name FROM system.tables WHERE {ALWAYS_FETCH_MERGED_PART_ON})"
     # `part_log` keeps the name a table had at the time of the event, so a table with a UUID is matched by it, which `RENAME` and
