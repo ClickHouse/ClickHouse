@@ -39,7 +39,11 @@ run_unused_stdin_test()
     shift
     local output_file="${CLICKHOUSE_TMP}/04064_empty_stdin_$$.out"
 
-    if ! timeout 30 "$@" <&4 > "$output_file" 2>&1
+    # The hang this test guards against is unbounded, so the limit only has to be finite.
+    # It must be generous: the command also runs a synchronous `DROP TABLE`, which waits for
+    # the server-wide drop queue, and a long drop from a concurrent test can stall it for
+    # tens of seconds.
+    if ! timeout 120 "$@" <&4 > "$output_file" 2>&1
     then
         echo "Expected INSERT with an unused inherited stdin to succeed" >&2
         cat "$output_file" >&2

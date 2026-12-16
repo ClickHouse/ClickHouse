@@ -144,16 +144,6 @@ using StreamPtr = std::unique_ptr<std::remove_pointer_t<cudaStream_t>, StreamDel
 
 StreamPtr createStream();
 
-struct EventDeleter
-{
-    void operator()(cudaEvent_t event) const noexcept { cudaEventDestroy(event); }
-};
-
-/// Owns a CUDA event for holders that are moved around.
-using EventPtr = std::unique_ptr<std::remove_pointer_t<cudaEvent_t>, EventDeleter>;
-
-EventPtr createEvent();
-
 }
 
 #endif

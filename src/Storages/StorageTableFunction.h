@@ -36,9 +36,11 @@ public:
         setInMemoryMetadata(cached_metadata);
     }
 
+    /// Does not take `nested_mutex`, which `getNestedImpl` holds while the table function is executed:
+    /// a query that looks at every table must not wait for a remote source that another query waits for.
     StoragePtr tryGetNested() const override
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{resolved_nested_mutex};
         return nested;
     }
 
@@ -50,8 +52,11 @@ public:
 
         auto nested_storage = get_nested();
         nested_storage->startup();
-        nested_storage->renameInMemory(getStorageID());
-        nested = nested_storage;
+        {
+            std::lock_guard resolved_lock{resolved_nested_mutex};
+            nested_storage->renameInMemory(getStorageID());
+            nested = nested_storage;
+        }
         get_nested = {};
         return nested;
     }
@@ -109,6 +114,13 @@ public:
     {
         auto storage = nestedIfResolved();
         return storage ? storage->totalRows(query_context) : std::nullopt;
+    }
+
+    std::optional<MinMaxCountStatistics>
+    getMinMaxCountStatistics(const MinMaxCountColumns & columns, const StorageSnapshotPtr &, ContextPtr query_context) const override
+    {
+        auto storage = nestedIfResolved();
+        return storage ? storage->getMinMaxCountStatistics(columns, nullptr, query_context) : std::nullopt;
     }
 
     std::optional<UInt64> totalBytes(ContextPtr query_context) const override
@@ -282,13 +294,32 @@ public:
         return storage->write(query, metadata_snapshot, context, async_insert);
     }
 
+    StorageWriteSessionPtr beginWrite(
+            const ASTPtr & query,
+            const StorageMetadataPtr & metadata_snapshot,
+            ContextPtr context,
+            bool async_insert) override
+    {
+        /// The same check as in `write`.
+        auto storage = getNested();
+        auto cached_structure = metadata_snapshot->getSampleBlock();
+        auto nested_metadata_snapshot = storage->getInMemoryMetadataPtr(context, false);
+        auto actual_structure = nested_metadata_snapshot->getSampleBlock();
+        if (!blocksHaveEqualStructure(actual_structure, cached_structure) && add_conversion)
+        {
+            throw Exception(ErrorCodes::INCOMPATIBLE_COLUMNS, "Source storage and table function have different structure");
+        }
+        return storage->beginWrite(query, metadata_snapshot, context, async_insert);
+    }
+
+    /// `RENAME` calls this with the database mutex held, so it must not take `nested_mutex`,
+    /// which `getNestedImpl` holds while the table function looks up tables.
     void renameInMemory(const StorageID & new_table_id) override
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{resolved_nested_mutex};
+        IStorage::renameInMemory(new_table_id); // NOLINT(bugprone-parent-virtual-call)
         if (nested)
-            StorageProxy::renameInMemory(new_table_id);
-        else
-            IStorage::renameInMemory(new_table_id); /// NOLINT
+            nested->renameInMemory(new_table_id);
     }
 
     bool isView() const override { return false; }
@@ -301,14 +332,17 @@ public:
 private:
     /// The nested storage if the table function has already been resolved, otherwise null.
     /// Never forward while holding `nested_mutex`: a nested size query can read remote metadata,
-    /// and every read and write of this table takes the same mutex.
+    /// and every read and write of this table takes the same mutex. Do not wait for it either:
+    /// it is held while the table function is executed.
     StoragePtr nestedIfResolved() const
     {
-        std::lock_guard lock{nested_mutex};
+        std::lock_guard lock{resolved_nested_mutex};
         return nested;
     }
 
     mutable std::recursive_mutex nested_mutex;
+    /// `nested` is written holding both mutexes and read holding either.
+    mutable std::mutex resolved_nested_mutex;
     mutable GetNestedStorageFunc get_nested;
     mutable StoragePtr nested;
     const bool add_conversion;
