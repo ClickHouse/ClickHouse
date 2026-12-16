@@ -3514,6 +3514,10 @@ Nombre de clés de jointure constituées d&#39;une seule colonne `String` de 16 
 
 Nombre de clés de jointure `String` simples d&#39;au plus 15 octets que les jointures par hachage ont insérées de manière intégrée dans leurs tables de hachage (voir `enable_packed_string_keys_in_hash_join`). Une jointure avec `OR` insère une clé pour chaque condition. Une ligne est comptabilisée de nouveau lorsqu&#39;elle est réinsérée : après qu&#39;une jointure `grace_hash` a divisé ses compartiments, ou après qu&#39;une jointure qui déverse sur le disque bascule vers `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+Nombre de lignes traitées par AMAC pendant la phase de sonde (sonde) de la jointure par hachage, y compris les lignes ignorées (voir `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 Nombre total de lignes dans la table probe pour une opération JOIN.
@@ -6404,7 +6408,7 @@ Nombre de fois où le nombre de lignes a été trouvé dans le cache de schéma 
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Nombre de fois où la source demandée est dans le cache, mais où le nombre de lignes n’y est pas lors du comptage à partir des fichiers
+Nombre de fois où la source demandée est dans le cache, mais où le nombre de lignes n’y est pas ou a été compté avec d’autres noms de colonnes lors du comptage à partir des fichiers
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6818,6 +6822,10 @@ Nombre d&#39;acquisitions du verrou des data parts partagées pour les tables Me
 
 Temps total passé en attente du verrou des data parts partagées dans les tables MergeTree
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+Nombre de fois où une table MergeTree a récupéré le snapshot de stockage que la requête avait déjà créé pour elle (voir `enable_shared_storage_snapshot_in_query`).
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 Nombre de blocs sur lesquels la fonction `and` ou `or` a évalué ses arguments dans un ordre différent de celui de la requête : un argument peu coûteux avant un argument coûteux, ou selon les statistiques collectées sur les blocs précédents (paramètre `short_circuit_function_evaluation_reorder_arguments`). La réorganisation des atomes de la chaîne AND dans `WHERE` / `HAVING`, décidée une seule fois au moment où `FilterStep` construit son pipeline, n&#39;est pas comptabilisée.
@@ -7172,11 +7180,11 @@ Nombre de fois où une source d&#39;exchange en streaming a demandé à son éme
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-Paquets de données lus depuis les exchanges en streaming : un par fragment, plus un paquet de fin de flux pour chaque flux.
+Paquets de données lus depuis les exchanges en streaming : un ou plusieurs par fragment, plus un paquet de fin de flux pour chaque flux.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Paquets de données écrits intégralement sur les sockets des exchanges en streaming, un par fragment, plus un paquet de fin de flux pour chaque flux. Les paquets envoyés dans un même tampon sont comptabilisés lorsque le dernier d&#39;entre eux est écrit intégralement ; les paquets d&#39;un tampon qui n&#39;est pas écrit intégralement, parce que le receiver n&#39;avait plus besoin de données, ne sont pas comptabilisés.
+Paquets de données écrits intégralement sur les sockets des exchanges en streaming, un ou plusieurs par fragment, plus un paquet de fin de flux pour chaque flux. Les paquets envoyés dans un même tampon sont comptabilisés lorsque le dernier d&#39;entre eux est écrit intégralement ; les paquets d&#39;un tampon qui n&#39;est pas écrit intégralement, parce que le receiver n&#39;avait plus besoin de données, ne sont pas comptabilisés.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 

@@ -3513,6 +3513,10 @@ NonJoinedBlocksTransform 输出的块数。
 
 哈希连接以内联方式插入其哈希表的单个 `String` 连接键 (长度不超过 15 字节) 的数量 (参见 `enable_packed_string_keys_in_hash_join`) 。包含 `OR` 的连接会为每个条件各插入一个键。同一行若被再次插入，则会被重复计数：例如 `grace_hash` 连接拆分其桶之后，或发生溢写的连接切换为 `grace_hash` 之后。
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+AMAC 处理的哈希连接探测行数，包括被跳过的行 (参见 `enable_amac_in_hash_join`) 。
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 JOIN 操作中探测表中的总行数。
@@ -6403,7 +6407,7 @@ POST、DELETE、PUT 和 PATCH 请求中可重试错误的数量，不包括由�
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-请求的源已在缓存中，但从文件进行计数时，行数不在缓存中的次数
+请求的数据源已在缓存中，但从文件进行计数时，行数不在缓存中或是使用其他列名计数的次数
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6817,6 +6821,10 @@ MergeTree 表中共享数据分区片段锁的获取次数
 
 等待 MergeTree 表中共享数据分区片段锁的总耗时
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+MergeTree 表复用该查询此前已为其获取的存储快照的次数，参见 `enable_shared_storage_snapshot_in_query`。
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 `and` 或 `or` 函数未按查询中的顺序计算其参数的块数：即先计算开销较小的参数、再计算开销较大的参数，或根据先前块上收集的统计信息调整计算顺序 (由设置 `short_circuit_function_evaluation_reorder_arguments` 控制) 。`WHERE` / `HAVING` 中 AND 链各原子条件的重排序不计入此项，因为该重排序是在 `FilterStep` 构建其管道时一次性确定的。
@@ -7171,11 +7179,11 @@ MergeTree 表中共享数据分区片段锁的获取次数
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-从流式 exchange 读取的数据包数：每个块对应一个数据包，此外每个 stream 还有一个流结束数据包。
+从流式 exchange 读取的数据包数：每个块对应一个或多个数据包，此外每个 stream 还有一个流结束数据包。
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-完整写入流式 exchange 套接字的数据包数量：每个块对应一个数据包，此外每个 stream 还有一个流结束数据包。通过同一个缓冲区发出的多个数据包，会在其中最后一个被完整写入时计数；若某个缓冲区因接收方不再需要更多数据而未被完整写入，则其中的数据包不计入。
+完整写入流式 exchange 套接字的数据包数量：每个块对应一个或多个数据包，此外每个 stream 还有一个流结束数据包。通过同一个缓冲区发出的多个数据包，会在其中最后一个被完整写入时计数；若某个缓冲区因接收方不再需要更多数据而未被完整写入，则其中的数据包不计入。
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 

@@ -137,7 +137,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   Значение work factor должно быть в диапазоне от 4 до 31, по умолчанию — 12.
+   Значение work factor должно быть в диапазоне от 4 до 31, по умолчанию — 12. Оно не должно превышать значение настройки сервера `max_bcrypt_workfactor` (по умолчанию 16), которая также ограничивает work factor хешей, передаваемых через `bcrypt_hash`.
 
 <Warning>
   Для приложений с высокочастотной аутентификацией

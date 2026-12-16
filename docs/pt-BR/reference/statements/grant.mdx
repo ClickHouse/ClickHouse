@@ -267,6 +267,7 @@ A hierarquia de privilégios no ClickHouse é mostrada abaixo:
     * `CREATE ICEBERG WAREHOUSE`
     * `DROP ICEBERG WAREHOUSE`
     * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
   * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
@@ -737,7 +738,7 @@ Exemplos:
 * Para criar uma tabela com o [motor de tabela MySQL](/pt-BR/reference/engines/table-engines/integrations/mysql), você precisa dos privilégios `CREATE TABLE (ON db.table_name)` e `MYSQL`.
 * Para usar a [função de tabela mysql](/pt-BR/reference/functions/table-functions/mysql), você precisa dos privilégios `CREATE TEMPORARY TABLE` e `MYSQL`.
 
-### Concessões de filtro por fonte de dados {#source-filter-grants}
+### Concessões de filtro de origem {#source-filter-grants}
 
 <Note>
   Este recurso está disponível a partir da versão 25.8 e apenas com a configuração de servidor
@@ -770,8 +771,29 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+Para `AZURE`, o filtro é comparado com a URL do blob, sem a query string.
+Trata-se da URL da conta de armazenamento (no caso de uma string de conexão, o seu endpoint de blob), com o esquema e o host em letras minúsculas, seguida do contêiner e do caminho do blob.
+A porta faz parte da URL, e um `$`, como no contêiner `$logs`, precisa ser escapado no filtro.
+A partir da versão 27.1, um filtro escrito apenas para o caminho do blob precisa ser reescrito.
+Se ele começar com o caminho, como `data/.*`, não corresponderá a nenhum blob.
+Se ele começar com um wildcard, como `.*reports.*`, poderá corresponder à URL da conta de armazenamento ou ao contêiner e, nesse caso, permitirá o acesso a todos os blobs de um contêiner chamado `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+Uma URL `abfss://` é comparada como a URL do endpoint de blob da respectiva conta.
+Por exemplo, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` é comparada como `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+Uma URL de conta de armazenamento ou um contêiner com algum caractere que não seja uma letra ASCII, um dígito, `-`, `.`, `_`, `:`, `/` ou `$`, ou com um segmento de ponto ou vazio, exige a concessão sobre toda a fonte de dados.
+O mesmo vale para um caminho de blob que comece com `/` ou contenha `\`, um segmento de ponto ou um segmento vazio.
+O mesmo vale para uma função de lago de dados sobre um `disk` do Azure, porque o disco adiciona um prefixo de chave que a URL não especifica.
+O mesmo vale para uma string de conexão do OneLake cujo `DfsEndpoint`, para onde vão as gravações, não seja o host DFS do respectivo `BlobEndpoint`.
+
 <Warning>
-  O filtro de fonte de dados aceita **expressão regular** como parâmetro, portanto uma concessão
+  O filtro de origem aceita **expressão regular** como parâmetro, portanto uma concessão
   `GRANT READ ON URL('http://www.google.com') TO john;`
 
   permitirá consultas como
@@ -815,7 +837,7 @@ REVOKE READ ON S3 FROM john
 
 * **Os filtros são comparados como strings:** `REVOKE` remove apenas o filtro que for exatamente igual ao concedido. Revogar `S3('s3://foo/bar/.*')` lança uma exceção em vez de restringir uma concessão em `S3('s3://foo/.*')`.
 * **Revogações parciais não são permitidas:** Não é possível revogar um subconjunto de um padrão de filtro concedido. É necessário revogar toda a concessão e concedê-la novamente com novos padrões, se necessário.
-* **Concessões com curinga não são permitidas:** Não é possível usar `GRANT READ ON *('regexp')` nem padrões semelhantes compostos apenas por curingas. É necessário especificar uma fonte de dados.
+* **Concessões com wildcard não são permitidas:** Não é possível usar `GRANT READ ON *('regexp')` nem padrões semelhantes compostos apenas por wildcards. É necessário especificar uma fonte de dados.
 
 ### dictGet {#dictget}
 
@@ -837,6 +859,21 @@ Permite que um usuário visualize segredos em consultas `SHOW` e `SELECT` se tan
 quanto a
 [`configuração de formato` `format_display_secrets_in_show_and_select`](/pt-BR/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 estiverem ativadas.
+
+### IMPERSONATE {#impersonate}
+
+Permite que um usuário execute consultas em nome de outro usuário com [`EXECUTE AS`](/pt-BR/reference/statements/execute_as).
+Um usuário que atua como outro obtém tudo o que esse usuário possui, inclusive o acesso aos seus dados.
+Por isso, o privilégio não faz parte de [`ACCESS MANAGEMENT`](#access-management) e precisa ser concedido separadamente.
+Um usuário definido no arquivo de configuração (`users.xml`) tem esse privilégio se `access_management` estiver habilitado para ele ou se o privilégio for concedido em seus `grants`.
+`EXECUTE AS` não é permitido no modo `readonly`.
+
+* `IMPERSONATE`. Nível: `USER_NAME`. aliases: `EXECUTE AS`
+
+**Exemplos**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 

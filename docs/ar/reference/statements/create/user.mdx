@@ -108,7 +108,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    ```
 
 <Tip>
-  إذا كنت قد أنشأت بالفعل قيمة التجزئة وقيمة salt المقابلة لـ username، فيمكنك استخدام `IDENTIFIED WITH sha256_hash BY 'hash'` أو `IDENTIFIED WITH sha256_hash BY 'hash' SALT 'salt'`. وعند تحديد الهوية باستخدام `sha256_hash` مع `SALT`، يجب حساب hash من concatenation بين &#39;password&#39; و&#39;salt&#39;.
+  إذا كنت قد أنشأت بالفعل قيمة التجزئة وقيمة salt المقابلة لـ username، فيمكنك استخدام `IDENTIFIED WITH sha256_hash BY 'hash'` أو `IDENTIFIED WITH sha256_hash BY 'hash' SALT 'salt'`. وعند تحديد الهوية باستخدام `sha256_hash` مع `SALT`، يجب حساب التجزئة من concatenation بين &#39;password&#39; و&#39;salt&#39;.
 </Tip>
 
 4. لا تكون `double_sha1_password` مطلوبة عادةً، لكنها تكون مفيدة عند العمل مع العملاء الذين يتطلبونها (مثل MySQL interface):
@@ -137,7 +137,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   يجب أن تكون قيمة عامل العمل بين 4 و31، والقيمة الافتراضية هي 12.
+   يجب أن تكون قيمة عامل العمل بين 4 و31، والقيمة الافتراضية هي 12. ويجب ألا تتجاوز قيمة إعداد الخادم `max_bcrypt_workfactor` (وهي 16 افتراضيًا)، الذي يحدّ أيضًا من عامل العمل لقيم التجزئة المُمرَّرة عبر `bcrypt_hash`.
 
 <Warning>
   بالنسبة إلى التطبيقات ذات المصادقة عالية التكرار،

@@ -3514,6 +3514,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 عدد مفاتيح الربط المفردة من النوع `String` التي لا يتجاوز حجمها 15 بايت، والتي أدرجتها عمليات الربط بالتجزئة بشكل مضمّن في جداول التجزئة الخاصة بها (راجع `enable_packed_string_keys_in_hash_join`). يُدرج الربط الذي يتضمن `OR` مفتاحًا لكل شرط. ويُحتسب الصف مرة أخرى عند إدراجه من جديد، وذلك بعد أن يقسّم ربط `grace_hash` حاوياته، أو بعد أن يتحول ربط يكتب البيانات على القرص إلى `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+عدد صفوف مرحلة المجسّ (مجسّ) في الربط بالتجزئة التي عالجتها AMAC، بما في ذلك الصفوف المتجاهَلة (راجع `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 إجمالي عدد الصفوف في جدول probe ضمن عملية JOIN.
@@ -6404,7 +6408,7 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-عدد المرات التي يكون فيها المصدر المطلوب موجودًا في ذاكرة التخزين المؤقت، بينما لا يكون عدد الصفوف مخزنًا فيها عند العد من الملفات
+عدد المرات التي يكون فيها المصدر المطلوب موجودًا في ذاكرة التخزين المؤقت، بينما لا يكون عدد الصفوف مخزنًا فيها أو يكون قد عُدّ باستخدام أسماء أعمدة أخرى عند العد من الملفات
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6818,6 +6822,10 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 الوقت الإجمالي المستغرَق في انتظار قفل أجزاء البيانات المشتركة في جداول MergeTree
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+عدد المرات التي حصل فيها جدول MergeTree على لقطة التخزين نفسها التي سبق أن أخذها الاستعلام له. راجع `enable_shared_storage_snapshot_in_query`.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 عدد الكتل التي قيّمت فيها الدالة `and` أو `or` وسيطاتها بترتيب مختلف عن ترتيبها في الاستعلام، إمّا بتقديم الوسيطة منخفضة التكلفة على الوسيطة عالية التكلفة، أو وفقًا للإحصاءات المجمّعة من الكتل السابقة (الإعداد `short_circuit_function_evaluation_reorder_arguments`). ولا يُحتسب هنا إعادة ترتيب عناصر سلسلة AND في `WHERE` / `HAVING`، إذ يُحسم هذا الترتيب مرة واحدة عند بناء `FilterStep` لمسار تنفيذ الاستعلام الخاص بها.
@@ -7172,11 +7180,11 @@ import SystemTableCloud from '/snippets/ar/_system_table_cloud.mdx';
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-حزم البيانات المقروءة من عمليات التبادل التدفقية، حزمة لكل مقطع، إضافةً إلى حزمة نهاية دفق واحدة لكل دفق.
+حزم البيانات المقروءة من عمليات التبادل التدفقية، حزمة واحدة أو أكثر لكل مقطع، إضافةً إلى حزمة نهاية دفق واحدة لكل دفق.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزم التي تُرسل ضمن ذاكرة مؤقتة واحدة عند اكتمال كتابة آخرها؛ أما حزم الذاكرة المؤقتة التي لا تُكتب كاملة لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات، فلا تُحتسب.
+حزم البيانات (Data packets) التي تُكتب بالكامل إلى مقابس (sockets) عمليات التبادل التدفقية، حزمة واحدة أو أكثر لكل مقطع (مقطع) إضافة إلى حزمة نهاية دفق واحدة لكل دفق. تُحتسب الحزم التي تُرسل ضمن ذاكرة مؤقتة واحدة عند اكتمال كتابة آخرها؛ أما حزم الذاكرة المؤقتة التي لا تُكتب كاملة لأن المستقبِل (receiver) لم يعد بحاجة إلى مزيد من البيانات، فلا تُحتسب.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 

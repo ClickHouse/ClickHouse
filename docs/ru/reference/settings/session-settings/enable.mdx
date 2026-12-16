@@ -35,6 +35,31 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 Включает `DISTINCT` в подзапросах `IN`. Это компромиссная настройка: при включении она может значительно уменьшить размер временных таблиц, передаваемых для распределённых подзапросов `IN`, и существенно ускорить передачу данных между сегментами, поскольку отправляются только уникальные значения.
 Однако включение этой настройки требует дополнительных затрат на слияние на каждом узле, так как необходимо выполнять дедупликацию (`DISTINCT`). Используйте эту настройку, если передача данных по сети является узким местом, а дополнительные затраты на слияние допустимы.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "Новая настройка для управления AMAC при поиске в hash JOIN."}]}]} />
+
+Управляет асинхронной цепочкой обращений к памяти (asynchronous memory access chaining, AMAC) при поиске в hash JOIN. AMAC одновременно держит в обработке несколько операций поиска для строк левой таблицы и для каждой из них заранее выполняет предварительную выборку следующей ячейки хеш-таблицы, скрывая тем самым задержку доступа к памяти.
+
+Возможные значения:
+
+* `auto` — AMAC используется, если хеш-таблица превышает размер кэша L2.
+* `on` — AMAC используется при любом размере таблицы.
+* `off` — используется обычный поиск.
+
+Не применяется к:
+
+* единственному числовому ключу размером 1 или 2 байта;
+* таблицам на основе плоского массива (`enable_join_fixed_hash_table_conversion`);
+* единственному ключу `LowCardinality(String)` или `LowCardinality(FixedString)` в структуре `serial`;
+* таблицам движка `Join` и `joinGet`;
+* соединениям с несколькими дизъюнктами в `ON`.
+
+AMAC выполняет предварительную выборку ячеек хеш-таблицы независимо от значения `enable_software_prefetch_in_join`.
+Для `INNER ANY JOIN` с дополнительным фильтром в `ON` настройка `enable_software_prefetch_in_join` по-прежнему определяет, выполнять ли предварительную выборку флагов совпадений после фильтрации.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -80,16 +105,6 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 их, если только метаданные таблицы не записывает транзакционный каталог. Снимки, которые в данный момент читает запрос на любой реплике, сохраняются
 до следующего запуска. Для таблицы с версией формата 1 ничего не делает.
 
-## enable_database_cluster {#enable_database_cluster}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка. В версиях 26.10 и 26.11 движок баз данных `Cluster` был доступен без отдельной настройки, а теперь он является экспериментальным."}]}]} />
-
-Разрешает создавать базы данных с `Engine = Cluster(...)`.
-
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -113,16 +128,6 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Добавлен псевдоним настройки `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 Разрешает создавать базы данных с движком `Engine = MaterializedPostgreSQL(...)`.
-
-## enable_database_overlay {#enable_database_overlay}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Новая настройка. В версиях 26.10 и 26.11 движок баз данных `Overlay` был доступен без отдельной настройки, а теперь он является экспериментальным."}]}]} />
-
-Разрешает создавать базы данных с `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
@@ -853,6 +858,16 @@ WHERE (_part, _part_offset) IN (
 с помощью записей `CODEC name (...)` в `CREATE TABLE`, а также с помощью `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 Таблицы, в которых такие объявления уже есть, работают независимо от этой настройки, а сами объявления можно удалить в любой момент.
 Сервер более старой версии не сможет подключить таблицу с кодеками подстолбцов.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Новая настройка, включающая экспериментальный оператор `EXPLAIN SUBSTRAIT`."}]}]} />
+
+Включает экспериментальный оператор `EXPLAIN SUBSTRAIT`, который сериализует план запроса в формат Substrait.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

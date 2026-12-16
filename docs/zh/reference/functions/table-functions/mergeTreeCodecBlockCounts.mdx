@@ -40,7 +40,7 @@ mergeTreeCodecBlockCounts(database, table)
 * `substream` ([String](/zh/reference/data-types/string)) — 计数对应的列物理流。与 `system.parts_columns.substreams` 一致。
 * `data_compressed_bytes` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 子流中压缩数据的大小，单位为字节。对于 `Compact` 分片，值为 `NULL`。
 * `data_uncompressed_bytes` ([Nullable(UInt64)](/zh/reference/data-types/nullable)) — 子流中未压缩数据的大小，单位为字节。对于 `Compact` 分片，值为 `NULL`。
-* `codec_block_counts` ([Map(String, UInt64)](/zh/reference/data-types/map)) — 此子流中按 codec 分组的压缩块数量。对于 `Compact` 分片，该值为空，因为其列共用一个数据文件，因此无法按流归属 codec。
+* `codec_block_counts` ([Map(String, UInt64)](/zh/reference/data-types/map)) — 此子流中按编解码器分组的压缩块数量。每个键列出该块编解码器链中的各编解码器系列，例如 `Delta, ZSTD`，不含级别、宽度等参数；`LZ4HC` 显示为 `LZ4`。对于 `Compact` 分片，该值为空，因为其列共用一个数据文件，因此无法按流归属编解码器。
 
 ## 使用示例 {#usage-example}
 

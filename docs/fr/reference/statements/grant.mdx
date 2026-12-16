@@ -267,6 +267,7 @@ La hiérarchie des privilèges dans ClickHouse est présentée ci-dessous :
     * `CREATE ICEBERG WAREHOUSE`
     * `DROP ICEBERG WAREHOUSE`
     * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
   * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
@@ -737,7 +738,7 @@ Exemples :
 * Pour créer une table avec le [moteur de table MySQL](/fr/reference/engines/table-engines/integrations/mysql), vous devez disposer de `CREATE TABLE (ON db.table_name)` et des privilèges `MYSQL`.
 * Pour utiliser la [fonction de table mysql](/fr/reference/functions/table-functions/mysql), vous devez disposer de `CREATE TEMPORARY TABLE` et des privilèges `MYSQL`.
 
-### Grants de filtres de source {#source-filter-grants}
+### Privilèges accordés de filtres de source {#source-filter-grants}
 
 <Note>
   Cette fonctionnalité est disponible à partir de la version 25.8 et uniquement avec le paramètre serveur
@@ -752,7 +753,7 @@ Vous pouvez accorder l&#39;accès à des URI de sources spécifiques en utilisan
 GRANT READ ON S3('regexp_pattern') TO user
 ```
 
-Ce grant permet à l&#39;utilisateur de lire uniquement des URI S3 correspondant au motif d&#39;expression régulière spécifié.
+Ce privilège accordé permet à l&#39;utilisateur de lire uniquement des URI S3 correspondant au motif d&#39;expression régulière spécifié.
 
 **Exemples :**
 
@@ -770,8 +771,29 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+Pour `AZURE`, le filtre est comparé à l’URL du blob, sans la chaîne de requête.
+Il s’agit de l’URL du compte de stockage (pour une chaîne de connexion, son endpoint blob), avec son schéma et son hôte en minuscules, suivie du conteneur et du chemin du blob.
+Le port fait partie de l’URL, et un `$`, comme dans le conteneur `$logs`, doit être échappé dans le filtre.
+Depuis la version 27.1, un filtre écrit pour le seul chemin du blob doit être réécrit.
+S’il commence par le chemin, comme `data/.*`, il ne correspond à aucun blob.
+S’il commence par un caractère générique, comme `.*reports.*`, il peut correspondre à l’URL du compte de stockage ou au conteneur à la place, et autorise alors tous les blobs d’un conteneur nommé `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+Une URL `abfss://` est mise en correspondance en tant qu’URL de l’endpoint blob de son compte.
+Par exemple, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` est mise en correspondance en tant que `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+Une URL de compte de stockage ou un conteneur contenant un caractère autre qu’une lettre ASCII, un chiffre, `-`, `.`, `_`, `:`, `/` ou `$`, ou comportant un segment réduit à un point ou un segment vide, nécessite le privilège accordé sur l’ensemble de la source.
+Il en va de même pour un chemin de blob qui commence par `/` ou contient un `\`, un segment réduit à un point ou un segment vide.
+Il en va de même pour une fonction de lac de données s’appliquant à un `disk` Azure, car le disque ajoute un préfixe de clé que l’URL ne mentionne pas.
+Il en va de même pour une chaîne de connexion OneLake dont le `DfsEndpoint`, vers lequel sont dirigées les écritures, n’est pas l’hôte DFS de son `BlobEndpoint`.
+
 <Warning>
-  Le filtre de source prend **regexp** comme paramètre ; ainsi, le grant
+  Le filtre de source prend **regexp** comme paramètre ; ainsi, le privilège accordé
   `GRANT READ ON URL('http://www.google.com') TO john;`
 
   autorisera les requêtes
@@ -782,7 +804,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
   ```
 
   car `.` est interprété comme un `Any Single Character` dans les expressions régulières.
-  Cela peut entraîner une vulnérabilité potentielle. Le grant correct doit être
+  Cela peut entraîner une vulnérabilité potentielle. Le privilège accordé correct doit être
 
   ```sql
   GRANT READ ON URL('https://www\.google\.com') TO john;
@@ -791,7 +813,7 @@ GRANT READ ON S3('s3://bar/.*') TO john
 
 **Nouvelle attribution avec GRANT OPTION :**
 
-Si le grant d’origine inclut `WITH GRANT OPTION`, il peut être réattribué à l’aide de `GRANT CURRENT GRANTS` :
+Si le privilège accordé d’origine inclut `WITH GRANT OPTION`, il peut être réattribué à l’aide de `GRANT CURRENT GRANTS` :
 
 ```sql
 -- Original grant with GRANT OPTION
@@ -836,6 +858,21 @@ Permet à un utilisateur de voir les secrets dans les requêtes `SHOW` et `SELEC
 [`paramètre du serveur display_secrets_in_show_and_select`](/fr/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select)
 et
 [`paramètre de format format_display_secrets_in_show_and_select`](/fr/reference/settings/formats/format#format_display_secrets_in_show_and_select).
+
+### IMPERSONATE {#impersonate}
+
+Permet à un utilisateur d’exécuter des requêtes au nom d’un autre utilisateur avec [`EXECUTE AS`](/fr/reference/statements/execute_as).
+Un utilisateur qui agit en tant qu’un autre utilisateur obtient tous les droits de celui-ci, y compris l’accès à ses données.
+C’est pourquoi ce privilège ne fait pas partie de [`ACCESS MANAGEMENT`](#access-management) et doit être accordé séparément.
+Un utilisateur défini dans le fichier de configuration (`users.xml`) en dispose si `access_management` est activé pour lui, ou si ce privilège lui est accordé dans ses `grants`.
+`EXECUTE AS` n’est pas autorisé en mode `readonly`.
+
+* `IMPERSONATE`. Niveau : `USER_NAME`. Alias : `EXECUTE AS`
+
+**Exemples**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 

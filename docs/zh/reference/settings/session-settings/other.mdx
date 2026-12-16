@@ -1126,17 +1126,17 @@ HSTS 的过期时长。0 表示禁用 HSTS。
 
 ## make_distributed_plan {#make_distributed_plan}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "0"},{"label": "新的实验性设置。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "25.5"},{"label": "0"},{"label": "新增实验性设置。"}]}]} />
 
 生成分布式查询计划。
 
 启用后，会自动调整控制分布式查询计划暂不支持功能的相关设置：
 
-* `enable_parallel_replicas = 0` 和 `automatic_parallel_replicas_mode = 0` — 分布式计划自行分配工作；
+* `enable_parallel_replicas = 0` 和 `automatic_parallel_replicas_mode = 0` — 分布式查询计划自行分配工作；
 * `correlated_subqueries_use_in_memory_buffer = 0`；
 * `compile_expressions = 0`；
 * `query_plan_direct_read_from_text_index = 0`。

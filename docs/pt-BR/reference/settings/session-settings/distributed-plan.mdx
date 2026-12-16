@@ -12,7 +12,6 @@ import SettingsInfoBlock from "/snippets/pt-BR/components/SettingsInfoBlock/Sett
 import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/pt-BR/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { BetaBadge } from "/snippets/pt-BR/components/BetaBadge/BetaBadge.jsx";
-import { PrivatePreviewBadge } from "/snippets/pt-BR/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
 
 Essas configurações estão disponíveis em [system.settings](/pt-BR/reference/system-tables/settings) e são geradas automaticamente com base no [código-fonte](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -76,6 +75,18 @@ Valores possíveis:
 * 0 - cada pacote é enviado imediatamente.
 * Inteiro positivo - o número de bytes de pacotes retidos a partir do qual um stream os envia.
 
+## distributed_plan_exchange_max_packet_bytes {#distributed_plan_exchange_max_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="268435456" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "268435456"},{"label": "Nova configuração para o maior pacote do streaming exchange de um plano de consulta distribuída; antes, era um limite fixo."}]}]} />
+
+Tamanho máximo do corpo de um pacote do streaming exchange entre as tarefas de um plano de consulta distribuída, em bytes após a compressão. O remetente envia um fragmento grande em vários pacotes, cada um contendo um intervalo de suas linhas. Uma linha que não cabe em um único pacote faz a consulta falhar, exceto no caso de um filtro em tempo de execução, que nesse caso deixa de ser usado. O receptor rejeita pacotes que declaram um tamanho maior.
+
+Versões sem esta configuração aceitam no máximo o valor padrão; portanto, use um valor maior somente quando todos os servidores que executam as tarefas da consulta tiverem esta configuração.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />
@@ -108,7 +119,7 @@ Execute localmente todas as tarefas de um plano de consulta distribuída. Útil 
 
 Quando um plano de consulta contém uma etapa que não suporta execução distribuída, registra o motivo no log e executa a consulta no initiator, em vez de lançar uma exceção. Desabilite para obter uma exceção.
 
-Só tem efeito quando `make_distributed_plan` (private preview) está habilitado.
+Só tem efeito quando `make_distributed_plan` (Beta) está habilitado.
 
 ## distributed_plan_force_exchange_kind {#distributed_plan_force_exchange_kind}
 
@@ -199,7 +210,7 @@ Só tem efeito em conjunto com `make_distributed_plan = 1`, e não com `distribu
 
 ## distributed_plan_prefer_replicas_over_workers {#distributed_plan_prefer_replicas_over_workers}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -224,9 +235,9 @@ a ordem. Hoje, apenas as formas em que nenhum exchange permanece entre a leitura
 
 ## distributed_plan_worker_cluster {#distributed_plan_worker_cluster}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "Nova configuração para selecionar o cluster de stateless-workers usado na execução do plano distribuído."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "Nova configuração para selecionar o cluster de workers sem estado usado na execução do plano distribuído."}]}]} />
 
 Nome (ou alias configurado) do cluster worker sem estado em que o plano distribuído desta consulta será executado. O valor padrão vazio seleciona o cluster padrão pré-configurado; os demais clusters são configurados em `stateless_worker_client.clusters`.
 
@@ -245,22 +256,22 @@ dia).
 
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.6"},{"label": "0"},{"label": "Nova configuração experimental para definir quantos workers sem estado devem ser reservados para uma consulta distribuída. Zero desabilita a reserva."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.6"},{"label": "0"},{"label": "Nova configuração experimental para definir quantos workers sem estado devem ser reservados temporariamente para uma consulta distribuída. Zero desabilita a reserva temporária."}]}]} />
 
-Quantos workers sem estado serão usados para executar esta consulta. Zero desabilita a reserva de workers sem estado para planos distribuídos.
+Quantos workers sem estado serão usados para executar esta consulta. Zero desabilita a reserva temporária de workers sem estado para planos distribuídos.
 
 ## distributed_plan_workers_provisioning_timeout_ms {#distributed_plan_workers_provisioning_timeout_ms}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "10000"},{"label": "Nova configuração que limita por quanto tempo uma consulta aguarda que workers sem estado reservados se tornem acessíveis antes da execução; `compatibility` abaixo de 26.8 restaura o comportamento anterior de não aguardar."}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.8"},{"label": "10000"},{"label": "Nova configuração que limita por quanto tempo uma consulta aguarda que workers sem estado reservados temporariamente se tornem acessíveis antes da execução; `compatibility` abaixo de 26.8 restaura o comportamento anterior de não aguardar."}]}]} />
 
-Tempo total de relógio, em milissegundos, que uma consulta pode gastar no provisionamento de workers sem estado antes da execução: reservando-os do serviço de descoberta e verificando se estão acessíveis. A consulta bloqueia por até esse período para que os workers reservados fiquem prontos; quando esse tempo se esgota, a consulta prossegue com os workers verificados até então ou falha se nenhum estiver disponível. Zero aguarda apenas a etapa inicial de reserva e verificação (sem novas tentativas).
+Tempo total de relógio, em milissegundos, que uma consulta pode gastar no provisionamento de workers sem estado antes da execução: reservando-os temporariamente do serviço de descoberta e verificando se estão acessíveis. A consulta bloqueia por até esse período para que os workers reservados temporariamente fiquem prontos; quando esse tempo se esgota, a consulta prossegue com os workers verificados até então ou falha se nenhum estiver disponível. Zero aguarda apenas a etapa inicial de reserva temporária e verificação (sem novas tentativas).
 
 {/*AUTOGENERATED_END*/}

@@ -3514,6 +3514,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Количество одиночных ключей соединения типа `String` размером до 15 байт, которые хеш-соединения вставили в свои хеш-таблицы во встроенном виде (см. `enable_packed_string_keys_in_hash_join`). JOIN с `OR` вставляет ключ для каждого условия. Строка учитывается повторно, если она вставляется повторно: после того как JOIN `grace_hash` разделяет свои корзины, или после того как JOIN со сбросом данных на диск переключается на `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+Количество строк probe-фазы hash JOIN, обработанных с помощью AMAC, включая пропущенные строки (см. `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 Общее количество строк в probe-таблице для операции JOIN.
@@ -6404,7 +6408,7 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Количество случаев, когда запрошенный источник есть в кеше, но число строк не закешировано при подсчёте по файлам
+Количество случаев, когда запрошенный источник есть в кеше, но число строк не закешировано или было подсчитано с другими именами столбцов при подсчёте по файлам
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6818,6 +6822,10 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 Общее время ожидания блокировки общих частей данных в таблицах MergeTree
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+Количество случаев, когда таблица семейства MergeTree получала снимок хранилища, уже созданный для неё ранее в рамках того же запроса; см. `enable_shared_storage_snapshot_in_query`.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 Количество блоков, для которых функция `and` или `or` вычисляла свои аргументы в порядке, отличном от указанного в запросе: дешёвый аргумент раньше тяжёлого либо в соответствии со статистикой, собранной по предыдущим блокам (настройка `short_circuit_function_evaluation_reorder_arguments`). Переупорядочивание атомов цепочки AND в `WHERE` / `HAVING`, которое выполняется однократно при построении конвейера в `FilterStep`, не учитывается.
@@ -7172,11 +7180,11 @@ import SystemTableCloud from '/snippets/ru/_system_table_cloud.mdx';
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-Пакеты данных, прочитанные из потоковых обменов: по одному на каждый фрагмент плюс один пакет конца потока на каждый поток.
+Пакеты данных, прочитанные из потоковых обменов: один или несколько на каждый фрагмент плюс один пакет конца потока на каждый поток.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Пакеты данных, записанные целиком в сокеты потоковых обменов (streaming exchanges): по одному на каждый фрагмент плюс один пакет конца потока на каждый поток. Пакеты, отправляемые в одном буфере, учитываются, когда последний из них записан целиком; пакеты буфера, который не был записан целиком из-за того, что приёмнику больше не нужны были данные, не учитываются.
+Пакеты данных, записанные целиком в сокеты потоковых обменов (streaming exchanges): один или несколько на каждый фрагмент плюс один пакет конца потока на каждый поток. Пакеты, отправляемые в одном буфере, учитываются, когда последний из них записан целиком; пакеты буфера, который не был записан целиком из-за того, что приёмнику больше не нужны были данные, не учитываются.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 

@@ -267,6 +267,7 @@ ClickHouse における権限の階層は以下のとおりです。
     * `CREATE ICEBERG WAREHOUSE`
     * `DROP ICEBERG WAREHOUSE`
     * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
   * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
@@ -771,6 +772,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+`AZURE` の場合、フィルターはクエリ部分を除いたブロブの URL と照合されます。
+これは、ストレージアカウントの URL (接続文字列の場合はそのブロブエンドポイント) のスキームとホストを小文字にしたものに、コンテナーとブロブのパスを続けたものです。
+ポートも URL の一部に含まれます。また、`$logs` コンテナーに含まれるような `$` は、フィルター内でエスケープする必要があります。
+バージョン 27.1 以降では、ブロブのパスのみを対象に記述されたフィルターは書き換える必要があります。
+`data/.*` のようにパスから始まるフィルターは、どのブロブにも一致しません。
+`.*reports.*` のようにワイルドカードから始まるフィルターは、ストレージアカウントの URL やコンテナーに一致してしまう可能性があり、その場合は `reports` という名前のコンテナー内のすべてのブロブへのアクセスが許可されます。
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+`abfss://` URL は、そのアカウントのブロブエンドポイントの URL として照合されます。
+例えば、`url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` は `https://<account>.blob.core.windows.net/sales/data/a.csv` として照合されます。
+
+ストレージアカウントの URL またはコンテナーに、ASCII 英字、数字、`-`、`.`、`_`、`:`、`/`、`$` 以外の文字が含まれている場合、あるいはドットのみのセグメントや空のセグメントが含まれている場合は、ソース全体に対する権限が必要です。
+ブロブのパスが `/` で始まる場合、または `\`、ドットのみのセグメント、空のセグメントを含む場合も同様です。
+Azure の `disk` 上でデータレイク関数を使用する場合も同様です。これは、ディスクが URL に含まれないキープレフィックスを付加するためです。
+OneLake の接続文字列で、書き込み先である `DfsEndpoint` が `BlobEndpoint` の DFS ホストではない場合も同様です。
+
 <Warning>
   ソースフィルターはパラメータに **正規表現** を取るため、権限付与
   `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -837,6 +859,21 @@ REVOKE READ ON S3 FROM john
 と
 [`format_display_secrets_in_show_and_select` フォーマット設定](/ja/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 の両方が有効になっている場合、ユーザーは `SHOW` クエリおよび `SELECT` クエリでシークレットを表示できます。
+
+### IMPERSONATE {#impersonate}
+
+[`EXECUTE AS`](/ja/reference/statements/execute_as) を使用して、ユーザーが別のユーザーに代わってクエリを実行できるようにします。
+別のユーザーとして動作するユーザーは、そのユーザーが持つすべてのもの (そのユーザーのデータへのアクセスを含む) を得ることになります。
+そのため、この権限は [`ACCESS MANAGEMENT`](#access-management) には含まれず、個別に付与する必要があります。
+設定ファイル (`users.xml`) で定義されたユーザーは、そのユーザーに `access_management` が設定されている場合、またはそのユーザーの `grants` で付与されている場合に、この権限を持ちます。
+`EXECUTE AS` は `readonly` モードでは使用できません。
+
+* `IMPERSONATE`。レベル: `USER_NAME`。別名: `EXECUTE AS`
+
+**例**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 

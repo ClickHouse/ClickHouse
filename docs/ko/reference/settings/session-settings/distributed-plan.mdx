@@ -12,7 +12,6 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 import { VersionHistory } from "/snippets/ko/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/ko/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { BetaBadge } from "/snippets/ko/components/BetaBadge/BetaBadge.jsx";
-import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
 
 이 설정들은 [system.settings](/ko/reference/system-tables/settings)에서 확인할 수 있으며 [소스 코드](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp)로부터 자동 생성됩니다.
 
@@ -76,6 +75,18 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 * 0 - 각 패킷을 즉시 전송합니다.
 * 양의 정수 - 스트림이 보관된 패킷을 전송하는 기준 바이트 수입니다.
 
+## distributed_plan_exchange_max_packet_bytes {#distributed_plan_exchange_max_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="268435456" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "268435456"},{"label": "계획의 스트리밍 exchange에서 가장 큰 패킷의 크기를 지정하는 새로운 설정입니다. 이전에는 고정된 제한값이었습니다."}]}]} />
+
+계획의 작업 간 스트리밍 exchange에서 패킷 하나의 body가 가질 수 있는 최대 크기이며, 압축 후 바이트 단위로 지정합니다. 송신 측은 큰 청크를 여러 패킷으로 나누어 보내며, 각 패킷에는 청크 행(rows)의 일부 범위가 담깁니다. 패킷 하나에 들어가지 않는 행이 있으면 쿼리가 실패합니다. 단, 런타임 필터(runtime filter)는 예외이며, 이 경우 해당 런타임 필터를 사용하지 않습니다. 수신 측은 이보다 큰 크기가 명시된 패킷을 거부합니다.
+
+이 설정이 없는 버전은 기본값까지만 허용하므로, 쿼리의 작업을 실행하는 모든 서버에 이 설정이 있는 경우에만 더 큰 값을 사용하십시오.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />
@@ -108,7 +119,7 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 
 쿼리 계획에 분산 실행을 지원하지 않는 단계가 포함되어 있으면 예외를 발생시키는 대신 그 이유를 로그에 기록하고 initiator에서 쿼리를 실행합니다. 예외를 발생시키려면 이 설정을 비활성화하십시오.
 
-`make_distributed_plan`(비공개 프리뷰)이 활성화된 경우에만 적용됩니다.
+`make_distributed_plan`(베타)이 활성화된 경우에만 적용됩니다.
 
 ## distributed_plan_force_exchange_kind {#distributed_plan_force_exchange_kind}
 
@@ -199,13 +210,13 @@ Shuffle 전략이 올바른 결과를 생성할 수 없는 경우, 예를 들어
 
 ## distributed_plan_prefer_replicas_over_workers {#distributed_plan_prefer_replicas_over_workers}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "0"},{"label": "레플리카용 분산 계획을 직렬화하는 새로운 설정"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "0"},{"label": "레플리카용 분산 실행 계획(distributed plan)을 직렬화하는 새로운 설정"}]}]} />
 
-레플리카에서 실행할 수 있도록 분산 쿼리 계획을 직렬화합니다.
+레플리카에서 실행할 수 있도록 계획을 직렬화합니다.
 
 ## distributed_plan_read_in_order {#distributed_plan_read_in_order}
 
@@ -223,7 +234,7 @@ Shuffle 전략이 올바른 결과를 생성할 수 없는 경우, 예를 들어
 
 ## distributed_plan_worker_cluster {#distributed_plan_worker_cluster}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "분산 실행 계획(distributed plan)을 실행할 상태 비저장 워커 클러스터를 선택하는 새로운 설정입니다."}]}]} />
 
@@ -243,17 +254,17 @@ worker가 이 시간 동안 폴링에 응답하지 않으면 해당 쿼리를 �
 
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.6"},{"label": "0"},{"label": "분산 쿼리에 임대할 상태 비저장 워커 수를 지정하는 새로운 실험적 설정입니다. 0이면 임대를 비활성화합니다."}]}]} />
 
-이 쿼리 실행에 사용할 상태 비저장 워커 수입니다. 0이면 분산 계획에 대한 상태 비저장 워커 임대가 비활성화됩니다.
+이 쿼리 실행에 사용할 상태 비저장 워커 수입니다. 0이면 분산 실행 계획(distributed plan)에 대한 상태 비저장 워커 임대가 비활성화됩니다.
 
 ## distributed_plan_workers_provisioning_timeout_ms {#distributed_plan_workers_provisioning_timeout_ms}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
 

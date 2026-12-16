@@ -33,14 +33,14 @@ mergeTreeCodecBlockCounts(database, table)
 
 ## القيمة المُعادة {#returned-value}
 
-كائن جدول يحتوي على صف واحد لكل مجموعة من (الجزء النشط والعمود والتدفق الفرعي) في الجدول المصدر:
+كائن جدول يحتوي على صف واحد لكل مجموعة من (جزء البيانات النشط والعمود والتدفق الفرعي) في الجدول المصدر:
 
 * `part_name` ([String](/ar/reference/data-types/string)) — جزء البيانات النشط الذي ينتمي إليه العمود.
 * `column` ([String](/ar/reference/data-types/string)) — اسم العمود.
 * `substream` ([String](/ar/reference/data-types/string)) — التدفق الفعلي للعمود الذي تتعلق به الأعداد. يطابق `system.parts_columns.substreams`.
-* `data_compressed_bytes` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — حجم البيانات المضغوطة في التدفق الفرعي، بالبايت. تكون `NULL` لأجزاء `Compact`.
-* `data_uncompressed_bytes` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — حجم البيانات غير المضغوطة في التدفق الفرعي، بالبايت. تكون `NULL` لأجزاء `Compact`.
-* `codec_block_counts` ([Map(String, UInt64)](/ar/reference/data-types/map)) — عدد الكتل المضغوطة في هذا التدفق الفرعي، مجمّعة حسب برنامج الترميز. تكون فارغة لأجزاء `Compact`، إذ تشترك أعمدتها في ملف بيانات واحد، ولذلك لا يمكن إسناد برنامج ترميز إلى كل تدفق على حدة.
+* `data_compressed_bytes` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — حجم البيانات المضغوطة في التدفق الفرعي، بالبايت. تكون `NULL` لأجزاء بيانات `Compact`.
+* `data_uncompressed_bytes` ([Nullable(UInt64)](/ar/reference/data-types/nullable)) — حجم البيانات غير المضغوطة في التدفق الفرعي، بالبايت. تكون `NULL` لأجزاء بيانات `Compact`.
+* `codec_block_counts` ([Map(String, UInt64)](/ar/reference/data-types/map)) — عدد الكتل المضغوطة في هذا التدفق الفرعي، مجمّعة حسب المرمِّز. يسرد كل مفتاح عائلات المرمِّزات في سلسلة الكتلة، مثل `Delta, ZSTD`، دون وسيطات كالمستويات والعروض، ويظهر `LZ4HC` على أنه `LZ4`. تكون فارغة لأجزاء بيانات `Compact`، إذ تشترك أعمدتها في ملف بيانات واحد، ولذلك لا يمكن إسناد مرمِّز إلى كل تدفق على حدة.
 
 ## مثال للاستخدام {#usage-example}
 

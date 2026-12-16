@@ -32,6 +32,19 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />server 上のすべてのバックアップに対する、1 秒あたりの最大読み取り速度 (バイト/秒) です。0 は無制限を意味します。
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+`CREATE USER` および `ALTER USER` で受け付ける bcrypt ハッシュ値のワークファクターの最大値です。`bcrypt_hash` で指定されたハッシュ値と、[`bcrypt_workfactor`](/ja/reference/settings/server-settings/settings/other#bcrypt_workfactor) を用いて `bcrypt_password` から計算されたハッシュ値の両方に適用されます。
+パスワードの検証には `2^workfactor` 回の反復処理が必要となるため、この設定によってユーザーの認証試行 1 回あたりのコストに上限が設けられます。この値を超えるステートメントは `BAD_ARGUMENTS` エラーで失敗します。
+すでに保存済みのユーザー、および `users.xml` で定義されたユーザーはチェックの対象外です。
+値は 4 から 31 の範囲で指定する必要があります。
+
+* **デフォルト:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ import SettingsInfoBlock from "/snippets/ja/components/SettingsInfoBlock/Setting
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />サーバーの最大接続数。
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />サーバーの最大接続数。バージョン 26.12 以降、gRPC サーバーへの呼び出しも同じスレッドで処理されるため、これらの呼び出しもこの上限に含めてカウントされます。
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 

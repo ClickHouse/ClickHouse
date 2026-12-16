@@ -30,6 +30,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
+    [rabbitmq_ca_file = '',]
+    [rabbitmq_client_cert_file = '',]
+    [rabbitmq_client_key_file = '',]
+    [rabbitmq_ca_pem = '',]
+    [rabbitmq_client_cert_pem = '',]
+    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -71,6 +77,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_queue_settings_list` - キューの作成時に RabbitMQ の設定を指定できます。使用可能な設定: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`。`durable` 設定はキューに対して自動的に有効になります。
 * `rabbitmq_address` - 接続先アドレス: `amqp(s)://user:password@host:port/vhost`。この設定または `rabbitmq_host_port` のいずれかを使用してください。両方が設定されている場合は、`rabbitmq_address` が使用されます。その ホスト と ポート は [remote&#95;url&#95;allow&#95;hosts](/ja/reference/settings/server-settings/settings/remote#remote_url_allow_hosts) と照合されます。
 * `rabbitmq_vhost` - RabbitMQ vhost。デフォルト: `'/'`。
+* `rabbitmq_ca_file` - 信頼されたCA証明書を含むファイルへのパス。指定すると、サーバーの証明書が検証されます。[SSL接続](#ssl-connection)を参照してください。バージョン 27.1 以降で使用できます。
+* `rabbitmq_client_cert_file` - サーバーに提示するクライアント証明書へのパス。`rabbitmq_client_key_file` も指定する必要があります。[SSL接続](#ssl-connection)を参照してください。バージョン 27.1 以降で使用できます。
+* `rabbitmq_client_key_file` - `rabbitmq_client_cert_file` に対応する秘密鍵へのパス。[SSL接続](#ssl-connection)を参照してください。バージョン 27.1 以降で使用できます。
+* `rabbitmq_ca_pem` - `rabbitmq_ca_file` の代わりに使用する、PEMフォーマットの信頼されたCA証明書。[SSL接続](#ssl-connection)を参照してください。バージョン 27.1 以降で使用できます。
+* `rabbitmq_client_cert_pem` - `rabbitmq_client_cert_file` の代わりに使用する、PEMフォーマットのクライアント証明書。[SSL接続](#ssl-connection)を参照してください。バージョン 27.1 以降で使用できます。
+* `rabbitmq_client_key_pem` - `rabbitmq_client_key_file` の代わりに使用する、PEMフォーマットのクライアント証明書の秘密鍵。[SSL接続](#ssl-connection)を参照してください。バージョン 27.1 以降で使用できます。
 * `rabbitmq_queue_consume` - ユーザー定義キューを使用し、exchange、キュー、binding の宣言を含む RabbitMQ のセットアップは行いません。デフォルト: `false`。
 * `rabbitmq_username` - RabbitMQ のユーザー名。
 * `rabbitmq_password` - RabbitMQ のパスワード。
@@ -87,7 +99,52 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 `rabbitmq_host_port` 形式では、TLS を使用するために `rabbitmq_secure = 1` を設定します。
 `rabbitmq_address` 形式ではトランスポートは URI スキームによって決まるため、`amqps` を使用します: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`。アドレス形式では `rabbitmq_secure` は無視され、平文の `amqp://` アドレスと `rabbitmq_secure = 1` を併用すると、暗号化されていない状態で暗黙的に接続する代わりに拒否されます。
-サーバーの証明書は検証されません。証明書が期限切れ、自己署名、欠落、無効のいずれであっても、接続はそのまま許可されます。より厳格な証明書検証は、今後実装される可能性があります。
+
+バージョン 27.1 以降では、CA を指定すると、テーブルはサーバーの証明書をその CA で検証します。
+サーバーのホスト名も検証されます。
+CA を指定しない場合、サーバーの証明書は検証されません。
+
+クライアント証明書を必要とするサーバー (`ssl_options.fail_if_no_peer_cert = true`) に対しては、クライアント証明書とその秘密鍵を提示します。
+ログインには引き続き `rabbitmq_username` と `rabbitmq_password` が使用されます。
+
+CA、クライアント証明書、およびその秘密鍵は、それぞれ次の 2 つの形式のいずれかで指定できます:
+
+* PEM ファイルへのパス: `rabbitmq_ca_file`、`rabbitmq_client_cert_file`、`rabbitmq_client_key_file`。
+  これらは、サーバー設定ファイルで定義された[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections)でのみ指定できます。
+  クエリでは、そのコレクションの `rabbitmq_host_port` または `rabbitmq_address` をオーバーライドしてはなりません。
+* PEM の内容: `rabbitmq_ca_pem`、`rabbitmq_client_cert_pem`、`rabbitmq_client_key_pem`。
+  これらはクエリの `SETTINGS` を含め、どこでも指定でき、`rabbitmq_password` と同様に非表示になります。
+
+```xml
+<named_collections>
+    <rabbitmq_tls>
+        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
+        <rabbitmq_secure>1</rabbitmq_secure>
+        <rabbitmq_username>root</rabbitmq_username>
+        <rabbitmq_password>clickhouse</rabbitmq_password>
+        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
+        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
+        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
+    </rabbitmq_tls>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ SETTINGS
+    rabbitmq_host_port = 'rabbitmq.example.com:5671',
+    rabbitmq_secure = 1,
+    rabbitmq_username = 'root',
+    rabbitmq_password = 'clickhouse',
+    rabbitmq_exchange_name = 'exchange1',
+    rabbitmq_format = 'JSONEachRow',
+    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
+```
 
 また、rabbitmq 関連の設定に加えてフォーマット設定を追加することもできます。
 

@@ -188,6 +188,10 @@ CREATE ROW POLICY filter ON mydb.local_table USING a < 1000 TO john;
 
 Una tabla [Join](/es/reference/engines/table-engines/special/join) es una tabla hash ya preparada que `JOIN` o `joinGet` leen tal cual, por lo que sus filas no pueden filtrarse en ese punto. Una política sobre una tabla de este tipo, incluida una política a nivel de base de datos `ON db.*`, filtra un `SELECT` simple sobre la tabla, pero mientras está en vigor, las consultas `JOIN` y `joinGet` sobre la tabla fallan con `ACCESS_DENIED`.
 
+## Modificar una tabla que tiene políticas de filas {#altering-a-table-that-has-row-policies}
+
+A partir de la versión 27.1, no se puede eliminar ni renombrar una columna que lea una política de filas de la tabla mientras dicha política exista: `ALTER TABLE ... DROP COLUMN` y `ALTER TABLE ... RENAME COLUMN` fallan con `ALTER_OF_COLUMN_IS_FORBIDDEN`. Primero modifique o elimine la política. Para renombrar una columna, cambie el filtro de la política para que use el nuevo nombre y, a continuación, renombre la columna. La comprobación lee los nombres del filtro que están fuera de las subconsultas. No tiene en cuenta otras modificaciones, como `MODIFY COLUMN`, ni los cuerpos de las funciones definidas por el usuario en SQL, ni las políticas de filas de otras tablas que leen esta tabla, como una tabla [Alias](/es/reference/engines/table-engines/special/alias). La comprobación utiliza las políticas de filas del servidor que ejecuta el `ALTER`; las réplicas de una base de datos [Replicated](/es/reference/engines/database-engines/replicated) aplican el cambio sin realizarla.
+
 ## Cláusula ON CLUSTER {#on-cluster-clause}
 
 Permite crear políticas de fila en un clúster; consulta [DDL distribuido](/es/reference/statements/distributed-ddl). También es una forma práctica de crear la política en las tablas locales de cada servidor del clúster.

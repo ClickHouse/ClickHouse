@@ -35,6 +35,31 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 在 `IN` 子查询中启用 `DISTINCT`。这是一个需要权衡的设置：启用后可确保仅发送唯一值，从而大幅减小分布式 `IN` 子查询传输的临时表大小，并显著加快分片之间的数据传输。
 不过，启用此设置会增加每个节点上的额外合并开销，因为必须执行去重 (`DISTINCT`) 。当网络传输成为性能瓶颈，且可以接受额外的合并成本时，请使用此设置。
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "新增设置，用于控制哈希连接查找中的 AMAC。"}]}]} />
+
+控制哈希连接查找中的异步内存访问链式处理 (AMAC) 。AMAC 会让多个左表行的查找同时保持处理中状态，并为每个查找预取其下一个哈希表单元，从而掩盖内存延迟。
+
+可选值：
+
+* `auto`：当哈希表超过 L2 缓存大小时使用 AMAC。
+* `on`：无论表大小如何，均使用 AMAC。
+* `off`：使用普通查找。
+
+以下情况不适用：
+
+* 单个 1 字节或 2 字节的数值键；
+* 扁平数组表 (`enable_join_fixed_hash_table_conversion`) ；
+* `serial` 布局下的单个 `LowCardinality(String)` 或 `LowCardinality(FixedString)` 键；
+* `Join` 引擎表和 `joinGet`；
+* 包含多个 `ON` 析取项的连接。
+
+无论 `enable_software_prefetch_in_join` 如何设置，AMAC 都会预取哈希表单元。
+对于带有额外 `ON` 过滤器的 `INNER ANY JOIN`，仍由 `enable_software_prefetch_in_join` 控制在过滤之后是否预取匹配标志。
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -74,16 +99,6 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 `expire_snapshots` 相同：将这些快照从表元数据中移除，并删除不再被任何其他快照引用的文件。它还会将同样在该时长之前被替换的元数据文件从元数据日志中丢弃并删除，
 除非表的元数据由事务性目录写入。任意副本上的查询正在读取的快照会保留，留待后续某次运行时再处理。对于格式版本为 1 的表，该设置不起作用。
 
-## enable_database_cluster {#enable_database_cluster}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。`Cluster` 数据库引擎在 26.10 和 26.11 中无需启用任何设置即可使用，现已改为实验性功能。"}]}]} />
-
-允许使用 `Engine = Cluster(...)` 创建数据库。
-
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -107,16 +122,6 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "为设置 `allow_experimental_database_materialized_postgresql` 添加了设置别名。"}]}]} />
 
 允许创建使用 `Engine = MaterializedPostgreSQL(...)` 的数据库。
-
-## enable_database_overlay {#enable_database_overlay}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "新增设置。`Overlay` 数据库引擎在 26.10 和 26.11 中无需启用任何设置即可使用，现已调整为实验性功能。"}]}]} />
-
-允许使用 `Engine = Overlay(...)` 创建数据库。
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
@@ -840,6 +845,16 @@ WHERE (_part, _part_offset) IN (
 允许为列的子列 (例如 `Tuple` 的元素或 `Map` 的键和值) 声明压缩编解码器，可在 `CREATE TABLE` 中使用 `CODEC name (...)` 条目，或使用 `ALTER TABLE ... MODIFY COLUMN name CODEC(...)` 进行声明。
 已包含此类声明的表不受该设置影响，均可正常使用，且这些声明随时可以移除。
 包含子列编解码器的表无法被旧版本的服务器附加。
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "新增设置，用于启用实验性的 `EXPLAIN SUBSTRAIT` 语句。"}]}]} />
+
+启用实验性的 `EXPLAIN SUBSTRAIT` 语句，该语句会将查询计划序列化为 Substrait 格式。
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

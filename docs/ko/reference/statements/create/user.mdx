@@ -137,7 +137,7 @@ CREATE USER [IF NOT EXISTS | OR REPLACE] name1 [, name2 [,...]] [ON CLUSTER clus
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   work factor는 4에서 31 사이여야 하며, 기본값은 12입니다.
+   work factor는 4에서 31 사이여야 하며, 기본값은 12입니다. 또한 서버 설정 `max_bcrypt_workfactor`(기본값 16)보다 클 수 없으며, 이 설정은 `bcrypt_hash`로 지정된 해시의 work factor도 제한합니다.
 
 <Warning>
   인증 빈도가 높은 애플리케이션의 경우,

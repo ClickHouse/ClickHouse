@@ -32,6 +32,19 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="否" />server 上所有备份的最大读取速度 (单位：字节/秒) 。0 表示无限制。
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+`CREATE USER` 和 `ALTER USER` 可接受的 bcrypt 哈希值的最大工作因子。该限制既适用于通过 `bcrypt_hash` 直接指定的哈希值，也适用于由 `bcrypt_password` 结合 [`bcrypt_workfactor`](/zh/reference/settings/server-settings/settings/other#bcrypt_workfactor) 计算得出的哈希值。
+每次校验密码需要进行 `2^workfactor` 次迭代，因此该设置限定了该用户每次身份验证尝试的开销上限。超出该限制的语句会执行失败，并返回 `BAD_ARGUMENTS` 错误。
+已存储的用户以及在 `users.xml` 中定义的用户不受此检查。
+取值范围为 4 到 31。
+
+* **默认值：** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />服务器最大连接数。
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />服务端最大连接数。自 26.12 版本起，gRPC 服务端的调用由同一批线程处理，因此也计入此限制。
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 

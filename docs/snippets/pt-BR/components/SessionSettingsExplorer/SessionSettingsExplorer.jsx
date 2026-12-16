@@ -1,7 +1,7 @@
 const SessionSettingsExplorer = ({ href: baseRoute }) => {
-  // Mintlify's production renderer evaluates the exported component without
-  // preserving module-scope bindings. Lazy state keeps the generated data in
-  // that evaluation scope while constructing it only once per mount.
+  // O renderizador de produção do Mintlify avalia o componente exportado sem
+  // preservar os bindings no escopo do módulo. O estado lazy mantém os dados gerados
+  // nesse escopo de avaliação e os constrói apenas uma vez por montagem.
   const [entries] = useState(() => [
     {
       label: "additional_*",
@@ -731,12 +731,13 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "distributed_plan_*",
-      count: 21,
+      count: 22,
       settings: [
         { name: "distributed_plan_default_reader_bucket_count", path: "/distributed-plan#distributed_plan_default_reader_bucket_count", default: "0" },
         { name: "distributed_plan_default_shuffle_join_bucket_count", path: "/distributed-plan#distributed_plan_default_shuffle_join_bucket_count", default: "8" },
         { name: "distributed_plan_exchange_compression_method", path: "/distributed-plan#distributed_plan_exchange_compression_method", default: "LZ4" },
         { name: "distributed_plan_exchange_max_held_state_packet_bytes", path: "/distributed-plan#distributed_plan_exchange_max_held_state_packet_bytes", default: "65536" },
+        { name: "distributed_plan_exchange_max_packet_bytes", path: "/distributed-plan#distributed_plan_exchange_max_packet_bytes", default: "268435456" },
         { name: "distributed_plan_exchange_zstd_compression_level", path: "/distributed-plan#distributed_plan_exchange_zstd_compression_level", default: "1" },
         { name: "distributed_plan_execute_locally", path: "/distributed-plan#distributed_plan_execute_locally", default: "0" },
         { name: "distributed_plan_fallback_to_local_execution", path: "/distributed-plan#distributed_plan_fallback_to_local_execution", default: "1" },
@@ -782,13 +783,12 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
       settings: [
         { name: "enable_adaptive_aggregator", path: "/enable#enable_adaptive_aggregator", default: "1" },
         { name: "enable_add_distinct_to_in_subqueries", path: "/enable#enable_add_distinct_to_in_subqueries", default: "0" },
+        { name: "enable_amac_in_hash_join", path: "/enable#enable_amac_in_hash_join", default: "auto" },
         { name: "enable_automatic_decision_for_merging_across_partitions_for_final", path: "/enable#enable_automatic_decision_for_merging_across_partitions_for_final", default: "1" },
         { name: "enable_cascades_optimizer", path: "/enable#enable_cascades_optimizer", default: "0" },
         { name: "enable_cleanup_old_data_files_compaction", path: "/enable#enable_cleanup_old_data_files_compaction", default: "0" },
-        { name: "enable_database_cluster", path: "/enable#enable_database_cluster", default: "0" },
         { name: "enable_database_hms_catalog", path: "/enable#enable_database_hms_catalog", default: "0" },
         { name: "enable_database_materialized_postgresql", path: "/enable#enable_database_materialized_postgresql", default: "0" },
-        { name: "enable_database_overlay", path: "/enable#enable_database_overlay", default: "0" },
         { name: "enable_database_paimon_rest_catalog", path: "/enable#enable_database_paimon_rest_catalog", default: "0" },
         { name: "enable_early_constant_folding", path: "/enable#enable_early_constant_folding", default: "1" },
         { name: "enable_elasticsearch", path: "/enable#enable_elasticsearch", default: "0" },
@@ -848,6 +848,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "enable_sharing_sets_for_mutations", path: "/enable#enable_sharing_sets_for_mutations", default: "1" },
         { name: "enable_streaming_queries", path: "/enable#enable_streaming_queries", default: "0" },
         { name: "enable_subcolumn_codecs", path: "/enable#enable_subcolumn_codecs", default: "0" },
+        { name: "enable_substrait", path: "/enable#enable_substrait", default: "0" },
         { name: "enable_sz3_codec", path: "/enable#enable_sz3_codec", default: "0" },
         { name: "enable_t64_codec_mask_variants", path: "/enable#enable_t64_codec_mask_variants", default: "0" },
         { name: "enable_table_namespaces", path: "/enable#enable_table_namespaces", default: "0" },
@@ -2124,7 +2125,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "optimize_*",
-      count: 33,
+      count: 34,
       settings: [
         { name: "optimize_aggregators_of_group_by_keys", path: "/optimize#optimize_aggregators_of_group_by_keys", default: "1" },
         { name: "optimize_append_index", path: "/optimize#optimize_append_index", default: "0" },
@@ -2139,6 +2140,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
         { name: "optimize_empty_string_comparisons", path: "/optimize#optimize_empty_string_comparisons", default: "1" },
         { name: "optimize_extract_common_expressions", path: "/optimize#optimize_extract_common_expressions", default: "1" },
         { name: "optimize_functions_to_subcolumns", path: "/optimize#optimize_functions_to_subcolumns", default: "1" },
+        { name: "optimize_insert_select_in_order", path: "/optimize#optimize_insert_select_in_order", default: "1" },
         { name: "optimize_inverse_dictionary_lookup", path: "/optimize#optimize_inverse_dictionary_lookup", default: "1" },
         { name: "optimize_multiif_to_if", path: "/optimize#optimize_multiif_to_if", default: "1" },
         { name: "optimize_mutations_with_partition_pruning", path: "/optimize#optimize_mutations_with_partition_pruning", default: "1" },
@@ -3628,7 +3630,7 @@ const SessionSettingsExplorer = ({ href: baseRoute }) => {
           type="search"
           value={searchTerm}
           onChange={(event) => setSearchTerm(event.target.value)}
-          placeholder="Pesquisar configurações, por exemplo, parallel replicas ou %materialized%"
+          placeholder="Pesquisar configurações, por exemplo: parallel replicas ou %materialized%"
           className="w-full rounded-lg border border-gray-500 bg-gray-50 py-2 pl-9 pr-3 text-sm text-gray-900 placeholder:text-gray-600 focus:border-gray-600 focus:outline-0 focus-visible:outline-0 dark:border-white/30 dark:bg-white/5 dark:text-white dark:placeholder:text-gray-400 dark:focus:border-[#fdff75]"
         />
       </div>

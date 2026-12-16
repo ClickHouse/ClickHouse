@@ -3514,6 +3514,10 @@ Número de chaves de junção compostas por uma única `String` de 16 bytes ou m
 
 Número de chaves de junção compostas por uma única `String` de até 15 bytes que os hash joins inseriram em linha em suas tabelas hash (consulte `enable_packed_string_keys_in_hash_join`). Uma junção com `OR` insere uma chave para cada condição. Uma linha é contabilizada outra vez quando é inserida novamente: depois que uma junção `grace_hash` divide seus buckets ou depois que uma junção que faz spill passa a usar `grace_hash`.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+Número de linhas da fase de sondagem do hash join processadas pelo AMAC, incluindo as linhas ignoradas (consulte `enable_amac_in_hash_join`).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 Número total de linhas na tabela de sondagem em uma operação JOIN.
@@ -6404,7 +6408,7 @@ Número de vezes em que o número de linhas é encontrado no cache de esquema du
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-Número de vezes em que a fonte solicitada está no cache, mas a quantidade de linhas não está no cache durante a contagem a partir dos arquivos
+Número de vezes em que a fonte solicitada está no cache, mas a quantidade de linhas não está no cache ou foi contada com outros nomes de colunas durante a contagem a partir dos arquivos
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6818,6 +6822,10 @@ Número de vezes que o bloqueio de partes de dados compartilhados foi adquirido 
 
 Tempo total de espera pelo bloqueio de partes de dados compartilhadas em tabelas MergeTree
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+Número de vezes que uma tabela MergeTree recebeu o snapshot de armazenamento que a consulta já havia obtido para ela. Consulte `enable_shared_storage_snapshot_in_query`.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 Número de blocos nos quais a função `and` ou `or` avaliou seus argumentos em uma ordem diferente da especificada na consulta: um argumento leve antes de um pesado, ou de acordo com as estatísticas coletadas nos blocos anteriores (configuração `short_circuit_function_evaluation_reorder_arguments`). A reordenação dos átomos da cadeia AND em `WHERE` / `HAVING`, definida uma única vez quando o `FilterStep` constrói seu pipeline, não é contabilizada.
@@ -7172,11 +7180,11 @@ Quantas vezes uma origem de streaming exchange pediu ao seu remetente que parass
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-Pacotes de dados lidos de exchanges de streaming, um por fragmento mais um pacote de fim de stream por stream.
+Pacotes de dados lidos de streaming exchanges, um ou mais por fragmento mais um pacote de fim de stream por stream.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-Pacotes de dados gravados por inteiro nos sockets dos streaming exchanges, um por fragmento mais um pacote de fim de stream por stream. Pacotes enviados em um mesmo buffer são contabilizados quando o último deles é gravado por inteiro; os pacotes de um buffer que não é gravado por inteiro, porque o receiver não precisava de mais dados, não são contabilizados.
+Pacotes de dados gravados por inteiro nos sockets dos streaming exchanges, um ou mais por fragmento mais um pacote de fim de stream por stream. Pacotes enviados em um mesmo buffer são contabilizados quando o último deles é gravado por inteiro; os pacotes de um buffer que não é gravado por inteiro, porque o receiver não precisava de mais dados, não são contabilizados.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 

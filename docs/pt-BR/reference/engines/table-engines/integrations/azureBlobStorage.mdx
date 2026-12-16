@@ -77,6 +77,34 @@ Atualmente, há 3 formas de autenticação:
 * `SAS Token` - Pode ser usado ao fornecer um `endpoint`, `connection_string` ou `storage_account_url`. Ele é identificado pela presença de `?` na URL. Consulte [azureBlobStorage](/pt-BR/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) para ver exemplos.
 * `Workload Identity` - Pode ser usada ao fornecer um `endpoint` ou `storage_account_url`. Se o parâmetro `use_workload_identity` estiver definido na configuração, a [Workload Identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications) será usada para autenticação.
 
+## Metadados de blob {#blob-metadata}
+
+A partir da versão 26.12, uma [coleção nomeada](/pt-BR/concepts/features/configuration/server-config/named-collections) pode conter metadados definidos pelo usuário, que são anexados a cada blob gravado por meio dela pelo motor de tabela `AzureBlobStorage` e pela função de tabela `azureBlobStorage`. Os backups para o Azure não usam esses metadados. Cada chave aninhada em `metadata` se torna uma entrada de metadados no blob:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+Entradas também podem ser adicionadas ou sobrescritas nos argumentos do motor ou da função de tabela. Se a coleção já definir `metadata`, qualquer argumento `metadata.*` altera uma chave armazenada e exige o privilégio `SHOW NAMED COLLECTIONS SECRETS`, assim como ocorre na substituição de outras chaves armazenadas:
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+Os nomes de metadados devem ser identificadores C# válidos: devem começar com uma letra ou um sublinhado e conter apenas letras, dígitos e sublinhados. Os nomes não diferenciam maiúsculas de minúsculas e são enviados em minúsculas; portanto, dois nomes que diferem apenas pelo uso de maiúsculas e minúsculas são rejeitados. Os valores não podem ser vazios e devem conter apenas caracteres ASCII imprimíveis.
+
 ### Cache de dados {#data-cache}
 
 O mecanismo de tabela `Azure` oferece suporte ao cache de dados em disco local.

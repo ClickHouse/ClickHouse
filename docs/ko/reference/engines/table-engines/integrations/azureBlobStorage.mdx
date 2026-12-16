@@ -77,6 +77,34 @@ SELECT * FROM test_table;
 * `SAS Token` - `endpoint`, `connection_string` 또는 `storage_account_url`을 제공하면 사용할 수 있습니다. URL에 `?`가 포함되어 있으면 SAS 토큰으로 식별됩니다. 예시는 [azureBlobStorage](/ko/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens)를 참조하십시오.
 * `Workload Identity` - `endpoint` 또는 `storage_account_url`을 제공하면 사용할 수 있습니다. 구성에서 `use_workload_identity` 매개변수를 설정하면 인증에 [workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications)가 사용됩니다.
 
+## 블롭 메타데이터 {#blob-metadata}
+
+버전 26.12부터 [명명된 컬렉션](/ko/concepts/features/configuration/server-config/named-collections)에 사용자 정의 메타데이터를 포함할 수 있습니다. 이 메타데이터는 `AzureBlobStorage` 테이블 엔진과 `azureBlobStorage` 테이블 함수가 해당 컬렉션을 통해 쓰는 모든 블롭에 첨부됩니다. Azure로 수행하는 백업에는 이 메타데이터가 사용되지 않습니다. `metadata` 아래에 중첩된 각 키는 블롭의 메타데이터 엔트리가 됩니다.
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+엔트리는 엔진 또는 테이블 함수 인수에서 추가하거나 재정의할 수도 있습니다. 컬렉션에 이미 `metadata`가 정의되어 있으면 `metadata.*` 인수는 모두 저장된 키를 변경하므로, 다른 저장된 키를 재정의할 때와 마찬가지로 `SHOW NAMED COLLECTIONS SECRETS` 권한(privilege)이 필요합니다.
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+메타데이터 이름은 유효한 C# 식별자(identifiers)여야 합니다. 즉, 영문자 또는 밑줄로 시작해야 하며 영문자, 숫자, 밑줄만 포함할 수 있습니다. 이름은 대소문자를 구분하지 않으며 소문자로 전송되므로, 대소문자만 다른 두 이름은 거부됩니다. 값은 비어 있지 않아야 하며 출력 가능한 ASCII 문자만 포함해야 합니다.
+
 ### 데이터 캐시 {#data-cache}
 
 `Azure` 테이블 엔진은 로컬 디스크에 데이터를 캐시하는 기능을 지원합니다.

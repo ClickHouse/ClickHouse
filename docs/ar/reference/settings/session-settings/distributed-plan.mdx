@@ -12,7 +12,6 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 import { VersionHistory } from "/snippets/ar/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/ar/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { BetaBadge } from "/snippets/ar/components/BetaBadge/BetaBadge.jsx";
-import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
 
 هذه الإعدادات متاحة في [system.settings](/ar/reference/system-tables/settings)، وهي مُولَّدة تلقائيًا من [المصدر](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -76,6 +75,18 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 * 0 - تُرسَل كل حزمة فورًا.
 * عدد صحيح موجب - حجم الحزم المحتفظ بها بالبايتات الذي يُرسلها الدفق الواحد عند بلوغه.
 
+## distributed_plan_exchange_max_packet_bytes {#distributed_plan_exchange_max_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="268435456" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "268435456"},{"label": "إعداد جديد لأكبر حزمة في التبادل التدفقي لخطة الاستعلام الموزّع؛ وكان الحد ثابتًا في السابق."}]}]} />
+
+الحد الأقصى لحجم متن الحزمة الواحدة في التبادل التدفقي بين مهام خطة الاستعلام الموزّع، بالبايتات بعد الضغط. يرسل المُرسِل المقطع الكبير على هيئة عدة حزم، تحمل كلٌّ منها نطاقًا من صفوفه. وإذا لم يتسع صفٌّ ما في حزمة واحدة، يفشل الاستعلام، باستثناء حالة مرشح وقت التشغيل، إذ يُتخلّى عنه حينئذٍ ولا يُستخدم. ويرفض المستقبِل أي حزمة يُصرَّح فيها بحجم أكبر.
+
+لا تقبل الإصدارات التي لا تتضمن هذا الإعداد حجمًا يتجاوز القيمة الافتراضية، لذا لا تستخدم قيمة أكبر إلا إذا كانت جميع الخوادم التي تشغّل مهام الاستعلام تدعم هذا الإعداد.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />
@@ -108,7 +119,7 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 عندما تحتوي خطة الاستعلام على خطوة لا تدعم التنفيذ الموزَّع، يُسجَّل السبب ويُنفَّذ الاستعلام على العقدة البادئة بدلاً من إطلاق استثناء. عطّل هذا الإعداد للحصول على استثناء بدلاً من ذلك.
 
-لا يسري مفعوله إلا عند تفعيل `make_distributed_plan` (معاينة خاصة).
+لا يسري مفعوله إلا عند تفعيل `make_distributed_plan` (تجريبي).
 
 ## distributed_plan_force_exchange_kind {#distributed_plan_force_exchange_kind}
 
@@ -199,13 +210,13 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 ## distributed_plan_prefer_replicas_over_workers {#distributed_plan_prefer_replicas_over_workers}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "0"},{"label": "إعداد جديد لإجراء تسلسل للخطة الموزعة على النسخ المتماثلة"}]}]} />
 
-يُجري تسلسلًا لخطة الاستعلام الموزعة لتنفيذها على النسخ المتماثلة.
+يُجري تسلسلًا لخطة الاستعلام الموزّع لتنفيذها على النسخ المتماثلة.
 
 ## distributed_plan_read_in_order {#distributed_plan_read_in_order}
 
@@ -224,7 +235,7 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 ## distributed_plan_worker_cluster {#distributed_plan_worker_cluster}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "إعداد جديد لاختيار عنقود stateless worker الذي تُشغَّل عليه خطة التنفيذ الموزعة."}]}]} />
 
@@ -245,7 +256,7 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
@@ -255,7 +266,7 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 
 ## distributed_plan_workers_provisioning_timeout_ms {#distributed_plan_workers_provisioning_timeout_ms}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
 

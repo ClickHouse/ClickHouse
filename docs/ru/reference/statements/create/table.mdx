@@ -64,13 +64,13 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 Это создаёт таблицу с той же схемой и теми же данными, что и существующая таблица. После создания новой таблицы к ней присоединяются все партиции из `db.table`. Иными словами, при создании данные из `db.table` клонируются в `db2.table_clone`.
 
 <Note>
-  `CLONE AS` не поддерживается, если в базе данных назначения используется движок базы данных [Replicated](/ru/reference/engines/database-engines/replicated).
+  `CLONE AS` не поддерживается вместе с `ON CLUSTER`, а также если в базе данных назначения используется движок базы данных [Replicated](/ru/reference/engines/database-engines/replicated).
 
   Вместо этого используйте:
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 

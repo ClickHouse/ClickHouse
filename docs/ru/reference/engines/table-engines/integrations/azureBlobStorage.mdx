@@ -77,6 +77,34 @@ SELECT * FROM test_table;
 * `SAS Token` — можно использовать, указав `endpoint`, `connection_string` или `storage_account_url`. Определяется по наличию символа `?` в URL. Примеры см. в [azureBlobStorage](/ru/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens).
 * `Workload Identity` — можно использовать, указав `endpoint` или `storage_account_url`. Если в конфигурации задан параметр `use_workload_identity`, для аутентификации используется [workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications).
 
+## Метаданные бинарных объектов {#blob-metadata}
+
+Начиная с версии 26.12, [именованная коллекция](/ru/concepts/features/configuration/server-config/named-collections) может содержать пользовательские метаданные, которые прикрепляются к каждому бинарному объекту, записываемому через неё движком таблицы `AzureBlobStorage` и табличной функцией `azureBlobStorage`. При резервном копировании в Azure эти метаданные не используются. Каждый ключ, вложенный в `metadata`, становится записью метаданных бинарного объекта:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+Записи также можно добавлять или переопределять в аргументах движка или табличной функции. Если в коллекции уже определён ключ `metadata`, любой аргумент `metadata.*` изменяет сохранённый ключ и, как и переопределение других сохранённых ключей, требует привилегии `SHOW NAMED COLLECTIONS SECRETS`:
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+Имена метаданных должны быть допустимыми идентификаторами C#: они начинаются с буквы или символа подчёркивания и содержат только буквы, цифры и символы подчёркивания. Имена регистронезависимы и передаются в нижнем регистре, поэтому два имени, отличающиеся только регистром, будут отклонены. Значения не должны быть пустыми и могут содержать только печатаемые символы ASCII.
+
 ### Кэш данных {#data-cache}
 
 Движок таблицы `Azure` поддерживает кэширование данных на локальном диске.

@@ -267,6 +267,7 @@ A continuación se muestra la jerarquía de privilegios en ClickHouse:
     * `CREATE ICEBERG WAREHOUSE`
     * `DROP ICEBERG WAREHOUSE`
     * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
   * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
@@ -737,10 +738,10 @@ Ejemplos:
 * Para crear una tabla con el [motor de tabla MySQL](/es/reference/engines/table-engines/integrations/mysql), se necesitan los privilegios `CREATE TABLE (ON db.table_name)` y `MYSQL`.
 * Para usar la [función de tabla MySQL](/es/reference/functions/table-functions/mysql), se necesitan los privilegios `CREATE TEMPORARY TABLE` y `MYSQL`.
 
-### Permisos con filtro por fuente {#source-filter-grants}
+### Permisos con filtro de origen {#source-filter-grants}
 
 <Note>
-  Esta función está disponible a partir de la versión 25.8 y solo con la configuración del servidor
+  Esta función está disponible a partir de la versión 25.8 y solo con el ajuste del servidor
   `access_control_improvements.enable_read_write_grants`
 </Note>
 
@@ -770,8 +771,29 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+Para `AZURE`, el filtro se compara con la URL del blob, sin la cadena de consulta.
+Se trata de la URL de la cuenta de almacenamiento (en el caso de una cadena de conexión, su endpoint de blob) con el esquema y el host en minúsculas, seguida del contenedor y la ruta del blob.
+El puerto forma parte de la URL, y un `$`, como en el contenedor `$logs`, debe escaparse en el filtro.
+A partir de la versión 27.1, los filtros escritos solo para la ruta del blob deben reescribirse.
+Si el filtro comienza por la ruta, como `data/.*`, no coincide con ningún blob.
+Si comienza por un comodín, como `.*reports.*`, puede coincidir en cambio con la URL de la cuenta de almacenamiento o con el contenedor y, en ese caso, permite el acceso a todos los blobs de un contenedor llamado `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+Una URL `abfss://` se compara como la URL del endpoint de blob de su cuenta.
+Por ejemplo, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` se compara como `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+Una URL de cuenta de almacenamiento o un contenedor que contenga un carácter distinto de una letra ASCII, un dígito, `-`, `.`, `_`, `:`, `/` o `$`, o que tenga un segmento de punto o vacío, requiere el permiso sobre la fuente completa.
+Lo mismo ocurre con una ruta de blob que empiece por `/` o que contenga una `\`, un segmento de punto o un segmento vacío.
+Lo mismo ocurre con una función de lago de datos sobre un `disk` de Azure, porque el disco añade un prefijo de clave que la URL no indica.
+Lo mismo ocurre con una cadena de conexión de OneLake cuyo `DfsEndpoint`, al que se dirigen las escrituras, no sea el host DFS de su `BlobEndpoint`.
+
 <Warning>
-  El filtro de fuente usa **regexp** como parámetro, por lo que un permiso
+  El filtro de origen usa **expresión regular** como parámetro, por lo que un permiso
   `GRANT READ ON URL('http://www.google.com') TO john;`
 
   permitirá consultas como
@@ -837,6 +859,21 @@ Permite que un usuario vea secretos en consultas `SHOW` y `SELECT` si tanto la
 como la
 [`format_display_secrets_in_show_and_select` configuración de formato](/es/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 están activadas.
+
+### IMPERSONATE {#impersonate}
+
+Permite a un usuario ejecutar consultas en nombre de otro usuario mediante [`EXECUTE AS`](/es/reference/statements/execute_as).
+Un usuario que actúa como otro obtiene todo lo que este tiene, incluido el acceso a sus datos.
+Por ello, este privilegio no forma parte de [`ACCESS MANAGEMENT`](#access-management) y debe concederse por separado.
+Un usuario definido en el archivo de configuración (`users.xml`) dispone de él si tiene configurado `access_management` o si se le concede en sus `grants`.
+`EXECUTE AS` no está permitido en el modo `readonly`.
+
+* `IMPERSONATE`. Nivel: `USER_NAME`. Alias: `EXECUTE AS`
+
+**Ejemplos**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 

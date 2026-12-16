@@ -18,7 +18,7 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 
 监听套接字的 backlog (待处理连接队列的大小) 。默认值 `<4096>` 与 Linux 5.4+ 的默认值相同。
 
-它还会限制每个监听器上已接受、正在等待 `max_connections` 个连接线程之一的连接数：当等待的连接达到该数量时，监听器将拒绝新连接。
+它还会限制每个监听器上已接受、正在等待 `max_connections` 个连接线程之一的连接数：当等待的连接达到该数量时，监听器将拒绝新连接。从版本 26.12 起，它还会限制每个 gRPC 监听器上正在等待线程的调用数：当等待的调用达到该数量时，新调用将被拒绝。
 
 通常不需要修改此值，因为：
 

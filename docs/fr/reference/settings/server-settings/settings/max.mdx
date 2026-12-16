@@ -32,6 +32,19 @@ Les requêtes CREATE/ALTER non liées à l’authentification aboutissent.
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="Non" />Le débit de lecture maximal, en octets par seconde, pour toutes les sauvegardes sur le serveur. Zéro signifie illimité.
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+Facteur de travail maximal des valeurs de hachage bcrypt acceptées par `CREATE USER` et `ALTER USER`, qu&#39;il s&#39;agisse d&#39;une valeur de hachage fournie via `bcrypt_hash` ou d&#39;une valeur de hachage calculée à partir de `bcrypt_password` avec [`bcrypt_workfactor`](/fr/reference/settings/server-settings/settings/other#bcrypt_workfactor).
+La vérification d&#39;un mot de passe coûte `2^workfactor` itérations ; ce paramètre plafonne donc le coût de chaque tentative d&#39;authentification de l&#39;utilisateur. Tout statement qui le dépasse échoue avec l&#39;erreur `BAD_ARGUMENTS`.
+Les utilisateurs déjà stockés, ainsi que ceux définis dans `users.xml`, ne sont pas vérifiés.
+La valeur doit être comprise entre 4 et 31.
+
+* **Valeur par défaut :** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ Toute modification de ce paramètre nécessite un redémarrage du serveur.
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="Non" />Nombre maximal de connexions au serveur.
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Nombre maximal de connexions au serveur. Depuis la version 26.12, les appels du serveur gRPC sont traités par les mêmes fils d’exécution et sont donc également comptabilisés dans cette limite.
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 

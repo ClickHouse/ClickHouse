@@ -30,6 +30,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
+    [rabbitmq_ca_file = '',]
+    [rabbitmq_client_cert_file = '',]
+    [rabbitmq_client_key_file = '',]
+    [rabbitmq_ca_pem = '',]
+    [rabbitmq_client_cert_pem = '',]
+    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -71,6 +77,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_queue_settings_list` - позволяет задавать настройки RabbitMQ при создании очереди. Доступные настройки: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. Настройка `durable` автоматически включается для очереди.
 * `rabbitmq_address` - Адрес для подключения: `amqp(s)://user:password@host:port/vhost`. Используйте либо эту настройку, либо `rabbitmq_host_port`; если заданы обе, используется `rabbitmq_address`. Ее хост и порт проверяются по [remote&#95;url&#95;allow&#95;hosts](/ru/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 * `rabbitmq_vhost` - RabbitMQ vhost. По умолчанию: `'/'`.
+* `rabbitmq_ca_file` - Путь к файлу с доверенными сертификатами центров сертификации, по которым проверяется сертификат сервера. См. [SSL-соединение](#ssl-connection). Доступно начиная с версии 27.1.
+* `rabbitmq_client_cert_file` - Путь к клиентскому сертификату, предъявляемому серверу. Требует указания `rabbitmq_client_key_file`. См. [SSL-соединение](#ssl-connection). Доступно начиная с версии 27.1.
+* `rabbitmq_client_key_file` - Путь к закрытому ключу для `rabbitmq_client_cert_file`. См. [SSL-соединение](#ssl-connection). Доступно начиная с версии 27.1.
+* `rabbitmq_ca_pem` - Доверенные сертификаты центров сертификации в формате PEM (вместо `rabbitmq_ca_file`). См. [SSL-соединение](#ssl-connection). Доступно начиная с версии 27.1.
+* `rabbitmq_client_cert_pem` - Клиентский сертификат в формате PEM (вместо `rabbitmq_client_cert_file`). См. [SSL-соединение](#ssl-connection). Доступно начиная с версии 27.1.
+* `rabbitmq_client_key_pem` - Закрытый ключ клиентского сертификата в формате PEM (вместо `rabbitmq_client_key_file`). См. [SSL-соединение](#ssl-connection). Доступно начиная с версии 27.1.
 * `rabbitmq_queue_consume` - Использовать пользовательские очереди и не выполнять никакую настройку RabbitMQ: объявление exchanges, очередей и привязок. По умолчанию: `false`.
 * `rabbitmq_username` - Имя пользователя RabbitMQ.
 * `rabbitmq_password` - Пароль RabbitMQ.
@@ -87,7 +99,52 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 При использовании формы `rabbitmq_host_port` установите `rabbitmq_secure = 1`, чтобы использовать TLS.
 При использовании формы `rabbitmq_address` транспорт определяется схемой URI, поэтому используйте `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. Параметр `rabbitmq_secure` игнорируется для формы адреса, а сочетание `rabbitmq_secure = 1` с незашифрованным адресом `amqp://` отклоняется, вместо того чтобы молча подключаться по незашифрованному соединению.
-Сертификат сервера не проверяется. Просрочен ли сертификат, самоподписан ли он, отсутствует или недействителен — подключение всё равно разрешается. Более строгая проверка сертификатов, возможно, будет реализована в будущем.
+
+Начиная с версии 27.1, если указан CA, таблица проверяет сертификат сервера с помощью этого CA.
+Имя хоста сервера также проверяется.
+Если CA не указан, сертификат сервера не проверяется.
+
+Если сервер требует клиентский сертификат (`ssl_options.fail_if_no_peer_cert = true`), ему передаются клиентский сертификат и его ключ.
+Для входа по-прежнему используются `rabbitmq_username` и `rabbitmq_password`.
+
+CA, клиентский сертификат и его ключ можно задать в одной из двух форм:
+
+* Путь к PEM-файлу: `rabbitmq_ca_file`, `rabbitmq_client_cert_file` и `rabbitmq_client_key_file`.
+  Они принимаются только из [именованной коллекции](/ru/concepts/features/configuration/server-config/named-collections), определённой в файле конфигурации сервера.
+  Запрос не должен переопределять `rabbitmq_host_port` или `rabbitmq_address` этой коллекции.
+* Содержимое PEM: `rabbitmq_ca_pem`, `rabbitmq_client_cert_pem` и `rabbitmq_client_key_pem`.
+  Они принимаются где угодно, в том числе в `SETTINGS` запроса, и скрываются так же, как `rabbitmq_password`.
+
+```xml
+<named_collections>
+    <rabbitmq_tls>
+        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
+        <rabbitmq_secure>1</rabbitmq_secure>
+        <rabbitmq_username>root</rabbitmq_username>
+        <rabbitmq_password>clickhouse</rabbitmq_password>
+        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
+        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
+        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
+    </rabbitmq_tls>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ SETTINGS
+    rabbitmq_host_port = 'rabbitmq.example.com:5671',
+    rabbitmq_secure = 1,
+    rabbitmq_username = 'root',
+    rabbitmq_password = 'clickhouse',
+    rabbitmq_exchange_name = 'exchange1',
+    rabbitmq_format = 'JSONEachRow',
+    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
+```
 
 Также вместе с настройками RabbitMQ можно добавлять настройки формата.
 

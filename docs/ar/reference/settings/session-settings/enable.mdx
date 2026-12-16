@@ -35,6 +35,31 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 فعِّل `DISTINCT` في الاستعلامات الفرعية `IN`. هذا إعداد للموازنة بين الفوائد والتكلفة: إذ يمكن أن يؤدي تفعيله إلى تقليل حجم الجداول المؤقتة المنقولة للاستعلامات الفرعية `IN` الموزعة بشكل كبير، وتسريع نقل البيانات بين المقاطع بشكل ملحوظ، من خلال ضمان إرسال القيم الفريدة فقط.
 ومع ذلك، فإن تفعيل هذا الإعداد يضيف عبئًا إضافيًا على عمليات الدمج في كل عقدة، إذ يجب تنفيذ إزالة التكرار (`DISTINCT`). استخدم هذا الإعداد عندما يكون نقل البيانات عبر الشبكة هو عنق الزجاجة وتكون الكلفة الإضافية للدمج مقبولة.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "إعداد جديد للتحكم في AMAC لعمليات البحث في الربط بالتجزئة."}]}]} />
+
+يتحكم في سلسلة الوصول غير المتزامن إلى الذاكرة (AMAC) لعمليات البحث في الربط بالتجزئة. يُبقي AMAC عدة عمليات بحث عن صفوف الجانب الأيسر قيد الإرسال في آنٍ واحد، ويجلب مسبقًا الخلية التالية في جدول التجزئة لكل عملية بحث، وذلك لإخفاء زمن الانتقال الخاص بالذاكرة.
+
+القيم الممكنة:
+
+* `auto`: يستخدم AMAC عندما يتجاوز حجم جدول التجزئة حجم ذاكرة التخزين المؤقت L2.
+* `on`: يستخدم AMAC أيًّا كان حجم الجدول.
+* `off`: يستخدم البحث العادي.
+
+لا ينطبق على:
+
+* مفتاح رقمي واحد بحجم 1 أو 2 بايت؛
+* الجداول ذات المصفوفة المسطحة (`enable_join_fixed_hash_table_conversion`)؛
+* مفتاح واحد من النوع `LowCardinality(String)` أو `LowCardinality(FixedString)` في التخطيط `serial`؛
+* جداول محرك `Join` و`joinGet`؛
+* عمليات الربط التي تحتوي على عدة فواصل في `ON`.
+
+يجلب AMAC خلايا جدول التجزئة مسبقًا بغض النظر عن قيمة `enable_software_prefetch_in_join`.
+أما في حالة `INNER ANY JOIN` مع عامل تصفية إضافي في `ON`، فيظل `enable_software_prefetch_in_join` هو ما يحدد ما إذا كان سيُجرى جلب مسبق لعلامات التطابق بعد التصفية.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -80,16 +105,6 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 ما لم يكن catalog معاملاتي هو الذي يكتب البيانات الوصفية للجدول. أما اللقطات التي يقرؤها استعلام على أي نسخة متماثلة فتبقى
 إلى أن يحين تشغيل لاحق. ولا يكون لهذا الإعداد أي أثر في الجداول ذات إصدار التنسيق 1.
 
-## enable_database_cluster {#enable_database_cluster}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد. كان محرك قاعدة البيانات `Cluster` متاحًا دون الحاجة إلى إعداد في الإصدارين 26.10 و26.11، وأصبح الآن تجريبيًا."}]}]} />
-
-يتيح إنشاء قواعد بيانات باستخدام `Engine = Cluster(...)`.
-
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -113,16 +128,6 @@ import { PrivatePreviewBadge } from "/snippets/ar/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "تمت إضافة اسم بديل للإعداد `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 يتيح إنشاء قواعد بيانات باستخدام `Engine = MaterializedPostgreSQL(...)`.
-
-## enable_database_overlay {#enable_database_overlay}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "إعداد جديد. كان محرك قاعدة البيانات `Overlay` متاحًا دون الحاجة إلى إعداد في الإصدارين 26.10 و26.11، وقد أصبح الآن تجريبيًا."}]}]} />
-
-يتيح إنشاء قواعد بيانات باستخدام `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
@@ -851,6 +856,16 @@ WHERE (_part, _part_offset) IN (
 وذلك عبر إدخالات `CODEC name (...)` في `CREATE TABLE`، وعبر `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 تعمل الجداول التي تتضمن هذه التصريحات مسبقًا بصرف النظر عن قيمة هذا الإعداد، ويمكن إزالة هذه التصريحات في أي وقت.
 لا يمكن لخادم بإصدار أقدم إرفاق جدول يتضمن مرمِّزات للأعمدة الفرعية.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "إعداد جديد لتمكين العبارة التجريبية `EXPLAIN SUBSTRAIT`."}]}]} />
+
+يُمكّن العبارة التجريبية `EXPLAIN SUBSTRAIT` التي تُجري تسلسل خطة تنفيذ الاستعلام إلى صيغة Substrait.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

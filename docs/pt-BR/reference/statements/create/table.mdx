@@ -64,13 +64,13 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 Isso cria uma tabela com o mesmo esquema e os mesmos dados que uma tabela existente.  Depois que a nova tabela é criada, todas as partições de `db.table` são anexadas a ela. Em outras palavras, os dados de `db.table` são clonados para `db2.table_clone` no momento da criação.
 
 <Note>
-  `CLONE AS` não é compatível quando o banco de dados de destino usa o motor de banco de dados [Replicated](/pt-BR/reference/engines/database-engines/replicated).
+  `CLONE AS` não é compatível com `ON CLUSTER` nem quando o banco de dados de destino usa o motor de banco de dados [Replicated](/pt-BR/reference/engines/database-engines/replicated).
 
   Em vez disso, use:
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 

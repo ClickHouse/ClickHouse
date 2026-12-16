@@ -77,6 +77,34 @@ SELECT * FROM test_table;
 * `SAS Token` - 可通过提供 `endpoint`、`connection_string` 或 `storage_account_url` 使用。可通过 URL 中是否包含 `?` 来识别。示例请参见 [azureBlobStorage](/zh/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens)。
 * `Workload Identity` - 可通过提供 `endpoint` 或 `storage_account_url` 使用。如果在 config 中设置了 `use_workload_identity` 参数，则会使用 [workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications) 进行身份验证。
 
+## 二进制大对象元数据 {#blob-metadata}
+
+自 26.12 版本起，[命名集合](/zh/concepts/features/configuration/server-config/named-collections)可以携带用户自定义的元数据。`AzureBlobStorage` 表引擎和 `azureBlobStorage` 表函数通过该命名集合写入的每个二进制大对象，都会附加这些元数据。备份到 Azure 时不会使用这些元数据。嵌套在 `metadata` 下的每个键都会成为该二进制大对象上的一个元数据条目：
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+也可以在引擎或表函数的参数中添加或覆盖条目。如果命名集合已定义了 `metadata`，则任何 `metadata.*` 参数都会更改一个已存储的键，因此与覆盖其他已存储的键一样，需要具备 `SHOW NAMED COLLECTIONS SECRETS` 特权：
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+元数据名称必须是有效的 C# 标识符：以字母或下划线开头，且只能包含字母、数字和下划线。名称不区分大小写，并以小写形式发送，因此仅大小写不同的两个名称会被拒绝。值不能为空，且只能包含可打印的 ASCII 字符。
+
 ### 数据缓存 {#data-cache}
 
 `Azure` 表引擎支持将数据缓存到本地磁盘。

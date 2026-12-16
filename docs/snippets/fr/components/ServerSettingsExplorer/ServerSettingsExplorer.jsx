@@ -672,11 +672,12 @@ const ServerSettingsExplorer = ({ href: baseRoute }) => {
     },
     {
       label: "max_*",
-      count: 29,
+      count: 30,
       settings: [
         { name: "max_active_parts_loading_thread_pool_size", path: "/max#max_active_parts_loading_thread_pool_size", default: "64" },
         { name: "max_authentication_methods_per_user", path: "/max#max_authentication_methods_per_user", default: "100" },
         { name: "max_backup_bandwidth_for_server", path: "/max#max_backup_bandwidth_for_server", default: "0" },
+        { name: "max_bcrypt_workfactor", path: "/max#max_bcrypt_workfactor", default: "16" },
         { name: "max_build_vector_similarity_index_thread_pool_size", path: "/max#max_build_vector_similarity_index_thread_pool_size", default: "16" },
         { name: "max_cache_dictionary_update_thread_pool_size", path: "/max#max_cache_dictionary_update_thread_pool_size", default: "1000" },
         { name: "max_connections", path: "/max#max_connections", default: "4096" },

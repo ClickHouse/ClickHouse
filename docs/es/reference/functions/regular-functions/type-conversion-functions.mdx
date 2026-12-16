@@ -178,7 +178,7 @@ SETTINGS cast_keep_nullable = 1
 Cuando `x` se escribe como un número y `T` es un `Decimal` o un entero de más de 64 bits, los dígitos
 del número se leen directamente con `T`, por lo que no se pierde precisión en el proceso. Sin esto,
 `CAST(0.1 AS Decimal256(76))` leería primero `0.1` como un `Float64` y devolvería
-`0.1000000000000000127244406382982157680441515146893321226564617167921968152`. Esto se aplica a los
+`0.1000000000000000127407036708854983366254064757844793202538020642629466718208`. Esto se aplica a los
 números escritos directamente como argumentos; si un número forma parte primero de una expresión, como en
 `CAST(0.1 + 0 AS Decimal256(76))`, se sigue leyendo como un `Float64`. Si un número no se escribe directamente en
 notación decimal —por ejemplo, si va entre paréntesis, está en hexadecimal o lleva un signo más delante—, se lee

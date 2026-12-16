@@ -137,7 +137,7 @@ Os requisitos de complexidade de senha podem ser editados em [config.xml](/pt-BR
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   O fator de trabalho deve estar entre 4 e 31, com valor padrão de 12.
+   O fator de trabalho deve estar entre 4 e 31, com valor padrão de 12. Ele não pode ser maior que o valor da configuração do servidor `max_bcrypt_workfactor` (16 por padrão), que também limita o fator de trabalho dos hashes fornecidos com `bcrypt_hash`.
 
 <Warning>
   Para aplicações com autenticação de alta frequência,

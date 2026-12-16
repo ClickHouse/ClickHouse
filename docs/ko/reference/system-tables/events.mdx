@@ -3513,6 +3513,10 @@ JOIN 계획 최적화 실행에 소요된 총 시간입니다.
 
 해시 조인(Hash Joins)이 해시 테이블(hash tables)에 인라인으로 삽입한, 최대 15바이트 길이의 단일 `String` 조인 키 개수입니다(`enable_packed_string_keys_in_hash_join` 참조). `OR`이 포함된 조인은 조건마다 키를 하나씩 삽입합니다. 행이 다시 삽입되면 다시 집계되며, 이는 `grace_hash` 조인이 버킷을 분할한 후나 스필 중인 조인이 `grace_hash`로 전환된 후에 발생합니다.
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+AMAC가 처리한 해시 조인 프로브 행 수이며, 건너뛴 행도 포함됩니다(`enable_amac_in_hash_join` 참조).
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 JOIN 연산에서 프로브 테이블의 총 행 수입니다.
@@ -6403,7 +6407,7 @@ IO 읽기 시 스케줄러를 거치는 리소스 요청입니다.
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-요청된 소스는 캐시에 있지만 파일에서 count를 계산할 때 행 수는 캐시에 없는 경우의 횟수
+요청된 소스는 캐시에 있지만 파일에서 count를 계산할 때 행 수는 캐시에 없거나 다른 컬럼 이름(Column Names)으로 계산된 경우의 횟수
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6817,6 +6821,10 @@ MergeTree 테이블에서 공유 데이터 파트 잠금을 획득한 횟수
 
 MergeTree 테이블에서 공유 데이터 파트 잠금을 대기한 총 시간
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+MergeTree 테이블(MergeTree table)이 쿼리에서 해당 테이블에 대해 이미 가져온 저장소 스냅샷을 다시 사용한 횟수입니다. 자세한 내용은 `enable_shared_storage_snapshot_in_query`를 참조하십시오.
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 `and` 또는 `or` 함수가 쿼리에 지정된 순서와 다른 순서로 인수를 평가한 블록(blocks)의 수입니다. 비용이 낮은 인수를 비용이 높은 인수보다 먼저 평가하거나, 이전 블록에서 수집한 통계에 따라 평가 순서를 정한 경우가 이에 해당합니다(`short_circuit_function_evaluation_reorder_arguments` 설정). `WHERE` / `HAVING`의 AND 연쇄를 구성하는 원자(atom)의 재정렬은 `FilterStep`이 파이프라인을 빌드할 때 한 번만 결정되므로 집계되지 않습니다.
@@ -7171,11 +7179,11 @@ streaming exchange 소스가 스트림을 끝까지 읽기 전에(예를 들어 
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-스트리밍 exchange에서 읽은 데이터 패킷 수입니다. 청크당 1개와 스트림당 스트림 종료 패킷 1개가 포함됩니다.
+스트리밍 exchange에서 읽은 데이터 패킷 수입니다. 청크당 1개 이상과 스트림당 스트림 종료 패킷 1개가 포함됩니다.
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-스트리밍 exchange의 소켓에 온전히 기록된 데이터 패킷 수로, 청크당 1개와 스트림당 1개의 스트림 종료 패킷이 포함됩니다. 하나의 버퍼로 함께 전송되는 패킷은 그중 마지막 패킷이 온전히 기록된 시점에 집계되며, 수신기가 더 이상 데이터를 필요로 하지 않아 버퍼가 온전히 기록되지 않은 경우 해당 버퍼의 패킷은 집계되지 않습니다.
+스트리밍 exchange의 소켓에 온전히 기록된 데이터 패킷 수로, 청크당 1개 이상과 스트림당 1개의 스트림 종료 패킷이 포함됩니다. 하나의 버퍼로 함께 전송되는 패킷은 그중 마지막 패킷이 온전히 기록된 시점에 집계되며, 수신기가 더 이상 데이터를 필요로 하지 않아 버퍼가 온전히 기록되지 않은 경우 해당 버퍼의 패킷은 집계되지 않습니다.
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 

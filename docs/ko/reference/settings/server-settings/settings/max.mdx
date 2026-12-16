@@ -32,6 +32,19 @@ import SettingsInfoBlock from "/snippets/ko/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />서버의 모든 백업에 대한 초당 바이트 단위의 최대 읽기 속도입니다. 0은 제한 없음을 의미합니다.
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+`CREATE USER` 및 `ALTER USER`에서 허용하는 bcrypt 해시의 최대 작업 계수입니다. `bcrypt_hash`로 직접 지정한 해시와, [`bcrypt_workfactor`](/ko/reference/settings/server-settings/settings/other#bcrypt_workfactor)를 사용해 `bcrypt_password`로부터 계산한 해시 모두에 적용됩니다.
+비밀번호를 검증할 때마다 `2^workfactor`회의 반복 연산이 수행되므로, 이 설정을 통해 해당 사용자의 인증 시도 1회당 비용에 상한을 둘 수 있습니다. 이 값을 초과하는 SQL 문은 `BAD_ARGUMENTS` 오류와 함께 실패합니다.
+이미 저장된 사용자와 `users.xml`에 정의된 사용자는 검사 대상이 아닙니다.
+값은 4에서 31 사이여야 합니다.
+
+* **기본값:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ vector index를 빌드할 때 사용할 최대 스레드 수입니다.
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />서버의 최대 연결 수입니다.
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />서버의 최대 연결 수입니다. 버전 26.12부터 gRPC 서버의 호출도 동일한 스레드에서 처리되므로, 이 호출 역시 이 제한에 포함됩니다.
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 

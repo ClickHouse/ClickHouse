@@ -40,7 +40,7 @@ Um objeto de tabela com uma linha para cada combinação de (parte ativa, coluna
 * `substream` ([String](/pt-BR/reference/data-types/string)) — O fluxo físico da coluna ao qual as contagens se referem. Corresponde a `system.parts_columns.substreams`.
 * `data_compressed_bytes` ([Nullable(UInt64)](/pt-BR/reference/data-types/nullable)) — Tamanho dos dados comprimidos no subfluxo, em bytes. `NULL` para partes `Compact`.
 * `data_uncompressed_bytes` ([Nullable(UInt64)](/pt-BR/reference/data-types/nullable)) — Tamanho dos dados não comprimidos no subfluxo, em bytes. `NULL` para partes `Compact`.
-* `codec_block_counts` ([Map(String, UInt64)](/pt-BR/reference/data-types/map)) — Número de blocos comprimidos deste subfluxo, agrupados por codec. Vazio para partes `Compact`, cujas colunas compartilham um único arquivo de dados e, portanto, não possuem atribuição de codec por fluxo.
+* `codec_block_counts` ([Map(String, UInt64)](/pt-BR/reference/data-types/map)) — Número de blocos comprimidos deste subfluxo, agrupados por codec. Cada chave lista as famílias de codecs da cadeia do bloco, por exemplo, `Delta, ZSTD`, sem argumentos como níveis e larguras, e `LZ4HC` aparece como `LZ4`. Vazio para partes `Compact`, cujas colunas compartilham um único arquivo de dados e, portanto, não possuem atribuição de codec por fluxo.
 
 ## Exemplo de uso {#usage-example}
 

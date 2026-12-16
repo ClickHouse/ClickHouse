@@ -188,6 +188,10 @@ CREATE ROW POLICY filter ON mydb.local_table USING a < 1000 TO john;
 
 Une table [Join](/fr/reference/engines/table-engines/special/join) est une table de hachage préconstruite qu&#39;un `JOIN` ou un `joinGet` lit telle quelle ; ses lignes ne peuvent donc pas y être filtrées. Une politique définie sur une telle table, y compris une politique `ON db.*` portant sur l&#39;ensemble de la base de données, filtre un simple `SELECT` sur la table, mais tant qu&#39;elle s&#39;applique, les requêtes `JOIN` et `joinGet` sur cette table échouent avec l&#39;erreur `ACCESS_DENIED`.
 
+## Modifier une table dotée de politiques de ligne {#altering-a-table-that-has-row-policies}
+
+Depuis la version 27.1, une colonne lue par une politique de ligne de la table ne peut être ni supprimée ni renommée tant que cette politique existe : `ALTER TABLE ... DROP COLUMN` et `ALTER TABLE ... RENAME COLUMN` échouent avec l&#39;erreur `ALTER_OF_COLUMN_IS_FORBIDDEN`. Modifiez ou supprimez d&#39;abord la politique. Pour renommer une colonne, modifiez le filtre de la politique afin qu&#39;il utilise le nouveau nom, puis renommez la colonne. La vérification lit les noms présents dans le filtre, en dehors des sous-requêtes. Elle ne tient pas compte des autres modifications, telles que `MODIFY COLUMN`, ni du corps des fonctions définies par l&#39;utilisateur en SQL, ni des politiques de ligne d&#39;autres tables qui lisent cette table, comme une table [Alias](/fr/reference/engines/table-engines/special/alias). La vérification s&#39;appuie sur les politiques de ligne du serveur qui exécute l&#39;`ALTER` ; les répliques d&#39;une base de données [Replicated](/fr/reference/engines/database-engines/replicated) appliquent la modification sans effectuer cette vérification.
+
 ## Clause ON CLUSTER {#on-cluster-clause}
 
 Permet de créer des politiques sur un cluster, voir [DDL distribué](/fr/reference/statements/distributed-ddl). C&#39;est également une méthode pratique pour créer la politique sur les tables locales de chaque serveur du cluster.

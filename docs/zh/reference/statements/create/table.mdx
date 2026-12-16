@@ -64,13 +64,13 @@ CREATE TABLE [IF NOT EXISTS] [db2.]table_clone CLONE AS [db.]table [ENGINE = eng
 这会创建一个与现有表具有相同 schema 和数据的表。新表创建后，`db.table` 中的所有分区都会附加到该表。换句话说，在创建时，`db.table` 的数据会被克隆到 `db2.table_clone`。
 
 <Note>
-  当目标数据库使用 [Replicated](/zh/reference/engines/database-engines/replicated) 数据库引擎时，不支持 `CLONE AS`。
+  当使用 `ON CLUSTER`，或目标数据库使用 [Replicated](/zh/reference/engines/database-engines/replicated) 数据库引擎时，不支持 `CLONE AS`。
 
   请改用：
 
   ```sql
-  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone AS [db.]table [ENGINE = engine];
-  ALTER TABLE [db2.]table_clone ATTACH PARTITION ALL FROM [db.]table;
+  CREATE TABLE [IF NOT EXISTS] [db2.]table_clone [ON CLUSTER cluster] AS [db.]table [ENGINE = engine];
+  ALTER TABLE [db2.]table_clone [ON CLUSTER cluster] ATTACH PARTITION ALL FROM [db.]table;
   ```
 </Note>
 

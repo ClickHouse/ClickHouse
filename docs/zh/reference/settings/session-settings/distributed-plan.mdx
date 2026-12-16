@@ -12,7 +12,6 @@ import SettingsInfoBlock from "/snippets/zh/components/SettingsInfoBlock/Setting
 import { VersionHistory } from "/snippets/zh/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/zh/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { BetaBadge } from "/snippets/zh/components/BetaBadge/BetaBadge.jsx";
-import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
 
 这些设置可在 [system.settings](/zh/reference/system-tables/settings) 中查看，并由 [源代码](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp) 自动生成。
 
@@ -76,6 +75,18 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 * 0 - 每个数据包都会立即发送。
 * 正整数 - 单个 stream 发送暂存数据包所需累计达到的字节数。
 
+## distributed_plan_exchange_max_packet_bytes {#distributed_plan_exchange_max_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="268435456" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "268435456"},{"label": "新增设置，用于指定分布式查询计划中流式数据交换的最大数据包；此前为固定上限。"}]}]} />
+
+分布式查询计划中各任务之间进行流式数据交换时，单个数据包请求正文的最大大小，以压缩后的字节数计。发送方会将较大的块拆分为多个数据包发送，每个数据包包含该块中一定范围的行。如果某一行无法放入单个数据包，查询将会失败；运行时过滤器除外，此时该运行时过滤器将不会被使用。接收方会拒绝声明大小超过此值的数据包。
+
+不支持此设置的版本最多只接受默认值，因此仅当运行该查询任务的所有服务器都支持此设置时，才应设置更大的值。
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />
@@ -108,7 +119,7 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 当查询计划中包含不支持分布式执行的步骤时，记录原因并在 initiator 上执行该查询，而不是抛出异常。禁用后则会抛出异常。
 
-仅在启用 `make_distributed_plan` (私有预览) 时生效。
+仅在启用 `make_distributed_plan` (Beta) 时生效。
 
 ## distributed_plan_force_exchange_kind {#distributed_plan_force_exchange_kind}
 
@@ -199,7 +210,7 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 ## distributed_plan_prefer_replicas_over_workers {#distributed_plan_prefer_replicas_over_workers}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
@@ -221,7 +232,7 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 ## distributed_plan_worker_cluster {#distributed_plan_worker_cluster}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "新增设置，用于选择执行分布式查询计划的无状态工作线程集群。"}]}]} />
 
@@ -241,17 +252,17 @@ import { PrivatePreviewBadge } from "/snippets/zh/components/PrivatePreviewBadge
 
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.6"},{"label": "0"},{"label": "新增 Experimental 设置，用于指定为分布式查询租用多少个无状态工作线程。0 表示禁用租用。"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.6"},{"label": "0"},{"label": "新增实验性设置，用于指定为分布式查询租用多少个无状态工作线程。0 表示禁用租用。"}]}]} />
 
 用于执行此查询的无状态工作线程数量。0 会禁用分布式查询计划的无状态工作线程租用。
 
 ## distributed_plan_workers_provisioning_timeout_ms {#distributed_plan_workers_provisioning_timeout_ms}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
 

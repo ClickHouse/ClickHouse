@@ -32,6 +32,19 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />Максимальная скорость чтения в байтах в секунду для всех резервных копий на сервере. Значение 0 означает отсутствие ограничений.
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+Максимальный коэффициент трудоёмкости bcrypt-хешей, допустимый в `CREATE USER` и `ALTER USER`, — как для хеша, заданного через `bcrypt_hash`, так и для хеша, вычисленного из `bcrypt_password` с учётом [`bcrypt_workfactor`](/ru/reference/settings/server-settings/settings/other#bcrypt_workfactor).
+Проверка пароля требует `2^workfactor` итераций, поэтому эта настройка ограничивает стоимость каждой попытки аутентификации пользователя. Оператор, превышающий это значение, завершается ошибкой `BAD_ARGUMENTS`.
+Уже сохранённые пользователи, а также пользователи, определённые в `users.xml`, не проверяются.
+Значение должно находиться в диапазоне от 4 до 31.
+
+* **Значение по умолчанию:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Максимальное число подключений к серверу.
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Максимальное число соединений к серверу. Начиная с версии 26.12, вызовы gRPC-сервера обслуживаются теми же потоками, поэтому они также учитываются в этом лимите.
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 

@@ -32,6 +32,19 @@ Las consultas de CREATE/ALTER no relacionadas con la autenticación se ejecutar�
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />La velocidad máxima de lectura, en bytes por segundo, para todas las copias de seguridad del servidor. Cero significa ilimitado.
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+Factor de trabajo máximo de los hash de bcrypt que aceptan `CREATE USER` y `ALTER USER`, tanto para un hash proporcionado con `bcrypt_hash` como para un hash calculado a partir de `bcrypt_password` con [`bcrypt_workfactor`](/es/reference/settings/server-settings/settings/other#bcrypt_workfactor).
+Verificar una contraseña requiere `2^workfactor` iteraciones, por lo que este parámetro limita el coste de cada intento de autenticación del usuario. Una sentencia que lo supere falla con `BAD_ARGUMENTS`.
+No se comprueban los usuarios ya almacenados ni los definidos en `users.xml`.
+El valor debe estar entre 4 y 31.
+
+* **Valor predeterminado:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ Para que un cambio en este parámetro de configuración surta efecto, es necesar
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Máximo número de conexiones del servidor.
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />Máximo número de conexiones del servidor. Desde la versión 26.12, las llamadas al servidor gRPC las atienden los mismos thread, por lo que también se contabilizan dentro de este límite.
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 

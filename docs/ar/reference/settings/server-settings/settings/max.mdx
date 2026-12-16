@@ -32,6 +32,19 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 <SettingsInfoBlock type="UInt64" default_value="0" changeable_without_restart="No" />الحد الأقصى لسرعة القراءة، بالبايت في الثانية، لجميع النسخ الاحتياطية على الخادم. تعني القيمة صفر عدم وجود حد.
 
+## max_bcrypt_workfactor {#max_bcrypt_workfactor}
+
+الحد الأقصى لمعامل العمل في تجزئات bcrypt التي تقبلها العبارتان `CREATE USER` و`ALTER USER`، سواء للتجزئة المُمرَّرة عبر `bcrypt_hash` أو للتجزئة المحسوبة من `bcrypt_password` باستخدام [`bcrypt_workfactor`](/ar/reference/settings/server-settings/settings/other#bcrypt_workfactor).
+يتطلب التحقق من كلمة المرور `2^workfactor` تكرارًا، ولذلك يحدّ هذا الإعداد من تكلفة كل محاولة مصادقة للمستخدم. وتفشل أي عبارة تتجاوز هذا الحد بالخطأ `BAD_ARGUMENTS`.
+لا يُطبَّق هذا الفحص على المستخدمين المخزَّنين مسبقًا، ولا على المستخدمين المعرَّفين في `users.xml`.
+يجب أن تكون القيمة بين 4 و31.
+
+* **القيمة الافتراضية:** `16`
+
+```xml
+<max_bcrypt_workfactor>16</max_bcrypt_workfactor>
+```
+
 ## max_build_vector_similarity_index_thread_pool_size {#max_build_vector_similarity_index_thread_pool_size}
 
 <SettingsInfoBlock type="UInt64" default_value="16" changeable_without_restart="No" />
@@ -54,7 +67,7 @@ import SettingsInfoBlock from "/snippets/ar/components/SettingsInfoBlock/Setting
 
 ## max_connections {#max_connections}
 
-<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />الحد الأقصى لعدد اتصالات الخادم.
+<SettingsInfoBlock type="Int32" default_value="4096" changeable_without_restart="No" />الحد الأقصى لعدد اتصالات الخادم. بدءًا من الإصدار 26.12، تتولى خيوط التنفيذ نفسها خدمة استدعاءات خادم gRPC، ولذلك تُحتسب هذه الاستدعاءات أيضًا ضمن هذا الحد.
 
 ## max_entries_for_hash_table_stats {#max_entries_for_hash_table_stats}
 

@@ -35,6 +35,31 @@ Les paramètres d’agrégation externe (`max_bytes_before_external_group_by`, `
 Active `DISTINCT` dans les sous-requêtes `IN`. Ce paramètre implique un compromis : son activation peut réduire considérablement la taille des tables temporaires transférées pour les sous-requêtes `IN` distribuées et accélérer nettement le transfert de données entre les shards, en garantissant que seules des valeurs uniques sont envoyées.
 Cependant, l’activation de ce paramètre ajoute des opérations de fusion supplémentaires sur chaque nœud, car la déduplication (`DISTINCT`) doit être effectuée. Utilisez ce paramètre lorsque le transfert réseau constitue un goulot d’étranglement et que le coût supplémentaire de fusion est acceptable.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "Nouveau paramètre permettant de contrôler AMAC pour les recherches de jointure de hachage."}]}]} />
+
+Contrôle le chaînage asynchrone des accès mémoire (AMAC, asynchronous memory access chaining) pour les recherches de jointure de hachage. AMAC maintient plusieurs recherches de lignes de gauche en cours et, pour chacune d&#39;elles, effectue la prélecture de la cellule suivante de la table de hachage afin de masquer la latence mémoire.
+
+Valeurs possibles :
+
+* `auto` utilise AMAC lorsque la table de hachage dépasse la taille du cache L2.
+* `on` utilise AMAC quelle que soit la taille de la table.
+* `off` utilise la recherche ordinaire.
+
+Ne s&#39;applique pas :
+
+* à une clé numérique unique de 1 ou 2 octets ;
+* aux tables à tableau plat (`enable_join_fixed_hash_table_conversion`) ;
+* à une clé unique `LowCardinality(String)` ou `LowCardinality(FixedString)` dans la disposition `serial` ;
+* aux tables utilisant le moteur `Join` et à `joinGet` ;
+* aux jointures comportant plusieurs disjoncts `ON`.
+
+AMAC effectue la prélecture des cellules de la table de hachage indépendamment de `enable_software_prefetch_in_join`.
+Pour `INNER ANY JOIN` avec un filtre `ON` supplémentaire, `enable_software_prefetch_in_join` détermine toujours si la prélecture des indicateurs de correspondance est effectuée après le filtrage.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -80,16 +105,6 @@ les fichiers qui ne sont référencés par aucun autre snapshot. Elle retire ég
 sauf si un catalogue transactionnel écrit les métadonnées de la table. Les snapshots en cours de lecture par une requête sur une réplique quelconque sont conservés
 jusqu&#39;à une exécution ultérieure. Ce paramètre n&#39;a aucun effet sur les tables utilisant la version 1 du format.
 
-## enable_database_cluster {#enable_database_cluster}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre. Le moteur de base de données `Cluster` était disponible sans paramètre dédié dans les versions 26.10 et 26.11 ; il est désormais expérimental."}]}]} />
-
-Permet de créer des bases de données avec `Engine = Cluster(...)`.
-
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -113,16 +128,6 @@ Autorise le moteur de base de données `DataLakeCatalog` avec `catalog_type = 'h
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Ajout d’un alias de paramètre `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 Permet de créer des bases de données avec `Engine = MaterializedPostgreSQL(...)`.
-
-## enable_database_overlay {#enable_database_overlay}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nouveau paramètre. Le moteur de base de données `Overlay` était disponible sans paramètre dans les versions 26.10 et 26.11 ; il est désormais expérimental."}]}]} />
-
-Permet de créer des bases de données avec `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
@@ -851,6 +856,16 @@ Permet de déclarer des codecs de compression pour les sous-colonnes d&#39;une c
 à l&#39;aide d&#39;entrées `CODEC name (...)` dans `CREATE TABLE` et de `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 Les tables qui comportent déjà de telles déclarations fonctionnent quelle que soit la valeur de ce paramètre, et ces déclarations peuvent toujours être supprimées.
 Une table comportant des codecs de sous-colonnes ne peut pas être rattachée par un serveur d&#39;une version antérieure.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nouveau paramètre permettant d'activer le statement expérimental `EXPLAIN SUBSTRAIT`."}]}]} />
+
+Active le statement expérimental `EXPLAIN SUBSTRAIT`, qui sérialise le plan de requête au format Substrait.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

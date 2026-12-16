@@ -77,6 +77,34 @@ SELECT * FROM test_table;
 * `SAS Token` - `endpoint`、`connection_string`、または `storage_account_url` を指定して使用できます。URL に `?` が含まれていることで識別されます。例については、[azureBlobStorage](/ja/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) を参照してください。
 * `Workload Identity` - `endpoint` または `storage_account_url` を指定して使用できます。config で `use_workload_identity` パラメータが設定されている場合、認証には ([workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications)) が使用されます。
 
+## ブロブのメタデータ {#blob-metadata}
+
+バージョン 26.12 以降では、[名前付きコレクション](/ja/concepts/features/configuration/server-config/named-collections) にユーザー定義のメタデータを含めることができます。このメタデータは、`AzureBlobStorage` テーブルエンジンおよび `azureBlobStorage` テーブル関数がその名前付きコレクションを介して書き込むすべてのブロブに付与されます。なお、Azure へのバックアップではこのメタデータは使用されません。`metadata` の下にネストされた各キーが、ブロブのメタデータエントリになります。
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+エントリは、エンジンまたはテーブル関数の引数で追加またはオーバーライドすることもできます。コレクションですでに `metadata` が定義されている場合、`metadata.*` 引数はいずれも保存済みのキーを変更することになるため、他の保存済みキーをオーバーライドする場合と同様に `SHOW NAMED COLLECTIONS SECRETS` 権限が必要です：
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+メタデータの名前は有効な C# の識別子である必要があります。つまり、英字またはアンダースコアで始まり、英字、数字、アンダースコアのみで構成されている必要があります。名前は大文字と小文字を区別せず、小文字で送信されます。そのため、大文字と小文字の違いしかない 2 つの名前は拒否されます。値は空にできず、印字可能な ASCII 文字のみで構成されている必要があります。
+
 ### データキャッシュ {#data-cache}
 
 `Azure` テーブルエンジンは、ローカルディスク上でのデータキャッシュをサポートしています。

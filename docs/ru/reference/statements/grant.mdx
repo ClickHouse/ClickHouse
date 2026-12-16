@@ -267,6 +267,7 @@ GRANT SELECT(foo) ON db.table* TO john -- неверно
     * `CREATE ICEBERG WAREHOUSE`
     * `DROP ICEBERG WAREHOUSE`
     * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
   * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
@@ -769,6 +770,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+Для `AZURE` фильтр сопоставляется с URL бинарного объекта без строки запроса.
+Этот URL состоит из URL учётной записи хранилища (для строки подключения — её конечной точки blob) со схемой и хостом в нижнем регистре, за которым следуют контейнер и путь к бинарному объекту.
+Порт входит в URL, а символ `$` (например, в имени контейнера `$logs`) необходимо экранировать в фильтре.
+Начиная с версии 27.1, фильтр, написанный только для пути к бинарному объекту, необходимо переписать.
+Если он начинается с пути, например `data/.*`, он не совпадёт ни с одним бинарным объектом.
+Если он начинается с подстановочного шаблона, например `.*reports.*`, он может совпасть с URL учётной записи хранилища или с именем контейнера и в этом случае разрешит доступ ко всем бинарным объектам контейнера с именем `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+URL вида `abfss://` сопоставляется как URL конечной точки blob соответствующей учётной записи хранилища.
+Например, `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` сопоставляется как `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+Если URL учётной записи хранилища или контейнер содержит символ, отличный от буквы ASCII, цифры, `-`, `.`, `_`, `:`, `/` или `$`, либо содержит сегмент из точек или пустой сегмент, требуется grant на весь источник.
+То же относится к пути бинарного объекта, который начинается с `/` или содержит `\`, сегмент из точек или пустой сегмент.
+То же относится к функции озера данных, работающей поверх Azure `disk`, поскольку диск добавляет префикс ключа, не указанный в URL.
+То же относится к строке подключения OneLake, у которой `DfsEndpoint`, куда направляются операции записи, не является DFS-хостом её `BlobEndpoint`.
+
 <Warning>
   Фильтр источников использует **regexp** в качестве параметра, поэтому grant
   `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -835,6 +857,21 @@ REVOKE READ ON S3 FROM john
 [`display_secrets_in_show_and_select` настройка сервера](/ru/reference/settings/server-settings/settings/other#display_secrets_in_show_and_select),
 и
 [`format_display_secrets_in_show_and_select` настройка формата](/ru/reference/settings/formats/format#format_display_secrets_in_show_and_select).
+
+### IMPERSONATE {#impersonate}
+
+Позволяет пользователю выполнять запросы от имени другого пользователя с помощью [`EXECUTE AS`](/ru/reference/statements/execute_as).
+Пользователь, действующий от имени другого пользователя, получает все его права, включая доступ к его данным.
+Поэтому эта привилегия не входит в [`ACCESS MANAGEMENT`](#access-management) и выдаётся отдельно.
+Пользователь, заданный в файле конфигурации (`users.xml`), обладает ею, если для него задан параметр `access_management` или если она выдана в разделе `grants` этого пользователя.
+`EXECUTE AS` недоступен в режиме `readonly`.
+
+* `IMPERSONATE`. Уровень: `USER_NAME`. Псевдонимы: `EXECUTE AS`
+
+**Примеры**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 

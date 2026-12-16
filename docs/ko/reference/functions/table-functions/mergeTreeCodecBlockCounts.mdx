@@ -40,7 +40,7 @@ mergeTreeCodecBlockCounts(database, table)
 * `substream` ([String](/ko/reference/data-types/string)) — 카운트가 집계되는 컬럼의 물리적 스트림입니다. `system.parts_columns.substreams`와 일치합니다.
 * `data_compressed_bytes` ([Nullable(UInt64)](/ko/reference/data-types/nullable)) — 서브스트림의 압축된 데이터 크기(바이트)입니다. `Compact` 파트에서는 `NULL`입니다.
 * `data_uncompressed_bytes` ([Nullable(UInt64)](/ko/reference/data-types/nullable)) — 서브스트림의 비압축 데이터 크기(바이트)입니다. `Compact` 파트에서는 `NULL`입니다.
-* `codec_block_counts` ([Map(String, UInt64)](/ko/reference/data-types/map)) — 코덱별로 그룹화한 이 서브스트림의 압축 블록 수입니다. 컬럼이 하나의 데이터 파일을 공유하므로 스트림별 코덱 정보가 없는 `Compact` 파트에서는 비어 있습니다.
+* `codec_block_counts` ([Map(String, UInt64)](/ko/reference/data-types/map)) — 코덱별로 그룹화한 이 서브스트림의 압축 블록 수입니다. 각 키는 블록의 코덱 연쇄를 구성하는 코덱 계열을 나열하며(예: `Delta, ZSTD`), 수준이나 너비 같은 인수는 포함하지 않습니다. `LZ4HC`는 `LZ4`로 표시됩니다. 컬럼이 하나의 데이터 파일을 공유하므로 스트림별 코덱 정보가 없는 `Compact` 파트에서는 비어 있습니다.
 
 ## 사용 예시 {#usage-example}
 

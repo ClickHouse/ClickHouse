@@ -267,6 +267,7 @@ GRANT SELECT(foo) ON db.table* TO john -- wrong
     * `CREATE ICEBERG WAREHOUSE`
     * `DROP ICEBERG WAREHOUSE`
     * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
   * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
@@ -770,6 +771,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+بالنسبة إلى `AZURE`، تتم مطابقة عامل التصفية مع عنوان URL الخاص بالكائن الثنائي الكبير، من دون جزء الاستعلام.
+وهذا العنوان هو URL حساب التخزين (أو نقطة نهاية الكائنات الثنائية الكبيرة في حالة سلسلة الاتصال) مع كتابة المخطط والمضيف بأحرف صغيرة، متبوعًا بالحاوية ثم مسار الكائن الثنائي الكبير.
+يُعد المنفذ جزءًا من عنوان URL، ويجب إفلات الرمز `$` داخل عامل التصفية، كما في الحاوية `$logs`.
+اعتبارًا من الإصدار 27.1، يجب إعادة كتابة أي عامل تصفية مكتوب لمسار الكائن الثنائي الكبير وحده.
+فإذا بدأ بالمسار، مثل `data/.*`، فلن يطابق أي كائن ثنائي كبير.
+وإذا بدأ بحرف بدل، مثل `.*reports.*`، فقد يطابق URL حساب التخزين أو الحاوية بدلًا من ذلك، وعندها يسمح بالوصول إلى جميع الكائنات الثنائية الكبيرة في أي حاوية تحمل الاسم `reports`.
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+يُطابَق عنوان URL من النوع `abfss://` بوصفه عنوان URL الخاص بنقطة نهاية الكائن الثنائي الكبير التابعة لحسابه.
+على سبيل المثال، يُطابَق `url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` بوصفه `https://<account>.blob.core.windows.net/sales/data/a.csv`.
+
+إذا احتوى عنوان URL لحساب التخزين أو الحاوية على محرف غير حروف ASCII اللاتينية أو الأرقام أو `-` أو `.` أو `_` أو `:` أو `/` أو `$`، أو احتوى على مقطع نقطي أو مقطع فارغ، فإنه يتطلب منح الأذونات على المصدر بالكامل.
+وينطبق الأمر نفسه على مسار الكائن الثنائي الكبير الذي يبدأ بـ `/` أو يحتوي على `\` أو مقطع نقطي أو مقطع فارغ.
+وكذلك على دالة بحيرة البيانات التي تعمل على قرص Azure من النوع `disk`، لأن القرص يضيف بادئة مفتاح لا يتضمنها عنوان URL.
+وكذلك على سلسلة اتصال OneLake التي لا يكون فيها `DfsEndpoint`، الذي تُوجَّه إليه عمليات الكتابة، هو مضيف DFS الخاص بـ `BlobEndpoint`.
+
 <Warning>
   يأخذ مرشح المصدر **regexp** بوصفه معلمة، لذا فإن منح
   `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -815,7 +837,7 @@ REVOKE READ ON S3 FROM john
 
 * **تُقارَن عوامل التصفية بوصفها سلاسل نصية:** لا يزيل `REVOKE` إلا عامل التصفية المطابق تمامًا لعامل التصفية الممنوح. فسحب الصلاحية على `S3('s3://foo/bar/.*')` يُطلق استثناءً بدلًا من تضييق نطاق المنح على `S3('s3://foo/.*')`.
 * **لا يُسمح بسحب الصلاحيات جزئيًا:** لا يمكنك سحب الصلاحيات عن جزء من نمط التصفية الممنوح. يجب سحب صلاحيات المنح بالكامل ثم منحها من جديد باستخدام أنماط جديدة عند الحاجة.
-* **لا يُسمح بمنحٍ باستخدام أحرف البدل فقط:** لا يمكنك استخدام `GRANT READ ON *('regexp')` أو أنماط مشابهة تعتمد على أحرف البدل فقط. يجب تحديد `source` بعينه.
+* **لا يُسمح بمنحٍ باستخدام أحرف البدل فقط:** لا يمكنك استخدام `GRANT READ ON *('regexp')` أو أنماط مشابهة تعتمد على أحرف البدل فقط. يجب تحديد مصدر بعينه.
 
 ### dictGet {#dictget}
 
@@ -837,6 +859,21 @@ REVOKE READ ON S3 FROM john
 و
 [`format_display_secrets_in_show_and_select` إعداد التنسيق](/ar/reference/settings/formats/format#format_display_secrets_in_show_and_select)
 مفعّلَين.
+
+### IMPERSONATE {#impersonate}
+
+يتيح للمستخدم تنفيذ الاستعلامات نيابةً عن مستخدم آخر باستخدام [`EXECUTE AS`](/ar/reference/statements/execute_as).
+فالمستخدم الذي يتصرف بصفة مستخدم آخر يحصل على كل ما يملكه ذلك المستخدم، بما في ذلك الوصول إلى بياناته.
+لذلك لا يُعد هذا الامتياز جزءًا من [`ACCESS MANAGEMENT`](#access-management)، ويجب منحه بشكل مستقل.
+ويمتلك مستخدم ملف التهيئة (`users.xml`) هذا الامتياز إذا كان `access_management` مفعّلًا له، أو إذا كان ممنوحًا ضمن `grants` الخاصة به.
+لا يُسمح باستخدام `EXECUTE AS` في وضع `readonly`.
+
+* `IMPERSONATE`. المستوى: `USER_NAME`. الاسم البديل: `EXECUTE AS`
+
+**أمثلة**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 

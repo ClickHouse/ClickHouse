@@ -30,6 +30,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
+    [rabbitmq_ca_file = '',]
+    [rabbitmq_client_cert_file = '',]
+    [rabbitmq_client_key_file = '',]
+    [rabbitmq_ca_pem = '',]
+    [rabbitmq_client_cert_pem = '',]
+    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -54,7 +60,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 * `rabbitmq_host_port` – المضيف:المنفذ (على سبيل المثال، `localhost:5672`).
 * `rabbitmq_exchange_name` – اسم الـ exchange في RabbitMQ.
-* `rabbitmq_format` – تنسيق الرسالة. يستخدم الاصطلاح نفسه المستخدم في دالة SQL ‏`FORMAT`، مثل `JSONEachRow`. لمزيد من المعلومات، راجع قسم [التنسيقات](/ar/reference/formats/index).
+* `rabbitmq_format` – صيغة الرسالة. يستخدم الاصطلاح نفسه المستخدم في دالة SQL ‏`FORMAT`، مثل `JSONEachRow`. لمزيد من المعلومات، راجع قسم [الصيغ](/ar/reference/formats/index).
 
 المعلمات الاختيارية:
 
@@ -71,13 +77,19 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 * `rabbitmq_queue_settings_list` - يتيح ضبط إعدادات RabbitMQ عند إنشاء قائمة انتظار. الإعدادات المتاحة: `x-max-length` و`x-max-length-bytes` و`x-message-ttl` و`x-expires` و`x-priority` و`x-max-priority` و`x-overflow` و`x-dead-letter-exchange` و`x-queue-type`. يتم تمكين الإعداد `durable` تلقائيًا للـ قائمة انتظار.
 * `rabbitmq_address` - عنوان الـ اتصال: `amqp(s)://user:password@host:port/vhost`. استخدم هذا الإعداد أو `rabbitmq_host_port`؛ وإذا تم ضبط كليهما، فسيُستخدم `rabbitmq_address`. يتم التحقق من مضيفه ومنفذه مقابل [remote&#95;url&#95;allow&#95;hosts](/ar/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 * `rabbitmq_vhost` - ‏RabbitMQ vhost. القيمة الافتراضية: `'/'`.
+* `rabbitmq_ca_file` - مسار ملف يحتوي على شهادات جهات إصدار الشهادات الموثوقة، ويُستخدم للتحقق من شهادة الخادم. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
+* `rabbitmq_client_cert_file` - مسار شهادة العميل التي تُقدَّم إلى الخادم. يتطلب `rabbitmq_client_key_file`. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
+* `rabbitmq_client_key_file` - مسار المفتاح الخاص بـ `rabbitmq_client_cert_file`. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
+* `rabbitmq_ca_pem` - شهادات جهات إصدار الشهادات الموثوقة بتنسيق PEM، كبديل عن `rabbitmq_ca_file`. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
+* `rabbitmq_client_cert_pem` - شهادة العميل بتنسيق PEM، كبديل عن `rabbitmq_client_cert_file`. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
+* `rabbitmq_client_key_pem` - المفتاح الخاص لشهادة العميل بتنسيق PEM، كبديل عن `rabbitmq_client_key_file`. راجع [اتصال SSL](#ssl-connection). متاح بدءًا من الإصدار 27.1.
 * `rabbitmq_queue_consume` - استخدم قوائم انتظار معرّفة من قبل المستخدم، ولا تُجرِ أي إعداد لـ RabbitMQ: تعريف exchanges وقوائم الانتظار وbindings. القيمة الافتراضية: `false`.
 * `rabbitmq_username` - اسم مستخدم RabbitMQ.
 * `rabbitmq_password` - كلمة مرور RabbitMQ.
 * `reject_unhandled_messages` - ارفض الرسائل (أرسل إقرارًا سلبيًا إلى RabbitMQ) عند حدوث `error`. يتم تمكين هذا الإعداد تلقائيًا إذا كان هناك `x-dead-letter-exchange` معرّف في `rabbitmq_queue_settings_list`.
 * `rabbitmq_commit_on_select` - نفّذ `commit` للرسائل عند تنفيذ `select query`. القيمة الافتراضية: `false`.
 * `rabbitmq_max_rows_per_message` — الحد الأقصى لعدد الـ صفوف المكتوبة في رسالة RabbitMQ واحدة للتنسيقات المعتمدة على الصفوف. القيمة الافتراضية: `1`.
-* `rabbitmq_max_idle_producer_connections` - الحد الأقصى لعدد الاتصالات الخاملة، لكلٍّ منها قناة مفتوحة، التي يحتفظ بها الجدول لاستعلامات `INSERT` اللاحقة. وتُجنّب إعادة استخدامها تكلفة الاتصال بـ RabbitMQ (وتكلفة مصافحة TLS) مع كل `INSERT`، كما هو الحال مثلًا عندما يكتب عرض مُجسَّد إلى الجدول عند كل إدراج في جدوله المصدر. تُفحص الاتصالات الخاملة كل بضع ثوانٍ، ويُغلق الاتصال المفقود. تؤدي القيمة `0` إلى تعطيل إعادة الاستخدام، إذ يفتح كل `INSERT` اتصاله الخاص ثم يغلقه. القيمة الافتراضية: `0`.
+* `rabbitmq_max_idle_producer_connections` - الحد الأقصى لعدد الاتصالات الخاملة، لكلٍّ منها قناة مفتوحة، التي يحتفظ بها الجدول لاستعلامات `INSERT` اللاحقة. وتُجنّب إعادة استخدامها تكلفة الاتصال بـ RabbitMQ (وتكلفة مصافحة TLS) مع كل `INSERT`، كما هو الحال مثلًا عندما يكتب عرض مُجسَّد إلى الجدول عند كل إدراج في جدوله المصدر. تُفحص الاتصالات الخاملة كل بضع ثوانٍ، ويُغلق الاتصال المفقود. تؤدي القيمة `0` إلى تعطيل إعادة الاستخدام، إذ يفتح كل `INSERT` اتصاله الخاص ثم يغلقه. القيمة الافتراضية: `0`.
 * `rabbitmq_empty_queue_backoff_start_ms` — نقطة بداية `backoff` لإعادة جدولة القراءة إذا كانت RabbitMQ قائمة انتظار فارغة.
 * `rabbitmq_empty_queue_backoff_end_ms` — نقطة نهاية `backoff` لإعادة جدولة القراءة إذا كانت RabbitMQ قائمة انتظار فارغة.
 * `rabbitmq_empty_queue_backoff_step_ms` — قيمة خطوة `backoff` لإعادة جدولة القراءة إذا كانت RabbitMQ قائمة انتظار فارغة.
@@ -87,7 +99,52 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
 
 باستخدام صيغة `rabbitmq_host_port`، اضبط `rabbitmq_secure = 1` لاستخدام TLS.
 أما باستخدام صيغة `rabbitmq_address`، فيُحدَّد النقل من مخطط عنوان URI، لذا استخدم `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. يتم تجاهل `rabbitmq_secure` لصيغة العنوان، ويُرفض استخدام `rabbitmq_secure = 1` مع عنوان `amqp://` بنص عادي، بدلًا من الاتصال بصمت دون تشفير.
-لا يجري التحقق من شهادة الخادم. فسواء كانت الشهادة منتهية الصلاحية أو موقَّعة ذاتيًا أو مفقودة أو غير صالحة، يُسمح بالاتصال بكل بساطة. وقد يُطبَّق في المستقبل تحقّق أكثر صرامة من الشهادات.
+
+بدءًا من الإصدار 27.1، يؤدي تحديد CA إلى أن يتحقق الجدول من شهادة الخادم بالاستناد إلى تلك الجهة.
+كما يجري التحقق من اسم المضيف الخاص بالخادم.
+أما في غياب CA، فلا يجري التحقق من شهادة الخادم.
+
+تُقدَّم شهادة العميل ومفتاحها إلى الخادم الذي يشترط ذلك (`ssl_options.fail_if_no_peer_cert = true`).
+ويظل تسجيل الدخول معتمدًا على `rabbitmq_username` و`rabbitmq_password`.
+
+يمكن تقديم كلٍّ من CA وشهادة العميل ومفتاحها بإحدى صيغتين:
+
+* مسار إلى ملف PEM: `rabbitmq_ca_file` و`rabbitmq_client_cert_file` و`rabbitmq_client_key_file`.
+  ولا تُقبل إلا من [مجموعة مسمّاة](/ar/concepts/features/configuration/server-config/named-collections) معرَّفة في ملف إعدادات الخادم.
+  ويجب ألا يتجاوز الاستعلام قيمة `rabbitmq_host_port` أو `rabbitmq_address` لتلك المجموعة.
+* محتويات PEM: `rabbitmq_ca_pem` و`rabbitmq_client_cert_pem` و`rabbitmq_client_key_pem`.
+  وتُقبل في أي مكان، بما في ذلك ضمن `SETTINGS` الخاصة بالاستعلام، وتُخفى كما تُخفى `rabbitmq_password`.
+
+```xml
+<named_collections>
+    <rabbitmq_tls>
+        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
+        <rabbitmq_secure>1</rabbitmq_secure>
+        <rabbitmq_username>root</rabbitmq_username>
+        <rabbitmq_password>clickhouse</rabbitmq_password>
+        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
+        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
+        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
+    </rabbitmq_tls>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ SETTINGS
+    rabbitmq_host_port = 'rabbitmq.example.com:5671',
+    rabbitmq_secure = 1,
+    rabbitmq_username = 'root',
+    rabbitmq_password = 'clickhouse',
+    rabbitmq_exchange_name = 'exchange1',
+    rabbitmq_format = 'JSONEachRow',
+    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
+```
 
 يمكن أيضًا إضافة إعدادات الصيغة إلى جانب الإعدادات المتعلقة بـ rabbitmq.
 

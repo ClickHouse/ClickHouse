@@ -35,6 +35,31 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 `IN` 서브쿼리에서 `DISTINCT`를 활성화합니다. 이 설정은 절충이 필요한 설정입니다. 활성화하면 고유한 값만 전송되므로, 분산 `IN` 서브쿼리에 대해 전송되는 임시 테이블의 크기를 크게 줄이고 세그먼트 간 데이터 전송 속도도 크게 높일 수 있습니다.
 다만 이 설정을 활성화하면 중복 제거(`DISTINCT`)를 수행해야 하므로 각 노드에서 추가 병합 작업이 발생합니다. 네트워크 전송이 병목이고 추가 병합 비용을 감수할 수 있다면 이 설정을 사용하십시오.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "해시 조인 조회 시 AMAC를 제어하는 새로운 설정입니다."}]}]} />
+
+해시 조인(Hash join) 조회 시 비동기 메모리 액세스 연쇄(asynchronous memory access chaining, AMAC)를 제어합니다. AMAC는 여러 개의 왼쪽 행 조회를 동시에 처리 중 상태로 유지하면서 각 조회가 다음에 접근할 해시 테이블 셀을 프리페치하여 메모리 지연 시간을 감춥니다.
+
+가능한 값:
+
+* `auto`: 해시 테이블이 L2 캐시 크기를 초과하면 AMAC를 사용합니다.
+* `on`: 테이블 크기와 관계없이 항상 AMAC를 사용합니다.
+* `off`: 일반 조회를 사용합니다.
+
+다음 경우에는 적용되지 않습니다.
+
+* 1바이트 또는 2바이트 숫자 키 하나만 사용하는 경우
+* 1차원 배열 테이블(`enable_join_fixed_hash_table_conversion`)
+* `serial` 레이아웃(layout)에서 `LowCardinality(String)` 또는 `LowCardinality(FixedString)` 키 하나만 사용하는 경우
+* `Join` 엔진 테이블(`Join`-engine tables) 및 `joinGet`
+* `ON` 논리합 항이 여러 개인 조인
+
+AMAC는 `enable_software_prefetch_in_join` 설정과 관계없이 해시 테이블 셀을 프리페치합니다.
+추가 `ON` 필터(filter)가 있는 `INNER ANY JOIN`에서는 필터링 후 일치 항목 플래그를 프리페치할지 여부를 여전히 `enable_software_prefetch_in_join` 설정이 제어합니다.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -76,16 +101,6 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 단, 트랜잭션 방식의 카탈로그(Catalog)가 테이블의 메타데이터를 기록하는 경우는 제외합니다. 어느 레플리카에서든 쿼리가 읽고 있는 스냅샷은
 다음 실행 때까지 유지됩니다. 형식 버전 1 테이블에서는 아무 작업도 수행하지 않습니다.
 
-## enable_database_cluster {#enable_database_cluster}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다. `Cluster` 데이터베이스 엔진은 26.10 및 26.11에서는 별도 설정 없이 사용할 수 있었으나, 현재는 Experimental 기능입니다."}]}]} />
-
-`Engine = Cluster(...)`를 사용하여 데이터베이스를 생성할 수 있도록 허용합니다.
-
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -109,16 +124,6 @@ import { PrivatePreviewBadge } from "/snippets/ko/components/PrivatePreviewBadge
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "설정 별칭 `allow_experimental_database_materialized_postgresql`이(가) 추가되었습니다."}]}]} />
 
 `Engine = MaterializedPostgreSQL(...)`을 사용하는 데이터베이스를 생성할 수 있도록 허용합니다.
-
-## enable_database_overlay {#enable_database_overlay}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "새 설정입니다. `Overlay` 데이터베이스 엔진은 26.10 및 26.11에서는 별도 설정 없이 사용할 수 있었으나, 이제는 Experimental 기능입니다."}]}]} />
-
-`Engine = Overlay(...)`로 데이터베이스를 생성할 수 있도록 허용합니다.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
@@ -847,6 +852,16 @@ IN 서브쿼리용으로 생성된 Set 객체를 동일한 뮤테이션의 여�
 `CREATE TABLE`의 `CODEC name (...)` 엔트리와 `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`을 사용하여 `Tuple`의 원소나 `Map`의 키와 값(keys and values) 등 컬럼의 서브컬럼에 압축 코덱(compression codecs)을 선언할 수 있습니다.
 이러한 선언이 이미 있는 테이블(tables)은 이 설정과 관계없이 정상적으로 동작하며, 해당 선언은 언제든지 제거할 수 있습니다.
 서브컬럼 코덱이 선언된 테이블은 이전 버전의 서버에서 ATTACH할 수 없습니다.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Experimental 기능인 `EXPLAIN SUBSTRAIT` SQL 문을 활성화하는 새 설정입니다."}]}]} />
+
+쿼리 실행 계획(query plan)을 Substrait 포맷으로 직렬화하는 Experimental `EXPLAIN SUBSTRAIT` SQL 문을 활성화합니다.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

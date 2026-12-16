@@ -33,14 +33,14 @@ mergeTreeCodecBlockCounts(database, table)
 
 ## Valeur renvoyée {#returned-value}
 
-Un objet table comportant une ligne par (partie active, colonne, sous-flux) de la table source :
+Un objet table comportant une ligne par (partie de données active, colonne, sous-flux) de la table source :
 
 * `part_name` ([String](/fr/reference/data-types/string)) — La partie de données active à laquelle appartient la colonne.
 * `column` ([String](/fr/reference/data-types/string)) — Le nom de la colonne.
 * `substream` ([String](/fr/reference/data-types/string)) — Le flux physique de la colonne auquel se rapportent les décomptes. Correspond à `system.parts_columns.substreams`.
-* `data_compressed_bytes` ([Nullable(UInt64)](/fr/reference/data-types/nullable)) — Taille des données compressées du sous-flux, en octets. `NULL` pour les parties `Compact`.
-* `data_uncompressed_bytes` ([Nullable(UInt64)](/fr/reference/data-types/nullable)) — Taille des données non compressées du sous-flux, en octets. `NULL` pour les parties `Compact`.
-* `codec_block_counts` ([Map(String, UInt64)](/fr/reference/data-types/map)) — Nombre de blocs compressés de ce sous-flux, regroupés par codec. Vide pour les parties `Compact`, dont les colonnes partagent un même fichier de données et ne disposent donc pas d’une attribution de codec par flux.
+* `data_compressed_bytes` ([Nullable(UInt64)](/fr/reference/data-types/nullable)) — Taille des données compressées du sous-flux, en octets. `NULL` pour les parties de données `Compact`.
+* `data_uncompressed_bytes` ([Nullable(UInt64)](/fr/reference/data-types/nullable)) — Taille des données non compressées du sous-flux, en octets. `NULL` pour les parties de données `Compact`.
+* `codec_block_counts` ([Map(String, UInt64)](/fr/reference/data-types/map)) — Nombre de blocs compressés de ce sous-flux, regroupés par codec. Chaque clé énumère les familles de codecs de la chaîne du bloc, par exemple `Delta, ZSTD`, sans arguments tels que les niveaux ou les largeurs ; `LZ4HC` y figure sous la forme `LZ4`. Vide pour les parties de données `Compact`, dont les colonnes partagent un même fichier de données et ne disposent donc pas d’une attribution de codec par flux.
 
 ## Exemple d&#39;utilisation {#usage-example}
 

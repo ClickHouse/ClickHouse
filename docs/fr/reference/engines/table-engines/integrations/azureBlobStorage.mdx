@@ -77,6 +77,34 @@ Il existe actuellement 3 méthodes d’authentification :
 * `SAS Token` - Peut être utilisé en fournissant un `endpoint`, une `connection_string` ou un `storage_account_url`. Il est identifié par la présence du caractère « ? » dans l’URL. Voir [azureBlobStorage](/fr/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) pour des exemples.
 * `Workload Identity` - Peut être utilisée en fournissant un `endpoint` ou un `storage_account_url`. Si le paramètre `use_workload_identity` est défini dans la config, [workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications) est utilisée pour l’authentification.
 
+## Métadonnées des blobs {#blob-metadata}
+
+Depuis la version 26.12, une [collection nommée](/fr/concepts/features/configuration/server-config/named-collections) peut contenir des métadonnées définies par l&#39;utilisateur, qui sont attachées à chaque blob que le table engine `AzureBlobStorage` et la fonction de table `azureBlobStorage` écrivent par son intermédiaire. Les sauvegardes vers Azure ne les utilisent pas. Chaque clé imbriquée sous `metadata` devient une entrée de métadonnées du blob :
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+Des entrées peuvent également être ajoutées ou surchargées dans les arguments du moteur ou de la fonction de table. Si la collection définit déjà `metadata`, tout argument `metadata.*` modifie une clé stockée et requiert le privilège `SHOW NAMED COLLECTIONS SECRETS`, comme pour toute surcharge d&#39;autres clés stockées :
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+Les noms de métadonnées doivent être des identifiants C# valides : ils commencent par une lettre ou un caractère de soulignement et ne contiennent que des lettres, des chiffres et des traits de soulignement. Les noms sont case-insensitive et sont envoyés en minuscules ; deux noms qui ne diffèrent que par la casse sont donc rejetés. Les valeurs ne doivent pas être vides et ne peuvent contenir que des caractères ASCII imprimables.
+
 ### Cache de données {#data-cache}
 
 Le moteur de table `Azure` prend en charge la mise en cache des données sur disque local.

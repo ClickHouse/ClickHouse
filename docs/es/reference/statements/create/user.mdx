@@ -137,7 +137,7 @@ Los requisitos de complejidad de las contraseñas pueden editarse en [config.xml
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   El factor de trabajo debe estar entre 4 y 31, con un valor predeterminado de 12.
+   El factor de trabajo debe estar entre 4 y 31, con un valor predeterminado de 12. No debe superar el ajuste del servidor `max_bcrypt_workfactor`, que por defecto es 16 y que también limita el factor de trabajo de los hash proporcionados con `bcrypt_hash`.
 
 <Warning>
   Para aplicaciones con autenticación de alta frecuencia,

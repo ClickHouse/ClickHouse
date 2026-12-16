@@ -35,6 +35,31 @@ Se respetan las configuraciones de agregación externa (`max_bytes_before_extern
 Habilita `DISTINCT` en las subconsultas `IN`. Esta configuración implica una compensación: al habilitarla, puede reducir considerablemente el tamaño de las tablas temporales transferidas en las subconsultas `IN` distribuidas y acelerar de forma significativa la transferencia de datos entre segmentos, ya que garantiza que solo se envíen valores únicos.
 Sin embargo, habilitar esta configuración añade trabajo adicional de merging en cada nodo, ya que debe realizarse la deduplicación (`DISTINCT`). Use esta configuración cuando la transferencia de red sea un cuello de botella y el costo adicional de merging sea aceptable.
 
+## enable_amac_in_hash_join {#enable_amac_in_hash_join}
+
+<SettingsInfoBlock type="HashJoinAmacMode" default_value="auto" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "auto"},{"label": "Nueva configuración para controlar AMAC en las búsquedas de Unión hash."}]}]} />
+
+Controla el encadenamiento asíncrono de accesos a memoria (AMAC) en las búsquedas de Unión hash. AMAC mantiene en curso varias búsquedas de filas de la tabla izquierda y precarga la siguiente celda de la tabla hash de cada búsqueda para ocultar la latencia de memoria.
+
+Valores posibles:
+
+* `auto` usa AMAC cuando la tabla hash supera el tamaño de la caché L2.
+* `on` usa AMAC con cualquier tamaño de tabla.
+* `off` usa la búsqueda ordinaria.
+
+No se aplica a:
+
+* una única clave numérica de 1 o 2 bytes;
+* tablas de array plano (`enable_join_fixed_hash_table_conversion`);
+* una única clave `LowCardinality(String)` o `LowCardinality(FixedString)` en la disposición `serial`;
+* tablas con motor `Join` y `joinGet`;
+* joins con varios disyuntos `ON`.
+
+AMAC realiza lecturas anticipadas de las celdas de la tabla hash independientemente de `enable_software_prefetch_in_join`.
+Para `INNER ANY JOIN` con un filtro `ON` adicional, `enable_software_prefetch_in_join` sigue determinando si se precargan los indicadores de coincidencia tras el filtrado.
+
 ## enable_automatic_decision_for_merging_across_partitions_for_final {#enable_automatic_decision_for_merging_across_partitions_for_final}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -80,16 +105,6 @@ los archivos a los que ya no hace referencia ninguna otra instantánea. También
 elimina, a menos que un catálogo transaccional escriba la metadata de la tabla. Las instantáneas que esté leyendo una consulta en cualquier réplica se conservan
 hasta una ejecución posterior. No tiene ningún efecto en una tabla con la versión del formato 1.
 
-## enable_database_cluster {#enable_database_cluster}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste. El motor de base de datos `Cluster` estaba disponible sin necesidad de ningún parámetro de configuración en las versiones 26.10 y 26.11, y ahora es experimental."}]}]} />
-
-Permite crear bases de datos con `Engine = Cluster(...)`.
-
 ## enable_database_hms_catalog {#enable_database_hms_catalog}
 
 <ExperimentalBadge />
@@ -113,16 +128,6 @@ Permite el motor de base de datos `DataLakeCatalog` con `catalog_type = 'hms'`
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Se añadió un alias para la configuración `allow_experimental_database_materialized_postgresql`."}]}]} />
 
 Permite crear bases de datos con `Engine = MaterializedPostgreSQL(...)`.
-
-## enable_database_overlay {#enable_database_overlay}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nuevo ajuste. El motor de base de datos `Overlay` estaba disponible sin necesidad de ningún parámetro de configuración en las versiones 26.10 y 26.11, y ahora pasa a ser experimental."}]}]} />
-
-Permite crear bases de datos con `Engine = Overlay(...)`.
 
 ## enable_database_paimon_rest_catalog {#enable_database_paimon_rest_catalog}
 
@@ -852,6 +857,16 @@ Permite declarar códecs de compresión para las subcolumnas de una columna, com
 mediante entradas `CODEC name (...)` en `CREATE TABLE` y con `ALTER TABLE ... MODIFY COLUMN name CODEC(...)`.
 Las tablas que ya contienen estas declaraciones funcionan independientemente de este parámetro de configuración, y las declaraciones siempre pueden eliminarse.
 Un servidor de una versión anterior no puede adjuntar una tabla con códecs de subcolumnas.
+
+## enable_substrait {#enable_substrait}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="Bool" default_value="0" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "0"},{"label": "Nueva configuración para habilitar la sentencia experimental `EXPLAIN SUBSTRAIT`."}]}]} />
+
+Habilita la sentencia experimental `EXPLAIN SUBSTRAIT`, que serializa el plan de consulta en formato Substrait.
 
 ## enable_sz3_codec {#enable_sz3_codec}
 

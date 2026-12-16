@@ -12,7 +12,6 @@ import SettingsInfoBlock from "/snippets/ru/components/SettingsInfoBlock/Setting
 import { VersionHistory } from "/snippets/ru/components/VersionHistory/VersionHistory.jsx";
 import { ExperimentalBadge } from "/snippets/ru/components/ExperimentalBadge/ExperimentalBadge.jsx";
 import { BetaBadge } from "/snippets/ru/components/BetaBadge/BetaBadge.jsx";
-import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge/PrivatePreviewBadge.jsx";
 
 Эти настройки доступны в [system.settings](/ru/reference/system-tables/settings) и автоматически сгенерированы на основе [исходного кода](https://github.com/ClickHouse/ClickHouse/blob/master/src/Core/Settings.cpp).
 
@@ -76,6 +75,18 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 * 0 — каждый пакет отправляется сразу.
 * Положительное целое число — суммарный объём удерживаемых пакетов в байтах, при достижении которого поток их отправляет.
 
+## distributed_plan_exchange_max_packet_bytes {#distributed_plan_exchange_max_packet_bytes}
+
+<ExperimentalBadge />
+
+<SettingsInfoBlock type="NonZeroUInt64" default_value="268435456" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "27.1"},{"label": "268435456"},{"label": "Новая настройка, задающая максимальный размер пакета потокового обмена в плане выполнения распределённого запроса; ранее этот лимит был фиксированным."}]}]} />
+
+Максимальный размер тела одного пакета потокового обмена между задачами плана выполнения распределённого запроса (в байтах после сжатия). Большой фрагмент отправитель передаёт в виде нескольких пакетов, каждый из которых содержит диапазон его строк. Если строка не помещается в один пакет, запрос завершается с ошибкой. Исключение составляет динамический фильтр: в этом случае он просто не используется. Приёмник отклоняет пакет, в котором указан больший размер.
+
+Версии без этой настройки принимают пакеты размером не более значения по умолчанию, поэтому задавайте большее значение, только если эта настройка поддерживается всеми серверами, выполняющими задачи запроса.
+
 ## distributed_plan_exchange_zstd_compression_level {#distributed_plan_exchange_zstd_compression_level}
 
 <ExperimentalBadge />
@@ -108,7 +119,7 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 
 Если план запроса содержит шаг, не поддерживающий распределённое выполнение, причина записывается в лог, а запрос выполняется на initiator вместо генерации исключения. Отключите, чтобы вместо этого получать исключение.
 
-Действует только при включённой настройке `make_distributed_plan` (закрытая предварительная версия).
+Действует только при включённой настройке `make_distributed_plan` (бета).
 
 ## distributed_plan_force_exchange_kind {#distributed_plan_force_exchange_kind}
 
@@ -199,13 +210,13 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 
 ## distributed_plan_prefer_replicas_over_workers {#distributed_plan_prefer_replicas_over_workers}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="Bool" default_value="0" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "0"},{"label": "Новая настройка для сериализации распределённого плана на репликах"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.4"},{"label": "0"},{"label": "Новая настройка для сериализации распределённого плана выполнения на репликах"}]}]} />
 
-Сериализует распределённый план запроса для выполнения на репликах.
+Сериализует план выполнения распределённого запроса для выполнения на репликах.
 
 ## distributed_plan_read_in_order {#distributed_plan_read_in_order}
 
@@ -221,7 +232,7 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 
 ## distributed_plan_worker_cluster {#distributed_plan_worker_cluster}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": ""},{"label": "Новая настройка для выбора кластера воркеров без сохранения состояния, на котором выполняется распределённый план выполнения."}]}]} />
 
@@ -242,17 +253,17 @@ import { PrivatePreviewBadge } from "/snippets/ru/components/PrivatePreviewBadge
 
 ## distributed_plan_workers_num {#distributed_plan_workers_num}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.6"},{"label": "0"},{"label": "Новая экспериментальная настройка, определяющая, сколько воркеров без сохранения состояния будет арендовано для распределённого запроса. Значение 0 отключает аренду."}]}]} />
 
-Сколько воркеров без сохранения состояния будет использовано для выполнения этого запроса. Значение 0 отключает аренду таких воркеров для распределённых планов.
+Сколько воркеров без сохранения состояния будет использовано для выполнения этого запроса. Значение 0 отключает аренду таких воркеров для распределённых планов выполнения.
 
 ## distributed_plan_workers_provisioning_timeout_ms {#distributed_plan_workers_provisioning_timeout_ms}
 
-<PrivatePreviewBadge />
+<BetaBadge />
 
 <SettingsInfoBlock type="UInt64" default_value="10000" />
 

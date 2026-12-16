@@ -40,7 +40,7 @@ mergeTreeCodecBlockCounts(database, table)
 * `substream` ([String](/ja/reference/data-types/string)) — カウント対象のカラムの物理ストリーム。`system.parts_columns.substreams` と一致します。
 * `data_compressed_bytes` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — サブストリーム内の圧縮データのサイズ (バイト単位) 。`Compact` パーツでは `NULL`。
 * `data_uncompressed_bytes` ([Nullable(UInt64)](/ja/reference/data-types/nullable)) — サブストリーム内の非圧縮データのサイズ (バイト単位) 。`Compact` パーツでは `NULL`。
-* `codec_block_counts` ([Map(String, UInt64)](/ja/reference/data-types/map)) — codec ごとに集計した、このサブストリームの圧縮ブロック数。カラムが1つのデータファイルを共有するためストリームごとの codec 割り当てがない `Compact` パーツでは空です。
+* `codec_block_counts` ([Map(String, UInt64)](/ja/reference/data-types/map)) — codec ごとに集計した、このサブストリームの圧縮ブロック数。キーには、そのブロックのチェーンを構成する codec ファミリーが列挙されます (例: `Delta, ZSTD`) 。圧縮レベルや幅などの引数は含まれず、`LZ4HC` は `LZ4` として表示されます。カラムが1つのデータファイルを共有するためストリームごとの codec 割り当てがない `Compact` パーツでは空です。
 
 ## 使用例 {#usage-example}
 

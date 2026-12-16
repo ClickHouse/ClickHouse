@@ -77,6 +77,34 @@ SELECT * FROM test_table;
 * `SAS Token` - يمكن استخدامها عبر توفير `endpoint` أو `connection_string` أو `storage_account_url`. ويُستدلّ عليها بوجود &#39;?&#39; في عنوان URL. راجع [azureBlobStorage](/ar/reference/functions/table-functions/azureBlobStorage#using-shared-access-signatures-sas-sas-tokens) للاطلاع على أمثلة.
 * `Workload Identity` - يمكن استخدامها عبر توفير `endpoint` أو `storage_account_url`. إذا تم تعيين المعلَمة `use_workload_identity` في `config`، فستُستخدم [workload identity](https://github.com/Azure/azure-sdk-for-cpp/tree/main/sdk/identity/azure-identity#authenticate-azure-hosted-applications) للمصادقة.
 
+## البيانات الوصفية للكائن الثنائي الكبير {#blob-metadata}
+
+بدءًا من الإصدار 26.12، يمكن أن تتضمن [المجموعة المسمّاة](/ar/concepts/features/configuration/server-config/named-collections) بيانات وصفية يحددها المستخدم، تُرفق بكل كائن ثنائي كبير يكتبه من خلالها محرك الجدول `AzureBlobStorage` ودالة الجدول `azureBlobStorage`. أما النسخ الاحتياطية إلى Azure فلا تستخدمها. ويتحوّل كل مفتاح متداخل تحت `metadata` إلى إدخال في البيانات الوصفية للكائن الثنائي الكبير:
+
+```xml
+<clickhouse>
+    <named_collections>
+        <azure_with_metadata>
+            <storage_account_url>https://{account}.blob.core.windows.net</storage_account_url>
+            <container>mycontainer</container>
+            <blob_path>data.csv</blob_path>
+            <metadata>
+                <cluster_name>my_cluster</cluster_name>
+                <shard_id>1</shard_id>
+            </metadata>
+        </azure_with_metadata>
+    </named_collections>
+</clickhouse>
+```
+
+يمكن أيضًا إضافة العناصر أو استبدالها ضمن وسيطات المحرك أو دالة الجدول. وإذا كانت المجموعة تُعرِّف `metadata` مسبقًا، فإن أي وسيطة `metadata.*` تُغيِّر مفتاحًا مخزَّنًا، ولذلك تتطلب امتياز `SHOW NAMED COLLECTIONS SECRETS`، تمامًا كما هو الحال عند استبدال أي مفاتيح مخزَّنة أخرى:
+
+```sql
+INSERT INTO TABLE FUNCTION azureBlobStorage(azure_with_metadata, `metadata.shard_id` = '2', structure = 'x UInt64') VALUES (1)
+```
+
+يجب أن تكون أسماء البيانات الوصفية معرّفات صالحة في C#‎، أي أن تبدأ بحرف أو بشرطة سفلية، وألّا تحتوي إلا على أحرف وأرقام وشرطات سفلية. تُعامَل الأسماء دون حساسية لحالة الأحرف وتُرسَل بأحرف صغيرة، لذا يُرفض الاسمان اللذان لا يختلفان إلا في حالة الأحرف. ويجب ألّا تكون القيم فارغة، وألّا تحتوي إلا على محارف ASCII قابلة للطباعة.
+
 ### التخزين المؤقت للبيانات {#data-cache}
 
 يدعم محرك الجدول `Azure` التخزين المؤقت للبيانات على القرص المحلي.

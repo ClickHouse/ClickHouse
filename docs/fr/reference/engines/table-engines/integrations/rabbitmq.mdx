@@ -30,6 +30,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
+    [rabbitmq_ca_file = '',]
+    [rabbitmq_client_cert_file = '',]
+    [rabbitmq_client_key_file = '',]
+    [rabbitmq_ca_pem = '',]
+    [rabbitmq_client_cert_pem = '',]
+    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -71,6 +77,12 @@ Paramètres facultatifs :
 * `rabbitmq_queue_settings_list` - permet de définir les paramètres RabbitMQ lors de la création d’une file. Paramètres disponibles : `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. Le paramètre `durable` est activé automatiquement pour la file.
 * `rabbitmq_address` - Adresse de connexion : `amqp(s)://user:password@host:port/vhost`. Utilisez soit ce paramètre, soit `rabbitmq_host_port` ; si les deux sont définis, `rabbitmq_address` est utilisé. Son hôte et son port sont vérifiés par rapport à [remote&#95;url&#95;allow&#95;hosts](/fr/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 * `rabbitmq_vhost` - vhost RabbitMQ. Par défaut : `'/'`.
+* `rabbitmq_ca_file` - Chemin d’un fichier contenant les certificats d’autorités de certification de confiance, utilisés pour vérifier le certificat du serveur. Voir [Connexion SSL](#ssl-connection). Disponible depuis la version 27.1.
+* `rabbitmq_client_cert_file` - Chemin du certificat client présenté au serveur. Nécessite `rabbitmq_client_key_file`. Voir [Connexion SSL](#ssl-connection). Disponible depuis la version 27.1.
+* `rabbitmq_client_key_file` - Chemin de la clé privée de `rabbitmq_client_cert_file`. Voir [Connexion SSL](#ssl-connection). Disponible depuis la version 27.1.
+* `rabbitmq_ca_pem` - Les certificats d’autorités de certification de confiance au format PEM, à la place de `rabbitmq_ca_file`. Voir [Connexion SSL](#ssl-connection). Disponible depuis la version 27.1.
+* `rabbitmq_client_cert_pem` - Le certificat client au format PEM, à la place de `rabbitmq_client_cert_file`. Voir [Connexion SSL](#ssl-connection). Disponible depuis la version 27.1.
+* `rabbitmq_client_key_pem` - La clé privée du certificat client au format PEM, à la place de `rabbitmq_client_key_file`. Voir [Connexion SSL](#ssl-connection). Disponible depuis la version 27.1.
 * `rabbitmq_queue_consume` - Utilise des files définies par l’utilisateur et n’effectue aucune configuration RabbitMQ : déclaration des exchanges, des files et des liaisons. Par défaut : `false`.
 * `rabbitmq_username` - Nom d’utilisateur RabbitMQ.
 * `rabbitmq_password` - Mot de passe RabbitMQ.
@@ -87,7 +99,52 @@ Paramètres facultatifs :
 
 Avec la forme `rabbitmq_host_port`, définissez `rabbitmq_secure = 1` pour utiliser TLS.
 Avec la forme `rabbitmq_address`, le transport est déterminé par le schéma URI ; utilisez donc `amqps` : `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` est ignoré pour cette forme d&#39;adresse, et `rabbitmq_secure = 1` associé à une adresse `amqp://` en texte brut est rejeté plutôt que d&#39;établir silencieusement une connexion en clair.
-Le certificat du serveur n&#39;est pas vérifié. Que le certificat soit expiré, autosigné, absent ou invalide, la connexion est simplement autorisée. Une vérification plus stricte des certificats pourra être mise en œuvre à l&#39;avenir.
+
+Depuis la version 27.1, lorsqu&#39;une AC est fournie, la table vérifie le certificat du serveur auprès de cette AC.
+Le nom d&#39;hôte du serveur est également vérifié.
+Sans AC, le certificat du serveur n&#39;est pas vérifié.
+
+Un certificat client et sa clé sont transmis à un serveur qui l&#39;exige (`ssl_options.fail_if_no_peer_cert = true`).
+L&#39;authentification s&#39;effectue toujours avec `rabbitmq_username` et `rabbitmq_password`.
+
+L&#39;AC, le certificat client et sa clé peuvent chacun être fournis sous l&#39;une des deux formes suivantes :
+
+* Un chemin vers un fichier PEM : `rabbitmq_ca_file`, `rabbitmq_client_cert_file` et `rabbitmq_client_key_file`.
+  Ils ne sont acceptés que depuis une [collection nommée](/fr/concepts/features/configuration/server-config/named-collections) définie dans le fichier de configuration du serveur.
+  La requête ne doit pas surcharger `rabbitmq_host_port` ni `rabbitmq_address` de cette collection.
+* Le contenu PEM : `rabbitmq_ca_pem`, `rabbitmq_client_cert_pem` et `rabbitmq_client_key_pem`.
+  Ils sont acceptés partout, y compris dans les `SETTINGS` de la requête, et sont masqués comme `rabbitmq_password`.
+
+```xml
+<named_collections>
+    <rabbitmq_tls>
+        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
+        <rabbitmq_secure>1</rabbitmq_secure>
+        <rabbitmq_username>root</rabbitmq_username>
+        <rabbitmq_password>clickhouse</rabbitmq_password>
+        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
+        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
+        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
+    </rabbitmq_tls>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ SETTINGS
+    rabbitmq_host_port = 'rabbitmq.example.com:5671',
+    rabbitmq_secure = 1,
+    rabbitmq_username = 'root',
+    rabbitmq_password = 'clickhouse',
+    rabbitmq_exchange_name = 'exchange1',
+    rabbitmq_format = 'JSONEachRow',
+    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
+```
 
 Des paramètres de format peuvent également être ajoutés avec les paramètres liés à RabbitMQ.
 

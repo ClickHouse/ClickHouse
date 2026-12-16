@@ -137,7 +137,7 @@ Les exigences de complexité des mots de passe peuvent être modifiées dans [co
    <bcrypt_workfactor>12</bcrypt_workfactor>
    ```
 
-   Le facteur de coût doit être compris entre 4 et 31, avec une valeur par défaut de 12.
+   Le facteur de coût doit être compris entre 4 et 31, avec une valeur par défaut de 12. Il ne doit pas dépasser la valeur du paramètre du serveur `max_bcrypt_workfactor` (16 par défaut), qui limite également le facteur de coût des hachages fournis avec `bcrypt_hash`.
 
 <Warning>
   Pour les applications avec une authentification à haute fréquence,

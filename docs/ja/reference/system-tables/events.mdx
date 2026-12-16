@@ -3513,6 +3513,10 @@ JOIN プラン最適化の実行に費やされた合計時間。
 
 ハッシュ結合がハッシュテーブルにインラインで挿入した、15バイト以下の単一の `String` 結合キーの数です (`enable_packed_string_keys_in_hash_join` を参照) 。`OR` を含む結合では、条件ごとに1つのキーが挿入されます。同じ行が再度挿入された場合は、改めてカウントされます。これは、`grace_hash` 結合がバケットを分割した後や、スピルが発生した結合が `grace_hash` に切り替わった後に発生します。
 
+### JoinProbeAmacRows {#joinprobeamacrows}
+
+AMAC によって処理されたハッシュ結合のプローブ側の行数で、スキップされた行も含みます (`enable_amac_in_hash_join` を参照) 。
+
 ### JoinProbeTableRowCount {#joinprobetablerowcount}
 
 JOIN演算におけるプローブ側テーブルの行の総数。
@@ -6403,7 +6407,7 @@ cache 内のスキーマが、データの変更により無効化された回�
 
 ### SchemaInferenceCacheNumRowsMisses {#schemainferencecachenumrowsmisses}
 
-要求されたソースは cache 内にあるものの、ファイルから件数を数える際に行数が cache 内になかった回数
+要求されたデータソースは cache 内にあるものの、ファイルから件数を数える際に行数が cache 内にないか、別のカラム名で数えられていた回数
 
 ### SchemaInferenceCacheSchemaHits {#schemainferencecacheschemahits}
 
@@ -6817,6 +6821,10 @@ MergeTree テーブルで共有データパーツのロックが取得された�
 
 MergeTree テーブルで共有データパーツのロック待機に費やされた合計時間
 
+### SharedStorageSnapshotReused {#sharedstoragesnapshotreused}
+
+MergeTreeテーブルに対して、クエリが既に取得済みのストレージスナップショットが再利用された回数です。`enable_shared_storage_snapshot_in_query` を参照してください。
+
 ### ShortCircuitArgumentsReordered {#shortcircuitargumentsreordered}
 
 `and` または `or` 関数が、クエリ内の記述順とは異なる順序で引数を評価したブロックの数です。具体的には、コストの低い引数をコストの高い引数より先に評価した場合や、前のブロックで収集した統計情報に基づいて評価順序を決定した場合 (設定 `short_circuit_function_evaluation_reorder_arguments`) が該当します。`WHERE` / `HAVING` における AND チェーンの要素の並べ替えは、`FilterStep` がパイプラインを構築する際に一度だけ決定されるものであり、カウントの対象外です。
@@ -7171,11 +7179,11 @@ streaming exchange のソースが、ストリームを最後まで読み切る�
 
 ### StreamingExchangePacketsReceived {#streamingexchangepacketsreceived}
 
-streaming exchange から読み取られた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ加算されます。
+streaming exchange から読み取られた Data パケット数。chunk ごとに 1 つ以上、さらにストリームごとに end-of-stream パケットが 1 つ加算されます。
 
 ### StreamingExchangePacketsSent {#streamingexchangepacketssent}
 
-streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。1 つのバッファでまとめて送出されるパケットは、そのうち最後のパケットが丸ごと書き込まれた時点でカウントされます。receiver がそれ以上のデータを必要としなかったためにバッファが丸ごと書き込まれなかった場合、そのバッファのパケットはカウントされません。
+streaming exchange の socket に丸ごと書き込まれた Data パケット数。chunk ごとに 1 つ以上、さらにストリームごとに end-of-stream パケットが 1 つ計上されます。1 つのバッファでまとめて送出されるパケットは、そのうち最後のパケットが丸ごと書き込まれた時点でカウントされます。receiver がそれ以上のデータを必要としなかったためにバッファが丸ごと書き込まれなかった場合、そのバッファのパケットはカウントされません。
 
 ### StreamingExchangeReceiveBytes {#streamingexchangereceivebytes}
 

@@ -267,6 +267,7 @@ ClickHouse 的特权层级如下所示：
     * `CREATE ICEBERG WAREHOUSE`
     * `DROP ICEBERG WAREHOUSE`
     * `SHOW ICEBERG WAREHOUSES`
+  * [`IMPERSONATE`](#impersonate)
   * [`INHERIT TABLE SECRETS`](#inherit-table-secrets)
   * [`INSERT`](#insert)
   * [`INTROSPECTION`](#introspection)
@@ -771,6 +772,27 @@ GRANT READ ON S3('s3://foo/.*') TO john
 GRANT READ ON S3('s3://bar/.*') TO john
 ```
 
+对于 `AZURE`，过滤器会与二进制大对象的 URL (不含查询部分) 进行匹配。
+该 URL 由存储账户 URL (若使用连接字符串，则为其二进制大对象端点) 后接容器和二进制大对象路径组成，其中协议和主机部分均为小写。
+端口也属于 URL 的一部分；`$` (例如 `$logs` 容器中的 `$`) 在过滤器中必须转义。
+自 27.1 版本起，仅针对二进制大对象路径编写的过滤器需要重写。
+如果过滤器以路径开头 (例如 `data/.*`) ，则不会匹配任何二进制大对象。
+如果过滤器以通配符开头 (例如 `.*reports.*`) ，则可能转而匹配存储账户 URL 或容器，从而允许访问名为 `reports` 的容器中的所有二进制大对象。
+
+```sql
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/mycontainer/data/.*') TO john
+GRANT READ ON AZURE('http://localhost:10000/devstoreaccount1/mycontainer/.*') TO john
+GRANT READ ON AZURE('https://myaccount\.blob\.core\.windows\.net/[$]logs/.*') TO john
+```
+
+`abfss://` URL 会按其所属账户的二进制大对象端点 URL 进行匹配。
+例如，`url('abfss://sales@<account>.dfs.core.windows.net/data/a.csv')` 会按 `https://<account>.blob.core.windows.net/sales/data/a.csv` 进行匹配。
+
+如果存储账户 URL 或容器包含 ASCII 字母、数字、`-`、`.`、`_`、`:`、`/` 或 `$` 以外的字符，或者包含点号片段或空片段，则需要对整个 source 授权。
+如果二进制大对象路径以 `/` 开头，或者包含 `\`、点号片段或空片段，也需要如此。
+基于 Azure `disk` 的数据湖函数同样需要如此，因为该磁盘会添加 URL 中未指明的键前缀。
+如果 OneLake 连接字符串中的 `DfsEndpoint` (写入操作的目标) 不是其 `BlobEndpoint` 对应的 DFS 主机，也需要如此。
+
 <Warning>
   源过滤器将 **正则表达式** 用作参数，因此以下授权
   `GRANT READ ON URL('http://www.google.com') TO john;`
@@ -838,6 +860,21 @@ REVOKE READ ON S3 FROM john
 和
 [`format_display_secrets_in_show_and_select` 格式设置](/zh/reference/settings/formats/format#format_display_secrets_in_show_and_select)，
 则允许用户在 `SHOW` 和 `SELECT` 查询中查看 secrets。
+
+### IMPERSONATE {#impersonate}
+
+允许用户通过 [`EXECUTE AS`](/zh/reference/statements/execute_as) 以另一个用户的身份执行查询。
+以另一个用户身份执行操作的用户将获得该用户拥有的一切，包括对其数据的访问权限。
+因此，该特权不属于 [`ACCESS MANAGEMENT`](#access-management)，必须单独授予。
+对于配置文件 (`users.xml`) 中定义的用户，如果为其设置了 `access_management`，或在其 `grants` 中授予了此特权，则该用户拥有此特权。
+在 `readonly` 模式下不允许使用 `EXECUTE AS`。
+
+* `IMPERSONATE`。级别：`USER_NAME`。别名：`EXECUTE AS`
+
+**示例**
+
+* `GRANT IMPERSONATE ON user1 TO john`
+* `GRANT IMPERSONATE ON * TO john`
 
 ### INHERIT TABLE SECRETS {#inherit-table-secrets}
 
