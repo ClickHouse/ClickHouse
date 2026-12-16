@@ -16,36 +16,42 @@ struct ValidUTF8Impl
 
     static constexpr bool is_fixed_to_constant = false;
 
-    static void vector(ColumnString::CharsView data, ColumnString::OffsetsView offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
+    static void vector(const ColumnString::Chars & data, const ColumnString::Offsets & offsets, PaddedPODArray<UInt8> & res, size_t input_rows_count)
     {
-        UTF8::isValidUTF8Rows(data.data(), offsets.data(), 0, input_rows_count, res.data());
+        size_t prev_offset = 0;
+        for (size_t i = 0; i < input_rows_count; ++i)
+        {
+            res[i] = isValidUTF8(data.data() + prev_offset, offsets[i] - prev_offset);
+            prev_offset = offsets[i];
+        }
     }
 
-    static void vectorFixedToConstant(ColumnString::CharsView, size_t, UInt8 &, size_t)
+    static void vectorFixedToConstant(const ColumnString::Chars &, size_t, UInt8 &, size_t)
     {
     }
 
-    static void vectorFixedToVector(ColumnString::CharsView data, size_t n, PaddedPODArray<UInt8> & res, size_t input_rows_count)
+    static void vectorFixedToVector(const ColumnString::Chars & data, size_t n, PaddedPODArray<UInt8> & res, size_t input_rows_count)
     {
-        UTF8::isValidUTF8Rows(data.data(), nullptr, n, input_rows_count, res.data());
+        for (size_t i = 0; i < input_rows_count; ++i)
+            res[i] = isValidUTF8(data.data() + i * n, n);
     }
 
-    [[noreturn]] static void array(ColumnString::OffsetsView, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void array(const ColumnString::Offsets &, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to Array argument");
     }
 
-    [[noreturn]] static void uuid(ColumnUUID::ContainerView, size_t &, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void uuid(const ColumnUUID::Container &, size_t &, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to UUID argument");
     }
 
-    [[noreturn]] static void ipv6(ColumnIPv6::ContainerView, size_t &, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void ipv6(const ColumnIPv6::Container &, size_t &, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to IPv6 argument");
     }
 
-    [[noreturn]] static void ipv4(ColumnIPv4::ContainerView, size_t &, PaddedPODArray<UInt8> &, size_t)
+    [[noreturn]] static void ipv4(const ColumnIPv4::Container &, size_t &, PaddedPODArray<UInt8> &, size_t)
     {
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Cannot apply function isValidUTF8 to IPv4 argument");
     }
@@ -70,10 +76,10 @@ Checks if the set of bytes constitutes valid UTF-8-encoded text.
     FunctionDocumentation::Examples examples = {
     {
         "Usage example",
-        R"(SELECT isValidUTF8('\xc3\xb1') AS valid, isValidUTF8('\xc3\x28') AS invalid)",
+        R"(SELECT isValidUTF8('\\xc3\\xb1') AS valid, isValidUTF8('\\xc3\\x28') AS invalid)",
         R"(
 ┌─valid─┬─invalid─┐
-│     1 │       0 │
+│     1 │       1 │
 └───────┴─────────┘
         )"
     }
