@@ -6,3 +6,4 @@ Chart with explicit auto: OK
 PrettyCompact with explicit auto: OK
 Default format in readonly: OK
 Chart in readonly: OK
+Chart on a short terminal: OK

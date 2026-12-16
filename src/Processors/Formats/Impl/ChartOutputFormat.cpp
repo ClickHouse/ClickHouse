@@ -73,6 +73,15 @@ size_t ChartOutputFormat::getAutoTextWidth(size_t terminal_width)
     return DEFAULT_WIDTH_UNICODE;
 }
 
+size_t ChartOutputFormat::getAutoTextHeight(size_t width, size_t terminal_height)
+{
+    size_t height = std::clamp(width * 3 / 10, MIN_AUTO_HEIGHT_UNICODE, MAX_AUTO_HEIGHT_UNICODE);
+    /// Leave place for the prompt, so that the whole chart is visible.
+    if (terminal_height > MIN_HEIGHT_UNICODE + 2)
+        height = std::min(height, terminal_height - 2);
+    return height;
+}
+
 ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & settings_)
     : IOutputFormat(header_, out_)
     , format_settings(settings_)
@@ -108,12 +117,7 @@ ChartOutputFormat::ChartOutputFormat(WriteBuffer & out_, SharedHeader header_, c
             width = getAutoTextWidth(terminal_width);
 
         if (!height)
-        {
-            height = std::clamp(width * 3 / 10, MIN_AUTO_HEIGHT_UNICODE, MAX_AUTO_HEIGHT_UNICODE);
-            /// Leave place for the prompt, so that the whole chart is visible.
-            if (terminal_height > MIN_HEIGHT_UNICODE + 2)
-                height = std::min(height, terminal_height - 2);
-        }
+            height = getAutoTextHeight(width, terminal_height);
     }
     else
     {

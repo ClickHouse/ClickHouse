@@ -142,6 +142,7 @@ namespace Setting
     extern const SettingsBool apply_settings_from_server;
     extern const SettingsChartOutput chart_output;
     extern const SettingsUInt64 chart_text_width;
+    extern const SettingsUInt64 chart_text_height;
     extern const SettingsString output_format_image_terminal_mode;
     extern const SettingsUInt64Auto output_format_pretty_color;
     extern const SettingsUInt64Auto output_format_pretty_glue_chunks;
@@ -251,7 +252,7 @@ namespace
 /// lifts these limits for the output that does not go to a terminal or goes to a pager (see `ClientBase::adjustSettings`).
 using IsAutoSettingValue = bool (*)(const Settings &);
 
-constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 8> terminal_dependent_output_setting_checks
+constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 9> terminal_dependent_output_setting_checks
 {{
     {"output_format_pretty_grid_charset", [](const Settings & s) { return !s[Setting::output_format_pretty_grid_charset].changed; }},
     {"output_format_pretty_max_rows", [](const Settings & s) { return !s[Setting::output_format_pretty_max_rows].changed; }},
@@ -260,6 +261,7 @@ constexpr std::array<std::pair<std::string_view, IsAutoSettingValue>, 8> termina
     {"output_format_pretty_glue_chunks", [](const Settings & s) { return s[Setting::output_format_pretty_glue_chunks].is_auto; }},
     {"chart_output", [](const Settings & s) { return s[Setting::chart_output].value == FormatSettings::ChartOutput::Auto; }},
     {"chart_text_width", [](const Settings & s) { return s[Setting::chart_text_width] == 0; }},
+    {"chart_text_height", [](const Settings & s) { return s[Setting::chart_text_height] == 0; }},
     {"output_format_image_terminal_mode",
         [](const Settings & s) { return equalsCaseInsensitive(s[Setting::output_format_image_terminal_mode].value, "auto"); }},
 }};

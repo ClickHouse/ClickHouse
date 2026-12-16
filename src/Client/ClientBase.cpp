@@ -184,6 +184,7 @@ namespace Setting
     extern const SettingsString output_format_image_terminal_mode;
     extern const SettingsChartOutput chart_output;
     extern const SettingsUInt64 chart_text_width;
+    extern const SettingsUInt64 chart_text_height;
     extern const SettingsBool partial_result_on_first_cancel;
     extern const SettingsBool throw_if_no_data_to_insert;
     extern const SettingsBool implicit_select;
@@ -1498,8 +1499,11 @@ void ClientBase::resolveTerminalDependentOutputSettings(Settings & settings, con
             settings.set("output_format_pretty_glue_chunks", 1);
         if (settings[Setting::chart_output].value == FormatSettings::ChartOutput::Auto)
             settings.set("chart_output", "unicode");
+        const auto [tty_width, tty_height] = getTerminalSize();
         if (settings[Setting::chart_text_width] == 0)
-            settings.set("chart_text_width", ChartOutputFormat::getAutoTextWidth(getTerminalSize().first));
+            settings.set("chart_text_width", ChartOutputFormat::getAutoTextWidth(tty_width));
+        if (settings[Setting::chart_text_height] == 0)
+            settings.set("chart_text_height", ChartOutputFormat::getAutoTextHeight(settings[Setting::chart_text_width], tty_height));
         /// The capabilities of the terminal are detected from the environment of the client.
         if (boost::iequals(settings[Setting::output_format_image_terminal_mode].value, "auto"))
         {
