@@ -635,7 +635,13 @@ private:
             const UInt32 sample_float_count = std::min<UInt32>(ALP_PARAMS_ESTIMATION_SAMPLE_FLOATS, float_count - sample_start_index);
 
             for (UInt32 j = 0; j < sample_float_count; ++j, sample_pos += sizeof(T))
-                sample[j] = unalignedLoadLittleEndian<T>(sample_pos);
+            {
+                /// Arithmetic on denormals is slow. `Float32` denormal promoted to `Float64` is normal.
+                /// For `Float64`, replace them with NaN. Both are exceptions with any parameters, so the estimate is the same.
+                const T value = unalignedLoadLittleEndian<T>(sample_pos);
+                const bool is_denormal = !ALPFloatTraits<T>::IS_FLOAT32 && value != 0 && std::fabs(value) < std::numeric_limits<T>::min();
+                sample[j] = is_denormal ? std::numeric_limits<T>::quiet_NaN() : value;
+            }
             const Float64 sample_max_magnitude = maxMagnitude(sample, sample_float_count);
 
             Estimation best_estimation = {{0, 0}, 0};
