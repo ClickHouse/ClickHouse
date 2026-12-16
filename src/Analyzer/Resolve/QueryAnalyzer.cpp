@@ -308,6 +308,27 @@ bool canBindNameInScope(const std::string & name, IdentifierResolveScope & scope
         || IdentifierResolver::tryBindIdentifierToJoinUsingColumn(lookup, scope);
 }
 
+/** Returns true if `name` is bound to an alias visible from `scope`, without resolving the aliased expression.
+  * The scopes are walked as in `tryResolveIdentifierInParentScopes`: the aliases above a query boundary are
+  * visible only with `enable_global_with_statement`. An alias whose expression is being resolved right now is
+  * not a usable binding, see `canBindNameInScope`.
+  */
+bool isNameBoundToVisibleAlias(const std::string & name, IdentifierResolveScope & scope)
+{
+    IdentifierLookup lookup{Identifier{name}, IdentifierLookupContext::EXPRESSION};
+    for (auto * current_scope = &scope; current_scope != nullptr; current_scope = current_scope->parent_scope)
+    {
+        if (current_scope->expressions_in_resolve_process_stack.getExpressionWithAlias(name) == nullptr
+            && IdentifierResolver::tryBindIdentifierToAliases(lookup, *current_scope))
+            return true;
+
+        if (current_scope->scope_node->getNodeType() == QueryTreeNodeType::QUERY
+            && !current_scope->context->getSettingsRef()[Setting::enable_global_with_statement])
+            return false;
+    }
+    return false;
+}
+
 /** Returns true if the argument named `name` has to be hidden in the lambdas of `lambda_scopes_to_hide`
   * while an expression bound to an alias is resolved starting from `referencing_scope`.
   *
@@ -5389,7 +5410,12 @@ std::vector<bool> QueryAnalyzer::getArgumentsLiftedToLambdas(const FunctionNode 
             bool any_placeholder_resolves = false;
             for (const auto & placeholder_name : placeholder_names)
             {
+                /// This runs before the projection is resolved, so with `group_by_use_nulls` the grouping keys are
+                /// not registered yet, and resolving an aliased expression here would evaluate it against the
+                /// original types of the keys rather than the `Nullable` ones, as `getSubcolumn(number, 'null') AS _1`.
+                /// A name bound to an alias keeps priority in `resolveFunction` anyway, so it is enough to bind it.
                 if (scope.hasFunctionAlias(placeholder_name)
+                    || isNameBoundToVisibleAlias(placeholder_name, scope)
                     || tryResolveIdentifier({Identifier{placeholder_name}, IdentifierLookupContext::EXPRESSION}, scope, {}).isResolved())
                 {
                     any_placeholder_resolves = true;
