@@ -1583,6 +1583,16 @@ MergeTreeIndexPtr textIndexCreator(const IndexDescription & index)
     return std::make_shared<MergeTreeIndexText>(index, index_params, std::move(tokenizer), std::move(posting_list_codec));
 }
 
+MergeTreeIndexSubstreams textIndexPotentialSubstreams()
+{
+    return
+    {
+        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"}
+    };
+}
+
 void textIndexValidator(const IndexDescription & index, bool /*attach*/)
 {
     auto options = convertArgumentsToOptionsMap(index.arguments);
