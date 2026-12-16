@@ -23,8 +23,6 @@ You can skip this section if your RDS instance already has the following setting
 
 This setting is typically pre-configured if you previously used another data replication tool.
 
-The setting is also required on Postgres 19. Postgres 19 can enable logical decoding with the default `wal_level`, but RDS only accepts replication connections when `rds.logical_replication` is set to 1.
-
 ```text
 postgres=> SHOW rds.logical_replication ;
  rds.logical_replication
