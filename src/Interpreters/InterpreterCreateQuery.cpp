@@ -2781,8 +2781,11 @@ BlockIO InterpreterCreateQuery::createTable(ASTCreateQuery & create)
         || (create.insert_data && create.insert_data_end && create.insert_data <= create.insert_data_end)
         || create.insert_tail;
 
+    /// A client-streamed `AS INSERT` is routed here as well: the table stays under its temporary name until
+    /// the streamed data has been inserted, and is published (or dropped on failure) by callbacks of the
+    /// returned `BlockIO`, see `doCreateOrReplaceTable`.
     if (create.isCreateQueryWithImmediateInsertSelect()
-        && insert_fill_available_synchronously
+        && (insert_fill_available_synchronously || create.has_as_insert)
         && !create.has_and_insert
         && !create.is_materialized_view
         && database && database->getUUID() != UUIDHelpers::Nil)
@@ -3684,8 +3687,91 @@ BlockIO InterpreterCreateQuery::doCreateOrReplaceTable(ASTCreateQuery & create,
         /// atomic path is only wired into the plain CREATE flow, not the create-or-replace flow (which
         /// populates a temporary table and then atomically swaps it in via EXCHANGE/RENAME).
         BlockIO fill_io = fillTableIfNeeded(create, /*published_table_name=*/table_to_replace_name);
-        /// The publish-by-rename below cannot be deferred until a client streams `AS/AND INSERT` data
-        /// afterwards, so reject that combination here with a normal exception rather than letting
+        /// A client streams the `AS INSERT` data after this query is executed, so the table cannot be
+        /// published here. Leave it under its temporary name and let the returned `BlockIO` publish it once
+        /// the data has been inserted, or drop it if the insert fails or is cancelled. Otherwise a failed
+        /// upload would leave an empty table behind, and a retry of `CREATE TABLE IF NOT EXISTS` would
+        /// become a silent no-op that discards the retried data.
+        if (fill_io.pipeline.initialized() && !fill_io.pipeline.completed() && is_plain_create && create.has_as_insert)
+        {
+            const String database_name = create.getDatabase();
+            const String temporary_table_name = create.getTable();
+            const bool if_not_exists = create.if_not_exists;
+            const bool is_dictionary = create.is_dictionary;
+            const String temporary_table_full_name = StorageID{database_name, temporary_table_name}.getFullTableName();
+            ContextMutablePtr query_context = current_context->hasQueryContext() ? current_context->getQueryContext() : nullptr;
+            ContextMutablePtr rename_context = make_internal_context(/*bypass_size_guard=*/false);
+            ContextMutablePtr drop_context = make_internal_context(/*bypass_size_guard=*/true);
+            ast_drop->if_exists = true;
+
+            auto scrub_temporary_table = [query_context, temporary_table_full_name]
+            {
+                if (query_context)
+                    query_context->removeQueryAccessInfoTable(temporary_table_full_name);
+            };
+
+            auto drop_temporary_table = [ast_drop, drop_context]
+            {
+                try
+                {
+                    InterpreterDropQuery(ast_drop, drop_context).execute();
+                }
+                catch (...)
+                {
+                    tryLogCurrentException("InterpreterCreateQuery", "Cannot DROP temporary table");
+                }
+            };
+
+            fill_io.finish_callbacks.push_back(
+                [=](const QueryPipelineFinalizedInfo &, std::chrono::system_clock::time_point)
+                {
+                    ASTRenameQuery::Element elem
+                    {
+                        ASTRenameQuery::Table
+                        {
+                            database_name.empty() ? nullptr : make_intrusive<ASTIdentifier>(database_name),
+                            make_intrusive<ASTIdentifier>(temporary_table_name)
+                        },
+                        ASTRenameQuery::Table
+                        {
+                            database_name.empty() ? nullptr : make_intrusive<ASTIdentifier>(database_name),
+                            make_intrusive<ASTIdentifier>(table_to_replace_name)
+                        }
+                    };
+                    auto ast_rename = make_intrusive<ASTRenameQuery>(ASTRenameQuery::Elements{std::move(elem)});
+                    ast_rename->dictionary = is_dictionary;
+                    ast_rename->exchange = false;
+                    ast_rename->rename_if_cannot_exchange = false;
+
+                    InterpreterRenameQuery interpreter_rename{ast_rename, rename_context};
+                    interpreter_rename.setSkipAccessCheck(true);
+                    try
+                    {
+                        interpreter_rename.execute();
+                    }
+                    catch (const Exception & e)
+                    {
+                        /// A concurrent query created the target while the data was being uploaded.
+                        if (if_not_exists && e.code() == ErrorCodes::TABLE_ALREADY_EXISTS)
+                        {
+                            drop_temporary_table();
+                            scrub_temporary_table();
+                            return;
+                        }
+                        throw;
+                    }
+                    scrub_temporary_table();
+                });
+
+            fill_io.exception_callbacks.push_back([scrub_temporary_table](bool, const QueryPipeline &) { scrub_temporary_table(); });
+            /// The pipeline holds a shared lock on the temporary table, so it can be dropped only after the pipeline is reset.
+            fill_io.rollback_callbacks.push_back(drop_temporary_table);
+
+            create.setTable(table_to_replace_name);
+            return fill_io;
+        }
+        /// The publish-by-rename below cannot be deferred for `REPLACE` and the like, so reject that
+        /// combination here with a normal exception rather than letting
         /// executeTrivialBlockIO hit an unfinished pipeline (see the routing comment in createTable()).
         if (fill_io.pipeline.initialized() && !fill_io.pipeline.completed())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,

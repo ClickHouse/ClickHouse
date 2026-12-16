@@ -1,4 +1,17 @@
 -- Tags: no-parallel-replicas, no-replicated-database
+DROP TABLE IF EXISTS insert;
+DROP TABLE IF EXISTS t_copy_insert;
+DROP TABLE IF EXISTS t_copy_insert_engine;
+CREATE TABLE insert (x UInt8) ENGINE = Memory;
+INSERT INTO insert VALUES (42);
+CREATE TABLE t_copy_insert AS insert;
+CREATE TABLE t_copy_insert_engine aS insert ENGINE = Memory;
+SELECT count(), sum(x) FROM t_copy_insert;
+SELECT count(), sum(x) FROM t_copy_insert_engine;
+DROP TABLE t_copy_insert;
+DROP TABLE t_copy_insert_engine;
+DROP TABLE insert;
+
 DROP TABLE IF EXISTS t1;
 CREATE TABLE t1 (a UInt32, b String) ENGINE = MergeTree ORDER BY a
     AS INSERT SELECT number AS a, toString(number) AS b FROM numbers(3);

@@ -7,6 +7,7 @@
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTIndexDeclaration.h>
+#include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTTTLElement.h>
 #include <Parsers/ASTProjectionDeclaration.h>
@@ -33,7 +34,6 @@ namespace DB
 
 namespace ErrorCodes
 {
-    extern const int INVALID_USAGE_OF_INPUT;
     extern const int BAD_ARGUMENTS;
 }
 
@@ -1463,30 +1463,12 @@ bool ASTCreateQuery::isCreateQueryWithImmediateInsertSelect() const
     return (select || has_and_insert || has_as_insert) && !attach && !is_create_empty && !is_ordinary_view && (!is_materialized_view || is_populate);
 }
 
-static void tryFindInputFunctionImpl(const ASTPtr & ast, ASTPtr & input_function)
-{
-    if (!ast)
-        return;
-    for (const auto & child : ast->children)
-        tryFindInputFunctionImpl(child, input_function);
-
-    if (const auto * table_function_ast = ast->as<ASTFunction>())
-    {
-        if (table_function_ast->name == "input")
-        {
-            if (input_function)
-                throw Exception(ErrorCodes::INVALID_USAGE_OF_INPUT, "You can use the `input` function only once in a query.");
-            input_function = ast;
-        }
-    }
-}
-
 void ASTCreateQuery::tryFindInputFunction(ASTPtr & input_function) const
 {
     if (insert_select)
-        tryFindInputFunctionImpl(insert_select, input_function);
+        ASTInsertQuery::tryFindInputFunction(insert_select, input_function);
     else if (select)
-        tryFindInputFunctionImpl(select, input_function);
+        ASTInsertQuery::tryFindInputFunction(select, input_function);
 }
 
 }

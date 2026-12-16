@@ -53,6 +53,10 @@ struct BlockIO
     /// Called by `onCancelOrConnectionLoss` after the pipeline has been stopped.
     VectorWithMemoryTracking<std::function<void()>> cancel_callbacks;
 
+    /// Called by `onException` and `onCancelOrConnectionLoss` after the pipeline has been stopped and reset,
+    /// so the table locks it held are already released and the callback can drop what the query created.
+    VectorWithMemoryTracking<std::function<void()>> rollback_callbacks;
+
     /// When it is true, don't bother sending any non-empty blocks to the out stream
     bool null_format = false;
 

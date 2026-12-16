@@ -27,12 +27,18 @@ ${CLICKHOUSE_CLIENT} --distributed_ddl_output_mode=none --database_replicated_al
 ${CLICKHOUSE_CLIENT} --query \
     "SELECT count() FROM ${CLICKHOUSE_DATABASE}_rmt_db.rmt_table" || exit 1
 
+created_input_function=0
 cleanup()
 {
+    if [ "$created_input_function" -eq 1 ]; then
+        ${CLICKHOUSE_CLIENT} --query "DROP FUNCTION IF EXISTS input"
+    fi
     ${CLICKHOUSE_CLIENT} --multiquery --query "
         DROP TABLE IF EXISTS t_04093_stream;
         DROP TABLE IF EXISTS t_04093_http;
         DROP TABLE IF EXISTS t_04093_http_input;
+        DROP TABLE IF EXISTS t_04093_scalar_input;
+        DROP TABLE IF EXISTS t_04093_inline;
         DROP TABLE IF EXISTS t_04093_delimiter;
         DROP TABLE IF EXISTS t_04093_storage_delimiter;
         DROP TABLE IF EXISTS t_04093_ambiguous;
@@ -40,6 +46,9 @@ cleanup()
         DROP TABLE IF EXISTS t_04093_empty_and;
         DROP TABLE IF EXISTS t_04093_empty_as_select;
         DROP TABLE IF EXISTS t_04093_empty_and_select;
+        DROP TABLE IF EXISTS t_04093_tty;
+        DROP TABLE IF EXISTS t_04093_tty_create;
+        DROP TABLE IF EXISTS t_04093_retry;
         DROP TABLE IF EXISTS t_04093_large;
         DROP TABLE IF EXISTS t_04093_concurrent;
         DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_attach_insert_db;
@@ -51,6 +60,8 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     DROP TABLE IF EXISTS t_04093_stream;
     DROP TABLE IF EXISTS t_04093_http;
     DROP TABLE IF EXISTS t_04093_http_input;
+    DROP TABLE IF EXISTS t_04093_scalar_input;
+    DROP TABLE IF EXISTS t_04093_inline;
     DROP TABLE IF EXISTS t_04093_delimiter;
     DROP TABLE IF EXISTS t_04093_storage_delimiter;
     DROP TABLE IF EXISTS t_04093_ambiguous;
@@ -58,6 +69,9 @@ ${CLICKHOUSE_CLIENT} --multiquery --query "
     DROP TABLE IF EXISTS t_04093_empty_and;
     DROP TABLE IF EXISTS t_04093_empty_as_select;
     DROP TABLE IF EXISTS t_04093_empty_and_select;
+    DROP TABLE IF EXISTS t_04093_tty;
+    DROP TABLE IF EXISTS t_04093_tty_create;
+    DROP TABLE IF EXISTS t_04093_retry;
     DROP TABLE IF EXISTS t_04093_large;
     DROP TABLE IF EXISTS t_04093_concurrent;
     DROP DATABASE IF EXISTS ${CLICKHOUSE_DATABASE}_attach_insert_db;
@@ -67,6 +81,22 @@ printf '1\n2\n99\n' | ${CLICKHOUSE_CLIENT} --query \
     "CREATE TABLE t_04093_stream (x UInt8) ENGINE = Memory AS INSERT SELECT * FROM input('x UInt8') SETTINGS limit = 2 FORMAT CSV"
 printf '3\n4\n99\n' | ${CLICKHOUSE_CLIENT} --query \
     "CREATE TABLE IF NOT EXISTS t_04093_stream (x UInt8) ENGINE = Memory AND INSERT SELECT * FROM input('x UInt8') SETTINGS limit = 2 FORMAT CSV"
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_stream"
+
+${CLICKHOUSE_CLIENT} --query "CREATE FUNCTION input AS x -> x + 1"
+created_input_function=1
+${CLICKHOUSE_CLIENT} --query \
+    "CREATE TABLE t_04093_scalar_input (x UInt8) ENGINE = Memory AS INSERT SELECT input(1)"
+${CLICKHOUSE_CLIENT} --query \
+    "CREATE TABLE IF NOT EXISTS t_04093_scalar_input AND INSERT SELECT input(2)"
+${CLICKHOUSE_CLIENT} --query "SELECT x FROM t_04093_scalar_input ORDER BY x"
+${CLICKHOUSE_CLIENT} --query "DROP FUNCTION input"
+created_input_function=0
+
+printf '99\n' | ${CLICKHOUSE_CLIENT} --create_if_not_exists=1 --query \
+    "CREATE TABLE t_04093_stream (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV"
+printf '99\n' | ${CLICKHOUSE_CLIENT} --create_if_not_exists=1 --query \
+    "CREATE TABLE t_04093_stream AS INSERT SELECT * FROM input('auto') FORMAT CSV"
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_stream"
 
 ${CLICKHOUSE_CLIENT} --throw_if_no_data_to_insert=0 --query \
@@ -222,6 +252,21 @@ if [[ "$error" != *"ENGINE must be specified for CREATE with INSERT data and sto
 fi
 ${CLICKHOUSE_CLIENT} --query "EXISTS TABLE t_04093_ambiguous"
 
+# A failed upload must not leave the table behind, otherwise the retry is a no-op that drops its data.
+if error=$(printf 'not-an-integer\n' | ${CLICKHOUSE_CLIENT} --query \
+    "CREATE TABLE IF NOT EXISTS t_04093_retry (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV" 2>&1); then
+    echo "Expected the upload of invalid data to fail" >&2
+    exit 1
+fi
+if [[ "$error" != *"INCORRECT_DATA"* ]]; then
+    echo "$error" >&2
+    exit 1
+fi
+${CLICKHOUSE_CLIENT} --query "EXISTS TABLE t_04093_retry"
+printf '7\n' | ${CLICKHOUSE_CLIENT} --query \
+    "CREATE TABLE IF NOT EXISTS t_04093_retry (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV"
+${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_retry"
+
 {
     printf 'CREATE TABLE t_04093_large (x UInt8) ENGINE = Memory AS INSERT FORMAT RowBinary\n'
     head -c 10000 /dev/zero
@@ -241,6 +286,80 @@ if [ "$status" -ne 0 ]; then
     exit "$status"
 fi
 ${CLICKHOUSE_CLIENT} --query "SELECT count(), sum(x) FROM t_04093_concurrent"
+
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_04093_inline (x UInt8) ENGINE = Memory AS SELECT 1"
+${CLICKHOUSE_CLIENT} --inline-insert-data --query \
+    "CREATE OR REPLACE TABLE t_04093_inline (x UInt8) ENGINE = Memory AS INSERT VALUES (8)" < /dev/null
+${CLICKHOUSE_CLIENT} --query "SELECT x FROM t_04093_inline"
+${CLICKHOUSE_CLIENT} --send_table_structure_on_insert_with_inline_data=0 --query \
+    "CREATE OR REPLACE TABLE t_04093_inline (x UInt8) ENGINE = Memory AS INSERT FORMAT CSV
+9" < /dev/null
+${CLICKHOUSE_CLIENT} --query "SELECT x FROM t_04093_inline"
+${CLICKHOUSE_CLIENT} --inline-insert-data --allow_merge_tree_settings --index_granularity=8192 --query \
+    "CREATE OR REPLACE TABLE t_04093_inline (x UInt8) ENGINE = MergeTree ORDER BY x AS INSERT VALUES (10)" < /dev/null
+${CLICKHOUSE_CLIENT} --query "SELECT x FROM t_04093_inline"
+if error=$(${CLICKHOUSE_CLIENT} --inline-insert-data --query \
+    "CREATE OR REPLACE TABLE t_04093_inline (x UInt8) ENGINE = Memory AS INSERT VALUES (99)" 2>&1 <<< "99"); then
+    echo "Expected an error for inline and external insert data" >&2
+    exit 1
+fi
+if [[ "$error" != *"Processing inline insert data with both inlined and external data"* ]]; then
+    echo "$error" >&2
+    exit 1
+fi
+${CLICKHOUSE_CLIENT} --query "SELECT x FROM t_04093_inline"
+${CLICKHOUSE_CLIENT} --inline-insert-data --multiquery --query "
+    CREATE OR REPLACE TABLE t_04093_inline (x UInt8) ENGINE = Memory AS INSERT VALUES (11);
+    CREATE TABLE IF NOT EXISTS t_04093_inline AND INSERT VALUES (12);
+    SELECT x FROM t_04093_inline ORDER BY x;
+" < /dev/null
+
+${CLICKHOUSE_CLIENT} --query "CREATE TABLE t_04093_tty (x UInt8) ENGINE = Memory"
+python3 - "$CLICKHOUSE_CLIENT" <<'PY'
+import os
+import pty
+import shlex
+import subprocess
+import sys
+import termios
+
+client = shlex.split(sys.argv[1])
+cases = [
+    ("INSERT INTO t_04093_tty FORMAT TSV", "7", ["--throw_if_no_data_to_insert=0"]),
+    ("INSERT INTO t_04093_tty FORMAT TSV", "8", ["--throw_if_no_data_to_insert=1"]),
+    ("CREATE TABLE t_04093_tty_create (x UInt8) ENGINE = Memory AS INSERT FORMAT TSV", "9", []),
+    ("CREATE TABLE IF NOT EXISTS t_04093_tty_create AND INSERT SELECT * FROM input('x UInt8') FORMAT TSV", "10", []),
+]
+for query, value, settings in cases:
+    master, slave = pty.openpty()
+    attrs = termios.tcgetattr(slave)
+    attrs[3] &= ~termios.ECHO
+    termios.tcsetattr(slave, termios.TCSANOW, attrs)
+    try:
+        process = subprocess.Popen(
+            client + ["--input_format_parallel_parsing=0"] + settings + ["--query", query],
+            stdin=slave, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        )
+        os.close(slave)
+        slave = -1
+        os.write(master, (value + "\n\x04").encode())
+        try:
+            stdout, stderr = process.communicate(timeout=30)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
+            raise
+        if process.returncode:
+            raise RuntimeError(f"{query}: {stderr.decode(errors='replace')}")
+        if stdout:
+            raise RuntimeError(f"Unexpected output: {stdout!r}")
+    finally:
+        if slave != -1:
+            os.close(slave)
+        os.close(master)
+PY
+${CLICKHOUSE_CLIENT} --query "SELECT groupArray(x) FROM (SELECT x FROM t_04093_tty ORDER BY x)"
+${CLICKHOUSE_CLIENT} --query "SELECT groupArray(x) FROM (SELECT x FROM t_04093_tty_create ORDER BY x)"
 
 (
     local_dir=$(mktemp -d "${CLICKHOUSE_TMP}/04093_local_XXXXXX")

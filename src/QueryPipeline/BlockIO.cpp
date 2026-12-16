@@ -66,6 +66,7 @@ BlockIO & BlockIO::operator= (BlockIO && rhs) /// NOLINT(hicpp-noexcept-move,per
     finish_callbacks        = std::move(rhs.finish_callbacks);
     exception_callbacks     = std::move(rhs.exception_callbacks);
     cancel_callbacks        = std::move(rhs.cancel_callbacks);
+    rollback_callbacks      = std::move(rhs.rollback_callbacks);
 
     null_format             = rhs.null_format;
     dispatched              = rhs.dispatched;
@@ -119,6 +120,9 @@ void BlockIO::onException(bool log_as_error)
     /// pointers to `MemoryReservation` and call `syncWithMemoryTracker` between processors.
     resetPipeline(/*cancel=*/true);
     releaseWorkloadResources();
+
+    for (const auto & callback : rollback_callbacks)
+        callback();
 }
 
 void BlockIO::onCancelOrConnectionLoss()
@@ -130,6 +134,9 @@ void BlockIO::onCancelOrConnectionLoss()
 
     /// After the pipeline has been stopped, so that its threads have flushed their counters.
     for (const auto & callback : cancel_callbacks)
+        callback();
+
+    for (const auto & callback : rollback_callbacks)
         callback();
 }
 

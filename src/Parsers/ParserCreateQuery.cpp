@@ -957,6 +957,27 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
     bool is_create_empty = false;
     bool is_clone_as = false;
 
+    auto try_parse_as_insert = [&]
+    {
+        auto lookahead = pos;
+        if (!ParserKeyword{Keyword::AS_INSERT}.ignore(lookahead, expected))
+            return false;
+
+        ASTPtr parsed_select;
+        String parsed_format;
+        const char * parsed_data = nullptr;
+        const char * parsed_data_end = nullptr;
+        if (!parseInsertPayload(lookahead, expected, parsed_select, parsed_format, parsed_data, parsed_data_end, end))
+            return false;
+
+        pos = lookahead;
+        insert_select = std::move(parsed_select);
+        insert_format = std::move(parsed_format);
+        insert_data = parsed_data;
+        insert_data_end = parsed_data_end;
+        return true;
+    };
+
     if (s_create.ignore(pos, expected))
     {
         if (s_or_replace.ignore(pos, expected))
@@ -1114,11 +1135,9 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
             if (!parseInsertPayload(pos, expected, insert_select, insert_format, insert_data, insert_data_end, end))
                 return false;
         }
-        else if (!is_create_empty && !is_clone_as && ParserKeyword{Keyword::AS_INSERT}.ignore(pos, expected))
+        else if (!is_create_empty && !is_clone_as && try_parse_as_insert())
         {
             is_as_insert = true;
-            if (!parseInsertPayload(pos, expected, insert_select, insert_format, insert_data, insert_data_end, end))
-                return false;
         }
         else
         {
@@ -1168,11 +1187,9 @@ bool ParserCreateTableQuery::parseImpl(Pos & pos, ASTPtr & node, Expected & expe
             if (!parseInsertPayload(pos, expected, insert_select, insert_format, insert_data, insert_data_end, end))
                 return false;
         }
-        else if (!is_create_empty && !is_clone_as && ParserKeyword{Keyword::AS_INSERT}.ignore(pos, expected))
+        else if (!is_create_empty && !is_clone_as && try_parse_as_insert())
         {
             is_as_insert = true;
-            if (!parseInsertPayload(pos, expected, insert_select, insert_format, insert_data, insert_data_end, end))
-                return false;
         }
         else
         {
@@ -2358,10 +2375,25 @@ The data can be provided using `SELECT`, `VALUES`, or `FORMAT`.
 ```sql
 CREATE TABLE [IF NOT EXISTS] [db.]table_name[(name1 [type1], name2 [type2], ...)]
 ENGINE = engine
-AS INSERT ...
+AS INSERT SELECT ...
+
+CREATE TABLE [IF NOT EXISTS] [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AS INSERT VALUES ...
+
+CREATE TABLE [IF NOT EXISTS] [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AS INSERT FORMAT format ...
 ```
 
-When `IF NOT EXISTS` is specified and the table already exists, the query does not insert the data.
+When creating a table, `SELECT` can provide the column structure if the column list is omitted.
+`VALUES` and `FORMAT` require an explicit column list because they do not supply the table structure.
+When `IF NOT EXISTS` is specified and the table already exists, the query does not insert the data
+and does not require a column list or an engine:
+
+```sql
+CREATE TABLE IF NOT EXISTS [db.]table_name AS INSERT ...
+```
 
 When the native client reads insert data, a storage `SETTINGS` clause requires an explicit `ENGINE` so that
 the client can distinguish engine settings from query settings. This also applies to `AND INSERT`.
@@ -2377,7 +2409,23 @@ The `AND INSERT` syntax is useful when a single query should initialize a table 
 ```sql
 CREATE TABLE IF NOT EXISTS [db.]table_name[(name1 [type1], name2 [type2], ...)]
 ENGINE = engine
-AND INSERT ...
+AND INSERT SELECT ...
+
+CREATE TABLE IF NOT EXISTS [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AND INSERT VALUES ...
+
+CREATE TABLE IF NOT EXISTS [db.]table_name(name1 [type1], name2 [type2], ...)
+ENGINE = engine
+AND INSERT FORMAT format ...
+```
+
+For a new table, `SELECT` can provide the column structure if the column list is omitted;
+`VALUES` and `FORMAT` require an explicit column list. If the table already exists, the column
+list and engine can be omitted for all three forms, and the insert uses the existing table's structure:
+
+```sql
+CREATE TABLE IF NOT EXISTS [db.]table_name AND INSERT ...
 ```
 
 ## Specify column default values {#default_values}

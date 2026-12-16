@@ -1833,6 +1833,7 @@ std::optional<Settings> ClientBase::settingsWithoutCompatibilityDerived() const
 
 void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 {
+    bool query_rewritten = false;
     /// Rewrite query only when we have query parameters.
     /// Note that if query is rewritten, comments in query are lost.
     /// But the user often wants to see comments in server logs, query log, processlist, etc.
@@ -1846,7 +1847,10 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
 
         /// Get new query after substitutions.
         if (visitor.getNumberOfReplacedParameters())
+        {
             query = parsed_query->formatWithSecretsOneLine();
+            query_rewritten = true;
+        }
         chassert(!query.empty());
     }
 
@@ -1863,7 +1867,14 @@ void ClientBase::processOrdinaryQuery(String query, ASTPtr parsed_query)
             }
 
             query = parsed_query->formatWithSecretsOneLine();
+            query_rewritten = true;
         }
+    }
+
+    if (const auto * create = parsed_query->as<ASTCreateQuery>(); query_rewritten && create && create->insert_data)
+    {
+        query += ' ';
+        query.append(create->insert_data, create->insert_data_end - create->insert_data);
     }
 
     String out_file;
@@ -2600,7 +2611,9 @@ bool ClientBase::receiveSampleBlock(Block & out, ColumnsDescription & columns_de
             case Protocol::Server::EndOfStream:
             {
                 const auto * create = parsed_query->as<ASTCreateQuery>();
-                if (create && create->if_not_exists && create->has_as_insert && !received_sample)
+                /// The server may apply `create_if_not_exists` from its settings, which the
+                /// client's AST does not necessarily reflect.
+                if (create && create->has_as_insert && !received_sample)
                 {
                     onEndOfStream();
                     return false;
@@ -2742,7 +2755,7 @@ void ClientBase::processInsertQuery(String query, ASTPtr parsed_query, const Set
     const bool has_infile = parsed_insert_query && parsed_insert_query->infile;
     bool empty_create_input = false;
     if (!inline_data_begin && !has_infile
-        && (is_interactive || stdin_is_a_tty || !isStdinNotEmptyAndValid(*std_in)))
+        && (is_interactive || !isStdinNotEmptyAndValid(*std_in)))
     {
         const auto & settings = input_settings ? *input_settings : client_context->getSettingsRef();
         if (settings[Setting::throw_if_no_data_to_insert])
@@ -3477,7 +3490,7 @@ void ClientBase::processParsedSingleQuery(
         /// on the client side: both paths send the data inline with the query, and the explicit user choice
         /// determines which client-side flow (and rejection message) applies.
         bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
-            && insert && insert->hasInlinedData() && !insert->select;
+            && ((insert && insert->hasInlinedData() && !insert->select) || (create_with_insert && create_with_insert->insert_data));
 
         /// Update async_insert after applying settings from server
         is_async_insert_with_inlined_data = client_context->getSettingsRef()[Setting::async_insert]
@@ -3504,7 +3517,7 @@ void ClientBase::processParsedSingleQuery(
                 stdin_state = getStdinStateNonBlocking(*std_in, stdin_fd);
 
             const bool have_data_in_stdin = stdin_state == StdinState::Data && isStdinNotEmptyAndValid(*std_in);
-            bool have_external_data = have_data_in_stdin || insert->infile;
+            bool have_external_data = have_data_in_stdin || (insert && insert->infile);
 
             if (have_external_data)
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -3518,7 +3531,7 @@ void ClientBase::processParsedSingleQuery(
         /// because it's needed to be done on server side.
         if (insert && insert->data && !is_async_insert_with_inlined_data && !is_inline_insert_data && insert_query_without_data_length)
             query = query_.substr(0, insert_query_without_data_length);
-        else if (create_with_insert && insert_query_without_data_length)
+        else if (create_with_insert && !is_inline_insert_data && insert_query_without_data_length)
             query = query_.substr(0, insert_query_without_data_length);
         else
             query = query_;
@@ -3540,7 +3553,7 @@ void ClientBase::processParsedSingleQuery(
 
             processInsertQuery(query, parsed_query, create_input_settings ? &*create_input_settings : nullptr);
         }
-        else if (create_with_insert)
+        else if (create_with_insert && !is_inline_insert_data)
         {
             processInsertQuery(query, parsed_query, create_input_settings ? &*create_input_settings : nullptr);
         }
