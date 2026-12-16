@@ -1128,8 +1128,9 @@ void optimizeTreeSecondPass(
 
     /// After every pass that replaces a sorting or a reading step, puts a step between them, or changes what the read reads:
     /// the index analysis that this pass makes is the one that the read uses for the pipeline.
-    /// A distributed plan gets exchange steps later.
-    if (!optimization_settings.make_distributed_plan)
+    /// A distributed plan gets exchange steps later. The reads of a plan without `query_plan_optimize_primary_key` have
+    /// no index conditions: the pass runs on that plan again when it replaces the single-node plan and gets its analysis.
+    if (!optimization_settings.make_distributed_plan && optimization_settings.query_plan_optimize_primary_key)
         traverseQueryPlan(stack, root, [&](auto & frame_node) { useConcatForReadInOrderOfSinglePart(frame_node); });
 
     /// After every pass that merges, splits or moves expression steps.
