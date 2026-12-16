@@ -834,6 +834,11 @@ private:
         Settings settings;
         /// The database that the unqualified names of `additional_table_filters` refer to, if there are filters.
         String additional_table_filters_database;
+        /// The current database of the reader. The names in the definitions of tables and views are qualified when
+        /// they are created, and the readers of `MergeTree` evaluate the defaults with the current database of the
+        /// storage context, which is the same for all tables, but the planning of a set still depends on it, as in a
+        /// view that calls `currentDatabase`, so the readers with different current databases do not share sets.
+        String current_database;
 
         bool operator==(const Identity & other) const
         {
@@ -841,7 +846,8 @@ private:
             /// some settings for its children explicitly, such as `enable_parallel_replicas = 0`, and it must not
             /// make the child differ from a reader that has the same value by default.
             return access == other.access && constraints == other.constraints && settings.hasSameValues(other.settings)
-                && additional_table_filters_database == other.additional_table_filters_database;
+                && additional_table_filters_database == other.additional_table_filters_database
+                && current_database == other.current_database;
         }
     };
 
@@ -854,7 +860,7 @@ private:
         if (!settings[Setting::additional_table_filters].value.empty())
             additional_table_filters_database = context->getDatabaseOfAdditionalTableFilters();
         return {context->getAccess()->getParams(), context->getSettingsConstraintsAndCurrentProfiles(), std::move(settings),
-            std::move(additional_table_filters_database)};
+            std::move(additional_table_filters_database), context->getCurrentDatabase()};
     }
 
     [[nodiscard]] const PreparedSets * findSets(const Identity & identity) const TSA_REQUIRES(mutex)
