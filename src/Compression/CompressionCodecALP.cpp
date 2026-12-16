@@ -381,6 +381,42 @@ struct ALPUtils
         source += block_size;
         dest += block_size;
     }
+
+    /// Writes the exceptions of a block as (index, value) pairs. Returns the end of the output.
+    static char * writeExceptions(const char * source, const UInt16 * exception_indices, const UInt32 exception_count, char * dest)
+    {
+        for (UInt32 i = 0; i < exception_count; ++i)
+        {
+            const UInt16 index = exception_indices[i];
+            unalignedStoreLittleEndian<UInt16>(dest, index);
+            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), unalignedLoadLittleEndian<T>(source + index * sizeof(T)));
+            dest += sizeof(UInt16) + sizeof(T);
+        }
+
+        return dest;
+    }
+
+    /// Reads the exceptions of a block and writes them over the decoded values at `dest`.
+    static void
+    readExceptions(const char *& source, const UInt16 exception_count, char * dest, const UInt16 float_count, std::string_view codec_name)
+    {
+        for (UInt16 i = 0; i < exception_count; ++i)
+        {
+            const UInt16 exception_index = unalignedLoadLittleEndian<UInt16>(source);
+            const T exception_value = unalignedLoadLittleEndian<T>(source + sizeof(UInt16));
+            source += sizeof(UInt16) + sizeof(T);
+
+            if (unlikely(exception_index >= float_count))
+                throw Exception(
+                    ErrorCodes::CANNOT_DECOMPRESS,
+                    "Cannot decompress {}-encoded data, invalid exception index, index: {}, float count: {}",
+                    codec_name,
+                    exception_index,
+                    float_count);
+
+            unalignedStoreLittleEndian<T>(dest + exception_index * sizeof(T), exception_value);
+        }
+    }
 };
 
 template <FLOAT T>
@@ -508,16 +544,7 @@ private:
             reinterpret_cast<const UInt64 *>(block.encoded_floats), reinterpret_cast<UInt64 *>(dest), block.bits, block.frame_of_reference);
         dest += block.bitpacked_bytes;
 
-        /// Write Exceptions
-        for (UInt32 i = 0; i < block.exceptions_count; ++i)
-        {
-            const UInt16 index = block.exception_indices[i];
-            unalignedStoreLittleEndian<UInt16>(dest, index);
-            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), unalignedLoadLittleEndian<T>(source + index * sizeof(T)));
-            dest += sizeof(UInt16) + sizeof(T);
-        }
-
-        return dest;
+        return ALPUtils<T>::writeExceptions(source, block.exception_indices, block.exceptions_count, dest);
     }
 
     void encodeBlockToState(const char * source, const UInt16 float_count)
@@ -970,23 +997,7 @@ private:
             decodeValues(block.encoded, exponent, fraction, float_count, dest);
         dest += float_count * sizeof(T);
 
-        /// Write exceptions into corresponding positions in output buffer
-        for (UInt16 i = 0; i < exception_count; ++i)
-        {
-            const UInt16 exception_index = unalignedLoadLittleEndian<UInt16>(source);
-            const T exception_value = unalignedLoadLittleEndian<T>(source + sizeof(UInt16));
-            source += sizeof(UInt16) + sizeof(T);
-
-            if (unlikely(exception_index >= float_count))
-                throw Exception(
-                    ErrorCodes::CANNOT_DECOMPRESS,
-                    "Cannot decompress ALP-encoded data, invalid exception index, index: {}, float count: {}",
-                    exception_index,
-                    float_count);
-
-            const UInt32 dest_offset = exception_index * sizeof(T);
-            unalignedStoreLittleEndian<T>(dest_start + dest_offset, exception_value);
-        }
+        ALPUtils<T>::readExceptions(source, exception_count, dest_start, float_count, "ALP");
     }
 
     static void decodeValues(const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest)
@@ -1133,16 +1144,7 @@ private:
         Compression::FFOR::bitPack(block.encoded_right, reinterpret_cast<Unsigned *>(dest), right_bits, 0);
         dest += bitpacked_right_bytes;
 
-        /// Write Exceptions
-        for (UInt16 i = 0; i < exception_count; ++i)
-        {
-            const UInt16 index = block.exception_indices[i];
-            unalignedStoreLittleEndian<UInt16>(dest, index);
-            unalignedStoreLittleEndian<T>(dest + sizeof(UInt16), unalignedLoadLittleEndian<T>(source + index * sizeof(T)));
-            dest += sizeof(UInt16) + sizeof(T);
-        }
-
-        return dest;
+        return ALPUtils<T>::writeExceptions(source, block.exception_indices, exception_count, dest);
     }
 
     void encodeBlockToState(const char * source, const UInt16 float_count)
@@ -1469,23 +1471,7 @@ private:
         }
         dest += float_count * sizeof(T);
 
-        /// Write exceptions into corresponding positions in output buffer
-        for (UInt16 i = 0; i < exception_count; ++i)
-        {
-            const UInt16 exception_index = unalignedLoadLittleEndian<UInt16>(source);
-            const T exception_value = unalignedLoadLittleEndian<T>(source + sizeof(UInt16));
-            source += sizeof(UInt16) + sizeof(T);
-
-            if (unlikely(exception_index >= float_count))
-                throw Exception(
-                    ErrorCodes::CANNOT_DECOMPRESS,
-                    "Cannot decompress ALP(RD)-encoded data, invalid exception index, index: {}, float count: {}",
-                    exception_index,
-                    float_count);
-
-            const UInt32 dest_offset = exception_index * sizeof(T);
-            unalignedStoreLittleEndian<T>(dest_start + dest_offset, exception_value);
-        }
+        ALPUtils<T>::readExceptions(source, exception_count, dest_start, float_count, "ALP(RD)");
     }
 };
 
