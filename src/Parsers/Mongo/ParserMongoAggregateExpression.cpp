@@ -443,6 +443,43 @@ ASTPtr makeHasDynamic(const ASTPtr & value)
     return makeASTFunction("match", makeASTFunction("toTypeName", value->clone()), makeLiteral(Field(String(R"(^(Array\()?Dynamic)"))));
 }
 
+/** The array that the `Dynamic` `value` holds, in the rows where `is_array` holds, as an
+  * `Array(Dynamic)` parsed from its text, and the empty array in other rows. The parser infers the types
+  * of the elements from the text, at any depth, so the numbers of equal arrays get the same types:
+  * an integer is an `Int64`, and any other number a `Float64`, a float of an integer value `7.0` is
+  * written `7` and so an integer too. `CAST` cannot convert an array of arrays to `Array(Dynamic)` by
+  * itself. A string keeps its quotes, and stays a string; so does a date, which is written quoted.
+  */
+ASTPtr makeArrayOfDynamicFromText(const ASTPtr & value, const ASTPtr & is_array)
+{
+    return makeASTFunction(
+        "CAST",
+        makeASTFunction("if", is_array->clone(), makeASTFunction("toString", value->clone()), makeLiteral(Field(String("[]")))),
+        makeLiteral(Field(String("Array(Dynamic)"))));
+}
+
+/** The `Dynamic` element `element` of an array in the form of `makeCanonicalDynamicNumber`, where an
+  * array that it holds is converted to an `Array(Dynamic)` through its text, see
+  * `makeArrayOfDynamicFromText`: the `Int64` `7` that a wire insert stores in `[[null, 7]]` must equal
+  * the `UInt8` `7` of the literal `[[null, 7]]`, at any depth. Only an array of numbers, strings,
+  * booleans and nulls is converted, also in nested arrays, because the text of a document or a date
+  * would be parsed as another type. The element is the parameter of a lambda, so it is cheap to
+  * refer to.
+  */
+ASTPtr makeCanonicalDynamicElement(const ASTPtr & element)
+{
+    const auto type = [](const char * name) { return makeLiteral(Field(String(name))); };
+    auto is_array = makeASTFunction(
+        "match",
+        makeASTFunction("dynamicType", element->clone()),
+        type(R"(^Array\((?:Array\(|Nullable\(|LowCardinality\(|Dynamic|Nothing|String|Bool|U?Int\d+|B?Float\d+|Decimal\d*\(\d+,[ ]\d+\)|\))*$)"));
+    return makeASTFunction(
+        "if",
+        is_array->clone(),
+        makeASTFunction("CAST", makeArrayOfDynamicFromText(element, is_array), type("Dynamic")),
+        makeCanonicalDynamicNumber(element));
+}
+
 /** `value` as a `Dynamic` in the form of `makeCanonicalDynamicNumber`, where an array - an
   * `Array(Dynamic)`, which a wire insert infers for an array that starts with a `null`, or an array a
   * `Dynamic` holds - has each of its elements in that form: Mongo compares arrays element by element,
@@ -453,7 +490,9 @@ ASTPtr makeHasDynamic(const ASTPtr & value)
   *     if(isArray(d), CAST(arrayMap(e -> <canonical e>, elements), 'Dynamic'), arrayMap(...)[1])
   *     where elements = CAST(if(isArray(d), d, CAST([d], 'Dynamic')), 'Array(Dynamic)')
   *
-  * Only the elements of the outermost array are converted.
+  * The elements that are arrays themselves are converted through their text, see
+  * `makeCanonicalDynamicElement`. So is an array of arrays itself, which `CAST` cannot convert to
+  * `Array(Dynamic)`: it is replaced by an empty array before the `CAST` of the other rows.
   */
 ASTPtr makeCanonicalDynamicValue(const ASTPtr & value)
 {
@@ -462,12 +501,25 @@ ASTPtr makeCanonicalDynamicValue(const ASTPtr & value)
     {
         const auto is_array = [&]
         { return makeASTFunction("startsWith", makeASTFunction("dynamicType", dynamic->clone()), type("Array(")); };
+        auto is_array_of_arrays
+            = makeASTFunction("startsWith", makeASTFunction("dynamicType", dynamic->clone()), type("Array(Array("));
         auto wrapped = makeASTFunction("CAST", makeASTFunction("array", dynamic->clone()), type("Dynamic"));
+        auto other_elements = makeASTFunction(
+            "CAST",
+            makeASTFunction(
+                "if",
+                is_array_of_arrays->clone(),
+                makeASTFunction("CAST", makeASTFunction("array"), type("Dynamic")),
+                makeASTFunction("if", is_array(), dynamic->clone(), std::move(wrapped))),
+            type("Array(Dynamic)"));
         auto elements = makeASTFunction(
-            "CAST", makeASTFunction("if", is_array(), dynamic->clone(), std::move(wrapped)), type("Array(Dynamic)"));
+            "if",
+            is_array_of_arrays->clone(),
+            makeArrayOfDynamicFromText(dynamic, is_array_of_arrays),
+            std::move(other_elements));
         const std::string parameter = "__mongo_canonical_value_" + std::to_string(with_value_depth);
         auto canonical = makeASTFunction(
-            "arrayMap", makeLambda(parameter, makeCanonicalDynamicNumber(make_intrusive<ASTIdentifier>(parameter))), std::move(elements));
+            "arrayMap", makeLambda(parameter, makeCanonicalDynamicElement(make_intrusive<ASTIdentifier>(parameter))), std::move(elements));
         return withValue(std::move(canonical), [&](const ASTPtr & canonical_elements)
         {
             return makeASTFunction(
@@ -1405,9 +1457,35 @@ ASTPtr withNumericOperand(ASTPtr operand, std::string_view name)
     return withRowGuard(withFoldedCheck(operand, std::move(is_boolean), message), std::move(holds_boolean), message);
 }
 
-/// The arguments of the arithmetic operator `name`, see `withNumericOperand`.
+/** Whether the aggregation expression `value` is an operator that always answers a boolean, such as
+  * `{"$eq": [1, 1]}`. A ClickHouse comparison answers the `UInt8` `0` or `1`, which is not a `Bool`,
+  * so its type does not tell it from a number, while the operator does.
+  */
+bool isMongoBooleanOperator(const rapidjson::Value & value)
+{
+    static const UnorderedSetWithMemoryTracking<std::string_view> boolean_operators
+        = {"$eq", "$ne", "$lt", "$lte", "$gt", "$gte", "$and", "$or", "$not", "$in", "$regexMatch", "$anyElementTrue",
+           "$allElementsTrue", "$toBool", "$isArray", "$isNumber", "$setEquals", "$setIsSubset"};
+    return value.IsObject() && value.MemberCount() == 1 && boolean_operators.contains(stringView(value.MemberBegin()->name));
+}
+
+/// The arguments of the arithmetic operator `name`, see `withNumericOperand`. An operator that
+/// answers a boolean is rejected right away, as a boolean literal is.
 ASTs parseNumericArguments(const rapidjson::Value & value, std::string_view name)
 {
+    const auto check_operand = [&](const rapidjson::Value & operand)
+    {
+        if (isMongoBooleanOperator(operand))
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "'{}' only supports numeric types, not a boolean", name);
+    };
+    if (value.IsArray())
+    {
+        for (const auto & operand : value.GetArray())
+            check_operand(operand);
+    }
+    else
+        check_operand(value);
+
     auto arguments = parseArguments(value);
     for (auto & argument : arguments)
         argument = withNumericOperand(std::move(argument), name);
@@ -2453,7 +2531,13 @@ ASTPtr parseMongoAggregateExpression(const rapidjson::Value & value)
         ASTs elements;
         elements.reserve(value.Size());
         for (const auto & element : value.GetArray())
-            elements.push_back(parseMongoAggregateExpression(element));
+        {
+            /// A comparison answers a `UInt8`: `toBool` marks it as a boolean, see `makeMongoArrayKeepingBooleans`.
+            if (isMongoBooleanOperator(element))
+                elements.push_back(makeASTFunction("toBool", parseMongoAggregateExpression(element)));
+            else
+                elements.push_back(parseMongoAggregateExpression(element));
+        }
         return makeMongoArrayKeepingBooleans(makeFunction("array", std::move(elements)));
     }
 

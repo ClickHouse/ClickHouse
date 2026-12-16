@@ -1,5 +1,6 @@
 #include <Parsers/Mongo/Utils.h>
 
+#include <algorithm>
 #include <charconv>
 #include <limits>
 #include <optional>
@@ -955,6 +956,29 @@ ASTPtr makeMongoArrayKeepingBooleans(ASTPtr array)
     if (only_literals)
     {
         if (!has_boolean || !has_number)
+            return array;
+        bool changed = false;
+        return makeDynamicElementsForm(array, /* mixed = */ true, changed);
+    }
+
+    /// An element that is a boolean operator, which the parser marks with `toBool`, is known to be a
+    /// boolean without its type. When another element is not known to be one, all of them are
+    /// converted to `Dynamic` statically, as for literals: then no element is copied.
+    const auto is_boolean = [](const ASTPtr & element)
+    {
+        if (const auto * literal = element->as<ASTLiteral>())
+            return literal->value.getType() == Field::Types::Bool;
+        const auto * element_function = element->as<ASTFunction>();
+        return element_function && element_function->name == "toBool";
+    };
+    const bool has_boolean_operator = std::ranges::any_of(elements, [](const ASTPtr & element)
+    {
+        const auto * element_function = element->as<ASTFunction>();
+        return element_function && element_function->name == "toBool";
+    });
+    if (has_boolean_operator)
+    {
+        if (std::ranges::all_of(elements, is_boolean))
             return array;
         bool changed = false;
         return makeDynamicElementsForm(array, /* mixed = */ true, changed);

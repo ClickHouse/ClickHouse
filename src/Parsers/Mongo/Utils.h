@@ -202,7 +202,9 @@ ASTPtr makeMongoCategoriesConvertBoolean(const ASTPtr & ours, const ASTPtr & the
   * boolean and another one a number, the elements are converted to `Dynamic`: statically when all of
   * them, also in nested arrays, are literals, and otherwise, when every element is a literal or a
   * field, by a choice that the query folds when it is analyzed, from the types of the elements.
-  * Another array is kept as it is.
+  * An element `toBool(...)`, which the parser makes of an operator that answers a boolean, such as
+  * `{"$eq": [1, 1]}`, counts as a boolean: unless all elements are booleans, they are converted to
+  * `Dynamic` statically. Another array is kept as it is.
   */
 ASTPtr makeMongoArrayKeepingBooleans(ASTPtr array);
 
