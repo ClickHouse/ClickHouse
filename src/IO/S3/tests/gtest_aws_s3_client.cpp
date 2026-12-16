@@ -959,7 +959,7 @@ public:
     UnsuccessfulPutStubServer(Poco::Net::HTTPResponse::HTTPStatus status_, std::chrono::milliseconds answer_delay_)
         : state(std::make_shared<State>())
         , server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
-        , factory(new Factory(state, status_, answer_delay_))
+        , factory(std::make_shared<Factory>(state, status_, answer_delay_))
         , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeMockServerParams()))
     {
         server->start();
@@ -995,7 +995,7 @@ private:
         size_t answered = 0;
     };
 
-    class Handler : public Poco::Net::HTTPRequestHandler
+    class Handler : public DB::HTTPRequestHandler
     {
     public:
         Handler(std::shared_ptr<State> state_, Poco::Net::HTTPResponse::HTTPStatus status_, std::chrono::milliseconds answer_delay_)
@@ -1005,7 +1005,7 @@ private:
             ++state->received;
         }
 
-        void handleRequest(Poco::Net::HTTPServerRequest &, Poco::Net::HTTPServerResponse & response) override
+        void handleRequest(DB::HTTPServerRequest &, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
         {
             SCOPE_EXIT({
                 std::lock_guard lock(state->mutex);
@@ -1019,13 +1019,13 @@ private:
             if (status == Poco::Net::HTTPResponse::HTTP_OK)
             {
                 response.set("ETag", "\"etag-of-a-late-write\"");
-                response.send();
+                DB::sendResponse(response);
                 return;
             }
 
             response.setContentType("application/xml");
-            response.send() << R"(<?xml version="1.0" encoding="UTF-8"?>)"
-                               "<Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message></Error>";
+            DB::sendResponse(response, R"(<?xml version="1.0" encoding="UTF-8"?>)"
+                "<Error><Code>InternalError</Code><Message>We encountered an internal error. Please try again.</Message></Error>");
         }
 
     private:
@@ -1034,7 +1034,7 @@ private:
         const std::chrono::milliseconds answer_delay;
     };
 
-    class Factory : public Poco::Net::HTTPRequestHandlerFactory
+    class Factory : public DB::HTTPRequestHandlerFactory
     {
     public:
         Factory(std::shared_ptr<State> state_, Poco::Net::HTTPResponse::HTTPStatus status_, std::chrono::milliseconds answer_delay_)
@@ -1042,9 +1042,9 @@ private:
         {
         }
 
-        Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+        std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
         {
-            return new Handler(state, status, answer_delay);
+            return std::make_unique<Handler>(state, status, answer_delay);
         }
 
     private:
@@ -1055,7 +1055,7 @@ private:
 
     const std::shared_ptr<State> state;
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<Factory> factory;
+    std::shared_ptr<Factory> factory;
     std::unique_ptr<DB::TestHTTPServer> server;
 };
 
