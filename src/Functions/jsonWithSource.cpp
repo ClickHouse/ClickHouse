@@ -37,12 +37,12 @@ public:
     static constexpr auto name = "__jsonWithSource";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionJSONWithSource>(); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 2; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo &) const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         const auto * object_type = typeid_cast<const DataTypeObject *>(arguments[0].get());
         if (!object_type || object_type->getSchemaFormat() != DataTypeObject::SchemaFormat::JSON || object_type->hasSource())
@@ -59,7 +59,7 @@ public:
         return object_type->getTypeWithSource(true);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t) const override
     {
         auto object_column = arguments[0].column->convertToFullColumnIfConst();
         const auto & object = assert_cast<const ColumnObject &>(*object_column);

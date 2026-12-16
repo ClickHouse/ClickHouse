@@ -271,6 +271,12 @@ bool DataTypeObject::equals(const IDataType & rhs) const
     return false;
 }
 
+bool DataTypeObject::canResolveDynamicSubcolumn(std::string_view subcolumn_name) const
+{
+    /// These names are never paths in the data, they belong to the source subcolumn.
+    return !with_source || !isSourceSubcolumnPath(subcolumn_name);
+}
+
 void DataTypeObject::forEachKnownDynamicSubcolumnName(const SubcolumnNameCallback & callback, size_t array_level) const
 {
     for (const auto & [path, path_type] : sorted_typed_paths)

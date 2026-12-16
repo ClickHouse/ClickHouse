@@ -123,8 +123,8 @@ public:
     std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const override;
     /// A typed path, or a typed path followed by a subcolumn its type knows.
     std::unique_ptr<SubcolumnInfo> getKnownDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level) const override;
-    /// Any name is a valid path, so JSON can claim every name.
-    bool canResolveDynamicSubcolumn(std::string_view /*subcolumn_name*/) const override { return true; }
+    /// Any name is a valid path, so JSON can claim every name except the ones reserved for the source.
+    bool canResolveDynamicSubcolumn(std::string_view subcolumn_name) const override;
     void forEachKnownDynamicSubcolumnName(const SubcolumnNameCallback & callback, size_t array_level) const override;
 
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
