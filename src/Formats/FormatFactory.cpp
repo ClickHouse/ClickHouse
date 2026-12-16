@@ -426,6 +426,7 @@ FormatSettings getFormatSettings(const ContextPtr & context, const Settings & se
     format_settings.vortex.max_block_size = settings[Setting::input_format_vortex_max_block_size];
     format_settings.vortex.output_string_as_string = settings[Setting::output_format_vortex_string_as_string];
     format_settings.vortex.output_compression = settings[Setting::output_format_vortex_compression];
+    format_settings.vortex.parallel_encoding = settings[Setting::output_format_vortex_parallel_encoding];
     for (const auto & entry : settings[Setting::output_format_vortex_compression_by_column].value)
     {
         const auto & pair = entry.safeGet<Tuple>();
@@ -1330,14 +1331,6 @@ void FormatFactory::markOutputFormatNotTTYFriendly(const String & name)
     target = false;
 }
 
-void FormatFactory::markOutputFormatSanitizesDataForTerminal(const String & name)
-{
-    auto & target = getOrCreateCreators(name).sanitizes_data_for_terminal;
-    if (target)
-        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Format {} is already marked as sanitizing the data for a terminal", name);
-    target = true;
-}
-
 void FormatFactory::markOutputFormatMayProduceRawBytes(const String & name)
 {
     auto & target = getOrCreateCreators(name).may_produce_raw_bytes;
@@ -1398,6 +1391,24 @@ bool FormatFactory::checkIfFormatSupportsPrewhere(const String & name, const Con
     return target.prewhere_support_checker && target.prewhere_support_checker(format_settings);
 }
 
+void FormatFactory::registerNumRowsDependOnColumnNamesChecker(const String & name, NumRowsDependOnColumnNamesChecker checker)
+{
+    auto & target = getOrCreateCreators(name).num_rows_depend_on_column_names_checker;
+    if (target)
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "FormatFactory: Number of rows checker for format {} is already registered", name);
+    target = std::move(checker);
+}
+
+bool FormatFactory::checkIfFormatNumRowsDependOnColumnNames(const String & name, const ContextPtr & context, const std::optional<FormatSettings> & format_settings_) const
+{
+    const auto & checker = getCreators(name).num_rows_depend_on_column_names_checker;
+    if (!checker)
+        return false;
+
+    auto format_settings = format_settings_ ? *format_settings_ : getFormatSettings(context);
+    return checker(format_settings);
+}
+
 void FormatFactory::registerAdditionalInfoForSchemaCacheGetter(
     const String & name, AdditionalInfoForSchemaCacheGetter additional_info_for_schema_cache_getter)
 {
@@ -1456,12 +1467,6 @@ bool FormatFactory::checkIfOutputFormatIsTTYFriendly(const String & name) const
 {
     const auto & target = getCreators(name);
     return target.is_tty_friendly;
-}
-
-bool FormatFactory::checkIfOutputFormatSanitizesDataForTerminal(const String & name) const
-{
-    const auto & target = getCreators(name);
-    return target.sanitizes_data_for_terminal;
 }
 
 bool FormatFactory::checkIfOutputFormatMayProduceRawBytes(const String & name, const FormatSettings & settings, const Block & header) const

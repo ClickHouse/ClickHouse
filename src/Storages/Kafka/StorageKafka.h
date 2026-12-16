@@ -38,10 +38,8 @@ public:
         ContextPtr context_,
         const ColumnsDescription & columns_,
         const String & comment,
-        const ASTPtr & sql_security_,
         std::unique_ptr<KafkaSettings> kafka_settings_,
-        const String & collection_name_,
-        bool schema_from_named_collection_);
+        const String & collection_name_);
 
     ~StorageKafka() override;
 
@@ -56,10 +54,6 @@ public:
     /// Stops consuming but keeps `shutdown_called` unset, so inserts into the table still publish.
     void stopBackgroundWrites() override;
     bool hasBackgroundWrites() const override { return true; }
-
-    void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
-    void alter(const AlterCommands & params, ContextPtr context, AlterLockHolder & alter_lock_holder, DDLGuardPtr & ddl_guard) override;
-    void drop() override;
 
     void read(
         QueryPlan & query_plan,
@@ -173,8 +167,6 @@ private:
 
     /// If named_collection is specified.
     String collection_name;
-    /// The schema in use comes from the named collection, so the consumer does not use the definer.
-    const bool schema_from_named_collection;
 
     void scheduleStreamingTasksImpl() override;
 
