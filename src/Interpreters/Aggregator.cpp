@@ -989,6 +989,7 @@ Aggregator::Aggregator(const Block & header_, const Params & params_)
     if (params.max_rows_to_group_by && params.group_by_overflow_mode == OverflowMode::ANY
         && (uses_implicit_zero_cells(method_chosen) || uses_implicit_zero_cells(chooseMergeBlocksMethod(method_chosen))))
     {
+        is_count_with_state = is_simple_count;
         is_simple_count = false;
         if (bucket_top_k_rank == BucketTopKRank::InlineCount)
             bucket_top_k_rank = BucketTopKRank::CountState;
@@ -2394,6 +2395,35 @@ void NO_INLINE Aggregator::executeImplBatch(
             executeImplBatchSimpleCount<prefetch, top_k>(
                 method, state, key_columns, aggregates_pool, row_begin, row_end, no_more_keys, all_keys_are_const, overflow_row,
                 distinct_key_counter);
+            return;
+        }
+    }
+
+    if constexpr (!top_k)
+    {
+        /// The rows of a block that adds no key go straight to the count state, without the states of the rows.
+        if (is_count_with_state && no_more_keys)
+        {
+            state.resetCache();
+            const size_t count_offset = offsets_of_aggregate_states[0];
+            const auto add_rows = [&](size_t row, UInt64 rows) ALWAYS_INLINE
+            {
+                auto find_result = state.findKey(method.data, row, *aggregates_pool);
+                AggregateDataPtr place = find_result.isFound() ? find_result.getMapped() : overflow_row;
+                if (place)
+                    getCountState(place + count_offset) += rows;
+            };
+
+            if (all_keys_are_const)
+                add_rows(0, row_end - row_begin);
+            else
+            {
+                /// See the comment in `Set::executeImplCase`: without this the hash table fields are reloaded on every row.
+                __builtin_assume_dereferenceable(&method.data, sizeof(method.data));
+                __builtin_assume_dereferenceable(&state, sizeof(state));
+                for (size_t i = row_begin; i < row_end; ++i)
+                    add_rows(i, 1);
+            }
             return;
         }
     }
