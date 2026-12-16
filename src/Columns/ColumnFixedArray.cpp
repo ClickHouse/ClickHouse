@@ -564,7 +564,8 @@ void ColumnFixedArray::getExtremes(Field & min, Field & max, size_t start, size_
     {
         if (compareAtImpl(i, min_idx, *this, /* nan_direction_hint = */ 1, nullptr) < 0)
             min_idx = i;
-        else if (compareAtImpl(i, max_idx, *this, /* nan_direction_hint = */ -1, nullptr) > 0)
+        /// Not `else`: with NaNs, a new minimum can be a new maximum as well, like `[1]` after `[NaN]`.
+        if (compareAtImpl(i, max_idx, *this, /* nan_direction_hint = */ -1, nullptr) > 0)
             max_idx = i;
     }
 
