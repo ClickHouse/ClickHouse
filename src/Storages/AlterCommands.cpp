@@ -1758,6 +1758,10 @@ MutationStageDecision AlterCommand::getMutationStageDecision(
     if (type != MODIFY_COLUMN || data_type == nullptr)
         return decision;
 
+    /// A column turned into ALIAS or EPHEMERAL is not stored, so there is no data to convert.
+    if (default_expression && (default_kind == ColumnDefaultKind::Alias || default_kind == ColumnDefaultKind::Ephemeral))
+        return decision;
+
     for (const auto & column : metadata.columns.getAllPhysical())
     {
         if (column.name != column_name)
