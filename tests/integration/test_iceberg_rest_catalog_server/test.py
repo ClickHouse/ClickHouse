@@ -2747,6 +2747,9 @@ def test_format_version_3_row_lineage(started_cluster):
     response = commit_table(ns, "events", assert_main_at(200), append_updates(fake_v3_snapshot(300, 3, 6, 1)), expected_code=409)
     assert_error_shape(response, "CommitFailedException")
     assert load_table(ns, "events")["metadata"]["next-row-id"] == 7
+    # Row id range must fit in Int64.
+    response = commit_table(ns, "events", assert_main_at(200), append_updates(fake_v3_snapshot(300, 3, 2**63 - 1, 1)), expected_code=400)
+    assert_error_shape(response, "BadRequestException")
 
     # Staged create keeps format version. Its first snapshot moves `next-row-id` too.
     staged = stage_create_table(ns, "staged", properties={"format-version": "3"}).json()["metadata"]
