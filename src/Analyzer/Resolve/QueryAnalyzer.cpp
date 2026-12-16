@@ -407,6 +407,12 @@ bool bindMaterializedCTEReference(TableNode & table_node, const IdentifierResolv
                 || table_node.getMaterializedCTE()->settings_changes != getSettingsChangesOfMaterializedCTEReference(scope.context)))
             table_node.detachMaterializedCTE();
 
+        /// Whether a CTE is materialized automatically is decided with the settings of the scope that defines it, while
+        /// a reference can be in a nested query that disables the setting `enable_automatic_cte_materialization`
+        /// (e.g. with `SETTINGS`). Such a reference is inlined.
+        if (!scope.context->getSettingsRef()[Setting::enable_automatic_cte_materialization])
+            return false;
+
         if (isMaterializedCTESubqueryCorrelated(subquery))
             return false;
 
