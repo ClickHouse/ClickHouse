@@ -1,4 +1,5 @@
 #include <Storages/MergeTree/MergeTreeDataPartWriterOnDisk.h>
+#include <Formats/FormatSettings.h>
 
 #include <Storages/MergeTree/DataPartStorageOnDiskBase.h>
 #include <Storages/ColumnsDescription.h>
@@ -15,12 +16,12 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/Jemalloc.h>
 #include <Common/JemallocMergeTreeArena.h>
-#include <Common/MemoryTrackerBlockerInThread.h>
+#include <Common/ServerOwnedMemory.h>
 #include <Common/StringUtils.h>
 #include <Common/escapeForFileName.h>
 #include <Common/logger_useful.h>
 #include <Columns/IColumn.h>
-#include <Compression/CompressionCodecAdaptive.h>
+#include <Compression/Adaptive/CompressionCodecAdaptive.h>
 #include <Compression/CompressionFactory.h>
 #include <IO/HashingWriteBuffer.h>
 #include <IO/NullWriteBuffer.h>
@@ -85,17 +86,26 @@ MergeTreeDataPartWriterOnDisk::MergeTreeDataPartWriterOnDisk(
         initPrimaryIndex();
 
     initSkipIndices();
+
+    for (const auto & column : columns_list)
+    {
+        UInt64 min_compress_block_size = settings.min_compress_block_size;
+        const auto column_desc = metadata_snapshot->columns.tryGetColumnDescription(GetColumnsOptions(GetColumnsOptions::AllPhysical), column.getNameInStorage());
+        /// Honor an explicit column override even when it is 0 ("start a new block at every boundary");
+        /// inheritance is expressed by not setting it (or RESET SETTING), i.e. tryGet returning null.
+        if (column_desc)
+            if (const auto * value = column_desc->settings.tryGet("min_compress_block_size"))
+                min_compress_block_size = value->safeGet<UInt64>();
+        min_compress_block_sizes.emplace(column.name, min_compress_block_size);
+    }
 }
 
 UInt64 MergeTreeDataPartWriterOnDisk::getEffectiveMinCompressBlockSize(const NameAndTypePair & name_and_type) const
 {
-    const auto column_desc = metadata_snapshot->columns.tryGetColumnDescription(GetColumnsOptions(GetColumnsOptions::AllPhysical), name_and_type.getNameInStorage());
-    /// Honor an explicit column override even when it is 0 ("start a new block at every boundary");
-    /// inheritance is expressed by not setting it (or RESET SETTING), i.e. tryGet returning null.
-    if (column_desc)
-        if (const auto * value = column_desc->settings.tryGet("min_compress_block_size"))
-            return value->safeGet<UInt64>();
-    return settings.min_compress_block_size;
+    const auto it = min_compress_block_sizes.find(name_and_type.name);
+    if (it == min_compress_block_sizes.end())
+        throw Exception(ErrorCodes::LOGICAL_ERROR, "Column {} is not in the columns list of the part writer", name_and_type.name);
+    return it->second;
 }
 
 void MergeTreeDataPartWriterOnDisk::cancel() noexcept
@@ -258,19 +268,22 @@ void MergeTreeDataPartWriterOnDisk::initSkipIndices()
     }
 }
 
-void MergeTreeDataPartWriterOnDisk::calculateAndSerializePrimaryIndexRow(const Block & index_block, size_t row)
+void MergeTreeDataPartWriterOnDisk::serializePrimaryIndexRow(const Block & index_block, size_t row)
 {
     chassert(index_block.columns() == index_serializations.size());
     auto & index_stream = compress_primary_key ? *index_source_hashing_stream : *index_file_hashing_stream;
 
     for (size_t i = 0; i < index_block.columns(); ++i)
-    {
-        const auto & column = index_block.getByPosition(i).column;
-        index_serializations[i]->serializeBinary(*column, row, index_stream, {});
+        index_serializations[i]->serializeBinary(*index_block.getByPosition(i).column, row, index_stream, getDefaultFormatSettings());
+}
 
-        if (settings.save_primary_index_in_memory)
-            index_columns[i]->insertFrom(*column, row);
-    }
+void MergeTreeDataPartWriterOnDisk::savePrimaryIndexRowInMemory(const Block & index_block, size_t row)
+{
+    if (index_columns.empty())
+        index_columns = index_block.cloneEmptyColumns();
+
+    for (size_t i = 0; i < index_block.columns(); ++i)
+        index_columns[i]->insertFrom(*index_block.getByPosition(i).column, row);
 }
 
 void MergeTreeDataPartWriterOnDisk::calculateAndSerializePrimaryIndex(const Block & primary_index_block, const Granules & granules_to_write)
@@ -278,29 +291,23 @@ void MergeTreeDataPartWriterOnDisk::calculateAndSerializePrimaryIndex(const Bloc
     if (!metadata_snapshot->hasPrimaryKey())
         return;
 
+    /// Write index. The index contains Primary Key value for each `index_granularity` row.
+    for (const auto & granule : granules_to_write)
     {
-        /** While filling index (index_columns), disable memory tracker.
-         * Because memory is allocated here (maybe in context of INSERT query),
-         *  but then freed in completely different place (while merging parts), where query memory_tracker is not available.
-         * And otherwise it will look like excessively growing memory consumption in context of query.
-         *  (observed in long INSERT SELECTs)
-         */
-        MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
-        /// The in-memory primary index lives on the part for its whole lifetime (freed only when the
-        /// part is merged away), so build it in the dedicated MergeTree arena — same rationale as the
-        /// memory-tracker blocker above.
+        if (granule.mark_on_start)
+            serializePrimaryIndexRow(primary_index_block, granule.start_row);
+    }
+
+    if (settings.save_primary_index_in_memory)
+    {
+        /// The in-memory index lives on the part (or in the primary index cache), not in the query, and in the parts
+        /// arena. Only the index: the buffers of the streams above are the writer's.
+        ServerOwnedMemoryScope index_is_the_servers;
         ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-
-        if (settings.save_primary_index_in_memory && index_columns.empty())
-        {
-            index_columns = primary_index_block.cloneEmptyColumns();
-        }
-
-        /// Write index. The index contains Primary Key value for each `index_granularity` row.
         for (const auto & granule : granules_to_write)
         {
             if (granule.mark_on_start)
-                calculateAndSerializePrimaryIndexRow(primary_index_block, granule.start_row);
+                savePrimaryIndexRowInMemory(primary_index_block, granule.start_row);
         }
     }
 
@@ -387,9 +394,13 @@ void MergeTreeDataPartWriterOnDisk::fillPrimaryIndexChecksums(MergeTreeData::Dat
     {
         if (write_final_mark && !last_index_block.empty())
         {
-            MemoryTrackerBlockerInThread temporarily_disable_memory_tracker;
-            ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
-            calculateAndSerializePrimaryIndexRow(last_index_block, last_index_block.rows() - 1);
+            serializePrimaryIndexRow(last_index_block, last_index_block.rows() - 1);
+            if (settings.save_primary_index_in_memory)
+            {
+                ServerOwnedMemoryScope index_is_the_servers;
+                ScopedJemallocThreadArena mergetree_arena_scope(JemallocMergeTreeArena::getArenaIndex());
+                savePrimaryIndexRowInMemory(last_index_block, last_index_block.rows() - 1);
+            }
         }
 
         last_index_block.clear();
@@ -657,6 +668,9 @@ Names MergeTreeDataPartWriterOnDisk::getSkipIndicesColumns() const
 
 void MergeTreeDataPartWriterOnDisk::prepareBlockForWriting(Block & block)
 {
+    for (auto & column : block)
+        column.column = column.column->convertToFullColumnIfConst();
+
     /// If block sample is empty, initialize it using current block (it will be the first block to write).
     if (block_sample.empty())
     {
@@ -733,7 +747,7 @@ void MergeTreeDataPartWriterOnDisk::initStreamsIfNeeded()
 
 void MergeTreeDataPartWriterOnDisk::initColumnsSubstreamsIfNeeded()
 {
-    if (columns_substreams.getTotalSubstreams() || (index_granularity_info.mark_type.part_type == MergeTreeDataPartType::Compact && !index_granularity_info.mark_type.with_substreams))
+    if (columns_substreams.getTotalSubstreams())
         return;
 
     /// Block sample is required. It's initialized in prepareBlockForWriting on first written block.
@@ -781,7 +795,9 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
     const bool use_default_codec = CompressionCodecFactory::isDefaultCodec(declared_codec_desc);
     /// `default_codec` comes from `MergeTreeData::getCompressionCodecForPart` and already accounts for
     /// the `default_compression_codec` setting and `TTL ... RECOMPRESS`, so it is not re-read from the settings here.
-    const ASTPtr & effective_codec_desc = declared_codec_desc ? declared_codec_desc : default_codec->getFullCodecDescription();
+    if (!declared_codec_desc && !default_codec_description)
+        default_codec_description = default_codec->getFullCodecDescription();
+    const ASTPtr & effective_codec_desc = declared_codec_desc ? declared_codec_desc : default_codec_description;
 
     const auto & substream_type = substream_path.back().data.type;
     /// The declared codec is meant for the values. Structural substreams keep only its generic codecs (`only_generic`).
@@ -792,7 +808,7 @@ CompressionCodecPtr MergeTreeDataPartWriterOnDisk::getSubstreamCodec(
 
     /// Adaptive could pick an unencrypted codec for some blocks and drop the encryption. Thus skip adaptivity for an encrypting codec.
     if (settings.apply_adaptive_codec && use_default_codec && !codec->isEncryption())
-        return std::make_shared<CompressionCodecAdaptive>(substream_type, codec);
+        return std::make_shared<CompressionCodecAdaptive>(substream_type, codec, settings.adaptive_codec_selection_period);
 
     return codec;
 }
