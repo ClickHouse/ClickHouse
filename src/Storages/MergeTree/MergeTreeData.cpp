@@ -11932,9 +11932,8 @@ void MergeTreeData::restorePartFromBackup(std::shared_ptr<RestoredPartsHolder> r
 
     /// A restored part is committed data the moment RESTORE is acknowledged, so it must get the same
     /// durability an inserted part gets: fsync the file contents when the table enables fsync_after_insert.
-    /// Only meaningful on a local disk - on object storage the object is durable once finalized. The part
-    /// directory itself is fsynced later by IMergeTreeDataPart::renameTo (gated on fsync_part_directory).
-    const bool fsync_files = (*getSettings())[MergeTreeSetting::fsync_after_insert] && !disk->isRemote();
+    /// The part directory itself is fsynced later by IMergeTreeDataPart::renameTo (gated on fsync_part_directory).
+    const bool fsync_files = (*getSettings())[MergeTreeSetting::fsync_after_insert];
 
     /// Copy files from the backup to the directory `tmp_part_dir`.
     disk->createDirectories(pathToGenericString(temp_part_dir));

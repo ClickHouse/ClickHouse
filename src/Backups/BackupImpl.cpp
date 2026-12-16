@@ -7,6 +7,7 @@
 #include <Backups/IBackupEntry.h>
 #include <Backups/BackupIO_S3.h>
 #include <Backups/findCharacterNotPreservedByXML.h>
+#include <Disks/DiskObjectStorage/MetadataStorages/IMetadataStorage.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <IO/PackedFilesReader.h>
@@ -1900,6 +1901,15 @@ String BackupImpl::getObjectKey(const String & file_name) const
 size_t BackupImpl::copyFileToDisk(const String & file_name,
                                   DiskPtr destination_disk, const String & destination_path, WriteMode write_mode, bool sync) const
 {
+    if (sync && destination_disk->isRemote())
+    {
+        /// The data of a remote disk is durable once copied, so the copy keeps its server-side routes and
+        /// only the local metadata file mapping the path to that data is fsynced.
+        size_t size = copyFileToDisk(file_name, destination_disk, destination_path, write_mode, /* sync= */ false);
+        destination_disk->getMetadataStorage()->syncMetadataFile(destination_path);
+        return size;
+    }
+
     String object_key = getObjectKey(file_name);
     if (!object_key.empty())
     {
