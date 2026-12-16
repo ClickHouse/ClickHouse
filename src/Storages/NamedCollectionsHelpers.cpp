@@ -238,6 +238,41 @@ namespace
         }
         return result;
     }
+
+    bool hasExpression(const Poco::Util::AbstractConfiguration & config, const std::string & prefix)
+    {
+        Poco::Util::AbstractConfiguration::Keys keys;
+        config.keys(prefix, keys);
+        return std::ranges::any_of(
+            keys, [&](const std::string & key) { return key == "expression" || hasExpression(config, prefix + "." + key); });
+    }
+
+    bool addsSQLToSource(
+        const Poco::Util::AbstractConfiguration & config,
+        const std::string & config_prefix,
+        const NamedCollection & collection,
+        bool applies_dictionary_settings)
+    {
+        for (const auto * key : {"where", "query", "invalidate_query", "update_field"})
+        {
+            if (config.has(config_prefix + "." + key))
+                return true;
+        }
+
+        if (applies_dictionary_settings)
+        {
+            /// Only the loader reads `dictionary_lazy_load`.
+            Poco::Util::AbstractConfiguration::Keys settings;
+            config.keys(config_prefix.substr(0, config_prefix.rfind('.')) + ".settings", settings);
+            if (std::ranges::any_of(settings, [](const std::string & setting) { return setting != "dictionary_lazy_load"; }))
+                return true;
+        }
+
+        /// A stored `query` is sent instead of the expressions.
+        if (!collection.getOrDefault<String>("query", "").empty())
+            return false;
+        return hasExpression(config, config_prefix.substr(0, config_prefix.find('.')) + ".structure");
+    }
 }
 
 void checkNamedCollectionOverrideLock(const NamedCollection & collection, const std::string & key)
@@ -263,7 +298,9 @@ void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
     ContextPtr context,
-    const NamedCollectionDestinationKeys & destination_keys)
+    const NamedCollectionDestinationKeys & destination_keys,
+    const NamedCollectionDataKeys & data_keys,
+    bool applies_dictionary_settings)
 {
     auto collection_name = config.getString(config_prefix + ".name", "");
     if (collection_name.empty())
@@ -296,6 +333,11 @@ void checkNamedCollectionOverridesInDictionarySource(
                 checkNamedCollectionOverride(*collection, replica_key, context, destination_keys);
         }
     }
+
+    const bool stores_data_key = std::ranges::any_of(data_keys, [&](const String & key)
+        { return collection->has(key) && !collection->isOverridable(key, /* default_value= */ false); });
+    if (stores_data_key && addsSQLToSource(config, config_prefix, *collection, applies_dictionary_settings))
+        context->checkAccess(AccessType::SHOW_NAMED_COLLECTIONS_SECRETS, collection_name);
 }
 
 std::pair<String, Field> getKeyValueFromAST(ASTPtr ast, ContextPtr context)

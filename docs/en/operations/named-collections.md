@@ -25,6 +25,8 @@ linked to for each type.
 
 Overriding a parameter stored in a named collection requires the `SHOW NAMED COLLECTIONS SECRETS` privilege on that collection, unless the parameter is explicitly marked `OVERRIDABLE` in SQL or `overridable="true"` in XML. Keys marked `NOT OVERRIDABLE` in SQL or `overridable="false"` in XML cannot be overridden. Adding a parameter that the collection does not store does not require this additional privilege, unless the parameter chooses where the stored credentials are sent, such as `url` for `url` and `s3`, or `host` and `port` for `remote` and the external databases. Aliases, such as `addresses_expr` for `host`, count as overrides of the stored parameter.
 
+A dictionary source over a collection that stores which data to read (`table`, `query`, `db` or `database`, `schema`, `where`) also needs this privilege to add SQL to its queries: `where`, `query`, `invalidate_query`, `update_field`, or an `EXPRESSION` of an attribute. For the `clickhouse` source, a setting in the `SETTINGS` clause of the dictionary also counts, except `dictionary_lazy_load`. The privilege is not needed if every such stored key is explicitly marked `OVERRIDABLE`.
+
 ```sql
 GRANT SHOW NAMED COLLECTIONS SECRETS ON my_collection TO my_user;
 ```

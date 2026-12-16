@@ -21,6 +21,8 @@ class ASTSetQuery;
 /// Keys of a named collection that choose where its stored credentials are sent. Supplying one requires
 /// `SHOW NAMED COLLECTIONS SECRETS` on the collection, even if the collection does not store it.
 using NamedCollectionDestinationKeys = std::vector<String>;
+/// Keys of a named collection that choose which data a dictionary source reads.
+using NamedCollectionDataKeys = std::vector<String>;
 
 namespace ErrorCodes
 {
@@ -46,12 +48,16 @@ void checkNamedCollectionOverride(
 /// Checks the overrides of the stored keys in the source of a dictionary at its creation, attachment or restore.
 /// `config_prefix` is the source configuration "<dict_root>.source.<type>" (e.g. "dictionary.source.clickhouse").
 /// Every key is checked with `checkNamedCollectionOverride` in `context` with the `destination_keys` of the source type.
+/// SQL added to the source over a collection that stores one of the `data_keys` requires `SHOW NAMED COLLECTIONS SECRETS`.
+/// `applies_dictionary_settings`: the source applies the `SETTINGS` of the dictionary to its queries.
 /// Does nothing if the source does not refer to an existing named collection. Does not register dependencies.
 void checkNamedCollectionOverridesInDictionarySource(
     const Poco::Util::AbstractConfiguration & config,
     const std::string & config_prefix,
     ContextPtr context,
-    const NamedCollectionDestinationKeys & destination_keys);
+    const NamedCollectionDestinationKeys & destination_keys,
+    const NamedCollectionDataKeys & data_keys,
+    bool applies_dictionary_settings);
 
 /// Helper function to get named collection for table engine.
 /// Table engines have collection name as first argument of ast and other arguments are key-value overrides.
