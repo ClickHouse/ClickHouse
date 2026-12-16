@@ -14,6 +14,29 @@ import { ClickHouseSupportedBadge } from "/snippets/components/ClickHouseSupport
 
 <ClickHouseSupportedBadge/>
 
+## Authentication {#authentication}
+
+The **Authentication** drop-down in the connection dialog offers:
+
+- **Username and Password** (default).
+- **Sign in with SSO** (from connector version 0.5.0, on Tableau Desktop and Tableau Server). Users sign in to ClickHouse Cloud through your organisation's identity provider, such as Okta or Microsoft Entra ID, and don't enter a password. Tableau gets the access token and renews it when it expires, and the connector sends it to ClickHouse Cloud. Each user connects as themselves.
+
+### Setting up Sign in with SSO {#setting-up-sign-in-with-sso}
+
+An administrator sets this up once. Users then only choose **Sign in with SSO** and log in.
+
+1. In your identity provider, register an OIDC app for Tableau. Its access tokens must be JWTs.
+2. In ClickHouse Cloud, add a JWT provider for the identity provider, see [JWT authentication setup](/products/cloud/guides/security/cloud-access-management/jwt-authentication-setup). Grant permissions through roles listed in the token's roles claim.
+3. Fill in the connector's [OAuth config template](https://github.com/ClickHouse/clickhouse-tableau-connector-jdbc/blob/main/oauth/oauth-config-template.xml) and register it:
+    - **Tableau Server:** upload it in **Settings → OAuth Clients Registry**.
+    - **Tableau Desktop:** place it in `My Tableau Repository/OAuthConfigs` on each user's machine. The file contains no secret, so it can be distributed with your usual software-deployment tools.
+
+The full steps are in the [connector README](https://github.com/ClickHouse/clickhouse-tableau-connector-jdbc#sign-in-with-sso).
+
+<Note>
+Sign in with SSO isn't available on Tableau Cloud yet, because Tableau Cloud doesn't accept custom OAuth configs. Signing in with a ClickHouse Cloud account is planned for a later release.
+</Note>
+
 ## Initial SQL tab {#initial-sql-tab}
 
 If the *Set Session ID* checkbox is activated on the Advanced tab (by default), feel free to set session level [settings](/reference/settings/session-settings) using
