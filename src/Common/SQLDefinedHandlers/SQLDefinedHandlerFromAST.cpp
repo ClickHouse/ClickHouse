@@ -100,9 +100,9 @@ bool statementRequiresMutatingMethod(const IAST & statement)
 {
     if (const auto * create = statement.as<ASTCreateQuery>(); create && create->isTemporary())
         return false;
-    /// `EXECUTE AS <user>` - bare or wrapping a statement - checks the `IMPERSONATE` privilege, which belongs
-    /// to `ACCESS_MANAGEMENT` and is therefore denied under any `readonly` (see `ContextAccess`,
-    /// `write_dcl_access` is part of `not_readonly_flags`). So impersonation can never run over a safe method
+    /// `EXECUTE AS <user>` - bare or wrapping a statement - checks the `IMPERSONATE` privilege, which is denied
+    /// under any `readonly` (see `ContextAccess`, `IMPERSONATE` is part of `write_dcl_access`,
+    /// which is part of `not_readonly_flags`). So impersonation can never run over a safe method
     /// and requires a mutating one, whatever the wrapped statement is. The session-visible effect of the bare
     /// form is additionally fenced off by `statementHasSideEffectsUnderReadonly`.
     if (statement.as<ASTExecuteAsQuery>())
