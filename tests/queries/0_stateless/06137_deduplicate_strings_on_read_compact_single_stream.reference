@@ -71,6 +71,24 @@ value_1	second
 0abcd	270000	20
 1abcd	270009	20
 2abcd	270018	20
+run_99
+run_99
+run_99
+repeated
+repeated
+repeated
+unique_99999
+unique_99998
+unique_99997
+
+
+
+phrase 80
+phrase 80
+phrase 80
+value_9	99983
+value_9	99946
+value_9	99909
 The results with the deduplication are identical
 Most of the values are deduplicated
 0

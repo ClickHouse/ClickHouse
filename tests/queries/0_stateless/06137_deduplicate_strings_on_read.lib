@@ -5,6 +5,12 @@
 # so the same queries are run with and without it. Each test that sources this file does it for one
 # serialization of String and one part format, so that no test runs too long in the sanitizer builds.
 
+# The last queries are filtered while the table is read by the threshold of the rows that the sorting keeps.
+# The filter compares the stored values of a deduplicated column and takes the result for every row from them.
+# The blocks are small for the threshold to be set while most of the table is still to be read,
+# and the best values of `runs` and `unique` are at the end of the table.
+TOP_K_SETTINGS="use_top_k_dynamic_filtering = 1, use_top_k_dynamic_filtering_for_single_string_sort_column = 1, query_plan_max_limit_for_top_k_optimization = 1000, max_block_size = 8192, max_threads = 1"
+
 QUERIES="
 SELECT count(), sum(cityHash64(repeated)), sum(cityHash64(runs)), sum(cityHash64(mostly_empty)), sum(cityHash64(unique)), sum(cityHash64(switching)) FROM t;
 SELECT repeated, count(), min(runs), max(mostly_empty), sum(length(unique)) FROM t GROUP BY repeated ORDER BY repeated LIMIT 5;
@@ -30,6 +36,12 @@ SELECT count(), sum(cityHash64(repeated)), sum(cityHash64(version)) FROM replaci
 SELECT repeated, version FROM replacing FINAL WHERE id < 3 ORDER BY id;
 SELECT count(), max(length(value)), sum(cityHash64(value)) FROM long_values;
 SELECT substring(value, 1, 5), length(value), count() FROM long_values GROUP BY ALL ORDER BY ALL;
+SELECT runs FROM t ORDER BY runs DESC LIMIT 3 SETTINGS $TOP_K_SETTINGS;
+SELECT switching FROM t ORDER BY switching LIMIT 3 SETTINGS $TOP_K_SETTINGS;
+SELECT unique FROM t ORDER BY unique DESC LIMIT 3 SETTINGS $TOP_K_SETTINGS;
+SELECT mostly_empty FROM t ORDER BY mostly_empty LIMIT 3 SETTINGS $TOP_K_SETTINGS;
+SELECT mostly_empty FROM t WHERE id % 7 = 3 ORDER BY mostly_empty DESC LIMIT 3 SETTINGS $TOP_K_SETTINGS;
+SELECT repeated, id FROM t ORDER BY repeated DESC, id DESC LIMIT 3 SETTINGS $TOP_K_SETTINGS, use_top_k_dynamic_filtering_for_variable_length_types = 1;
 "
 
 function test_deduplicate_strings_on_read()
