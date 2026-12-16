@@ -32,10 +32,6 @@ Nullable	20000	200000	10	900000
 Nullable count()	20000	200000	10
 LowCardinality	20000	200000	10	900000
 LowCardinality count()	20000	200000	10
--- GROUP BY, parallel merge of single-level tables source by source
-1
-1
-1
 -- GROUP BY, distributed
 UInt64	20000	400000	20	1800000
 UInt64 count()	20000	400000	20

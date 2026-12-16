@@ -76,31 +76,6 @@ FROM (SELECT toLowCardinality(if(number % 20000 = 0, '', toString(number % 20000
 SET group_by_two_level_threshold = DEFAULT, group_by_two_level_threshold_bytes = DEFAULT, max_threads = DEFAULT, max_block_size = DEFAULT;
 SET enable_adaptive_aggregator = DEFAULT;
 
--- Several workers walk the same tables at once, each keeping the cells of its own partitions (the setup of 05497).
-SELECT '-- GROUP BY, parallel merge of single-level tables source by source';
-SELECT
-    (SELECT sum(cityHash64(k, u)) FROM (SELECT toUInt64(number % 1000) AS k, uniqExact(intHash64(number) % 300) AS u FROM numbers_mt(400000) GROUP BY k) SETTINGS enable_parallel_single_level_merge = 0)
-  = (SELECT sum(cityHash64(k, u)) FROM (SELECT toUInt64(number % 1000) AS k, uniqExact(intHash64(number) % 300) AS u FROM numbers_mt(400000) GROUP BY k) SETTINGS enable_parallel_single_level_merge = 1)
-SETTINGS enable_adaptive_aggregator = 0, max_threads = 4, max_threads_min_free_memory_per_thread = 0,
-    group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000,
-    max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0,
-    collect_hash_table_stats_during_aggregation = 0;
--- count() states are cheap, so the merge takes several partitions only from 1024 keys on.
-SELECT
-    (SELECT sum(cityHash64(k, c)) FROM (SELECT toUInt64(number % 5000) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k) SETTINGS enable_parallel_single_level_merge = 0)
-  = (SELECT sum(cityHash64(k, c)) FROM (SELECT toUInt64(number % 5000) AS k, count() AS c FROM numbers_mt(400000) GROUP BY k) SETTINGS enable_parallel_single_level_merge = 1)
-SETTINGS enable_adaptive_aggregator = 0, max_threads = 4, max_threads_min_free_memory_per_thread = 0,
-    group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000,
-    max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0,
-    collect_hash_table_stats_during_aggregation = 0;
-SELECT
-    (SELECT sum(cityHash64(s, a, u)) FROM (SELECT if(number % 1000 = 0, '', toString(number % 1000)) AS s, [number % 2] AS a, uniqExact(intHash64(number) % 300) AS u FROM numbers_mt(400000) GROUP BY s, a) SETTINGS enable_parallel_single_level_merge = 0)
-  = (SELECT sum(cityHash64(s, a, u)) FROM (SELECT if(number % 1000 = 0, '', toString(number % 1000)) AS s, [number % 2] AS a, uniqExact(intHash64(number) % 300) AS u FROM numbers_mt(400000) GROUP BY s, a) SETTINGS enable_parallel_single_level_merge = 1)
-SETTINGS enable_adaptive_aggregator = 0, max_threads = 4, max_threads_min_free_memory_per_thread = 0,
-    group_by_two_level_threshold = 100000, group_by_two_level_threshold_bytes = 50000000,
-    max_bytes_before_external_group_by = 0, max_bytes_ratio_before_external_group_by = 0,
-    collect_hash_table_stats_during_aggregation = 0;
-
 DROP TABLE IF EXISTS t_zero_keys;
 CREATE TABLE t_zero_keys (number UInt64) ENGINE = Memory;
 INSERT INTO t_zero_keys SELECT number FROM numbers(200000);
