@@ -111,7 +111,7 @@ bool AvailableCollationLocales::isCollationSupported(const std::string & locale_
 
 #if USE_ICU
 /// The ranks of the ASCII bytes in one collation, see `compareByRanks`.
-struct CollationRanks
+struct CollationRanks : Collator::PrefixRanks
 {
     /// How to order strings of ranked bytes whose first different bytes have the same primary rank (differ in case).
     enum class TieOrder : unsigned char
@@ -124,8 +124,6 @@ struct CollationRanks
         Equal,
     };
 
-    /// For each byte, the order of its primary weight among the ASCII bytes, or 0 if a comparison reaching it needs ICU.
-    std::array<unsigned char, 256> primary{};
     /// The rank of a contraction starter whose contractions all continue with a non-ASCII character. It is valid where
     /// the starter is followed by an ASCII byte or ends the string, because no contraction can start there.
     std::array<unsigned char, 256> conditional{};
@@ -259,9 +257,23 @@ CollationRanks computeRanks(const std::string & locale, const UCollator * collat
                 throw DB::Exception(DB::ErrorCodes::COLLATION_COMPARISON_FAILED, "Cannot prepare collation '{}': cannot get a contraction", locale);
             if (length == 0)
                 continue;
+            bool has_ascii = false;
             for (int32_t j = 0; j < length; ++j)
                 if (str[j] < 128)
-                    in_context[static_cast<size_t>(str[j])] = true;
+                    has_ascii = in_context[static_cast<size_t>(str[j])] = true;
+            if (has_ascii)
+            {
+                /// A contraction can cross from the shared prefix into the first differing ASCII byte.
+                /// Stop before its UTF-8 lead byte. For example, U+FDD1 followed by `4` is a contraction,
+                /// but `4` still has its ordinary rank after an unrelated Cyrillic prefix.
+                int32_t pos = 0;
+                UChar32 first;
+                U16_NEXT(str, pos, length, first);
+                uint8_t bytes[U8_MAX_LENGTH];
+                pos = 0;
+                U8_APPEND_UNSAFE(bytes, pos, first);
+                ranks.starts_context[bytes[0]] = true;
+            }
             if (prefix_rules)
             {
                 /// A string that is only in the set with prefixes is a prefix rule: the mapping of its last character
@@ -635,10 +647,10 @@ int Collator::compare(const char * str1, size_t length1, const char * str2, size
 #endif
 }
 
-const std::array<unsigned char, 256> & Collator::getPrimaryRanks() const
+const Collator::PrefixRanks & Collator::getPrefixRanks() const
 {
 #if USE_ICU
-    return ranks->primary;
+    return *ranks;
 #else
     throw DB::Exception(DB::ErrorCodes::SUPPORT_IS_DISABLED, "Collations support is disabled, because ClickHouse was built without ICU library");
 #endif

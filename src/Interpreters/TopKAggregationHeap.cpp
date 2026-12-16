@@ -93,58 +93,30 @@ struct TopKRejectedKeyCache
         }
     }
 
-    /// Whether the boundary rejects the row; `above` compares it with the boundary when the cache cannot tell.
+    /// Probe only when the ranked prefix could not decide the order.
     template <typename Above>
-    ALWAYS_INLINE bool rejects(std::string_view key, size_t row, UInt32 & hits, Above && above)
+    ALWAYS_INLINE bool rejects(std::string_view key, Above && above)
     {
+        if (!active || key.size() > max_key_size)
+            return above();
         const UInt32 hash = hashKey(key);
         if (contains(key, hash))
         {
-            chassert(above(row));
-            ++hits;
+            chassert(above());
+            recordLookup(true);
             return true;
         }
-        const bool rejected = above(row);
+        const bool rejected = above();
         if (rejected)
             insert(key, hash);
+        recordLookup(false);
         return rejected;
     }
 
-    /// Marks the rows of `[begin, end)` that the boundary rejects, a window of lookups at a time.
-    /// The rows set in `null_map`, if any, are NULL and bypass the cache.
-    template <typename Above>
-    void fill(const ColumnString & column, const UInt8 * null_map, UInt8 * bitmap, size_t begin, size_t end, Above && above)
+    ALWAYS_INLINE void recordLookup(bool hit)
     {
-        const auto * offsets = column.getOffsets().data();
-        const char * chars = reinterpret_cast<const char *>(column.getChars().data());
-        size_t row = begin;
-        while (row < end && active)
-        {
-            const size_t chunk_end = std::min<size_t>(end, row + (window_size - window_lookups));
-            UInt32 lookups = 0;
-            UInt32 hits = 0;
-            for (; row < chunk_end; ++row)
-            {
-                const size_t offset = offsets[static_cast<ssize_t>(row) - 1];
-                const std::string_view key(chars + offset, offsets[row] - offset);
-                if (key.size() > max_key_size || (null_map && null_map[row]))
-                {
-                    bitmap[row] = above(row);
-                    continue;
-                }
-                ++lookups;
-                bitmap[row] = rejects(key, row, hits, above);
-            }
-            countLookups(lookups, hits);
-        }
-        for (; row < end; ++row)
-            bitmap[row] = above(row);
-    }
-
-    ALWAYS_INLINE void countLookups(UInt32 lookups, UInt32 hits)
-    {
-        window_lookups += lookups;
-        window_hits += hits;
+        ++window_lookups;
+        window_hits += hit;
         if (window_lookups < window_size)
             return;
         if (window_hits * 4 < window_lookups)
@@ -191,51 +163,67 @@ class RankedBoundary
 {
 public:
     RankedBoundary(const Collator & collator_, std::string_view boundary_, int direction_)
-        : collator(collator_), ranks(collator_.getPrimaryRanks()), boundary(boundary_), direction(direction_)
+        : collator(collator_), ranks(collator_.getPrefixRanks()), boundary(boundary_), direction(direction_)
     {
-        /// Only a difference in primary weights can decide the order here. Mask off the ASCII case bit
-        /// at positions where changing that bit preserves the primary rank. Stop before the first byte
-        /// whose weight might depend on context. Identical primary prefixes still need the full comparison.
-        for (size_t i = 0; i < std::min(boundary.size(), sizeof(prefix)); ++i)
+        /// `д1` and `д2` agree on the Cyrillic bytes and the digits decide. For a long leading
+        /// non-ASCII prefix, leave the whole word available for the following ranked bytes.
+        if (boundary.size() > sizeof(prefix))
         {
-            const auto byte = static_cast<unsigned char>(boundary[i]);
-            const auto rank = ranks[byte];
-            if (!rank)
+            while (offset < boundary.size())
+            {
+                const auto byte = static_cast<unsigned char>(boundary[offset]);
+                if (byte < 0x80 || ranks.starts_context[byte])
+                    break;
+                ++offset;
+            }
+        }
+        for (size_t i = 0; i < std::min(boundary.size() - offset, sizeof(prefix)); ++i)
+        {
+            const auto byte = static_cast<unsigned char>(boundary[i + offset]);
+            const auto rank = ranks.primary[byte];
+            if (ranks.starts_context[byte] || (!rank && byte < 0x80))
                 break;
             boundary_ranks[i] = rank;
             prefix |= UInt64{byte} << (8 * i);
-            mask |= (rank == ranks[byte ^ 0x20] ? 0xDFULL : 0xFFULL) << (8 * i);
+            /// Unranked bytes have to match exactly. Ignore case only where it preserves a nonzero rank.
+            mask |= (rank && rank == ranks.primary[byte ^ 0x20] && !ranks.starts_context[byte ^ 0x20] ? 0xDFULL : 0xFFULL) << (8 * i);
         }
     }
 
     /// `key` is a key of a `ColumnString`, which pads its chars, so its first 8 bytes are readable.
-    [[nodiscard]] bool rejects(std::string_view key) const
+    [[nodiscard]] ALWAYS_INLINE bool rejects(std::string_view key, TopKRejectedKeyCache * cache = nullptr) const
     {
         /// Ignore bytes past the end of a shorter key and let `Collator::compare` enforce the ICU length
         /// limit for either oversized string.
-        if (!key.empty() && std::max(key.size(), boundary.size()) <= std::numeric_limits<Int32>::max())
+        if (key.size() > offset && std::max(key.size(), boundary.size()) <= std::numeric_limits<Int32>::max()
+            && (!offset || memcmp(key.data(), boundary.data(), offset) == 0))
         {
-            const auto diff = (unalignedLoadLittleEndian<UInt64>(key.data()) ^ prefix) & mask;
+            const auto diff = (unalignedLoadLittleEndian<UInt64>(key.data() + offset) ^ prefix) & mask;
             const size_t pos = static_cast<size_t>(std::countr_zero(diff)) / 8;
-            if (diff && pos < key.size())
+            if (diff && pos + offset < key.size())
             {
-                const auto rank = ranks[static_cast<unsigned char>(key[pos])];
-                if (rank && rank != boundary_ranks[pos])
+                const auto byte = static_cast<unsigned char>(key[pos + offset]);
+                const auto rank = ranks.primary[byte];
+                if (rank && boundary_ranks[pos] && rank != boundary_ranks[pos])
                 {
                     const bool rejected = direction > 0 ? rank > boundary_ranks[pos] : rank < boundary_ranks[pos];
                     chassert(rejected == (direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0));
                     return rejected;
                 }
             }
+            else if (key == boundary)
+                return false;
         }
-        return direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0;
+        auto above = [&] { return direction * collator.compare(key.data(), key.size(), boundary.data(), boundary.size()) > 0; };
+        return cache ? cache->rejects(key, above) : above();
     }
 
 private:
     const Collator & collator;
-    const std::array<unsigned char, 256> & ranks;
+    const Collator::PrefixRanks & ranks;
     std::string_view boundary;
     int direction;
+    size_t offset = 0;
     UInt64 prefix = 0;
     UInt64 mask = 0;
     std::array<unsigned char, sizeof(UInt64)> boundary_ranks{};
@@ -579,7 +567,21 @@ void TopKAggregationHeapBase::fillSkipBitmap(size_t begin, size_t end)
 bool TopKAggregationHeapBase::fillSkipBitmapRanked(size_t begin, size_t end)
 {
     if (is_composite)
+    {
+        /// A repeated leading key can decide the entire batch. If it ties with the boundary,
+        /// the remaining keys still decide row by row.
+        if (begin < end && collators[0] && batch_columns[0]->hasEqualValues())
+        {
+            const auto & boundary = assert_cast<const ColumnTuple &>(boundaryColumn()).getColumn(0);
+            const int cmp = compareColumns(*batch_columns[0], begin, boundary, boundaryRow(), 0);
+            if (cmp != 0)
+            {
+                std::fill(skip_bitmap.data() + begin, skip_bitmap.data() + end, directions[0] * cmp > 0);
+                return true;
+            }
+        }
         return false;
+    }
 
     const IColumn & column = *batch_columns[0];
     const IColumn & boundary_column = boundaryColumn();
@@ -637,18 +639,8 @@ bool TopKAggregationHeapBase::fillSkipBitmapRanked(size_t begin, size_t end)
             null_map = null_map_column->getData().data();
     }
     const RankedBoundary ranked(collator, typeidCastToStringKey(boundary_column)->getDataAt(boundary_index), direction);
-    auto rejects = [&](size_t row) -> bool
-    {
-        return null_map && null_map[row] ? null_rejected : ranked.rejects(strings->getDataAt(row));
-    };
-
-    if (rejected_keys)
-        rejected_keys->fill(*strings, null_map, bitmap, begin, end, rejects);
-    else
-    {
-        for (size_t row = begin; row < end; ++row)
-            bitmap[row] = rejects(row);
-    }
+    for (size_t row = begin; row < end; ++row)
+        bitmap[row] = null_map && null_map[row] ? null_rejected : ranked.rejects(strings->getDataAt(row), rejected_keys.get());
     return true;
 }
 
@@ -695,17 +687,11 @@ bool TopKAggregationHeapBase::aboveBoundaryImpl(size_t row) const
 
 bool TopKAggregationHeapBase::aboveBoundaryCollated(size_t row) const
 {
-    if (!rejected_keys || !rejected_keys->active || batch_columns[0]->isNullAt(row))
+    if (!rejected_keys || batch_columns[0]->isNullAt(row))
         return aboveBoundaryImpl<true>(row);
 
     const std::string_view key = typeidCastToStringKey(*batch_columns[0])->getDataAt(row);
-    if (key.size() > TopKRejectedKeyCache::max_key_size)
-        return aboveBoundaryImpl<true>(row);
-
-    UInt32 hits = 0;
-    const bool rejected = rejected_keys->rejects(key, row, hits, [this](size_t r) { return aboveBoundaryImpl<true>(r); });
-    rejected_keys->countLookups(1, hits);
-    return rejected;
+    return rejected_keys->rejects(key, [this, row] { return aboveBoundaryImpl<true>(row); });
 }
 
 void TopKAggregationHeapBase::initBoundary()
