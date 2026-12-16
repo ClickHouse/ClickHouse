@@ -132,6 +132,22 @@ void checkAddedConstraintPermissions(const ASTAlterQuery & alter, const String &
     }
 }
 
+/// The hosts of a `Replicated` database and of `ON CLUSTER` do not have the temporary tables of the session,
+/// so a dependency on one is rejected here (see `AddDefaultDatabaseVisitor`), before the statement is handed over.
+void checkRefreshDependencies(const ASTAlterQuery & alter, const String & database_name, const ContextPtr & context)
+{
+    for (const auto & child : alter.command_list->children)
+    {
+        const auto & command = child->as<const ASTAlterCommand &>();
+        if (command.type != ASTAlterCommand::MODIFY_REFRESH || !command.refresh)
+            continue;
+
+        ASTPtr refresh = command.refresh->clone();
+        AddDefaultDatabaseVisitor visitor(context, database_name);
+        visitor.visit(refresh);
+    }
+}
+
 /// The storage analyzes the new query of `MODIFY QUERY` in `AlterCommands::apply`, which checks the access of
 /// the user to what the query reads: the view is going to read it without the user. But the statement may
 /// be applied by a host that works without the submitting user (a host of a `Replicated` database, or a host
@@ -786,6 +802,8 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
                 "on the initiator, so it must be run from a host that has the view",
                 backQuoteIfNeed(alter.getDatabase()), backQuoteIfNeed(alter.getTable()));
 
+        checkRefreshDependencies(alter, getContext()->resolveDatabase(alter.getDatabase()), getContext());
+
         DDLQueryOnClusterParams params;
         params.access_to_check = getRequiredAccess(table);
 
@@ -857,6 +875,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
+        checkRefreshDependencies(alter, table_id.database_name, getContext());
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
         return database->tryEnqueueReplicatedDDL(

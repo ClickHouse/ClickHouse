@@ -1,5 +1,5 @@
--- Tags: no-replicated-database
--- Tag no-replicated-database: a replicated ALTER is enqueued before its identifiers are qualified in the session.
+-- Tags: no-ordinary-database
+-- Tag no-ordinary-database: a non-APPEND refreshable materialized view needs an Atomic database.
 
 -- A refreshable materialized view cannot depend on a temporary table of the session: the refresh task
 -- would resolve the bare name against the database of the view.
@@ -17,7 +17,7 @@ CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR DEPENDS ON secret TO dst AS SEL
 CREATE MATERIALIZED VIEW mv REFRESH EVERY 1 YEAR TO dst AS SELECT toUInt8(1) AS x;
 ALTER TABLE mv MODIFY REFRESH EVERY 2 YEAR DEPENDS ON secret; -- { serverError BAD_ARGUMENTS }
 
--- Without the temporary table the name is the table of the database.
+-- Once the temporary table is dropped, the name is the table of the current database.
 DROP TEMPORARY TABLE secret;
 ALTER TABLE mv MODIFY REFRESH EVERY 2 YEAR DEPENDS ON secret;
 SELECT replaceAll(create_table_query, currentDatabase(), 'db') LIKE '%DEPENDS ON db.secret%' FROM system.tables WHERE database = currentDatabase() AND name = 'mv';
