@@ -2576,9 +2576,9 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
         ASTs items(phrase->children.size());
         std::optional<QValue> first;
         bool same_type = true;
-        for (size_t i = phrase->children.size(); i-- > 0;)
+        for (size_t i = phrase->children.size(); i > 0; --i)
         {
-            const auto & child = phrase->children[i];
+            const auto & child = phrase->children[i - 1];
             if (!child)
                 throwQError(ErrorCodes::SYNTAX_ERROR, offset, "An empty item of the list in 'exec'");
             QSQLTemplate item_sql = items_sql;
@@ -2593,7 +2593,7 @@ QValue QCompiler::compileExec(const QSQLTemplate & sql, const QTable & source, Q
                     "The items of the list in 'exec' must be all columns or all atoms of one kind");
             else
                 same_type &= item.qtype == first->qtype;
-            items[i] = item.ast;
+            items[i - 1] = item.ast;
         }
         auto array = make_intrusive<ASTFunction>();
         array->name = "array";
