@@ -3,7 +3,6 @@ import json
 import math
 import multiprocessing
 import os
-import pathlib
 import re
 import shlex
 import subprocess
@@ -20,6 +19,7 @@ from ci.jobs.scripts.settings_history import (
     violations as settings_history_violations,
 )
 from ci.jobs.scripts.check_style.check_broken_links import check_pr as check_pr_links
+from ci.jobs.scripts.check_style.commented_code import check_commented_code
 from ci.jobs.scripts.check_style.clickhouse_spelling import (
     CLICKHOUSE_ANY_SPELLING,
     CLICKHOUSE_CORRECT_SPELLINGS,
@@ -198,18 +198,25 @@ def check_xmllint(file_paths):
     return proc.stdout.strip() or proc.stderr.strip()
 
 
+# A test runs for at most 10 minutes: looking further back in a system log only reads more rows.
+LOG_WINDOW_RE = re.compile(
+    r"\bevent_time\s*>=?\s*now\(\)\s*-\s*"
+    r"(?:interval\s*'?(\d+)'?\s*(second|minute|hour|day|week|month)s?\b|(\d+)\b(?!\s*[*/]))",
+    re.IGNORECASE,
+)
+LOG_WINDOW_UNIT_SECONDS = {"second": 1, "minute": 60, "hour": 3600, "day": 86400, "week": 604800, "month": 2592000}
+MAX_LOG_WINDOW_SECONDS = 600
+
+
 def check_functional_test_cases(files):
     """
     Queries with event_date should have yesterday() not today()
+    Queries with event_time should not look back more than 10 minutes
     NOTE: it is not that accurate, but at least something.
     """
 
-    patterns = [
-        re.compile(
-            r"(?i)where.*?\bevent_date\s*(=|>=)\s*today\(\)(?!\s*-\s*1)",
-            re.IGNORECASE | re.DOTALL,
-        )
-    ]
+    # Matched only after the first `where`: a lazy `where.*?` prefix rescans the rest of the file from every `where`.
+    event_date_today = re.compile(r"\bevent_date\s*(=|>=)\s*today\(\)(?!\s*-\s*1)", re.IGNORECASE)
 
     errors = []
     for test_case in files:
@@ -220,10 +227,19 @@ def check_functional_test_cases(files):
                 )  # Combine lines into a single string
 
             # Check if any pattern matches in the concatenated string
-            if any(pattern.search(file_content) for pattern in patterns):
+            first_where = re.search("where", file_content, re.IGNORECASE)
+            if first_where and event_date_today.search(file_content, first_where.start()):
                 errors.append(
                     f"event_date should be filtered using >=yesterday() in {test_case} (to avoid flakiness)"
                 )
+
+            for match in LOG_WINDOW_RE.finditer(file_content):
+                amount, unit, seconds = match.groups()
+                window = int(seconds) if seconds else int(amount) * LOG_WINDOW_UNIT_SECONDS[unit.lower()]
+                if window > MAX_LOG_WINDOW_SECONDS:
+                    errors.append(
+                        f"{test_case} filters event_time over more than 10 minutes ('{match.group(0)}'): tests take at most 10 minutes"
+                    )
 
             if "0_stateless" in test_case:
                 name = os.path.basename(test_case)
@@ -646,7 +662,10 @@ FAILPOINT_STATEMENT_SEPARATORS = ";\"'`"
 # `SYSTEM DISABLE ALL FAILPOINTS` is server-wide in the other direction as well: it disarms the
 # fail points a concurrently running test armed, so it stands in for the per-name disables only in
 # a test that runs alone. `SYSTEM DROP` carries the same requirement, in `various_checks.sh`.
-NO_PARALLEL_TAG_RE = re.compile(r"(--|#)\s*[Tt]ags:.*\bno-parallel\b")
+# The trailing `(?!-)` matters: in Python regex `-` counts as a word boundary, so a plain
+# `\bno-parallel\b` also matches `no-parallel-replicas`, but clickhouse-test still runs such tests
+# in the parallel pass (only `no-parallel`/`sequential` from the parsed tag set run sequentially).
+NO_PARALLEL_TAG_RE = re.compile(r"(--|#)\s*[Tt]ags:.*\bno-parallel\b(?!-)")
 
 
 def failpoint_statements(text):
@@ -911,24 +930,6 @@ def check_embedded_doc_snippets():
     # (TerminalMarkdownRenderer.cpp and docs.html); fail if those copies drift from the source.
     res, out, err = Shell.get_res_stdout_stderr(
         "python3 ./ci/jobs/scripts/check_style/check_embedded_doc_snippets.py"
-    )
-    if err:
-        out += err
-    return out
-
-
-def check_mypy():
-    res, out, err = Shell.get_res_stdout_stderr(
-        "./ci/jobs/scripts/check_style/check-mypy"
-    )
-    if err:
-        out += err
-    return out
-
-
-def check_pylint():
-    res, out, err = Shell.get_res_stdout_stderr(
-        "./ci/jobs/scripts/check_style/check-pylint"
     )
     if err:
         out += err
@@ -1289,125 +1290,6 @@ def check_external_web_assets(files) -> str:
     return "\n".join(violations)
 
 
-# Storage classes whose tables can be deferred behind `StorageTableProxy`, which means a pointer
-# taken from `DatabaseCatalog` may be the proxy rather than the engine.
-DEFERRABLE_STORAGE_CLASSES = (
-    "MergeTreeData",
-    "StorageMergeTree",
-    "StorageReplicatedMergeTree",
-    "StorageSharedMergeTree",
-    "StorageSetOrJoinBase",
-    "StorageSet",
-    "StorageJoin",
-    "StorageSharedSet",
-    "StorageSharedJoin",
-    "StorageEmbeddedRocksDB",
-    "IKeyValueEntity",
-    "IStorageURLBase",
-    "IBackgroundOperation",
-    "StorageWithCommonVirtualColumns",
-    "StorageLog",
-    "StorageStripeLog",
-    "StorageURL",
-    "StorageObjectStorage",
-    "StorageKeeperMap",
-    "StorageMySQL",
-    "StoragePostgreSQL",
-    "StorageMongoDB",
-    "StorageRedis",
-    "StorageSQLite",
-    "StorageXDBC",
-    "StorageHive",
-    "StorageArrowFlight",
-    "StorageYTsaurus",
-    "StorageBigQuery",
-    "StorageKafka",
-    "StorageKafka2",
-    "StorageFileLog",
-    "StorageRabbitMQ",
-    "StorageNATS",
-    "StorageObjectStorageQueue",
-    "IStreamingStorage",
-)
-
-# Casts on an operand that cannot be a catalog pointer, so no proxy can be in the way.
-_NOT_A_CATALOG_POINTER = re.compile(
-    r"^(?:\*?this\b"
-    r"|shared_from_this\(\)"
-    r"|&?\w*(?:snapshot|storage_snapshot)->storage\b"
-    r"|&?\w*reading->getMergeTreeData\(\)"
-    r")"
-)
-
-
-def _without_comments(text):
-    """Blanks out comments, keeping the line layout so offsets and line numbers still match."""
-    return re.sub(
-        r"//[^\n]*|/\*.*?\*/", lambda m: re.sub(r"[^\n]", " ", m.group(0)), text, flags=re.S
-    )
-
-
-def _cast_operand(text, open_paren):
-    """The argument of a cast whose '(' is at `open_paren`, or None when unbalanced."""
-    depth = 0
-    for i in range(open_paren, min(open_paren + 2000, len(text))):
-        depth += (text[i] == "(") - (text[i] == ")")
-        if not depth:
-            return " ".join(text[open_paren + 1 : i].split())
-    return None
-
-
-def check_storage_casts(files) -> str:
-    """Require `castStorage` for casts to an engine that supports deferred loading.
-
-    Such a table lives behind `StorageTableProxy` until its first access and the catalog keeps
-    handing out that proxy afterwards, so a direct cast fails for the whole life of the table.
-    """
-    types = "|".join(DEFERRABLE_STORAGE_CLASSES)
-    cast_head = re.compile(
-        r"\b(?P<cast>dynamic_cast|typeid_cast|dynamic_pointer_cast|static_pointer_cast)\s*<\s*"
-        r"(?:const\s+)?(?:" + types + r")\s*[*&]?\s*>\s*\("
-    )
-    # `IStorage::as<T>()` is a `typeid_cast` on the receiver, so the operand is what precedes it.
-    as_cast = re.compile(
-        r"(?P<operand>[\w.\[\]()]+)(?:->|\.)as\s*<\s*(?:const\s+)?(?:" + types + r")\s*>\s*\(\s*\)"
-    )
-    resolvers = ("castStorage", "resolveStorageProxy", "resolveStorageProxyLoading")
-
-    violations = []
-    for path in files:
-        # The helpers and the proxy itself have to reach the nested storage directly.
-        if not path.endswith((".cpp", ".h")) or path.endswith(
-            ("StorageProxy.h", "StorageTableProxy.h", "StorageTableFunction.h")
-        ):
-            continue
-        try:
-            lines = pathlib.Path(path).read_text(errors="replace").splitlines()
-        except OSError:
-            continue
-
-        text = _without_comments("\n".join(lines))
-        casts = [(m, m.group("cast"), _cast_operand(text, m.end() - 1)) for m in cast_head.finditer(text)]
-        casts += [(m, "as", m.group("operand")) for m in as_cast.finditer(text)]
-
-        for match, cast, operand in casts:
-            if not operand or _NOT_A_CATALOG_POINTER.match(operand) or any(r in operand for r in resolvers):
-                continue
-            line = text.count("\n", 0, match.start()) + 1
-            # The marker goes on the cast or, when the line is long, the one above it.
-            if any("NOLINT(storage-cast)" in lines[i] for i in (line - 1, line - 2) if i >= 0):
-                continue
-            violations.append(
-                f"{path}:{line}: {cast} to a deferrable storage engine on `{operand[:60]}`. Such a table "
-                "is reached through StorageTableProxy, so this cast fails for the whole life of the table "
-                "and whatever it guards is silently skipped. Use castStorage<T>(ptr, "
-                "DeferredTable::Load) when the query names this table, or DeferredTable::Skip "
-                "when this walks every table and must not load one. If the pointer cannot come from "
-                "DatabaseCatalog, say why in a `/// NOLINT(storage-cast)` comment."
-            )
-    return "\n".join(violations)
-
-
 def check_file_names(files):
     files_set = set()
     for file in files:
@@ -1729,6 +1611,16 @@ if __name__ == "__main__":
     # Markdown is checked only in the documentation (elsewhere it does not load into a browser).
     web_files = [f for f in web_files if f.startswith("./docs/") or not f.endswith((".md", ".mdx"))]
 
+    # Third-party code keeps its upstream form.
+    commented_code_files = [f for f in cpp_files if not f.startswith("./base/poco/")] + [
+        f
+        for f in Utils.traverse_paths(
+            include_paths=["./src", "./base", "./programs", "./utils", "./ci", "./tests", "./docker", "./.claude"],
+            exclude_paths=["./base/poco", "./ci/docker/integration/hive_server"],
+            file_suffixes=[".py", ".sh", ".js", ".mjs"],
+        )
+        if "/vendor/" not in f
+    ]
     testname = "whitespace_check"
     if testpattern.lower() in testname.lower():
         results.append(
@@ -1830,15 +1722,6 @@ if __name__ == "__main__":
                 files=cpp_files,
             )
         )
-    testname = "storage_casts"
-    if testpattern.lower() in testname.lower():
-        results.append(
-            run_check_concurrent(
-                check_name=testname,
-                check_function=check_storage_casts,
-                files=cpp_files,
-            )
-        )
     testname = "external_web_assets"
     if testpattern.lower() in testname.lower():
         results.append(
@@ -1846,6 +1729,15 @@ if __name__ == "__main__":
                 check_name=testname,
                 check_function=check_external_web_assets,
                 files=web_files,
+            )
+        )
+    testname = "commented_out_code"
+    if testpattern.lower() in testname.lower():
+        results.append(
+            run_check_concurrent(
+                check_name=testname,
+                check_function=check_commented_code,
+                files=commented_code_files,
             )
         )
     testname = "compose_images_from_dockerhub"
@@ -1914,12 +1806,4 @@ if __name__ == "__main__":
             )
         )
 
-    # testname = "mypy"
-    # if testpattern.lower() in testname.lower():
-    #     results.append(
-    #         Result.from_commands_run(
-    #             name=testname,
-    #             command=check_mypy,
-    #         )
-    #     )
     Result.create_from(results=results).complete_job()

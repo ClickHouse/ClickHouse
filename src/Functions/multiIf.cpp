@@ -2,6 +2,8 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionIfBase.h>
 #include <Functions/IFunctionAdaptors.h>
+#include <Functions/LowCardinalityOfKnownValues.h>
+#include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnsNumber.h>
@@ -14,6 +16,7 @@
 #include <Columns/IColumn.h>
 #include <Common/VectorWithMemoryTracking.h>
 
+#include <array>
 #include <limits>
 #include <Interpreters/Context.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -92,8 +95,8 @@ public:
         , optimize_if_transform_const_strings_to_lowcardinality(optimize_if_transform_const_strings_to_lowcardinality_)
     {}
 
-    String getName() const override { return name; }
-    bool isVariadic() const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] bool isVariadic() const override { return true; }
     bool isShortCircuit(ShortCircuitSettings & settings, size_t number_of_arguments) const override
     {
         settings.arguments_with_disabled_lazy_execution.insert(0);
@@ -101,14 +104,14 @@ public:
         settings.force_enable_lazy_execution = false;
         return true;
     }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    size_t getNumberOfArguments() const override { return 0; }
-    bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
-    bool useDefaultImplementationForNulls() const override { return false; }
-    bool useDefaultImplementationForNothing() const override { return false; }
-    bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
+    [[nodiscard]] bool useDefaultImplementationForLowCardinalityColumns() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNulls() const override { return false; }
+    [[nodiscard]] bool useDefaultImplementationForNothing() const override { return false; }
+    [[nodiscard]] bool canBeExecutedOnLowCardinalityDictionary() const override { return false; }
 
-    ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t number_of_arguments) const override
+    [[nodiscard]] ColumnNumbers getArgumentsThatDontImplyNullableReturnType(size_t number_of_arguments) const override
     {
         ColumnNumbers args;
         for (size_t i = 0; i + 1 < number_of_arguments; i += 2)
@@ -116,7 +119,7 @@ public:
         return args;
     }
 
-    String getSignatureString() const override
+    [[nodiscard]] String getSignatureString() const override
     {
         /// Arguments: cond1, then1, cond2, then2, ..., else. The existing matcher engine
         /// walks back through the args before `...` and groups them by index coherence:
@@ -131,7 +134,7 @@ public:
     }
 
     /// Same as the `ColumnsWithTypeAndName` overload, without information about constant arguments.
-    DataTypePtr getReturnTypeImpl(const DataTypes & args) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & args) const override
     {
         ColumnsWithTypeAndName columns;
         columns.reserve(args.size());
@@ -144,7 +147,7 @@ public:
     /// type-function always uses the strict mode), so when that setting is enabled, compute the common
     /// type explicitly, mirroring the legacy implementation. It also cannot express the `LowCardinality`
     /// result for constant string branches, which depends on the constness of the arguments.
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & args) const override
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & args) const override
     {
         /// Arguments are the following: cond1, then1, cond2, then2, ... condN, thenN, else.
         auto for_conditions = [&args](auto && f)
@@ -327,7 +330,7 @@ public:
         {
             DataTypePtr low_cardinality_type;
             if (string_branches_count == num_branches)
-                low_cardinality_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
+                low_cardinality_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>());
             /// A mix of (possibly nullable) string branches and only-NULL branches.
             /// Require at least one constant branch whose value is a non-NULL string: a mix of only-NULL
             /// branches without any string (e.g. `CASE WHEN ... THEN NULL ... END`) must keep its
@@ -337,7 +340,7 @@ public:
             else if (
                 non_null_string_value_branches_count > 0
                 && (only_null_branches_count + string_branches_count + nullable_string_branches_count) == num_branches)
-                low_cardinality_type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeNullable>(std::make_shared<DataTypeString>()));
+                low_cardinality_type = make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeNullable>(make_intrusive<DataTypeString>()));
 
             if (low_cardinality_type && !are_all_branches_identical_constants())
                 return low_cardinality_type;
@@ -362,7 +365,7 @@ public:
         bool source_is_constant = false;
     };
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & args, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         ColumnsWithTypeAndName arguments = args;
         executeShortCircuitArguments(arguments);
@@ -377,6 +380,7 @@ public:
         converted_columns_holder.reserve(instructions.capacity());
 
         const DataTypePtr & return_type = result_type;
+        CastColumnToType cast_to_return_type(return_type);
 
         for (size_t i = 0; i < arguments.size(); i += 2)
         {
@@ -442,7 +446,7 @@ public:
             else
             {
                 /// Cast all columns to result type.
-                converted_columns_holder.emplace_back(castColumn(source_col, return_type));
+                converted_columns_holder.emplace_back(cast_to_return_type(source_col));
                 instruction.source = converted_columns_holder.back();
             }
 
@@ -471,6 +475,9 @@ public:
         /// It will break code that creates some data structures based on the input header column types.
         if (input_rows_count == 0)
             return result_type->createColumn();
+
+        if (auto res = executeConstBranchesToLowCardinality(instructions, result_type, input_rows_count))
+            return res;
 
         const WhichDataType which(removeNullable(result_type));
         bool execute_multiif_columnar = allow_execute_multiif_columnar && instructions.size() <= std::numeric_limits<UInt8>::max()
@@ -518,12 +525,15 @@ public:
     M(Float64, Float64, INDEX) \
     M(UInt128, UInt128, INDEX) \
     M(UInt256, UInt256, INDEX) \
+    M(UInt512, UInt512, INDEX) \
     M(Int128, Int128, INDEX) \
     M(Int256, Int256, INDEX) \
+    M(Int512, Int512, INDEX) \
     M(Decimal32, Decimal32, INDEX) \
     M(Decimal64, Decimal64, INDEX) \
     M(Decimal128, Decimal128, INDEX) \
     M(Decimal256, Decimal256, INDEX) \
+    M(Decimal512, Decimal512, INDEX) \
     M(Date, UInt16, INDEX) \
     M(Date32, Int32, INDEX) \
     M(DateTime, UInt32, INDEX) \
@@ -542,6 +552,57 @@ public:
 
 private:
 
+    /// The `LowCardinality` result for constant branches (see `optimize_if_transform_const_strings_to_lowcardinality`):
+    /// the dictionary holds the branches, and the index of each row is the one of the first branch whose condition holds.
+    /// Building the indexes directly is much cheaper than inserting every row into a new dictionary.
+    static ColumnPtr executeConstBranchesToLowCardinality(
+        const VectorWithMemoryTracking<Instruction> & instructions, const DataTypePtr & result_type, size_t rows)
+    {
+        const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(result_type.get());
+        /// The branch numbers are computed as UInt8, and the dictionary also holds the default value and NULL.
+        if (!low_cardinality_type || instructions.size() > std::numeric_limits<UInt8>::max() - 2)
+            return nullptr;
+
+        for (const auto & instruction : instructions)
+            if (!instruction.source_is_constant)
+                return nullptr;
+
+        /// First, the number of the branch of every row. `calculateInserts` leaves `instructions.size()` in the rows
+        /// where no condition holds, which cannot happen, as the last instruction is the `else` branch.
+        auto indexes = ColumnUInt8::create(rows, static_cast<UInt8>(instructions.size()));
+        auto & indexes_data = indexes->getData();
+        calculateInserts(instructions, rows, indexes_data);
+
+        std::array<UInt8, std::numeric_limits<UInt8>::max() + 1> branch_is_taken{};
+        for (const auto index : indexes_data)
+            branch_is_taken[index] = 1;
+
+        /// The dictionary holds only the branches that some row takes (see `LowCardinalityOfKnownValues`).
+        const auto & dictionary_type = low_cardinality_type->getDictionaryType();
+        auto values = dictionary_type->createColumn();
+        for (size_t i = 0; i < instructions.size(); ++i)
+        {
+            if (!branch_is_taken[i])
+                continue;
+            const auto & value = assert_cast<const ColumnConst &>(*instructions[i].source).getDataColumn();
+            values->insertFrom(*value.convertToFullColumnIfLowCardinality(), 0);
+        }
+        LowCardinalityOfKnownValues known_values(*low_cardinality_type, *values);
+
+        /// The rows where no condition holds get the default value.
+        std::array<UInt8, std::numeric_limits<UInt8>::max() + 1> dictionary_index_of_branch{};
+        dictionary_index_of_branch.fill(static_cast<UInt8>(known_values.dictionary->getDefaultValueIndex()));
+        size_t num_taken = 0;
+        for (size_t i = 0; i < instructions.size(); ++i)
+            if (branch_is_taken[i])
+                dictionary_index_of_branch[i] = static_cast<UInt8>(known_values.positions[num_taken++]);
+
+        for (auto & index : indexes_data)
+            index = dictionary_index_of_branch[index];
+
+        return ColumnLowCardinality::create(MutableColumnPtr(std::move(known_values.dictionary)), MutableColumnPtr(std::move(indexes)), /*is_shared=*/false);
+    }
+
     static void executeInstructions(VectorWithMemoryTracking<Instruction> & instructions, size_t rows, const MutableColumnPtr & res)
     {
         for (size_t i = 0; i < rows; ++i)
@@ -558,7 +619,7 @@ private:
                 {
                     const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
                     const ColumnUInt8 & condition_nested = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn());
-                    const NullMap & condition_null_map = condition_nullable.getNullMapData();
+                    const UInt8 * condition_null_map = condition_nullable.getNullMapRawDataOrZeros();
 
                     insert = !condition_null_map[i] && condition_nested.getData()[i];
                 }
@@ -605,14 +666,15 @@ private:
                 const ColumnNullable & condition_nullable = assert_cast<const ColumnNullable &>(*instruction.condition);
                 const ColumnUInt8 & condition_nested = assert_cast<const ColumnUInt8 &>(condition_nullable.getNestedColumn());
                 const auto & condition_nested_data = condition_nested.getData();
-                const NullMap & condition_null_map = condition_nullable.getNullMapData();
+                const UInt8 * condition_null_map = condition_nullable.getNullMapRawDataOrZeros();
 
                 for (size_t row_i = 0; row_i < rows; ++row_i)
                 {
                     /// Equivalent to below code. But it is able to utilize SIMD instructions.
                     /// if (!condition_null_map[row_i] && condition_nested_data[row_i])
                     ///     inserts[row_i] = i;
-                    inserts[row_i] += (~condition_null_map[row_i] & (!!condition_nested_data[row_i])) * (i - inserts[row_i]);
+                    /// The check of the NULL map is logical, not bitwise: a NULL map can hold any non-zero byte for NULL.
+                    inserts[row_i] += (static_cast<UInt8>(!condition_null_map[row_i]) & static_cast<UInt8>(!!condition_nested_data[row_i])) * (i - inserts[row_i]);
                 }
             }
         }
@@ -648,7 +710,9 @@ private:
             const ColumnNullable * nullable_col = checkAndGetColumn<ColumnNullable>(non_const_col);
             data_cols[i] = nullable_col ? assert_cast<const ColumnVectorOrDecimal<T> &>(nullable_col->getNestedColumn()).getData().data()
                                         : assert_cast<const ColumnVectorOrDecimal<T> &>(*non_const_col).getData().data();
-            null_map_cols[i] = nullable_col ? assert_cast<const ColumnUInt8 &>(nullable_col->getNullMapColumn()).getData().data() : nullptr;
+            /// Empty if the source has no NULLs.
+            std::optional<NullMapView> source_null_map = nullable_col ? nullable_col->tryGetNullMapData() : std::nullopt;
+            null_map_cols[i] = source_null_map ? source_null_map->data() : nullptr;
         }
 
         std::unique_ptr<PaddedPODArray<UInt8>> shared_null_map;
@@ -773,7 +837,7 @@ private:
 REGISTER_FUNCTION(MultiIf)
 {
     FunctionDocumentation::Description description = R"(
-Allows writing the [`CASE`](/reference/operators#conditional-expression) operator more compactly in the query.
+Allows writing the [`CASE`](/reference/operators/index#conditional-expression) operator more compactly in the query.
 Evaluates each condition in order. For the first condition that is true (non-zero and not `NULL`), returns the corresponding branch value.
 If none of the conditions are true, returns the `else` value.
 
