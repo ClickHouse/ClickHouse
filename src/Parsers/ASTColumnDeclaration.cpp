@@ -91,26 +91,43 @@ void ASTColumnDeclaration::resetChild(IndexSlot slot)
 namespace
 {
 /// The `COLUMN_UUID` literal of a column declaration, if any. The UUID is a distinct `Field` type that no
-/// other child of a column declaration can produce, so the child does not need an index slot.
-std::optional<size_t> findUUIDLiteralIndex(const ASTs & children)
+/// other child of a column declaration can produce, so the child does not need an index slot. A UUID literal
+/// can still appear as the value of a typed slot (e.g. `DEFAULT` in `clickhouse_json`), so only a child that
+/// is not referenced by any slot can be the `COLUMN_UUID` clause.
+std::optional<size_t> findUUIDLiteralIndex(const ASTs & children, UInt32 packed_indices)
 {
+    auto is_slot_child = [&](size_t index)
+    {
+        for (unsigned shift = 0; shift < 32; shift += 4)
+        {
+            const UInt8 slot_index = (packed_indices >> shift) & 0xF;
+            if (slot_index != 0xF && slot_index == index)
+                return true;
+        }
+        return false;
+    };
+
     for (size_t i = 0; i < children.size(); ++i)
+    {
+        if (is_slot_child(i))
+            continue;
         if (const auto * literal = children[i]->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::UUID)
             return i;
+    }
     return std::nullopt;
 }
 }
 
 UUID ASTColumnDeclaration::getUUID() const
 {
-    if (auto index = findUUIDLiteralIndex(children))
+    if (auto index = findUUIDLiteralIndex(children, packed_indices))
         return children[*index]->as<ASTLiteral &>().value.safeGet<UUID>();
     return UUIDHelpers::Nil;
 }
 
 bool ASTColumnDeclaration::hasUUID() const
 {
-    return findUUIDLiteralIndex(children).has_value();
+    return findUUIDLiteralIndex(children, packed_indices).has_value();
 }
 
 void ASTColumnDeclaration::setUUID(UUID uuid)
@@ -126,7 +143,7 @@ void ASTColumnDeclaration::setUUID(UUID uuid)
 
 void ASTColumnDeclaration::setUUIDClause(UUID uuid)
 {
-    if (auto index = findUUIDLiteralIndex(children))
+    if (auto index = findUUIDLiteralIndex(children, packed_indices))
     {
         children[*index]->as<ASTLiteral &>().value = Field(uuid);
         return;
@@ -139,7 +156,7 @@ void ASTColumnDeclaration::setUUIDClause(UUID uuid)
 
 void ASTColumnDeclaration::resetUUID()
 {
-    const auto index = findUUIDLiteralIndex(children);
+    const auto index = findUUIDLiteralIndex(children, packed_indices);
     if (!index)
         return;
 
@@ -408,7 +425,7 @@ void ASTColumnDeclaration::forEachPointerToChild(std::function<void(IAST **, boo
     callIfSet(TTL);
     callIfSet(COLLATION);
     callIfSet(SETTINGS);
-    if (auto index = findUUIDLiteralIndex(children))
+    if (auto index = findUUIDLiteralIndex(children, packed_indices))
         f(nullptr, &children[*index]);
 }
 }
