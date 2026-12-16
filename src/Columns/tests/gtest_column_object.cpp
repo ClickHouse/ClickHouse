@@ -455,7 +455,7 @@ TEST(ColumnObject, InsertFromMappingAfterRollback)
         ASSERT_EQ(destination_const.getDynamicPaths().size(), 1);
         ASSERT_EQ(destination_const.getDynamicPaths().at("a")->size(), 2);
         ASSERT_EQ(destination_const.getTypedPaths().at("typed")->size(), 2);
-        ASSERT_EQ(destination_const.getSharedDataColumn().size(), 2);
+        ASSERT_EQ(destination_const.getSharedDataPtr()->size(), 2);
         ASSERT_EQ(destination[0], (Object{{"typed", Field{7u}}, {"a", Field{42u}}}));
         ASSERT_EQ(destination[1], destination[0]);
     }
@@ -490,7 +490,7 @@ TEST(ColumnObject, InsertFromMappingAfterSourceAddsPath)
         ASSERT_EQ(destination_const.getDynamicPaths().size(), 2);
         ASSERT_EQ(destination_const.getDynamicPaths().at("a")->size(), 3);
         ASSERT_EQ(destination_const.getDynamicPaths().at("b")->size(), 3);
-        ASSERT_EQ(destination_const.getSharedDataColumn().size(), 3);
+        ASSERT_EQ(destination_const.getSharedDataPtr()->size(), 3);
         ASSERT_EQ(destination[0], (Object{{"a", Field{42u}}}));
         ASSERT_EQ(destination[1], (Object{{"a", Field{43u}}, {"b", Field{44u}}}));
         ASSERT_EQ(destination[2], destination[0]);

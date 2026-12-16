@@ -71,8 +71,8 @@ struct ColumnsAtPositions
     const Columns & columns;
     const VectorWithMemoryTracking<size_t> & positions;
 
-    size_t size() const { return positions.size(); }
-    bool empty() const { return positions.empty(); }
+    [[nodiscard]] size_t size() const { return positions.size(); }
+    [[nodiscard]] bool empty() const { return positions.empty(); }
     const auto & operator[](size_t i) const { return columns[positions[i]]; }
 };
 

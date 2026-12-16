@@ -408,7 +408,7 @@ private:
         /// Positions of our dynamic paths the source doesn't have.
         VectorWithMemoryTracking<size_t> dynamic_paths_missing_in_src;
 
-        bool sameDynamicPaths() const { return src_dynamic_paths_for_shared_data.empty() && dynamic_paths_missing_in_src.empty(); }
+        [[nodiscard]] bool sameDynamicPaths() const { return src_dynamic_paths_for_shared_data.empty() && dynamic_paths_missing_in_src.empty(); }
         bool operator==(const InsertFromMapping &) const = default;
     };
 
