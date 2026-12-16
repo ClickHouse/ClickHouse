@@ -1028,7 +1028,7 @@ template <FLOAT T>
 class ALPRDCodecEncoder
 {
 public:
-    ALPRDCodecEncoder() { } /// NOLINT(modernize-use-equals-default,hicpp-use-equals-default)
+    ALPRDCodecEncoder() { block.exceptions_count = 0; }
 
     UInt32 encode(const char * source, UInt32 float_count, char * dest)
     {
