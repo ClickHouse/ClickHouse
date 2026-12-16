@@ -163,8 +163,8 @@ public:
             return {};
 
         Strings names;
-        for (const auto & file_info : it->second.files | boost::adaptors::map_values)
-            for (const auto & object_name : file_info.objects | boost::adaptors::map_keys)
+        for (const auto & [path, file_info] : it->second.files)
+            for (const auto & [object_name, key_in_config] : file_info.objects)
                 names.push_back(object_name);
         return names;
     }
@@ -1588,9 +1588,11 @@ scope_guard ExternalLoader::addConfigRepository(std::unique_ptr<IExternalLoaderC
 
     return [this, ptr, name]()
     {
-        if (loading_dispatcher->removeObjects(
-                [&](const LoadablesConfigReader::ObjectConfigsPtr & applied_configs) { return config_files_reader->getObjectNamesToRemove(ptr, applied_configs); },
-                [&] { config_files_reader->removeConfigRepository(ptr); }))
+        auto get_names = [&](const LoadablesConfigReader::ObjectConfigsPtr & applied_configs)
+        {
+            return config_files_reader->getObjectNamesToRemove(ptr, applied_configs);
+        };
+        if (loading_dispatcher->removeObjects(get_names, [&] { config_files_reader->removeConfigRepository(ptr); }))
             return;
 
         loading_dispatcher->setConfiguration([&]
