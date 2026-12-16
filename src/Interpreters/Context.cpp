@@ -10470,7 +10470,7 @@ StatelessWorkersProviderPtr Context::getStatelessWorkersProvider() const
     {
         auto provider = query_context_ptr->getStatelessWorkersProvider(
             query_context_ptr->getSettingsRef()[Setting::distributed_plan_worker_cluster]);
-        String log_name = StatelessWorkersProviderRegistry::getClusterLogName(getConfigRef(), provider->getClusterName());
+        String log_name = StatelessWorkersProviderRegistry::getClusterLogName(getConfigRefSlow(), provider->getClusterName());
         /// Taken one time, so that the planning and the allocation of the query see the same workers.
         if (auto query_snapshot = provider->tryGetQuerySnapshot())
             provider = std::move(query_snapshot);

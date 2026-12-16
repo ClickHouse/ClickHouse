@@ -544,7 +544,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameIsTheConfiguredAliasElseTheName)
         </clusters>
     </stateless_worker_client>
 )");
-    const auto & config = getContext().context->getConfigRef();
+    const auto & config = getContext().context->getConfigRefSlow();
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "a"), "b");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "b"), "b");
     EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(config, "c"), "C");
@@ -561,7 +561,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
         <host>default-host</host>
     </stateless_worker_client>
 )");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "S");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRefSlow(), ""), "S");
 
     applyStatelessWorkerConfig(R"(
     <stateless_worker_client>
@@ -570,7 +570,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
         <host>default-host</host>
     </stateless_worker_client>
 )");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "main");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRefSlow(), ""), "main");
 
     applyStatelessWorkerConfig(R"(
     <stateless_worker_client>
@@ -578,7 +578,7 @@ TEST(StatelessWorkersProviderRegistry, LogNameOfDefaultCluster)
         <host>default-host</host>
     </stateless_worker_client>
 )");
-    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRef(), ""), "");
+    EXPECT_EQ(StatelessWorkersProviderRegistry::getClusterLogName(getContext().context->getConfigRefSlow(), ""), "");
 }
 
 /// An alias configured on two clusters selects the first of them, and fails neither another selection nor a reload.
@@ -732,7 +732,7 @@ TEST(Context, StatelessWorkerClusterForQueryLogIsFixedWhenTheQuerySelectsTheClus
         </clusters>
     </stateless_worker_client>
 )");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
 
     auto query_ctx = Context::createCopy(getContext().context);
     query_ctx->setSetting("distributed_plan_worker_cluster", String("M"));
@@ -752,7 +752,7 @@ TEST(Context, StatelessWorkerClusterForQueryLogIsFixedWhenTheQuerySelectsTheClus
         </clusters>
     </stateless_worker_client>
 )");
-    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRef());
+    getContext().context->reloadStatelessWorkersConfig(getContext().context->getConfigRefSlow());
     EXPECT_EQ(query_ctx->getStatelessWorkerClusterForQueryLog(), "M");
 
     auto fresh_ctx = Context::createCopy(getContext().context);
