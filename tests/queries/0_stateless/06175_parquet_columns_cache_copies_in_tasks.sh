@@ -13,6 +13,9 @@
 # The tasks make the copies ahead of the delivery, as many as the memory of the reader allows. The memory of a
 # copy is counted by the size of the rows in the cached chunk, because the metadata of the file can tell far
 # too little, see the second part.
+#
+# A chunk is cached only if the shard of the cache has room for two chunks like it, see
+# `ColumnsCache::hasRoomForEntry`: with the 100 MB cache of the tests, a chunk must stay under 25 MB.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -21,11 +24,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 FILE="${CLICKHOUSE_TEST_UNIQUE_NAME}.parquet"
 FILE_PATH="${USER_FILES_PATH}/${FILE}"
 
-# The rows are wide, so `input_format_parquet_prefer_block_bytes` asks for about a thousand of them,
-# and the whole file of 50000 rows is a single chunk of the cache.
+# The rows are wide, so `input_format_parquet_prefer_block_bytes` asks for about three thousand of them,
+# and the whole file of 50000 rows is a single chunk of the cache (16 MB of the arrays).
 $CLICKHOUSE_CLIENT -q "
     INSERT INTO FUNCTION file('${FILE}', Parquet)
-    SELECT number AS id, arrayMap(x -> number * 100 + x, range(100)) AS a, toString(number) AS s FROM numbers(50000)
+    SELECT number AS id, arrayMap(x -> number * 100 + x, range(40)) AS a, toString(number) AS s FROM numbers(50000)
     SETTINGS output_format_parquet_row_group_size = 1000000, engine_file_truncate_on_insert = 1"
 # Only a file that has not been modified for a few seconds is cached.
 touch -d '1 minute ago' "${FILE_PATH}"
@@ -54,7 +57,7 @@ $CLICKHOUSE_CLIENT -q "
     FROM system.query_log
     WHERE log_comment = '${CLICKHOUSE_TEST_UNIQUE_NAME}_second' AND type = 'QueryFinish' AND current_database = currentDatabase()"
 
-# 65536 dictionary-encoded strings of 512 bytes (32 MiB decoded) in one row group, without `size_statistics`:
+# 65536 dictionary-encoded strings of 256 bytes (16 MiB decoded) in one row group, without `size_statistics`:
 # written by PyArrow, and then `size_statistics` were removed from the footer, because the current versions of
 # PyArrow always write them. The length of such strings is guessed as 20 bytes until the dictionary is read, and
 # the dictionary of a column served from the cache is not read. The consumer is slow, so the copies wait for
