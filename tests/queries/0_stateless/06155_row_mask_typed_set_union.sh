@@ -199,7 +199,7 @@ CREATE TABLE t_named_same_0 AS t_named_cnt1_0;
 CREATE TABLE t_named_same_1 AS t_named_cnt1_1;
 CREATE TABLE t_named_lit_0 AS t_named_cnt1_0;
 CREATE TABLE t_named_lit_1 AS t_named_cnt1_1;
-CREATE TABLE t_named_lit_same_1 AS t_named_cnt1_1;
+CREATE TABLE t_named_lit_same_1 AS t_named_cnt0_1;
 
 INSERT INTO t_named_cnt1_0
 SELECT id, a, b, sumState(toUInt64(1))
@@ -282,6 +282,7 @@ SELECT 'named_tuple_parity',
     (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_same_1 WHERE a < 100 ORDER BY a, b)) = [(1, 2), (10, 20)],
     (SELECT count() FROM t_named_same_0) = (SELECT count() FROM t_named_same_1),
     (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_lit_1 ORDER BY a, b)) = [(2, 1), (20, 10)],
+    (SELECT groupArray((a, b)) FROM (SELECT a, b FROM t_named_lit_same_1 ORDER BY a, b)) = [(2, 1), (20, 10)],
     (SELECT groupArray((a, b, _row_exists)) FROM (SELECT a, b, _row_exists FROM t_named_lit_0 ORDER BY a, b SETTINGS apply_deleted_mask = 0))
     = (SELECT groupArray((a, b, _row_exists)) FROM (SELECT a, b, _row_exists FROM t_named_lit_1 ORDER BY a, b SETTINGS apply_deleted_mask = 0));
 
