@@ -6,6 +6,7 @@
 #include <Common/SharedMutex.h>
 #include <Common/PODArray_fwd.h>
 #include <Common/VectorWithMemoryTracking.h>
+#include <Core/TimeSeries/TimeSeriesTagNamesAndValues.h>
 #include <Core/Types.h>
 #include <city.h>
 
@@ -51,8 +52,8 @@ public:
     ~ContextTimeSeriesTagsCollector();
 
     /// A sorted list of tags with their values.
-    using TagNamesAndValues = VectorWithMemoryTracking<std::pair<String, String>>;
-    using TagNamesAndValuesPtr = std::shared_ptr<const TagNamesAndValues>;
+    using TagNamesAndValues = TimeSeriesTagNamesAndValues;
+    using TagNamesAndValuesPtr = TimeSeriesTagNamesAndValuesPtr;
 
     static String toString(const TagNamesAndValues & tags);
     static String toString(const TagNamesAndValuesPtr & tags);
@@ -77,9 +78,8 @@ public:
     TagNamesAndValuesPtr getTagsByGroup(Group group) const;
     VectorWithMemoryTracking<TagNamesAndValuesPtr> getTagsByGroup(const VectorWithMemoryTracking<Group> & groups_) const;
 
-    /// Returns a sampling key for a specified group. The sampling key is a stable UInt64 hash
-    /// derived from the tags of a specified group. It's intended as a deterministic sort key
-    /// for sampling operations like `limitk` and `limit_ratio`.
+    /// Returns a sampling key for a specified group: the result of `getTimeSeriesTagsSamplingKey`
+    /// for the tags of the group.
     UInt64 getSamplingKeyByGroup(Group group) const;
     void getSamplingKeyByGroup(const VectorWithMemoryTracking<Group> & groups_, PaddedPODArray<UInt64> & res) const;
 
