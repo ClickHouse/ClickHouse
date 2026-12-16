@@ -375,6 +375,13 @@ ASTPtr cloneWithExpandedUserDefinedFunctions(const ASTPtr & definition_ast, Cont
 
 }
 
+bool skipIndexTypeSupportsWhere(const String & index_type)
+{
+    /// Text and vector similarity indexes address rows by their position in the index granule.
+    static const std::unordered_set<String> types_with_where = {"minmax", "set", "bloom_filter", "tokenbf_v1", "ngrambf_v1", "sparse_grams"};
+    return types_with_where.contains(index_type);
+}
+
 IndexDescription IndexDescription::getIndexFromAST(
     const ASTPtr & definition_ast,
     const ColumnsDescription & columns,
@@ -439,9 +446,7 @@ IndexDescription IndexDescription::getIndexFromAST(
 
     if (auto where = index_definition->getWhere())
     {
-        /// Text and vector similarity indexes address rows by their position in the index granule.
-        static const std::unordered_set<String> types_with_where = {"minmax", "set", "bloom_filter", "tokenbf_v1", "ngrambf_v1", "sparse_grams"};
-        if (!types_with_where.contains(result.type))
+        if (!skipIndexTypeSupportsWhere(result.type))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Skip index of type '{}' does not support WHERE", result.type);
 
         checkExpressionDoesntContainSubqueries(*where);
@@ -748,9 +753,9 @@ IndexDescription createImplicitMinMaxIndexDescription(
     const String & column_name, const ColumnsDescription & columns, bool escape_index_filenames, ContextPtr context)
 {
     auto index_ast = createImplicitMinMaxIndexAST(column_name);
-    /// Built by the server itself over a single plain column, so there is nothing to validate.
+    /// Over an ALIAS the expression is expanded, so check it like a fresh definition: an expression with IN a table is not indexed.
     return IndexDescription::getIndexFromAST(
-        index_ast, columns, /* is_implicitly_created */ true, escape_index_filenames, context, /* validate_expressions = */ false);
+        index_ast, columns, /* is_implicitly_created */ true, escape_index_filenames, context, /* validate_expressions = */ true);
 }
 
 }

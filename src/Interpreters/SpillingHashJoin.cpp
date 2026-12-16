@@ -159,6 +159,8 @@ std::shared_ptr<IJoin> SpillingHashJoin::cloneForShard(
 
     if (keep_left_block_order)
         shard_join->keepLeftPipelineInOrder();
+    else if (!hash_join->preservesLeftBlockOrder())
+        shard_join->allowLeftRowsReordering();
 
     return shard_join;
 }
@@ -173,9 +175,9 @@ size_t SpillingHashJoin::getMaxBuildThreads() const
     return hash_join->getMaxBuildThreads();
 }
 
-bool SpillingHashJoin::resizeProbeSideToMaxStreams() const
+size_t SpillingHashJoin::getProbeStreamsCutoff() const
 {
-    return hash_join->resizeProbeSideToMaxStreams();
+    return hash_join->getProbeStreamsCutoff();
 }
 
 std::string SpillingHashJoin::getAlgorithm() const
@@ -582,9 +584,17 @@ void SpillingHashJoin::keepLeftPipelineInOrder()
     keep_left_block_order = true;
 }
 
+void SpillingHashJoin::allowLeftRowsReordering()
+{
+    hash_join->allowLeftRowsReordering();
+}
+
 void SpillingHashJoin::onProbePhaseFinish(std::optional<size_t> matched_right_rows)
 {
     chosen_join->onProbePhaseFinish(matched_right_rows);
+    /// The join that took over counts no matches of the original `hash_join`.
+    if (chosen_join != hash_join)
+        hash_join->onProbePhaseFinish(std::nullopt);
 }
 
 bool SpillingHashJoin::hasPostBuildPhase() const
@@ -623,6 +633,8 @@ JoinResultPtr SpillingHashJoin::joinBlock(Block block)
     if (state.load(std::memory_order_acquire) == State::COLLECTING)
         return hash_join->joinBlock(std::move(block));
 
+    if (chosen_join != hash_join)
+        hash_join->countProbeBlock(block.rows());
     return chosen_join->joinBlock(std::move(block));
 }
 

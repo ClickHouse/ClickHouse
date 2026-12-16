@@ -28,6 +28,7 @@
 #include <IO/ReadBufferFromEmptyFile.h>
 #include <IO/ReadBufferFromFile.h>
 #include <IO/WriteBufferFromFile.h>
+#include <IO/copyData.h>
 
 #include <Interpreters/FileCache/FileCache.h>
 #include <Interpreters/FileCache/WriteBufferToFileSegment.h>
@@ -72,6 +73,7 @@ namespace ErrorCodes
     extern const int INVALID_STATE;
     extern const int LOGICAL_ERROR;
     extern const int NOT_ENOUGH_SPACE;
+    extern const int NOT_IMPLEMENTED;
     extern const int TOO_MANY_ROWS_OR_BYTES;
 }
 
@@ -707,6 +709,19 @@ TemporaryFileProvider createTemporaryFileProvider(DistributedCacheTag)
 }
 #endif
 
+TemporaryFileProvider createTemporaryFileProvider(NoTemporaryFiles no_files)
+{
+    return [reason = std::move(no_files.reason)](const TemporaryDataOnDiskSettings & settings, size_t /*max_size*/) -> std::unique_ptr<TemporaryFileHolder>
+    {
+        const auto & spilling_operator = settings.metrics.spilled_to_disk_operator;
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Cannot write temporary data{} to disk: {}",
+            spilling_operator.empty() ? "" : fmt::format(" of `{}`", spilling_operator),
+            reason);
+    };
+}
+
 TemporaryDataOnDiskScopePtr TemporaryDataOnDiskScope::childScope(TemporaryDataMetrics metrics_, UInt64 buffer_size_, String compression_codec_)
 {
     TemporaryDataOnDiskSettings child_settings = settings;
@@ -940,6 +955,49 @@ void TemporaryDataOnDiskScope::deltaAllocAndCheck(ssize_t compressed_delta, ssiz
     addSizeDelta(stat.uncompressed_size, uncompressed_delta);
     if (compressed_delta > 0)
         spilled_bytes.fetch_add(compressed_delta, std::memory_order_relaxed);
+}
+
+TemporaryDataRawFile::TemporaryDataRawFile(TemporaryDataOnDiskScopePtr parent_, size_t size_, size_t min_free_disk_space)
+    : parent(std::move(parent_))
+    , size(size_)
+{
+    /// Throws before it changes anything, so only a failure to create the file needs the charge undone.
+    parent->deltaAllocAndCheck(static_cast<ssize_t>(size), static_cast<ssize_t>(size));
+    try
+    {
+        file_holder = parent->file_provider(parent->getSettings(), getTemporaryFileReserveSize(size, min_free_disk_space));
+    }
+    catch (...)
+    {
+        parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
+        throw;
+    }
+}
+
+TemporaryDataRawFile::~TemporaryDataRawFile()
+{
+    file_holder.reset();
+    parent->deltaAllocAndCheck(-static_cast<ssize_t>(size), -static_cast<ssize_t>(size));
+}
+
+void TemporaryDataRawFile::writeFrom(ReadBuffer & in)
+{
+    auto out = file_holder->write();
+    copyData(in, *out, size);
+    out->finalize();
+    file_holder->releaseWriteBuffer(std::move(out));
+    const auto & metrics = parent->getSettings().metrics;
+    if (metrics.bytes_compressed)
+        ProfileEvents::increment(metrics.bytes_compressed.value(), size);
+    if (metrics.bytes_uncompressed)
+        ProfileEvents::increment(metrics.bytes_uncompressed.value(), size);
+    ProfileEvents::increment(ProfileEvents::ExternalProcessingCompressedBytesTotal, size);
+    ProfileEvents::increment(ProfileEvents::ExternalProcessingUncompressedBytesTotal, size);
+}
+
+std::unique_ptr<SeekableReadBuffer> TemporaryDataRawFile::read(size_t buffer_size) const
+{
+    return file_holder->read(buffer_size);
 }
 
 void TemporaryAppendSpaceCheck::beforeAppend(const TemporaryDataBuffer & buffer, size_t reserve_size)

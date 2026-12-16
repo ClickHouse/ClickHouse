@@ -564,7 +564,8 @@ void FillingRow::initUsingTo(size_t from_pos)
 }
 
 /// The exact sum of a value and a numeric step, in a type wide enough to hold it, or Null for the types without a
-/// wider one (`Int256`, `UInt256`, `Decimal256`, and `Float64`, which saturates instead of wrapping around).
+/// wider one (`Int256`, `UInt256`, `Int512`, `UInt512`, `Decimal256`, and `Float64`, which saturates instead of
+/// wrapping around).
 static Field exactNumericSum(const Field & value, const Field & step)
 {
     /// The value of an integer or a decimal field as a number of units, with the scale of the decimal.
@@ -634,12 +635,18 @@ void FillingRow::updateConstraintsWithStalenessRow(const Columns& base_row, size
 
             /// A numeric step wraps around in its carrier (`Int64`, `UInt64`, the `Decimal64` ticks of `DateTime64`),
             /// so a border past the end of the carrier lands behind the base value and would stop the filling before
-            /// the values in between that the column can hold. Recompute such a border exactly in a wider type.
+            /// the values in between that the column can hold. Recompute such a border exactly in a wider type, or,
+            /// for `Int256`, `UInt256`, `Int512` and `UInt512` that have no wider type, put it past every value of the
+            /// type.
             const int direction = getDirection(i);
             if (!staleness_border.isNaN() && !base_value.isNaN() && less(staleness_border, base_value, direction))
             {
                 if (auto exact_border = exactNumericSum(base_value, descr.fill_staleness); !exact_border.isNull())
                     staleness_border = std::move(exact_border);
+                else if (
+                    base_value.getType() == Field::Types::Int256 || base_value.getType() == Field::Types::UInt256
+                    || base_value.getType() == Field::Types::Int512 || base_value.getType() == Field::Types::UInt512)
+                    staleness_border = Field(direction * std::numeric_limits<Float64>::infinity());
             }
 
             constraints[i] = findBorder(descr.fill_to, staleness_border, direction);

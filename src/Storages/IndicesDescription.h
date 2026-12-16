@@ -122,6 +122,9 @@ struct IndexDescription
 /// Analyses the indexed expression and the `WHERE` condition of a partial index with the permissions of `context`. `getIndexFromAST`
 /// analyses them with the privileges of the server, so call this first, where a user declares the index: they must not reach what
 /// they can't access (for example `hasColumnInTable` of a protected table). Stored metadata is not re-checked.
+/// Whether a skip index of this type can have a `WHERE` condition (be a partial index).
+bool skipIndexTypeSupportsWhere(const String & index_type);
+
 void checkPartialIndexConditionAsUser(const ASTPtr & definition_ast, const ColumnsDescription & columns, const ContextPtr & context);
 
 /// Checks that the functions referenced by the text index preprocessor and postprocessor expressions

@@ -140,11 +140,12 @@ void HTTPDictionarySource::getUpdateFieldAndDate(Poco::URI & uri)
     }
 }
 
-void HTTPDictionarySource::checkCredentials() const
+void HTTPDictionarySource::checkForbiddenHeaders() const
 {
     /// Per request: a loaded source is kept and cloned across updates, and <http_forbid_headers> can change meanwhile.
     if (configuration.created_from_ddl)
     {
+        context->getHTTPHeaderFilter().checkHeaders(configuration.header_entries);
         Poco::Net::HTTPBasicCredentials credentials;
         credentials.setUsername(configuration.user);
         context->getHTTPHeaderFilter().checkBasicCredentials(credentials);
@@ -154,7 +155,7 @@ void HTTPDictionarySource::checkCredentials() const
 BlockIO HTTPDictionarySource::loadAll()
 {
     LOG_TRACE(log, "loadAll {}", toString());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     Poco::URI uri(configuration.url);
 
@@ -174,7 +175,7 @@ BlockIO HTTPDictionarySource::loadAll()
 
 BlockIO HTTPDictionarySource::loadUpdatedAll()
 {
-    checkCredentials();
+    checkForbiddenHeaders();
     Poco::URI uri(configuration.url);
     getUpdateFieldAndDate(uri);
     String masked_uri = uri.toString();
@@ -199,7 +200,7 @@ BlockIO HTTPDictionarySource::loadUpdatedAll()
 BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & ids)
 {
     LOG_TRACE(log, "loadIds {} size = {}", toString(), ids.size());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     auto block = blockForIds(dict_struct, ids);
 
@@ -231,7 +232,7 @@ BlockIO HTTPDictionarySource::loadIds(const VectorWithMemoryTracking<UInt64> & i
 BlockIO HTTPDictionarySource::loadKeys(const Columns & key_columns, const VectorWithMemoryTracking<size_t> & requested_rows)
 {
     LOG_TRACE(log, "loadKeys {} size = {}", toString(), requested_rows.size());
-    checkCredentials();
+    checkForbiddenHeaders();
 
     auto block = blockForKeys(dict_struct, key_columns, requested_rows);
 
@@ -313,19 +314,11 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
         auto named_collection = created_from_ddl ? tryGetNamedCollectionWithOverrides(config, settings_config_prefix, global_context) : nullptr;
         if (named_collection)
         {
-            /// Headers in config file will have structure "headers.header.name" and "headers.header.value".
-            /// But Poco::AbstractConfiguration converts them into "header", "header[1]", "header[2]".
-            static const std::vector<std::shared_ptr<re2::RE2>> optional_regex_keys // STYLE_CHECK_ALLOW_STD_CONTAINERS
-            {
-                std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].name)"),
-                std::make_shared<re2::RE2>(R"(headers.header\[[0-9]*\].value)"),
-            };
-
             validateNamedCollection(
                 *named_collection,
                 /* required_keys */ {},
                 /* optional_keys */ optional_configuration_keys,
-                optional_regex_keys);
+                isNamedCollectionHeaderKey);
 
             url = named_collection->getOrDefault<String>("url", "");
             endpoint = named_collection->getOrDefault<String>("endpoint", "");
@@ -409,6 +402,9 @@ void registerDictionarySourceHTTP(DictionarySourceFactory & factory)
                 {"url", maskQuotedURLCredentials},
                 {"endpoint", maskQuotedURLCredentials},
             },
+            .is_secret_source_key = isNamedCollectionHeaderValueKey,
+            /// A `Host` header chooses the virtual host that receives the stored credentials.
+            .destination_keys = {"url", "endpoint", "headers"},
         },
         Documentation{
         .description = R"DOCS_MD(

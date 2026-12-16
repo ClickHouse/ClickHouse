@@ -48,7 +48,10 @@ TEST(MergeTreeIndexPotentialSubstreams, MinMaxCoversLegacyExtension)
     const auto potential = index.getPotentialSubstreams();
     EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx2"));
     EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idx"));
-    EXPECT_EQ(potential.size(), 2);
+    /// A part attached under a partial definition of the index holds the partial layout and its marker.
+    EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idxp"));
+    EXPECT_TRUE(hasSubstream(potential, MergeTreeIndexSubstream::Type::Regular, "", ".idxs"));
+    EXPECT_EQ(potential.size(), 4);
 }
 
 TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone)
@@ -57,7 +60,7 @@ TEST(MergeTreeIndexPotentialSubstreams, TextCoversPositionsWhenDefinitionHasNone
     description.name = "txt";
     description.type = TEXT_INDEX_NAME;
     description.column_names = {"s"};
-    description.data_types = {std::make_shared<DataTypeString>()};
+    description.data_types = {DB::make_intrusive<DataTypeString>()};
 
     auto expression_list = make_intrusive<ASTExpressionList>();
     expression_list->children.push_back(make_intrusive<ASTIdentifier>("s"));

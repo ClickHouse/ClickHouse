@@ -1,5 +1,6 @@
 #include <Server/IcebergRESTCatalog/IcebergRESTCatalogService.h>
 
+#include <Access/Common/AccessFlags.h>
 #include <Core/Settings.h>
 #include <Core/UUID.h>
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
@@ -40,6 +41,7 @@ namespace ErrorCodes
     extern const int ACCESS_DENIED;
     extern const int AUTHENTICATION_FAILED;
     extern const int BAD_ARGUMENTS;
+    extern const int INCORRECT_DATA;
     extern const int METADATA_MISMATCH;
     extern const int NOT_IMPLEMENTED;
     extern const int QUERY_IS_PROHIBITED;
@@ -48,6 +50,7 @@ namespace ErrorCodes
     extern const int KEEPER_EXCEPTION;
     extern const int NO_ZOOKEEPER;
     extern const int REQUIRED_PASSWORD;
+    extern const int S3_ERROR;
     extern const int SUPPORT_IS_DISABLED;
     extern const int LOGICAL_ERROR;
 }
@@ -56,6 +59,9 @@ using namespace IcebergRESTCatalog;
 
 namespace
 {
+
+/// After this many concurrent commits the unregister gives up with a 503.
+constexpr size_t MAX_UNREGISTER_RETRIES = 10;
 
 /// The Iceberg table property that names the codec of metadata files.
 constexpr auto METADATA_COMPRESSION_CODEC_PROPERTY = "write.metadata.compression-codec";
@@ -230,18 +236,39 @@ IcebergRESTResponse makeNoSuchWarehouseError(const String & name)
 
 /// A staged table has no metadata file yet, so `metadata_location` is empty.
 IcebergRESTResponse makeLoadTableResult(
-    const std::optional<String> & metadata_location, const Poco::JSON::Object::Ptr & metadata)
+    const std::optional<String> & metadata_location,
+    const Poco::JSON::Object::Ptr & metadata,
+    const std::optional<VendedCredentials> & credentials)
 {
     Poco::JSON::Object result;
     if (metadata_location)
         result.set("metadata-location", *metadata_location);
     result.set("metadata", metadata);
-    /// TODO: Add credential vending yet. For now, clients use their own storage credentials.
-    result.set("config", Poco::JSON::Object());
+
+    /// Spec has two fields for vended credentials. Same S3 properties go to both.
+    /// Without credentials, both are absent. ClickHouse client reads an empty `config` as empty keys.
+    if (credentials)
+    {
+        /// Older field: top-level `config`.
+        Poco::JSON::Object config;
+        for (const auto & [key, value] : credentials->config)
+            config.set(key, value);
+        result.set("config", config);
+
+        /// Newer field: `storage-credentials`. One entry with table location and a copy of `config`.
+        Poco::JSON::Object storage_credential;
+        storage_credential.set("prefix", credentials->prefix);
+        storage_credential.set("config", config);
+
+        Poco::JSON::Array storage_credentials;
+        storage_credentials.add(storage_credential);
+        result.set("storage-credentials", storage_credentials);
+    }
+
     return makeJSON(result, Poco::Net::HTTPResponse::HTTP_OK);
 }
 
-IcebergRESTResponse makeCommitTableResult(
+IcebergRESTResponse makeTableMetadataResult(
     const String & metadata_location, const Poco::JSON::Object::Ptr & metadata)
 {
     Poco::JSON::Object result;
@@ -424,9 +451,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequestImpl(
         case IcebergRESTOperation::CreateWarehouse:
             return handleCreateWarehouse(request.body, user_context);
         case IcebergRESTOperation::ListWarehouses:
-            return handleListWarehouses();
+            return handleListWarehouses(user_context);
         case IcebergRESTOperation::GetWarehouse:
-            return handleGetWarehouse(*match);
+            return handleGetWarehouse(*match, user_context);
         case IcebergRESTOperation::ReplaceWarehouseCredential:
             return handleReplaceWarehouseCredential(*match, request.body, user_context);
         case IcebergRESTOperation::DeleteWarehouse:
@@ -445,7 +472,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequestImpl(
             fmt::format("Unknown prefix: {}", prefix));
     }
 
-    const RoutedRequest routed{*warehouse, *match, uri, request.body, user_context};
+    const RoutedRequest routed{*warehouse, *match, uri, request.body, user_context, request.vend_credentials};
     switch (match->route->operation)
     {
         case IcebergRESTOperation::ListNamespaces:
@@ -472,6 +499,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleExternalRequestImpl(
             return handleDropTable(routed);
         case IcebergRESTOperation::UpdateTable:
             return handleUpdateTable(routed);
+        case IcebergRESTOperation::RegisterTable:
+            return handleRegisterTable(routed);
+        case IcebergRESTOperation::UnregisterTable:
+            return handleUnregisterTable(routed);
         case IcebergRESTOperation::RenameTable:
             return handleRenameTable(routed);
         case IcebergRESTOperation::ReportMetrics:
@@ -540,6 +571,12 @@ IcebergRESTResponse IcebergRESTCatalogService::convertCurrentExceptionToIcebergE
         status = Poco::Net::HTTPResponse::HTTP_SERVICE_UNAVAILABLE;
         type = "ServiceUnavailableException";
         message = "Catalog storage is unavailable";
+    }
+    /// STS or S3 refused a request.
+    else if (code == ErrorCodes::S3_ERROR)
+    {
+        type = "ServiceFailureException";
+        message = "Storage request failed";
     }
     /// The catalog is healthy, the client should retry the request.
     else if (code == ErrorCodes::ICEBERG_CATALOG_CONCURRENT_UPDATE)
@@ -856,9 +893,27 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
         /// A best-effort check. The create commit registers the table and fails if it exists by then.
         if (request.warehouse.tableExists(ns, name))
             return makeConflictError("TableAlreadyExistsException", fmt::format("Table already exists: {}.{}", joinNamespace(ns), name));
+
+        /// Check overlap before vending, so that credentials never cover directory of an existing table.
+        if (const auto conflict = request.warehouse.checkForLocationConflict(ns, name, location))
+        {
+            using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
+            if (conflict->result == CreateTableResult::TableExists)
+                return makeConflictError("TableAlreadyExistsException", fmt::format("Table already exists: {}.{}", joinNamespace(ns), name));
+            if (conflict->result == CreateTableResult::NamespaceMissing)
+                return makeNoSuchNamespaceError(ns);
+            return makeLocationOverlapsError(location, conflict->conflicting_location);
+        }
+
+        /// TODO: a stage reserves nothing, so a table created later can get a directory inside this location.
+        /// Add a staged record in Keeper when external clients get access control per table. Until then such a client can change any table anyway.
+        const auto credentials = vendCredentialsIfRequested(request, ns, name, location, VendedAccessLevel::ReadWrite);
         LOG_INFO(log, "Staged table {}.{} at {}", joinNamespace(ns), name, location);
-        return makeLoadTableResult(std::nullopt, metadata);
+        return makeLoadTableResult(std::nullopt, metadata, credentials);
     }
+
+    /// Vend before the write, so that an STS error leaves no table behind.
+    const auto credentials = vendCredentialsIfRequested(request, ns, name, location, VendedAccessLevel::ReadWrite);
 
     using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
     const auto outcome = writeAndRegisterTable(request.warehouse, ns, namespace_state->uuid, name, pointer, location, metadata, compression_method);
@@ -874,7 +929,30 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCreateTable(const RoutedReq
 
     LOG_INFO(log, "Created table {}.{} at {}", joinNamespace(ns), name, pointer.metadata_location);
     /// Answer from memory. The table is registered, so a failed read-back must not turn into a 500.
-    return makeLoadTableResult(pointer.metadata_location, metadata);
+    return makeLoadTableResult(pointer.metadata_location, metadata, credentials);
+}
+
+std::optional<VendedCredentials> IcebergRESTCatalogService::vendCredentialsIfRequested(
+    const RoutedRequest & request,
+    const IcebergNamespaceName & ns,
+    const String & table,
+    const String & location,
+    VendedAccessLevel access) const
+{
+    if (!request.vend_credentials)
+        return std::nullopt;
+
+    auto credentials = request.warehouse.vendCredentials(location, access);
+    LOG_INFO(
+        log,
+        "Vended {} credentials for table {}.{} at {} to user {}, they expire at {} ms",
+        access == VendedAccessLevel::ReadOnly ? "read-only" : "read-write",
+        joinNamespace(ns),
+        table,
+        location,
+        request.user_context.getUserName(),
+        credentials.config.at("s3.session-token-expires-at-ms"));
+    return credentials;
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleLoadTable(const RoutedRequest & request) const
@@ -888,7 +966,13 @@ IcebergRESTResponse IcebergRESTCatalogService::handleLoadTable(const RoutedReque
     if (!pointer)
         return makeNoSuchTableError(ns, table);
 
-    return makeLoadTableResult(pointer->metadata_location, readTableMetadata(request.warehouse, *pointer));
+    const auto metadata = readTableMetadata(request.warehouse, *pointer);
+    /// Clients write data files with credentials from load table, so these allow writes.
+    const auto access = request.user_context.getSettingsRef()[Setting::readonly] ? VendedAccessLevel::ReadOnly : VendedAccessLevel::ReadWrite;
+    /// Credentials are scoped to table root from Keeper, because only catalog writes it.
+    const auto location = tableLocationFromMetadataLocation(pointer->metadata_location);
+    const auto credentials = vendCredentialsIfRequested(request, ns, table, location, access);
+    return makeLoadTableResult(pointer->metadata_location, metadata, credentials);
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleTableExists(const RoutedRequest & request) const
@@ -939,6 +1023,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
     Poco::JSON::Array::Ptr requirements;
     Poco::JSON::Array::Ptr updates;
     bool create_commit = false;
+    bool schema_change = false;
     try
     {
         const auto json = Poco::JSON::Parser().parse(request.body).extract<Poco::JSON::Object::Ptr>();
@@ -946,6 +1031,8 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
         updates = getArray(*json, "updates");
         if (!pointer)
             create_commit = isCreateCommit(*requirements);
+        else
+            schema_change = hasSchemaUpdates(*updates);
     }
     catch (const Exception & e)
     {
@@ -966,17 +1053,20 @@ IcebergRESTResponse IcebergRESTCatalogService::handleUpdateTable(const RoutedReq
         return handleStagedCreateCommit(request, ns, table, *updates);
     }
 
+    if (schema_change)
+        checkDDLAllowed(request.user_context, "change table schema");
+
     const auto prepared = prepareTableCommit(request.warehouse, ns, table, *pointer, *requirements, *updates);
     if (!prepared)
         return prepared.error();
 
     /// Do not write a new metadata version for an empty commit.
     if (prepared->new_location.empty())
-        return makeCommitTableResult(pointer->metadata_location, prepared->metadata);
+        return makeTableMetadataResult(pointer->metadata_location, prepared->metadata);
 
     if (auto error = commitPreparedTables(request.warehouse, {*prepared}))
         return *error;
-    return makeCommitTableResult(prepared->new_location, prepared->metadata);
+    return makeTableMetadataResult(prepared->new_location, prepared->metadata);
 }
 
 /// Stage-create takes two requests.
@@ -1045,7 +1135,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleStagedCreateCommit(
     {
         case CreateTableResult::Created:
             LOG_INFO(log, "Created table {}.{} at {}", joinNamespace(ns), table, pointer.metadata_location);
-            return makeCommitTableResult(pointer.metadata_location, metadata);
+            return makeTableMetadataResult(pointer.metadata_location, metadata);
         case CreateTableResult::TableExists:
             return makeConflictError("CommitFailedException", fmt::format("Table already exists: {}.{}", joinNamespace(ns), table));
         case CreateTableResult::NamespaceMissing:
@@ -1062,9 +1152,15 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     checkNotReadonly(request.user_context, "commit transaction");
 
     std::vector<TableChange> changes;
+    bool schema_change = false;
     try
     {
         changes = parseTableChanges(request.body);
+        for (const auto & change : changes)
+        {
+            if (hasSchemaUpdates(*change.updates))
+                schema_change = true;
+        }
     }
     catch (const Exception & e)
     {
@@ -1076,6 +1172,9 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     {
         return makeCommitRequestError(ErrorCodes::BAD_ARGUMENTS, e.displayText());
     }
+
+    if (schema_change)
+        checkDDLAllowed(request.user_context, "change table schema");
 
     /// Check every table before writing anything, so a rejected table needs no cleanup.
     std::vector<PreparedTableCommit> prepared;
@@ -1094,6 +1193,157 @@ IcebergRESTResponse IcebergRESTCatalogService::handleCommitTransaction(const Rou
     if (auto error = commitPreparedTables(request.warehouse, prepared))
         return *error;
     return makeNoContent();
+}
+
+/// Points a new table name at a metadata file that another catalog or engine wrote. Files are never touched.
+IcebergRESTResponse IcebergRESTCatalogService::handleRegisterTable(const RoutedRequest & request) const
+{
+    checkDDLAllowed(request.user_context, "register table");
+
+    /// Uuid goes to `createTable`, so table lands in this namespace and not in one re-created under same name.
+    const auto ns = request.namespaceFromURL();
+    const auto namespace_state = request.warehouse.getNamespace(ns);
+    if (!namespace_state)
+        return makeNoSuchNamespaceError(ns);
+
+    /// Step 1. Parse the request body.
+    String name;
+    String metadata_location;
+    bool overwrite = false;
+    try
+    {
+        const auto json = Poco::JSON::Parser().parse(request.body).extract<Poco::JSON::Object::Ptr>();
+
+        name = getString(*json, "name");
+        validateTableName(name);
+        metadata_location = getString(*json, "metadata-location");
+        if (json->has("overwrite"))
+        {
+            validateBoolean(*json, "overwrite");
+            overwrite = json->getValue<bool>("overwrite");
+        }
+    }
+    /// `Exception` derives from `Poco::Exception`, so it goes first.
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::BAD_ARGUMENTS)
+            throw;
+        return makeBadRequestError(fmt::format("Malformed register table request: {}", e.message()));
+    }
+    catch (const Poco::Exception & e)
+    {
+        return makeBadRequestError(fmt::format("Malformed register table request: {}", e.displayText()));
+    }
+
+    if (overwrite)
+        return makeIcebergError(Poco::Net::HTTPResponse::HTTP_BAD_REQUEST, "UnsupportedOperationException", "overwrite is not supported");
+
+    /// Step 2. Check that the metadata file is inside the warehouse and exists.
+    /// A user must not read metadata of another warehouse in the same bucket.
+    request.warehouse.validateLocation(metadata_location);
+
+    /// Object storage finds a file by its key. The key is the location without `s3://<bucket>/`.
+    const auto object_key = request.warehouse.objectKey(metadata_location);
+    if (!request.warehouse.object_storage->exists(StoredObject(object_key)))
+        return makeBadRequestError(fmt::format("Metadata file does not exist: {}", metadata_location));
+
+    /// Step 3. Read the metadata file. It holds the uuid and the location of the table.
+    /// Another catalog wrote the file, so only three keys are read. They tell Iceberg metadata from a random JSON object.
+    Poco::JSON::Object::Ptr metadata;
+    String uuid;
+    String location;
+    Int64 format_version = 0;
+    try
+    {
+        metadata = readTableMetadata(request.warehouse, {.uuid = {}, .metadata_location = metadata_location});
+        uuid = getString(*metadata, Iceberg::f_table_uuid);
+        format_version = getInteger(*metadata, Iceberg::f_format_version);
+        location = stripTrailingSlashes(getString(*metadata, Iceberg::f_location));
+    }
+    catch (const Exception & e)
+    {
+        if (e.code() != ErrorCodes::INCORRECT_DATA && e.code() != ErrorCodes::BAD_ARGUMENTS)
+            throw;
+        return makeBadRequestError(fmt::format("Metadata file {} is not Iceberg table metadata: {}", metadata_location, e.message()));
+    }
+
+    /// Commits maintain version 2 metadata only. A version 3 append would leave `next-row-id` stale.
+    /// TODO: support format versions 1 and 3. Both need changes in `addSnapshot`.
+    if (format_version != 2)
+        return makeIcebergError(
+            Poco::Net::HTTPResponse::HTTP_BAD_REQUEST,
+            "UnsupportedOperationException",
+            fmt::format("Only format-version 2 is supported, got {}", format_version));
+
+    /// Step 4. Check that the table location is inside the warehouse. Commits write new metadata files under it.
+    request.warehouse.validateTableLocation(location, uuid);
+
+    /// Load and commit compute table location from metadata location, so both must agree.
+    const String metadata_directory = location + "/metadata/";
+    if (!metadata_location.starts_with(metadata_directory) || metadata_location.find('/', metadata_directory.size()) != String::npos)
+        return makeBadRequestError(fmt::format("Metadata file {} is not in {}", metadata_location, metadata_directory));
+
+    /// Vend before the write, so that an STS error leaves no table behind.
+    const auto credentials = vendCredentialsIfRequested(request, ns, name, location, VendedAccessLevel::ReadWrite);
+
+    /// Step 5. Create the table in Keeper. The table location must be away from other tables.
+    using CreateTableResult = IcebergRESTCatalogWarehouse::CreateTableResult;
+    const auto outcome = request.warehouse.createTable(ns, namespace_state->uuid, name, {.uuid = uuid, .metadata_location = metadata_location}, location);
+    switch (outcome.result)
+    {
+        case CreateTableResult::Created:
+            break;
+        case CreateTableResult::TableExists:
+            return makeConflictError("TableAlreadyExistsException", fmt::format("Table already exists: {}.{}", joinNamespace(ns), name));
+        case CreateTableResult::NamespaceMissing:
+            return makeNoSuchNamespaceError(ns);
+        case CreateTableResult::LocationOverlaps:
+            return makeLocationOverlapsError(location, outcome.conflicting_location);
+    }
+
+    LOG_INFO(log, "Registered table {}.{} at {}", joinNamespace(ns), name, metadata_location);
+    return makeLoadTableResult(metadata_location, metadata, credentials);
+}
+
+/// Removes the table pointer and returns the metadata it pointed at. Files are never touched.
+IcebergRESTResponse IcebergRESTCatalogService::handleUnregisterTable(const RoutedRequest & request) const
+{
+    checkDDLAllowed(request.user_context, "unregister table");
+
+    const auto ns = request.namespaceFromURL();
+    if (!request.warehouse.namespaceExists(ns))
+        return makeNoSuchNamespaceError(ns);
+
+    const auto & table = request.tableFromURL();
+
+    /// The spec requires the returned metadata to include every commit before the unregister.
+    /// The remove checks the version read here, so a commit that lands in between restarts the loop.
+    using RemoveTableResult = IcebergRESTCatalogWarehouse::RemoveTableResult;
+    for (size_t attempt = 0; attempt < MAX_UNREGISTER_RETRIES; ++attempt)
+    {
+        const auto pointer = request.warehouse.getTable(ns, table);
+        if (!pointer)
+            return makeNoSuchTableError(ns, table);
+        const auto metadata = readTableMetadata(request.warehouse, *pointer);
+
+        switch (request.warehouse.unregisterTable(ns, table, *pointer))
+        {
+            case RemoveTableResult::Removed:
+                LOG_INFO(log, "Unregistered table {}.{} at {}", joinNamespace(ns), table, pointer->metadata_location);
+                return makeTableMetadataResult(pointer->metadata_location, metadata);
+            case RemoveTableResult::TableMissing:
+                return makeNoSuchTableError(ns, table);
+            case RemoveTableResult::VersionMismatch:
+                continue;
+        }
+    }
+
+    /// `convertCurrentExceptionToIcebergError` maps this to 503, the same answer as for too many concurrent namespace updates.
+    throw Exception(
+        ErrorCodes::ICEBERG_CATALOG_CONCURRENT_UPDATE,
+        "Cannot unregister table {}.{}: too many concurrent commits",
+        joinNamespace(ns),
+        table);
 }
 
 IcebergRESTResponse IcebergRESTCatalogService::handleRenameTable(const RoutedRequest & request) const
@@ -1207,13 +1457,16 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
 
     try
     {
+        /// Requirements and updates read optional fields without a check.
+        fillOptionalTableMetadataFields(*prepared.metadata);
+
         if (const auto result = checkTableRequirements(*prepared.metadata, requirements); !result)
             return std::unexpected(makeConflictError("CommitFailedException", result.error()));
 
         if (updates.size() == 0)
             return prepared;
 
-        applyTableUpdatesToJSON(*prepared.metadata, updates, pointer.metadata_location);
+        applyTableUpdatesToJSON(prepared.metadata, updates, pointer.metadata_location);
         validatePathProperties(*prepared.metadata);
         /// A `set-properties` update may change the codec. The new file follows the updated properties.
         prepared.compression_method = getMetadataCompressionMethod(*prepared.metadata);
@@ -1233,8 +1486,7 @@ std::expected<IcebergRESTCatalogService::PreparedTableCommit, IcebergRESTRespons
         return std::unexpected(makeCommitRequestError(ErrorCodes::BAD_ARGUMENTS, e.displayText()));
     }
 
-    prepared.new_location = nextMetadataLocation(
-        *prepared.metadata, pointer.metadata_location, getMetadataCompressionSuffix(prepared.compression_method));
+    prepared.new_location = nextMetadataLocation(pointer.metadata_location, getMetadataCompressionSuffix(prepared.compression_method));
     return prepared;
 }
 
@@ -1332,20 +1584,30 @@ std::optional<IcebergRESTResponse> IcebergRESTCatalogService::commitPreparedTabl
 IcebergRESTResponse IcebergRESTCatalogService::handleCreateWarehouse(const String & body, const Context & user_context) const
 {
     checkDDLAllowed(user_context, "create warehouse");
+    user_context.checkAccess(AccessType::CREATE_ICEBERG_WAREHOUSE);
 
     const auto json = parseRequestBody(body);
     const auto name = getString(*json, "name");
     IcebergRESTCatalogWarehouseDefinition::validateName(name);
     const auto definition = IcebergRESTCatalogWarehouseDefinition::fromJSON(*json);
 
-    if (!warehouses->create(name, definition))
-        return makeConflictError("AlreadyExistsException", fmt::format("Warehouse already exists: {}", name));
-
-    return makeJSON(*definition.toJSON(name), Poco::Net::HTTPResponse::HTTP_OK);
+    using Result = IcebergRESTCatalogWarehouseRegistry::CreateResult;
+    switch (warehouses->create(name, definition))
+    {
+        case Result::Created:
+            return makeJSON(*definition.toJSON(name), Poco::Net::HTTPResponse::HTTP_OK);
+        case Result::AlreadyExists:
+            return makeConflictError("AlreadyExistsException", fmt::format("Warehouse already exists: {}", name));
+        case Result::Conflict:
+            return makeConflictError("CommitFailedException", "Another warehouse was created concurrently, retry");
+    }
+    UNREACHABLE();
 }
 
-IcebergRESTResponse IcebergRESTCatalogService::handleListWarehouses() const
+IcebergRESTResponse IcebergRESTCatalogService::handleListWarehouses(const Context & user_context) const
 {
+    user_context.checkAccess(AccessType::SHOW_ICEBERG_WAREHOUSES);
+
     Poco::JSON::Array list;
     for (const auto & [name, definition] : warehouses->list())
         list.add(definition.toJSON(name));
@@ -1355,8 +1617,10 @@ IcebergRESTResponse IcebergRESTCatalogService::handleListWarehouses() const
     return makeJSON(result, Poco::Net::HTTPResponse::HTTP_OK);
 }
 
-IcebergRESTResponse IcebergRESTCatalogService::handleGetWarehouse(const IcebergRESTRouteMatch & match) const
+IcebergRESTResponse IcebergRESTCatalogService::handleGetWarehouse(const IcebergRESTRouteMatch & match, const Context & user_context) const
 {
+    user_context.checkAccess(AccessType::SHOW_ICEBERG_WAREHOUSES);
+
     const auto & name = match.path_params.at("warehouse");
 
     const auto definition = warehouses->tryGetDefinition(name);
@@ -1370,6 +1634,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleReplaceWarehouseCredential(
     const IcebergRESTRouteMatch & match, const String & body, const Context & user_context) const
 {
     checkDDLAllowed(user_context, "replace warehouse credential");
+    user_context.checkAccess(AccessType::ALTER_ICEBERG_WAREHOUSE);
 
     const auto & name = match.path_params.at("warehouse");
 
@@ -1391,6 +1656,7 @@ IcebergRESTResponse IcebergRESTCatalogService::handleReplaceWarehouseCredential(
 IcebergRESTResponse IcebergRESTCatalogService::handleDeleteWarehouse(const IcebergRESTRouteMatch & match, const Context & user_context) const
 {
     checkDDLAllowed(user_context, "drop warehouse");
+    user_context.checkAccess(AccessType::DROP_ICEBERG_WAREHOUSE);
 
     const auto & name = match.path_params.at("warehouse");
 
