@@ -312,7 +312,8 @@ private:
         Names & column_names_as_aliases,
         bool & is_smallest_column_requested,
         Aliases & aliases,
-        bool cast_drifted_columns) const;
+        bool cast_drifted_columns,
+        const NameSet & child_dependency_names) const;
 
     /// An object of this helper class is created
     ///  when processing a Merge table data source (subordinary table)
@@ -327,6 +328,9 @@ private:
         ///  SELECT x from T  if  T has row policy  y=42
         ///  required y in data pipeline
         void extendNames(Names &) const;
+
+        /// The columns of the source table that the row policy reads.
+        [[nodiscard]] Names getRequiredColumnsNames() const;
 
         /// Use storage facilities to filter data
         ///  optimization

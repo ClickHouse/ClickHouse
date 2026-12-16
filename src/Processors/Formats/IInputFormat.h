@@ -145,6 +145,10 @@ public:
 
     virtual const BlockMissingValues * getMissingValues() const { return nullptr; }
 
+    /// The values that the input did not have. Unlike `getMissingValues`, which marks the values that take the `DEFAULT` expression
+    /// of their column, also when the format does not report them for that because `input_format_defaults_for_omitted_fields` is disabled.
+    virtual const BlockMissingValues * getOmittedValues() const { return getMissingValues(); }
+
     /// Must be called from ParallelParsingInputFormat after readSuffix
     ColumnMappingPtr getColumnMapping() const { return column_mapping; }
     /// Must be called from ParallelParsingInputFormat before readPrefix
@@ -176,6 +180,15 @@ public:
     void setErrorsLogger(const InputFormatErrorsLoggerPtr & errors_logger_) { errors_logger = errors_logger_; }
 
     virtual size_t getApproxBytesReadForChunk() const { return 0; }
+
+    /// The approximate number of rows that the format read to produce the last chunk, including the rows that it
+    /// filtered out, e.g. by `PREWHERE`. 0 if the format does not count them: then the rows of the chunk count.
+    virtual size_t getApproxRowsReadForChunk() const { return 0; }
+
+    /// The approximate numbers of rows and bytes that the format read after its last chunk, but returned in no
+    /// chunk, e.g. the last row groups of a Parquet file, if `PREWHERE` filtered out all their rows. They count as
+    /// read once the format has returned all its chunks.
+    virtual std::pair<size_t, size_t> getApproxRowsAndBytesReadAfterLastChunk() const { return {0, 0}; }
 
     /// Query parameters make sense only for the Values format, where the data may contain expressions.
     virtual void setQueryParameters(const NameToNameMap & /*parameters*/) {}

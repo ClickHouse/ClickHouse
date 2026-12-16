@@ -41,6 +41,10 @@
 #include <optional>
 #include <stack>
 
+#include <memory>
+#include <optional>
+#include <stack>
+
 namespace DB
 {
 namespace Setting

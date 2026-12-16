@@ -1,6 +1,6 @@
 #include <Processors/Streaming/scatterByKeys.h>
 #include <Processors/Port.h>
-#include <Processors/Streaming/CalibrateWatermarksProcessor.h>
+#include <Processors/Streaming/Watermarks/CalibrateWatermarksProcessor.h>
 #include <Processors/Transforms/ScatterByPartitionTransform.h>
 
 #include <QueryPipeline/QueryPipelineBuilder.h>
