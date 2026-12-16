@@ -7138,7 +7138,7 @@ If the setting is enabled, an aggregate function does not process the rows in wh
 - `sum`, `avg`, `min`, `max`, `uniq`, `quantile`, `groupArray` and other functions are calculated over the values that are not NaN.
 - `count(x)` returns the number of values that are neither NaN nor `NULL`, while `count()` still returns the number of rows.
 - A function of several arguments, such as `corr`, `argMax` or `avgWeighted`, skips a row if any of its floating-point arguments is NaN.
-- If all values are NaN, the result is the same as for an empty set of rows: `NULL` if the argument is `Nullable`, and the default value otherwise (for example, `0` for `sum` and NaN for `avg`).
+- If all values are NaN, the result is the same as for an empty set of rows, which depends on the function and the type of its argument: for example, `sum` returns `NULL` for a `Nullable` argument and `0` otherwise, `avg` returns `NULL` for a `Nullable` argument and NaN otherwise, and `count` returns `0`.
 
 The setting applies to the aggregate functions calculated by `GROUP BY` and to the aggregate functions used as window functions, with any combinators, such as `-If`, `-State` and `-OrNull`. The states of aggregate functions do not depend on the setting: it only changes which rows are added to a state. The query of a materialized view is executed with the setting of the `INSERT` query, unless it has the setting in its own `SETTINGS` clause.
 
