@@ -336,7 +336,11 @@ and `common`, that the same step runs right after `clickhouse.exe`. It covers th
 which is what a Windows container caps a process with. Add a check there for anything the port
 implements that a query does not exercise.
 
-The step also runs `utils/windows-selftest/server.sh`. It starts `clickhouse.exe server`
+The step also runs `utils/windows-selftest/server.sh`. First it runs
+`clickhouse.exe server --version`, which has to print the version and to exit. It did not
+before: Poco takes options in the style of Windows (`/version`) on the platforms that are not
+Unix, so `--version`, `--config-file` and the other options of the server were arguments that
+it ignored, and the command started a server. Then the script starts `clickhouse.exe server`
 without a configuration file in an empty directory, queries it over HTTP from the host and
 over the native protocol with `clickhouse.exe client`, stops it with `SYSTEM SHUTDOWN`, after
 which the server has to exit with 0, and starts it again on the data that it has left. The

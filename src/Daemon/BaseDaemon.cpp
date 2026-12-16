@@ -114,6 +114,8 @@ std::condition_variable termination_request_cv;
 /// finishes before the daemon is destroyed, and a later one finds no daemon.
 BaseDaemon * termination_request_daemon = nullptr;
 size_t termination_requests = 0;
+/// The daemon is destroyed: whoever has asked it to terminate has nothing more to wait for.
+bool termination_finished = false;
 
 /// (`Poco/UnWindows.h` undefines `TRUE` and `FALSE`, hence the bare 0 and 1.)
 BOOL WINAPI consoleControlHandler(DWORD control_type)
@@ -133,9 +135,15 @@ BOOL WINAPI consoleControlHandler(DWORD control_type)
                 return 0;
 
             /// After these events the system terminates the process as soon as the handler returns, and also when
-            /// the handler has not returned in a few seconds. So wait for the process to exit, which it does when
-            /// the main thread has shut the server down: the server has all of that time to do it.
-            WaitForSingleObject(GetCurrentProcess(), INFINITE);
+            /// the handler has not returned in a few seconds. So wait until the main thread has shut the server
+            /// down and has destroyed the daemon: the server has all of that time to do it.
+            ///
+            /// The system calls the handler under the lock of its list of handlers. So this must not wait for the
+            /// process to exit, and the main thread must not touch that list (`SetConsoleCtrlHandler`) before it
+            /// has let this thread go: it would wait for the lock, and the two would wait for each other until
+            /// the system terminates the process.
+            std::unique_lock lock(termination_request_mutex);
+            termination_request_cv.wait(lock, [] { return termination_finished; });
             return 1;
         }
         default:
@@ -254,12 +262,15 @@ BaseDaemon::BaseDaemon()
 
 BaseDaemon::~BaseDaemon()
 {
+#if defined(OS_WINDOWS)
+    bool handlers_are_set = false;
+#endif
+
     try
     {
 #if defined(OS_WINDOWS)
-        bool handlers_are_set = false;
         {
-            /// Waits for a request that is being processed.
+            /// Waits for a request that is being processed. A later one finds no daemon.
             std::lock_guard lock(termination_request_mutex);
             if (termination_request_daemon == this)
             {
@@ -268,10 +279,7 @@ BaseDaemon::~BaseDaemon()
             }
         }
         if (handlers_are_set)
-        {
             signal(SIGTERM, SIG_DFL);
-            SetConsoleCtrlHandler(consoleControlHandler, 0);
-        }
 #else
         stopSignalListener();
         HandledSignals::instance().reset();
@@ -283,6 +291,21 @@ BaseDaemon::~BaseDaemon()
     }
 
     stopLogging();
+
+#if defined(OS_WINDOWS)
+    if (handlers_are_set)
+    {
+        /// The handler of the console that waits for the server to shut down (see `consoleControlHandler`) can
+        /// return now, after which the system terminates the process: the log is flushed by this point. Only
+        /// then the handler is removed, see there.
+        {
+            std::lock_guard lock(termination_request_mutex);
+            termination_finished = true;
+        }
+        termination_request_cv.notify_all();
+        SetConsoleCtrlHandler(consoleControlHandler, 0);
+    }
+#endif
 }
 
 
@@ -669,6 +692,7 @@ void BaseDaemon::initializeTerminationAndSignalProcessing()
         std::lock_guard lock(termination_request_mutex);
         termination_request_daemon = this;
         termination_requests = 0;
+        termination_finished = false;
     }
     if (!SetConsoleCtrlHandler(consoleControlHandler, 1))
         throw Exception(ErrorCodes::CANNOT_SET_SIGNAL_HANDLER, "Cannot set the console control handler, error code: {}", GetLastError());

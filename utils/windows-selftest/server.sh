@@ -122,6 +122,23 @@ shutdown_server()
 # ones depend on is checked explicitly.
 run()
 {
+    # The options of the server are options, and not arguments that it ignores: with `--version` it prints
+    # the version and exits, and does not start. (Poco takes options in the style of Windows, `/version`,
+    # on the platforms that are not Unix, unless it is told not to.)
+    local version
+    if ! version=$(timeout "$timeout" "$@" server --version 2>&1)
+    then
+        echo "FAILED: 'server --version' has failed or has not exited: $version"
+        return 1
+    fi
+    case "$version" in
+        *"server version"*) ;;
+        *)
+            echo "FAILED: 'server --version' has printed: $version"
+            failures=$((failures + 1))
+            ;;
+    esac
+
     start_server "$@" || return 1
 
     check "a query over HTTP" "1" \
