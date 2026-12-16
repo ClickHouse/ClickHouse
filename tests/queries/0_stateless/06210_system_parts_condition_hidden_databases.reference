@@ -1,0 +1,28 @@
+hidden database
+parts 1 1
+parts_columns 1 1
+projection_parts 1 1
+projection_parts_columns 1 1
+detached_parts 0 0
+data_skipping_indices 1 1
+projections 1 1
+constraints 1 1
+iceberg_files 0 0
+hidden database name in an exception
+parts 0
+data_skipping_indices 0
+projections 0
+constraints 0
+iceberg_files 0
+hidden table
+0
+0
+temporary table of another session
+0
+visible objects
+1	1	1
+1
+1
+1
+full access
+5

@@ -65,6 +65,15 @@ public:
 
         auto all_databases = DatabaseCatalog::instance().getDatabases(GetDatabasesOptions{.with_datalake_catalogs = true, .with_remote_databases = true});
 
+        /// Names the user may not SHOW never reach the query's condition. The temporary database holds the
+        /// temporary tables of all sessions, and no Iceberg table can be temporary.
+        const bool need_to_check_access_for_databases = !access->isGranted(AccessType::SHOW_DATABASES);
+        std::erase_if(all_databases, [&](const auto & database)
+        {
+            return database.first == DatabaseCatalog::TEMPORARY_DATABASE
+                || (need_to_check_access_for_databases && !access->isGranted(AccessType::SHOW_DATABASES, database.first));
+        });
+
         if (database_filter_)
         {
             MutableColumnPtr db_col = ColumnString::create();
@@ -218,9 +227,6 @@ protected:
 
         auto try_open_current_table = [&] -> bool
         {
-            if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, current_table_iterator->databaseName(), current_table_iterator->name()))
-                return false;
-
             StoragePtr storage = current_table_iterator->table();
             if (!storage)
                 return false;
@@ -297,6 +303,13 @@ protected:
                 ++current_database_iterator;
                 if (current_database_iterator != databases.end())
                     current_table_iterator = current_database_iterator->second->getTablesIterator(context_copy, {}, true);
+                continue;
+            }
+
+            /// Names the user may not SHOW never reach the query's condition.
+            if (check_access_for_tables && !access->isGranted(AccessType::SHOW_TABLES, current_table_iterator->databaseName(), current_table_iterator->name()))
+            {
+                current_table_iterator->next();
                 continue;
             }
 
