@@ -3327,8 +3327,10 @@ std::unique_ptr<ReadBufferFromFileBase> createReadBuffer(
     /// cross-generation data.
     if ((validate_etag_on_read || pin_read_to_etag_for_page_cache) && object_info.metadata.has_value())
         stored_object.etag = object_info.metadata->etag;
-    /// `ReadBufferFromS3` does not check the ETag of an explicit version, and the version `null` can be overwritten.
-    object_info.read_pinned_to_etag = !stored_object.etag.empty() && !reads_explicit_object_version;
+    /// `ReadBufferFromS3` does not check the ETag of an explicit version, and the version `null` can be overwritten. The
+    /// cache server does not check the ETag of its download from `Azure`, see `distributedCacheCanServe`.
+    object_info.read_pinned_to_etag = !stored_object.etag.empty() && !reads_explicit_object_version
+        && !(use_distributed_cache && object_storage->getType() == ObjectStorageType::Azure);
     /// The distributed cache keys on the content cache token whether or not this read validates the etag. The cache
     /// server also checks the etag of its own `GET` against the token if it is an etag, so it needs to know the kind.
     if (use_distributed_cache)
