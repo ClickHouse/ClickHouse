@@ -1,5 +1,4 @@
 #include <Processors/QueryPlan/LimitRangeStep.h>
-#include <Formats/FormatSettings.h>
 #include <Interpreters/SetSerialization.h>
 #include <Processors/QueryPlan/QueryPlanFormat.h>
 #include <Processors/QueryPlan/QueryPlanStepRegistry.h>
@@ -9,7 +8,6 @@
 #include <Interpreters/ExpressionActions.h>
 #include <Core/ProtocolDefines.h>
 #include <IO/Operators.h>
-#include <IO/ReadHelpers.h>
 #include <Common/JSONBuilder.h>
 
 namespace DB
@@ -170,20 +168,14 @@ void LimitRangeStep::serialize(Serialization & ctx) const
     if (start_column_name)
     {
         if (ctx.for_cache_key)
-            writeIntBinary(
-                conditions.getOutputIdentity(
-                    *start_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
-                ctx.out);
+            writeIntBinary(conditions.getOutputIdentity(*start_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
         else
             writeStringBinary(*start_column_name, ctx.out);
     }
     if (end_column_name)
     {
         if (ctx.for_cache_key)
-            writeIntBinary(
-                conditions.getOutputIdentity(
-                    *end_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching, ctx.registry.folded_constants),
-                ctx.out);
+            writeIntBinary(conditions.getOutputIdentity(*end_column_name, ctx.input_header, ctx.registry.for_autopr_plan_matching), ctx.out);
         else
             writeStringBinary(*end_column_name, ctx.out);
     }

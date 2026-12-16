@@ -1,4 +1,3 @@
-#include <base/pathToString.h>
 #include <Access/AccessBackup.h>
 #include <Access/AccessControl.h>
 #include <Access/AccessEntityIO.h>
@@ -10,7 +9,6 @@
 #include <Access/RowPolicy.h>
 #include <Access/Quota.h>
 #include <Access/MaskingPolicy.h>
-#include <Backups/BackupPathUtils.h>
 #include <Backups/BackupEntriesCollector.h>
 #include <Backups/BackupEntryFromMemory.h>
 #include <Backups/IBackup.h>
@@ -24,6 +22,8 @@
 #include <boost/range/adaptor/map.hpp>
 #include <boost/range/algorithm/copy.hpp>
 #include <Core/UUID.h>
+
+namespace fs = std::filesystem;
 
 
 namespace DB
@@ -47,7 +47,7 @@ namespace
         std::unordered_map<UUID, std::pair<String, AccessEntityType>> dependencies;
         std::unordered_map<UUID, AccessEntityPtr> dependents;
 
-        [[nodiscard]] BackupEntryPtr toBackupEntry() const
+        BackupEntryPtr toBackupEntry() const
         {
             WriteBufferFromOwnString buf;
 
@@ -249,7 +249,7 @@ std::pair<String, BackupEntryPtr> makeBackupEntryForAccessEntities(
     }
 
     String filename = fmt::format("access-{}.txt", UUIDHelpers::generateV4());
-    String file_path_in_backup = joinBackupPath(data_path_in_backup, filename);
+    String file_path_in_backup = fs::path{data_path_in_backup} / filename;
     return {file_path_in_backup, ab.toBackupEntry()};
 }
 
@@ -304,7 +304,8 @@ void AccessRestorerFromBackup::loadFromBackup()
     {
         const String & data_path_in_backup = data_paths_in_backup[data_path_index];
 
-        Strings filenames = backup->listFiles(data_path_in_backup, /*recursive*/ false);
+        fs::path data_path_in_backup_fs = data_path_in_backup;
+        Strings filenames = backup->listFiles(data_path_in_backup_fs, /*recursive*/ false);
         if (filenames.empty())
             continue;
 
@@ -312,12 +313,12 @@ void AccessRestorerFromBackup::loadFromBackup()
         {
             if (!filename.starts_with("access") || !filename.ends_with(".txt"))
                 throw Exception(ErrorCodes::CANNOT_RESTORE_TABLE, "File name {} doesn't match the wildcard \"access*.txt\"",
-                                String{joinBackupPath(data_path_in_backup, filename)});
+                                String{data_path_in_backup_fs / filename});
         }
 
         for (const String & filename : filenames)
         {
-            String filepath_in_backup = joinBackupPath(data_path_in_backup, filename);
+            String filepath_in_backup = data_path_in_backup_fs / filename;
             AccessEntitiesInBackup ab;
 
             try

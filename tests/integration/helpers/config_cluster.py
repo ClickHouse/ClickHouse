@@ -23,10 +23,6 @@ mongo_pass = "ClickHouse_MongoDB_P@ssw0rd"
 elasticsearch_user = "elastic"
 elasticsearch_pass = "ClickHouse_Elasticsearch_P@ssw0rd"
 
-# MSSQL CREDENTIALS
-mssql_user = "sa"
-mssql_pass = "ClickHouse_MSSQL_P@ssw0rd"
-
 # ODBC CREDENTIALS
 odbc_mysql_uid = "root"
 odbc_mysql_db = "clickhouse"

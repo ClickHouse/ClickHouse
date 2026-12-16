@@ -1,17 +1,18 @@
 {
-  "item": "Reference",
+  "icon": "/images/icons/icon-reference.svg",
+  "item": "参考文档",
   "pages": [
     "zh/reference/home",
     {
       "expandable": true,
       "expanded": true,
-      "group": "SQL Reference",
+      "group": "SQL 参考文档",
       "pages": [
         "zh/reference/syntax",
         {
           "expandable": true,
           "expanded": false,
-          "group": "Statements",
+          "group": "语句",
           "pages": [
             "zh/reference/statements/index",
             {
@@ -25,9 +26,7 @@
                 "zh/reference/statements/alter/comment",
                 "zh/reference/statements/alter/constraint",
                 "zh/reference/statements/alter/database-comment",
-                "zh/reference/statements/alter/database-setting",
                 "zh/reference/statements/alter/delete",
-                "zh/reference/statements/alter/execute",
                 "zh/reference/statements/alter/named-collection",
                 "zh/reference/statements/alter/order-by",
                 "zh/reference/statements/alter/partition",
@@ -67,7 +66,7 @@
                     "zh/reference/statements/create/dictionary/lifetime",
                     {
                       "expanded": false,
-                      "group": "Layouts",
+                      "group": "布局",
                       "pages": [
                         "zh/reference/statements/create/dictionary/layouts/overview",
                         "zh/reference/statements/create/dictionary/layouts/flat",
@@ -79,7 +78,6 @@
                         "zh/reference/statements/create/dictionary/layouts/range-hashed",
                         "zh/reference/statements/create/dictionary/layouts/hierarchical",
                         "zh/reference/statements/create/dictionary/layouts/naive-bayes",
-                        "zh/reference/statements/create/dictionary/layouts/xgboost",
                         "zh/reference/statements/create/dictionary/layouts/polygon",
                         "zh/reference/statements/create/dictionary/layouts/ip-trie",
                         "zh/reference/statements/create/dictionary/layouts/regexp-tree"
@@ -87,7 +85,7 @@
                     },
                     {
                       "expanded": false,
-                      "group": "Sources",
+                      "group": "数据源",
                       "pages": [
                         "zh/reference/statements/create/dictionary/sources/overview",
                         "zh/reference/statements/create/dictionary/sources/local-file",
@@ -111,10 +109,8 @@
                 "zh/reference/statements/create/masking-policy",
                 "zh/reference/statements/create/function",
                 "zh/reference/statements/create/handler",
-                "zh/reference/statements/create/skipping-index",
                 "zh/reference/statements/create/named-collection",
                 "zh/reference/statements/create/quota",
-                "zh/reference/statements/create/resource",
                 "zh/reference/statements/create/role",
                 "zh/reference/statements/create/row-policy",
                 "zh/reference/statements/create/settings-profile",
@@ -130,12 +126,10 @@
                 },
                 "zh/reference/statements/create/token",
                 "zh/reference/statements/create/user",
-                "zh/reference/statements/create/view",
-                "zh/reference/statements/create/workload"
+                "zh/reference/statements/create/view"
               ]
             },
             "zh/reference/statements/delete",
-            "zh/reference/statements/describe-filesystem-cache",
             "zh/reference/statements/describe-table",
             "zh/reference/statements/detach",
             "zh/reference/statements/distributed-ddl",
@@ -182,7 +176,6 @@
                 "zh/reference/statements/select/qualify",
                 "zh/reference/statements/select/replace_modifier",
                 "zh/reference/statements/select/sample",
-                "zh/reference/statements/select/shuffle",
                 "zh/reference/statements/select/union",
                 "zh/reference/statements/select/where",
                 "zh/reference/statements/select/with"
@@ -192,7 +185,6 @@
             "zh/reference/statements/set",
             "zh/reference/statements/show",
             "zh/reference/statements/system",
-            "zh/reference/statements/transactions",
             "zh/reference/statements/truncate",
             "zh/reference/statements/undrop",
             "zh/reference/statements/update",
@@ -202,7 +194,7 @@
         {
           "expandable": true,
           "expanded": false,
-          "group": "Operators",
+          "group": "运算符",
           "pages": [
             "zh/reference/operators/index"
           ]
@@ -212,12 +204,12 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Data Types",
+      "group": "数据类型",
       "pages": [
         "zh/reference/data-types/index",
         {
           "expanded": false,
-          "group": "Numeric types",
+          "group": "数值类型",
           "pages": [
             "zh/reference/data-types/int-uint",
             "zh/reference/data-types/float",
@@ -227,7 +219,7 @@
         },
         {
           "expanded": false,
-          "group": "String types",
+          "group": "字符串类型",
           "pages": [
             "zh/reference/data-types/string",
             "zh/reference/data-types/fixedstring"
@@ -235,7 +227,7 @@
         },
         {
           "expanded": false,
-          "group": "Date and time types",
+          "group": "日期和时间类型",
           "pages": [
             "zh/reference/data-types/date",
             "zh/reference/data-types/date32",
@@ -247,7 +239,7 @@
         },
         {
           "expanded": false,
-          "group": "Network types",
+          "group": "网络类型",
           "pages": [
             "zh/reference/data-types/ipv4",
             "zh/reference/data-types/ipv6"
@@ -255,7 +247,7 @@
         },
         {
           "expanded": false,
-          "group": "Composite types",
+          "group": "复合类型",
           "pages": [
             "zh/reference/data-types/array",
             "zh/reference/data-types/tuple",
@@ -265,7 +257,7 @@
         },
         {
           "expanded": false,
-          "group": "Semi-structured types",
+          "group": "半结构化类型",
           "pages": [
             "zh/reference/data-types/newjson",
             "zh/reference/data-types/dynamic",
@@ -274,7 +266,7 @@
         },
         {
           "expanded": false,
-          "group": "Nullable and optional types",
+          "group": "可空类型和可选类型",
           "pages": [
             "zh/reference/data-types/nullable",
             "zh/reference/data-types/lowcardinality"
@@ -282,7 +274,7 @@
         },
         {
           "expanded": false,
-          "group": "Specialized types",
+          "group": "专用类型",
           "pages": [
             "zh/reference/data-types/uuid",
             "zh/reference/data-types/enum",
@@ -293,7 +285,7 @@
         },
         {
           "expanded": false,
-          "group": "Aggregate function types",
+          "group": "聚合函数类型",
           "pages": [
             "zh/reference/data-types/aggregatefunction",
             "zh/reference/data-types/simpleaggregatefunction"
@@ -301,7 +293,7 @@
         },
         {
           "expanded": false,
-          "group": "Special Data Types",
+          "group": "特殊数据类型",
           "pages": [
             "zh/reference/data-types/special-data-types/index",
             "zh/reference/data-types/special-data-types/expression",
@@ -311,7 +303,7 @@
           ]
         },
         {
-          "group": "Binary encoding",
+          "group": "二进制编码",
           "pages": [
             "zh/reference/data-types/data-types-binary-encoding"
           ]
@@ -321,17 +313,17 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Engines",
+      "group": "引擎",
       "pages": [
         "zh/reference/engines/engines",
         {
           "expanded": false,
-          "group": "Table Engines",
+          "group": "表引擎",
           "pages": [
             "zh/reference/engines/table-engines/index",
             {
               "expanded": false,
-              "group": "Integrations",
+              "group": "集成",
               "pages": [
                 "zh/reference/engines/table-engines/integrations/index",
                 "zh/reference/engines/table-engines/integrations/arrowflight",
@@ -339,7 +331,6 @@
                 "zh/reference/engines/table-engines/integrations/azureBlobStorage",
                 "zh/reference/engines/table-engines/integrations/bigquery",
                 "zh/reference/engines/table-engines/integrations/deltalake",
-                "zh/reference/engines/table-engines/integrations/elasticsearch",
                 "zh/reference/engines/table-engines/integrations/embedded-rocksdb",
                 "zh/reference/engines/table-engines/integrations/ExternalDistributed",
                 "zh/reference/engines/table-engines/integrations/hdfs",
@@ -350,11 +341,9 @@
                 "zh/reference/engines/table-engines/integrations/kafka",
                 "zh/reference/engines/table-engines/integrations/materialized-postgresql",
                 "zh/reference/engines/table-engines/integrations/mongodb",
-                "zh/reference/engines/table-engines/integrations/mssql",
                 "zh/reference/engines/table-engines/integrations/mysql",
                 "zh/reference/engines/table-engines/integrations/nats",
                 "zh/reference/engines/table-engines/integrations/odbc",
-                "zh/reference/engines/table-engines/integrations/oracle",
                 "zh/reference/engines/table-engines/integrations/paimon",
                 "zh/reference/engines/table-engines/integrations/postgresql",
                 "zh/reference/engines/table-engines/integrations/rabbitmq",
@@ -368,7 +357,7 @@
             },
             {
               "expanded": false,
-              "group": "Log Family",
+              "group": "Log 家族",
               "pages": [
                 "zh/reference/engines/table-engines/log-family/index",
                 "zh/reference/engines/table-engines/log-family/log",
@@ -378,7 +367,7 @@
             },
             {
               "expanded": false,
-              "group": "MergeTree Family",
+              "group": "MergeTree 家族",
               "pages": [
                 "zh/reference/engines/table-engines/mergetree-family/index",
                 "zh/reference/engines/table-engines/mergetree-family/mergetree",
@@ -397,7 +386,7 @@
             },
             {
               "expanded": false,
-              "group": "Special",
+              "group": "特殊引擎",
               "pages": [
                 "zh/reference/engines/table-engines/special/index",
                 "zh/reference/engines/table-engines/special/alias",
@@ -424,7 +413,7 @@
         },
         {
           "expanded": false,
-          "group": "Database Engines",
+          "group": "数据库引擎",
           "pages": [
             "zh/reference/engines/database-engines/index",
             "zh/reference/engines/database-engines/atomic",
@@ -453,12 +442,12 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Functions",
+      "group": "函数",
       "pages": [
         "zh/reference/functions/index",
         {
           "expanded": false,
-          "group": "Regular functions",
+          "group": "常规函数",
           "pages": [
             "zh/reference/functions/regular-functions/overview",
             "zh/reference/functions/regular-functions/ai-functions",
@@ -480,7 +469,7 @@
             "zh/reference/functions/regular-functions/functions-for-nulls",
             {
               "expanded": false,
-              "group": "Geo",
+              "group": "地理空间",
               "pages": [
                 "zh/reference/functions/regular-functions/geo/index",
                 "zh/reference/functions/regular-functions/geo/coordinates",
@@ -524,7 +513,7 @@
         },
         {
           "expanded": false,
-          "group": "Aggregate Functions",
+          "group": "聚合函数",
           "pages": [
             "zh/reference/functions/aggregate-functions/index",
             "zh/reference/functions/aggregate-functions/combinators",
@@ -532,7 +521,7 @@
             "zh/reference/functions/aggregate-functions/parametric-functions",
             {
               "expanded": false,
-              "group": "Reference",
+              "group": "参考文档",
               "pages": [
                 "zh/reference/functions/aggregate-functions/reference-index",
                 "zh/reference/functions/aggregate-functions/aggThrow",
@@ -595,10 +584,7 @@
                 "zh/reference/functions/aggregate-functions/groupBitOr",
                 "zh/reference/functions/aggregate-functions/groupBitXor",
                 "zh/reference/functions/aggregate-functions/groupConcat",
-                "zh/reference/functions/aggregate-functions/groupConvexHull",
                 "zh/reference/functions/aggregate-functions/groupFormat",
-                "zh/reference/functions/aggregate-functions/groupPolygonIntersection",
-                "zh/reference/functions/aggregate-functions/groupPolygonUnion",
                 "zh/reference/functions/aggregate-functions/groupUniqArray",
                 "zh/reference/functions/aggregate-functions/intervalLengthSum",
                 "zh/reference/functions/aggregate-functions/kolmogorovSmirnovTest",
@@ -612,7 +598,6 @@
                 "zh/reference/functions/aggregate-functions/maxIntersectionsPosition",
                 "zh/reference/functions/aggregate-functions/maxMap",
                 "zh/reference/functions/aggregate-functions/meanZTest",
-                "zh/reference/functions/aggregate-functions/merge",
                 "zh/reference/functions/aggregate-functions/mergedJSONPatch",
                 "zh/reference/functions/aggregate-functions/median",
                 "zh/reference/functions/aggregate-functions/min",
@@ -690,7 +675,6 @@
                 "zh/reference/functions/aggregate-functions/timeSeriesCountToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesDeltaToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesDerivToGrid",
-                "zh/reference/functions/aggregate-functions/timeSeriesDoubleExponentialSmoothingToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesFirstToGrid",
                 "zh/reference/functions/aggregate-functions/timeSeriesGroupArray",
                 "zh/reference/functions/aggregate-functions/timeSeriesIncreaseToGrid",
@@ -736,7 +720,7 @@
         },
         {
           "expanded": false,
-          "group": "Table functions",
+          "group": "表函数",
           "pages": [
             "zh/reference/functions/table-functions/index",
             "zh/reference/functions/table-functions/arrowflight",
@@ -747,7 +731,6 @@
             "zh/reference/functions/table-functions/deltalake",
             "zh/reference/functions/table-functions/deltalakeCluster",
             "zh/reference/functions/table-functions/dictionary",
-            "zh/reference/functions/table-functions/elasticsearch",
             "zh/reference/functions/table-functions/executable",
             "zh/reference/functions/table-functions/eval",
             "zh/reference/functions/table-functions/file",
@@ -774,12 +757,10 @@
             "zh/reference/functions/table-functions/mergeTreeProjection",
             "zh/reference/functions/table-functions/mergeTreeTextIndex",
             "zh/reference/functions/table-functions/mongodb",
-            "zh/reference/functions/table-functions/mssql",
             "zh/reference/functions/table-functions/mysql",
             "zh/reference/functions/table-functions/null",
             "zh/reference/functions/table-functions/numbers",
             "zh/reference/functions/table-functions/odbc",
-            "zh/reference/functions/table-functions/oracle",
             "zh/reference/functions/table-functions/paimon",
             "zh/reference/functions/table-functions/paimonCluster",
             "zh/reference/functions/table-functions/postgresql",
@@ -796,7 +777,6 @@
             "zh/reference/functions/table-functions/timeSeriesSamples",
             "zh/reference/functions/table-functions/timeSeriesSelector",
             "zh/reference/functions/table-functions/timeSeriesTags",
-            "zh/reference/functions/table-functions/timeSeriesTimeRanges",
             "zh/reference/functions/table-functions/url",
             "zh/reference/functions/table-functions/urlCluster",
             "zh/reference/functions/table-functions/values",
@@ -807,7 +787,7 @@
         },
         {
           "expanded": false,
-          "group": "Window functions",
+          "group": "窗口函数",
           "pages": [
             "zh/reference/functions/window-functions/index",
             "zh/reference/functions/window-functions/cume_dist",
@@ -827,7 +807,7 @@
           ]
         },
         {
-          "group": "User Defined Functions",
+          "group": "用户自定义函数",
           "pages": [
             "zh/reference/functions/regular-functions/udf",
             "zh/reference/functions/regular-functions/wasm_udf"
@@ -838,7 +818,7 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "Formats",
+      "group": "格式",
       "pages": [
         "zh/reference/formats/index",
         {
@@ -917,7 +897,6 @@
             "zh/reference/formats/JSON/format-settings"
           ]
         },
-        "zh/reference/formats/LaTeX",
         {
           "expanded": false,
           "group": "LineAsString",
@@ -1021,16 +1000,13 @@
         },
         "zh/reference/formats/Values",
         "zh/reference/formats/Vertical",
-        "zh/reference/formats/Vortex",
-        "zh/reference/formats/XLS",
-        "zh/reference/formats/XLSX",
         "zh/reference/formats/XML"
       ]
     },
     {
       "expandable": true,
       "expanded": false,
-      "group": "Settings",
+      "group": "设置",
       "pages": [
         "zh/reference/settings/index",
         {
@@ -1051,7 +1027,7 @@
     {
       "expandable": true,
       "expanded": false,
-      "group": "System Tables",
+      "group": "系统表",
       "pages": [
         "zh/reference/system-tables/overview",
         "zh/reference/system-tables/aggregate_function_combinators",
@@ -1072,7 +1048,6 @@
         "zh/reference/system-tables/blob_storage_log",
         "zh/reference/system-tables/build_options",
         "zh/reference/system-tables/certificates",
-        "zh/reference/system-tables/changelog",
         "zh/reference/system-tables/clusters",
         "zh/reference/system-tables/codecs",
         "zh/reference/system-tables/collations",
@@ -1081,7 +1056,6 @@
         "zh/reference/system-tables/completions",
         "zh/reference/system-tables/constraints",
         "zh/reference/system-tables/contributors",
-        "zh/reference/system-tables/connections",
         "zh/reference/system-tables/crash_log",
         "zh/reference/system-tables/current_roles",
         "zh/reference/system-tables/dashboards",
@@ -1129,7 +1103,6 @@
         "zh/reference/system-tables/iceberg_files",
         "zh/reference/system-tables/iceberg_history",
         "zh/reference/system-tables/iceberg_metadata_log",
-        "zh/reference/system-tables/iceberg_metadata_log_entries",
         "zh/reference/system-tables/information_schema",
         "zh/reference/system-tables/instrumentation",
         "zh/reference/system-tables/jemalloc_arena_bins",
@@ -1238,7 +1211,7 @@
       ]
     },
     {
-      "group": "Data Lakes",
+      "group": "数据湖",
       "pages": [
         "zh/reference/datalakes"
       ]

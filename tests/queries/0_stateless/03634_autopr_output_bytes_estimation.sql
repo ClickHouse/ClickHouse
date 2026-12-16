@@ -1,10 +1,5 @@
 -- Tags: stateful, long, no-msan
 
--- `test.hits` lives on a `web` disk (S3) behind a local filesystem cache. With the randomized
--- `enable_filesystem_cache=0` every query of this test downloads the whole table from S3 again, and when
--- the S3 throughput drops the full scans become slow enough to be killed by `max_estimated_execution_time`.
-SET enable_filesystem_cache=1, read_from_filesystem_cache_if_exists_otherwise_bypass_cache=0;
-
 SET enable_parallel_replicas=1, automatic_parallel_replicas_mode=2, parallel_replicas_local_plan=1, parallel_replicas_index_analysis_only_on_coordinator=1,
     parallel_replicas_for_non_replicated_merge_tree=1, max_parallel_replicas=3, cluster_for_parallel_replicas='parallel_replicas';
 SET optimize_move_to_prewhere = 1, query_plan_optimize_lazy_materialization = 1, query_plan_max_limit_for_lazy_materialization = 10000;
@@ -49,13 +44,6 @@ SET group_by_two_level_threshold=100000, group_by_two_level_threshold_bytes=5000
 -- whose estimate (~6.6M) is 2.5x the single-level one the expected values are calibrated for.
 SET enable_adaptive_aggregator=0;
 
--- And pin the merge of the single-level tables to the serial one. Since the merge by hash partitions packs the
--- partitions that a worker claims into one table (#129565), `query_10`'s `uniqExact` states were sampled from
--- tables whose shape follows how the workers raced for the partitions, and the estimate randomly fell to
--- 91509..136213, 2.7x..4x below the expected value, in every failing run with the randomized
--- `enable_parallel_single_level_merge = 1`. See https://github.com/ClickHouse/ClickHouse/issues/131357.
-SET enable_parallel_single_level_merge=0;
-
 SELECT COUNT(*) FROM test.hits WHERE AdvEngineID <> 0 FORMAT Null SETTINGS log_comment='query_1';
 
 -- Unsupported at the moment, refer to comments in `RuntimeDataflowStatisticsCacheUpdater::recordAggregationStateSizes`
@@ -88,7 +76,7 @@ SET enable_parallel_replicas=0, automatic_parallel_replicas_mode=0;
 
 SYSTEM FLUSH LOGS query_log;
 
--- Check the output estimate against what the replicas actually send (ratio within 3x).
+-- Check the output estimate against what the replicas actually send (ratio within 2.5x).
 -- The expected values are `NetworkReceiveBytes` on the initiator, measured per query with
 -- `parallel_replicas_local_plan = 0`, `prefer_localhost_replica = 0` and compression forced on every
 -- replica of the cluster. Forcing it is what makes the measurement meaningful: every replica address of
@@ -117,12 +105,9 @@ SYSTEM FLUSH LOGS query_log;
 --
 -- Both bounds are set off the estimate's measured spread with the thread count pinned. The widest
 -- difference the slack has to absorb is 49676 bytes on `query_23`, hence 64 KB. Outside the slack the
--- widest ratio is 1.80x on `query_10`, whose `uniqExact` states are sampled from the hash table. But in
--- CI its estimate also falls to 141929..142174, which is 2.55x and close to the low end of what it measured
--- with fewer threads (see above): six pull requests between 2026-12-03 and 2026-12-12, each time in a
--- single run, and 74 reruns of one of them with the same settings all passed. Hence 3x. The rest sit well inside:
--- `query_28` 1.07x, `query_15` 1.16x, `query_43` 1.18x, `query_12` 1.20x and `query_34` 1.62x, each
--- repeating within 3%.
+-- widest ratio is 1.80x on `query_10`, whose `uniqExact` states are sampled from the hash table, hence
+-- 2.5x. The rest sit well inside: `query_28` 1.07x, `query_15` 1.16x, `query_43` 1.18x, `query_12` 1.20x
+-- and `query_34` 1.62x, each repeating within 3%.
 --
 -- Aggregate states are the residual: they are sampled from the hash table and so priced in hash-table
 -- order, while the replicas send them in key order.
@@ -140,5 +125,5 @@ FROM
       ORDER BY event_time_microseconds
     )
 )
-WHERE (greatest(res.2, res.3) / least(res.2, res.3)) > 3
+WHERE (greatest(res.2, res.3) / least(res.2, res.3)) > 2.5
   AND (greatest(res.2, res.3) - least(res.2, res.3)) > 65536;
