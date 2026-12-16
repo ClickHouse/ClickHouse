@@ -88,6 +88,17 @@ TEST(TreeHashCompleteness, ColumnDeclarationCloneAndJSONRoundTripHashEqual)
     EXPECT_EQ(restored->getTreeHash(/*ignore_aliases=*/ false), hash);
 }
 
+TEST(TreeHashCompleteness, ViewTargetsCloneAndJSONRoundTripHashEqual)
+{
+    /// `clone` and `readJSON` must rebuild the children of `ASTViewTargets` in the order the parser produces.
+    const std::string query = "CREATE TABLE ts ENGINE = TimeSeries TAGS INNER COLUMNS (x UInt8) TAGS INNER ENGINE = ReplacingMergeTree";
+    ASTPtr ast = parse(query);
+    const auto hash = ast->getTreeHash(/*ignore_aliases=*/ false);
+
+    EXPECT_EQ(ast->clone()->getTreeHash(/*ignore_aliases=*/ false), hash);
+    EXPECT_EQ(hashOfJSONRoundTrip(query), hash);
+}
+
 TEST(TreeHashCompleteness, ColumnCollationIsSignificant)
 {
     /// `ASTCollation` keeps the collation name out of `children`.
@@ -133,6 +144,13 @@ TEST(TreeHashCompleteness, StreamSettingsAreSignificant)
 
     const std::string watermark_timeout = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 IDLE TIMEOUT INTERVAL 5 SECOND";
     EXPECT_NE(hashOf(watermark_a), hashOf(watermark_timeout));
+
+    const std::string tumble_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 MINUTE";
+    const std::string tumble_hour = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 TUMBLE INTERVAL 1 HOUR";
+    const std::string hop_minute = "SELECT * FROM t STREAM WATERMARK FOR a AS a - 1 HOP INTERVAL 1 MINUTE EVERY INTERVAL 1 SECOND";
+    EXPECT_NE(hashOf(watermark_a), hashOf(tumble_minute));
+    EXPECT_NE(hashOf(tumble_minute), hashOf(tumble_hour));
+    EXPECT_NE(hashOf(tumble_minute), hashOf(hop_minute));
 }
 
 TEST(TreeHashCompleteness, GroupingSetsFlagIsSignificant)

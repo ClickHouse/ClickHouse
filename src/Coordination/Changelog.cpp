@@ -359,7 +359,8 @@ public:
             current_file_description = std::move(file_description);
             directory_sync_pending = log_file_settings.force_sync;
 
-            if (log_file_settings.compress_logs)
+            /// Readers pick the decoder from the file name, so an existing file keeps its encoding.
+            if (current_file_description->is_compressed)
                 compressed_buffer = std::make_unique<ZstdDeflatingAppendableWriteBuffer>(
                     std::move(file_buf),
                     /* compression level = */ 3,
@@ -4727,9 +4728,8 @@ uint64_t Changelog::size() const
     return entry_storage.size();
 }
 
-void Changelog::shutdown()
+void Changelog::shutdownWriteThreads()
 {
-    LOG_DEBUG(log, "Shutting down Changelog");
     if (!changelog_operation_queue.isFinished())
         changelog_operation_queue.finish();
 
@@ -4741,12 +4741,22 @@ void Changelog::shutdown()
 
     if (write_thread->joinable())
         write_thread->join();
+}
 
+void Changelog::shutdownAppendCompletionThread()
+{
     if (!append_completion_queue.isFinished())
         append_completion_queue.finish();
 
     if (append_completion_thread->joinable())
         append_completion_thread->join();
+}
+
+void Changelog::shutdown()
+{
+    LOG_DEBUG(log, "Shutting down Changelog");
+    shutdownWriteThreads();
+    shutdownAppendCompletionThread();
 
     if (current_writer)
     {

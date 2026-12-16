@@ -1,7 +1,7 @@
 -- A normalized `SelectWithUnionQuery` is skipped by the visitors that lower `INTERSECT` / `EXCEPT`
 -- to binary nodes, so its `union_mode` reaches the planner as is, and the step for `INTERSECT` /
 -- `EXCEPT` takes exactly two inputs. A normalized node with such a mode and more than two selects
--- used to be accepted by the AST JSON reader and failed with a logical error during execution.
+-- is rejected by the AST JSON reader: it would fail with a logical error exception during execution.
 
 -- Three operands: rejected for every explicit `INTERSECT` / `EXCEPT` mode.
 SELECT formatQueryFromJSON(replace(replace(
