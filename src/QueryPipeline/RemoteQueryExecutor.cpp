@@ -1349,7 +1349,7 @@ int RemoteQueryExecutor::getPendingRetryBackoffDescriptor()
     if (std::chrono::steady_clock::now() < retry_backoff_deadline)
         return retry_backoff_timer->getDescriptor();
 
-    retry_backoff_timer->reset();
+    (*retry_backoff_timer).reset(); /// Disarm the timer itself, not the pointer.
     retry_backoff_armed = false;
     return -1;
 }
