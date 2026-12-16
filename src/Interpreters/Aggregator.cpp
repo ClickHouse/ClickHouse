@@ -14,6 +14,7 @@
 #include <AggregateFunctions/AggregateFunctionCount.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionArray.h>
 #include <AggregateFunctions/Combinators/AggregateFunctionState.h>
+#include <Core/ProtocolDefines.h>
 #include <Columns/ColumnAggregateFunction.h>
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnLowCardinality.h>
@@ -5837,10 +5838,16 @@ void Aggregator::mergeStatesIntoQueryResultPreviewSnapshot(
         const auto & function = aggregate_functions[i];
         const size_t offset = offsets_of_aggregate_states[i];
 
+        /// The copy must keep everything the state holds, so it uses the newest serialization version
+        /// rather than the legacy default one: e.g. version 0 of `groupConcat` cannot tell a single
+        /// empty string from no rows. A combinator that does not map revisions to versions reports
+        /// its version only as the default one.
+        const size_t version = std::max(function->getVersionFromRevision(DBMS_TCP_PROTOCOL_VERSION), function->getDefaultVersion());
+
         copy.serialized.clear();
         {
             WriteBufferFromString out(copy.serialized);
-            function->serialize(src + offset, out);
+            function->serialize(src + offset, out, version);
             out.finalize();
         }
 
@@ -5849,7 +5856,7 @@ void Aggregator::mergeStatesIntoQueryResultPreviewSnapshot(
         try
         {
             ReadBufferFromString in(copy.serialized);
-            function->deserialize(tmp, in, std::nullopt, copy.arena);
+            function->deserialize(tmp, in, version, copy.arena);
             function->merge(dst + offset, tmp, copy.arena);
         }
         catch (...)
