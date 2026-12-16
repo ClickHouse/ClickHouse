@@ -32,6 +32,11 @@ struct AggregateFunctionTimeseriesVarianceTraits
 
     using Samples = AggregateFunctionTimeseriesSamples<TimestampType, ValueType>;
 
+    /// The state keeps raw samples; the aggregator's `add` gets the samples of a bucket and preaggregates them into a `Summary`,
+    /// so samples sharing a timestamp collapse to one before they contribute to the moments.
+    using Bucket = typename Samples::Bucket;
+    using Sample = typename Samples::Sample;
+
     /// Welford/Chan centered moments, as in `varPopStable`: no cancellation like in the naive `sum2 - sum * sum / n`
     /// formula, and `merge` is commutative and associative up to rounding. There is no `unmerge` because subtracting
     /// a bucket back out would lose precision, so the sliding sum uses its two-stacks or recompute strategy.
@@ -86,12 +91,13 @@ struct AggregateFunctionTimeseriesVarianceTraits
         {
         }
 
-        void add(const Samples & samples, GridScaleTimestampType bucket_end_timestamp)
+        void add(const Bucket & bucket, GridScaleTimestampType bucket_end_timestamp)
         {
             Summary summary;
-            samples.forEachSample([&summary](TimestampType, ValueType value)
+            bucket.forEachChunk([&summary](std::span<const Sample> samples)
             {
-                summary.add(value);
+                for (const auto & sample : samples)
+                    summary.add(sample.second);
             });
             add(std::move(summary), bucket_end_timestamp);
         }
@@ -124,11 +130,7 @@ struct AggregateFunctionTimeseriesVarianceTraits
         }
     };
 
-    /// The bucket stores raw samples; the aggregator's `add(const Samples &)` preaggregates them into a `Summary`,
-    /// so samples sharing a timestamp collapse to one before they contribute to the moments.
-    using Bucket = Samples;
-
-    static constexpr UInt16 FORMAT_VERSION = 1;
+    static constexpr UInt16 FORMAT_VERSION = 2;
 
     /// Two-stacks thresholds, measured by the `timeseries_to_grid_two_stack_vs_recompute` example:
     /// two-stacks first wins at 4 buckets per window and is 2x faster from 10.
