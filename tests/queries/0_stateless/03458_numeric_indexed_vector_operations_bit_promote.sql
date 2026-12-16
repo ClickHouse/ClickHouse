@@ -248,3 +248,40 @@ SELECT arrayJoin([
 -- Merging the results of a comparison over rows counts the rows where it holds.
 SELECT numericIndexedVectorToMap(groupNumericIndexedVectorMergeState(m)), groupNumericIndexedVectorMerge(m)
 FROM (SELECT numericIndexedVectorPointwiseGreater(numericIndexedVectorBuild(map(1::UInt32, toInt32(number), 2::UInt32, 10::Int32)), 0) AS m FROM numbers(3));
+-- A comparison result combines with a vector of any widths, also where it holds nowhere and the multiplication takes its general path.
+WITH
+    groupNumericIndexedVectorState('BSI', 48, 8)(1::UInt32, 3.5::Float64) AS v,
+    numericIndexedVectorBuild(map(1::UInt32, 7::Float64)) AS x,
+    groupNumericIndexedVectorState('BSI', 64, 0)(1::UInt32, 7::Float64) AS w
+SELECT
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(v, numericIndexedVectorPointwiseGreater(x, 10))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(v, numericIndexedVectorPointwiseGreater(x, 5))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(x, numericIndexedVectorPointwiseGreater(w, 10))),
+    numericIndexedVectorToMap(numericIndexedVectorPointwiseAdd(x, numericIndexedVectorPointwiseGreater(w, 5)));
+-- A comparison result of 64-bit integer values keeps the range of its operands.
+WITH numericIndexedVectorPointwiseEqual(numericIndexedVectorBuild(map(1::UInt32, 5::UInt64)), 5) AS m
+SELECT numericIndexedVectorToMap(numericIndexedVectorPointwiseMultiply(m, 1099511627776));
+-- Stored comparison results of operands with different widths merge.
+DROP TABLE IF EXISTS comparison_results;
+CREATE TABLE comparison_results
+(
+    k UInt8,
+    m AggregateFunction(groupNumericIndexedVector('BSI', 24, 8), UInt32, Float64)
+)
+ENGINE = AggregatingMergeTree ORDER BY k;
+SYSTEM STOP MERGES comparison_results;
+INSERT INTO comparison_results WITH
+    (SELECT groupNumericIndexedVectorState('BSI', 24, 8)(1::UInt32, 3.5::Float64)) AS a,
+    (SELECT groupNumericIndexedVectorState('BSI', 48, 8)(1::UInt32, 2.5::Float64)) AS v
+SELECT 1, numericIndexedVectorPointwiseGreater(a, v);
+INSERT INTO comparison_results WITH
+    (SELECT groupNumericIndexedVectorState('BSI', 24, 8)(1::UInt32, 3.5::Float64)) AS a,
+    numericIndexedVectorBuild(map(2::UInt32, 7::Float64)) AS x
+SELECT 1, numericIndexedVectorPointwiseLess(a, x);
+INSERT INTO comparison_results WITH
+    (SELECT groupNumericIndexedVectorState('BSI', 24, 8)(1::UInt32, 3.5::Float64)) AS a,
+    (SELECT groupNumericIndexedVectorState('BSI', 16, 8)(1::UInt32, 1.5::Float64)) AS b
+SELECT 1, numericIndexedVectorPointwiseGreater(a, b);
+SELECT k, numericIndexedVectorToMap(m) FROM comparison_results ORDER BY _part;
+SELECT k, numericIndexedVectorToMap(m) FROM comparison_results FINAL;
+DROP TABLE comparison_results;

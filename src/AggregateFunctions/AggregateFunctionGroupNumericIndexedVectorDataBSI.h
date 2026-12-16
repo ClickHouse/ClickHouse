@@ -302,12 +302,13 @@ public:
         }
     }
 
-    /// A comparison result holds 1 where true; it has at least 2 integer bits, so that 1 is not the sign bit.
+    /// A comparison result holds 1 where true; it has at least 2 integer bits, so that 1 is not the sign bit. It has no fraction
+    /// bits, and so few integer bits that it combines with a vector of any widths: vectors of integer values have no fraction bits.
     void initializeComparisonResult(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs)
     {
-        initialize(
-            std::max<UInt32>({2, lhs.integer_bit_num, rhs.integer_bit_num}),
-            std::max(lhs.fraction_bit_num, rhs.fraction_bit_num));
+        WhichDataType which(value_type_id);
+        const UInt32 max_integer_bit_num = (which.isUInt() || which.isInt()) ? MAX_TOTAL_BIT_NUM : MAX_TOTAL_BIT_NUM - MAX_FRACTION_BIT_NUM;
+        initialize(std::clamp<UInt32>(std::max(lhs.integer_bit_num, rhs.integer_bit_num), 2, max_integer_bit_num), 0);
     }
 
     /// The two outcomes of `initializeFromVectorAndValue` of `BSINumericIndexedVector`: the vector, which is initialized
