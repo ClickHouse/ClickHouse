@@ -178,9 +178,7 @@ static void addStorageHandlersToFactory(
     factory.addHandler(storage_handler);
 }
 
-static std::shared_ptr<KeeperHTTPClient> createKeeperClient(
-    const IServer & server,
-    std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
+std::shared_ptr<KeeperHTTPClient> createKeeperHTTPClient(const IServer & server, std::shared_ptr<KeeperDispatcher> keeper_dispatcher)
 {
     auto session_timeout = Poco::Timespan(
         server.config().getUInt("keeper_server.http_control.storage.session_timeout_ms", Coordination::DEFAULT_SESSION_TIMEOUT_MS)
@@ -203,12 +201,10 @@ static std::shared_ptr<KeeperHTTPClient> createKeeperClient(
 
 static void addDefaultHandlersToFactory(
     KeeperHTTPRequestHandlerFactory & factory,
-    const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
+    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const Poco::Util::AbstractConfiguration & config)
 {
-    auto keeper_client = createKeeperClient(server, keeper_dispatcher);
-
     addReadinessHandlerToFactory(factory, keeper_dispatcher, config);
     addDashboardHandlersToFactory(factory, keeper_dispatcher);
     addCommandsHandlersToFactory(factory, keeper_dispatcher, keeper_client);
@@ -217,15 +213,13 @@ static void addDefaultHandlersToFactory(
 }
 
 static auto createHandlersFactoryFromConfig(
-    const IServer & server,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
+    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const Poco::Util::AbstractConfiguration & config,
     const std::string & name,
     const String & prefix)
 {
     auto main_handler_factory = std::make_shared<KeeperHTTPRequestHandlerFactory>(name);
-
-    auto keeper_client = createKeeperClient(server, keeper_dispatcher);
 
     Poco::Util::AbstractConfiguration::Keys keys;
     config.keys(prefix, keys);
@@ -234,7 +228,7 @@ static auto createHandlersFactoryFromConfig(
     {
         if (key == "defaults")
         {
-            addDefaultHandlersToFactory(*main_handler_factory, server, keeper_dispatcher, config);
+            addDefaultHandlersToFactory(*main_handler_factory, keeper_dispatcher, keeper_client, config);
         }
         else if (startsWith(key, "rule"))
         {
@@ -479,16 +473,16 @@ catch (...)
 }
 
 HTTPRequestHandlerFactoryPtr createKeeperHTTPHandlerFactory(
-    const IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
+    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const std::string & name)
 {
     if (config.has("keeper_server.http_control.handlers"))
-        return createHandlersFactoryFromConfig(server, keeper_dispatcher, config, name, "keeper_server.http_control.handlers");
+        return createHandlersFactoryFromConfig(keeper_dispatcher, keeper_client, config, name, "keeper_server.http_control.handlers");
 
     auto factory = std::make_shared<KeeperHTTPRequestHandlerFactory>(name);
-    addDefaultHandlersToFactory(*factory, server, keeper_dispatcher, config);
+    addDefaultHandlersToFactory(*factory, keeper_dispatcher, keeper_client, config);
     return factory;
 }
 

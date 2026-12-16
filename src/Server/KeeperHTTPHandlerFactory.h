@@ -64,10 +64,14 @@ private:
     std::shared_ptr<KeeperHTTPClient> keeper_client;
 };
 
+/// Create one client per server and pass it to all its Keeper HTTP handler factories:
+/// all sessions of a server with the same `zookeeper_name` use one session node in Keeper.
+std::shared_ptr<KeeperHTTPClient> createKeeperHTTPClient(const IServer & server, std::shared_ptr<KeeperDispatcher> keeper_dispatcher);
+
 HTTPRequestHandlerFactoryPtr createKeeperHTTPHandlerFactory(
-    const IServer & server,
     const Poco::Util::AbstractConfiguration & config,
     std::shared_ptr<KeeperDispatcher> keeper_dispatcher,
+    std::shared_ptr<KeeperHTTPClient> keeper_client,
     const std::string & name);
 }
 

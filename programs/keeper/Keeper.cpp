@@ -485,6 +485,8 @@ try
     auto tcp_send_timeout = config().getInt64("keeper_server.socket_send_timeout_sec", DBMS_DEFAULT_SEND_TIMEOUT_SEC);
     auto tcp_nodelay = config().getBool("keeper_server.tcp_nodelay", true);
 
+    auto keeper_http_client = createKeeperHTTPClient(*this, global_context->getKeeperDispatcher());
+
     for (const auto & listen_host : listen_hosts)
     {
         /// TCP Keeper
@@ -580,7 +582,7 @@ try
         if (config.has(port_name))
         {
             auto handler_factory = createKeeperHTTPHandlerFactory(
-                *this, config, global_context->getKeeperDispatcher(), "KeeperHTTPHandler-factory");
+                config, global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPHandler-factory");
             createServer(listen_host, port_name, listen_try, [&](UInt16 port) mutable
             {
                 auto my_http_context = httpContext();
@@ -609,7 +611,7 @@ try
         {
 #if USE_SSL
             auto handler_factory = createKeeperHTTPHandlerFactory(
-                *this, config, global_context->getKeeperDispatcher(), "KeeperHTTPSHandler-factory");
+                config, global_context->getKeeperDispatcher(), keeper_http_client, "KeeperHTTPSHandler-factory");
 #endif
             createServer(listen_host, port_name, listen_try, [&](UInt16 port) mutable
             {
