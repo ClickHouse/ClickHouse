@@ -74,7 +74,7 @@ public:
         };
         validateFunctionArguments(*this, arguments, args);
 
-        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeUInt32>());
+        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeUInt32>());
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -134,7 +134,7 @@ public:
         };
         validateFunctionArguments(*this, arguments, args);
 
-        return std::make_shared<DataTypeString>();
+        return make_intrusive<DataTypeString>();
     }
 
     ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -147,7 +147,7 @@ public:
             throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Argument 1 of function {} must be an array", getName());
 
         const IColumn & nested = ids_array->getData();
-        const ColumnArray::Offsets & offsets = ids_array->getOffsets();
+        const ColumnArray::OffsetsView offsets = ids_array->getOffsets();
 
         auto result = ColumnString::create();
         result->reserve(input_rows_count);
