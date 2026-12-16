@@ -194,18 +194,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
 
             const auto protocol_version = result.entry->getServerRevision(ConnectionTimeouts{});
             const auto parallel_replicas_version = result.entry->getParallelReplicasProtocolVersion();
-            const auto & query_plan_serialization = result.entry->getQueryPlanSerializationCapabilities();
-            /// The remote plan of parallel replicas is serialized once, and the same data is sent to every replica.
-            bool can_read_query_plan = true;
-            if (query_plan && query_plan->isSerialized())
-            {
-                can_read_query_plan = query_plan_serialization.supports(query_plan->getSerializedChoice());
-            }
-            else if (query_plan)
-            {
-                const auto common = QueryPlanSerializationCapabilities().intersect(query_plan_serialization);
-                can_read_query_plan = common.choose().has_value();
-            }
+            const auto query_plan_serialization_version = result.entry->getQueryPlanSerializationVersion();
 
             if (extension_ && extension_->parallel_reading_coordinator)
             {
@@ -213,7 +202,7 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                 // replicas with older version considered as unavailable
                 if (protocol_version >= DBMS_MIN_REVISION_WITH_PARALLEL_REPLICAS
                     && parallel_replicas_version >= DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID
-                    && can_read_query_plan)
+                    && (!query_plan || query_plan_serialization_version >= DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS))
                 {
                     ProfileEvents::increment(ProfileEvents::ParallelReplicasAvailableCount);
 
@@ -224,14 +213,15 @@ RemoteQueryExecutor::RemoteQueryExecutor(
                     LOG_DEBUG(
                         log,
                         "Disconnecting replica {} (protocol_version={}, parallel_replicas_version={}, "
-                        "query plan serialization: {}): "
-                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or cannot read "
-                        "the query plan for parallel replicas",
+                        "query_plan_serialization_version={}): "
+                        "remote replica doesn't support stream id (requires parallel_replicas_version >= {}) or query plan serialization "
+                        "for parallel replicas (requires query_plan_serialization_version >= {})",
                         result.entry->getDescription(),
                         protocol_version,
                         parallel_replicas_version,
-                        query_plan_serialization.toString(),
-                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID);
+                        query_plan_serialization_version,
+                        DBMS_PARALLEL_REPLICAS_MIN_VERSION_WITH_STREAM_ID,
+                        DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_PARALLEL_REPLICAS);
                     result.entry->disconnect();
                 }
             }
@@ -660,14 +650,18 @@ void RemoteQueryExecutor::sendQueryUnlocked(ClientInfo::QueryKind query_kind, As
     connections = create_connections(async_callback);
     AsyncCallbackSetter<IConnections> async_callback_setter(connections.get(), async_callback);
 
-    /// A replica that cannot read the oldest query-plan serialization version that this server writes gets the original
-    /// SQL request. This keeps `serialize_query_plan` usable while a cluster is being upgraded.
-    if (query_plan && !connections->supportsQueryPlanSerializationVersion(QueryPlanSerializationVersion::min))
+    /// Plan-level execution limits are serialized beginning with version 10. Before that version,
+    /// sending a plan would silently lose them. Use the original SQL request for old replicas: it
+    /// carries the query settings and lets the remote server build a plan with the same limits.
+    /// This keeps `serialize_query_plan` usable while a cluster is being upgraded.
+    if (query_plan
+        && (query_plan->getMaxThreads() || query_plan->getConcurrencyControl())
+        && !connections->supportsQueryPlanSerializationVersion(DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS))
     {
         LOG_DEBUG(
             log,
-            "Sending query as SQL because a replica does not support query-plan serialization version {}",
-            QueryPlanSerializationVersion::min);
+            "Sending query as SQL because a replica does not support query-plan serialization version {} required for execution limits",
+            DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_EXECUTION_LIMITS);
         query_plan.reset();
         stage = query_plan_fallback_stage;
     }

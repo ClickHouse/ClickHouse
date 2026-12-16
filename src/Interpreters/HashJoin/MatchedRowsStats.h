@@ -174,12 +174,15 @@ static std::optional<UInt64> countMatchedLeftRows(const AddedColumns & added_col
             not_matched += ref_word == 0;
         return probed_rows - not_matched;
     }
-    else if constexpr (source == LeftMatchedSource::OutputFilter || source == LeftMatchedSource::OutputFilterComplement)
+    else if constexpr (source == LeftMatchedSource::OutputFilter)
     {
         chassert(added_columns.need_filter);
-        /// Each kept left row appears once in `matched_rows`, even when AMAC leaves `filter` empty.
-        const size_t kept = added_columns.matched_rows.size();
-        return source == LeftMatchedSource::OutputFilter ? kept : probed_rows - kept;
+        return countBytesInFilter(added_columns.filter);
+    }
+    else if constexpr (source == LeftMatchedSource::OutputFilterComplement)
+    {
+        chassert(added_columns.need_filter);
+        return probed_rows - countBytesInFilter(added_columns.filter);
     }
     else
     {

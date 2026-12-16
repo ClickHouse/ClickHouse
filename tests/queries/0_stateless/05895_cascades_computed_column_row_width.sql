@@ -24,8 +24,6 @@ SET use_statistics = 0;
 SET enable_join_runtime_filters = 0;
 SET query_plan_optimize_join_order_randomize = 0;
 SET param__internal_cascades_cluster_node_count = 8;
--- The expected plans depend on the cost model, so the test sets its values.
-SET param__internal_cascades_cost_config = '{"row_cost":1,"network_weight":1,"hash_table_build_factor":2,"filter_column_read_weight":0,"exchange_fixed_overhead":3000,"task_start_overhead":0}';
 -- The tables stand in for large ones: 30 million rows, and 100 thousand rows with a `url` of 4 KB.
 SET param__internal_join_table_stat_hints = '{"t_row_width_fact": {"cardinality": 30000000, "distinct_keys": {"k": 100000}}, "t_row_width_dim": {"cardinality": 100000, "distinct_keys": {"k": 100000}, "column_bytes": {"url": 4096, "phone": 15}}}';
 

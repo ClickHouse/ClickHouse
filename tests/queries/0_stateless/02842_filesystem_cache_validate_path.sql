@@ -53,12 +53,3 @@ SETTINGS disk = disk(type = cache,
                      boundary_alignment = '256Ki',
                      path = 'kek2',
                      disk = 'local_disk');
-
-CREATE TABLE test_3 (a Int32)
-ENGINE = MergeTree()
-ORDER BY tuple()
-SETTINGS disk = disk(type = cache,
-                     max_size = '1Mi',
-                     max_file_segment_size = '256Ki',
-                     boundary_alignment = '256Ki',
-                     disk = 'local_disk'); -- {serverError BAD_ARGUMENTS}

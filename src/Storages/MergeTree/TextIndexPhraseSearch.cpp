@@ -79,7 +79,7 @@ void TextIndexPhraseSearch::matchCandidatePositions(
     const std::vector<PaddedPODArray<UInt64>> & per_token_bounds,
     const std::vector<PaddedPODArray<UInt32>> & per_token_lanes,
     const std::vector<size_t> & term_to_unique,
-    PODArray<UInt32> & matching)
+    PaddedPODArray<UInt32> & matching)
 {
     if (candidates.empty() || term_to_unique.empty())
         return;
@@ -194,7 +194,7 @@ TextIndexPhraseChunkMatcher::TextIndexPhraseChunkMatcher(
 void TextIndexPhraseChunkMatcher::match(
     std::span<const UInt32> candidates,
     const std::vector<std::span<const UInt64>> & ranks,
-    PODArray<UInt32> & matching)
+    PaddedPODArray<UInt32> & matching)
 {
     Stopwatch decode_watch;
     for (size_t u = 0; u < tokens.size(); ++u)
@@ -465,7 +465,7 @@ void TextIndexPhraseStream::matchToken(UInt8 * out, size_t row_offset, size_t nu
         leapfrog_cursors.front()->linearOr(out, row_offset, num_rows);
 }
 
-void TextIndexPhraseStream::match(size_t begin, size_t end, PODArray<UInt32> & matching)
+void TextIndexPhraseStream::match(size_t begin, size_t end, PaddedPODArray<UInt32> & matching)
 {
     next_row = end;
     if (cursors.empty())
@@ -492,7 +492,7 @@ void TextIndexPhraseStream::match(size_t begin, size_t end, PODArray<UInt32> & m
     stats.candidates_us += elapsed_us > nested_us ? elapsed_us - nested_us : 0;
 }
 
-void TextIndexPhraseStream::matchCandidates(PODArray<UInt32> & matching)
+void TextIndexPhraseStream::matchCandidates(PaddedPODArray<UInt32> & matching)
 {
     if (candidates.empty())
         return;
@@ -507,7 +507,7 @@ void TextIndexPhraseStream::matchCandidates(PODArray<UInt32> & matching)
         token_ranks.clear();
 }
 
-PODArrayPtr getTextIndexPhraseChunk(
+PaddedPODArrayPtr getTextIndexPhraseChunk(
     TextIndexPostingsCache & postings_cache,
     const String & index_id_for_caches,
     const TextSearchQuery & search_query,
@@ -518,18 +518,15 @@ PODArrayPtr getTextIndexPhraseChunk(
     auto key = TextIndexPostingsCache::hash(
         index_id_for_caches, search_query.getHash(), UInt64{chunk_begin}, static_cast<UInt8>(TextIndexPostingsCacheKind::Phrase));
 
-    auto cell = postings_cache.getOrSet(key, [&]() -> TextIndexPostingsCache::MappedPtr
+    auto cell = postings_cache.getOrSet(key, [&]
     {
-        PODArray<UInt32> matching;
-        get_stream().match(chunk_begin, chunk_begin + chunk_rows, matching);
-        if (matching.empty())
-            return TextIndexPostingsCache::emptyPhraseEntry();
-
-        matching.shrink_to_fit();
-        return std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<const PODArray<UInt32>>(std::move(matching)));
+        auto matching = std::make_shared<PaddedPODArray<UInt32>>();
+        get_stream().match(chunk_begin, chunk_begin + chunk_rows, *matching);
+        matching->shrink_to_fit();
+        return std::make_shared<TextIndexPostingsCacheCell>(PaddedPODArrayPtr(std::move(matching)));
     });
 
-    return std::get<PODArrayPtr>(cell->value);
+    return std::get<PaddedPODArrayPtr>(cell->value);
 }
 
 TextIndexPositionsFile::TextIndexPositionsFile(

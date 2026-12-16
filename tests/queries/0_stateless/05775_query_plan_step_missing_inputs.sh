@@ -30,7 +30,6 @@ REVISION = 54482
 # Plan serialization version gates for header fields (see Core/ProtocolDefines.h).
 WITH_EXECUTION_LIMITS = 11  # max_threads + concurrency_control
 WITH_STEP_VERSIONS = 19     # per-step version
-WITH_FORMAT = 23            # plan format after the version
 
 
 def writeVarUInt(x, ba):
@@ -218,8 +217,6 @@ def buildTree(plan_version, tree):
 def buildQueryPlanPacket(plan_version, step_name, payload, num_children, children):
     body = bytearray()
     writeVarUInt(plan_version, body)
-    if plan_version >= WITH_FORMAT:
-        writeVarUInt(0, body)      # format: Binary
     if plan_version >= WITH_EXECUTION_LIMITS:
         writeVarUInt(0, body)      # max_threads
         body.append(0)             # concurrency_control

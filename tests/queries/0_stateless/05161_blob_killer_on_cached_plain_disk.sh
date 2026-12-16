@@ -10,45 +10,43 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
-# A disk logs the start of its blob killer once, when it is registered, so every run needs disks of its own.
-run="${CLICKHOUSE_DATABASE}_$(random_str 8)"
-cache_disk="05161_cache_over_plain_rewritable_${run}"
-plain_disk="05161_plain_rewritable_under_cache_${run}"
-
-# The lines are read from the server logs sent to this client.
-logs="${CLICKHOUSE_TMP}/05161_${run}_server_logs.log"
-: > "$logs"
-trap 'rm -f "$logs"' EXIT
-
-${CLICKHOUSE_CLIENT} --multiline --send_logs_level=information --server_logs_file="$logs" -q "
+${CLICKHOUSE_CLIENT} --multiline -q "
 CREATE TABLE t_cached_plain_rewritable (a Int32) ENGINE = MergeTree ORDER BY a
 SETTINGS disk = disk(
-    name = '${cache_disk}',
+    name = '05161_cache_over_plain_rewritable',
     type = 'cache',
     max_size = '1Mi',
     max_file_segment_size = '256Ki',
     boundary_alignment = '256Ki',
-    path = '${cache_disk}/',
+    path = '05161_cache_over_plain_rewritable/',
     disk = disk(
-        name = '${plain_disk}',
+        name = '05161_plain_rewritable_under_cache',
         type = 'object_storage',
         object_storage_type = 'local',
         metadata_type = 'plain_rewritable',
-        path = '${CLICKHOUSE_DISKS_FILES}/${plain_disk}/'));
+        path = '${CLICKHOUSE_DISKS_FILES}/05161_plain_rewritable_under_cache/'));
 
 INSERT INTO t_cached_plain_rewritable VALUES (1);
 SELECT * FROM t_cached_plain_rewritable;
 DROP TABLE t_cached_plain_rewritable SYNC;
 
 -- The queue of the cache layer is drained, and nothing is deferred on the disk under it.
-SYSTEM WAIT BLOBS CLEANUP '${cache_disk}';
+SYSTEM WAIT BLOBS CLEANUP '05161_cache_over_plain_rewritable';
+
+SYSTEM FLUSH LOGS text_log;
 
 -- Both disks are registered under the names given above, so that the loggers below are the right ones.
 SELECT 'disks', count() FROM system.disks
-WHERE name IN ('${cache_disk}', '${plain_disk}');
-"
+WHERE name IN ('05161_cache_over_plain_rewritable', '05161_plain_rewritable_under_cache');
 
-started=$(grep -c -F "<Information> ${cache_disk}::BlobKillerThread: Execution started" "$logs")
-printf 'cache layer, blob killer started\t%d\n' $(( started > 0 ))
-printf 'disk under the cache, blob killer started\t%d\n' \
-    "$(grep -c -F "<Information> ${plain_disk}::BlobKillerThread: Execution started" "$logs")"
+-- The disk stays registered after its table is dropped, so a rerun of the test in the same server finds the
+-- message from the first run only: the scans cannot be bounded by the start of the test. Late in a long CI run
+-- the whole log exceeds the max_rows_to_read limit of the test profile.
+SELECT 'cache layer, blob killer started', count() > 0 FROM system.text_log
+WHERE logger_name = '05161_cache_over_plain_rewritable::BlobKillerThread' AND message LIKE 'Execution started%'
+SETTINGS max_rows_to_read = 0;
+
+SELECT 'disk under the cache, blob killer started', count() FROM system.text_log
+WHERE logger_name = '05161_plain_rewritable_under_cache::BlobKillerThread' AND message LIKE 'Execution started%'
+SETTINGS max_rows_to_read = 0;
+"

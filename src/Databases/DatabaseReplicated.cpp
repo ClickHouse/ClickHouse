@@ -47,7 +47,6 @@
 #include <Parsers/ASTRenameQuery.h>
 #include <Parsers/ASTUpdateQuery.h>
 #include <Parsers/ParserCreateQuery.h>
-#include <Parsers/Prometheus/CreateQueryTimeSeriesSettings.h>
 #include <Parsers/parseQuery.h>
 #include <Processors/Sinks/EmptySink.h>
 #include <Storages/AlterCommands.h>
@@ -1333,11 +1332,7 @@ ASTPtr DatabaseReplicated::tryGetCreateOrAttachTableQuery(const String & name, C
     if (create.is_materialized_view_with_inner_table())
         create.attach = true;
     if (create.storage && create.storage->engine && (create.storage->engine->name == "TimeSeries"))
-    {
-        /// The stored form.
         create.attach = true;
-        removeTimeSeriesVersionIfZero(create);
-    }
     return res;
 }
 

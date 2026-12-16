@@ -1,6 +1,0 @@
--- cluster without a secret: the user sees only the allowed rows
-2
-3
--- cluster with a secret: the user sees only the allowed rows
-2
-3

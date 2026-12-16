@@ -34,8 +34,6 @@ REVISION = 54482
 # Plan serialization version gates for header fields (see Core/ProtocolDefines.h).
 WITH_EXECUTION_LIMITS = 11  # max_threads + concurrency_control
 WITH_STEP_VERSIONS = 19     # per-step version
-WITH_FORMAT = 23            # plan format after the version
-WITH_ACTIONS_DAG_VERSION = 23  # version at the start of a top-level ActionsDAG
 
 # ActionsDAG::ActionType (Interpreters/ActionsDAG.h)
 ACTION_COLUMN = 1
@@ -255,8 +253,6 @@ def buildActionsDAG(depth):
 def buildQueryPlanPacket(plan_version, depth):
     body = bytearray()
     writeVarUInt(plan_version, body)
-    if plan_version >= WITH_FORMAT:
-        writeVarUInt(0, body)      # format: Binary
     if plan_version >= WITH_EXECUTION_LIMITS:
         writeVarUInt(0, body)      # max_threads
         body.append(0)             # concurrency_control
@@ -269,8 +265,6 @@ def buildQueryPlanPacket(plan_version, depth):
     writeVarUInt(0, body)          # output header: 0 columns
     writeVarUInt(0, body)          # settings: 0 changed
     # ExpressionStep::deserialize -> ActionsDAG::deserialize
-    if plan_version >= WITH_ACTIONS_DAG_VERSION:
-        writeVarUInt(1, body)      # ActionsDAG version
     body += buildActionsDAG(depth)
 
     packet = bytearray()

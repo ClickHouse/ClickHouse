@@ -110,12 +110,7 @@ workflow = Workflow.Config(
     base_branches=[BASE_BRANCH],
     engine=Workflow.Engine.GH_ACTIONS,
     jobs=[
-        # Only PRs are synced to the private repository, so the `CH Inc sync`
-        # awaiting marker is posted from `Style check` in this workflow only -
-        # the shared job config carries no such hook for backport/merge-queue.
-        JobConfigs.style_check.set_post_hooks(
-            ["python3 ./ci/jobs/scripts/job_hooks/set_sync_status_awaiting_hook.py"]
-        ),
+        JobConfigs.style_check,
         JobConfigs.code_review.set_run_after(CODE_REVIEW_BLOCKING_JOBS),
         JobConfigs.docs_job_mintlify,
         JobConfigs.fast_test,

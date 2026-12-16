@@ -124,7 +124,7 @@ String serializeFilterForReplicas(const ActionsDAG::Node & predicate, const Unor
 
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    filter->serialize(out, ActionsDAGSerializationVersion(0), registry);
+    filter->serialize(out, registry);
     QueryPlan::serializeReadySets(registry, out);
     return base64Encode(out.str());
 }

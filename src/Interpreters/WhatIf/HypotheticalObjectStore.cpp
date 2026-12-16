@@ -13,7 +13,6 @@
 #include <Parsers/ASTColumnsTransformers.h>
 #include <Parsers/ASTFunction.h>
 #include <Parsers/ASTIdentifier.h>
-#include <Parsers/IAST_erase.h>
 #include <Storages/StorageInMemoryMetadata.h>
 #include <Common/Exception.h>
 #include <Common/quoteString.h>
@@ -84,70 +83,20 @@ void collectReads(const IAST & ast, const ColumnsDescription & columns, NameSet 
         collectReads(*child, columns, names);
 }
 
-Names expand(const IAST & matcher, const ColumnsDescription & columns);
-
-/// like an identifier, a recorded matcher binds neither a lambda parameter nor a name that is not a column
-void eraseUnbound(ASTs & names, const ColumnsDescription & columns, const NameSet & masked)
-{
-    std::erase_if(
-        names,
-        [&](const ASTPtr & name)
-        {
-            const auto & column = name->as<ASTIdentifier &>().name();
-            return masked.contains(column) || !describeColumn(column, columns);
-        });
-}
-
 /// the columns that the definition names, also inside `ALIAS` columns: constant folding can remove a column
 /// from the analysis, such as `b` in `isNull(b)`, while its type decides the result;
 /// as `ReplaceAliasByExpressionMatcher`, a lambda parameter masks a column of the same name
-void bindNames(
-    const IAST & ast, const ColumnsDescription & columns, const ContextPtr & context, const NameSet & masked, HypotheticalBinding & binding)
+void bindNames(const IAST & ast, const ColumnsDescription & columns, const NameSet & masked, HypotheticalBinding & binding)
 {
-    /// the names in `EXCEPT` are not read, but `EXCEPT STRICT` and `COLUMNS(t.b) EXCEPT b` need them to exist
+    /// the names in `EXCEPT` are not read, the matcher records the columns that it needs
     if (ast.as<ASTColumnsExceptTransformer>())
-    {
-        auto table_except = ast.clone();
-        eraseUnbound(table_except->children, columns, masked);
-        binding.expansions.emplace_back(table_except, expand(*table_except, columns));
         return;
-    }
-    /// the names of `COLUMNS(...)` must exist, and those that the transformers discard are not read
-    if (const auto * list = ast.as<ASTColumnsListMatcher>())
-    {
-        auto table_list = ast.clone();
-        eraseUnbound(table_list->as<ASTColumnsListMatcher &>().column_list->children, columns, masked);
-        const auto matcher = buildQueryTree(table_list, context);
-        for (const auto & name : table_list->as<ASTColumnsListMatcher &>().column_list->children)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
-                bindNames(*name, columns, context, masked, binding);
-        binding.expansions.emplace_back(table_list, expand(*table_list, columns));
-        for (const auto & child : ast.children)
-            if (child != list->column_list)
-                bindNames(*child, columns, context, masked, binding);
-        return;
-    }
-    /// the names of `t.COLUMNS(...)` stay bound for existence, and those that the transformers discard are not read
-    if (const auto * list = ast.as<ASTQualifiedColumnsListMatcher>())
-    {
-        auto table_list = ast.clone();
-        eraseUnbound(table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children, columns, masked);
-        const auto matcher = buildQueryTree(table_list, context);
-        for (const auto & name : table_list->as<ASTQualifiedColumnsListMatcher &>().column_list->children)
-            if (!matcher->as<MatcherNode &>().isColumnDiscardedByTransformers(name->as<ASTIdentifier &>().name()))
-                bindNames(*name, columns, context, masked, binding);
-        binding.expansions.emplace_back(table_list, expand(*table_list, columns));
-        for (const auto & child : ast.children)
-            if (child != list->column_list)
-                bindNames(*child, columns, context, masked, binding);
-        return;
-    }
     if (const auto * function = ast.as<ASTFunction>(); function && function->name == "lambda")
     {
         NameSet inner = masked;
         for (auto & name : RequiredSourceColumnsMatcher::extractNamesFromLambda(*function))
             inner.insert(std::move(name));
-        bindNames(*function->arguments->children[1], columns, context, inner, binding);
+        bindNames(*function->arguments->children[1], columns, inner, binding);
         return;
     }
     if (const auto * identifier = ast.as<ASTIdentifier>())
@@ -155,30 +104,15 @@ void bindNames(
         const auto & name = identifier->name();
         /// an `ALIAS` expression is written at table scope
         if (!masked.contains(name) && bindColumn(name, columns, binding) && columns.hasAlias(name))
-            bindNames(*columns.getDefault(name)->expression, columns, context, {}, binding);
+            bindNames(*columns.getDefault(name)->expression, columns, {}, binding);
     }
     for (const auto & child : ast.children)
-        bindNames(*child, columns, context, masked, binding);
+        bindNames(*child, columns, masked, binding);
 }
 
 /// the analyzer reads a projection with every column as ordinary, so a matcher expands over all of them
 Names expand(const IAST & matcher, const ColumnsDescription & columns)
 {
-    const ASTs * listed = nullptr;
-    if (const auto * list = matcher.as<ASTColumnsListMatcher>())
-        listed = &list->column_list->children;
-    else if (const auto * qualified_list = matcher.as<ASTQualifiedColumnsListMatcher>())
-        listed = &qualified_list->column_list->children;
-    else if (matcher.as<ASTColumnsExceptTransformer>())
-        listed = &matcher.children;
-    if (listed)
-    {
-        Names names;
-        for (const auto & name : *listed)
-            if (describeColumn(name->as<ASTIdentifier &>().name(), columns))
-                names.push_back(name->as<ASTIdentifier &>().name());
-        return names;
-    }
     const auto * regexp = matcher.as<ASTColumnsRegexpMatcher>();
     MatcherNode node = regexp ? MatcherNode(regexp->getPattern()) : MatcherNode();
     Names names;
@@ -236,11 +170,8 @@ HypotheticalBinding bindDefinition(
     const auto & columns = metadata.getColumns();
     for (const auto & name : required_columns)
         bindColumn(name, columns, binding);
-    bindNames(*definition, columns, context, {}, binding);
+    bindNames(*definition, columns, {}, binding);
     bindExpansions(definition, columns, context, binding);
-    for (const auto & [matcher, names] : binding.expansions)
-        for (const auto & name : names)
-            binding.expanded_columns.insert(columns.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
     if (metadata.hasSettingsChanges())
         binding.settings = metadata.getSettingsChanges()->formatWithSecretsOneLine();
     return binding;
@@ -249,6 +180,19 @@ HypotheticalBinding bindDefinition(
 bool sameTable(const StorageID & a, const StorageID & b)
 {
     return a.uuid != UUIDHelpers::Nil && a.uuid == b.uuid;
+}
+
+/// an entry under the same database.table whose uuid is gone: the table was dropped and recreated,
+/// so the entry can never be looked up again
+template <typename EntryT>
+bool isStale(const EntryT & e, const StorageID & table_id, const String & name)
+{
+    if (e.name() != name
+        || e.table_id.getDatabaseName() != table_id.getDatabaseName()
+        || e.table_id.getTableName() != table_id.getTableName())
+        return false;
+
+    return e.table_id.uuid == UUIDHelpers::Nil || !DatabaseCatalog::instance().tryGetByUUID(e.table_id.uuid).second;
 }
 
 /// false when if_not_exists suppressed the insert, throws when the name is taken
@@ -271,14 +215,28 @@ bool prepareInsert(
                 table_id.getTableName());
         }
     }
+
+    std::erase_if(entries, [&](const EntryT & e) { return !sameTable(e.table_id, table_id) && isStale(e, table_id, name); });
     return true;
+}
+
+/// prefer the entry matching by uuid, fall back to a stale same-name entry
+template <typename EntryT>
+typename std::vector<EntryT>::iterator findForRemoval(
+    std::vector<EntryT> & entries, const StorageID & table_id, const String & name)
+{
+    auto pos = std::find_if(
+        entries.begin(), entries.end(), [&](const EntryT & e) { return e.name() == name && sameTable(e.table_id, table_id); });
+    if (pos != entries.end())
+        return pos;
+    return std::find_if(entries.begin(), entries.end(), [&](const EntryT & e) { return isStale(e, table_id, name); });
 }
 
 template <typename EntryT>
 bool eraseOrThrow(
     std::vector<EntryT> & entries, const StorageID & table_id, const String & name, bool if_exists, const char * kind)
 {
-    auto pos = std::ranges::find_if(entries, [&](const EntryT & e) { return e.name() == name && sameTable(e.table_id, table_id); });
+    auto pos = findForRemoval(entries, table_id, name);
     if (pos == entries.end())
     {
         if (if_exists)
@@ -314,7 +272,7 @@ String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, c
 {
     const auto & current = metadata.getColumns();
     String change;
-    NameSet names = expanded_columns;
+    NameSet names;
     for (const auto & [name, before] : columns)
     {
         names.insert(before.name_in_storage);
@@ -335,8 +293,7 @@ String HypotheticalBinding::changeIn(const StorageInMemoryMetadata & metadata, c
         if (change.empty() && now != before)
             change = fmt::format(
                 "the columns under `{}` were ({}), now ({})", matcher->formatForErrorMessage(), fmt::join(before, ", "), fmt::join(now, ", "));
-        for (const auto & name : now)
-            names.insert(current.getColumnOrSubcolumn(GetColumnsOptions::All, name).getNameInStorage());
+        names.insert(now.begin(), now.end());
     }
     if (change.empty() && settings != (metadata.hasSettingsChanges() ? metadata.getSettingsChanges()->formatWithSecretsOneLine() : ""))
         change = "the table settings changed";
@@ -350,7 +307,6 @@ bool HypotheticalObjectStore::add(
     const StorageID & table_id, const IndexDescription & index, const HypotheticalBinding & binding, bool if_not_exists)
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     if (!prepareInsert(entries, table_id, index.name, if_not_exists, "index"))
         return false;
     entries.push_back({table_id, index, binding});
@@ -360,21 +316,18 @@ bool HypotheticalObjectStore::add(
 bool HypotheticalObjectStore::remove(const StorageID & table_id, const String & index_name, bool if_exists)
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     return eraseOrThrow(entries, table_id, index_name, if_exists, "index");
 }
 
 void HypotheticalObjectStore::clear()
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     entries.clear();
 }
 
 std::vector<HypotheticalObjectStore::Entry> HypotheticalObjectStore::getForTable(const StorageID & table_id) const
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     std::vector<Entry> result;
     for (const auto & entry : entries)
     {
@@ -387,7 +340,6 @@ std::vector<HypotheticalObjectStore::Entry> HypotheticalObjectStore::getForTable
 std::vector<HypotheticalObjectStore::Entry> HypotheticalObjectStore::getAll() const
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     return entries;
 }
 
@@ -395,7 +347,6 @@ bool HypotheticalObjectStore::addProjection(
     const StorageID & table_id, const ProjectionDescription & projection, const HypotheticalBinding & binding, bool if_not_exists)
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     if (!prepareInsert(projection_entries, table_id, projection.name, if_not_exists, "projection"))
         return false;
     /// ProjectionDescription is move-only, so the caller's descriptor is cloned
@@ -406,21 +357,18 @@ bool HypotheticalObjectStore::addProjection(
 bool HypotheticalObjectStore::removeProjection(const StorageID & table_id, const String & projection_name, bool if_exists)
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     return eraseOrThrow(projection_entries, table_id, projection_name, if_exists, "projection");
 }
 
 void HypotheticalObjectStore::clearProjections()
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     projection_entries.clear();
 }
 
 std::vector<HypotheticalObjectStore::ProjectionEntry> HypotheticalObjectStore::getProjectionsForTable(const StorageID & table_id) const
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     std::vector<ProjectionEntry> result;
     for (const auto & entry : projection_entries)
     {
@@ -433,20 +381,11 @@ std::vector<HypotheticalObjectStore::ProjectionEntry> HypotheticalObjectStore::g
 std::vector<HypotheticalObjectStore::ProjectionEntry> HypotheticalObjectStore::getAllProjections() const
 {
     std::lock_guard lock(mutex);
-    forgetObjectsOfGoneTables();
     std::vector<ProjectionEntry> result;
     result.reserve(projection_entries.size());
     for (const auto & entry : projection_entries)
         result.push_back({entry.table_id, entry.projection.clone(), entry.binding});
     return result;
-}
-
-void HypotheticalObjectStore::forgetObjectsOfGoneTables() const
-{
-    const auto gone = [](const auto & entry)
-    { return entry.table_id.uuid == UUIDHelpers::Nil || !DatabaseCatalog::instance().tryGetByUUID(entry.table_id.uuid).second; };
-    std::erase_if(entries, gone);
-    std::erase_if(projection_entries, gone);
 }
 
 }

@@ -39,7 +39,9 @@ String serialize(const ReadFromFormatInfo & info, UInt64 step_version)
 {
     WriteBufferFromOwnString out;
     SerializedSetsRegistry registry;
-    QueryPlanStepSerialization ctx(out, registry, QueryPlanSerializationVersion(), step_version);
+    QueryPlanStepSerialization ctx{out, registry};
+    ctx.version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
+    ctx.step_version = step_version;
     info.serialize(ctx);
     return out.str();
 }
@@ -53,8 +55,8 @@ ReadFromFormatInfo deserialize(const String & bytes, UInt64 step_version)
     SharedHeaders input_headers;
     SharedHeader output_header;
 
-    QueryPlanStepDeserialization ctx(
-        in, registry, context, input_headers, output_header, settings, QueryPlanSerializationVersion(), step_version);
+    QueryPlanStepDeserialization ctx{
+        in, registry, {}, context, input_headers, output_header, settings, 0, DBMS_QUERY_PLAN_SERIALIZATION_VERSION, step_version, false};
     auto info = ReadFromFormatInfo::deserialize(ctx);
     EXPECT_TRUE(in.eof());
     return info;

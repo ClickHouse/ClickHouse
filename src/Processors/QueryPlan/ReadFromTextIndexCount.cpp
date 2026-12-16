@@ -515,8 +515,8 @@ private:
     QueryStatusPtr query_status;
 };
 
-/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 16 chunks of phrase results.
-constexpr size_t phrase_slice_rows = 16 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
+/// The rows of a slice of a part counted by one source for a phrase of several tokens: about 64 chunks of phrase results.
+constexpr size_t phrase_slice_rows = 64 * TextIndexPhraseChunkMatcher::PHRASE_CACHE_CHUNK_ROWS;
 
 SharedHeader makeCountHeader(const String & count_column_name)
 {

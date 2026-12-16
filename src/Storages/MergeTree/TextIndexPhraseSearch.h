@@ -34,7 +34,7 @@ struct TextIndexPhraseSearch
         const std::vector<PaddedPODArray<UInt64>> & per_token_bounds,
         const std::vector<PaddedPODArray<UInt32>> & per_token_lanes,
         const std::vector<size_t> & term_to_unique,
-        PODArray<UInt32> & matching);
+        PaddedPODArray<UInt32> & matching);
 };
 
 /// Counters of one phrase search, added to the profile events in the destructor.
@@ -80,12 +80,11 @@ public:
     void match(
         std::span<const UInt32> candidates,
         const std::vector<std::span<const UInt64>> & ranks,
-        PODArray<UInt32> & matching);
+        PaddedPODArray<UInt32> & matching);
 
-    /// Candidates matched per batch, independent of the cache chunk: the batch's positions and bounds stay in L2.
-    static constexpr size_t CHUNK = 1 << 14;
+    static constexpr size_t CHUNK = 1 << 16;
     /// Rows per cached phrase result.
-    static constexpr size_t PHRASE_CACHE_CHUNK_ROWS = 1 << 16;
+    static constexpr size_t PHRASE_CACHE_CHUNK_ROWS = 1 << 14;
 
 private:
     void decodeToken(size_t u, std::span<const UInt64> ranks);
@@ -179,16 +178,15 @@ struct TextIndexPhraseStream
     void matchToken(UInt8 * out, size_t row_offset, size_t num_rows);
 
     /// Appends the rows of [begin, end) holding the phrase to `matching`, in ascending order.
-    void match(size_t begin, size_t end, PODArray<UInt32> & matching);
+    void match(size_t begin, size_t end, PaddedPODArray<UInt32> & matching);
 
 private:
-    void matchCandidates(PODArray<UInt32> & matching);
+    void matchCandidates(PaddedPODArray<UInt32> & matching);
 };
 
 /// Returns the rows holding the phrase in the aligned chunk of `PHRASE_CACHE_CHUNK_ROWS` rows from `chunk_begin`.
 /// The result is cached in the postings cache, and on a miss the stream from `get_stream` matches the chunk.
-/// All chunks without matches share `TextIndexPostingsCache::emptyPhraseEntry`.
-PODArrayPtr getTextIndexPhraseChunk(
+PaddedPODArrayPtr getTextIndexPhraseChunk(
     TextIndexPostingsCache & postings_cache,
     const String & index_id_for_caches,
     const TextSearchQuery & search_query,

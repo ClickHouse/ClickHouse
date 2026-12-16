@@ -26,7 +26,6 @@
 #include <DataTypes/Serializations/SerializationQBit.h>
 
 #include <Core/AccurateComparison.h>
-#include <Core/DecimalScaleBounds.h>
 
 #include <Functions/DateTimeTransforms.h>
 
@@ -322,7 +321,7 @@ std::optional<Int64> ticksFromDecimalField(const DecimalField<DecimalType> & fro
             return std::nullopt;
         ticks = value / divisor;
     }
-    else if (DecimalScaleBounds<Wide>(multiplier_to / scale_multiplier_from).mulOverflow(value, ticks))
+    else if (common::mulOverflow(value, multiplier_to / scale_multiplier_from, ticks))
     {
         return std::nullopt;
     }

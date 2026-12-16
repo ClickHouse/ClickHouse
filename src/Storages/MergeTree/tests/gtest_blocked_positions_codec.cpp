@@ -268,7 +268,7 @@ DB::PaddedPODArray<UInt32> toPod(const std::vector<uint32_t> & v)
 }
 
 /// Test-side wrapper: converts absolute positions to the gap lists the matcher reads.
-DB::PODArray<UInt32> matchCandidates(
+DB::PaddedPODArray<UInt32> matchCandidates(
     const DB::PaddedPODArray<UInt32> & candidates,
     const std::vector<DB::PaddedPODArray<UInt32>> & offsets,
     const std::vector<DB::PaddedPODArray<UInt32>> & positions,
@@ -287,7 +287,7 @@ DB::PODArray<UInt32> matchCandidates(
         }
     }
 
-    DB::PODArray<UInt32> matching;
+    DB::PaddedPODArray<UInt32> matching;
     DB::TextIndexPhraseSearch::matchCandidatePositions(
         std::span<const UInt32>(candidates.data(), candidates.size()), bounds, lanes, term_to_unique, matching);
     return matching;
