@@ -367,19 +367,16 @@ struct ALPUtils
 
     /**
      * Decompress an unencoded block from the source buffer to the destination buffer.
-     * Updates the source and destination pointers to the end of the read and written data, respectively.
-     * Throws an exception if the source or destination buffers do not have enough space for the unencoded block.
+     * Returns the end of the block in the source buffer. Throws an exception if the source buffer does not have the whole block.
      */
-    static void
-    decompressUnencodedBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
+    static const char * decompressUnencodedBlock(const char * source, const char * source_end, char * dest, const UInt16 float_count)
     {
         const size_t block_size = float_count * sizeof(T);
-        if (unlikely(source + block_size > source_end || dest + block_size > dest_end))
+        if (unlikely(source + block_size > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete uncompressed block");
 
         memcpy(dest, source, block_size);
-        source += block_size;
-        dest += block_size;
+        return source + block_size;
     }
 
     /// Writes the exceptions of a block as (index, value) pairs. Returns the end of the output.
@@ -396,9 +393,9 @@ struct ALPUtils
         return dest;
     }
 
-    /// Reads the exceptions of a block and writes them over the decoded values at `dest`.
-    static void
-    readExceptions(const char *& source, const UInt16 exception_count, char * dest, const UInt16 float_count, std::string_view codec_name)
+    /// Reads the exceptions of a block and writes them over the decoded values at `dest`. Returns the end of the exceptions.
+    static const char *
+    readExceptions(const char * source, const UInt16 exception_count, char * dest, const UInt16 float_count, std::string_view codec_name)
     {
         for (UInt16 i = 0; i < exception_count; ++i)
         {
@@ -416,6 +413,8 @@ struct ALPUtils
 
             unalignedStoreLittleEndian<T>(dest + exception_index * sizeof(T), exception_value);
         }
+
+        return source;
     }
 };
 
@@ -913,7 +912,8 @@ public:
         {
             const UInt16 block_float_count
                 = static_cast<UInt16>(std::min<size_t>(ALP_BLOCK_MAX_FLOAT_COUNT, (dest_end - dest) / sizeof(T)));
-            decodeBlock(source, source_end, dest, dest_end, block_float_count);
+            source = decodeBlock(source, source_end, dest, block_float_count);
+            dest += block_float_count * sizeof(T);
         }
 
         if (source != source_end || dest != dest_end)
@@ -930,7 +930,8 @@ private:
 
     BlockState block;
 
-    void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
+    /// Returns the end of the block in `source`
+    const char * decodeBlock(const char * source, const char * source_end, char * dest, const UInt16 float_count)
     {
         if (unlikely(source + ALP_UNENCODED_BLOCK_HEADER_SIZE > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP-encoded data, incomplete block header");
@@ -938,10 +939,7 @@ private:
         /// Read exponent byte and check for unencoded block marker
         const UInt8 exponent = static_cast<UInt8>(*source++);
         if (exponent == ALP_UNENCODED_BLOCK_EXPONENT)
-        {
-            ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, dest_end, float_count);
-            return;
-        }
+            return ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, float_count);
         if (unlikely(exponent >= ALPFloatTraits<T>::EXPONENT_COUNT))
             throw Exception(
                 ErrorCodes::CANNOT_DECOMPRESS,
@@ -1000,16 +998,14 @@ private:
         source += bitpacked_size;
 
         /// Write decoded values to output buffer
-        char * dest_start = dest;
 #if USE_X86_64_MULTITARGET_CODE
         if (isArchSupported(TargetArch::x86_64_v4))
             decodeValues_x86_64_v4(block.encoded, exponent, fraction, float_count, dest);
         else
 #endif
             decodeValues(block.encoded, exponent, fraction, float_count, dest);
-        dest += float_count * sizeof(T);
 
-        ALPUtils<T>::readExceptions(source, exception_count, dest_start, float_count, "ALP");
+        return ALPUtils<T>::readExceptions(source, exception_count, dest, float_count, "ALP");
     }
 
     static void decodeValues(const Int64 * __restrict encoded, UInt8 exponent, UInt8 fraction, UInt16 float_count, char * __restrict dest)
@@ -1286,13 +1282,14 @@ public:
         const char * dest_start = dest;
         const char * dest_end = dest + uncompressed_size;
 
-        decodeDictParams(source, source_end);
+        source = decodeDictParams(source, source_end);
 
         while (dest < dest_end)
         {
             const UInt16 block_float_count
                 = static_cast<UInt16>(std::min<size_t>(ALP_BLOCK_MAX_FLOAT_COUNT, (dest_end - dest) / sizeof(T)));
-            decodeBlock(source, source_end, dest, dest_end, block_float_count);
+            source = decodeBlock(source, source_end, dest, block_float_count);
+            dest += block_float_count * sizeof(T);
         }
 
         if (source != source_end || dest != dest_end)
@@ -1320,7 +1317,8 @@ private:
     DictParams dict_params;
     BlockState block;
 
-    void decodeDictParams(const char *& source, const char * source_end)
+    /// Returns the end of the dictionary in `source`
+    const char * decodeDictParams(const char * source, const char * source_end)
     {
         if (unlikely(source + ALP_RD_HEADER_MIN_SIZE > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, incomplete RD header");
@@ -1375,6 +1373,8 @@ private:
 
         /// The lookup in `decodeBlock` reads all entries, so the unused ones repeat entry 0
         std::fill(dict_params.left_parts + dict_size, std::end(dict_params.left_parts), dict_params.left_parts[0]);
+
+        return source;
     }
 
     template <UInt8 dict_size_limit>
@@ -1393,7 +1393,8 @@ private:
         }
     }
 
-    void decodeBlock(const char *& source, const char * source_end, char *& dest, const char * dest_end, const UInt16 float_count)
+    /// Returns the end of the block in `source`
+    const char * decodeBlock(const char * source, const char * source_end, char * dest, const UInt16 float_count)
     {
         if (unlikely(source + ALP_RD_UNENCODED_BLOCK_HEADER_SIZE > source_end))
             throw Exception(ErrorCodes::CANNOT_DECOMPRESS, "Cannot decompress ALP(RD)-encoded data, incomplete block header");
@@ -1403,10 +1404,7 @@ private:
         source += sizeof(UInt16);
 
         if (exception_count == ALP_RD_UNENCODED_BLOCK_MARKER)
-        {
-            ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, dest_end, float_count);
-            return;
-        }
+            return ALPUtils<T>::decompressUnencodedBlock(source, source_end, dest, float_count);
 
         /// Calculate additional parameters based on header values
         const UInt8 dict_size = dict_params.dict_size;
@@ -1458,15 +1456,13 @@ private:
             replaceIndicesWithLeftParts<ALP_RD_MAX_DICT_SIZE>(float_count);
 
         /// Write decoded values to output buffer
-        char * const dest_start = dest;
         for (UInt16 i = 0; i < float_count; ++i)
         {
             const Unsigned decoded_value = (static_cast<Unsigned>(block.encoded_left[i]) << right_bits) | block.encoded_right[i];
-            unalignedStoreLittleEndian<Unsigned>(dest_start + i * sizeof(T), decoded_value);
+            unalignedStoreLittleEndian<Unsigned>(dest + i * sizeof(T), decoded_value);
         }
-        dest += float_count * sizeof(T);
 
-        ALPUtils<T>::readExceptions(source, exception_count, dest_start, float_count, "ALP(RD)");
+        return ALPUtils<T>::readExceptions(source, exception_count, dest, float_count, "ALP(RD)");
     }
 };
 
