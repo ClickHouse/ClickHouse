@@ -61,6 +61,9 @@ public:
     /// Whether the tokenizer can be used with BM25 scoring in the text index.
     [[nodiscard]] virtual bool supportsScoring() const { return true; }
 
+    /// Tokens are made of whole UTF-8 code points, so a needle that is not valid UTF-8 does not tokenize like the data containing it.
+    [[nodiscard]] virtual bool requiresValidUTF8() const { return false; }
+
     virtual ~ITokenizer() = default;
     [[nodiscard]] virtual std::unique_ptr<ITokenizer> clone() const = 0;
 
@@ -199,6 +202,7 @@ struct NgramsTokenizer final : public ITokenizerHelper<NgramsTokenizer>
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
     [[nodiscard]] bool supportsScoring() const override { return false; }
+    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
@@ -570,6 +574,7 @@ struct SparseGramsTokenizer final : public ITokenizerHelper<SparseGramsTokenizer
     bool nextInStringLike(const char * data, size_t length, size_t & pos, String & token) const override;
     bool supportsStringLike() const override { return true; }
     bool supportsScoring() const override { return false; }
+    bool requiresValidUTF8() const override { return true; }
     bool isStateful() const override { return true; }
     void substringToBloomFilter(const char * data, size_t length, BloomFilter & bloom_filter, bool is_prefix, bool is_suffix) const override;
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
@@ -670,6 +675,7 @@ struct AsciiCJKTokenizer final : public ITokenizerHelper<AsciiCJKTokenizer>
     void substringToTokens(const char * data, size_t length, VectorWithMemoryTracking<String> & tokens, bool is_prefix, bool is_suffix) const override;
 
     [[nodiscard]] bool supportsStringLike() const override { return true; }
+    [[nodiscard]] bool requiresValidUTF8() const override { return true; }
 };
 
 #if USE_JIEBA

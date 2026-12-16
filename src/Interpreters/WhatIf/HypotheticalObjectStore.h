@@ -86,9 +86,12 @@ public:
     std::vector<ProjectionEntry> getAllProjections() const;
 
 private:
+    /// erases the entries whose table the catalog no longer has, such as a dropped or detached table; under `mutex`
+    void forgetObjectsOfGoneTables() const;
+
     mutable std::mutex mutex;
-    std::vector<Entry> entries;
-    std::vector<ProjectionEntry> projection_entries;
+    mutable std::vector<Entry> entries;
+    mutable std::vector<ProjectionEntry> projection_entries;
 };
 
 }
