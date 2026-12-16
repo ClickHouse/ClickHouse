@@ -1598,6 +1598,10 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
     readVarUInt(info.header, istr);
     readVarUInt(info.cardinality, istr);
 
+    /// The writer omits a token without row ids, and the readers expect at least one row range.
+    if (info.cardinality == 0)
+        throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted data in text index: token without row ids");
+
     /// Position metadata is always right after (header, cardinality),
     /// before any posting data, to keep the layout consistent for all token types.
     if (info.header & EmbeddedPositions)
