@@ -92,6 +92,10 @@ struct WriteBufferFromS3::PartData
 
 static BufferAllocationPolicyPtr createBufferAllocationPolicy(const S3::S3RequestSettings & settings)
 {
+    /// The exponential policy needs these even when the request settings validation is disabled.
+    if (!settings[S3RequestSetting::strict_upload_part_size])
+        settings.validateUploadPartSizes();
+
     BufferAllocationPolicy::Settings allocation_settings;
     allocation_settings.strict_size = settings[S3RequestSetting::strict_upload_part_size];
     allocation_settings.min_size = settings[S3RequestSetting::min_upload_part_size];

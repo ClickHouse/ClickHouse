@@ -104,7 +104,7 @@ public:
         const auto * source_tuple_column_concrete = assert_cast<const ColumnTuple *>(source_tuple_column);
         std::optional<NullMapView> source_null_map;
         if (source_nullable_column)
-            source_null_map = source_nullable_column->getNullMapData();
+            source_null_map = source_nullable_column->tryGetNullMapData();
 
         const auto & result_tuple_type
             = assert_cast<const DataTypeTuple &>(*assert_cast<const DataTypeArray &>(*result_type).getNestedType());
