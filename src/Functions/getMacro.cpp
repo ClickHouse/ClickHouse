@@ -49,7 +49,7 @@ public:
         , is_distributed(context->isDistributed())
         , access_check(context)
         , public_macros(StorageSystemMacros::getPublicMacros(context))
-        , can_read_all_macros(StorageSystemMacros::canReadAllMacros(context))
+        , can_read_all_macros(StorageSystemMacros::canReadAllMacros(context, {"macro", "substitution"}))
     {
     }
 

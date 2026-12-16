@@ -16,23 +16,18 @@
 namespace DB
 {
 
-namespace ServerSetting
-{
-    extern const ServerSettingsString public_macros;
-}
-
 Strings StorageSystemMacros::getPublicMacros(const ContextPtr & context)
 {
     Strings public_macros;
-    splitInto<','>(public_macros, context->getServerSettings()[ServerSetting::public_macros].value);
+    splitInto<','>(public_macros, ServerSettings::getPublicMacros(context->getConfigRef()));
     for (auto & macro : public_macros)
         boost::algorithm::trim(macro);
     return public_macros;
 }
 
-bool StorageSystemMacros::canReadAllMacros(const ContextPtr & context)
+bool StorageSystemMacros::canReadAllMacros(const ContextPtr & context, const Strings & columns)
 {
-    return context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"});
+    return context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", columns);
 }
 
 ColumnsDescription StorageSystemMacros::getColumnsDescription()
@@ -47,7 +42,8 @@ ColumnsDescription StorageSystemMacros::getColumnsDescription()
 void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr context, const ActionsDAG::Node *, std::vector<UInt8>) const
 {
     auto macros = context->getMacros();
-    const bool can_read_all = canReadAllMacros(context);
+    /// A grant on either column shows all the rows, and the access check of the query applies to the columns it reads.
+    const bool can_read_all = canReadAllMacros(context, {"macro"}) || canReadAllMacros(context, {"substitution"});
     const Strings public_macros = getPublicMacros(context);
 
     for (const auto & macro : macros->getMacroMap())

@@ -4355,6 +4355,8 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     /// `keeper_hosts` is not a regular config setting; it is derived from the `<zookeeper>` config and follows
     /// it on config reload, so the live value diverges from the empty default stored in `ServerSettings`.
     const auto & config = context->getConfigRef();
+
+    changeable_settings.insert({"public_macros", {ServerSettings::getPublicMacros(config), ChangeableWithoutRestart::Yes}});
     if (zkutil::hasZooKeeperConfig(config))
     {
         zkutil::ZooKeeperArgs args(config, zkutil::getZooKeeperConfigName(config));
@@ -4365,6 +4367,12 @@ ChangeableSettingsMap collectChangeableServerSettings(ContextPtr context)
     return changeable_settings;
 }
 
+}
+
+String ServerSettings::getPublicMacros(const Poco::Util::AbstractConfiguration & config)
+{
+    static const String default_value = ServerSettings{}[ServerSetting::public_macros].value;
+    return config.getString("public_macros", default_value);
 }
 
 void ServerSettings::dumpToSystemServerSettingsColumns(ServerSettingColumnsParams & params) const

@@ -89,6 +89,9 @@ struct ServerSettings
     /// has no live-value override and the configured value in `*this` is authoritative.
     [[nodiscard]] std::optional<String> tryGetLiveValueAsString(ContextPtr context, std::string_view name) const;
 
+    /// `public_macros` of the current configuration, which follows config reloads together with the macros.
+    [[nodiscard]] static String getPublicMacros(const Poco::Util::AbstractConfiguration & config);
+
 private:
     std::unique_ptr<ServerSettingsImpl> impl;
 };
