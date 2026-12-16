@@ -19,7 +19,8 @@ const IAST * findColumnMatcherInExpression(const IAST & ast);
 /// combinators that keep the argument types, so `count(*)` names no column.
 bool removesAsterisk(const ASTFunction & function);
 
-/// As `findColumnMatcherInExpression`, but a `*` argument of a function that `removesAsterisk` is not a matcher.
+/// As `findColumnMatcherInExpression`, but a `*` argument of a function that `removesAsterisk` is not a matcher,
+/// unless the query binds the function's name to a lambda: the analyzer then calls the lambda, which keeps `*`.
 const IAST * findColumnMatcherInProjectionQuery(const IAST & ast);
 
 }

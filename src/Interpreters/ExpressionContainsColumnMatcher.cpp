@@ -5,6 +5,7 @@
 #include <Parsers/ASTAsterisk.h>
 #include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTFunction.h>
+#include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTQualifiedAsterisk.h>
 #include <Parsers/ASTSelectQuery.h>
 
@@ -26,8 +27,37 @@ bool isColumnMatcher(const IAST & ast)
         || ast.as<ASTColumnsListMatcher>() || ast.as<ASTQualifiedColumnsRegexpMatcher>() || ast.as<ASTQualifiedColumnsListMatcher>();
 }
 
+/// The names that a call can resolve to as a lambda, as `QueryExpressionsAliasVisitor` binds them: the alias of a lambda
+/// or of a short identifier, and a lambda parameter.
+void collectLambdaNames(const IAST & ast, UnorderedSetWithMemoryTracking<String> & names)
+{
+    const auto * function = ast.as<ASTFunction>();
+    const bool is_lambda = function && (function->isLambdaFunction() || isASTLambdaFunction(*function));
+    const auto * identifier = ast.as<ASTIdentifier>();
+    if (is_lambda || (identifier && identifier->isShort()))
+    {
+        if (String alias = ast.tryGetAlias(); !alias.empty())
+            names.insert(std::move(alias));
+    }
+
+    if (is_lambda && function->arguments && !function->arguments->children.empty())
+    {
+        const auto * parameters = function->arguments->children.front()->as<ASTFunction>();
+        if (parameters && parameters->arguments)
+            for (const auto & parameter : parameters->arguments->children)
+                if (const auto * parameter_identifier = parameter->as<ASTIdentifier>())
+                    names.insert(parameter_identifier->name());
+    }
+
+    for (const auto & child : ast.children)
+        collectLambdaNames(*child, names);
+}
+
+/// `lambda_names` is set for a projection query, see `findColumnMatcherInProjectionQuery`.
 const IAST * findColumnMatcherInExpressionImpl(
-    const IAST & ast, bool skip_removed_asterisks, UnorderedSetWithMemoryTracking<String> & visited_udfs)
+    const IAST & ast,
+    const UnorderedSetWithMemoryTracking<String> * lambda_names,
+    UnorderedSetWithMemoryTracking<String> & visited_udfs)
 {
     if (isColumnMatcher(ast))
         return &ast;
@@ -39,13 +69,13 @@ const IAST * findColumnMatcherInExpressionImpl(
         auto udf_body = UserDefinedSQLFunctionFactory::instance().tryGet(function->name);
         if (udf_body && visited_udfs.insert(function->name).second)
         {
-            if (const auto * matcher = findColumnMatcherInExpressionImpl(*udf_body, skip_removed_asterisks, visited_udfs))
+            if (const auto * matcher = findColumnMatcherInExpressionImpl(*udf_body, lambda_names, visited_udfs))
                 return matcher;
         }
 
-        if (skip_removed_asterisks && function->arguments
+        if (lambda_names && function->arguments
             && std::ranges::any_of(function->arguments->children, [](const ASTPtr & argument) { return argument->as<ASTAsterisk>(); })
-            && removesAsterisk(*function))
+            && removesAsterisk(*function) && !lambda_names->contains(function->name))
             arguments_with_removed_asterisk = function->arguments.get();
     }
 
@@ -59,12 +89,12 @@ const IAST * findColumnMatcherInExpressionImpl(
             {
                 if (argument->as<ASTAsterisk>())
                     continue;
-                if (const auto * matcher = findColumnMatcherInExpressionImpl(*argument, skip_removed_asterisks, visited_udfs))
+                if (const auto * matcher = findColumnMatcherInExpressionImpl(*argument, lambda_names, visited_udfs))
                     return matcher;
             }
             continue;
         }
-        if (const auto * matcher = findColumnMatcherInExpressionImpl(*child, skip_removed_asterisks, visited_udfs))
+        if (const auto * matcher = findColumnMatcherInExpressionImpl(*child, lambda_names, visited_udfs))
             return matcher;
     }
 
@@ -89,13 +119,15 @@ bool removesAsterisk(const ASTFunction & function)
 const IAST * findColumnMatcherInExpression(const IAST & ast)
 {
     UnorderedSetWithMemoryTracking<String> visited_udfs;
-    return findColumnMatcherInExpressionImpl(ast, false, visited_udfs);
+    return findColumnMatcherInExpressionImpl(ast, nullptr, visited_udfs);
 }
 
 const IAST * findColumnMatcherInProjectionQuery(const IAST & ast)
 {
+    UnorderedSetWithMemoryTracking<String> lambda_names;
+    collectLambdaNames(ast, lambda_names);
     UnorderedSetWithMemoryTracking<String> visited_udfs;
-    return findColumnMatcherInExpressionImpl(ast, true, visited_udfs);
+    return findColumnMatcherInExpressionImpl(ast, &lambda_names, visited_udfs);
 }
 
 }
