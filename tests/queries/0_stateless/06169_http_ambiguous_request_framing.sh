@@ -53,6 +53,9 @@ CASES = [
     # A proxy that ends the chunk-size line at the bare LF reads a different chunk.
     ('bare-lf-in-chunk-extension', P + b'Transfer-Encoding: chunked\r\n\r\n2;x=\n\r\n+1\r\n0\r\n\r\n'),
     ('control-chunk-extension', P + b'Transfer-Encoding: chunked\r\n\r\n2;x=y\r\n+1\r\n0\r\n\r\n'),
+    # A proxy that parses the size with `strtoul(..., 16)` reads `0x2` as 2.
+    ('junk-after-chunk-size', P + b'Transfer-Encoding: chunked\r\n\r\n0x2\r\n\r\n'),
+    ('control-chunk-size-bws', P + b'Transfer-Encoding: chunked\r\n\r\n2 ;x=y\r\n+1\r\n0\r\n\r\n'),
 ]
 
 

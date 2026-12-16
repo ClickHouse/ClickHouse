@@ -20,13 +20,21 @@ namespace
 {
     constexpr size_t chunk_footer_size = 2;
 
-    /// Like `skipToCarriageReturnOrEOF`, but throws on a bare LF: a proxy in front of the server may end the line there.
+    /// Like `skipToCarriageReturnOrEOF`, but only whitespace and `;` extensions may follow the chunk size (RFC 9112, section 7.1.1),
+    /// and a bare LF throws: a proxy in front of the server may read another size or end the line there.
     void skipChunkExtension(ReadBuffer & in)
     {
+        bool in_extension = false;
         char c = 0;
         while (in.read(c) && c != '\r')
+        {
             if (c == '\n')
                 throw Exception(ErrorCodes::BAD_REQUEST_PARAMETER, "Bare LF in HTTP chunk header");
+            if (c == ';')
+                in_extension = true;
+            else if (!in_extension && c != ' ' && c != '\t')
+                throw Exception(ErrorCodes::BAD_REQUEST_PARAMETER, "Unexpected data after HTTP chunk size");
+        }
     }
 }
 

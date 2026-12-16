@@ -102,3 +102,11 @@ second-request-served: False
 status: 200
 result: 40001
 second-request-served: True
+=== junk-after-chunk-size ===
+status: 500
+error: Unexpected data after HTTP chunk size. (BAD_REQUEST_PARAMETER)
+second-request-served: False
+=== control-chunk-size-bws ===
+status: 200
+result: 40001
+second-request-served: True
