@@ -268,6 +268,53 @@ struct CountSubstringsImpl
         }
     }
 
+    /// Count occurrences of one substring in one string, from the start position of each row.
+    static void constantConstant(
+        const String & haystack,
+        const String & needle,
+        const ColumnPtr & start_pos,
+        PaddedPODArray<UInt64> & res,
+        [[maybe_unused]] ColumnUInt8 * res_null)
+    {
+        /// `res_null` serves as an output parameter for implementing an XYZOrNull variant.
+        chassert(!res_null);
+
+        const std::function<void()> check_cancellation = makeCancellationCheck(name);
+        if (check_cancellation)
+            check_cancellation();
+        CancellationBudget budget(check_cancellation);
+
+        memset(res.data(), 0, res.size() * sizeof(res[0]));
+        if (needle.empty() || haystack.empty())
+            return;
+
+        typename Impl::SearcherInSmallHaystack searcher = Impl::createSearcherInSmallHaystack(needle.data(), needle.size());
+        const UInt8 * end = reinterpret_cast<const UInt8 *>(haystack.data() + haystack.size());
+
+        for (size_t i = 0; i < res.size(); ++i)
+        {
+            budget.charge(haystack.size());
+
+            size_t start = start_pos ? start_pos->getUInt(i) : 0;
+            if (start)  /// Positions are 1-based.
+                --start;
+            if (start > haystack.size())
+                continue;
+
+            const UInt8 * beg = reinterpret_cast<const UInt8 *>(Impl::advancePos(haystack.data(), reinterpret_cast<const char *>(end), start));
+            const UInt8 * pos = nullptr;
+            while ((pos = searcher.search(beg, end)) < end)
+            {
+                budget.charge(pos - beg);
+                /// `search` returns only a match that ends before `end`.
+                const UInt8 * match_end = searcher.matchEnd(pos, end);
+                chassert(match_end);
+                ++res[i];
+                beg = match_end;
+            }
+        }
+    }
+
     template <typename... Args>
     static void vectorFixedConstant(Args &&...)
     {

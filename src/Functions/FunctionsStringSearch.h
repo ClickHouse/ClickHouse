@@ -492,7 +492,9 @@ public:
             return {};
         };
 
-        if constexpr (!Impl::use_default_implementation_for_constants)
+        /// The default implementation for constants takes only calls whose arguments are all constant, so with a
+        /// start position two constant strings still come here when the start position is a column.
+        if constexpr (!Impl::use_default_implementation_for_constants || Impl::supports_start_pos)
         {
             if (col_haystack_const && col_needle_const)
             {
