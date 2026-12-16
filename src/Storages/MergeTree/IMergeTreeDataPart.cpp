@@ -674,6 +674,7 @@ IMergeTreeDataPart::IMergeTreeDataPart(
 {
     auto component_guard = Coordination::setCurrentComponent("IMergeTreeDataPart::IMergeTreeDataPart");
 #if CLICKHOUSE_CLOUD
+    /// NOLINT(storage-cast): `storage` is the part's own table, never a proxy.
     if (const auto * smt = dynamic_cast<const StorageSharedMergeTree *>(&storage))
     {
         /// Temporary, attaching and projection parts are not committed, so they have no version znode.
