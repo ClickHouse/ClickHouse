@@ -409,7 +409,7 @@ uint64_t vortex_ffi_reader_row_count(const FFI_VortexReader *reader);
 /// Returns the footer of the file, for `FFI_VortexReaderOptions::footer`. It stays valid after the
 /// reader is freed and has to be freed with `vortex_ffi_footer_free`. Returns null if the file is so
 /// small that the read of its footer brings all of it: opening such a file with the footer would
-/// read its data on its own.
+/// read its data on its own. Also null for a reader opened with a footer, which the caller has.
 FFI_VortexFooter *vortex_ffi_reader_footer(const FFI_VortexReader *reader);
 
 /// An estimate of the memory that the footer keeps, in bytes. Vortex builds the layouts below the

@@ -8,6 +8,8 @@
 
 #include <fmt/format.h>
 
+#include <algorithm>
+
 #include <vortex_ffi.h>
 
 namespace CurrentMetrics
@@ -30,7 +32,10 @@ size_t VortexMetadataCacheWeightFunction::operator()(const FFI_VortexFooter & fo
 {
     /// The cell, its key and its place in the cache.
     static constexpr size_t SIZE_IN_MEMORY_OVERHEAD = 512;
-    return vortex_ffi_footer_memory_estimate(&footer) + SIZE_IN_MEMORY_OVERHEAD;
+    /// A weight over the size of the cache only makes the footer leave it at once. The cap keeps the sum of the weights
+    /// far from overflowing, which the cache policies do not survive, whatever size a file claims.
+    static constexpr size_t MAX_WEIGHT = 1ULL << 48;
+    return std::min<size_t>(vortex_ffi_footer_memory_estimate(&footer), MAX_WEIGHT) + SIZE_IN_MEMORY_OVERHEAD;
 }
 
 VortexMetadataCache::VortexMetadataCache(size_t max_size_in_bytes, size_t max_count)

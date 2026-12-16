@@ -1451,6 +1451,7 @@ fn ffi_open_with_footer() {
         options.footer = footer;
         let reader = open_reader(host.runtime(), &mut file, &options);
         assert_eq!(file.reads(), 0);
+        assert!(vortex_ffi_reader_footer(reader).is_null());
         assert_eq!(vortex_ffi_reader_row_count(reader), 80_000);
         let consumer = run_scan(reader, &scan_options(), None, true);
         assert_eq!(consumer.rows(), 80_000);
