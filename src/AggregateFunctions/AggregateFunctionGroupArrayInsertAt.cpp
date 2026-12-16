@@ -83,11 +83,10 @@ public:
 
             if (params.size() == 2)
             {
-                const UInt512 length = applyVisitor(FieldVisitorConvertToNumber<UInt512>(), params[1]);
-                if (length > AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE)
+                length_to_resize = applyVisitor(FieldVisitorConvertToNumber<UInt64>(), params[1]);
+                if (length_to_resize > AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE)
                     throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                                     "Too large array size (maximum: {})", AGGREGATE_FUNCTION_GROUP_ARRAY_INSERT_AT_MAX_SIZE);
-                length_to_resize = static_cast<UInt64>(length);
             }
         }
 
