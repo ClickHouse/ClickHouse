@@ -1804,6 +1804,17 @@ void writeVariantStringCarrierValue(std::string_view value, const FormatSettings
         sink.writeBinary(value);
 }
 
+/// Encodes the name of an enum value. Enum names can hold arbitrary bytes, while `VARIANT` strings must be UTF-8,
+/// so a name that is not valid UTF-8 is encoded as binary, as the plain `VariantValueEncoder` does.
+template <typename Sink>
+void writeVariantEnumName(std::string_view name, Sink & sink)
+{
+    if (isValidVariantUTF8String(name))
+        sink.writeString(name);
+    else
+        sink.writeBinary(name);
+}
+
 /// Encodes one residual scalar value read directly from `(column, row)`: first the type-hint stage
 /// (`tryEncodeVariantScalarFromColumnUsingTypeHint`), then a fallback dispatch on the column's concrete
 /// value type, mapping each through `NearestFieldType` to the matching `VARIANT` primitive.
@@ -1883,7 +1894,7 @@ void encodeVariantScalarFromColumn(
             {
                 const Int8 underlying = assert_cast<const ColumnVector<Int8> &>(column).getData()[row];
                 if (format_settings.parquet.output_enum_as_byte_array)
-                    sink.writeString(assert_cast<const DataTypeEnum8 &>(value_type).getNameForValue(underlying));
+                    writeVariantEnumName(assert_cast<const DataTypeEnum8 &>(value_type).getNameForValue(underlying), sink);
                 else
                     writeVariantSignedIntegralPrimitive(VariantPrimitiveType::Int64, static_cast<Int64>(underlying), sink);
             }
@@ -1891,7 +1902,7 @@ void encodeVariantScalarFromColumn(
             {
                 const Int16 underlying = assert_cast<const ColumnVector<Int16> &>(column).getData()[row];
                 if (format_settings.parquet.output_enum_as_byte_array)
-                    sink.writeString(assert_cast<const DataTypeEnum16 &>(value_type).getNameForValue(underlying));
+                    writeVariantEnumName(assert_cast<const DataTypeEnum16 &>(value_type).getNameForValue(underlying), sink);
                 else
                     writeVariantSignedIntegralPrimitive(VariantPrimitiveType::Int64, static_cast<Int64>(underlying), sink);
             }

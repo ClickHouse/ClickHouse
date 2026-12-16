@@ -129,6 +129,12 @@ DataTypePtr buildDeclaredVariantObjectType(const DeclaredVariantObjectNode & roo
     Names field_names;
     for (const auto & [field_name, child_node] : root.children)
     {
+        /// The shredded object is a named `Tuple`, which rejects an empty element name and the name `null`
+        /// (see `DataTypeTuple`). Such a field is not shredded and stays in the residual `value` of the object,
+        /// as for a field with no inferred shredded type.
+        if (field_name.empty() || field_name == "null")
+            continue;
+
         DataTypePtr child_type = buildDeclaredVariantObjectType(child_node, format_settings);
         if (!child_type)
             continue;
@@ -710,11 +716,19 @@ void preparePrimitiveColumn(ColumnPtr column, DataTypePtr type, const std::strin
     }
 }
 
+/// Whether the `VARIANT` group of a `Dynamic` or `Variant` column must be REQUIRED because the Iceberg schema
+/// declares the field required. Otherwise the group is OPTIONAL, so a SQL `NULL` stays distinct from a `VARIANT` null.
+bool isVariantRootRequiredByIceberg(const String & column_path, const IcebergOptionality & iceberg_optionality)
+{
+    return iceberg_optionality.mapper && iceberg_optionality.mapper->hasIcebergRequiredInfo()
+        && !iceberg_optionality.owned_by_enclosing_nullable && !iceberg_optionality.isOptional(column_path);
+}
+
 void prepareColumnVariant(
     ColumnPtr column, DataTypePtr type, const std::string & name, const WriteOptions & options, const FormatSettings & format_settings,
     ColumnChunkWriteStates & states, SchemaElements & schemas, std::optional<Int64> field_id,
     const VariantWriteTypeHints * variant_type_hints, VariantWriteTypeHints * out_variant_type_hints, const String & path, const String & schema_path,
-    VariantWrapperPaths * out_variant_wrapper_paths, bool allow_shredding = true)
+    VariantWrapperPaths * out_variant_wrapper_paths, bool allow_shredding = true, bool nullable_root = false)
 {
     /// A `VARIANT` that cannot be shredded (a map key, which must be required) has a required `value`.
     if (!allow_shredding)
@@ -756,8 +770,18 @@ void prepareColumnVariant(
         (*out_variant_type_hints)[path] = shredded_type;
     }
 
+    /// A SQL `NULL` of a `Dynamic` or `Variant` is an absent `VARIANT` group, not a present `VARIANT` null,
+    /// which consumers such as Spark distinguish (`is_variant_null`).
+    NullMap root_null_map;
+    if (nullable_root)
+    {
+        root_null_map.resize(column->size());
+        for (size_t row = 0; row < column->size(); ++row)
+            root_null_map[row] = column->isNullAt(row);
+    }
+
     auto & root_schema = schemas.emplace_back();
-    root_schema.__set_repetition_type(parq::FieldRepetitionType::REQUIRED);
+    root_schema.__set_repetition_type(nullable_root ? parq::FieldRepetitionType::OPTIONAL : parq::FieldRepetitionType::REQUIRED);
     root_schema.__set_name(name);
     root_schema.__set_num_children(shredded_type ? 3 : 2);
     if (field_id)
@@ -835,7 +859,11 @@ void prepareColumnVariant(
     }
 
     for (size_t i = child_states_begin; i < states.size(); ++i)
+    {
         states[i].column_chunk.meta_data.path_in_schema.insert(states[i].column_chunk.meta_data.path_in_schema.begin(), name);
+        if (nullable_root)
+            updateRepDefLevelsAndFilterColumnForNullable(states[i], root_null_map);
+    }
 }
 
 void prepareColumnNullable(
@@ -1384,7 +1412,8 @@ void prepareColumnRecursive(
             break;
         }
         case TypeIndex::Dynamic:
-            prepareColumnVariant(column, type, name, options, format_settings, states, schemas, lookupLeafFieldId(column_field_ids, name), variant_type_hints, out_variant_type_hints, path, schema_path, out_variant_wrapper_paths);
+            prepareColumnVariant(column, type, name, options, format_settings, states, schemas, lookupLeafFieldId(column_field_ids, name), variant_type_hints, out_variant_type_hints, path, schema_path, out_variant_wrapper_paths,
+                /*allow_shredding=*/ true, /*nullable_root=*/ !isVariantRootRequiredByIceberg(column_path, iceberg_optionality));
             break;
         case TypeIndex::Variant:
         {
@@ -1398,7 +1427,8 @@ void prepareColumnRecursive(
             else
             {
                 checkVariantMembersCanBeReadBack(assert_cast<const DataTypeVariant &>(*type), name);
-                prepareColumnVariant(column, type, name, options, format_settings, states, schemas, lookupLeafFieldId(column_field_ids, name), variant_type_hints, out_variant_type_hints, path, schema_path, out_variant_wrapper_paths);
+                prepareColumnVariant(column, type, name, options, format_settings, states, schemas, lookupLeafFieldId(column_field_ids, name), variant_type_hints, out_variant_type_hints, path, schema_path, out_variant_wrapper_paths,
+                    /*allow_shredding=*/ true, /*nullable_root=*/ !isVariantRootRequiredByIceberg(column_path, iceberg_optionality));
             }
             break;
         }
