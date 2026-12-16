@@ -280,8 +280,9 @@ private:
 
             /// Whether the quota of the submitting query tracks anything, so there is something to check and to charge.
             [[nodiscard]] bool hasQuota() const;
-            /// Throws `QUOTA_EXCEEDED` if the quota of the submitting query does not allow it to write anything more.
-            void checkQuota() const;
+            /// Throws `QUOTA_EXCEEDED` if the quota of the submitting query does not allow it to write anything more,
+            /// or, if `check_read` (the insert runs materialized views, which can read), to read anything more.
+            void checkQuota(bool check_read) const;
             /// Charges what the flush is going to write for this entry to the quota of the submitting query.
             /// Throws `QUOTA_EXCEEDED` if that exceeds the quota; the usage stays charged, as for a synchronous insert.
             void chargeQuota(size_t rows, size_t bytes) const;
@@ -335,6 +336,10 @@ private:
         std::promise<void>  ready_promise;
         std::shared_future<void> ready_future;
         size_t size_in_bytes = 0;
+        /// Whether the insert runs materialized views, which can read: then a quota of a submitting query whose reads are
+        /// exhausted rejects its entry, as its reads are charged to the buckets not shared by all the entries only after
+        /// the flush, without a check (see `chargeFlushToQuotas`). Set by the flush before the entries are processed.
+        bool insert_runs_views = false;
         Milliseconds timeout_ms = Milliseconds::zero();
         std::atomic<size_t> * in_flight_flushes = nullptr;
     };

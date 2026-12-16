@@ -41,7 +41,9 @@
 #include <Interpreters/InsertDeduplication.h>
 #include <Interpreters/StorageID.h>
 #include <Parsers/ASTInsertQuery.h>
+#include <Parsers/ASTFunction.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTTablesInSelectQuery.h>
 #include <Parsers/queryNormalization.h>
 #include <Processors/Executors/CompletedPipelineExecutor.h>
 #include <Processors/Executors/StreamingFormatExecutor.h>
@@ -54,6 +56,7 @@
 #include <Storages/StorageAlias.h>
 #include <Storages/StorageBuffer.h>
 #include <Storages/StorageMaterializedView.h>
+#include <Storages/StorageView.h>
 #include <Common/CurrentThread.h>
 #include <Common/QueryScope.h>
 #include <Common/DateLUT.h>
@@ -411,10 +414,15 @@ bool AsynchronousInsertQueue::InsertData::Entry::hasQuota() const
     return quota && !quota->isEmpty();
 }
 
-void AsynchronousInsertQueue::InsertData::Entry::checkQuota() const
+void AsynchronousInsertQueue::InsertData::Entry::checkQuota(bool check_read) const
 {
     quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::WRITTEN_ROWS);
     quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::WRITTEN_BYTES);
+    if (check_read)
+    {
+        quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::READ_ROWS);
+        quota->checkExceededForQuery(client_identity.normalized_query_hash, QuotaType::READ_BYTES);
+    }
 }
 
 void AsynchronousInsertQueue::InsertData::Entry::chargeQuota(size_t rows, size_t bytes) const
@@ -619,9 +627,90 @@ bool storageUsesClientIdentity(const IStorage & storage, const ContextPtr & cont
     return false;
 }
 
+/// Whether `name` is a table function that reads from remote servers, which charge their own quotas by the quota key and
+/// the forwarded addresses of the client.
+bool isRemoteTableFunction(const String & name)
+{
+    return name == "remote" || name == "remoteSecure" || name == "cluster" || name == "clusterAllReplicas"
+        || name.ends_with("Cluster");
+}
+
+/// Whether reading `storage` reads from remote servers: a remote storage, or a view, a materialized view or an `Alias`
+/// whose query or target reads from one.
+bool readUsesClientIdentity(const StoragePtr & storage, const ContextPtr & context, SetWithMemoryTracking<String> & visited);
+
+/// Whether `query` (e.g. the query of a materialized view, with its subqueries, including scalar ones) reads from remote
+/// servers. Tables without a database are resolved in `default_database`.
+bool queryReadsUsingClientIdentity(
+    const IAST & query, const String & default_database, const ContextPtr & context, SetWithMemoryTracking<String> & visited)
+{
+    if (const auto * table_expression = query.as<ASTTableExpression>())
+    {
+        if (const auto * function = table_expression->table_function ? table_expression->table_function->as<ASTFunction>() : nullptr)
+        {
+            if (isRemoteTableFunction(function->name))
+                return true;
+        }
+        if (const auto * table_identifier = table_expression->database_and_table_name
+                ? table_expression->database_and_table_name->as<ASTTableIdentifier>() : nullptr)
+        {
+            StorageID table_id = table_identifier->getTableId();
+            if (table_id.database_name.empty())
+                table_id.database_name = default_database;
+            if (auto table = DatabaseCatalog::instance().tryGetTable(table_id, context))
+            {
+                if (readUsesClientIdentity(table, context, visited))
+                    return true;
+            }
+        }
+    }
+
+    for (const auto & child : query.children)
+    {
+        if (child && queryReadsUsingClientIdentity(*child, default_database, context, visited))
+            return true;
+    }
+    return false;
+}
+
+bool readUsesClientIdentity(const StoragePtr & storage, const ContextPtr & context, SetWithMemoryTracking<String> & visited)
+{
+    if (!storage || !visited.insert(storage->getStorageID().getFullTableName()).second)
+        return false;
+
+    if (storage->isRemote())
+        return true;
+
+    if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+        return readUsesClientIdentity(materialized_view->tryGetTargetTable(), context, visited);
+    if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+        return readUsesClientIdentity(alias->tryGetTargetTable(), context, visited);
+
+    if (dynamic_cast<const StorageView *>(storage.get()))
+    {
+        const auto metadata = storage->getInMemoryMetadataPtr(context, false);
+        if (metadata->hasSelectQuery() && metadata->getSelectQuery().select_query
+            && queryReadsUsingClientIdentity(
+                *metadata->getSelectQuery().select_query, storage->getStorageID().getDatabaseName(), context, visited))
+            return true;
+    }
+    return false;
+}
+
+/// Whether the query of the materialized view `view`, which runs when its source is inserted into, reads from remote servers.
+bool viewQueryUsesClientIdentity(const IStorage & view, const ContextPtr & context)
+{
+    const auto metadata = view.getInMemoryMetadataPtr(context, false);
+    if (!metadata->hasSelectQuery() || !metadata->getSelectQuery().select_query)
+        return false;
+    SetWithMemoryTracking<String> visited;
+    return queryReadsUsingClientIdentity(*metadata->getSelectQuery().select_query, view.getStorageID().getDatabaseName(), context, visited);
+}
+
 /// Whether an insert into `table` reaches a storage that uses the client identity (see `storageUsesClientIdentity`):
 /// the table itself, the target of a materialized view or of an `Alias` it is, or a materialized view that depends on
-/// any of them, or a storage written by it, directly or through other views.
+/// any of them, or a storage written by it, directly or through other views; or whether such a materialized view reads
+/// from a remote storage (e.g. `remote` in a scalar subquery).
 bool insertUsesClientIdentity(const StoragePtr & table, const ContextPtr & context)
 {
     SetWithMemoryTracking<String> visited;
@@ -648,13 +737,37 @@ bool insertUsesClientIdentity(const StoragePtr & table, const ContextPtr & conte
         else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
             add(alias->tryGetTargetTable());
 
-        /// An insert into a table also writes through the materialized views that depend on it.
+        /// An insert into a table also writes through the materialized views that depend on it, which run their queries.
         for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
         {
             if (visited.contains(view_id.getFullTableName()))
                 continue;
-            add(DatabaseCatalog::instance().tryGetTable(view_id, context));
+            auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
+            if (view && viewQueryUsesClientIdentity(*view, context))
+                return true;
+            add(view);
         }
+    }
+    return false;
+}
+
+/// Whether an insert into `table` runs materialized views: of the table itself, or of the target of a materialized view
+/// or of an `Alias` it is.
+bool insertRunsViews(const StoragePtr & table)
+{
+    SetWithMemoryTracking<String> visited;
+    StoragePtr storage = table;
+    while (storage && visited.insert(storage->getStorageID().getFullTableName()).second)
+    {
+        if (!DatabaseCatalog::instance().getDependentViews(storage->getStorageID()).empty())
+            return true;
+
+        if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+            storage = materialized_view->tryGetTargetTable();
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+            storage = alias->tryGetTargetTable();
+        else
+            break;
     }
     return false;
 }
@@ -1911,6 +2024,12 @@ try
         Chunk chunk;
         auto header = pipeline.getSharedHeader();
 
+        if (insert_query.table_id)
+        {
+            if (auto table = DatabaseCatalog::instance().tryGetTable(insert_query.table_id, global_context))
+                data->insert_runs_views = insertRunsViews(table);
+        }
+
         if (key.data_kind == AsynchronousInsertQueueDataKind::Parsed)
             chunk = processEntriesWithParsing(key, data, *header, insert_context, log, add_entry_to_asynchronous_insert_log);
         else
@@ -2047,7 +2166,7 @@ Chunk AsynchronousInsertQueue::processEntriesWithParsing(
             /// A quota exhausted by the previous inserts rejects the entry before any work is done for it.
             try
             {
-                entry->checkQuota();
+                entry->checkQuota(data->insert_runs_views);
             }
             catch (const Exception & e)
             {
@@ -2134,7 +2253,7 @@ Chunk AsynchronousInsertQueue::processPreprocessedEntries(
             /// A quota exhausted by the previous inserts rejects the entry before any work is done for it.
             try
             {
-                entry->checkQuota();
+                entry->checkQuota(data->insert_runs_views);
             }
             catch (const Exception & e)
             {
