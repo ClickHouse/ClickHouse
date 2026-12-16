@@ -193,7 +193,9 @@ public:
     void setCardinality(const String & column_name, UInt64 cardinality);
     /// Keeps a `JSON` column only if it is in `required_columns`, and of its paths those in `required_columns` or all if
     /// it is: a user may be allowed to read only some paths, and the statistics reach the client in logs.
-    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator(const NameSet & required_columns = {}) const;
+    /// A path is kept only if its name resolves in `metadata` to that path.
+    [[nodiscard]] ConditionSelectivityEstimatorPtr getEstimator(
+        const NameSet & required_columns = {}, const StorageMetadataPtr & metadata = nullptr) const;
 
 private:
     bool has_data = false;

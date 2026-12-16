@@ -764,7 +764,7 @@ void ConditionSelectivityEstimatorBuilder::setCardinality(const String & column_
     estimator->column_estimators.at(column_name).stats->setCardinality(cardinality);
 }
 
-ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator(const NameSet & required_columns) const
+ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstimator(const NameSet & required_columns, const StorageMetadataPtr & metadata) const
 {
     if (!has_data)
         return nullptr;
@@ -775,8 +775,19 @@ ConditionSelectivityEstimatorPtr ConditionSelectivityEstimatorBuilder::getEstima
     {
         const bool is_required = required_columns.contains(it->first);
         for (auto & [subcolumn, stats] : it->second.stats->getSubcolumnStatistics())
-            if (auto name = it->first + "." + subcolumn; is_required || required_columns.contains(name))
-                subcolumn_estimators.emplace_back(std::move(name), std::move(stats));
+        {
+            auto name = it->first + "." + subcolumn;
+            if (!is_required && !required_columns.contains(name))
+                continue;
+            /// The name may resolve to another column or to its subcolumn, which the path's statistics do not describe.
+            if (metadata)
+            {
+                auto column = metadata->getColumns().tryGetColumnOrSubcolumn(GetColumnsOptions::AllPhysical, name);
+                if (!column || column->getNameInStorage() != it->first)
+                    continue;
+            }
+            subcolumn_estimators.emplace_back(std::move(name), std::move(stats));
+        }
 
         if (!is_required && isObject(it->second.stats->getDataType()))
             it = estimator->column_estimators.erase(it);

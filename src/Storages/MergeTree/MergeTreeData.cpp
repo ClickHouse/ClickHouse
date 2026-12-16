@@ -1385,7 +1385,8 @@ ConditionSelectivityEstimatorPtr MergeTreeData::getConditionSelectivityEstimator
             parts_statistics[part_index] = {};
         });
 
-    return estimator_builder.getEstimator(required_columns_set);
+    const auto metadata = getInMemoryMetadataPtr(local_context, false);
+    return estimator_builder.getEstimator(required_columns_set, metadata);
 }
 
 void MergeTreeData::loadStatisticsOfPartsInParallel(

@@ -82,6 +82,15 @@ SELECT count() FROM td AS a INNER JOIN u AS b ON a.k = b.k WHERE a.j.d >= toDate
 SELECT count() FROM td AS a INNER JOIN u AS b ON a.k = b.k WHERE a.j.d = toDateTime64('2024-01-15 10:00:00', 3) OR a.j.d = '2024-01-16 10:00:00' SETTINGS min_marks_per_part_to_load_statistics = 0;
 DROP TABLE td;
 
+-- A column named like a path is another column: the path's statistics do not estimate a filter on it.
+-- The same for a subcolumn of another column: `j.t.b` is the element `b` of the tuple `j.t`.
+CREATE TABLE tc (k UInt64, `j.t` Tuple(b UInt64), j JSON(a UInt64, `t.b` UInt64) STATISTICS(basic, uniq_v2), `j.a` UInt64) ENGINE = MergeTree ORDER BY k SETTINGS auto_statistics_types = '';
+INSERT INTO tc SELECT number, tuple(number), concat('{"a":', toString(number % 2), ',"t":{"b":', toString(number % 2), '}}'), number FROM numbers(1000) SETTINGS materialize_statistics_on_insert = 1;
+SELECT replaceRegexpAll(trimLeft(explain), '~[0-9?]+\\]', ']') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT a.j FROM tc AS a INNER JOIN u AS b ON a.k = b.k WHERE a.`j.a` = 1) WHERE explain LIKE '%Join:%';
+SELECT replaceRegexpAll(trimLeft(explain), '~[0-9?]+\\]', ']') FROM (EXPLAIN keep_logical_steps = 1, actions = 1 SELECT a.j FROM tc AS a INNER JOIN u AS b ON a.k = b.k WHERE a.j.t.b = 1) WHERE explain LIKE '%Join:%';
+SELECT countIf(`j.a` = 1), countIf(j.t.b = 1) FROM tc;
+DROP TABLE tc;
+
 DROP TABLE ts;
 DROP TABLE tm;
 DROP TABLE u;
