@@ -4,8 +4,11 @@
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnsNumber.h>
 
+#include <Core/callOnTypeIndex.h>
+
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypesNumber.h>
 
 #include <Interpreters/convertFieldToType.h>
 
@@ -216,6 +219,21 @@ RangeOffsetComparator chooseRangeOffsetComparator(const IColumn & column, bool i
                               : chooseRangeOffsetComparatorForMissingOrder<false>(column, is_calendar);
 }
 
+/// The type of the values that a column of `type` stores, e.g. Int32 for Date32 or UInt32 for DateTime.
+/// Null for a type whose column is not a native number.
+DataTypePtr tryGetNumberTypeOfColumn(const IDataType & type)
+{
+    DataTypePtr number_type;
+    callOnBasicType<void, /*_int=*/true, /*_float=*/true, /*_decimal=*/false, /*_datetime=*/false>(
+        type.getColumnType(),
+        [&](const auto & types)
+        {
+            number_type = make_intrusive<DataTypeNumber<typename std::decay_t<decltype(types)>::RightType>>();
+            return true;
+        });
+    return number_type;
+}
+
 bool isRangeOffsetFrame(const WindowFrame & frame)
 {
     const bool has_offset = frame.begin_type == WindowFrame::BoundaryType::Offset || frame.end_type == WindowFrame::BoundaryType::Offset;
@@ -354,6 +372,17 @@ RangeOffsets prepareRangeOffsets(
     const RangeOffsetComparator arithmetic_comparator = chooseRangeOffsetComparator(*key.column, /*is_calendar=*/false, missing_is_greater);
 
     const DataTypePtr key_type = removeNullable(key.type);
+    /// An offset is a distance in the units of the key, not a key value: a Date32, DateTime, Enum or Interval key would
+    /// check it as one, so it is converted to the type of the column's values. Other keys, Bool among them, keep their type.
+    DataTypePtr offset_type = key_type;
+    if (key_type->getColumnType() != key_type->getTypeId())
+    {
+        offset_type = tryGetNumberTypeOfColumn(*key_type);
+        if (!offset_type)
+            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                "RANGE offset over the ORDER BY column of type {} whose values are not native numbers", key_type->getName());
+    }
+
     /// The time zone of a DateTime key decides whether a day is always 24 hours. Month arithmetic on a Date key
     /// does not depend on the time zone.
     const DateLUTImpl & time_zone = WhichDataType(key_type).isDateTime()
@@ -370,7 +399,7 @@ RangeOffsets prepareRangeOffsets(
             {
                 /// The arithmetic comparator casts the offset to the value type of the key, so an offset that
                 /// does not fit is rejected, as a numeric offset is.
-                offset = convertFieldToTypeOrThrow(offset, *key.type, nullptr, {}, /*convert_inexact_floats=*/true);
+                offset = convertFieldToTypeOrThrow(offset, *offset_type, nullptr, {}, /*convert_inexact_floats=*/true);
                 return arithmetic_comparator;
             }
 
@@ -378,7 +407,7 @@ RangeOffsets prepareRangeOffsets(
             return chooseRangeOffsetComparator(*key.column, /*is_calendar=*/true, missing_is_greater);
         }
 
-        offset = convertFieldToTypeOrThrow(offset, *key.type, nullptr, {}, /*convert_inexact_floats=*/true);
+        offset = convertFieldToTypeOrThrow(offset, *offset_type, nullptr, {}, /*convert_inexact_floats=*/true);
         if (accurateLess(offset, Field(0)))
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Window frame {} offset must be nonnegative, {} given", bound_name, offset);
 

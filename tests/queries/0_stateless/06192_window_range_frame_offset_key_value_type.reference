@@ -1,0 +1,50 @@
+DateTime key, signed integer offset
+1
+2
+2
+2
+2
+0	2
+1	2
+2	2
+3	2
+4	1
+DateTime key, signed and unsigned offsets give the same frames
+0	[0,1]	[0,1]	[0,1]	[0,1]	[0,1,2]	[0,1,2]
+1	[0,1,2]	[0,1,2]	[1,2]	[1,2]	[1,2,3]	[1,2,3]
+2	[0,1,2,3]	[0,1,2,3]	[2,3]	[2,3]	[2,3,4]	[2,3,4]
+3	[1,2,3,4]	[1,2,3,4]	[3,4]	[3,4]	[3,4,5]	[3,4,5]
+4	[2,3,4,5]	[2,3,4,5]	[4,5]	[4,5]	[4,5]	[4,5]
+5	[3,4,5]	[3,4,5]	[5]	[5]	[5]	[5]
+Date32 key, offsets longer than the calendar range: Date32 spans 3652424 days
+0000-01-01	1
+9999-12-31	1
+0000-01-01	1
+9999-12-31	1
+0000-01-01	1
+9999-12-31	1
+0000-01-01	1
+9999-12-31	1
+0000-01-01	1
+9999-12-31	2
+0000-01-01	2
+9999-12-31	1
+0000-01-01	1
+9999-12-31	2
+Date32 key, the largest offsets that fit Int32
+0000-01-01	1
+9999-12-31	2
+0000-01-01	2
+9999-12-31	2
+Enum and Interval keys: the offset need not be a value of the key type
+a	1
+b	2
+c	3
+0	1
+1	2
+2	2
+Bool key keeps its own conversion, which takes any nonzero offset as true
+false	2
+false	2
+true	3
+Still rejected
