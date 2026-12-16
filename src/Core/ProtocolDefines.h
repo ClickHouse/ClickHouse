@@ -328,8 +328,9 @@ static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_ROW_STORE_S
 /// this version: the peer would read the count of units as a plain offset, so `WindowStep::serialize`
 /// rejects it instead.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_WINDOW_FRAME_INTERVAL = 22;
-/// First query-plan serialization version that carries the set operation of `Join` and the `skip_deduplication` and
-/// `deduplicates_except_join` flags of `Distinct`. Below it, the join of a set operation is not sent.
+/// First query-plan serialization version that writes version 1 of `Join` and version 3 of `Distinct`. They carried the
+/// set operation of a join that executed `INTERSECT DISTINCT` or `EXCEPT DISTINCT`, and two flags of the `DISTINCT` after
+/// it. Set operations are not executed as joins anymore: the fields stay in the layout and are written as zeros.
 static constexpr auto DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSION_WITH_SET_OPERATION_AS_JOIN = 22;
 /// First query-plan serialization version that writes version 2 of `Join`, which carries the side of every input of its
 /// actions DAG. Below it, a join whose two inputs share a column name is not sent.

@@ -228,7 +228,7 @@ NO_INLINE BuildResult insertKeys(Map & map, KeyGetter & key_getter, const Insert
                 static_assert(SetJoinMaps<Maps>);
             }
         });
-    if constexpr (std::is_same_v<Maps, HashJoin::MapsOne> || SetJoinMaps<Maps>)
+    if constexpr (std::is_same_v<Maps, HashJoin::MapsOne>)
         result.is_inserted |= new_keys != 0;
     /// NULL keys are not inserted into the hash table; their block is kept for RIGHT and FULL joins. A set map is never used by
     /// one of those.
@@ -318,7 +318,10 @@ BuildResult HashJoinTable::insertTyped(
     SCOPE_EXIT({ add_bytes(arena.allocatedBytes() - arena_bytes_before); });
 
     BuildResult result;
-    if constexpr (!SetJoinMaps<Maps>)
+    /// A set map keeps no reference into the block, so unless the block has to be kept for another algorithm the caller drops it.
+    if constexpr (SetJoinMaps<Maps>)
+        result.is_inserted = settings.must_keep_right_blocks;
+    else
         result.is_inserted = !std::is_same_v<Maps, HashJoin::MapsOne>;
 
     auto insert_slot = [&](size_t slot)
@@ -359,8 +362,6 @@ BuildResult HashJoinTable::insertTyped(
         ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysInline, key_getter.emplaced_keys - key_getter.hashed_keys);
         ProfileEvents::increment(ProfileEvents::JoinPackedStringKeysHashed, key_getter.hashed_keys);
     }
-    if constexpr (SetJoinMaps<Maps>)
-        result.is_inserted &= settings.must_keep_right_blocks;
     return result;
 }
 

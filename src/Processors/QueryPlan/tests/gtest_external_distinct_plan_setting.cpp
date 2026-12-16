@@ -49,7 +49,7 @@ using namespace DB;
 /// for order restoration after spilling.
 ///
 /// Step version 2 carries the limit hint. Older peers run the step without it, which only reads more.
-/// Step version 3 carries the flags of a `DISTINCT` after a set operation run as a join.
+/// Step version 3 carried two flags of a `DISTINCT` after a set operation run as a join. They are written as false now.
 namespace
 {
 

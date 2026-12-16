@@ -938,7 +938,7 @@ Functions selectFunctions(HashJoin::Type key_type, Tables tables, bool fast_path
 
     if (num_disjuncts > 1)
     {
-        if constexpr (!Features::is_asof_join && !Features::one_clause_only)
+        if constexpr (!Features::is_asof_join)
         {
             /// With replication, the key search of the first disjunct stops once the right rows it found reach the row limit.
             /// The match step adds at least that many rows for those left rows, unless it skips right rows that another left
