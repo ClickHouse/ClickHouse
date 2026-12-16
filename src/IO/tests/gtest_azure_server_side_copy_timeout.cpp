@@ -11,12 +11,12 @@
 #include <IO/AzureBlobStorage/PocoHTTPClient.h>
 #include <IO/AzureBlobStorage/copyAzureBlobStorageFile.h>
 #include <IO/ReadSettings.h>
-#include <Server/tests/TestHTTPServer.h>
 #include <Common/RemoteHostFilter.h>
 #include <Common/Stopwatch.h>
 
 #include <Poco/Net/HTTPRequestHandler.h>
 #include <Poco/Net/HTTPRequestHandlerFactory.h>
+#include <Poco/Net/HTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
 #include <Poco/Net/HTTPServerRequest.h>
 #include <Poco/Net/HTTPServerResponse.h>
@@ -41,7 +41,7 @@ public:
     explicit ServerSideCopyStubServer(std::chrono::milliseconds copy_delay_)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(0))
         , factory(new Factory(*this))
-        , server(std::make_unique<DB::TestHTTPServer>(factory, *server_socket, makeServerParams()))
+        , server(std::make_unique<Poco::Net::HTTPServer>(factory, *server_socket, makeServerParams()))
         , copy_delay(copy_delay_)
     {
         server->start();
@@ -115,7 +115,7 @@ private:
 
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
     Poco::SharedPtr<Factory> factory;
-    std::unique_ptr<DB::TestHTTPServer> server;
+    std::unique_ptr<Poco::Net::HTTPServer> server;
     const std::chrono::milliseconds copy_delay;
 };
 
