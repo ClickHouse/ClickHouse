@@ -309,18 +309,29 @@ bool isResolvedCTESubqueryAggregating(const QueryTreeNodePtr & subquery)
 /// reads only a prefix of the result (e.g. with `LIMIT`) stops early, while a materialized CTE reads all of its input.
 /// What the planner decides cannot be known here, so it is assumed for any `GROUP BY` that reads a `MergeTree` table
 /// (also through views, `Merge` and remote tables).
-bool mayCTESubqueryAggregateInOrder(const QueryTreeNodePtr & subquery)
+/// The plan of the materialized CTE and of the inlined references is optimized with the settings of the outer query,
+/// which can differ from the settings of the subquery (e.g. `SETTINGS` inside the subquery), so the setting is
+/// checked in the context of the subquery, of the reference and of the query, and any of them enables the check.
+bool mayCTESubqueryAggregateInOrder(const QueryTreeNodePtr & subquery, const ContextPtr & reference_context)
 {
     if (const auto * union_node = subquery->as<UnionNode>())
-        return std::ranges::any_of(union_node->getQueries().getNodes(), mayCTESubqueryAggregateInOrder);
+        return std::ranges::any_of(
+            union_node->getQueries().getNodes(),
+            [&](const QueryTreeNodePtr & query) { return mayCTESubqueryAggregateInOrder(query, reference_context); });
 
     const auto * query_node = subquery->as<QueryNode>();
     if (!query_node || !query_node->hasGroupBy())
         return false;
 
+    auto may_aggregate_in_order = [](const ContextPtr & context)
+    {
+        const auto & settings = context->getSettingsRef();
+        return settings[Setting::optimize_aggregation_in_order] && settings[Setting::query_plan_enable_optimizations];
+    };
+
     auto context = query_node->getContext();
-    const auto & settings = context->getSettingsRef();
-    if (!settings[Setting::optimize_aggregation_in_order] || !settings[Setting::query_plan_enable_optimizations])
+    if (!may_aggregate_in_order(context) && !may_aggregate_in_order(reference_context)
+        && !(reference_context->hasQueryContext() && may_aggregate_in_order(reference_context->getQueryContext())))
         return false;
 
     bool reads_merge_tree = false;
@@ -399,7 +410,7 @@ bool bindMaterializedCTEReference(TableNode & table_node, const IdentifierResolv
         if (isMaterializedCTESubqueryCorrelated(subquery))
             return false;
 
-        if (!isResolvedCTESubqueryAggregating(subquery) || mayCTESubqueryAggregateInOrder(subquery))
+        if (!isResolvedCTESubqueryAggregating(subquery) || mayCTESubqueryAggregateInOrder(subquery, scope.context))
             return false;
 
         /// The temporary table does not keep the totals row, and the totals of a nested query are propagated
