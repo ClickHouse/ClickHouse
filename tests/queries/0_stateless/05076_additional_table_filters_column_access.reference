@@ -96,3 +96,13 @@ ACCESS_DENIED
 2
 -- 49 view() written in the query with the credentials, filter keyed by the table function alias
 1
+-- 50 view with stored credentials inlined by the analyzer, custom key over a column the view hides, replica slice
+2
+-- 51 view with stored credentials over two replicas, custom key over a column the view hides
+2
+-- 52 the same, custom key over another value
+2
+-- 53 ordinary view over a parameterized view without credentials, filter keyed by the table
+1
+-- 54 the same, inlined by the analyzer
+1

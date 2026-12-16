@@ -26,6 +26,7 @@
 #include <Storages/StorageFactory.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Storages/SelectQueryDescription.h>
+#include <TableFunctions/TableFunctionFactory.h>
 
 #include <Columns/ColumnConst.h>
 #include <Columns/ColumnSet.h>
@@ -90,6 +91,7 @@ namespace Setting
     extern const SettingsBool enable_positional_arguments;
     extern const SettingsSQLSecurityViewIsolation sql_security_view_isolation;
     extern const SettingsMap additional_table_filters;
+    extern const SettingsString parallel_replicas_custom_key;
 }
 
 namespace ErrorCodes
@@ -349,9 +351,14 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
 /// Whether the query reads a table function with credentials that `SHOW CREATE` hides.
 bool readsTableFunctionWithSecrets(const IAST & ast)
 {
-    if (const auto * table_expression = ast.as<ASTTableExpression>();
-        table_expression && table_expression->table_function && table_expression->table_function->hasSecretParts())
-        return true;
+    if (const auto * table_expression = ast.as<ASTTableExpression>(); table_expression && table_expression->table_function)
+    {
+        const auto * function = table_expression->table_function->as<ASTFunction>();
+        /// A call of a parameterized view looks like a table function whose arguments are all masked.
+        if (function && TableFunctionFactory::instance().isTableFunctionName(function->name)
+            && function->hasSecretParts())
+            return true;
+    }
     for (const auto & child : ast.children)
         if (child && readsTableFunctionWithSecrets(*child))
             return true;
@@ -364,11 +371,22 @@ void dropInvokerFiltersIfBodyReadsWithStoredCredentials(Context & view_context, 
 {
     if (metadata.sql_security_type == SQLSecurityType::DEFINER || metadata.sql_security_type == SQLSecurityType::NONE)
         return;
-    if (view_context.getSettingsRef()[Setting::additional_table_filters].value.empty())
+    const auto & settings = view_context.getSettingsRef();
+    const bool has_filters = !settings[Setting::additional_table_filters].value.empty();
+    const bool has_custom_key = view_context.canUseParallelReplicasCustomKey()
+        || !settings[Setting::parallel_replicas_custom_key].value.empty();
+    if (!has_filters && !has_custom_key)
         return;
     const auto & query = metadata.getSelectQuery().inner_query;
-    if (query && readsTableFunctionWithSecrets(*query))
+    if (!query || !readsTableFunctionWithSecrets(*query))
+        return;
+    if (has_filters)
         view_context.resetSettingsToDefaultValue({"additional_table_filters"});
+    if (has_custom_key)
+    {
+        view_context.setSetting("allow_experimental_parallel_reading_from_replicas", Field(0));
+        view_context.setSetting("parallel_replicas_custom_key", String{});
+    }
 }
 
 
