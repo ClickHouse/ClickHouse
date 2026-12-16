@@ -283,10 +283,8 @@ private:
     /// Sends the status line and the header fields to the client.
     void sendStatusAndHeaders();
 
-    /// The semantic is changed dramaticly, hide this function to avoid wrong usage
-    /// Even more, HTTPResponse::beginWrite is not a virtual
+    /// The response is written with `writeStatus` and `writeHeaders`: hide the inherited function to avoid wrong usage.
     using HTTPResponse::write;
-    using HTTPResponse::beginWrite;
 
     Poco::Net::HTTPServerSession & session;
     HTTPServerRequest * request = nullptr;
