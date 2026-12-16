@@ -101,3 +101,34 @@ $CLICKHOUSE_CLIENT -nm --query "
 CREATE TEMPORARY TABLE tmp_completions_04054 (x UInt32, y String);
 SELECT word FROM system.completions WHERE context = 'table' AND word = 'tmp_completions_04054';
 "
+
+# Case F: cluster and storage policy names are listed only to a user who can read them
+# in `system.clusters` / `system.storage_policies`
+$CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS ${CLICKHOUSE_DATABASE}_nogrant_user, ${CLICKHOUSE_DATABASE}_clusters_user, ${CLICKHOUSE_DATABASE}_policies_user, ${CLICKHOUSE_DATABASE}_clustercol_user;"
+$CLICKHOUSE_CLIENT --query "CREATE USER ${CLICKHOUSE_DATABASE}_nogrant_user IDENTIFIED WITH no_password;"
+$CLICKHOUSE_CLIENT --query "CREATE USER ${CLICKHOUSE_DATABASE}_clusters_user IDENTIFIED WITH no_password;"
+$CLICKHOUSE_CLIENT --query "GRANT SELECT ON system.clusters TO ${CLICKHOUSE_DATABASE}_clusters_user;"
+$CLICKHOUSE_CLIENT --query "CREATE USER ${CLICKHOUSE_DATABASE}_policies_user IDENTIFIED WITH no_password;"
+$CLICKHOUSE_CLIENT --query "GRANT SELECT ON system.storage_policies TO ${CLICKHOUSE_DATABASE}_policies_user;"
+$CLICKHOUSE_CLIENT --query "CREATE USER ${CLICKHOUSE_DATABASE}_clustercol_user IDENTIFIED WITH no_password;"
+$CLICKHOUSE_CLIENT --query "GRANT SELECT(cluster) ON system.clusters TO ${CLICKHOUSE_DATABASE}_clustercol_user;"
+
+COMPLETIONS_QUERY="SELECT countIf(context = 'cluster') > 0, countIf(context = 'cluster' AND word = 'test_shard_localhost'), countIf(context = 'policy') > 0, countIf(context = 'policy' AND word = 'default') FROM system.completions"
+
+echo "=== No grant: system.clusters and system.storage_policies are denied ==="
+$CLICKHOUSE_CLIENT --user="${CLICKHOUSE_DATABASE}_nogrant_user" --query "SELECT count() FROM system.clusters" 2>&1 | grep -o -m1 "ACCESS_DENIED"
+$CLICKHOUSE_CLIENT --user="${CLICKHOUSE_DATABASE}_nogrant_user" --query "SELECT count() FROM system.storage_policies" 2>&1 | grep -o -m1 "ACCESS_DENIED"
+
+echo "=== No grant: no cluster or storage policy names ==="
+$CLICKHOUSE_CLIENT --user="${CLICKHOUSE_DATABASE}_nogrant_user" --query "$COMPLETIONS_QUERY"
+
+echo "=== SELECT ON system.clusters: cluster names only ==="
+$CLICKHOUSE_CLIENT --user="${CLICKHOUSE_DATABASE}_clusters_user" --query "$COMPLETIONS_QUERY"
+
+echo "=== SELECT ON system.storage_policies: storage policy names only ==="
+$CLICKHOUSE_CLIENT --user="${CLICKHOUSE_DATABASE}_policies_user" --query "$COMPLETIONS_QUERY"
+
+echo "=== SELECT(cluster) ON system.clusters: cluster names ==="
+$CLICKHOUSE_CLIENT --user="${CLICKHOUSE_DATABASE}_clustercol_user" --query "$COMPLETIONS_QUERY"
+
+$CLICKHOUSE_CLIENT --query "DROP USER IF EXISTS ${CLICKHOUSE_DATABASE}_nogrant_user, ${CLICKHOUSE_DATABASE}_clusters_user, ${CLICKHOUSE_DATABASE}_policies_user, ${CLICKHOUSE_DATABASE}_clustercol_user;"
