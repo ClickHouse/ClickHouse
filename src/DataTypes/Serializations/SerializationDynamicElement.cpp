@@ -401,6 +401,21 @@ void SerializationDynamicElement::deserializeBinaryBulkWithMultipleStreams(
     }
 
     auto * dynamic_element_state = checkAndGetState<DeserializeBinaryBulkStateDynamicElement>(state);
+
+    /// The common case of the exact variant and no shared variant: the reader of the exact variant reads the
+    /// requested subcolumn itself, and fills the rows of other types as an absent element
+    /// (`SerializationVariantElement::insertRowsForAbsentElement`), so it reads straight into the result.
+    if (!is_null_map_subcolumn && !dynamic_element_state->shared_variant_serialization
+        && dynamic_element_state->variant_readers.size() == 1
+        && dynamic_element_state->variant_readers.front().reads_nested_subcolumn_directly)
+    {
+        auto & reader = dynamic_element_state->variant_readers.front();
+        settings.path.push_back(Substream::DynamicData);
+        reader.serialization->deserializeBinaryBulkWithMultipleStreams(result_column, limit, settings, reader.state, cache);
+        settings.path.pop_back();
+        return;
+    }
+
     auto requested_type = DataTypeFactory::instance().get(dynamic_element_name);
 
     /// Deserialize every compatible variant of the current range into its own fresh columns.

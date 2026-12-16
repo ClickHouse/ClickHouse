@@ -372,6 +372,10 @@ void ParquetV3BlockInputFormat::initializeIfNeeded()
                 Block key_block = getPort().getHeader();
                 for (const auto & column : format_filter_info->additional_columns)
                     key_block.insert(column);
+                /// The columns of `key_condition` follow in the same order (see `initKeyConditionOnce`).
+                for (const auto & column : format_filter_info->key_condition_derived_columns)
+                    if (!key_block.has(column.name))
+                        key_block.insert(column);
                 const auto & kept_statistics = *metadata_cache_cell->kept_statistics;
                 for (size_t idx : format_filter_info->key_condition->getUsedColumnsInOrder())
                 {
@@ -552,6 +556,10 @@ std::shared_ptr<const ParquetCachedStatisticsFilter> ParquetCachedStatisticsFilt
     Block key_block = header;
     for (const auto & column : format_filter_info->additional_columns)
         key_block.insert(column);
+    /// The columns of `key_condition` follow in the same order (see `initKeyConditionOnce`).
+    for (const auto & column : format_filter_info->key_condition_derived_columns)
+        if (!key_block.has(column.name))
+            key_block.insert(column);
 
     auto filter = std::make_shared<ParquetCachedStatisticsFilter>();
     filter->key_condition = key_condition;
@@ -1600,7 +1608,7 @@ To exchange data with Hadoop, you can use the [`HDFS table engine`](/reference/e
 | `input_format_parquet_skip_columns_with_unsupported_types_in_schema_inference` | Skip columns with unsupported types while schema inference for format Parquet                                                                                                                                                      | `0`         |
 | `input_format_parquet_max_block_size`                                          | Max block size for parquet reader.                                                                                                                                                                                                | `65409`     |
 | `input_format_parquet_prefer_block_bytes`                                      | Average block bytes output by parquet reader                                                                                                                                                                                      | `16744704`  |
-| `input_format_parquet_enable_json_parsing`                                     | When reading Parquet files, parse Parquet `JSON` columns as ClickHouse `JSON`. Also makes schema inference read Parquet `VARIANT` columns as ClickHouse `JSON` instead of `Dynamic`.                                         | `1`         |
+| `input_format_parquet_enable_json_parsing`                                     | When reading Parquet files, parse Parquet `JSON` columns as ClickHouse `JSON`. For a Parquet `VARIANT` column written by ClickHouse from a `JSON` column, schema inference uses the stored `JSON` type; with `0`, it infers `String` instead. A `VARIANT` column without this stored type is inferred as `Dynamic`, so request `JSON` explicitly in the structure to read it as `JSON`. | `1`         |
 | `input_format_parquet_allow_geoparquet_parser`                                  | When reading Parquet files, recognize the GeoParquet `geo` metadata and the `GEOMETRY` and `GEOGRAPHY` logical types, and decode geometry columns (WKB or WKT, per the column's declared encoding) as ClickHouse geo data types. If `0`, geometry columns are exposed as their raw physical (`String`) representation.                                                                                                                                              | `1`         |
 | `output_format_parquet_row_group_size`                                         | Target row group size in rows.                                                                                                                                                                                                      | `1000000`   |
 | `output_format_parquet_row_group_size_bytes`                                   | Target row group size in bytes, before compression.                                                                                                                                                                                  | `536870912` |

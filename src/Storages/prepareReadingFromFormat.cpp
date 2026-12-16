@@ -602,9 +602,12 @@ ReadFromFormatInfo updateFormatPrewhereInfo(const ReadFromFormatInfo & info, con
     /// `format_header`, because `format_filter_input_header` is not delivered in that chunk. Otherwise an input
     /// used only by `PREWHERE` stays out of `format_header`: the reader then knows that nothing else needs it, and
     /// does not decode it in a row group where `PREWHERE` passes every row.
+    /// A declared `JSON` path read directly (e.g. `j.kind`) is no longer a subcolumn after `filterTupleColumnsToRead`,
+    /// which makes its full name the name in storage, so any dotted name counts as well. For an ordinary column with
+    /// a dot in its name this only keeps the `PREWHERE` inputs in `format_header`.
     NameSet subcolumn_input_names;
     for (const auto & column : info.requested_columns)
-        if (column.isSubcolumn())
+        if (column.isSubcolumn() || column.name.contains('.'))
             subcolumn_input_names.insert(column.name);
     const auto prewhere_inputs = prewhere_info->prewhere_actions.getRequiredColumns();
     const bool prewhere_reads_subcolumn = std::ranges::any_of(
