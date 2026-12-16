@@ -2857,9 +2857,6 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                 chassert(access_check_dist_node);
                                 auto referenced_columns = collectSelectedColumnsFromTable(
                                     access_check_tree, underlying_dist->getStorageID(), query_context);
-                                /// Resolved on the table node of the shipped tree, so the check sees the expressions that run.
-                                for (auto & column_name : collectColumnsReadByAliasColumns(dist_table_node, referenced_columns, query_context))
-                                    referenced_columns.push_back(std::move(column_name));
                                 const auto & access_check_dist_table = access_check_dist_node->as<TableNode &>();
                                 checkAccessRights(
                                     access_check_dist_table.getStorage(),
@@ -2867,6 +2864,19 @@ JoinTreeQueryPlan buildQueryPlanForTableExpression(TableExpressionNodePtr table_
                                     access_check_dist_table.getStorageSnapshot(),
                                     referenced_columns,
                                     query_context);
+
+                                /// Resolved and checked on the table node of the shipped tree, so the check sees the expressions that run.
+                                auto alias_source_columns = collectColumnsReadByAliasColumns(dist_table_node, referenced_columns, query_context);
+                                if (!alias_source_columns.empty())
+                                {
+                                    const auto & shipped_dist_table = dist_table_node->as<TableNode &>();
+                                    checkAccessRights(
+                                        shipped_dist_table.getStorage(),
+                                        shipped_dist_table.getStorageID(),
+                                        shipped_dist_table.getStorageSnapshot(),
+                                        alias_source_columns,
+                                        query_context);
+                                }
                             }
 
                             /// Merge table expression modifiers (FINAL, SAMPLE) from the outer view
