@@ -5,8 +5,8 @@
 # Tag no-llvm-coverage: Kafka consumer is too slow under coverage instrumentation, consumer group rebalancing times out
 
 # The background consumer of a Kafka table runs the schema query of `format_schema_source = 'query'`
-# as the definer of the table, and a query run by a user runs it as that user. The definer is used for nothing else:
-# it has no grants besides the schema table, and the materialized views and INSERTs run as without it.
+# as the definer of the table, and a query run by a user runs it as that user. The definer has no grants besides
+# the schema table: parsing `ProtobufSingle` needs none, and the materialized views and INSERTs run as without it.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -108,14 +108,14 @@ $CLICKHOUSE_CLIENT --allow_kafka_offsets_storage_in_keeper 1 -q "
     CREATE MATERIALIZED VIEW mv2 TO dst2 AS SELECT id, name FROM k2;
 "
 
-# An existing table without a definer, whose named collection holds the connection only. Its schema is a
-# `kafka_schema`, so a `format_schema` the collection sets later wins over it.
+# An existing table without a definer, whose named collection holds the consumer group only: a table with a definer
+# can't take its source or format from the collection. Its schema is a `kafka_schema`, so a `format_schema` the
+# collection sets later wins over it.
 $CLICKHOUSE_CLIENT -q "
-    CREATE NAMED COLLECTION ${nc} AS
-        kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_group_name = '${group}_k',
-        kafka_format = 'ProtobufSingle';
+    CREATE NAMED COLLECTION ${nc} AS kafka_group_name = '${group}_k';
     CREATE TABLE k (id Int64, name String) ENGINE = Kafka(${nc})
-    SETTINGS format_schema_source = 'query', kafka_schema = '${schema_query}', format_schema_message_name = '${message}',
+    SETTINGS kafka_broker_list = '$KAFKA_BROKER', kafka_topic_list = '$KAFKA_TOPIC', kafka_format = 'ProtobufSingle',
+             format_schema_source = 'query', kafka_schema = '${schema_query}', format_schema_message_name = '${message}',
              kafka_max_block_size = 100;
     CREATE MATERIALIZED VIEW mv TO dst AS SELECT id, name FROM k;
 "
