@@ -1,6 +1,7 @@
 #include <Interpreters/Cache/QueryConditionCache.h>
 #include <Common/ProfileEvents.h>
 #include <Common/CurrentMetrics.h>
+#include <Common/Exception.h>
 #include <Common/SipHash.h>
 #include <Common/logger_useful.h>
 #include <Core/FormatFactorySettings.h>
@@ -66,6 +67,9 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsUInt64 max_query_size;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
+    extern const SettingsUInt64 max_ast_depth;
+    extern const SettingsUInt64 max_ast_elements;
+    extern const SettingsBool allow_settings_after_format_in_insert;
     extern const SettingsUInt64 function_range_max_elements_in_block;
     extern const SettingsUInt64 highlight_max_matches_per_row;
     extern const SettingsUInt64 regexp_max_matches_per_row;
@@ -78,6 +82,11 @@ FORMAT_FACTORY_SETTINGS(DECLARE_FORMAT_EXTERN, INITIALIZE_SETTING_EXTERN)
     extern const SettingsBool short_circuit_function_evaluation_for_nulls;
     extern const SettingsDouble short_circuit_function_evaluation_for_nulls_threshold;
     extern const SettingsTimezone session_timezone;
+}
+
+namespace ErrorCodes
+{
+    extern const int LOGICAL_ERROR;
 }
 
 UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
@@ -195,6 +204,11 @@ UInt64 queryConditionCacheSettingsSalt(const Settings & settings)
     hash.update(settings[Setting::max_query_size].value);
     hash.update(settings[Setting::max_parser_depth].value);
     hash.update(settings[Setting::max_parser_backtracks].value);
+    /// `parseQueryToJSON` and `formatQueryFromJSON` also snapshot the AST limits and
+    /// `allow_settings_after_format_in_insert`, which decide whether a query is converted or throws.
+    hash.update(settings[Setting::max_ast_depth].value);
+    hash.update(settings[Setting::max_ast_elements].value);
+    hash.update(settings[Setting::allow_settings_after_format_in_insert].value);
     /// Per-row limits that a function captures when it is built and that decide between a result and an
     /// exception (`range`, `highlight`, `extractAllGroups*`, `readWKB*`, `base58Decode` and friends), or that
     /// truncate the result (`extractKeyValuePairs` returns at most that many pairs). `validate_polygons` decides
@@ -279,6 +293,8 @@ UUID QueryConditionCache::getTableIdForFileEntries(
             hash.update(name);
             hash.update(field_id);
         }
+        /// The value read for a field absent from the file.
+        hash.update(column_mapper->getIcebergInitialDefaultsHash());
     }
     hash.update(format_settings != nullptr);
     if (format_settings)
@@ -332,6 +348,12 @@ void QueryConditionCache::write(
 #endif
 
     auto [entry, inserted] = cache.getOrSet(key, load_func);
+
+    /// An entry with another number of marks was written for an earlier part with the same name.
+    if (entry->matching_marks.size() != marks_count)
+        throw Exception(ErrorCodes::LOGICAL_ERROR,
+            "The query condition cache entry for part {} has {} marks instead of {}",
+            part_name, entry->matching_marks.size(), marks_count);
 
     /// Try to avoid acquiring the RW lock below (*) by early-ing out. Matters for systems with lots of cores.
     {

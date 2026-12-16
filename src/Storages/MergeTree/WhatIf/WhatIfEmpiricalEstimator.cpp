@@ -66,7 +66,9 @@ MarkRanges skipIndexWindowsOverlapping(const MarkRanges & baseline, size_t granu
 
 size_t windowsInRange(const MarkRange & range, size_t granularity)
 {
-    return (range.end - range.begin + granularity - 1) / granularity;
+    /// no sum with the granularity, which wraps when it is close to the maximum of size_t
+    const size_t marks = range.getNumberOfMarks();
+    return marks / granularity + (marks % granularity != 0);
 }
 
 size_t countWindows(const MarkRanges & windows, size_t granularity)
@@ -275,7 +277,6 @@ bool tryEstimateEmpirical(
                 std::make_shared<std::atomic<size_t>>(0),
                 false,
                 false,
-                /*prefetch_begin_of_range=*/ false,
                 /*allow_remote_fs_prefetch=*/ true);
 
             /// Apply the query's execution-speed limits here too (size is the explicit check below)

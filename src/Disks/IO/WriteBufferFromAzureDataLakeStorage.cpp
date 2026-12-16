@@ -22,6 +22,7 @@
 namespace ProfileEvents
 {
     extern const Event AzureUpload;
+    extern const Event WriteBufferFromAzureBytes;
 }
 
 namespace DB
@@ -268,7 +269,8 @@ WriteBufferFromAzureDataLakeStorage::WriteBufferFromAzureDataLakeStorage(
     const WriteSettings & write_settings_,
     std::shared_ptr<const AzureBlobStorage::RequestSettings> settings_,
     const String & container_for_logging_,
-    BlobStorageLogWriterPtr blob_log_)
+    BlobStorageLogWriterPtr blob_log_,
+    Azure::Storage::Metadata metadata_)
     : WriteBufferFromFileBase(buf_size_, nullptr, 0)
     , log(getLogger("WriteBufferFromAzureDataLakeStorage"))
     , staging_fs_client(makeAdlsGen2FileSystemClient(
@@ -282,6 +284,7 @@ WriteBufferFromAzureDataLakeStorage::WriteBufferFromAzureDataLakeStorage(
     , max_unexpected_write_error_retries(settings_->max_unexpected_write_error_retries)
     , container_for_logging(container_for_logging_)
     , blob_log(std::move(blob_log_))
+    , metadata(std::move(metadata_))
 {
 }
 
@@ -457,6 +460,8 @@ void WriteBufferFromAzureDataLakeStorage::ensureCreated()
     /// Access conditions belong to the publishing rename, which is the only request that touches the
     /// final path; attaching them here would be vacuous, because staging is always a fresh object.
     Azure::Storage::Files::DataLake::CreateFileOptions create_options;
+    /// The rename sends no `x-ms-properties`, so the service keeps this metadata on the published file.
+    create_options.Metadata = metadata;
 
     for (size_t attempt = 1; !file_created; ++attempt)
     {
@@ -643,6 +648,7 @@ void WriteBufferFromAzureDataLakeStorage::appendBufferedData()
     const int64_t offset_for_append = bytes_appended;
 
     ProfileEvents::increment(ProfileEvents::AzureUpload);
+    ProfileEvents::increment(ProfileEvents::WriteBufferFromAzureBytes, to_append);
 
     LOG_TRACE(log, "Entering Append for `{}`: offset={}, len={}", staging_path, offset_for_append, to_append);
     /// No access condition: Append does not change the ETag, and a substituted object would be caught

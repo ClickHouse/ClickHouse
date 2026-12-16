@@ -4,6 +4,8 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <Core/Defines.h>
 #include <base/shift10.h>
+#include <base/sanitizer_defs.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Common/StringUtils.h>
 #include <Common/intExp.h>
@@ -98,7 +100,9 @@ bool assertOrParseNaN(ReadBuffer & buf)
 
 
 // credit: https://johnnylee-sde.github.io/Fast-numeric-string-to-int/
-inline bool is_made_of_eight_digits_fast(uint64_t val) noexcept
+/// The addition of the magic constant carries between the packed bytes on purpose - that is what
+/// makes this a branchless test of all eight at once.
+NO_SANITIZE_UNSIGNED_OVERFLOW inline bool is_made_of_eight_digits_fast(uint64_t val) noexcept
 {
     return (((val & 0xF0F0F0F0F0F0F0F0) | (((val + 0x0606060606060606) & 0xF0F0F0F0F0F0F0F0) >> 4)) == 0x3333333333333333);
 }
@@ -111,7 +115,7 @@ inline bool is_made_of_eight_digits_fast(const char * chars) noexcept
 }
 
 /// Convert 8 ASCII decimal digits (read as a little-endian uint64) into their integer value. credit: @aqrit
-inline uint32_t parse_eight_digits_unrolled(uint64_t val) noexcept
+inline uint32_t NO_SANITIZE_UNSIGNED_OVERFLOW parse_eight_digits_unrolled(uint64_t val) noexcept
 {
     const uint64_t mask = 0x000000FF000000FF;
     const uint64_t mul1 = 0x000F424000000064; // 100 + (1000000ULL << 32)
@@ -122,38 +126,35 @@ inline uint32_t parse_eight_digits_unrolled(uint64_t val) noexcept
     return static_cast<uint32_t>(val);
 }
 
-#if defined(__x86_64__) || defined(__aarch64__)
+#if CH_SIMD_X86 || CH_SIMD_ARM
 /// Classifying 16 bytes at once finds where a short token ends without a branch per character, which
 /// mispredicts when the lengths of the values vary. Written with clang vector extensions rather than
 /// intrinsics so that the same code compiles for x86 and aarch64.
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
 constexpr unsigned mask_bits_per_byte = 4;
 #else
 constexpr unsigned mask_bits_per_byte = 1;
 #endif
 
-/// Bit mask of the true bytes of a 16-byte comparison result, `mask_bits_per_byte` bits per byte.
-template <typename Vector>
-inline uint64_t byteMask16(Vector bytes)
+/// Bit mask of the true lanes of a 16-byte comparison result, `mask_bits_per_byte` bits per byte.
+inline uint64_t byteMask16(const BoolVectorType<16> & mask)
 {
-#if defined(__aarch64__)
-    /// NEON has no movemask. Narrowing each 16-bit lane by 4 bits (`shrn`) keeps 4 bits of every byte, which
-    /// is as good for counting bytes with countr_zero / popcount. Credit: Danila Kutenin, "Porting x86 vector
-    /// bitmask optimizations to Arm NEON", Arm Community blog, 2022.
-    using U16x8 = uint16_t __attribute__((vector_size(16)));
-    using U8x8 = uint8_t __attribute__((vector_size(8)));
-    return __builtin_bit_cast(uint64_t, __builtin_convertvector(__builtin_bit_cast(U16x8, bytes) >> 4, U8x8));
+#if CH_SIMD_ARM
+    /// NEON has no movemask. A nibble per byte (`shrn`) is as good for counting bytes with countr_zero / popcount.
+    /// Credit: Danila Kutenin, "Porting x86 vector bitmask optimizations to Arm NEON", Arm Community blog, 2022.
+    UInt8x16 lanes;
+    SIMD::maskToLanes(mask, lanes);
+    return getNibbleMask(lanes);
 #else
-    /// Clang lowers this to `pmovmskb` on x86.
-    using Bool16 = bool __attribute__((ext_vector_type(16)));
-    return __builtin_bit_cast(uint16_t, __builtin_convertvector(bytes, Bool16));
+    /// `pmovmskb` on x86.
+    return SIMD::bitMask<16>(mask);
 #endif
 }
 
 /// Value of the `n` <= 15 decimal digits at `p`, reading 16 bytes.
 /// Uses parse_eight_digits_unrolled above (credit: @aqrit), which needs exactly 8 digits. Right-aligning a
 /// shorter run behind leading zeros lets one or two such conversions handle any length without a loop.
-inline uint64_t parseDigits16(const char * p, unsigned n)
+inline uint64_t NO_SANITIZE_UNSIGNED_OVERFLOW parseDigits16(const char * p, unsigned n)
 {
     if (n == 0)
         return 0;
@@ -195,6 +196,9 @@ inline bool tryReadLongIntegerToFloat(T & x, const char * first, const char * la
     /// Accumulate 8 digits at a time via SWAR (byteswap on big-endian; see parse_eight_digits_unrolled).
     while (p + 8 <= last && is_made_of_eight_digits_fast(p))
     {
+        /// Eight more digits would exceed what fits exactly, and the tail loop below rejects it.
+        if (p - digits_begin + 8 > max_u128_integer_digits)
+            break;
         uint64_t chunk = 0;
         ::memcpy(&chunk, p, 8);
         if constexpr (std::endian::native == std::endian::big)
@@ -204,6 +208,9 @@ inline bool tryReadLongIntegerToFloat(T & x, const char * first, const char * la
     }
     while (p < last && isNumericASCII(*p))
     {
+        /// One digit too many: the value cannot be represented exactly, so stop before it overflows.
+        if (p - digits_begin >= max_u128_integer_digits)
+            return false;
         value = value * 10 + static_cast<unsigned>(*p - '0');
         ++p;
     }
@@ -317,8 +324,17 @@ inline ptrdiff_t floatTokenClassLength(const char * first, const char * last)
 {
     const char * const scan_end = (last - first > max_u128_integer_digits + 2) ? first + (max_u128_integer_digits + 2) : last;
     const char * p = first;
-    while (p + 8 <= scan_end && is_made_of_eight_digits_fast(p)) /// skip digit runs 8 at a time
+    while (scan_end - p >= 8)
+    {
+        if (!is_made_of_eight_digits_fast(p))
+        {
+            /// A failure in either of the first two blocks implies a short integer run.
+            if (p - first < 16)
+                return max_short_float_chars;
+            break;
+        }
         p += 8;
+    }
     while (p < scan_end && isNumericASCII(*p))
         ++p;
     /// A '.', 'e' or 'E' means this is not a pure integer, so neither integer fast path applies.
@@ -405,16 +421,16 @@ template <typename T>
 ALWAYS_INLINE inline fast_float::from_chars_result_t<char>
 parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, [[maybe_unused]] bool padded)
 {
-#if defined(__x86_64__) || defined(__aarch64__)
+#if CH_SIMD_X86 || CH_SIMD_ARM
     /// The byte masks assume little-endian lane order.
     if (std::endian::native != std::endian::little || unlikely(last - first < short_decimal_read_bytes && !padded))
         return parseFloatFromRange(x, first, last);
 
     /// The token is the run of digits and dots at `first`.
-    using U8x16 = uint8_t __attribute__((vector_size(16)));
-    const auto bytes = unalignedLoad<U8x16>(first);
-    uint64_t digit_mask = byteMask16((bytes - '0') < 10);
-    uint64_t dot_mask = byteMask16(bytes == '.');
+    UInt8x16 bytes;
+    SIMD::load(bytes, first);
+    uint64_t digit_mask = byteMask16(SIMD::less(UInt8x16(bytes - '0'), UInt8x16{} + 10));
+    uint64_t dot_mask = byteMask16(SIMD::equal(bytes, UInt8x16{} + '.'));
     /// Bytes past `last` belong to the next value (e.g. the next row of a column): drop them from the token.
     /// With them gone every later load ends within 15 bytes after `last`.
     if (last - first < 16)
@@ -450,7 +466,7 @@ parseUnsignedFloatFromBuffer(T & x, const char * first, const char * last, [[may
     x = static_cast<T>(static_cast<int64_t>(mantissa)) / static_cast<T>(common::exp10_i64(frac_len));
     return {end, std::errc()};
 #else
-    /// Elsewhere the vector comparisons are untested or do not compile (`vector bool` with AltiVec on ppc64le).
+    /// The vector path is tested only on x86 and AArch64.
     return parseFloatFromRange(x, first, last);
 #endif
 }
@@ -650,7 +666,7 @@ inline void readUIntTextUpToNSignificantDigits(T & x, ReadBuffer & buf)
 
 
 template <typename T, typename ReturnType, bool allow_exponent = true>
-ReturnType readFloatTextFastImpl(T & x, ReadBuffer & in, bool & has_fractional)
+ReturnType NO_SANITIZE_UNSIGNED_OVERFLOW readFloatTextFastImpl(T & x, ReadBuffer & in, bool & has_fractional)
 {
     static_assert(std::is_same_v<T, double> || std::is_same_v<T, float>, "Argument for readFloatTextImpl must be float or double");
     static_assert('a' > '.' && 'A' > '.' && '\n' < '.' && '\t' < '.' && '\'' < '.' && '"' < '.', "Layout of char is not like ASCII");
@@ -1053,6 +1069,35 @@ template <typename T> bool tryReadFloatTextExtNoExponent(T & x, ReadBuffer & in,
         return readFloatTextFastImpl<T, bool, false>(x, in, has_fractional);
 }
 
+
+template <typename T>
+bool tryParseFloatFromPaddedRange(T & x, PaddedRange range)
+{
+    if constexpr (std::is_same_v<T, BFloat16>)
+    {
+        Float32 tmp = 0;
+        bool res = tryParseFloatFromPaddedRange(tmp, range);
+        if (res)
+            x = BFloat16(tmp);
+        return res;
+    }
+    else
+    {
+        static_assert(std::is_same_v<T, double> || std::is_same_v<T, float>, "Argument for tryParseFloatFromPaddedRange must be float or double");
+        if (range.begin() == range.end())
+            return false;
+        T value{};
+        auto res = parseFloatFromBuffer(value, range.begin(), range.end(), /* padded = */ true);
+        if ((res.ec != std::errc() && res.ec != std::errc::result_out_of_range) || res.ptr != range.end())
+            return false;
+        x = value;
+        return true;
+    }
+}
+
+template bool tryParseFloatFromPaddedRange<BFloat16>(BFloat16 &, PaddedRange);
+template bool tryParseFloatFromPaddedRange<Float32>(Float32 &, PaddedRange);
+template bool tryParseFloatFromPaddedRange<Float64>(Float64 &, PaddedRange);
 
 template void readFloatTextPrecise<BFloat16>(BFloat16 &, ReadBuffer &);
 template void readFloatTextPrecise<Float32>(Float32 &, ReadBuffer &);

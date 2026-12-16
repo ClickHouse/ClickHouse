@@ -2,16 +2,20 @@
 
 #if USE_VORTEX
 
+#include <Core/SettingsEnums.h>
 #include <Formats/FormatFactory.h>
+#include <IO/SharedThreadPools.h>
 #include <IO/WriteBuffer.h>
-#include <Processors/Formats/Impl/ArrowBufferedStreams.h>
-#include <Processors/Formats/Impl/CHColumnToArrowColumn.h>
+#include <Processors/Formats/Impl/ArrowBatchRowLimit.h>
+#include <Processors/Formats/Impl/ArrowIPC/ArrowCData.h>
+#include <base/scope_guard.h>
 #include <Processors/Port.h>
+#include <Common/CurrentThread.h>
 #include <Common/Exception.h>
+#include <Common/isValidUTF8.h>
+#include <Common/setThreadName.h>
+#include <Common/threadPoolCallbackRunner.h>
 
-#include <arrow/api.h>
-#include <arrow/c/bridge.h>
-#include <arrow/result.h>
 
 #include <vortex_ffi.h>
 
@@ -20,12 +24,13 @@ namespace DB
 
 namespace ErrorCodes
 {
+extern const int BAD_ARGUMENTS;
 extern const int CANNOT_WRITE_TO_OSTREAM;
 extern const int INCORRECT_DATA;
 }
 
-/// What the write callback needs. Writing runs entirely on the thread that called us, so there is
-/// nothing here to synchronize.
+/// What the write callback needs. The callback only runs on the thread inside
+/// `vortex_ffi_writer_write` or `vortex_ffi_writer_finish`, so there is nothing here to synchronize.
 struct VortexWriteContext
 {
     WriteBuffer * out = nullptr;
@@ -48,6 +53,12 @@ extern "C" int32_t vortexFFIWriteCallback(void * context, const uint8_t * data, 
     }
 }
 
+extern "C" void vortexFFIWriterNotifyCallback(void * context, FFI_VortexTaskQueue queue);
+extern "C" void vortexFFIWriterNotifyCallback(void * context, FFI_VortexTaskQueue queue)
+{
+    static_cast<VortexBlockOutputFormat *>(context)->onNotify(queue);
+}
+
 [[noreturn]] static void throwVortexError(char * error, const std::exception_ptr & callback_exception)
 {
     String message = error ? String(error) : "unknown error";
@@ -58,15 +69,70 @@ extern "C" int32_t vortexFFIWriteCallback(void * context, const uint8_t * data, 
     throw Exception(ErrorCodes::CANNOT_WRITE_TO_OSTREAM, "Error while writing Vortex file: {}", message);
 }
 
-static void throwFromArrowStatusIfFailed(const arrow::Status & status)
+/// Vortex takes the values of a `Utf8` array on trust.
+static void checkStringsAreValidUTF8(const ::ArrowArray & array, const ::ArrowSchema & schema, const String & column_name)
 {
-    if (!status.ok())
-        throw Exception(ErrorCodes::INCORRECT_DATA, "Error while writing Vortex file: {}", status.ToString());
+    if (std::string_view(schema.format) == "u" && array.length > 0)
+    {
+        const auto * offsets = static_cast<const int32_t *>(array.buffers[1]) + array.offset;
+        const auto * bytes = static_cast<const UInt8 *>(array.buffers[2]);
+        const int64_t rows = array.length;
+        const int32_t begin = offsets[0];
+        const int32_t end = offsets[rows];
+        if (begin != end)
+        {
+            /// The values are valid one by one iff their concatenation is valid and none starts inside a code point.
+            bool valid = UTF8::isValidUTF8(bytes + begin, end - begin);
+            for (int64_t row = 1; valid && row < rows; ++row)
+                valid = offsets[row] == end || (bytes[offsets[row]] & 0xC0) != 0x80;
+            if (!valid)
+                throw Exception(
+                    ErrorCodes::INCORRECT_DATA,
+                    "Cannot write a value of column `{}` that is not valid UTF-8 to the Vortex `Utf8` type. "
+                    "Set `output_format_vortex_string_as_string = 0` to write `String` columns as `Binary`",
+                    column_name);
+        }
+    }
+
+    for (int64_t i = 0; i < array.n_children; ++i)
+        checkStringsAreValidUTF8(*array.children[i], *schema.children[i], column_name);
+}
+
+static FormatSettings getArrowFormatSettings(const FormatSettings & format_settings)
+{
+    FormatSettings result = format_settings;
+    /// The mapping to Arrow is the one of Vortex, not of the `Arrow` format: no `output_format_arrow_*` setting applies
+    /// (`output_format_arrow_date_as_uint16`, which older compatibility values enable, would turn `Date` into a number).
+    result.arrow = FormatSettings{}.arrow;
+    result.arrow.output_unsupported_types = FormatSettings::ArrowUnsupportedTypes::THROW;
+    /// A chunk is handed to Vortex as Arrow record batches, which have the same 32-bit offset limit.
+    result.arrow.output_max_record_batch_bytes = format_settings.arrow.output_max_record_batch_bytes;
+    result.arrow.output_string_as_string = format_settings.vortex.output_string_as_string;
+    /// There is no fixed-width binary type on the Vortex side, so `FixedString` is written as `Binary`.
+    result.arrow.output_fixed_string_as_fixed_byte_array = false;
+    result.arrow.output_fixed_string_as_string = false;
+    /// As a plain `U32` a `DateTime` would come back as a number; as a timestamp with second
+    /// precision it survives the round trip, arriving as `DateTime64(0)`.
+    result.arrow.output_datetime_as_timestamp = true;
+    /// The `Nothing` type (`SELECT NULL`) has a counterpart of its own: the Vortex `Null` type.
+    result.arrow.output_nothing_as_null = true;
+    result.arrow.low_cardinality_as_dictionary = false;
+    return result;
+}
+
+static FFI_VortexCompression toVortexCompression(FormatSettings::VortexCompression compression)
+{
+    switch (compression)
+    {
+        case FormatSettings::VortexCompression::DEFAULT: return FFI_VortexCompression::Default;
+        case FormatSettings::VortexCompression::COMPACT: return FFI_VortexCompression::Compact;
+    }
 }
 
 VortexBlockOutputFormat::VortexBlockOutputFormat(WriteBuffer & out_, SharedHeader header_, const FormatSettings & format_settings_)
     : IOutputFormat(header_, out_)
     , format_settings(format_settings_)
+    , arrow_format_settings(getArrowFormatSettings(format_settings_))
 {
 }
 
@@ -74,73 +140,161 @@ VortexBlockOutputFormat::~VortexBlockOutputFormat()
 {
     if (writer)
         vortex_ffi_writer_free(writer);
+    /// Waits for the threads inside `runTask`. The tasks still in the queue of `runner` never run.
+    if (runner)
+        runner->shutdown();
+    if (runtime)
+        vortex_ffi_runtime_free(runtime);
 }
 
-void VortexBlockOutputFormat::initWriter(const Chunk * chunk)
+void VortexBlockOutputFormat::onNotify(FFI_VortexTaskQueue queue) noexcept
 {
-    CHColumnToArrowColumn::Settings arrow_settings;
-    /// A ClickHouse string is any sequence of bytes, while Vortex insists that `Utf8` really is
-    /// UTF-8, so strings leave as `Binary`.
-    arrow_settings.output_string_as_string = false;
-    /// There is no fixed-width binary type on the Vortex side either.
-    arrow_settings.output_fixed_string_as_fixed_byte_array = false;
-    /// As a plain `U32` a `DateTime` would come back as a number; as a timestamp with second
-    /// precision it survives the round trip, arriving as `DateTime64(0)`.
-    arrow_settings.output_datetime_as_timestamp = true;
-    /// The `Nothing` type (`SELECT NULL`) has a counterpart of its own: the Vortex `Null` type.
-    arrow_settings.output_nothing_as_null = true;
-    /// A chunk is handed to Vortex as Arrow record batches, which have the same 32-bit offset limit.
-    arrow_settings.output_max_record_batch_bytes = format_settings.arrow.output_max_record_batch_bytes;
+    try
+    {
+        (*runner)([this, queue] { runTask(queue); });
+    }
+    catch (...)
+    {
+        setBackgroundException(std::current_exception());
+    }
+}
 
-    ch_column_to_arrow_column = std::make_unique<CHColumnToArrowColumn>(getPort(PortKind::Main).getHeader(), "Vortex", arrow_settings);
-    ch_column_to_arrow_column->initializeArrowSchema(chunk);
-    auto arrow_schema = ch_column_to_arrow_column->getArrowSchema();
+void VortexBlockOutputFormat::runTask(FFI_VortexTaskQueue queue) noexcept
+{
+    try
+    {
+        /// One task per notification. The thread inside the library may have run it already, and
+        /// then there is nothing to do.
+        char * error = nullptr;
+        if (vortex_ffi_runtime_run(runtime, queue, /* max_tasks */ 1, &error) < 0)
+            throwVortexError(error, {});
+    }
+    catch (...)
+    {
+        setBackgroundException(std::current_exception());
+    }
+}
 
-    ArrowSchema c_schema{};
-    throwFromArrowStatusIfFailed(arrow::ExportSchema(*arrow_schema, &c_schema));
+void VortexBlockOutputFormat::setBackgroundException(std::exception_ptr exception) noexcept
+{
+    std::lock_guard lock(background_exception_mutex);
+    if (!background_exception)
+        background_exception = std::move(exception);
+}
+
+void VortexBlockOutputFormat::rethrowBackgroundException()
+{
+    std::lock_guard lock(background_exception_mutex);
+    if (background_exception)
+        std::rethrow_exception(background_exception);
+}
+
+void VortexBlockOutputFormat::initWriter()
+{
+    const auto & header = getPort(PortKind::Main).getHeader();
+    VectorWithMemoryTracking<FFI_VortexColumnCompression> column_compressions;
+    UnorderedSetWithMemoryTracking<size_t> seen_columns;
+    for (const auto & [name, preset] : format_settings.vortex.output_compression_by_column)
+    {
+        const size_t index = header.getPositionByName(name);
+        if (!seen_columns.insert(index).second)
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Duplicate column '{}' in output_format_vortex_compression_by_column", name);
+        column_compressions.push_back({index, toVortexCompression(SettingFieldVortexCompressionTraits::fromString(preset))});
+    }
+
+    ::ArrowSchema c_schema{};
+    ArrowIPC::exportSchemaToC(header.getNames(), header.getDataTypes(), arrow_format_settings, c_schema);
+    /// The library takes the schema over (it moves the struct out without marking ours released), so it is
+    /// released here only when an exception comes before it is handed over.
+    bool handed_over = false;
+    SCOPE_EXIT({
+        if (!handed_over)
+            c_schema.release(&c_schema);
+    });
 
     write_context = std::make_unique<VortexWriteContext>();
     write_context->out = &out;
 
+    /// Kept for the next writer, which `resetFormatterImpl` makes for every file.
+    if (!runtime && format_settings.vortex.parallel_encoding && format_settings.max_threads > 1)
+    {
+        getFormatParsingThreadPool().initializeWithDefaultSettingsIfNotInitialized();
+        runner = std::make_unique<ThreadPoolCallbackRunnerFast>();
+        /// The thread that writes runs the tasks as well while it waits in the library.
+        runner->initThreadPool(
+            getFormatParsingThreadPool().get(), format_settings.max_threads - 1, ThreadName::VORTEX_ENCODER, CurrentThread::getGroup());
+        runtime = vortex_ffi_runtime_new(this, vortexFFIWriterNotifyCallback);
+    }
+
+    FFI_VortexWriterOptions options{
+        .compression = toVortexCompression(format_settings.vortex.output_compression),
+        .column_compressions = column_compressions.data(),
+        .num_column_compressions = column_compressions.size()};
+
     char * error = nullptr;
-    writer = vortex_ffi_writer_create(write_context.get(), vortexFFIWriteCallback, &c_schema, &error);
+    handed_over = true;
+    writer = vortex_ffi_writer_create(runtime, write_context.get(), vortexFFIWriteCallback, &c_schema, &options, &error);
     if (!writer)
         throwVortexError(error, write_context->exception);
 }
 
 void VortexBlockOutputFormat::consume(Chunk chunk)
 {
-    if (!chunk.getNumRows())
+    const size_t num_rows = chunk.getNumRows();
+    if (!num_rows)
         return;
 
     if (!writer)
-        initWriter(&chunk);
+        initWriter();
+    rethrowBackgroundException();
 
-    size_t columns_num = chunk.getNumColumns();
-    std::shared_ptr<arrow::Table> arrow_table;
+    const auto & header = getPort(PortKind::Main).getHeader();
+    const Names names = header.getNames();
+    const DataTypes types = header.getDataTypes();
+    Columns columns = chunk.detachColumns();
+    for (auto & column : columns)
+        column = column->convertToFullColumnIfConst()->convertToFullColumnIfSparse()->convertToFullColumnIfReplicated();
 
-    std::vector<Chunk> chunks;
-    chunks.push_back(std::move(chunk));
-    ch_column_to_arrow_column->chChunkToArrowTable(arrow_table, chunks, columns_num);
-
-    /// A chunk too large for one Arrow record batch comes back as several table chunks. Recombining them
-    /// would hit the same 32-bit offset limit, so write each record batch separately.
-    arrow::TableBatchReader batch_reader(*arrow_table);
-    while (true)
+    /// Arrow record batches have a 32-bit offset limit, so a chunk too large for one batch is written as several.
+    size_t begin = 0;
+    do
     {
-        std::shared_ptr<arrow::RecordBatch> batch;
-        throwFromArrowStatusIfFailed(batch_reader.ReadNext(&batch));
-        if (!batch)
-            break;
+        size_t rows = maxRowsFittingOneArrowBatch(
+            columns,
+            types,
+            begin,
+            num_rows,
+            arrow_format_settings.arrow.output_fixed_string_as_fixed_byte_array,
+            arrow_format_settings.arrow.output_max_record_batch_bytes);
+        /// A row that does not fit on its own cannot be represented at all; let the export reject it.
+        rows = std::min(std::max<size_t>(rows, 1), num_rows - begin);
 
-        ArrowArray c_array{};
-        ArrowSchema c_schema{};
-        throwFromArrowStatusIfFailed(arrow::ExportRecordBatch(*batch, &c_array, &c_schema));
+        ::ArrowArray c_array{};
+        ::ArrowSchema c_schema{};
+        /// The library takes both over (it moves the structs out without marking ours released), so they are
+        /// released here only when an exception comes before they are handed over.
+        bool handed_over = false;
+        SCOPE_EXIT({
+            if (!handed_over && c_array.release)
+                c_array.release(&c_array);
+            if (!handed_over && c_schema.release)
+                c_schema.release(&c_schema);
+        });
+        ArrowIPC::exportSchemaToC(names, types, arrow_format_settings, c_schema);
+        ArrowIPC::exportRecordBatchToC(columns, types, arrow_format_settings, begin, begin + rows, c_array);
+        begin += rows;
+
+        if (format_settings.vortex.output_string_as_string)
+        {
+            for (int64_t i = 0; i < c_array.n_children; ++i)
+                checkStringsAreValidUTF8(*c_array.children[i], *c_schema.children[i], names[i]);
+        }
 
         char * error = nullptr;
+        handed_over = true;
         if (vortex_ffi_writer_write(writer, &c_array, &c_schema, &error) != 0)
             throwVortexError(error, write_context->exception);
-    }
+    } while (begin < num_rows);
 }
 
 void VortexBlockOutputFormat::finalizeImpl()
@@ -148,11 +302,12 @@ void VortexBlockOutputFormat::finalizeImpl()
     /// Not a single row came through, but the file still has to be a valid one with the header's
     /// schema in it.
     if (!writer)
-        initWriter(nullptr);
+        initWriter();
 
     char * error = nullptr;
     if (vortex_ffi_writer_finish(writer, &error) != 0)
         throwVortexError(error, write_context->exception);
+    rethrowBackgroundException();
 }
 
 void VortexBlockOutputFormat::resetFormatterImpl()
@@ -165,7 +320,6 @@ void VortexBlockOutputFormat::resetFormatterImpl()
         vortex_ffi_writer_free(writer);
         writer = nullptr;
     }
-    ch_column_to_arrow_column.reset();
     write_context.reset();
 }
 

@@ -9,10 +9,15 @@
 #include <Parsers/CommonParsers.h>
 #include <Parsers/Prometheus/TimeSeriesVersion.h>
 #include <IO/WriteHelpers.h>
+#include <IO/ReadHelpers.h>
 #include <base/EnumReflection.h>
 #include <Core/UUID.h>
 
+#include <Poco/String.h>
+
 #include <unordered_set>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -42,6 +47,18 @@ namespace
         }
         UNREACHABLE();
     }
+
+    /// A target table without a database and with one of these names is parsed back as the beginning of an inner engine.
+    /// `tryParseViewTarget` in `ParserViewTargets.cpp` tries an inner target before a table name: `INNER UUID`,
+    /// `INNER COLUMNS`, and an optional `INNER` followed by a storage definition of `ParserStorage`, which can start
+    /// with `ENGINE`, `TTL` or `SETTINGS`. Its other clauses (`ORDER BY`, `PRIMARY KEY`, ...) take two words, and the
+    /// formatter never writes `BY` or `KEY` after a target. Keep this list in sync with those parsers.
+    bool isInnerEngineKeyword(const String & table_name)
+    {
+        String upper_name = Poco::toUpper(table_name);
+        return upper_name == toStringView(Keyword::INNER) || upper_name == toStringView(Keyword::ENGINE)
+            || upper_name == toStringView(Keyword::TTL) || upper_name == toStringView(Keyword::SETTINGS);
+    }
 }
 
 ViewTarget::~ViewTarget() = default;
@@ -51,9 +68,9 @@ ViewTarget & ViewTarget::operator=(const ViewTarget & other) = default;
 
 ViewTarget::ViewTarget(Kind kind_) : kind(kind_) {}
 
-std::vector<ViewTarget::Kind> ASTViewTargets::getKinds() const
+VectorWithMemoryTracking<ViewTarget::Kind> ASTViewTargets::getKinds() const
 {
-    std::vector<ViewTarget::Kind> kinds;
+    VectorWithMemoryTracking<ViewTarget::Kind> kinds;
     kinds.reserve(targets.size());
     for (const auto & target : targets)
         kinds.push_back(target.kind);
@@ -152,6 +169,7 @@ void ASTViewTargets::setInnerEngine(ViewTarget::Kind kind, ASTPtr new_inner_engi
                 setOrReplace(target.inner_engine, std::move(new_inner_engine));
             else
                 reset(target.inner_engine);
+            normalizeChildrenOrder();
             return;
         }
     }
@@ -160,6 +178,7 @@ void ASTViewTargets::setInnerEngine(ViewTarget::Kind kind, ASTPtr new_inner_engi
     {
         auto & new_target = targets.emplace_back(kind);
         set(new_target.inner_engine, std::move(new_inner_engine));
+        normalizeChildrenOrder();
     }
 }
 
@@ -170,9 +189,9 @@ ASTStorage * ASTViewTargets::getInnerEngine(ViewTarget::Kind kind) const
     return nullptr;
 }
 
-std::vector<ASTStorage *> ASTViewTargets::getInnerEngines() const
+VectorWithMemoryTracking<ASTStorage *> ASTViewTargets::getInnerEngines() const
 {
-    std::vector<ASTStorage *> res;
+    VectorWithMemoryTracking<ASTStorage *> res;
     res.reserve(targets.size());
     for (const auto & target : targets)
     {
@@ -194,6 +213,7 @@ void ASTViewTargets::setInnerColumns(ViewTarget::Kind kind, ASTPtr new_inner_col
                 setOrReplace(target.inner_columns, std::move(new_inner_columns));
             else
                 reset(target.inner_columns);
+            normalizeChildrenOrder();
             return;
         }
     }
@@ -202,6 +222,7 @@ void ASTViewTargets::setInnerColumns(ViewTarget::Kind kind, ASTPtr new_inner_col
     {
         auto & new_target = targets.emplace_back(kind);
         set(new_target.inner_columns, std::move(new_inner_columns));
+        normalizeChildrenOrder();
     }
 }
 
@@ -238,19 +259,33 @@ void ASTViewTargets::removeTarget(ViewTarget::Kind kind)
     }
 }
 
+void ASTViewTargets::normalizeChildrenOrder()
+{
+    children.clear();
+    for (const auto & target : targets)
+    {
+        if (target.table_ast)
+            children.push_back(target.table_ast);
+        if (target.inner_columns)
+            children.push_back(target.inner_columns);
+        if (target.inner_engine)
+            children.push_back(target.inner_engine);
+    }
+}
+
 ASTPtr ASTViewTargets::clone() const
 {
     auto res = make_intrusive<ASTViewTargets>(*this);
-    res->children.clear();
     for (auto & target : res->targets)
     {
         if (target.inner_engine)
-            res->set(target.inner_engine, target.inner_engine->clone());
+            target.inner_engine = target.inner_engine->clone();
         if (target.inner_columns)
-            res->set(target.inner_columns, target.inner_columns->clone());
+            target.inner_columns = target.inner_columns->clone();
         if (target.table_ast)
-            res->set(target.table_ast, target.table_ast->clone());
+            target.table_ast = target.table_ast->clone();
     }
+    res->normalizeChildrenOrder();
     return res;
 }
 
@@ -273,9 +308,15 @@ void ASTViewTargets::formatTarget(const ViewTarget & target, WriteBuffer & ostr,
 {
     if (target.table_id)
     {
+        const auto & database_name = target.table_id.database_name;
+        const auto & table_name = target.table_id.table_name;
+        /// Only the `TimeSeries` targets are parsed back by `ParserViewTargets`, which can read such a name as an inner
+        /// engine. A `TO` target is parsed elsewhere and keeps its name as it is.
+        const bool parsed_by_view_targets_parser = target.kind != ViewTarget::To && target.kind != ViewTarget::Inner;
+        const bool needs_back_quotes = parsed_by_view_targets_parser && database_name.empty() && isInnerEngineKeyword(table_name);
         ostr << s.nl_or_ws << toStringView(getKeyword(target.kind, time_series_version)) << " "
-             << (!target.table_id.database_name.empty() ? backQuoteIfNeed(target.table_id.database_name) + "." : "")
-             << backQuoteIfNeed(target.table_id.table_name);
+             << (!database_name.empty() ? backQuoteIfNeed(database_name) + "." : "")
+             << (needs_back_quotes ? backQuote(table_name) : backQuoteIfNeed(table_name));
     }
 
     if (target.inner_uuid != UUIDHelpers::Nil)
@@ -338,6 +379,7 @@ void ASTViewTargets::setTableASTWithQueryParams(ViewTarget::Kind kind, ASTPtr ne
                 setOrReplace(target.table_ast, std::move(new_table_ast));
             else
                 reset(target.table_ast);
+            normalizeChildrenOrder();
             return;
         }
     }
@@ -346,6 +388,7 @@ void ASTViewTargets::setTableASTWithQueryParams(ViewTarget::Kind kind, ASTPtr ne
     {
         auto & new_target = targets.emplace_back(kind);
         set(new_target.table_ast, std::move(new_table_ast));
+        normalizeChildrenOrder();
     }
 }
 
@@ -375,7 +418,7 @@ void ASTViewTargets::readJSON(const Poco::JSON::Object & json)
     /// merge by `ViewTarget::Kind`, so it can never produce two targets of the same kind. JSON input could append
     /// duplicates, which would make formatting (`tryGetTarget` sees only the first match) disagree with execution and
     /// access checks (which iterate every entry in `targets`). Reject duplicates to match the parser-produced shape.
-    std::unordered_set<ViewTarget::Kind> seen_kinds;
+    UnorderedSetWithMemoryTracking<ViewTarget::Kind> seen_kinds;
     for (unsigned int i = 0; i < arr->size(); ++i)
     {
         /// Each view target is a non-AST struct; count it against `max_ast_elements`.
@@ -436,7 +479,6 @@ void ASTViewTargets::readJSON(const Poco::JSON::Object & json)
             target.inner_engine = IAST::createFromJSON(*engine_obj);
             if (!target.inner_engine->as<ASTStorage>())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "'inner_engine' is not a storage definition at index {} in 'targets' array during AST JSON deserialization", i);
-            children.push_back(target.inner_engine);
         }
         if (target_obj->has("inner_columns"))
         {
@@ -446,7 +488,6 @@ void ASTViewTargets::readJSON(const Poco::JSON::Object & json)
             target.inner_columns = IAST::createFromJSON(*columns_obj);
             if (!target.inner_columns->as<ASTColumns>())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "'inner_columns' is not a columns definition at index {} in 'targets' array during AST JSON deserialization", i);
-            children.push_back(target.inner_columns);
         }
         if (target_obj->has("table_ast"))
         {
@@ -456,10 +497,10 @@ void ASTViewTargets::readJSON(const Poco::JSON::Object & json)
             target.table_ast = IAST::createFromJSON(*table_ast_obj);
             if (!target.table_ast->as<ASTTableIdentifier>())
                 throw Exception(ErrorCodes::BAD_ARGUMENTS, "'table_ast' is not a table identifier at index {} in 'targets' array during AST JSON deserialization", i);
-            children.push_back(target.table_ast);
         }
         targets.push_back(std::move(target));
     }
+    normalizeChildrenOrder();
 }
 
 void ASTViewTargets::writeJSON(WriteBuffer & out) const
