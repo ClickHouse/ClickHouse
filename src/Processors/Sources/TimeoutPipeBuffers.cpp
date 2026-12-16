@@ -133,7 +133,7 @@ int pollWithTimeout(pollfd * pfds, size_t num, size_t timeout_milliseconds)
 static int tryGetBytesInPipe(int fd) noexcept
 {
     int available = 0;
-    int result;
+    int result = 0;
     do
         result = ::ioctl(fd, FIONREAD, &available);
     while (result < 0 && errno == EINTR);

@@ -34,6 +34,9 @@ shm_local_listening "
     SELECT count() FROM borrower_test.p;
 "
 
+# Pass the bound TCP address through a view parameter so `remote` receives a string literal.
+read_forwarded="SELECT result FROM borrower_test.forwarded(addr = ''127.0.0.1:'' || toString(getServerPort(''tcp_port'')))"
+
 echo '--- secondary queries under one cluster account'
 shm_local_listening "
     SYSTEM START LISTEN TCP;
@@ -41,12 +44,12 @@ shm_local_listening "
     CREATE USER second_reader IDENTIFIED WITH no_password;
     CREATE VIEW borrower_test.worker SQL SECURITY INVOKER AS SELECT shm_secondary(number) AS result FROM numbers(1);
     CREATE VIEW borrower_test.forwarded SQL SECURITY INVOKER AS
-        SELECT result FROM remote('127.0.0.1:' || toString(getServerPort('tcp_port')), borrower_test.worker)
+        SELECT result FROM remote({addr:String}, borrower_test.worker)
         SETTINGS prefer_localhost_replica = 0, serialize_query_plan = 0;
     GRANT SELECT ON borrower_test.forwarded TO second_reader;
     GRANT CREATE TEMPORARY TABLE, REMOTE ON *.* TO other, second_reader;
-    $(shm_as_user other 'SELECT result FROM borrower_test.forwarded')
+    $(shm_as_user other "$read_forwarded")
     $scrubbed
-    $(shm_as_user second_reader 'SELECT result FROM borrower_test.forwarded')
+    $(shm_as_user second_reader "$read_forwarded")
     $scrubbed
 " --tcp_port 0
