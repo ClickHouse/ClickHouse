@@ -12,6 +12,8 @@
 #include <base/EnumReflection.h>
 #include <base/demangle.h>
 
+#include <bit>
+
 /// Include this last — see the reason inside
 #include <AggregateFunctions/AggregateFunctionGroupBitmapData.h>
 #include <roaring/containers/containers.h>
@@ -161,49 +163,62 @@ protected:
     explicit BSINumericIndexedVectorBase(TypeIndex value_type_id_)
         : value_type_id(value_type_id_)
     {
+        integer_bit_num = defaultIntegerBitNum(value_type_id);
         WhichDataType second_which(value_type_id);
-        if (second_which.isUInt() or second_which.isInt())
-        {
-            switch (second_which.idx)
-            {
-                case TypeIndex::UInt8:
-                    integer_bit_num = 8;
-                    break;
-                case TypeIndex::UInt16:
-                    integer_bit_num = 16;
-                    break;
-                case TypeIndex::UInt32:
-                    integer_bit_num = 32;
-                    break;
-                case TypeIndex::UInt64:
-                    integer_bit_num = 64;
-                    break;
-                case TypeIndex::Int8:
-                    integer_bit_num = 8;
-                    break;
-                case TypeIndex::Int16:
-                    integer_bit_num = 16;
-                    break;
-                case TypeIndex::Int32:
-                    integer_bit_num = 32;
-                    break;
-                case TypeIndex::Int64:
-                    integer_bit_num = 64;
-                    break;
-                default:
-                    throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unsupported ValueType: {}", value_type_id);
-            }
-            fraction_bit_num = 0;
-        }
-        else
-        {
-            integer_bit_num = DEFAULT_INTEGER_BIT_NUM;
-            fraction_bit_num = DEFAULT_FRACTION_BIT_NUM;
-        }
+        fraction_bit_num = (second_which.isUInt() or second_which.isInt()) ? 0 : DEFAULT_FRACTION_BIT_NUM;
         initialize(integer_bit_num, fraction_bit_num);
     }
 
 public:
+    /// The integer bits of a vector of the type that is not declared with other parameters.
+    static UInt32 defaultIntegerBitNum(TypeIndex value_type_id)
+    {
+        WhichDataType which(value_type_id);
+        if (!which.isUInt() && !which.isInt())
+            return DEFAULT_INTEGER_BIT_NUM;
+        switch (which.idx)
+        {
+            case TypeIndex::UInt8:
+                return 8;
+            case TypeIndex::UInt16:
+                return 16;
+            case TypeIndex::UInt32:
+                return 32;
+            case TypeIndex::UInt64:
+                return 64;
+            case TypeIndex::Int8:
+                return 8;
+            case TypeIndex::Int16:
+                return 16;
+            case TypeIndex::Int32:
+                return 32;
+            case TypeIndex::Int64:
+                return 64;
+            default:
+                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Unsupported ValueType: {}", value_type_id);
+        }
+    }
+
+    /// The most integer bits that the result of an operation gets: the width of an integer type (or the declared width,
+    /// if it is wider), and the rest of the 64-bit fixed-point form for a floating-point type.
+    static UInt32 capacityIntegerBitNum(TypeIndex value_type_id, UInt32 integer_bit_num_, UInt32 fraction_bit_num_)
+    {
+        WhichDataType which(value_type_id);
+        if (which.isUInt() || which.isInt())
+            return std::max(integer_bit_num_, defaultIntegerBitNum(value_type_id));
+        return MAX_TOTAL_BIT_NUM - fraction_bit_num_;
+    }
+
+    [[nodiscard]] UInt32 capacityIntegerBitNum() const { return capacityIntegerBitNum(value_type_id, integer_bit_num, fraction_bit_num); }
+
+    /// The number of bits of the two's complement (signed) or binary (unsigned) form of `value`.
+    static UInt32 significantBitNum(Int64 value, bool is_signed)
+    {
+        if (is_signed)
+            return 65 - static_cast<UInt32>(std::countl_zero(static_cast<UInt64>(value ^ (value >> 63))));
+        return 64 - static_cast<UInt32>(std::countl_zero(static_cast<UInt64>(value)));
+    }
+
     /// `shortDebugString` of `BSINumericIndexedVector`, which knows the name of the type of the values.
     [[nodiscard]] std::string shortDebugStringImpl(const std::string & value_type_name) const
     {
@@ -448,11 +463,49 @@ public:
         UInt32 max_integer_bit_num = std::max(lhs.integer_bit_num, rhs.integer_bit_num);
         UInt32 max_fraction_bit_num = std::max(lhs.fraction_bit_num, rhs.fraction_bit_num);
 
+        /// Integer bits that no value uses do not count against the limit of 64 bits.
+        if (max_integer_bit_num + max_fraction_bit_num > MAX_TOTAL_BIT_NUM)
+        {
+            lhs.trimIntegerBits(0);
+            rhs.trimIntegerBits(0);
+            max_integer_bit_num = std::max(lhs.integer_bit_num, rhs.integer_bit_num);
+        }
+
         checkIntergerFractionBitNum(max_integer_bit_num, max_fraction_bit_num);
 
         lhs.changeSchema(max_integer_bit_num, max_fraction_bit_num);
         rhs.changeSchema(max_integer_bit_num, max_fraction_bit_num);
         return max_integer_bit_num + max_fraction_bit_num;
+    }
+
+    /// Whether the top one of the first `bits` integer bit slices can be dropped without changing a value: it only
+    /// repeats the bit below (signed), or it is empty (unsigned, or the only slice).
+    [[nodiscard]] bool isRedundantIntegerSlice(UInt32 bits) const
+    {
+        const UInt32 top = fraction_bit_num + bits - 1;
+        const auto & bm = getDataArrayAt(top);
+        if (!isValueTypeSigned() || top == 0)
+            return bm->size() == 0;
+        return bm->rb_xor_cardinality(*getDataArrayAt(top - 1)) == 0;
+    }
+
+    /// The number of integer bits that the values need.
+    [[nodiscard]] UInt32 usedIntegerBitNum() const
+    {
+        UInt32 bits = integer_bit_num;
+        while (bits > 0 && isRedundantIntegerSlice(bits))
+            --bits;
+        return bits;
+    }
+
+    /// Drops the integer bits that no value needs, keeping at least `min_integer_bit_num` of them.
+    void trimIntegerBits(UInt32 min_integer_bit_num)
+    {
+        while (integer_bit_num > min_integer_bit_num && isRedundantIntegerSlice(integer_bit_num))
+        {
+            data_array.pop_back();
+            --integer_bit_num;
+        }
     }
 
     /// The throw path is kept out of line: `getDataArrayAt` is inlined into thousands of call
@@ -517,7 +570,17 @@ public:
 
         BSINumericIndexedVectorBase rhs_ref(rhs.value_type_id);
         rhs_ref.shallowCopyFrom(rhs);
-        const UInt32 total_bit_num = promoteBitPrecisionInplace(*this, rhs_ref);
+        promoteBitPrecisionInplace(*this, rhs_ref);
+
+        /// One more integer bit holds any sum of two vectors; it is dropped when no sum needs it.
+        const UInt32 promoted_integer_bit_num = integer_bit_num;
+        const bool extended = integer_bit_num < capacityIntegerBitNum();
+        if (extended)
+        {
+            changeSchema(integer_bit_num + 1, fraction_bit_num);
+            rhs_ref.changeSchema(rhs_ref.integer_bit_num + 1, rhs_ref.fraction_bit_num);
+        }
+        const UInt32 total_bit_num = getTotalBitNum();
 
         Roaring cin;
         for (size_t i = 0; i < total_bit_num; ++i)
@@ -541,6 +604,9 @@ public:
             cin.rb_and(x_xor_y);
             cin.rb_or(x_and_y);
         }
+
+        if (extended)
+            trimIntegerBits(promoted_integer_bit_num);
 
         /// For any of the total_indexes, if it is not in the non-zero index of the result, the result is 0.
         total_indexes->rb_andnot(*getAllNonZeroIndex());
@@ -576,7 +642,17 @@ public:
 
         BSINumericIndexedVectorBase rhs_ref(rhs.value_type_id);
         rhs_ref.shallowCopyFrom(rhs);
-        const UInt32 total_bit_num = promoteBitPrecisionInplace(*this, rhs_ref);
+        promoteBitPrecisionInplace(*this, rhs_ref);
+
+        /// One more integer bit holds any difference of two vectors, as for the addition.
+        const UInt32 promoted_integer_bit_num = integer_bit_num;
+        const bool extended = integer_bit_num < capacityIntegerBitNum();
+        if (extended)
+        {
+            changeSchema(integer_bit_num + 1, fraction_bit_num);
+            rhs_ref.changeSchema(rhs_ref.integer_bit_num + 1, rhs_ref.fraction_bit_num);
+        }
+        const UInt32 total_bit_num = getTotalBitNum();
 
         Roaring bin;
         for (size_t i = 0; i < total_bit_num; ++i)
@@ -595,6 +671,24 @@ public:
 
             bin.rb_and(*subtrahend);
             bin.rb_or(subtrahend_or_bin);
+        }
+
+        if (extended)
+        {
+            /// For unsigned values the extra bit is the borrow of a negative difference, which wraps at the capacity.
+            const auto borrow = getDataArrayAt(total_bit_num - 1);
+            if (!isValueTypeSigned() && borrow->size() > 0)
+            {
+                const UInt32 capacity = capacityIntegerBitNum();
+                while (integer_bit_num < capacity)
+                {
+                    data_array.push_back(std::make_shared<Roaring>());
+                    data_array.back()->rb_or(*borrow);
+                    ++integer_bit_num;
+                }
+            }
+            else
+                trimIntegerBits(promoted_integer_bit_num);
         }
 
         /// For any of the total_indexes, if it is not in the non-zero index of the result, the result is 0.
@@ -691,7 +785,7 @@ public:
     {
         if (d >= static_cast<Float64>(std::numeric_limits<UInt64>::max()))
             return std::numeric_limits<UInt64>::max();
-        if (d <= static_cast<Float64>(std::numeric_limits<Int64>::lowest()))
+        if (d < static_cast<Float64>(std::numeric_limits<Int64>::lowest()))
             return std::numeric_limits<UInt64>::lowest();
         if (d >= 0)
             return static_cast<UInt64>(d);
@@ -1222,13 +1316,26 @@ public:
             addUnionZeroIndexes(lhs, rhs, res);
             return;
         }
+        const UInt32 operands_integer_bit_num = initializeResultAtCapacity(lhs, rhs, res);
+        pointwiseRawBinaryOperate(lhs, rhs, multiply_op_code, res);
+        res.trimIntegerBits(operands_integer_bit_num);
+    }
+
+    /// The result of the general multiplication or division of two vectors is computed with all the integer bits it can get.
+    /// Returns the integer bits of the operands, which the result keeps at least.
+    static UInt32 initializeResultAtCapacity(const BSINumericIndexedVectorBase & lhs, const BSINumericIndexedVectorBase & rhs, BSINumericIndexedVectorBase & res)
+    {
         UInt32 max_integer_bit_num = std::max(lhs.integer_bit_num, rhs.integer_bit_num);
         UInt32 max_fraction_bit_num = std::max(lhs.fraction_bit_num, rhs.fraction_bit_num);
 
+        /// Integer bits that no value uses do not count against the limit of 64 bits.
+        if (max_integer_bit_num + max_fraction_bit_num > MAX_TOTAL_BIT_NUM)
+            max_integer_bit_num = std::max(lhs.usedIntegerBitNum(), rhs.usedIntegerBitNum());
+
         checkIntergerFractionBitNum(max_integer_bit_num, max_fraction_bit_num);
 
-        res.initialize(max_integer_bit_num, max_fraction_bit_num);
-        pointwiseRawBinaryOperate(lhs, rhs, multiply_op_code, res);
+        res.initialize(capacityIntegerBitNum(lhs.value_type_id, max_integer_bit_num, max_fraction_bit_num), max_fraction_bit_num);
+        return max_integer_bit_num;
     }
 
     /** Performs pointwise division of two original vectors.
@@ -1247,13 +1354,9 @@ public:
             addUnionZeroIndexes(lhs, rhs, res);
             return;
         }
-        UInt32 max_integer_bit_num = std::max(lhs.integer_bit_num, rhs.integer_bit_num);
-        UInt32 max_fraction_bit_num = std::max(lhs.fraction_bit_num, rhs.fraction_bit_num);
-
-        checkIntergerFractionBitNum(max_integer_bit_num, max_fraction_bit_num);
-
-        res.initialize(max_integer_bit_num, max_fraction_bit_num);
+        const UInt32 operands_integer_bit_num = initializeResultAtCapacity(lhs, rhs, res);
         pointwiseRawBinaryOperate(lhs, rhs, divide_op_code, res);
+        res.trimIntegerBits(operands_integer_bit_num);
     }
 
     /** Performs pointwise equality comparison between two original vectors.
@@ -1550,9 +1653,21 @@ public:
         /// index through `make_unsigned` instead of sign-extending it to the storage width.
         const UInt64 lookup = static_cast<std::make_unsigned_t<IndexType>>(index);
 
+        const bool is_signed = isValueTypeSigned();
+        const UInt32 capacity = capacityIntegerBitNum();
+        if (integer_bit_num < capacity)
+        {
+            const UInt32 addend_bit_num = significantBitNum(scaled_value, is_signed);
+            if (addend_bit_num > integer_bit_num + fraction_bit_num)
+                changeSchema(std::min(addend_bit_num - fraction_bit_num, capacity), fraction_bit_num);
+        }
+
         const UInt32 total_bit_num = getTotalBitNum();
+        const bool augend_negative = is_signed && integer_bit_num < capacity && total_bit_num > 0
+            && getDataArrayAt(total_bit_num - 1)->rb_contains(lookup);
 
         UInt8 cin = 0;
+        UInt8 sum = 0;
         bool any_bit_set = false;
         for (size_t j = 0; j < total_bit_num; ++j)
         {
@@ -1562,7 +1677,7 @@ public:
             UInt8 x_xor_y = augend ^ addend;
             UInt8 x_and_y = augend & addend;
 
-            UInt8 sum = augend ^ addend ^ cin;
+            sum = augend ^ addend ^ cin;
 
             /// The bit of the sum replaces the bit of the augend, so it has to be cleared as well as
             /// set: leaving a bit that the addition turned off stores `old | (old + new)` instead of
@@ -1582,6 +1697,24 @@ public:
 
             cin = cin & x_xor_y;
             cin = cin | x_and_y;
+        }
+
+        /// A sum that does not fit gets one more integer bit, below the capacity.
+        if (integer_bit_num < capacity)
+        {
+            const UInt8 addend_top = (scaled_value >> total_bit_num) & 1;
+            const UInt8 top = (augend_negative ? 1 : 0) ^ addend_top ^ cin;
+            if (is_signed ? top != sum : top != 0)
+            {
+                changeSchema(integer_bit_num + 1, fraction_bit_num);
+                if (top)
+                {
+                    getDataArrayAt(total_bit_num)->add(index);
+                    any_bit_set = true;
+                }
+                else
+                    getDataArrayAt(total_bit_num)->remove(index);
+            }
         }
 
         /// The accumulated value can reach zero (`5` and then `-5`), and no bit slice holds the index
@@ -1862,13 +1995,15 @@ public:
     void initializeFromVectorAndValue(const BSINumericIndexedVector & rhs, ValueType value)
     {
         checkValidValue(value);
-        this->initialize(rhs.integer_bit_num, rhs.fraction_bit_num);
 
         if (value == 0)
         {
+            this->initialize(rhs.integer_bit_num, rhs.fraction_bit_num);
             this->setZeroForAllIndexesOf(rhs);
             return;
         }
+
+        const UInt32 new_fraction_bit_num = scalarFractionBitNum(rhs, value);
 
         /** This converts a floating-point value into a fixed-point representation, then store it in data_array using bit-sliced index.
           * - When value is an UInt/Int, fraction_bit_num is usually set to 0. So when integer_bit_num is set to the number of
@@ -1888,7 +2023,7 @@ public:
         }
         else if constexpr (std::is_floating_point_v<ValueType>)
         {
-            UInt64 scaling = 1ULL << this->fraction_bit_num;
+            UInt64 scaling = 1ULL << new_fraction_bit_num;
             auto scaled = static_cast<Float64>(value * static_cast<ValueType>(scaling));
             /// 2^63 is exactly representable in Float64; Int64 range is [-2^63, 2^63 - 1].
             constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
@@ -1897,15 +2032,67 @@ public:
                     ErrorCodes::INCORRECT_DATA,
                     "Value {} is out of range for BSI with integer_bit_num={} and fraction_bit_num={}",
                     Float64(value),
-                    this->integer_bit_num,
-                    this->fraction_bit_num);
+                    rhs.integer_bit_num,
+                    new_fraction_bit_num);
             scaled_value = static_cast<Int64>(value * static_cast<ValueType>(scaling));
         }
         else
         {
-            scaled_value = static_cast<Int64>(value * static_cast<UInt64>(1ULL << this->fraction_bit_num));
+            scaled_value = static_cast<Int64>(value * static_cast<UInt64>(1ULL << new_fraction_bit_num));
         }
-        this->setScaledValueForAllIndexesOf(rhs, scaled_value);
+
+        /// The scalar keeps all of its integer bits.
+        const UInt32 scaled_bit_num = Base::significantBitNum(scaled_value, rhs.isValueTypeSigned());
+        const UInt32 new_integer_bit_num = std::min(
+            std::max(rhs.integer_bit_num, scaled_bit_num > new_fraction_bit_num ? scaled_bit_num - new_fraction_bit_num : 0),
+            Base::capacityIntegerBitNum(rhs.value_type_id, rhs.integer_bit_num, new_fraction_bit_num));
+        this->initialize(new_integer_bit_num, new_fraction_bit_num);
+
+        /// A scalar below the precision is a zero, as in the general path of `pointwiseMultiply`.
+        if (scaled_value == 0)
+            this->setZeroForAllIndexesOf(rhs);
+        else
+            this->setScaledValueForAllIndexesOf(rhs, scaled_value);
+    }
+
+    /// The fraction bits of a scalar operand: those of the vector, except that a floating-point vector without them takes
+    /// the ones the scalar needs, as far as they fit next to the integer bits of both.
+    static UInt32 scalarFractionBitNum(const BSINumericIndexedVector & lhs, ValueType value)
+    {
+        if constexpr (std::is_floating_point_v<ValueType>)
+        {
+            if (lhs.fraction_bit_num != 0)
+                return lhs.fraction_bit_num;
+            const Float64 integral = std::trunc(static_cast<Float64>(value));
+            constexpr Float64 int64_upper = static_cast<Float64>(1ULL << 63);
+            if (!(integral < int64_upper && integral >= -int64_upper))
+                return 0;
+            const UInt32 integer_bits = std::max(lhs.integer_bit_num, Base::significantBitNum(static_cast<Int64>(integral), true));
+            const UInt32 max_fraction_bit_num = std::min(Base::MAX_FRACTION_BIT_NUM, Base::MAX_TOTAL_BIT_NUM - integer_bits);
+            UInt32 fraction = 0;
+            while (fraction < max_fraction_bit_num)
+            {
+                const Float64 scaled = static_cast<Float64>(value) * static_cast<Float64>(1ULL << fraction);
+                if (scaled == std::trunc(scaled))
+                    break;
+                ++fraction;
+            }
+            return fraction;
+        }
+        else
+            return lhs.fraction_bit_num;
+    }
+
+    /// The scalar that compares with a floating-point vector without fraction bits, whose values are integers, as `value` does:
+    /// `v < k` is `v < ceil(k)`, and `v > k` is `v > floor(k)`.
+    static ValueType comparisonScalar(const BSINumericIndexedVector & lhs, ValueType value, bool round_up)
+    {
+        if constexpr (std::is_floating_point_v<ValueType>)
+        {
+            if (lhs.fraction_bit_num == 0 && value != std::trunc(value))
+                return round_up ? std::ceil(value) : std::floor(value);
+        }
+        return value;
     }
 
     /** Performs pointwise addition between a vector and a scalar value rhs.
@@ -1973,8 +2160,16 @@ public:
             res.initializeFromVectorAndValue(lhs, rhs);
             return;
         }
-        res.initialize(lhs.integer_bit_num, lhs.fraction_bit_num);
+        initializeScalarResultAtCapacity(lhs, rhs, res);
         pointwiseRawBinaryOperate(lhs, rhs, Base::multiply_op_code, res);
+        res.trimIntegerBits(lhs.integer_bit_num);
+    }
+
+    /// The result of the general multiplication or division by a scalar is computed with all the integer bits it can get.
+    static void initializeScalarResultAtCapacity(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
+    {
+        const UInt32 fraction_bit_num = scalarFractionBitNum(lhs, rhs);
+        res.initialize(Base::capacityIntegerBitNum(lhs.value_type_id, lhs.integer_bit_num, fraction_bit_num), fraction_bit_num);
     }
 
     /** Performs pointwise division of vector and scalar.
@@ -1987,8 +2182,9 @@ public:
             res.deepCopyFrom(lhs);
             return;
         }
-        res.initialize(lhs.integer_bit_num, lhs.fraction_bit_num);
+        initializeScalarResultAtCapacity(lhs, rhs, res);
         pointwiseRawBinaryOperate(lhs, rhs, Base::divide_op_code, res);
+        res.trimIntegerBits(lhs.integer_bit_num);
     }
 
     /** Performs pointwise equality comparison between original vector and a scalar value.
@@ -2004,6 +2200,10 @@ public:
             return res_bm;
         }
         checkValidValue(rhs);
+
+        if constexpr (std::is_floating_point_v<ValueType>)
+            if (lhs.fraction_bit_num == 0 && rhs != std::trunc(rhs))
+                return std::make_shared<Roaring>();
 
         /// Convert the scalar to the same fixed-point two's complement representation
         /// used by initializeFromVectorAndValue, then compare bit by bit.
@@ -2059,7 +2259,7 @@ public:
     static std::shared_ptr<Roaring> pointwiseLess(const BSINumericIndexedVector & lhs, const ValueType & rhs)
     {
         BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+        rhs_vec.initializeFromVectorAndValue(lhs, comparisonScalar(lhs, rhs, /* round_up= */ true));
         return pointwiseLess(lhs, rhs_vec);
     }
 
@@ -2100,7 +2300,7 @@ public:
         auto & res_bm = res.getDataArrayAt(res.fraction_bit_num);
 
         BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+        rhs_vec.initializeFromVectorAndValue(lhs, comparisonScalar(lhs, rhs, /* round_up= */ false));
         res_bm = pointwiseLess(rhs_vec, lhs);
     }
 
@@ -2111,7 +2311,7 @@ public:
     static void pointwiseGreaterEqual(const BSINumericIndexedVector & lhs, const ValueType & rhs, BSINumericIndexedVector & res)
     {
         BSINumericIndexedVector rhs_vec;
-        rhs_vec.initializeFromVectorAndValue(lhs, rhs);
+        rhs_vec.initializeFromVectorAndValue(lhs, comparisonScalar(lhs, rhs, /* round_up= */ false));
 
         auto gt_bm = pointwiseLess(rhs_vec, lhs);
         auto eq_bm = pointwiseEqual(lhs, rhs);
