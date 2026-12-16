@@ -50,9 +50,9 @@ INSERT INTO dst_nested VALUES (3);
 SELECT x, t, w FROM buf_nested;
 SELECT w, t.v FROM buf_nested;
 
--- An `ALIAS` of the destination named like a subcolumn of the `Buffer` table: the `Buffer` table's subcolumn is read.
-CREATE TABLE dst_shadow (m Map(String, UInt8), `m.values` Array(UInt8) ALIAS arrayMap(x -> x * 10, mapValues(m))) ENGINE = MergeTree ORDER BY tuple();
-CREATE TABLE buf_shadow (m Map(String, UInt8)) ENGINE = Buffer(currentDatabase(), dst_shadow, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
-INSERT INTO dst_shadow VALUES ({'p': 1});
-INSERT INTO buf_shadow VALUES ({'q': 2});
-SELECT m.values FROM buf_shadow ORDER BY m.values;
+-- A `Buffer` column named like a subcolumn of an `ALIAS` of the destination table.
+CREATE TABLE dst_dotted (a Int32, n Nullable(Int32) ALIAS if(a > 1, a, NULL)) ENGINE = MergeTree ORDER BY a;
+CREATE TABLE buf_dotted (a Int32, `n.null` UInt8) ENGINE = Buffer(currentDatabase(), dst_dotted, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO dst_dotted VALUES (1), (3);
+SELECT a, `n.null` FROM buf_dotted ORDER BY a;
+SELECT `n.null` FROM buf_dotted ORDER BY `n.null`;

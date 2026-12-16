@@ -43,6 +43,7 @@
 #include <Processors/Transforms/ReverseTransform.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/NestedUtils.h>
 #include <Storages/AlterCommands.h>
 #include <Storages/ColumnDefault.h>
 #include <Storages/StorageAlias.h>
@@ -534,8 +535,17 @@ void StorageBuffer::read(
         /// Resolve subcolumns against the destination's metadata snapshot, which the read below uses too.
         /// It may differ from the Buffer table's layout, so the same dotted identifier can resolve differently there.
         auto destination_metadata_snapshot = destination->getInMemoryMetadataPtr(local_context, false);
+        local_context->checkAccess(
+            AccessType::SELECT,
+            destination->getStorageID(),
+            destination_metadata_snapshot->getColumns().getColumnNamesForSelectAccessCheck(
+                column_names, local_context, destination->getStorageID()));
+        auto destination_lock
+            = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
 
+        auto destination_snapshot = destination->getStorageSnapshot(destination_metadata_snapshot, local_context);
         const auto get_columns_options = GetColumnsOptions(GetColumnsOptions::AllPhysicalAndAliases).withSubcolumns().withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
+        auto destination_columns = destination_snapshot->getColumns(get_columns_options);
         auto our_columns = storage_snapshot->getColumns(get_columns_options);
 
         /** A requested column can be a dynamic subcolumn - a path inside a `JSON` or a `Dynamic` column.
@@ -554,66 +564,41 @@ void StorageBuffer::read(
             return get_column(storage_snapshot, our_columns, column_name);
         };
 
+        auto get_destination_column = [&](const String & column_name)
+        {
+            return get_column(destination_snapshot, destination_columns, column_name);
+        };
+
         const auto & destination_columns_description = destination_metadata_snapshot->getColumns();
         const bool reads_by_column_names = processed_stage <= QueryProcessingStage::FetchColumns && !destination->isRemote();
 
-        /// The column of the destination that serves a requested name the destination cannot read by that name: the `Buffer`
-        /// resolves the name to its column and subcolumn, and the destination has the column as `ALIAS`, or the name itself.
+        /// The destination column that serves a requested name the destination has as `ALIAS`, or as a subcolumn of one.
         auto get_destination_owner = [&](const String & column_name) -> std::optional<NameAndTypePair>
         {
             if (!reads_by_column_names)
                 return {};
-            auto our_column = get_our_column(column_name);
-            if (!our_column)
-                return {};
-            const String owner_name = our_column->getNameInStorage();
-            const auto * owner = destination_columns_description.tryGet(owner_name);
-            if (!owner)
-                return {};
-            if (owner->default_desc.kind != ColumnDefaultKind::Alias)
+
+            if (const auto * column = destination_columns_description.tryGet(column_name))
             {
-                if (!our_column->isSubcolumn())
+                auto our_column = get_our_column(column_name);
+                if (column->default_desc.kind != ColumnDefaultKind::Alias || !our_column || our_column->isSubcolumn())
                     return {};
-                if (owner->default_desc.kind != ColumnDefaultKind::Default && owner->default_desc.kind != ColumnDefaultKind::Materialized)
-                    return {};
-                const auto * shadowing = destination_columns_description.tryGet(column_name);
-                if (!shadowing || shadowing->default_desc.kind != ColumnDefaultKind::Alias)
-                    return {};
+                return NameAndTypePair(column_name, column->type);
             }
-            if (!our_column->isSubcolumn())
-                return NameAndTypePair(owner_name, owner->type);
-            const String subcolumn_name = our_column->getSubcolumnName();
-            auto subcolumn_type = owner->type->tryGetSubcolumnType(subcolumn_name);
-            if (!subcolumn_type)
+
+            if (destination_columns_description.hasSubcolumn(GetColumnsOptions::AllPhysical, column_name))
                 return {};
-            return NameAndTypePair(owner_name, subcolumn_name, owner->type, subcolumn_type);
-        };
 
-        Names column_names_to_check = column_names;
-        for (const String & column_name : column_names)
-        {
-            if (auto owner = get_destination_owner(column_name))
+            for (const auto & [owner_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(column_name))
             {
-                const String owner_name = owner->getNameInStorage();
-                if (std::ranges::find(column_names_to_check, owner_name) == column_names_to_check.end())
-                    column_names_to_check.push_back(owner_name);
+                const auto * owner = destination_columns_description.tryGet(String(owner_name));
+                if (!owner || owner->default_desc.kind != ColumnDefaultKind::Alias)
+                    continue;
+                if (auto subcolumn_type = owner->type->tryGetSubcolumnType(subcolumn_name))
+                    return NameAndTypePair(String(owner_name), String(subcolumn_name), owner->type, subcolumn_type);
             }
-        }
 
-        local_context->checkAccess(
-            AccessType::SELECT,
-            destination->getStorageID(),
-            destination_columns_description.getColumnNamesForSelectAccessCheck(
-                column_names_to_check, local_context, destination->getStorageID()));
-        auto destination_lock
-            = destination->lockForShare(local_context->getCurrentQueryId(), local_context->getSettingsRef()[Setting::lock_acquire_timeout]);
-
-        auto destination_snapshot = destination->getStorageSnapshot(destination_metadata_snapshot, local_context);
-        auto destination_columns = destination_snapshot->getColumns(get_columns_options);
-
-        auto get_destination_column = [&](const String & column_name)
-        {
-            return get_column(destination_snapshot, destination_columns, column_name);
+            return {};
         };
 
         const bool dst_has_same_structure = std::all_of(column_names.begin(), column_names.end(), [&](const String & column_name)
