@@ -588,12 +588,19 @@ DataTypePtr widenIntegerElements(const DataTypePtr & type, WideIntegerCarrier ca
     return which.isUInt256() ? nullptr : std::make_shared<DataTypeUInt256>();
 }
 
-const IDataType * getElementTypeHint(const DataTypePtr & source_type, const DataTypePtr & target_type)
+const IDataType * getEnumElementTypeHint(const DataTypePtr & source_type, const DataTypePtr & target_type)
 {
-    /// Preserve recursive normalization for storage-equivalent types such as `UInt8` and `Bool`.
-    if (removeLowCardinalityAndNullable(source_type)->equals(*removeLowCardinalityAndNullable(target_type)))
-        return nullptr;
-    return source_type.get();
+    const auto source = removeLowCardinalityAndNullable(source_type);
+    const auto target = removeLowCardinalityAndNullable(target_type);
+    if (isEnum(source) && isStringOrFixedString(target))
+        return source_type.get();
+
+    /// Carry the hint through nested containers to reach `Enum` elements. Equal types would
+    /// bypass recursive normalization of storage-equivalent types such as `UInt8` and `Bool`.
+    if ((isArray(source) && isArray(target)) || (isTuple(source) && isTuple(target)))
+        return source->equals(*target) ? nullptr : source_type.get();
+
+    return nullptr;
 }
 
 Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const IDataType * from_type_hint, const FormatSettings & format_settings, bool strict, bool convert_inexact_floats)
@@ -1180,7 +1187,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             const auto & element_type = type_array->getNestedType();
             const auto * array_type_hint = typeid_cast<const DataTypeArray *>(from_type_hint);
             const auto * element_type_hint
-                = array_type_hint ? getElementTypeHint(array_type_hint->getNestedType(), element_type) : nullptr;
+                = array_type_hint ? getEnumElementTypeHint(array_type_hint->getNestedType(), element_type) : nullptr;
 
             bool have_unconvertible_element = false;
             Array res(src_arr_size);
@@ -1225,7 +1232,7 @@ Field convertFieldToTypeImpl(const Field & src, const IDataType & type, const ID
             {
                 const auto & element_type = type_tuple->getElement(i);
                 const auto * element_type_hint
-                    = has_element_type_hints ? getElementTypeHint(tuple_type_hint->getElement(i), element_type) : nullptr;
+                    = has_element_type_hints ? getEnumElementTypeHint(tuple_type_hint->getElement(i), element_type) : nullptr;
                 res[i] = convertFieldToType(src_tuple[i], *element_type, element_type_hint, format_settings, strict, convert_inexact_floats);
                 if (res[i].isNull() && (!canContainNull(*element_type) || (strict && !src_tuple[i].isNull())))
                 {
