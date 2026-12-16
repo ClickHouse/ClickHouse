@@ -12,6 +12,7 @@
 #include <Core/Settings.h>
 #include <IO/CompressionMethod.h>
 #include <IO/WriteBufferFromString.h>
+#include <Poco/String.h>
 #include <Poco/URI.h>
 #include <Common/quoteString.h>
 #include <Disks/StoragePolicy.h>
@@ -32,6 +33,7 @@
 #include <Parsers/QueryParameterVisitor.h>
 #include <Parsers/parseQuery.h>
 #include <Common/SQLDefinedHandlers/SQLDefinedHandler.h>
+#include <Common/SQLDefinedHandlers/SQLDefinedHandlerFromAST.h>
 #include <Interpreters/executeQuery.h>
 #include <Interpreters/Session.h>
 #include <Processors/Port.h>
@@ -84,6 +86,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool add_http_cors_header;
+    extern const SettingsBool allow_experimental_codecs_in_received_data;
     extern const SettingsBool cancel_http_readonly_queries_on_client_close;
     extern const SettingsBool enable_http_compression;
     extern const SettingsUInt64 http_headers_progress_interval_ms;
@@ -1024,6 +1027,8 @@ void HTTPHandler::processQuery(
         /// Apply the checksum policy before any body read, including the path-upload eof() probe.
         if (settings[Setting::http_native_compression_disable_checksumming_on_decompress])
             compressed_body->disableChecksumming();
+        if (!settings[Setting::allow_experimental_codecs_in_received_data])
+            compressed_body->refuseGatedCodecs();
         in_post_maybe_compressed = std::move(compressed_body);
     }
     else
@@ -1288,7 +1293,7 @@ void HTTPHandler::processQuery(
     /// The pointer is cleared below if the body is destroyed instead.
     ReadBuffer * path_upload_body = is_path_table_upload ? in_post_maybe_compressed.get() : nullptr;
     std::unique_ptr<ReadBuffer> in;
-    /// `feeds_request_body_to_query` is false for a SQL-defined handler whose query never reads the body. Appending
+    /// `feeds_request_body_to_query` is false for a handler whose stored query never reads the body. Appending
     /// the body to such a query would be meaningless, and it would also hang a lengthless non-chunked `PUT`: that
     /// body is delimited only by the connection close, while `executeQuery` reads the query text ahead up to
     /// `max_query_size`, so it would wait for a client that is itself waiting for the response.
@@ -1369,7 +1374,7 @@ void HTTPHandler::processQuery(
         if (details.query_cache_entry_expires_at)
             response.add("Expires", std::format("{:%a, %d %b %Y %H:%M:%S} GMT", *details.query_cache_entry_expires_at));
 
-        /// Set Content-Disposition: attachment for binary/compressed responses, unless the handler
+        /// Set Content-Disposition: attachment for `INTO OUTFILE`, binary and compressed responses, unless the handler
         /// already configured a `Content-Disposition` header. A `predefined_query_handler` /
         /// `dynamic_query_handler` may set `Content-Disposition: inline` or a fixed filename via
         /// `http_response_headers`; that explicit contract must win over the automatic attachment,
@@ -1387,10 +1392,24 @@ void HTTPHandler::processQuery(
                 }
         bool response_is_binary = details.format && isBinaryOutputFormat(*details.format);
         bool response_is_compressed = !disposition_compression.empty();
-        if (!content_disposition_configured && (response_is_binary || response_is_compressed))
+        String out_file_name;
+        if (details.out_file)
+        {
+            out_file_name = *details.out_file;
+            if (size_t last_separator = out_file_name.find_last_of("/\\"); last_separator != String::npos)
+                out_file_name = out_file_name.substr(last_separator + 1);
+        }
+        if (!content_disposition_configured && (details.out_file || response_is_binary || response_is_compressed))
         {
             String filename;
-            if (!disposition_format_override.empty())
+            if (!out_file_name.empty())
+            {
+                /// The `INTO OUTFILE` name describes the file before the response compression.
+                filename = out_file_name;
+                if (response_is_compressed)
+                    filename += "." + disposition_compression;
+            }
+            else if (!disposition_format_override.empty())
             {
                 /// An explicit `output_format` / `format` override supersedes the path's format
                 /// extension; rebuild from the path table name (or `result`) + the override format.
@@ -1450,7 +1469,7 @@ void HTTPHandler::processQuery(
             safe.reserve(filename.size());
             for (char c : filename)
             {
-                if (isControlASCII(static_cast<unsigned char>(c)) || c == '"' || c == '\\' || c == '/')
+                if (isControlOrDeleteASCII(c) || c == '"' || c == '\\' || c == '/')
                     continue;
                 safe += c;
             }
@@ -1774,7 +1793,7 @@ void HTTPHandler::processQuery(
     query_flags.http_request_has_body
         = request.hasContentLength() && request.getContentLength() > 0;
     query_flags.http_request_body_is_chunked = request.getChunkedTransferEncoding();
-    /// A SQL-defined handler appends the request body to the text of its query only as the data of an `INSERT` (see
+    /// A handler with a stored query appends the request body to its query text only as the data of an `INSERT` (see
     /// `SQLDefinedHandler::feeds_request_body_to_query`). Parse the query from the stored text alone, so that the body
     /// is never parsed as SQL: otherwise a query without a literal data boundary, such as `INSERT INTO t SELECT x FROM
     /// input('x UInt64')` without `FORMAT`, would be extended by a body starting with `UNION ALL SELECT ...`.
@@ -1927,6 +1946,26 @@ try
     /// There is no support from output_format.
     /// output_format either did not faced the exception or did not support the exception writing
 
+    /// A response that was going to be a file download (`INTO OUTFILE`, a binary result, a
+    /// `Content-Disposition` from `http_response_headers`) and failed before any of the file was
+    /// written carries only the error message. Send it as a plain text page instead of the file, so a
+    /// browser shows the error rather than saving it under the file name. Chrome does not save a
+    /// response with an error status anyway, and shows its own error page instead of the message.
+    /// When the message itself is compressed as the file (the `compression` setting, the compression
+    /// in the URL path, `compress=1`), it is still that file, and stays the attachment it was
+    /// announced as. The HTTP `Content-Encoding` is not part of the file and does not matter here.
+    const auto & top_buffer = *used_output.out_maybe_compressed;
+    const bool nothing_written = top_buffer.count() == top_buffer.offset()
+        && used_output.out_holder->count() == used_output.out_holder->offset();
+    if (!response.sent() && nothing_written
+        && !used_output.generic_compression_holder && !used_output.out_compressed_holder
+        && response.has("Content-Disposition")
+        && Poco::toLower(response.get("Content-Disposition")).starts_with("attachment"))
+    {
+        response.erase("Content-Disposition");
+        response.setContentType("text/plain; charset=UTF-8");
+    }
+
     /// Send the error message into already used (and possibly compressed) stream.
     /// Note that the error message will possibly be sent after some data.
     /// Also HTTP code 200 could have already been sent.
@@ -1996,7 +2035,7 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         thread_trace_context->root_span.addAttribute("http.method", request.getMethod());
 
         response.setContentType("text/plain; charset=UTF-8");
-        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag");
+        response.add("Access-Control-Expose-Headers", "X-ClickHouse-Query-Id,X-ClickHouse-Summary,X-ClickHouse-Progress,X-ClickHouse-Server-Display-Name,X-ClickHouse-Format,X-ClickHouse-Format-Content-Type,X-ClickHouse-Timezone,X-ClickHouse-Exception-Code,X-ClickHouse-Exception-Tag,Content-Disposition");
         response.set("X-ClickHouse-Server-Display-Name", server_display_name);
 
         if (!request.get("Origin", "").empty())
@@ -2032,10 +2071,10 @@ void HTTPHandler::handleRequest(HTTPServerRequest & request, HTTPServerResponse 
         /// (`consumes_request_body`) or by the form/multipart parsing that the handler layer itself performs. A
         /// handler such as `CREATE HANDLER h URL '/x' METHODS (DELETE) AS SELECT 1` never looks at the body, and
         /// demanding `Content-Length: 0` from every ordinary HTTP client would make that class of handlers unusable.
-        /// The same applies to `POST` when the handler's body contract is known (a SQL-defined handler): a plain
-        /// `curl -X POST` sends neither a body nor `Content-Length`, and a handler that never reads the body must
-        /// accept it. For the other handlers `POST` keeps the historical unconditional requirement: their body may
-        /// be the rest of the query text or the data of an `INSERT`, so they have to assume that it is consumed.
+        /// The same applies to `POST` when the handler's body contract is known (a handler with a stored query): a
+        /// plain `curl -X POST` sends neither a body nor `Content-Length`, and a handler that never reads the body
+        /// must accept it. For the dynamic query handler `POST` keeps the historical unconditional requirement: its
+        /// body may be the rest of the query text or the data of an `INSERT`, so it has to assume that it is consumed.
         ///
         /// Accepting a lengthless non-chunked `POST`/`PUT` here is framing-safe even if the client does send
         /// bytes: the request stream stays unbounded (EOF-delimited), so `HTTPServerRequest::canKeepAlive`
@@ -2193,6 +2232,8 @@ PredefinedQueryHandler::PredefinedQueryHandler(
     const HTTPHandlerConnectionConfig & connection_config,
     const NameSet & receive_params_,
     const std::string & predefined_query_,
+    bool consumes_request_body_,
+    bool feeds_request_body_to_query_,
     const CompiledRegexPtr & url_regexp_,
     const std::unordered_map<String, CompiledRegexPtr> & header_name_with_regexp_,
     const HTTPResponseHeaderSetup & http_response_headers_override_)
@@ -2204,6 +2245,7 @@ PredefinedQueryHandler::PredefinedQueryHandler(
     , uses_request_body_param(receive_params_.contains("_request_body"))
 {
     setHasServerOwnedQuery();
+    setRequestBodyContract(consumes_request_body_, feeds_request_body_to_query_);
 }
 
 bool PredefinedQueryHandler::customizeQueryParam(NameToNameMap & query_parameters, const std::string & key, const std::string & value)
@@ -2215,9 +2257,9 @@ bool PredefinedQueryHandler::customizeQueryParam(NameToNameMap & query_parameter
     };
 
     /// `_request_body` is bound from the request body (see `customizeContext`), or from a capture of the `URL REGEXP`
-    /// of a SQL-defined handler. Supplying it in the URL query string would leave the body unread, so that the body
-    /// would be appended to the text of the handler's query instead. This is checked with `uses_request_body_param`
-    /// rather than `receive_params`, which does not contain a captured `_request_body` of a SQL-defined handler.
+    /// of a SQL-defined handler. Supplying it in the URL query string would leave the body unread. This is checked with
+    /// `uses_request_body_param` rather than `receive_params`, which does not contain a captured `_request_body` of a
+    /// SQL-defined handler.
     const auto check_not_request_body = [&](const String & name)
     {
         if (uses_request_body_param && name == "_request_body")
@@ -2250,9 +2292,8 @@ void PredefinedQueryHandler::customizeInheritedQueryParams(NameToNameMap & query
 {
     /// `_request_body` is bound only from the current request: from its body, or from a capture of the `URL REGEXP`
     /// of a SQL-defined handler. A value left in a named session by `SET param__request_body = ...` would make
-    /// `getQuery` and `customizeContext` skip reading the body, so a SQL-defined handler would get a stale value
-    /// instead of the current body, and a configuration-defined handler would append the unread body to the text of
-    /// its query, letting the body extend the handler's SQL.
+    /// `getQuery` and `customizeContext` skip reading the body, so the handler would get a stale value instead of the
+    /// current body.
     if (uses_request_body_param)
         query_parameters.erase("_request_body");
 }
@@ -2280,10 +2321,9 @@ void PredefinedQueryHandler::customizeContext(HTTPServerRequest & request, Conte
                 const auto & capturing_value = matches[capturing_index];
 
                 /// A capture binding `_request_body` would leave the body unread (see below). A configuration-defined
-                /// handler appends an unread body to the query text, because its query is not analyzed and the body
-                /// may be the data of an `INSERT`, so the body would extend the handler's SQL. A SQL-defined handler
-                /// never has a captured `_request_body` in `receive_params` (see `makeSQLDefinedHandler`): it binds
-                /// the capture and appends the body only to an `INSERT`, so it is not rejected here.
+                /// handler binds `_request_body` only from the request body. A SQL-defined handler never has a captured
+                /// `_request_body` in `receive_params` (see `makeSQLDefinedHandler`): it binds the capture and appends
+                /// the body only to an `INSERT`, so it is not rejected here.
                 if (capturing_value.data() && capturing_name == "_request_body" && receive_params.contains(capturing_name))
                     throw Exception(ErrorCodes::BAD_ARGUMENTS,
                         "The query parameter `_request_body` is bound from the HTTP request body and cannot be captured "
@@ -2408,12 +2448,13 @@ SQLDefinedQueryHandler::SQLDefinedQueryHandler(
         connection_config,
         handler.receive_params,
         handler.query,
+        handler.consumes_request_body,
+        handler.feeds_request_body_to_query,
         handler.url_match_type == SQLDefinedHandler::URLMatchType::Regexp ? handler.url_regex : CompiledRegexPtr{},
         {},
         std::nullopt)
 {
     setIntrospectionHandlerName(handler.name);
-    setRequestBodyContract(handler.consumes_request_body, handler.feeds_request_body_to_query);
     setUsesRequestBodyParam(handler.uses_request_body_param);
     if (handler.sql_security_type)
         setSQLSecurity(*handler.sql_security_type, handler.definer, handler.requires_mutating_method);
@@ -2494,6 +2535,9 @@ HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
     ParserQuery parser(query_end);
     auto query_ast = parseQuery(parser, query_begin, query_end, "predefined query handler", 0, 0, 0);
     NameSet analyze_receive_params = analyzeReceiveQueryParams(query_ast);
+    /// The body contract of the stored query, as for a SQL-defined handler, see `makeSQLDefinedHandler`.
+    const bool feeds_request_body_to_query = queryConsumesRequestBody(*query_ast);
+    const bool consumes_request_body = feeds_request_body_to_query || analyze_receive_params.contains("_request_body");
 
     HTTPHandlerConnectionConfig connection_config(config, config_prefix);
     connection_config.default_session_user = default_session_user;
@@ -2514,6 +2558,8 @@ HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
         &server,
         analyze_receive_params,
         predefined_query,
+        consumes_request_body,
+        feeds_request_body_to_query,
         url_regexp = regexps.url_regexp,
         headers_name_with_regexp = std::move(regexps.headers_name_with_regexp),
         http_response_headers_override,
@@ -2525,6 +2571,8 @@ HTTPRequestHandlerFactoryPtr createPredefinedHandlerFactory(IServer & server,
             connection_config,
             analyze_receive_params,
             predefined_query,
+            consumes_request_body,
+            feeds_request_body_to_query,
             url_regexp,
             headers_name_with_regexp,
             http_response_headers_override);

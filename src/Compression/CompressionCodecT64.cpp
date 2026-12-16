@@ -12,6 +12,7 @@
 #include <DataTypes/IDataType.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/IAST.h>
+#include <base/simd.h>
 #include <base/unaligned.h>
 #include <Common/SipHash.h>
 #include <Common/StringUtils.h>
@@ -120,6 +121,7 @@ namespace ErrorCodes
     extern const int ILLEGAL_CODEC_PARAMETER;
     extern const int LOGICAL_ERROR;
     extern const int INCORRECT_DATA;
+    extern const int SUPPORT_IS_DISABLED;
 }
 
 namespace
@@ -386,7 +388,7 @@ NO_INLINE void decompressOneBit(const char * src, char * dst, UInt32 num_element
     }
 }
 
-using MatrixLine [[gnu::vector_size(64)]] = UInt64;
+using MatrixLine = UInt64x8;
 
 ALWAYS_INLINE void loadPartialLine(MatrixLine & line, const char * src, UInt32 part)
 {
@@ -407,32 +409,27 @@ ALWAYS_INLINE void loadPartialLine(MatrixLine & line, const char * src, UInt32 p
 template <size_t... i>
 ALWAYS_INLINE void reverseTransposePlanes(UInt64 * matrix, UInt32 num_bits, std::index_sequence<i...>)
 {
-    using Bytes8 = UInt8 __attribute__((vector_size(8)));
-    using Bytes64 = UInt8 __attribute__((vector_size(64)));
-    using Lanes64 = bool __attribute__((ext_vector_type(64)));
-
     /// Output byte i takes bit i % 8 of plane byte i / 8.
-    constexpr Bytes64 pattern = {static_cast<UInt8>(1u << (i % 8))...};
+    constexpr UInt8x64 pattern = {static_cast<UInt8>(1u << (i % 8))...};
     constexpr bool little = std::endian::native == std::endian::little;
 
-    Bytes64 output = {};
-#if defined(__aarch64__)
+    UInt8x64 output = {};
+#if CH_SIMD_ARM
     /// 1 << bit in every byte, for the highest plane first.
-    using Bytes16 = UInt8 __attribute__((vector_size(16)));
-    Bytes16 weight = {1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+    UInt8x16 weight = UInt8x16{} + 1;
     weight <<= num_bits - 1;
 #endif
 
     for (UInt32 bit = num_bits; bit > 0; --bit)
     {
-        Bytes8 plane;
+        UInt8x8 plane;
         memcpy(&plane, &matrix[bit - 1], sizeof(plane));
-        const Bytes64 expanded = __builtin_shufflevector(plane, plane, (little ? i / 8 : 7 - i / 8)...);
+        const UInt8x64 expanded = __builtin_shufflevector(plane, plane, (little ? i / 8 : 7 - i / 8)...);
         /// 1 where the bit is set.
-        const Bytes64 hit = __builtin_convertvector(__builtin_convertvector(expanded & pattern, Lanes64), Bytes64);
-#if defined(__aarch64__)
+        const UInt8x64 hit = __builtin_convertvector(SIMD::nonZero(UInt8x64(expanded & pattern)), UInt8x64);
+#if CH_SIMD_ARM
         /// One `bit` (bitwise insert) per 16 bytes.
-        const Bytes64 wide_weight = __builtin_shufflevector(weight, weight, (i % 16)...);
+        const UInt8x64 wide_weight = __builtin_shufflevector(weight, weight, (i % 16)...);
         output = (output & ~wide_weight) | (-hit & wide_weight);
         weight >>= 1;
 #else
@@ -471,7 +468,7 @@ ALWAYS_INLINE void loadPlanes(UInt64 (&matrix)[N], const char * src, UInt32 num_
         {
             MatrixLine line = {};
             if (line_index < full_lines)
-                memcpy(&line, src + sizeof(MatrixLine) * line_index, sizeof(line));
+                SIMD::load(line, src + sizeof(MatrixLine) * line_index);
             else if (line_index == full_lines)
                 loadPartialLine(line, src + sizeof(MatrixLine) * line_index, num_bits % 8);
             memcpy(&matrix[8 * line_index], &line, sizeof(line));
@@ -548,10 +545,57 @@ ALWAYS_INLINE void reverseTranspose(const char * src, char * dst, UInt32 num_bit
     }
 #endif
     {
-#if defined(__aarch64__)
+#if CH_SIMD_ARM
         [[clang::always_inline]]
 #endif
         reverseTransposeImpl<T, full>(src, dst, num_bits, common_negative, common_positive, sign_bit, tail);
+    }
+}
+
+/// On big-endian, the transposition puts the bytes of a value into the rows in memory order and keeps the bit planes in
+/// native order, which is what the min/max variants store there. The mask variants store the little-endian layout on every
+/// host: on big-endian the values are byte-swapped before the transposition, and the bit planes after it and before the
+/// reverse transposition.
+template <bool full>
+ALWAYS_INLINE void swapBitPlanes(char * planes, UInt32 num_bits)
+{
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        /// In the byte variant, the planes of the whole bytes are rows of bytes.
+        const UInt32 first = full ? 0 : num_bits - num_bits % 8;
+        for (UInt32 i = first; i < num_bits; ++i)
+        {
+            char * plane = planes + i * sizeof(UInt64);
+            unalignedStore<UInt64>(plane, std::byteswap(unalignedLoad<UInt64>(plane)));
+        }
+    }
+}
+
+template <typename T, bool full>
+ALWAYS_INLINE void transposeWithMask(T * values, char * dst, UInt32 num_bits, UInt32 tail = CompressionCodecT64::MATRIX_SIZE)
+{
+    if constexpr (std::endian::native == std::endian::big && sizeof(T) > 1)
+    {
+        for (UInt32 i = 0; i < tail; ++i)
+            values[i] = static_cast<T>(std::byteswap(static_cast<std::make_unsigned_t<T>>(values[i])));
+    }
+    transpose<T, full>(values, dst, num_bits, tail);
+    swapBitPlanes<full>(dst, num_bits);
+}
+
+template <typename T, bool full>
+ALWAYS_INLINE void reverseTransposeWithMask(const char * src, T * values, UInt32 num_bits, UInt32 tail = CompressionCodecT64::MATRIX_SIZE)
+{
+    if constexpr (std::endian::native == std::endian::big)
+    {
+        UInt64 planes[64];
+        memcpy(planes, src, num_bits * sizeof(UInt64));
+        swapBitPlanes<full>(reinterpret_cast<char *>(planes), num_bits);
+        reverseTranspose<T, full>(reinterpret_cast<const char *>(planes), reinterpret_cast<char *>(values), num_bits, T{}, T{}, T{}, tail);
+    }
+    else
+    {
+        reverseTranspose<T, full>(src, reinterpret_cast<char *>(values), num_bits, T{}, T{}, T{}, tail);
     }
 }
 
@@ -1028,8 +1072,14 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     {
         load<T>(src, buf, CompressionCodecT64::MATRIX_SIZE);
         if constexpr (with_mask)
+        {
             mask_coder.compress(buf, CompressionCodecT64::MATRIX_SIZE);
-        transpose<T, full>(buf, dst, layout.valuable_bits);
+            transposeWithMask<T, full>(buf, dst, layout.valuable_bits);
+        }
+        else
+        {
+            transpose<T, full>(buf, dst, layout.valuable_bits);
+        }
         src += src_shift;
         dst += dst_shift;
     }
@@ -1038,8 +1088,14 @@ UInt32 compressData(const char * src, UInt32 bytes_size, char * dst)
     {
         load<T>(src, buf, layout.tail_elements);
         if constexpr (with_mask)
+        {
             mask_coder.compress(buf, layout.tail_elements);
-        transpose<T, full>(buf, dst, layout.valuable_bits, layout.tail_elements);
+            transposeWithMask<T, full>(buf, dst, layout.valuable_bits, layout.tail_elements);
+        }
+        else
+        {
+            transpose<T, full>(buf, dst, layout.valuable_bits, layout.tail_elements);
+        }
     }
 
     return layout.total_size;
@@ -1122,8 +1178,7 @@ UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, U
         const UInt32 matrices = std::min(num_full - i, chunk_matrices);
         for (UInt32 j = 0; j < matrices; ++j)
         {
-            reverseTranspose<T, full>(
-                src, reinterpret_cast<char *>(buf + j * CompressionCodecT64::MATRIX_SIZE), num_bits, T{}, T{}, T{});
+            reverseTransposeWithMask<T, full>(src, buf + j * CompressionCodecT64::MATRIX_SIZE, num_bits);
             src += src_shift;
         }
         mask_coder.expand(buf, matrices * CompressionCodecT64::MATRIX_SIZE);
@@ -1134,7 +1189,7 @@ UInt32 decompressDataWithMask(const char * src, UInt32 bytes_size, char * dst, U
 
     if (tail)
     {
-        reverseTranspose<T, full>(src, reinterpret_cast<char *>(buf), num_bits, T{}, T{}, T{}, tail);
+        reverseTransposeWithMask<T, full>(src, buf, num_bits, tail);
         mask_coder.expand(buf, tail);
         store<T>(buf, dst, tail);
         dst += tail * sizeof(T);
@@ -1363,6 +1418,14 @@ UInt32 CompressionCodecT64::doDecompressData(const char * src, UInt32 src_size, 
     UInt8 bit_flag = cookie >> 7;
     UInt8 mask_flag = (cookie >> 5) & 0x2;
     auto saved_variant = static_cast<Variant>(bit_flag | mask_flag);
+    /// The variant is chosen by the data, not by the codec, so the gate of the variants is checked here.
+    if (refuse_gated_codecs && isMaskVariant(saved_variant))
+        throw Exception(
+            ErrorCodes::SUPPORT_IS_DISABLED,
+            "The 'byte_mask' and 'bit_mask' variants of codec T64 are not accepted in compressed data received from a client or "
+            "another server, because they are gated by the '{}' setting. You can allow them with the "
+            "'allow_experimental_codecs_in_received_data' setting",
+            MASK_VARIANTS_GATE_SETTING_NAME);
     TypeIndex saved_type_id = deserializeTypeId(cookie & 0x3F);
 
     switch (baseType(saved_type_id))
