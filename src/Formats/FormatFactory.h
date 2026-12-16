@@ -107,8 +107,7 @@ public:
     using FileSegmentationEngineCreator = std::function<FileSegmentationEngine(
         const FormatSettings & settings)>;
 
-    /// The parts of the header of a read that the number of rows read from the same data depends on
-    /// (e.g. a header row is detected by matching the column names, the column types decide the size of a binary row).
+    /// The parts of the header of a read that the number of rows read from the same data depends on.
     enum class NumRowsDependency : uint8_t
     {
         None,
