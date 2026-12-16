@@ -114,3 +114,16 @@ remoteQueryOnPort 19002 SELECT 1
   --tries 20 \
   --sleep "$CLICKHOUSE_TEST_SLEEP" \
   exchangeOpen
+
+# The probes of the initialization see the listeners of the final server on the network address.
+for port in 9000 19002 19004; do
+  if ! portOpen "$port"; then
+    echo "the server does not listen on port $port of the network address after the initialization" >&2
+    exit 1
+  fi
+done
+# And the main process is the server now: the check of the initialization above can tell the two apart.
+if initializing; then
+  echo "the main process of the container is not the server after the initialization" >&2
+  exit 1
+fi
