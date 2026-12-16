@@ -5,9 +5,6 @@
 #include <base/getFQDNOrHostName.h>
 #include <Common/DNSResolver.h>
 
-#include <mutex>
-#include <iomanip>
-
 
 GraphiteWriter::GraphiteWriter(const std::string & config_name, const std::string & sub_path)
 {

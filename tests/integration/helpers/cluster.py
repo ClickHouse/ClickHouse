@@ -2147,6 +2147,8 @@ class ClickHouseCluster:
         env_variables["MINIO_CERTS_DIR"] = cert_d
         env_variables["MINIO_DATA_DIR"] = self.minio_data_dir
         env_variables["MINIO_PORT"] = str(self.minio_port)
+        env_variables["MINIO_UID"] = str(os.getuid())
+        env_variables["MINIO_GID"] = str(os.getgid())
         env_variables["SSL_CERT_FILE"] = p.join(self.base_dir, cert_d, "public.crt")
         env_variables["RESOLVER_LOGS"] = self.resolver_logs_dir
         env_variables["RESOLVER_LOGS_FS"] = "bind"
@@ -2564,7 +2566,10 @@ class ClickHouseCluster:
         exported to the CI Logs cluster in CI (see helpers/ci_logs_export.py).
         Turn it off for a server whose memory or CPU budget the test measures:
         the export materialises every log table at startup and keeps a sender
-        per table running.
+        per table running. Turn it off as well for a server whose `system.errors`
+        the test checks for errors that it does not expect: the errors that the
+        senders receive from the CI Logs cluster (it does not answer, it is short
+        of memory) are counted there.
 
         name - the name of the instance directory and the value of the 'instance' macro in ClickHouse.
         base_config_dir - a directory with config.xml and users.xml files which will be copied to /etc/clickhouse-server/ directory
@@ -3740,8 +3745,11 @@ class ClickHouseCluster:
     def wait_zookeeper_nodes_to_start(
         self,
         nodes: List[str],
-        timeout: float = 60,
+        timeout: float = 180,
     ) -> None:
+        # The timeout covers the leader election too: a Keeper node does not listen for clients before it,
+        # and after a restart of a part of the ensemble it can take many rounds, each one as long as
+        # the election timeout.
         start = time.time()
         err = Exception("")
         while time.time() - start < timeout:

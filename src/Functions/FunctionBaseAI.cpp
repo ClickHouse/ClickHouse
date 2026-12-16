@@ -26,6 +26,7 @@
 #include <IO/ConnectionTimeouts.h>
 #include <IO/ReadBufferFromString.h>
 #include <IO/ReadHelpers.h>
+#include <Storages/NamedCollectionsHelpers.h>
 #include <base/scope_guard.h>
 
 #include <Poco/Net/IPAddress.h>
@@ -58,7 +59,6 @@ namespace Setting
     extern const SettingsUInt64 ai_function_retry_initial_delay_ms;
     extern const SettingsBool ai_function_throw_on_error;
     extern const SettingsString ai_function_text_default_credentials;
-    extern const SettingsBool ai_function_allow_insecure_endpoint;
     extern const SettingsBool use_ai_call_result_cache;
 }
 
@@ -307,6 +307,7 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     params.collection.endpoint = collection->getOrDefault<String>("endpoint", "");
     params.collection.api_key = collection->getOrDefault<SecretString>("api_key");
     params.collection.api_version = collection->getOrDefault<String>("api_version", "");
+    params.collection.headers = getHeadersFromNamedCollection(*collection);
 
     if (params.collection.provider.empty())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "AI named collection '{}' must have 'provider'", credentials);
@@ -331,14 +332,14 @@ FunctionBaseAI::AIParams FunctionBaseAI::resolveAIParams(
     context->getRemoteHostFilter().checkURL(endpoint_uri);
 
     /// Refuse to send prompts and API keys over an unencrypted connection to a remote host.
-    /// Local hosts are exempt, the `ai_function_allow_insecure_endpoint` setting overrides the check.
+    /// Local hosts are exempt, the `allow_insecure_endpoint` key of the collection overrides the check.
     if (endpoint_uri.getScheme() != "https"
         && !isLoopbackHost(endpoint_uri.getHost())
-        && !context->getSettingsRef()[Setting::ai_function_allow_insecure_endpoint])
+        && !collection->getOrDefault<bool>("allow_insecure_endpoint", false))
         throw Exception(ErrorCodes::BAD_ARGUMENTS,
             "AI named collection '{}' uses an insecure endpoint: prompts and the API key would be sent to a "
             "remote host over an unencrypted connection. Use an 'https://' endpoint, or set "
-            "'ai_function_allow_insecure_endpoint' to allow plaintext requests to remote hosts.",
+            "'allow_insecure_endpoint = 1' in the named collection to allow plaintext requests to remote hosts.",
             credentials);
 
     /// A function that does not declare `model` (i.e. `aiEmbed`, which takes it as an argument) must
@@ -399,7 +400,7 @@ void FunctionBaseAI::insertProcessedResult(IColumn & column, const String & proc
 
 void FunctionBaseAI::checkHasUser(const ContextPtr & context)
 {
-    if (context->getUserID())
+    if (context->getUserID() && !context->isBackgroundContext())
         return;
 
     /// A background operation is retried, and its failure is visible only in the logs and system tables.
@@ -463,6 +464,12 @@ void FunctionBaseAI::AINamedCollectionConfig::updateHash(SipHash & hash) const
     /// Keys at the same endpoint can reach different accounts, deployments or policies, and a key that the provider
     /// would reject must not get a response cached for another key. Only the hash keeps the key, not the key itself.
     hashString(hash, api_key);
+    hash.update(headers.size());
+    for (const auto & header : headers)
+    {
+        hashString(hash, header.name);
+        hashString(hash, header.value);
+    }
 }
 
 namespace
@@ -756,7 +763,12 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
     /// Shared with the submitted requests so each one is self-contained and nothing dangles even
     /// if this call stops waiting for a future it handed out.
     std::shared_ptr<IAIProvider> provider = createAIProvider(
-        getContext(), params.collection.provider, params.collection.endpoint, params.collection.api_key, params.collection.api_version);
+        getContext(),
+        params.collection.provider,
+        params.collection.endpoint,
+        params.collection.api_key,
+        params.collection.api_version,
+        params.collection.headers);
 
     if (input_rows_count == 0)
         return result_type->createColumn();
@@ -858,7 +870,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             const size_t slot = row - wave_begin;
 
             /// A NULL prompt produces NULL without a request, so the row's slot stays an empty future.
-            if (prompt_nullable && prompt_nullable->getNullMapData()[row])
+            if (prompt_nullable && prompt_nullable->isNullAt(row))
             {
                 wave.emplace_back();
                 continue;
@@ -920,7 +932,7 @@ ColumnPtr FunctionBaseAI::executeImpl(const ColumnsWithTypeAndName & arguments, 
             const size_t row = wave_begin + k;
 
             /// A NULL prompt produces NULL without a request.
-            if (prompt_nullable && prompt_nullable->getNullMapData()[row])
+            if (prompt_nullable && prompt_nullable->isNullAt(row))
             {
                 result_col->insertDefault();
                 null_map_col->getData()[row] = 1;
