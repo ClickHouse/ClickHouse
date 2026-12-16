@@ -275,6 +275,11 @@ private:
 
     void initQueryPlan(Stage & first_stage, QueryPlan & query_plan);
     void prepareMutationStages(std::vector<Stage> &prepared_stages, bool dry_run);
+    struct RowMaskWindow;
+    void addRowMaskStagesToPlan(
+        const std::vector<Stage> & prepared_stages, QueryPlan & plan,
+        const std::function<void(const Stage &)> & emit_single_stage,
+        const std::function<void(const Stage &)> & plan_sets) const;
     QueryPipelineBuilder addStreamsForLaterStages(const std::vector<Stage> & prepared_stages, QueryPlan & plan) const;
     [[nodiscard]] std::optional<SortDescription> getStorageSortDescriptionIfPossible(const Block & header) const;
     static std::optional<ActionsDAG> createFilterDAGForStage(const Stage & stage);

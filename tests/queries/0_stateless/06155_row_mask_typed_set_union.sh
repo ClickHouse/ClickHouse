@@ -292,6 +292,24 @@ SELECT 'named_tuple_events',
     (SELECT batches FROM ev_snap WHERE step = 's3') > (SELECT batches FROM ev_snap WHERE step = 's2'),
     (SELECT batches FROM ev_snap WHERE step = 's4') = (SELECT batches FROM ev_snap WHERE step = 's3'),
     (SELECT batches FROM ev_snap WHERE step = 's5') > (SELECT batches FROM ev_snap WHERE step = 's4');
+
+-- A,B,C,B with a two-group limit: emitting both A and B would miss the B,C,B window.
+CREATE TABLE t_slide (id UInt64, g UInt64) ENGINE = ${local_mt_engine} ORDER BY id
+SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0, min_rows_for_full_part_storage = 0,
+         enable_row_mask_update_coalescing = 0, enable_row_mask_typed_set_union = 1, max_row_mask_typed_set_union_groups = 2,
+         count_affected_rows_in_mutations = 1;
+INSERT INTO t_slide SELECT number, number % 4 FROM numbers(12);
+ALTER TABLE t_slide
+    UPDATE _row_exists = 0 WHERE g = 0 AND id IN (0, 100),
+    UPDATE _row_exists = 0 WHERE g = 1 AND id IN (1, 101),
+    UPDATE _row_exists = 0 WHERE g = 2 AND id IN (2, 102),
+    UPDATE _row_exists = 0 WHERE g = 1 AND id IN (1, 5, 9)
+    SETTINGS mutations_sync = 2;
+SELECT 'sliding_window',
+    (SELECT groupArray(id) FROM (SELECT id FROM t_slide ORDER BY id)),
+    (SELECT groupArray(affected_rows) FROM system.mutations WHERE table = 't_slide'),
+    sumIf(value, event = 'RowMaskReadySubquerySetUnionBatches') - (SELECT batches FROM ev_snap WHERE step = 's5')
+FROM system.events;
 SQL
 
 # The first command covers the part, so the precheck can short-circuit. During
