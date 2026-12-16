@@ -96,9 +96,14 @@ namespace Setting
 
 namespace ErrorCodes
 {
+    extern const int ABORTED;
     extern const int INCORRECT_QUERY;
     extern const int LOGICAL_ERROR;
+    extern const int MEMORY_LIMIT_EXCEEDED;
     extern const int NOT_IMPLEMENTED;
+    extern const int QUERY_WAS_CANCELLED;
+    extern const int QUERY_WAS_CANCELLED_BY_CLIENT;
+    extern const int TIMEOUT_EXCEEDED;
 }
 
 
@@ -758,7 +763,25 @@ bool arrayJoinUseNullsChangedNullability(
     auto context_without_use_nulls = Context::createCopy(context);
     context_without_use_nulls->setSetting("array_join_use_nulls", Field(false));
 
-    const Block header_without_use_nulls = analyze(query_without_use_nulls, context_without_use_nulls);
+    /// A query may be valid only with the setting enabled, e.g. it reads `getSubcolumn(y, 'null')` of a joined column.
+    /// Such a query cannot be analyzed with the setting disabled, and a different value of the setting cannot be the
+    /// reason of its mismatch: its columns are converted to the expected structure as they always were (the conversion
+    /// still throws on a `NULL` value that cannot be stored). Only errors of the analysis itself mean that; the errors
+    /// of resource limits and cancellation are propagated.
+    Block header_without_use_nulls;
+    try
+    {
+        header_without_use_nulls = analyze(query_without_use_nulls, context_without_use_nulls);
+    }
+    catch (const Exception & e)
+    {
+        const int code = e.code();
+        if (code == ErrorCodes::LOGICAL_ERROR || code == ErrorCodes::MEMORY_LIMIT_EXCEEDED || code == ErrorCodes::QUERY_WAS_CANCELLED
+            || code == ErrorCodes::QUERY_WAS_CANCELLED_BY_CLIENT || code == ErrorCodes::TIMEOUT_EXCEEDED || code == ErrorCodes::ABORTED)
+            throw;
+        return false;
+    }
+
     for (const auto & name : mismatched)
     {
         const auto * col = header_without_use_nulls.findByName(name);

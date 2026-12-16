@@ -8,6 +8,9 @@ DROP VIEW IF EXISTS v_06070;
 DROP VIEW IF EXISTS v_06070_elem;
 DROP VIEW IF EXISTS v_06070_cte;
 DROP VIEW IF EXISTS v_06070_joined;
+DROP VIEW IF EXISTS v_06070_subcolumn;
+DROP TABLE IF EXISTS mv_06070_subcolumn;
+DROP TABLE IF EXISTS dst_06070_subcolumn;
 
 CREATE TABLE src_06070 (arr Array(UInt8), x Nullable(UInt8), narr Array(Nullable(UInt8))) ENGINE = MergeTree ORDER BY tuple();
 CREATE TABLE dst_06070 (x UInt8) ENGINE = MergeTree ORDER BY tuple();
@@ -35,6 +38,18 @@ SELECT * FROM v_06070_cte;
 CREATE VIEW v_06070_joined (y UInt8) AS SELECT y FROM src_06070 LEFT ARRAY JOIN arr AS y;
 SELECT * FROM v_06070_joined SETTINGS array_join_use_nulls = 1; -- { serverError INCORRECT_QUERY }
 
+-- A query that is valid only with the setting enabled (it reads the `null` subcolumn of the joined column)
+-- cannot be analyzed with the setting disabled; the already `Nullable` column is still converted.
+CREATE VIEW v_06070_subcolumn (x UInt8) AS
+    SELECT x FROM src_06070 LEFT ARRAY JOIN arr AS y WHERE getSubcolumn(y, 'null') = 0 SETTINGS array_join_use_nulls = 1;
+SELECT * FROM v_06070_subcolumn;
+
+CREATE TABLE dst_06070_subcolumn (x UInt8) ENGINE = MergeTree ORDER BY tuple();
+CREATE MATERIALIZED VIEW mv_06070_subcolumn TO dst_06070_subcolumn AS
+    SELECT x FROM src_06070 LEFT ARRAY JOIN arr AS y WHERE getSubcolumn(y, 'null') = 0 SETTINGS array_join_use_nulls = 1;
+INSERT INTO src_06070 VALUES ([2], 6, [8]);
+SELECT * FROM dst_06070_subcolumn;
+
 -- `Array` elements cannot be `Nullable`, so a lazily replicated column is not materialized for them.
 DROP TABLE IF EXISTS t_rep_06070;
 CREATE TABLE t_rep_06070 (first Array(UInt32), second Array(Array(UInt64))) ENGINE = MergeTree ORDER BY tuple();
@@ -49,6 +64,9 @@ DROP VIEW v_06070;
 DROP VIEW v_06070_elem;
 DROP VIEW v_06070_cte;
 DROP VIEW v_06070_joined;
+DROP VIEW v_06070_subcolumn;
+DROP TABLE mv_06070_subcolumn;
+DROP TABLE dst_06070_subcolumn;
 DROP TABLE mv_06070;
 DROP TABLE src_06070;
 DROP TABLE dst_06070;
