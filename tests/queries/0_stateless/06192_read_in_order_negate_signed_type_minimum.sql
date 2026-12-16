@@ -12,6 +12,7 @@ DROP TABLE IF EXISTS t_negate_ab;
 DROP TABLE IF EXISTS t_negate_proj;
 DROP TABLE IF EXISTS t_negate_part;
 DROP TABLE IF EXISTS t_negate_rows;
+DROP TABLE IF EXISTS t_negate_vrow;
 
 CREATE TABLE t_negate_i64 (x Int64) ENGINE = MergeTree ORDER BY x;
 INSERT INTO t_negate_i64 VALUES (1), (2), (3), (9223372036854775807);
@@ -105,6 +106,19 @@ SELECT x FROM t_negate_rows WHERE x >= 0 ORDER BY -x LIMIT 1 SETTINGS optimize_r
 SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1, max_rows_to_read = 100000, max_threads = 1, enable_parallel_replicas = 0; -- { serverError TOO_MANY_ROWS }
 SELECT x FROM t_negate_rows ORDER BY -x LIMIT 1 SETTINGS optimize_read_in_order = 1;
 
+SELECT 'minimum excluded by the filter';
+-- The filter excludes the minimum, but the first granule of its part still starts at it. The read stays in order without
+-- virtual rows, which are taken from the index.
+CREATE TABLE t_negate_vrow (x Int64) ENGINE = MergeTree ORDER BY x;
+SYSTEM STOP MERGES t_negate_vrow;
+INSERT INTO t_negate_vrow VALUES (2), (3);
+SELECT count() > 0 FROM (EXPLAIN PIPELINE SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, enable_parallel_replicas = 0) WHERE explain LIKE '%VirtualRowTransform%';
+INSERT INTO t_negate_vrow VALUES (-9223372036854775808), (1), (100);
+SELECT count() FROM (EXPLAIN PIPELINE SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain LIKE '%VirtualRowTransform%';
+SELECT count() > 0 FROM (EXPLAIN actions = 1 SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, enable_parallel_replicas = 0, use_statistics_for_part_pruning = 0) WHERE explain ILIKE '%Read type: InOrder%';
+SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC LIMIT 1 SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, use_statistics_for_part_pruning = 0;
+SELECT groupArray(x) FROM (SELECT x FROM t_negate_vrow WHERE x >= 0 ORDER BY -x DESC SETTINGS optimize_read_in_order = 1, read_in_order_use_virtual_row = 1, use_statistics_for_part_pruning = 0);
+
 DROP TABLE t_negate_i64;
 DROP TABLE t_negate_i32;
 DROP TABLE t_negate_d64;
@@ -115,3 +129,4 @@ DROP TABLE t_negate_ab;
 DROP TABLE t_negate_proj;
 DROP TABLE t_negate_part;
 DROP TABLE t_negate_rows;
+DROP TABLE t_negate_vrow;

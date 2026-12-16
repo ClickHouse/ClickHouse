@@ -64,3 +64,9 @@ row limit
 1
 999999
 -9223372036854775808
+minimum excluded by the filter
+1
+0
+1
+1
+[1,2,3,100]

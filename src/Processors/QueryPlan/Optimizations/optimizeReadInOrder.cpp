@@ -685,7 +685,8 @@ struct SortingInputOrder
 /// Whether a match that requires the key above the minimum of its type (`negate` maps the minimum to itself) can be wrong for
 /// `reading`. It is proven only for an ascending first key column: there the first index value of every part is its smallest value.
 /// Parallel replicas plan with their own snapshots of the parts.
-bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position, int reverse_indicator, const ReadFromMergeTree * reading)
+bool canWrapAtTypeMinimum(
+    const MatchedTrees::Match & match, size_t key_position, int reverse_indicator, const ReadFromMergeTree * reading, bool * virtual_rows)
 {
     const bool requires_check = match.monotonicity && match.monotonicity->requires_key_above_type_minimum;
     if (!requires_check || key_position != 0 || reverse_indicator != 1 || !reading || reading->isParallelReadingFromReplicas())
@@ -701,12 +702,16 @@ bool canWrapAtTypeMinimum(const MatchedTrees::Match & match, size_t key_position
         const auto index = part.data_part->getIndex();
         if (index->empty() || index->front()->empty() || index->front()->isNullAt(0))
             return true;
-        /// No row with the minimum passes the filter if the primary key condition excludes it.
+        if (index->front()->getInt(0) != (std::numeric_limits<Int64>::min() >> (64 - 8 * size)))
+            return false;
+        /// No row with the minimum passes the filter if the primary key condition excludes it,
+        /// but a virtual row is taken from the index and can still hold the minimum.
+        if (virtual_rows)
+            *virtual_rows = false;
         const FieldRef first = (*index->front())[0];
-        return index->front()->getInt(0) == (std::numeric_limits<Int64>::min() >> (64 - 8 * size))
-            && (!indexes || !indexes->key_condition
-                || indexes->key_condition->generateForPart(part.data_part).mayBeTrueInRange(
-                    1, &first, &first, reading->getStorageMetadata()->getPrimaryKey().data_types));
+        return !indexes || !indexes->key_condition
+            || indexes->key_condition->generateForPart(part.data_part).mayBeTrueInRange(
+                1, &first, &first, reading->getStorageMetadata()->getPrimaryKey().data_types);
     });
 }
 
@@ -845,7 +850,8 @@ SortingInputOrder buildInputOrderFromSortDescription(
 
             //std::cerr << "====== Finding match for " << sort_column_node->result_name << ' ' << static_cast<const void *>(sort_column_node) << std::endl;
 
-            if (match.node && match.node == sort_column_node && !canWrapAtTypeMinimum(match, next_sort_key, reverse_indicator, reading))
+            if (match.node && match.node == sort_column_node
+                && !canWrapAtTypeMinimum(match, next_sort_key, reverse_indicator, reading, &can_optimize_virtual_row))
             {
                 //std::cerr << "====== Found direct match" << std::endl;
 
@@ -1181,7 +1187,7 @@ InputOrder buildInputOrderFromUnorderedKeys(
                 group_by_key_it = not_matched_keys.find(group_by_key_node->result_name);
 
             if (match && match->node && group_by_key_it != not_matched_keys.end()
-                && !canWrapAtTypeMinimum(*match, next_sort_key, reverse_indicator, reading))
+                && !canWrapAtTypeMinimum(*match, next_sort_key, reverse_indicator, reading, /*virtual_rows=*/nullptr))
             {
                 //std::cerr << "====== Found direct match" << std::endl;
 
