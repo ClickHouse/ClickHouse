@@ -22,6 +22,7 @@
 #include <Processors/QueryPlan/SortingStep.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
 #include <Processors/QueryPlan/UnionStep.h>
+#include <Processors/QueryPlan/WindowStep.h>
 #include <Storages/StorageMerge.h>
 
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -636,6 +637,21 @@ static SortingProperty applyOrder(QueryPlan::Node * parent, SortingProperty * pr
         /// order (of a single stream) survives the step. In particular, the order by the current time, which holds only
         /// within every stream, does not.
         if (properties->sort_scope != SortingProperty::SortScope::Global || properties->current_time_prefix)
+            return {};
+
+        return std::move(*properties);
+    }
+
+    if (const auto * window_step = typeid_cast<const WindowStep *>(parent->step.get());
+        window_step && window_step->getWindowDescription().full_sort_description.empty())
+    {
+        /// A window without sorting (e.g. `OVER ()`) resizes the pipeline to a single stream, concatenating the input
+        /// streams in any order (see `WindowStep::transformPipeline`). Only a global order (of a single stream) survives
+        /// the step. In particular, the order by the current time, which holds only within every stream, does not.
+        if (properties->sort_scope != SortingProperty::SortScope::Global || properties->current_time_prefix)
+            return {};
+
+        if (!window_step->getDataStreamTraits().preserves_sorting)
             return {};
 
         return std::move(*properties);

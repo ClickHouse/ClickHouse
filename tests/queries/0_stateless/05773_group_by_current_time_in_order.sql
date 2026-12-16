@@ -99,3 +99,11 @@ WHERE explain ILIKE '%Order:%';
 -- A positive `LIMIT` keeps every stream separate.
 SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT nowInBlock() AS t FROM numbers_mt(100) LIMIT 10) GROUP BY t)
 WHERE explain ILIKE '%Order:%';
+-- A window without sorting (`OVER ()`) resizes the pipeline to a single stream, concatenating the streams in any order.
+SELECT count() FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT t, row_number() OVER () AS rn FROM (SELECT nowInBlock() AS t FROM numbers_mt(100))) WHERE rn > 0 GROUP BY t SETTINGS query_plan_enable_multithreading_after_window_functions = 0)
+WHERE explain ILIKE '%Order:%';
+SELECT count() FROM (EXPLAIN actions = 1 SELECT t, count() FROM (SELECT t, row_number() OVER () AS rn FROM (SELECT nowInBlock() AS t FROM numbers_mt(100))) WHERE rn > 0 GROUP BY t SETTINGS query_plan_enable_multithreading_after_window_functions = 1)
+WHERE explain ILIKE '%Order:%';
+-- The time computed after the window is ordered within every stream again.
+SELECT replaceRegexpOne(explain, '^[^A-Za-z]*', '') FROM (EXPLAIN actions = 1 SELECT nowInBlock() AS t, count() FROM (SELECT row_number() OVER () AS rn FROM numbers_mt(100)) WHERE rn > 0 GROUP BY t SETTINGS query_plan_enable_multithreading_after_window_functions = 0)
+WHERE explain ILIKE '%Order:%';
