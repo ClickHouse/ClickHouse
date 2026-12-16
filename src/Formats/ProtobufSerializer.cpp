@@ -1951,7 +1951,7 @@ namespace
         void readRow(size_t row_num) override
         {
             DateTime64 value = read_function();
-            auto & column_decimal = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_decimal = assert_cast<ColumnType &>(columnRef());
             if (row_num < column_decimal.size())
                 column_decimal.getElement(row_num) = value;
             else
@@ -1960,7 +1960,7 @@ namespace
 
         void insertDefaults(size_t row_num) override
         {
-            auto & column_decimal = assert_cast<ColumnType &>(column->assumeMutableRef());
+            auto & column_decimal = assert_cast<ColumnType &>(columnRef());
             if (row_num < column_decimal.size())
                 return;
             column_decimal.insertValue(getDefaultDateTime64());
