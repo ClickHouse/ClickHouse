@@ -452,6 +452,8 @@ Int64 makeEndOffset(UInt64 block_number, UInt64 end_offset)
 {
     if (end_offset == 0)
         return makeOffset(block_number, 0);
+    /// The rows of a larger block inserted with SQL, after the first `MAX_BLOCK_OFFSET + 1`, have no offsets and are not a part of the topic.
+    end_offset = std::min(end_offset, MAX_BLOCK_OFFSET + 1);
     return makeOffset(block_number, end_offset - 1) + 1;
 }
 
@@ -765,8 +767,13 @@ bool readPartitions(
             if (it == reads_by_partition_id.end() || it->second->full)
                 continue;
 
+            /// A block inserted with SQL can have more rows than a Kafka offset can address: the rest of them are not a part of the topic.
+            const UInt64 block_offset = block_offsets.getUInt(row);
+            if (block_offset > MAX_BLOCK_OFFSET)
+                continue;
+
             PendingRead & read = *it->second;
-            Int64 offset = makeOffset(block_numbers.getUInt(row), block_offsets.getUInt(row));
+            Int64 offset = makeOffset(block_numbers.getUInt(row), block_offset);
             if (offset < read.start_offset || offset >= read.high_watermark || (!read.records.empty() && offset <= read.records.back().offset))
                 continue;
 
@@ -972,8 +979,8 @@ void produce(
         std::vector<size_t> row_records;
 
         /// The rows of a batch are inserted as one block (or several blocks, one per partition of the table), and the offset
-        /// of a record encodes its position in the block in `BLOCK_OFFSET_BITS` bits. A larger block would be committed but
-        /// could not be read back, so it is rejected before the insert.
+        /// of a record encodes its position in the block in `BLOCK_OFFSET_BITS` bits. The rows of a larger block after the first
+        /// `MAX_BLOCK_OFFSET + 1` would be committed but never delivered, so it is rejected before the insert.
         auto check_rows = [&](size_t rows)
         {
             if (rows > MAX_BLOCK_OFFSET + 1)
@@ -1182,8 +1189,9 @@ OffsetForTimestamp getOffsetForTimestamp(const Topic & topic, Int32 partition, I
 
     runSelect(
         fmt::format(
-            "SELECT _block_number, _block_offset, {} FROM {} WHERE _partition_id = {} AND _block_number <= {}{} ORDER BY {} LIMIT 1",
-            timestamp_expression, tableName(topic), quoteString(topic.partitionId(partition)), state.safe_block_number, condition, order),
+            "SELECT _block_number, _block_offset, {} FROM {} WHERE _partition_id = {} AND _block_number <= {} AND _block_offset <= {}{} ORDER BY {} LIMIT 1",
+            timestamp_expression, tableName(topic), quoteString(topic.partitionId(partition)), state.safe_block_number, MAX_BLOCK_OFFSET,
+            condition, order),
         make_context(),
         [&](const Block & block)
         {

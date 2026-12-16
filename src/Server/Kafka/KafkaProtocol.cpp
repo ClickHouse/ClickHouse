@@ -194,6 +194,13 @@ Int32 Reader::arrayLength()
     /// Every element takes at least one byte, which protects from huge allocations.
     if (size > static_cast<Int64>(remaining()))
         throwMalformed("array length exceeds the size of the message");
+
+    if (size > 0)
+    {
+        array_elements += size;
+        if (array_elements > MAX_ARRAY_ELEMENTS)
+            throwMalformed("the total number of array elements exceeds the limit");
+    }
     return static_cast<Int32>(size);
 }
 

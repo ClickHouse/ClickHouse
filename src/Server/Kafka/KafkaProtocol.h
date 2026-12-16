@@ -94,7 +94,6 @@ public:
     Int64 int64();
     UInt32 uint32();
     bool boolean() { return int8() != 0; }
-    void uuid() { skip(16); }
 
     UInt64 unsignedVarInt();
     Int64 varLong();
@@ -108,7 +107,11 @@ public:
     std::optional<std::string_view> nullableBytesView();
 
     /// The length of an array, -1 for a null array.
+    /// The total number of elements of all arrays of a message is limited by `MAX_ARRAY_ELEMENTS`:
+    /// the handlers materialize every element as an object, which takes much more memory than its cheapest encoding.
     Int32 arrayLength();
+
+    static constexpr size_t MAX_ARRAY_ELEMENTS = 1'000'000;
 
     /// The tagged fields at the end of a structure, ignored.
     void taggedFields();
@@ -126,6 +129,8 @@ private:
     const char * pos;
     const char * end;
     bool flexible;
+    /// The sum of the lengths of the arrays read so far.
+    size_t array_elements = 0;
 };
 
 /// Writes the fields of a response.
@@ -143,7 +148,6 @@ public:
     void int64(Int64 x);
     void uint32(UInt32 x);
     void boolean(bool x) { int8(x ? 1 : 0); }
-    void uuid() { out.append(16, '\0'); }
     void errorCode(ErrorCode code) { int16(static_cast<Int16>(code)); }
 
     void unsignedVarInt(UInt64 x);

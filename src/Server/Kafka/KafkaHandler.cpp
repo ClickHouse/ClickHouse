@@ -75,7 +75,7 @@ constexpr ApiVersionRange supported_apis[] =
     {ApiKey::Produce, 3, 9, 9},
     {ApiKey::Fetch, 4, 12, 12},
     {ApiKey::ListOffsets, 1, 6, 6},
-    {ApiKey::Metadata, 0, 12, 9},
+    {ApiKey::Metadata, 0, 9, 9},
     {ApiKey::OffsetCommit, 2, 8, 8},
     {ApiKey::OffsetFetch, 1, 7, 6},
     {ApiKey::FindCoordinator, 0, 3, 3},
@@ -549,23 +549,19 @@ void KafkaHandler::metadata(const RequestHeader & header, Reader & request, Writ
         requested_topics.emplace();
         for (Int32 i = 0; i < num_topics; ++i)
         {
-            if (version >= 10)
-                request.uuid();
-            auto name = version >= 10 ? request.nullableString() : request.string();
+            requested_topics->push_back(request.string());
             request.taggedFields();
-            /// Topics by ids are not supported.
-            if (name)
-                requested_topics->push_back(std::move(*name));
         }
     }
 
     bool allow_auto_topic_creation = true;
     if (version >= 4)
         allow_auto_topic_creation = request.boolean();
-    if (version >= 8 && version <= 10)
-        request.boolean();
     if (version >= 8)
-        request.boolean();
+    {
+        request.boolean(); /// include cluster authorized operations
+        request.boolean(); /// include topic authorized operations
+    }
     request.taggedFields();
 
     auto context = session->sessionContext();
@@ -630,8 +626,6 @@ void KafkaHandler::metadata(const RequestHeader & header, Reader & request, Writ
         const Topic & topic = *resolution.topic;
         response.errorCode(resolution.error);
         response.string(topic.name);
-        if (version >= 10)
-            response.uuid();
         if (version >= 1)
             response.boolean(false); /// is internal
 
