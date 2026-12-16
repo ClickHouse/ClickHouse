@@ -131,7 +131,7 @@ namespace
 
         [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
         {
-            return std::make_shared<DataTypeFloat64>();
+            return make_intrusive<DataTypeFloat64>();
         }
 
         /// A `LowCardinality` dictionary always holds the type's default value at index 0, even when no
@@ -151,7 +151,7 @@ namespace
                 std::string_view str{arguments[0].column->getDataAt(i)};
                 Int64 token_tail = 0;
                 Int64 token_front = 0;
-                Int64 last_pos = str.length() - 1;
+                Int64 last_pos = static_cast<Int64>(str.length()) - 1;
                 Float64 result = 0;
 
                 /// ignore '.' and ' ' at the end of string

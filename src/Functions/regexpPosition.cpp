@@ -51,7 +51,7 @@ public:
 
         FunctionArgumentDescriptors args{
             {"haystack", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), nullptr, "String"},
-            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"},
+            {"pattern", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"},
         };
 
         if (arguments.size() >= 3)
@@ -61,18 +61,18 @@ public:
         if (arguments.size() >= 5)
             args.emplace_back(FunctionArgumentDescriptor{"return_option", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "Integer"});
         if (arguments.size() >= 6)
-            args.emplace_back(FunctionArgumentDescriptor{"flags", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), isColumnConst, "const String"});
+            args.emplace_back(FunctionArgumentDescriptor{"flags", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isString), &isConstArgumentColumn, "const String"});
         if (arguments.size() >= 7)
             args.emplace_back(FunctionArgumentDescriptor{"subexpression", static_cast<FunctionArgumentDescriptor::TypeValidator>(&isInteger), nullptr, "Integer"});
 
         validateFunctionArguments(*this, arguments, args);
 
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
@@ -155,7 +155,7 @@ public:
             if (col_haystack_vector)
             {
                 const auto & offsets = col_haystack_vector->getOffsets();
-                const size_t row_data_offset = i == 0 ? 0 : offsets[i - 1];
+                const size_t row_data_offset = i == 0 ? 0 : offsets[static_cast<ssize_t>(i) - 1];
                 row_size = offsets[i] - row_data_offset;
                 row_data = reinterpret_cast<const char *>(&col_haystack_vector->getChars()[row_data_offset]);
             }
