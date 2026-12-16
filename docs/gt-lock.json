@@ -7,42 +7,42 @@
       "versionId": "0e64a9feddb5aa92bdf847c8eaf3703bc43675980a6337b00f4a92a89b08e09f",
       "translations": {
         "fr": {
-          "updatedAt": "2026-12-16T01:29:18.574Z",
+          "updatedAt": "2026-12-16T01:49:41.052Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "zh": {
-          "updatedAt": "2026-12-16T01:29:18.356Z",
+          "updatedAt": "2026-12-16T01:49:40.911Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "pt-BR": {
-          "updatedAt": "2026-12-16T01:29:18.134Z",
+          "updatedAt": "2026-12-16T01:49:40.770Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "es": {
-          "updatedAt": "2026-12-16T01:29:17.758Z",
+          "updatedAt": "2026-12-16T01:49:40.518Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ru": {
-          "updatedAt": "2026-12-16T01:29:18.247Z",
+          "updatedAt": "2026-12-16T01:49:40.840Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ar": {
-          "updatedAt": "2026-12-16T01:29:18.465Z",
+          "updatedAt": "2026-12-16T01:49:40.981Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ja": {
-          "updatedAt": "2026-12-16T01:29:17.903Z",
+          "updatedAt": "2026-12-16T01:49:40.622Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         },
         "ko": {
-          "updatedAt": "2026-12-16T01:29:18.019Z",
+          "updatedAt": "2026-12-16T01:49:40.697Z",
           "fileName": "docs.json",
           "postProcessHash": "e428664c1e05725c88b8d21492c9fd4277e69185d33e0d5f30a9b8ee112c58a2"
         }
@@ -89958,47 +89958,47 @@
     },
     {
       "fileId": "9ba502de744bf39b23783f5f7e988b932a3f7f5236d13b207bb1aa5934fc5960",
-      "versionId": "fb112da6b478e3fb9b9a6e65004c319aa742bc246af9a167823505bb8c6e6f93",
+      "versionId": "08ac7ed1b3f4e6ef2b556466867f051732ffebc1b4018be22ec7bb780434edbb",
       "translations": {
-        "es": {
-          "updatedAt": "2026-11-17T19:23:09.919Z",
-          "fileName": "es/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "145adbb470e02ab61051ec683e75abd7d06b9777c855c9e535c158b58f0d67f2"
-        },
-        "ja": {
-          "updatedAt": "2026-11-17T19:23:09.919Z",
-          "fileName": "ja/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "494d6c3ddb10db1ccfd2a4890d62df430ea2678cc8f86eb0c2df731c574db2ef"
-        },
-        "ko": {
-          "updatedAt": "2026-11-17T19:23:09.919Z",
-          "fileName": "ko/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "83f7403c0179853f2724f2f8e44d4eeed56fe48598ec9aeab0b313029ddb1f96"
-        },
-        "pt-BR": {
-          "updatedAt": "2026-11-17T19:23:09.919Z",
-          "fileName": "pt-BR/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "d6282a78c932a21cc0f3592ff25c95e73847e462dcfb5d3c52dea75828de38fc"
-        },
         "ru": {
-          "updatedAt": "2026-11-17T19:23:09.919Z",
+          "updatedAt": "2026-12-16T01:49:44.941Z",
           "fileName": "ru/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "989e0cfc91960927dafd7c5644c3a19048ba1d30289c20330335592f7b651d56"
-        },
-        "zh": {
-          "updatedAt": "2026-11-17T19:23:09.920Z",
-          "fileName": "zh/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "e90de0dcac07e81b6c1cf49576a3d8c9fc7afe6020e6a1b451d7d742038475c6"
+          "postProcessHash": "f429f6990dfa02406d5677b0fde6671e29f24683e44fe8d1a6e6a6c4a10df52b"
         },
         "ar": {
-          "updatedAt": "2026-11-17T19:23:09.920Z",
+          "updatedAt": "2026-12-16T01:49:44.942Z",
           "fileName": "ar/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "f16e13b6108d23ac0273ab06f4c2072a187b27ad11f327ff5b7125a2c5013ac7"
+          "postProcessHash": "8e759039a9d9e6f495a3f2b7c2c1dc0a35a05751993f8abb2152d83e8454982b"
+        },
+        "zh": {
+          "updatedAt": "2026-12-16T01:49:44.942Z",
+          "fileName": "zh/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
+          "postProcessHash": "38652736c9c2dd197668b97382f95b5870dfc1e464c4112ca448bb4179353c0b"
+        },
+        "pt-BR": {
+          "updatedAt": "2026-12-16T01:49:44.943Z",
+          "fileName": "pt-BR/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
+          "postProcessHash": "fa5e3617b444e476ed996e56c5cfa70066101158f3a61d5260c1013d3aceafde"
+        },
+        "ja": {
+          "updatedAt": "2026-12-16T01:49:44.943Z",
+          "fileName": "ja/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
+          "postProcessHash": "d30ad04aba587e5395ef307f4522017a38f81539e8540eebad73b8875e562a03"
+        },
+        "ko": {
+          "updatedAt": "2026-12-16T01:49:44.943Z",
+          "fileName": "ko/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
+          "postProcessHash": "6fc8e4025ad9c63c0a2ab5e61c84bde54657a879982ee590b50db62d15acf40b"
+        },
+        "es": {
+          "updatedAt": "2026-12-16T01:49:44.944Z",
+          "fileName": "es/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
+          "postProcessHash": "eff98a09989c8933728df40c2c18efa58883b2c879e8965ba1b609ece4ac58c8"
         },
         "fr": {
-          "updatedAt": "2026-11-17T19:23:09.920Z",
+          "updatedAt": "2026-12-16T01:49:44.944Z",
           "fileName": "fr/resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx",
-          "postProcessHash": "4cde1511d545a97fc23d59d93f4909887f40dd9479f237e8261f94e4fd484cd2"
+          "postProcessHash": "f7de59b82058b94bd3d7668a584c8ac4708739185a782ce5f026243fc0daa03e"
         }
       },
       "fileName": "resources/support-center/knowledge-base/data-import-export/importing-and-working-with-json-array-objects.mdx"
