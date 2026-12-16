@@ -7,6 +7,7 @@
 #include <Analyzer/FunctionNode.h>
 #include <Analyzer/Utils.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <Functions/FunctionFactory.h>
 
 namespace DB
@@ -36,7 +37,7 @@ public:
         };
 
         auto * function_node = node->as<FunctionNode>();
-        if (!function_node || !function_node->isAggregateFunction() || Poco::toLower(function_node->getFunctionName()) != "sum")
+        if (!function_node || !function_node->isAggregationCall() || Poco::toLower(function_node->getFunctionName()) != "sum")
             return;
 
         const auto & function_nodes = function_node->getArguments().getNodes();
@@ -72,22 +73,45 @@ public:
         if (!column_node)
             return;
 
+        /// For Nullable, `sum` and `count` skip the same NULL rows as `sum(a + c)`, and if all rows are NULL,
+        /// `sum(a)` is NULL, the same as `sum(a + c)`.
         const auto column_type = column_node->getColumnType();
-        if (!column_type || !isNumber(column_type))
+        if (!column_type || !isNumber(removeNullable(column_type)))
             return;
 
         /// `Decimal` addition computes in the native width of the decimal with an overflow check on every row:
         /// `sum(a + 4294967296)` over a `Decimal32` column adds `0` per row, and `sum(a + 1200000000)` throws
         /// `DECIMAL_OVERFLOW` for a row `999999999`. `sum(a) + 1200000000 * count(a)` does neither.
-        if (isDecimal(column_type) || isDecimal(literal_type))
+        if (isDecimal(removeNullable(column_type)) || isDecimal(literal_type))
             return;
 
+        /// `sum` adds integers modulo 2^N for the width N of its result, and floats in `Float64`.
+        const auto sum_type = removeNullable(function_node->getResultType());
+        auto adds_like_sum = [&](const DataTypePtr & type)
+        {
+            const auto type_without_nullable = removeNullable(type);
+            return isFloat(type_without_nullable) == isFloat(sum_type)
+                && type_without_nullable->getSizeOfValueInMemory() == sum_type->getSizeOfValueInMemory();
+        };
+
+        /// `BFloat16` arithmetic rounds every row to `Float32`.
+        if (const auto row_type = removeNullable(func_plus_minus_node->getResultType()); isFloat(row_type) && !adds_like_sum(row_type))
+            return;
+
+        auto argument = func_plus_minus_nodes[column_id];
         const auto lhs = std::make_shared<FunctionNode>("sum");
-        lhs->getArguments().getNodes().push_back(func_plus_minus_nodes[column_id]);
+        lhs->getArguments().getNodes().push_back(argument);
         resolveAggregateFunctionNodeByName(*lhs, lhs->getFunctionName());
 
+        if (!adds_like_sum(lhs->getResultType()))
+        {
+            argument = createCastFunction(argument, column_type->isNullable() ? makeNullable(sum_type) : sum_type, getContext());
+            lhs->getArguments().getNodes()[0] = argument;
+            resolveAggregateFunctionNodeByName(*lhs, lhs->getFunctionName());
+        }
+
         const auto rhs_count = std::make_shared<FunctionNode>("count");
-        rhs_count->getArguments().getNodes().push_back(func_plus_minus_nodes[column_id]);
+        rhs_count->getArguments().getNodes().push_back(argument);
         resolveAggregateFunctionNodeByName(*rhs_count, rhs_count->getFunctionName());
 
         const auto rhs = std::make_shared<FunctionNode>("multiply");
@@ -95,6 +119,13 @@ public:
         rhs->getArguments().getNodes().push_back(func_plus_minus_nodes[literal_id]);
         rhs->getArguments().getNodes().push_back(rhs_count);
         resolveOrdinaryFunctionNodeByName(*rhs, rhs->getFunctionName(), getContext());
+
+        /// An integer `c * count(a)` is computed in 64 bits, which overflows for `a Float64` or `a Int128`.
+        if (!adds_like_sum(rhs->getResultType()))
+        {
+            rhs->getArguments().getNodes()[0] = foldConstantCast(createCastFunction(func_plus_minus_nodes[literal_id], sum_type, getContext()));
+            resolveOrdinaryFunctionNodeByName(*rhs, rhs->getFunctionName(), getContext());
+        }
 
         auto new_node = std::make_shared<FunctionNode>(Poco::toLower(func_plus_minus_node->getFunctionName()));
         if (column_id == 0)

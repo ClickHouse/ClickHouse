@@ -17,6 +17,7 @@
 #include <Interpreters/parseColumnsListForTableFunction.h>
 
 #include <Interpreters/convertColumnToType.h>
+#include <Formats/FormatFactory.h>
 #include <Core/ConstantValue.h>
 #include <Interpreters/evaluateConstantExpression.h>
 #include <Interpreters/Context.h>
@@ -39,6 +40,10 @@ namespace
 
 void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const Block & sample_block, size_t start, ContextPtr context)
 {
+    /// The query's format settings, so that a constant outside the window of a `DateTime64` / `Time64` column
+    /// follows `date_time_overflow_behavior` exactly as the same constant does in `INSERT ... VALUES`.
+    const FormatSettings format_settings = getFormatSettings(context);
+
     if (res_columns.size() == 1) /// Parsing arguments as single values
     {
         for (size_t i = start; i < args.size(); ++i)
@@ -48,7 +53,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
             const auto & value_type = value.getType();
 
             ColumnPtr converted = convertColumnToTypeOrThrow(
-                *value_column, value_type, sample_block.getByPosition(0).type, {}, /*convert_inexact_floats=*/true);
+                *value_column, value_type, sample_block.getByPosition(0).type, format_settings, /*convert_inexact_floats=*/true);
             res_columns[0]->insertRangeFrom(*converted, 0, 1);
         }
     }
@@ -76,7 +81,7 @@ void parseAndInsertValues(MutableColumns & res_columns, const ASTs & args, const
             for (size_t j = 0; j < value_types_tuple.size(); ++j)
             {
                 ColumnPtr converted = convertColumnToTypeOrThrow(
-                    value_tuple.getColumn(j), value_types_tuple[j], sample_block.getByPosition(j).type, {}, /*convert_inexact_floats=*/true);
+                    value_tuple.getColumn(j), value_types_tuple[j], sample_block.getByPosition(j).type, format_settings, /*convert_inexact_floats=*/true);
                 res_columns[j]->insertRangeFrom(*converted, 0, 1);
             }
         }
@@ -90,6 +95,17 @@ DataTypes getTypesFromArgument(const ASTPtr & arg, ContextPtr context)
         return type_tuple->getElements();
 
     return {value_type};
+}
+
+Block evaluateRows(const ColumnsDescription & structure, const ASTs & args, size_t start, ContextPtr context)
+{
+    Block sample_block;
+    for (const auto & name_type : structure.getOrdinary())
+        sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
+
+    MutableColumns res_columns = sample_block.cloneEmptyColumns();
+    parseAndInsertValues(res_columns, args, sample_block, start, context);
+    return sample_block.cloneWithColumns(std::move(res_columns));
 }
 
 /* values(structure, values...) - creates a temporary storage filling columns with values
@@ -119,7 +135,7 @@ private:
     void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
 
     ColumnsDescription structure;
-    bool has_structure_in_arguments = false;
+    Block data;
 };
 
 template <bool interpret_first_argument_as_structure>
@@ -135,23 +151,26 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     if (args.empty())
         throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Table function '{}' requires at least 1 argument", getName());
 
+    /// A stored definition was validated on creation, do not apply the settings of the attaching query to it: neither to the types
+    /// in its structure nor to the expressions in it (the defaults of the structure, the values that the types are inferred from).
+    ContextPtr types_context = arguments_from_stored_definition ? createContextForStoredDefinition(context) : context;
+
     if constexpr (interpret_first_argument_as_structure)
     {
         const auto & literal = args[0]->as<const ASTLiteral>();
         String value;
         String error;
-        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, context, error))
+        if (args.size() > 1 && literal && literal->value.tryGet(value) && tryParseColumnsListFromString(value, structure, types_context, error))
         {
-            has_structure_in_arguments = true;
+            data = evaluateRows(structure, args, 1, types_context);
             return;
         }
     }
 
-    has_structure_in_arguments = false;
-    DataTypes data_types = getTypesFromArgument(args[0], context);
+    DataTypes data_types = getTypesFromArgument(args[0], types_context);
     for (size_t i = 1; i < args.size(); ++i)
     {
-        auto arg_types = getTypesFromArgument(args[i], context);
+        auto arg_types = getTypesFromArgument(args[i], types_context);
         if (data_types.size() != arg_types.size())
             throw Exception(
                 ErrorCodes::CANNOT_EXTRACT_TABLE_STRUCTURE,
@@ -165,6 +184,7 @@ void TableFunctionValues<interpret_first_argument_as_structure>::parseArguments(
     for (size_t i = 0; i != data_types.size(); ++i)
         names_and_types.emplace_back("c" + std::to_string(i + 1), data_types[i]);
     structure = ColumnsDescription(names_and_types);
+    data = evaluateRows(structure, args, 0, types_context);
 }
 
 template <bool interpret_first_argument_as_structure>
@@ -174,24 +194,9 @@ ColumnsDescription TableFunctionValues<interpret_first_argument_as_structure>::g
 }
 
 template <bool interpret_first_argument_as_structure>
-StoragePtr TableFunctionValues<interpret_first_argument_as_structure>::executeImpl(const ASTPtr & ast_function, ContextPtr context, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool is_insert_query) const
+StoragePtr TableFunctionValues<interpret_first_argument_as_structure>::executeImpl(const ASTPtr & /*ast_function*/, ContextPtr /*context*/, const std::string & table_name, ColumnsDescription /*cached_columns*/, bool /*is_insert_query*/) const
 {
-    auto columns = getActualTableStructure(context, is_insert_query);
-
-    Block sample_block;
-    for (const auto & name_type : columns.getOrdinary())
-        sample_block.insert({ name_type.type->createColumn(), name_type.type, name_type.name });
-
-    MutableColumns res_columns = sample_block.cloneEmptyColumns();
-
-    ASTs & args = ast_function->children.at(0)->children;
-
-    /// Parsing other arguments as values and inserting them into columns
-    parseAndInsertValues(res_columns, args, sample_block, has_structure_in_arguments ? 1 : 0, context);
-
-    Block res_block = sample_block.cloneWithColumns(std::move(res_columns));
-
-    auto res = std::make_shared<StorageValues>(StorageID(getDatabaseName(), table_name), columns, res_block);
+    auto res = std::make_shared<StorageValues>(StorageID(getDatabaseName(), table_name), structure, data);
     res->startup();
     return res;
 }

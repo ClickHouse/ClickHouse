@@ -137,7 +137,8 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
                 round(progress * 100, 2) AS progress,
                 is_mutation,
                 formatReadableSize(total_size_bytes_compressed) AS size_compressed,
-                formatReadableSize(memory_usage) AS memory_usage
+                formatReadableSize(memory_usage) AS memory_usage,
+                state
             FROM system.merges
             )";
 
@@ -167,7 +168,8 @@ String InterpreterShowTablesQuery::getRewrittenQuery()
 
     WriteBufferFromOwnString rewritten_query;
 
-    if (query.full)
+    /// `system.dictionaries` has no `engine` column.
+    if (query.full && !query.dictionaries)
     {
         rewritten_query << "SELECT name, engine FROM system.";
     }
@@ -218,7 +220,7 @@ BlockIO InterpreterShowTablesQuery::execute()
     {
         getContext()->checkAccess(AccessType::SHOW_FILESYSTEM_CACHES);
 
-        Block sample_block{ColumnWithTypeAndName(std::make_shared<DataTypeString>(), "Caches")};
+        Block sample_block{ColumnWithTypeAndName(make_intrusive<DataTypeString>(), "Caches")};
         MutableColumns res_columns = sample_block.cloneEmptyColumns();
         auto caches = FileCacheFactory::instance().getAll();
         for (const auto & [name, _] : caches)
