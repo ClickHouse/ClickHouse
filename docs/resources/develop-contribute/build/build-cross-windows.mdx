@@ -72,6 +72,10 @@ cd ClickHouse
 cmake -S . -B build-windows -G Ninja \
     -DCMAKE_TOOLCHAIN_FILE=$PWD/cmake/windows/toolchain-x86_64.cmake \
     -DENABLE_LIBRARIES=OFF \
+    -DENABLE_PARQUET=ON \
+    -DENABLE_AVRO=ON \
+    -DENABLE_BROTLI=ON \
+    -DENABLE_BZIP2=ON \
     -DENABLE_TESTS=OFF \
     -DENABLE_UTILS=OFF \
     -DENABLE_CLICKHOUSE_ALL=OFF
@@ -81,6 +85,9 @@ ninja -C build-windows clickhouse
 `ENABLE_LIBRARIES=OFF` is what keeps the optional third-party libraries - HDFS, the
 cloud storage SDKs and so on - out of the build. None of them has been looked at for
 Windows, and the client and local modes do not need them.
+
+The options after it switch a few of these libraries back on: the ones that the file formats
+need, and that do build for Windows. See [File formats](#file-formats).
 
 The resulting binaries are in the PE format and cannot be run on Linux. To test them without
 a Windows machine, use Wine - but note that an `x86_64` PE binary needs an `x86_64` host, or
@@ -136,8 +143,8 @@ What builds for Windows today:
 
 - the C++ runtime: libc++, libc++abi, LLVM libunwind (driving SEH on `x86_64`) and the
   compiler-rt builtins;
-- 116 third-party libraries, among them OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
-  cctz, c-ares and Snappy;
+- more than 120 third-party libraries, among them OpenSSL, Boost, zlib-ng, zstd, LZ4, re2, Abseil,
+  cctz, c-ares, Snappy, Brotli, bzip2, FlatBuffers and Avro;
 - all of Poco - Foundation, Net, XML, JSON, Util and NetSSL;
 - every library under `src`, and `programs`, which link into a native PE `clickhouse.exe`.
 
@@ -161,6 +168,31 @@ Not built for Windows, and why:
 | `jemalloc` | Builds, but its `pages_map` cannot honour our `MADV_DONTNEED`-based purging. A client does not need a custom allocator. |
 | Keeper, the JIT, the DWARF parser, `libfiu`, `liburing`, `numactl`, Rust | Server-side, Linux-specific, or no Windows target in the CI image. See `cmake/target.cmake`. |
 | `Poco::Net::NetworkInterface`, `MulticastSocket` | Upstream's Windows implementation needs members our Poco fork removed along with the rest of its Windows support. Nothing in ClickHouse uses either. |
+
+### File formats {#file-formats}
+
+The formats that ClickHouse implements without third-party code - `CSV`, `JSONEachRow`,
+`Native`, `ORC` and the rest - are always built. The ones below need a library or generated
+code, which `ENABLE_LIBRARIES=OFF` leaves out, so the build switches them on by name:
+
+| Option | What it adds |
+|---|---|
+| `ENABLE_PARQUET` | `Parquet`, `ParquetMetadata`, `Arrow` and `ArrowStream`. The readers and writers are in ClickHouse; the option adds the structures generated from `parquet.thrift`, the FlatBuffers bindings of the Arrow IPC metadata, and `flatc`, which generates them and is built for the host by the nested native build. |
+| `ENABLE_AVRO` | `Avro` and `AvroConfluent`, on the C++ library of Avro. |
+| `ENABLE_BROTLI`, `ENABLE_BZIP2` | The Brotli compression of Parquet and the `bzip2` codec of Avro, as well as these two compression methods for files. |
+
+CI writes a file in each of these formats, with every compression method of Parquet and every
+codec of Avro, and reads it back, and reads files that other implementations wrote (see
+[CI](#ci)).
+
+The sources under `src` that depend on these formats are compiled with them, among them the
+table engines and the catalogs of the data lakes, such as Iceberg and Paimon. This code
+compiles and links for Windows, and none of it has been run there.
+
+An object key, a URL and a path in Keeper are not paths of the file system, even when the code
+assembles them with `std::filesystem::path`: on Windows `operator/` appends a backslash. Such
+a path has to be read back with `pathToGenericString` (see `base/base/pathToString.h`), or,
+for Keeper, built with `zkutil::joinZooKeeperPath`.
 
 ## Remaining work {#remaining-work}
 
@@ -323,6 +355,12 @@ not ASCII, restores both, and then looks for the backups on the host under their
 The last part is the point: a name that enters `std::filesystem::path` through the active code
 page instead of `pathFromString` is still restored correctly, because both directions are
 mangled the same way, but the backup lands in a directory with a different name.
+
+The step checks the [file formats](#file-formats) that need third-party code as well.
+`clickhouse.exe local` writes the same rows in `Parquet`, `ORC`, `Arrow`, `ArrowStream` and `Avro`,
+then with every compression method of Parquet and every codec of Avro, reads each file back
+and compares a checksum of the rows. It also reads files of the functional tests that
+other implementations of Parquet and Avro wrote.
 
 The C runtime's `main` decodes the command line through the active code page, so `main` in
 `programs/main.cpp` rebuilds `argv` from `GetCommandLineW` as UTF-8 before anything reads it.
