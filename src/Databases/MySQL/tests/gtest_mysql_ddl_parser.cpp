@@ -477,6 +477,15 @@ TEST(MySQLDDLParser, CreateTable)
         const auto schema = create("CREATE TABLE t (s SET('a', 'b', 'a') PRIMARY KEY, v INT)");
         EXPECT_FALSE(schema.getReasonKeyCannotIdentifyRows(schema.key_columns).empty());
     }
+    /// A comma in a member of a `SET`: the set of `a,b` and the set of `a` and `b` are the same string.
+    {
+        const auto schema = create("CREATE TABLE t (id INT NOT NULL UNIQUE, s SET('a,b', 'a', 'b') PRIMARY KEY)");
+        EXPECT_EQ(schema.key_name, "id");
+    }
+    {
+        const auto schema = create("CREATE TABLE t (s SET('a,b', 'a', 'b') PRIMARY KEY, v INT)");
+        EXPECT_FALSE(schema.getReasonKeyCannotIdentifyRows(schema.key_columns).empty());
+    }
     /// If no key can, it is the first one, and the reason is told about it.
     {
         const auto schema = create("CREATE TABLE t (id INT, e ENUM('', 'x') NOT NULL, UNIQUE KEY bad (e), UNIQUE KEY nullable_key (id))");

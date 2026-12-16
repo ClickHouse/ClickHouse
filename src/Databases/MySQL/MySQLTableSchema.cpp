@@ -153,6 +153,17 @@ String TableSchema::getReasonKeyCannotIdentifyRows(const Strings & columns_of_ke
                     "the column {} of the key of the table has the type {} with the value {} twice among its values: "
                     "different values of such a column are the same string, so the rows cannot be told apart",
                     column->name, column->type.toString(), values[i]);
+
+        /// A value of a `SET` is the list of its members joined with commas. With a comma in a member, two different
+        /// sets can be the same string: the set of the member `a,b` and the set of the members `a` and `b`. MySQL itself
+        /// does not accept such a member, but the check is cheap and does not depend on it.
+        if (column->type.kind == ColumnDataType::Kind::Set)
+            for (const auto & value : values)
+                if (value.contains(','))
+                    return fmt::format(
+                        "the column {} of the key of the table has the type {} with the value {} which has a comma: "
+                        "different values of such a column are the same string, so the rows cannot be told apart",
+                        column->name, column->type.toString(), value);
     }
 
     return {};
