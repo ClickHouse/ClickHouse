@@ -618,12 +618,12 @@ void readGeometryHexWKB(std::string_view text, Geometry & geometry, Int32 * srid
             ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from hexadecimal WKB: the number of digits ({}) is odd", text.size());
 
     /// All digits are checked, also the ones after the geometry, as PostGIS does. The bytes are then decoded while
-    /// they are read, without a buffer.
-    for (size_t i = 0; i < text.size(); ++i)
-        if (hexDigit(text[i]) < 0)
-            throw Exception(
-                ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from hexadecimal WKB: not a hexadecimal digit at position {}", i);
-    checkInterruptAfterPass(text.size());
+    /// they are read, without a buffer. The text can be gigabytes, so it is checked in blocks, with a look at the query
+    /// between them.
+    const size_t invalid = findIndexWithInterrupt(0, text.size(), [&](size_t i) { return hexDigit(text[i]) < 0; });
+    if (invalid != text.size())
+        throw Exception(
+            ErrorCodes::INCORRECT_DATA, "Cannot read a geometry from hexadecimal WKB: not a hexadecimal digit at position {}", invalid);
 
     geometry.clear(GeometryType::Point);
     WKBReader<HexInput>(HexInput(text), geometry).read(srid);

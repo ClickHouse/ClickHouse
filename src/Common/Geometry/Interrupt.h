@@ -136,6 +136,24 @@ ALWAYS_INLINE void scanTokenWithInterrupt(const char *& pos, const char * const 
     }
 }
 
+/// The position of the first character of `text` from `pos` for which `predicate` is false, or the size of `text`.
+/// For a run of characters of a token that has been found before and is gone through again: the digits of a number
+/// that is parsed after a reader of a text has found where it ends, which can be all of a text of gigabytes.
+/// The characters are gone through as `scanTokenWithInterrupt` goes through them.
+template <typename Predicate>
+ALWAYS_INLINE size_t skipWithInterrupt(std::string_view text, size_t pos, Predicate && predicate)
+{
+    const char * p = text.data() + pos;
+    scanTokenWithInterrupt(p, text.data() + text.size(), [&]
+    {
+        if (!predicate(*p))
+            return false;
+        ++p;
+        return true;
+    });
+    return static_cast<size_t>(p - text.data());
+}
+
 /// The first occurrence of `pattern` (that is not empty) in `text`, or `npos`, as `text.find(pattern)`:
 /// the end of a comment or of a section of character data, which can be gigabytes. The text is searched
 /// in blocks of a megabyte, with a look at the query between them.

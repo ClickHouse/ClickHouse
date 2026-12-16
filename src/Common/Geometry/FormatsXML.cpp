@@ -84,18 +84,17 @@ bool samePoint(const Point & left, const Point & right)
 /// A number that is too large is the infinity.
 bool parseNumberOfGML(std::string_view text, bool can_start_with_whitespace, Float64 & value)
 {
+    /// The runs of digits and of whitespace can be all of a text of gigabytes: see `skipWithInterrupt`.
     size_t pos = 0;
     if (can_start_with_whitespace)
-        while (pos < text.size() && isSpace(text[pos]))
-            ++pos;
+        pos = skipWithInterrupt(text, pos, isSpace);
     const size_t number_begin = pos;
 
     if (pos < text.size() && (text[pos] == '-' || text[pos] == '+'))
         ++pos;
 
     const size_t integer_begin = pos;
-    while (pos < text.size() && isDigit(text[pos]))
-        ++pos;
+    pos = skipWithInterrupt(text, pos, isDigit);
     if (pos == integer_begin)
         return false;
 
@@ -104,8 +103,7 @@ bool parseNumberOfGML(std::string_view text, bool can_start_with_whitespace, Flo
     {
         ++pos;
         const size_t fraction_begin = pos;
-        while (pos < text.size() && isDigit(text[pos]))
-            ++pos;
+        pos = skipWithInterrupt(text, pos, isDigit);
         can_have_exponent = pos != fraction_begin;
     }
 
@@ -115,15 +113,13 @@ bool parseNumberOfGML(std::string_view text, bool can_start_with_whitespace, Flo
         if (pos < text.size() && (text[pos] == '-' || text[pos] == '+'))
             ++pos;
         const size_t exponent_begin = pos;
-        while (pos < text.size() && isDigit(text[pos]))
-            ++pos;
+        pos = skipWithInterrupt(text, pos, isDigit);
         if (pos == exponent_begin)
             return false;
     }
 
     const size_t number_end = pos;
-    while (pos < text.size() && isSpace(text[pos]))
-        ++pos;
+    pos = skipWithInterrupt(text, pos, isSpace);
     if (pos != text.size())
         return false;
 
@@ -137,26 +133,15 @@ bool hasNonZeroDigit(std::string_view text)
     if (!text.empty() && (text[0] == '-' || text[0] == '+'))
         text.remove_prefix(1);
 
+    /// The digits can be all of a text of gigabytes: see `skipWithInterrupt`.
     if (text.size() > 2 && text[0] == '0' && (text[1] == 'x' || text[1] == 'X'))
     {
-        for (const char c : text.substr(2))
-        {
-            if (c == 'p' || c == 'P')
-                break;
-            if (c != '0' && c != '.')
-                return true;
-        }
-        return false;
+        const size_t end = skipWithInterrupt(text, 2, [](char c) { return c == '0' || c == '.'; });
+        return end != text.size() && text[end] != 'p' && text[end] != 'P';
     }
 
-    for (const char c : text)
-    {
-        if (c == 'e' || c == 'E')
-            break;
-        if (c >= '1' && c <= '9')
-            return true;
-    }
-    return false;
+    const size_t end = skipWithInterrupt(text, 0, [](char c) { return !(c >= '1' && c <= '9') && c != 'e' && c != 'E'; });
+    return end != text.size() && text[end] != 'e' && text[end] != 'E';
 }
 
 /// A number of KML as a whole: what the function `strtod` of C reads, unless it reports that the number is out of
@@ -1093,12 +1078,14 @@ private:
     {
         text.clear();
         xml.readText(text);
-        text_begin = 0;
+        /// The whitespace can be gigabytes: the loops look at the query as they go.
+        text_begin = skipWithInterrupt(text, 0, isSpace);
         text_end = text.size();
-        while (text_begin < text_end && isSpace(text[text_begin]))
-            ++text_begin;
         while (text_end > text_begin && isSpace(text[text_end - 1]))
+        {
+            checkInterruptAtStep(text_end);
             --text_end;
+        }
     }
 
     /// The rings of a polygon were added in the order of the document. Leaves the exterior ring, the last one if
@@ -1201,9 +1188,9 @@ private:
         text.clear();
         xml.readText(text);
 
-        size_t i = 0;
-        while (i < text.size() && isSpace(text[i]))
-            ++i;
+        /// The text can be gigabytes, and it is gone through here again after `readText`: the loops look at the query
+        /// as they go, as the ones of the reader do.
+        size_t i = skipWithInterrupt(text, 0, isSpace);
 
         Float64 values[3] = {0, 0, 0};
         size_t count = 0;
@@ -1211,6 +1198,7 @@ private:
         bool has_digit = false;
         for (; i < text.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const char c = text[i];
             has_digit = has_digit || isDigit(c);
 
@@ -1281,8 +1269,10 @@ private:
         size_t count = 0;
         size_t number_begin = 0;
         bool has_digit = false;
+        /// See `readCoordinatesOfGML`.
         for (size_t i = 0; i < text.size(); ++i)
         {
+            checkInterruptAtStep(i);
             const char c = text[i];
             has_digit = has_digit || isDigit(c);
 
@@ -1734,9 +1724,13 @@ private:
             count = 0;
         };
 
+        /// The text can be gigabytes, and it is gone through here again after it is read: the loops look at the query
+        /// as they go, as the ones of the reader do.
+        const std::string_view coordinates(text.data(), text_end);
         size_t i = text_begin;
         while (i < text_end)
         {
+            checkInterruptAtStep(i);
             const char c = text[i];
             if (isSpace(c))
             {
@@ -1753,8 +1747,7 @@ private:
                 xml.fail("cannot parse a number");
 
             const size_t number_begin = i;
-            while (i < text_end && text[i] != ',' && !isSpace(text[i]))
-                ++i;
+            i = skipWithInterrupt(coordinates, i, [](char x) { return x != ',' && !isSpace(x); });
             Float64 value = 0;
             if (!parseNumberOfKML(std::string_view(text.data() + number_begin, i - number_begin), value))
                 xml.fail("cannot parse a number");

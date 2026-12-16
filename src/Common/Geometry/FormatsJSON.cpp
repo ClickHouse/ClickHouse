@@ -361,17 +361,22 @@ bool parseHexadecimalNumber(std::string_view text, Float64 & value)
     bool has_dropped_bits = false;
     Int64 exponent = 0;
 
-    size_t pos = 0;
-    for (; pos < text.size(); ++pos)
+    /// The digits can be all of a text of gigabytes: see `scanTokenWithInterrupt`.
+    const char * const begin = text.data();
+    const char * const end = begin + text.size();
+    const char * p = begin;
+    scanTokenWithInterrupt(p, end, [&]
     {
-        if (text[pos] == '.' && !has_point)
+        if (*p == '.' && !has_point)
         {
             has_point = true;
-            continue;
+            ++p;
+            return true;
         }
-        const int digit = hexadecimalValue(text[pos]);
+        const int digit = hexadecimalValue(*p);
         if (digit < 0)
-            break;
+            return false;
+        ++p;
         has_digits = true;
         if (significant_digits < max_significant_digits)
         {
@@ -387,7 +392,9 @@ bool parseHexadecimalNumber(std::string_view text, Float64 & value)
             if (!has_point)
                 exponent += 4;
         }
-    }
+        return true;
+    });
+    size_t pos = static_cast<size_t>(p - begin);
     if (!has_digits)
         return false;
 
@@ -403,8 +410,10 @@ bool parseHexadecimalNumber(std::string_view text, Float64 & value)
         if (pos == text.size() || !isDigit(text[pos]))
             return false;
         Int64 power = 0;
-        for (; pos < text.size() && isDigit(text[pos]); ++pos)
+        const size_t exponent_end = skipWithInterrupt(text, pos, isDigit);
+        for (; pos < exponent_end && power < max_exponent; ++pos)
             power = std::min<Int64>(power * 10 + (text[pos] - '0'), max_exponent);
+        pos = exponent_end;
         exponent += is_negative ? -power : power;
     }
     if (pos != text.size())
@@ -419,21 +428,23 @@ bool parseHexadecimalNumber(std::string_view text, Float64 & value)
 /// A decimal number as a whole: `1`, `1.`, `.5`, `1.5e-3`. It is the form that the function `strtod` of C reads.
 bool parseDecimalNumber(std::string_view text, Float64 & value)
 {
-    size_t pos = 0;
-    while (pos < text.size() && isDigit(text[pos]))
-        ++pos;
-    bool has_digits = pos != 0;
+    /// The digits can be all of a text of gigabytes: they are gone through in blocks, with a look at the query between them.
+    const auto skip_digits = [&](size_t from) { return skipWithInterrupt(text, from, isDigit); };
+
+    const size_t integer_end = skip_digits(0);
+    size_t pos = integer_end;
+    size_t fraction_begin = pos;
+    size_t fraction_end = pos;
     if (pos < text.size() && text[pos] == '.')
     {
-        ++pos;
-        const size_t fraction_begin = pos;
-        while (pos < text.size() && isDigit(text[pos]))
-            ++pos;
-        has_digits |= pos != fraction_begin;
+        fraction_begin = pos + 1;
+        fraction_end = skip_digits(fraction_begin);
+        pos = fraction_end;
     }
-    if (!has_digits)
+    if (integer_end == 0 && fraction_end == fraction_begin)
         return false;
 
+    const size_t exponent_begin = pos;
     if (pos < text.size() && (text[pos] == 'e' || text[pos] == 'E'))
     {
         ++pos;
@@ -441,15 +452,81 @@ bool parseDecimalNumber(std::string_view text, Float64 & value)
             ++pos;
         if (pos == text.size() || !isDigit(text[pos]))
             return false;
-        while (pos < text.size() && isDigit(text[pos]))
-            ++pos;
+        pos = skip_digits(pos);
     }
     if (pos != text.size())
         return false;
 
     /// The syntax is checked above, so only the range can be wrong: then the number is the infinity or zero.
-    const auto res = fast_float::from_chars(text.data(), text.data() + text.size(), value);
-    return res.ptr == text.data() + text.size() && (res.ec == std::errc() || res.ec == std::errc::result_out_of_range);
+    auto from_chars = [&](std::string_view number)
+    {
+        const auto res = fast_float::from_chars(number.data(), number.data() + number.size(), value);
+        return res.ptr == number.data() + number.size() && (res.ec == std::errc() || res.ec == std::errc::result_out_of_range);
+    };
+
+    /// A number of an ordinary length is parsed as it is. A long one would be parsed in one pass of the library
+    /// without a look at the query, so it is parsed from its significant digits. A `Float64` is rounded the right way
+    /// from the first 767 significant digits of a number and whether there are other digits than zeros after them:
+    /// the digits after the first `max_digits` are replaced by one digit 1 if they are not all zeros.
+    constexpr size_t max_digits = 800;
+    constexpr size_t long_number_size = 4 * max_digits;
+    if (text.size() <= long_number_size)
+        return from_chars(text);
+
+    const std::string_view integer = text.substr(0, integer_end);
+    const std::string_view fraction = text.substr(fraction_begin, fraction_end - fraction_begin);
+    const auto is_zero = [](char c) { return c == '0'; };
+
+    /// The digits of the number as one sequence of the integer and the fraction digits, without the zeros in front.
+    size_t first = skipWithInterrupt(integer, 0, is_zero);
+    const bool starts_in_fraction = first == integer.size();
+    if (starts_in_fraction)
+        first = integer.size() + skipWithInterrupt(fraction, 0, is_zero);
+    const size_t total = integer.size() + fraction.size();
+    if (first == total)
+    {
+        value = 0;
+        return true;
+    }
+
+    const size_t kept_end = std::min(total, first + max_digits);
+    String digits;
+    digits.reserve(max_digits + 32);
+    for (size_t i = first; i < kept_end; ++i)
+        digits += i < integer.size() ? integer[i] : fraction[i - integer.size()];
+
+    /// Whether a digit after the kept ones is not zero.
+    bool has_dropped_digits = false;
+    if (kept_end < integer.size())
+        has_dropped_digits = skipWithInterrupt(integer, kept_end, is_zero) != integer.size();
+    if (!has_dropped_digits)
+    {
+        const size_t fraction_from = std::max(kept_end, integer.size()) - integer.size();
+        has_dropped_digits = skipWithInterrupt(fraction, fraction_from, is_zero) != fraction.size();
+    }
+    if (has_dropped_digits)
+        digits += '1';
+
+    /// The power of ten of the last digit that is written, and the exponent of the text, which is clamped:
+    /// a power of ten that far from zero makes the number the infinity or zero anyway.
+    constexpr Int64 max_exponent = 1000000;
+    Int64 exponent = static_cast<Int64>(total) - static_cast<Int64>(kept_end) - static_cast<Int64>(fraction.size());
+    if (has_dropped_digits)
+        --exponent;
+    if (exponent_begin != text.size())
+    {
+        size_t i = exponent_begin + 1;
+        const bool is_negative = text[i] == '-';
+        if (text[i] == '-' || text[i] == '+')
+            ++i;
+        Int64 power = 0;
+        for (; i < text.size() && power < max_exponent; ++i)
+            power = std::min<Int64>(power * 10 + (text[i] - '0'), max_exponent);
+        exponent += is_negative ? -power : power;
+    }
+    digits += 'e';
+    digits += std::to_string(std::clamp<Int64>(exponent, -max_exponent, max_exponent));
+    return from_chars(digits);
 }
 
 /// A coordinate that is written as a string, as PostGIS reads it: it is what the function `strtod` of C reads from
@@ -457,12 +534,9 @@ bool parseDecimalNumber(std::string_view text, Float64 & value)
 /// A number that is too large is zero too.
 Float64 coordinateFromString(std::string_view text)
 {
-    text = text.substr(0, text.find('\0'));
-
-    size_t pos = 0;
-    while (pos < text.size() && (isWhitespace(text[pos]) || text[pos] == '\v' || text[pos] == '\f'))
-        ++pos;
-    text.remove_prefix(pos);
+    /// The string can be all of a text of gigabytes: it is gone through in blocks, with a look at the query between them.
+    text = text.substr(0, findInTextWithInterrupt(text, std::string_view("\0", 1)));
+    text.remove_prefix(skipWithInterrupt(text, 0, [](char c) { return isWhitespace(c) || c == '\v' || c == '\f'; }));
 
     Float64 value = 0;
     bool is_overflow = false;
@@ -1266,9 +1340,9 @@ private:
 
 bool parseNumberOfC(std::string_view text, Float64 & value, bool & is_overflow)
 {
-    /// The readers of GML and of KML read every coordinate here, when they have found where it ends.
+    /// The readers of GML and of KML read every coordinate here, when they have found where it ends. The characters
+    /// of a long number are counted by the loops below, which go through them in blocks.
     checkInterrupt();
-    checkInterruptAfterPass(text.size());
     is_overflow = false;
 
     bool is_negative = false;
@@ -1290,9 +1364,11 @@ bool parseNumberOfC(std::string_view text, Float64 & value, bool & is_overflow)
         {
             if (text.size() < 2 || text.front() != '(' || text.back() != ')')
                 return false;
-            for (const char c : text.substr(1, text.size() - 2))
-                if (!isDigit(c) && !(toLowerCase(c) >= 'a' && toLowerCase(c) <= 'z') && c != '_')
-                    return false;
+            const std::string_view payload = text.substr(1, text.size() - 2);
+            const auto is_payload_character
+                = [](char c) { return isDigit(c) || (toLowerCase(c) >= 'a' && toLowerCase(c) <= 'z') || c == '_'; };
+            if (skipWithInterrupt(payload, 0, is_payload_character) != payload.size())
+                return false;
         }
         value = std::numeric_limits<Float64>::quiet_NaN();
     }

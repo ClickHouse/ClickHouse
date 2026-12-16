@@ -639,10 +639,13 @@ void TopologyGraph::buildStars()
 
     for (size_t begin = 0; begin < count;)
     {
-        size_t end = begin + 1;
-        while (end < count && origin_keys[end].x == origin_keys[begin].x && origin_keys[end].y == origin_keys[begin].y)
-            ++end;
-        checkInterrupt(end - begin);
+        /// Hundreds of thousands of half-edges can start at one node: they are found in blocks, with a look at the query
+        /// between them.
+        const size_t end = findIndexWithInterrupt(begin + 1, count, [&](size_t i)
+        {
+            return origin_keys[i].x != origin_keys[begin].x || origin_keys[i].y != origin_keys[begin].y;
+        });
+        checkInterrupt();
 
         const UInt32 node = static_cast<UInt32>(node_edge.size());
         node_edge.push_back(origin_keys[begin].half_edge);
