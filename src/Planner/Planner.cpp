@@ -232,6 +232,8 @@ void checkParallelReplicasInsideTransaction(const PlannerContextPtr & planner_co
 void extendQueryContextAndStoragesLifetime(QueryPlan & query_plan, const PlannerContextPtr & planner_context)
 {
     query_plan.addInterpreterContext(planner_context->getQueryContext());
+    if (const auto & row_policy_context = planner_context->getRowPolicyContextIfCreated())
+        query_plan.addInterpreterContext(row_policy_context);
     query_plan.addDistributedPlanDecisionContext(planner_context->getMutableQueryContext());
     for (const auto & [table_expression, _] : planner_context->getTableExpressionNodeToData())
     {

@@ -5,6 +5,7 @@
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/TableNode.h>
 #include <Analyzer/UnionNode.h>
+#include <Analyzer/Utils.h>
 #include <Common/SipHash.h>
 #include <Common/quoteString.h>
 #include <Core/Settings.h>
@@ -233,7 +234,8 @@ const ColumnIdentifier * PlannerContext::getColumnNodeIdentifierOrNull(const Que
 
 PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_operand_type, const QueryTreeNodePtr & set_source_node, bool row_policy_set)
 {
-    if (row_policy_set)
+    /// A literal set has the same contents and settings for the policy and for the query.
+    if (row_policy_set && !set_source_node->as<ConstantNode>())
         return createSetKey(left_operand_type, set_source_node) + "_row_policy";
 
     /// Here and in other places, ignore the CTE name to make the distributed header compatible (we substitute CTE with a subquery).
@@ -258,7 +260,7 @@ PlannerContext::SetKey PlannerContext::createSetKey(const DataTypePtr & left_ope
 PreparedSets::Hash PlannerContext::createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set)
 {
     auto hash = set_source_node->getTreeHash({.ignore_cte = true});
-    if (!row_policy_set)
+    if (!row_policy_set || set_source_node->as<ConstantNode>())
         return hash;
 
     SipHash salted_hash;
@@ -268,6 +270,13 @@ PreparedSets::Hash PlannerContext::createSetHash(const QueryTreeNodePtr & set_so
     PreparedSets::Hash result;
     salted_hash.get128(result.low64, result.high64);
     return result;
+}
+
+ContextPtr PlannerContext::getRowPolicyContext()
+{
+    if (!row_policy_context)
+        row_policy_context = createRowPolicyContext(query_context);
+    return row_policy_context;
 }
 
 }

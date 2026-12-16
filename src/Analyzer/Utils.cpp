@@ -41,7 +41,6 @@
 
 #include <Access/SettingsConstraintsAndProfileIDs.h>
 
-#include <Common/FieldVisitorHash.h>
 #include <Common/FieldVisitorToString.h>
 #include <Common/SipHash.h>
 #include <Common/checkStackSize.h>
@@ -1420,32 +1419,23 @@ void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context)
 namespace
 {
 
-/// The settings that make a subquery return a partial result or filter the rows it reads. Their defaults are the complete values.
+/// The settings that make a subquery return a partial result, filter the rows it reads or read only a slice of a table.
+/// Their defaults are the complete values.
 constexpr std::string_view settings_dropping_rows[] = {
     "set_overflow_mode",
     "distinct_overflow_mode",
     "group_by_overflow_mode",
     "sort_overflow_mode",
     "join_overflow_mode",
+    "read_overflow_mode",
+    "read_overflow_mode_leaf",
     "timeout_overflow_mode",
     "timeout_overflow_mode_leaf",
     "skip_unavailable_shards",
     "additional_table_filters",
-};
-
-/// The limits that those overflow modes apply to.
-constexpr std::string_view limits_of_settings_dropping_rows[] = {
-    "max_rows_in_set",
-    "max_bytes_in_set",
-    "max_rows_in_distinct",
-    "max_bytes_in_distinct",
-    "max_rows_to_group_by",
-    "max_rows_to_sort",
-    "max_bytes_to_sort",
-    "max_rows_in_join",
-    "max_bytes_in_join",
-    "max_execution_time",
-    "max_execution_time_leaf",
+    "allow_experimental_parallel_reading_from_replicas",
+    "parallel_replicas_count",
+    "parallel_replica_offset",
 };
 
 const Settings & getBuiltinDefaultSettings()
@@ -1454,14 +1444,6 @@ const Settings & getBuiltinDefaultSettings()
     return default_settings;
 }
 
-}
-
-bool settingsMayDropRowsOfSubquery(const Settings & settings)
-{
-    const auto & default_settings = getBuiltinDefaultSettings();
-    auto differs_from_default = [&](std::string_view name) { return settings.get(name) != default_settings.get(name); };
-    return std::ranges::any_of(settings_dropping_rows, differs_from_default)
-        || std::ranges::any_of(limits_of_settings_dropping_rows, differs_from_default);
 }
 
 void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context)
@@ -1482,11 +1464,8 @@ void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context)
     mutable_context->setSettingsConstraintsAndCurrentProfiles(std::move(constraints_and_profiles));
 }
 
-ContextMutablePtr createRowPolicyContextIfNeeded(const ContextPtr & context)
+ContextMutablePtr createRowPolicyContext(const ContextPtr & context)
 {
-    if (!settingsMayDropRowsOfSubquery(context->getSettingsRef()))
-        return nullptr;
-
     auto row_policy_context = Context::createCopy(context);
     updateContextForRowPolicySubquery(row_policy_context);
     return row_policy_context;
@@ -1509,17 +1488,9 @@ bool isRestrictedForRowPolicySubquery(const Context & context)
     });
 }
 
-String scalarSubqueryKeySuffix(const Settings & settings)
+String scalarSubqueryKeySuffix(const Context & context)
 {
-    if (!settingsMayDropRowsOfSubquery(settings))
-        return {};
-
-    SipHash hash;
-    for (auto name : settings_dropping_rows)
-        applyVisitor(FieldVisitorHash(hash), settings.get(name));
-    for (auto name : limits_of_settings_dropping_rows)
-        applyVisitor(FieldVisitorHash(hash), settings.get(name));
-    return "_" + toString(hash.get64());
+    return isRestrictedForRowPolicySubquery(context) ? "_row_policy" : "";
 }
 
 TableExpressionNodePtr buildQueryToReadColumnsFromTableExpression(const NamesAndTypes & columns,

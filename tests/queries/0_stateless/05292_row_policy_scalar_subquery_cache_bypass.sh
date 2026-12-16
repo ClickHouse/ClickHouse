@@ -4,7 +4,8 @@
 # map that a client can write to with a `Scalar` packet (the `clickhouse-client --external ... --scalar`
 # feature). A restricted user could therefore name a client scalar with the policy subquery's query-tree
 # hash and forge its result, replacing `(SELECT [2])` with an attacker-chosen array and reading every
-# tenant's rows. This test pins that the forged client scalar is ignored by the policy.
+# tenant's rows. This test pins that the forged client scalar is ignored by the policy. The scalars of a row
+# policy are cached under the hash with a `_row_policy` suffix, so the forged scalar is sent under both names.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -50,11 +51,13 @@ ${CLICKHOUSE_CLIENT} --user "${user}" --query "SELECT count() FROM ${CLICKHOUSE_
 echo "-- with a forged client scalar named as the policy subquery hash, the policy still holds (1)"
 ${CLICKHOUSE_CLIENT} --user "${user}" \
     --external --name="${hash}" --scalar --file="${scalar_file}" --structure="x Array(UInt8)" --format=TSV \
+    --external --name="${hash}_row_policy" --scalar --file="${scalar_file}" --structure="x Array(UInt8)" --format=TSV \
     --query "SELECT count() FROM ${CLICKHOUSE_DATABASE}.docs SETTINGS use_query_cache = 0, enable_scalar_subquery_optimization = 1"
 
 echo "-- and the visible tenant is unchanged (2)"
 ${CLICKHOUSE_CLIENT} --user "${user}" \
     --external --name="${hash}" --scalar --file="${scalar_file}" --structure="x Array(UInt8)" --format=TSV \
+    --external --name="${hash}_row_policy" --scalar --file="${scalar_file}" --structure="x Array(UInt8)" --format=TSV \
     --query "SELECT DISTINCT tenant_id FROM ${CLICKHOUSE_DATABASE}.docs SETTINGS use_query_cache = 0, enable_scalar_subquery_optimization = 1"
 
 echo "-- a client scalar is still usable through an explicit __getScalar reference (42)"

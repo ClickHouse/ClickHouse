@@ -2,8 +2,12 @@
 
 #include <Access/Common/AccessFlags.h>
 #include <Access/Common/RowPolicyDefs.h>
+#include <Columns/ColumnConst.h>
+#include <Columns/ColumnSet.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/PreparedSets.h>
+#include <Planner/PlannerContext.h>
 #include <Planner/Utils.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadNothingStep.h>
@@ -78,14 +82,29 @@ void StorageFromMergeTreeProjection::read(
         {
             /// resolve against the projection's own columns; anything it can't provide throws below
             /// a row policy is a stored definition: read table names in it as written
+            auto row_policy_context = query_info.planner_context->getRowPolicyContext();
             auto filter_query_tree = buildFilterQueryTree(
                 row_policy_filter->expression->clone(),
                 query_info.table_expression,
-                query_info.planner_context->getQueryContext(),
+                row_policy_context,
                 query_info.planner_context->isViewSourceInSubqueries(),
                 /*check_access_rights=*/ false,
                 /*allow_compound_table_identifier_qualification=*/ false);
-            filter_info = buildFilterInfo(std::move(filter_query_tree), query_info.table_expression, query_info.planner_context);
+            filter_info = buildFilterInfo(
+                std::move(filter_query_tree), query_info.table_expression, query_info.planner_context, {}, row_policy_context);
+
+            /// the step that builds the sets of the query is already planned, so a set from a subquery would not be built
+            for (const auto & node : filter_info.actions.getNodes())
+            {
+                if (node.type != ActionsDAG::ActionType::FUNCTION || node.children.size() != 2 || !node.children[1]->column)
+                    continue;
+                const auto * column_set = typeid_cast<const ColumnSet *>(&node.children[1]->column->getDataColumn());
+                if (column_set && typeid_cast<const FutureSetFromSubquery *>(column_set->getData().get()))
+                    throw Exception(ErrorCodes::ACCESS_DENIED,
+                        "Cannot read from projection `{}` of table {} because its row policy has a subquery, which is not "
+                        "evaluated for this read, so it cannot be enforced",
+                        projection->name, parent_storage_id.getNameForLogs());
+            }
         }
         catch (const Exception & e)
         {

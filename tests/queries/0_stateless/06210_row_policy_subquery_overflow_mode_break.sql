@@ -26,6 +26,14 @@ DROP TABLE IF EXISTS rp_invoker;
 DROP TABLE IF EXISTS rp_merge_set;
 DROP TABLE IF EXISTS rp_merge_distinct;
 DROP TABLE IF EXISTS rp_base;
+DROP TABLE IF EXISTS rp_read;
+DROP TABLE IF EXISTS rp_denied_mt;
+DROP TABLE IF EXISTS rp_pr;
+DROP TABLE IF EXISTS rp_pr_nested;
+DROP TABLE IF EXISTS rp_view_scalar_inv;
+DROP TABLE IF EXISTS rp_view_scalar_def;
+DROP TABLE IF EXISTS rp_proj;
+DROP TABLE IF EXISTS rp_proj_scalar;
 DROP VIEW IF EXISTS rp_view_set;
 DROP VIEW IF EXISTS rp_view_distinct;
 DROP VIEW IF EXISTS rp_dv_definer;
@@ -42,6 +50,12 @@ INSERT INTO rp_denied2 VALUES (2);
 INSERT INTO rp_denied2 VALUES (3);
 INSERT INTO rp_denied2 VALUES (4);
 INSERT INTO rp_denied2 VALUES (5);
+
+CREATE TABLE rp_denied_mt (id UInt64) ENGINE = MergeTree ORDER BY id;
+INSERT INTO rp_denied_mt VALUES (2);
+INSERT INTO rp_denied_mt VALUES (3);
+INSERT INTO rp_denied_mt VALUES (4);
+INSERT INTO rp_denied_mt VALUES (5);
 
 CREATE TABLE rp_allowed (id UInt64) ENGINE = Memory;
 INSERT INTO rp_allowed VALUES (1);
@@ -65,6 +79,11 @@ CREATE TABLE rp_inner_scalar AS rp_plain;
 CREATE TABLE rp_definer AS rp_plain;
 CREATE TABLE rp_invoker AS rp_plain;
 CREATE TABLE rp_base AS rp_plain;
+CREATE TABLE rp_read AS rp_plain;
+CREATE TABLE rp_pr AS rp_plain;
+CREATE TABLE rp_pr_nested AS rp_plain;
+CREATE TABLE rp_view_scalar_inv AS rp_plain;
+CREATE TABLE rp_view_scalar_def AS rp_plain;
 INSERT INTO rp_set SELECT * FROM rp_plain;
 INSERT INTO rp_distinct SELECT * FROM rp_plain;
 INSERT INTO rp_group SELECT * FROM rp_plain;
@@ -79,6 +98,16 @@ INSERT INTO rp_inner_scalar SELECT * FROM rp_plain;
 INSERT INTO rp_definer SELECT * FROM rp_plain;
 INSERT INTO rp_invoker SELECT * FROM rp_plain;
 INSERT INTO rp_base SELECT * FROM rp_plain;
+INSERT INTO rp_read SELECT * FROM rp_plain;
+INSERT INTO rp_pr SELECT * FROM rp_plain;
+INSERT INTO rp_pr_nested SELECT * FROM rp_plain;
+INSERT INTO rp_view_scalar_inv SELECT * FROM rp_plain;
+INSERT INTO rp_view_scalar_def SELECT * FROM rp_plain;
+
+CREATE TABLE rp_proj (id UInt64, payload String, PROJECTION by_payload (SELECT id, payload ORDER BY payload)) ENGINE = MergeTree ORDER BY id;
+CREATE TABLE rp_proj_scalar (id UInt64, payload String, PROJECTION by_payload (SELECT id, payload ORDER BY payload)) ENGINE = MergeTree ORDER BY id;
+INSERT INTO rp_proj SELECT * FROM rp_plain;
+INSERT INTO rp_proj_scalar SELECT * FROM rp_plain;
 
 CREATE TABLE rp_merge_set (id UInt64, payload String) ENGINE = Merge(currentDatabase(), '^rp_set$');
 CREATE TABLE rp_merge_distinct (id UInt64, payload String) ENGINE = Merge(currentDatabase(), '^rp_distinct$');
@@ -93,7 +122,8 @@ CREATE VIEW rp_dv_invoker SQL SECURITY INVOKER
 
 -- Row policies are keyed on {name, database, table}, so DROP TABLE does not remove them.
 DROP ROW POLICY IF EXISTS rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
-    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct;
+    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar;
 
 CREATE ROW POLICY rp_p ON rp_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
 CREATE ROW POLICY rp_p ON rp_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
@@ -111,6 +141,13 @@ CREATE ROW POLICY rp_p ON rp_definer USING id NOT IN (SELECT id FROM rp_dv_defin
 CREATE ROW POLICY rp_p ON rp_invoker USING id NOT IN (SELECT id FROM rp_dv_invoker) TO ALL;
 CREATE ROW POLICY rp_p ON rp_view_set USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
 CREATE ROW POLICY rp_p ON rp_view_distinct USING id NOT IN (SELECT DISTINCT id FROM rp_denied) TO ALL;
+CREATE ROW POLICY rp_p ON rp_read USING id NOT IN (SELECT number + 2 FROM numbers(4)) TO ALL;
+CREATE ROW POLICY rp_p ON rp_pr USING id NOT IN (SELECT id FROM rp_denied_mt) TO ALL;
+CREATE ROW POLICY rp_p ON rp_pr_nested USING id NOT IN (SELECT id FROM rp_denied_mt SETTINGS enable_parallel_replicas = 1) TO ALL;
+CREATE ROW POLICY rp_p ON rp_view_scalar_inv USING NOT has((SELECT groupArray(id) FROM rp_dv_invoker), id) TO ALL;
+CREATE ROW POLICY rp_p ON rp_view_scalar_def USING NOT has((SELECT groupArray(id) FROM rp_dv_definer), id) TO ALL;
+CREATE ROW POLICY rp_p ON rp_proj USING id NOT IN (SELECT id FROM rp_denied) TO ALL;
+CREATE ROW POLICY rp_p ON rp_proj_scalar USING NOT has((SELECT groupArray(id) FROM (SELECT DISTINCT id FROM rp_denied)), id) TO ALL;
 
 SELECT '-- the policies are in effect';
 SELECT groupArray(id) FROM (SELECT id FROM rp_set ORDER BY id);
@@ -125,6 +162,13 @@ SELECT groupArray(id) FROM (SELECT id FROM rp_definer ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_invoker ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_merge_set ORDER BY id);
 SELECT groupArray(id) FROM (SELECT id FROM rp_view_set ORDER BY id) SETTINGS analyzer_inline_views = 1;
+SELECT groupArray(id) FROM (SELECT id FROM rp_read ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_pr ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_pr_nested ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_view_scalar_inv ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_view_scalar_def ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_proj ORDER BY id);
+SELECT groupArray(id) FROM (SELECT id FROM rp_proj_scalar ORDER BY id);
 
 SELECT '-- the set of NOT IN';
 SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
@@ -138,12 +182,22 @@ SELECT id FROM rp_sort ORDER BY id SETTINGS max_threads = 1, max_rows_to_sort = 
 SELECT id FROM rp_join ORDER BY id SETTINGS max_threads = 1, join_algorithm = 'hash', max_rows_in_join = 1, join_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_nested ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
+SELECT '-- a read limit';
+-- With one row per block the source stops at the limit.
+SELECT id FROM rp_read ORDER BY id SETTINGS max_threads = 1, max_block_size = 1, max_rows_to_read = 2, read_overflow_mode = 'break'; -- { serverError TOO_MANY_ROWS }
+
+SELECT '-- parallel replicas reading a slice of the table';
+SELECT groupArray(id) FROM (SELECT id FROM rp_pr ORDER BY id)
+    SETTINGS enable_parallel_replicas = 1, max_parallel_replicas = 2, parallel_replicas_mode = 'sampling_key', parallel_replicas_count = 2, parallel_replica_offset = 1;
+SELECT groupArray(id) FROM (SELECT id FROM rp_pr_nested ORDER BY id)
+    SETTINGS max_parallel_replicas = 2, parallel_replicas_mode = 'sampling_key', parallel_replicas_count = 2, parallel_replica_offset = 1;
+
 SELECT '-- a set shared with additional_table_filters';
 SELECT id FROM rp_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break',
     additional_table_filters = {'rp_set': 'id NOT IN (SELECT id FROM rp_denied) OR id < 100'}; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 SELECT '-- the reader still gets partial results where no policy is involved';
-SELECT count() > 0 FROM rp_plain WHERE id NOT IN (SELECT id FROM rp_denied) SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break';
+SELECT count() > 3 FROM rp_plain WHERE id NOT IN (SELECT id FROM rp_denied) SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break';
 SELECT count() <= 3 FROM (SELECT DISTINCT payload FROM rp_set) SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break';
 
 SELECT '-- a literal policy';
@@ -172,6 +226,11 @@ SELECT groupArray(id) FROM (SELECT id FROM rp_inner ORDER BY id);
 SELECT '-- views read by the policy';
 SELECT id FROM rp_definer ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_invoker ORDER BY id SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+-- The query has the same scalar subquery as the policy, and with its own settings the view stops early.
+SELECT id, (SELECT groupArray(id) FROM rp_dv_invoker) AS r FROM rp_view_scalar_inv ORDER BY id
+    SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT id, (SELECT groupArray(id) FROM rp_dv_definer) AS r FROM rp_view_scalar_def ORDER BY id
+    SETTINGS max_threads = 1, max_rows_in_distinct = 1; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
 SELECT '-- Merge';
 SELECT id FROM rp_merge_set ORDER BY id SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
@@ -184,8 +243,17 @@ SELECT id FROM rp_view_distinct ORDER BY id
     SETTINGS analyzer_inline_views = 1, max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 SELECT id FROM rp_view_set ORDER BY id SETTINGS analyzer_inline_views = 0, max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
 
+SELECT '-- mergeTreeProjection';
+SELECT id FROM mergeTreeProjection(currentDatabase(), 'rp_proj', 'by_payload') WHERE id NOT IN (SELECT id FROM rp_denied) ORDER BY id
+    SETTINGS max_threads = 1, max_rows_in_set = 1, set_overflow_mode = 'break'; -- { serverError ACCESS_DENIED }
+SELECT id FROM mergeTreeProjection(currentDatabase(), 'rp_proj', 'by_payload') ORDER BY id; -- { serverError ACCESS_DENIED }
+SELECT id FROM mergeTreeProjection(currentDatabase(), 'rp_proj_scalar', 'by_payload') ORDER BY id
+    SETTINGS max_threads = 1, max_rows_in_distinct = 1, distinct_overflow_mode = 'break'; -- { serverError SET_SIZE_LIMIT_EXCEEDED }
+SELECT groupArray(id) FROM (SELECT id FROM mergeTreeProjection(currentDatabase(), 'rp_proj_scalar', 'by_payload') ORDER BY id);
+
 DROP ROW POLICY rp_p ON rp_set, rp_distinct, rp_group, rp_sort, rp_join, rp_nested, rp_literal, rp_allow, rp_scalar,
-    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct;
+    rp_inner, rp_inner_scalar, rp_definer, rp_invoker, rp_view_set, rp_view_distinct, rp_read, rp_pr, rp_pr_nested,
+    rp_view_scalar_inv, rp_view_scalar_def, rp_proj, rp_proj_scalar;
 
 DROP VIEW rp_view_set;
 DROP VIEW rp_view_distinct;
@@ -211,3 +279,11 @@ DROP TABLE rp_inner_scalar;
 DROP TABLE rp_definer;
 DROP TABLE rp_invoker;
 DROP TABLE rp_base;
+DROP TABLE rp_read;
+DROP TABLE rp_denied_mt;
+DROP TABLE rp_pr;
+DROP TABLE rp_pr_nested;
+DROP TABLE rp_view_scalar_inv;
+DROP TABLE rp_view_scalar_def;
+DROP TABLE rp_proj;
+DROP TABLE rp_proj_scalar;

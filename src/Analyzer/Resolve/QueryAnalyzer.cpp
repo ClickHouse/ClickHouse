@@ -7985,9 +7985,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
         }
 
         /// The wrapper query below gets this context too: its planner makes the sets of the policy.
-        auto row_policy_context = Context::createCopy(scope.context);
-        if (settingsMayDropRowsOfSubquery(scope.context->getSettingsRef()))
-            updateContextForRowPolicySubquery(row_policy_context);
+        auto row_policy_context = createRowPolicyContext(scope.context);
 
         /// Resolve the row policy filter expression against result_node's columns.
         /// A row policy is a stored definition: read table names in it as written.

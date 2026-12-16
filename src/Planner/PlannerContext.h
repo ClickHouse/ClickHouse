@@ -202,6 +202,11 @@ public:
     /// The key of the set in `PreparedSets`.
     static PreparedSets::Hash createSetHash(const QueryTreeNodePtr & set_source_node, bool row_policy_set);
 
+    /// The context of the row policies of this query, see `createRowPolicyContext`. Its functions may keep it weakly,
+    /// so the plan of the query keeps it alive. Null until the first `getRowPolicyContext`.
+    ContextPtr getRowPolicyContext();
+    const ContextPtr & getRowPolicyContextIfCreated() const { return row_policy_context; }
+
     PreparedSets & getPreparedSets() { return prepared_sets; }
 
     /// Returns false if any of following conditions met:
@@ -232,6 +237,8 @@ private:
 
     /// Global planner context
     GlobalPlannerContextPtr global_planner_context;
+
+    ContextPtr row_policy_context;
 
     bool is_ast_level_optimization_allowed;
 

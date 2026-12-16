@@ -133,8 +133,8 @@ void QueryAnalyzer::evaluateScalarSubqueryIfNeeded(QueryTreeNodePtr & node, Iden
     node_without_alias->removeAlias();
 
     QueryTreeNodePtrWithHash node_with_hash(node_without_alias);
-    /// Keep apart the scalars computed with settings that may drop rows of the subquery, see `updateContextForRowPolicySubquery`.
-    const auto key_suffix = scalarSubqueryKeySuffix(context->getSettingsRef());
+    /// The scalars of a row policy are computed with other settings, see `updateContextForRowPolicySubquery`.
+    const auto key_suffix = scalarSubqueryKeySuffix(*context);
     auto str_hash = DB::toString(node_with_hash.hash) + key_suffix;
 
     bool can_use_global_scalars = !only_analyze_subquery && !(context->getViewSource() && subtreeHasViewSource(node_without_alias.get(), *context));

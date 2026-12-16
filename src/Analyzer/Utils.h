@@ -258,23 +258,20 @@ TableExpressionNodePtr getPrewhereTableExpression(const QueryTreeNodePtr & prewh
 /// Update mutable context for subquery execution
 void updateContextForSubqueryExecution(ContextMutablePtr & mutable_context);
 
-/// A row policy filters rows by the result of its subqueries, so the reader's settings must not make them read
-/// only part of a table or stop early. True if `settings` could do that: an overflow mode other than `throw`, a limit
-/// governed by one, `skip_unavailable_shards` or `additional_table_filters`.
-bool settingsMayDropRowsOfSubquery(const Settings & settings);
-
-/// Set the overflow modes to `throw`, `skip_unavailable_shards` to 0 and `additional_table_filters` to empty, and pin them
-/// with `CONST` constraints so that a nested `SETTINGS` clause cannot change them. The limits are kept.
+/// A row policy filters rows by the result of its subqueries, so the reader's settings must not make them read only part
+/// of a table or stop early. Set the overflow modes to `throw`, `skip_unavailable_shards` and the parallel replicas
+/// settings to 0 and `additional_table_filters` to empty, and pin them with `CONST` constraints so that a nested
+/// `SETTINGS` clause cannot change them. The limits are kept.
 void updateContextForRowPolicySubquery(ContextMutablePtr & mutable_context);
 
-/// A copy of `context` with `updateContextForRowPolicySubquery` applied if `settingsMayDropRowsOfSubquery`, otherwise nullptr.
-ContextMutablePtr createRowPolicyContextIfNeeded(const ContextPtr & context);
+/// A copy of `context` with `updateContextForRowPolicySubquery` applied: the context of the subqueries of a row policy.
+ContextMutablePtr createRowPolicyContext(const ContextPtr & context);
 
 /// True if `context` has the settings and the constraints of `updateContextForRowPolicySubquery`.
 bool isRestrictedForRowPolicySubquery(const Context & context);
 
-/// Empty if `settingsMayDropRowsOfSubquery` is false, otherwise a suffix identifying the values of those settings.
-String scalarSubqueryKeySuffix(const Settings & settings);
+/// `_row_policy` if `isRestrictedForRowPolicySubquery`, otherwise empty: the scalars of a row policy are not shared with the query.
+String scalarSubqueryKeySuffix(const Context & context);
 
 /** Build query to read specified columns from table expression.
   * Specified mutable context will be used as query context.
