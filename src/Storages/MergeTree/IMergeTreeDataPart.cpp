@@ -319,7 +319,6 @@ void MergeTreePartMinMaxIndex::update(const Block & block, const NamesAndTypesLi
     size_t i = 0;
     for (const auto & [column_name, column_type] : columns_to_update)
     {
-        /// The extremes of such a column are placeholders, so its range stays unknown.
         FieldRef min_value = NEGATIVE_INFINITY;
         FieldRef max_value = POSITIVE_INFINITY;
         if (hasMeaningfulFieldExtremes(*column_type))
