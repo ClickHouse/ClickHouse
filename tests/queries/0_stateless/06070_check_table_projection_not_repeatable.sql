@@ -138,3 +138,19 @@ SET session_timezone = '';
 SELECT name, rows, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_session' AND active;
 
 DROP TABLE t_check_proj_session;
+
+-- The calculation from all rows evaluates the projection on the deleted rows too, where it can fail: here the deleted row
+-- divides by zero. The projection is then compared only with the calculation from the existing rows, and it is correct.
+SELECT 'calculation failing on deleted rows';
+
+DROP TABLE IF EXISTS t_check_proj_deleted_fail;
+CREATE TABLE t_check_proj_deleted_fail (k UInt64, v UInt64)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_deleted_fail VALUES (1, 0), (2, 2), (3, 4);
+DELETE FROM t_check_proj_deleted_fail WHERE k = 1;
+ALTER TABLE t_check_proj_deleted_fail ADD PROJECTION p (SELECT sum(intDiv(100, v)));
+ALTER TABLE t_check_proj_deleted_fail MATERIALIZE PROJECTION p;
+CHECK TABLE t_check_proj_deleted_fail SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_deleted_fail' AND active;
+DROP TABLE t_check_proj_deleted_fail;

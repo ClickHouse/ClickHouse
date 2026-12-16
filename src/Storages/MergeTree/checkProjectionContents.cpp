@@ -55,6 +55,7 @@ namespace Setting
 namespace ErrorCodes
 {
     extern const int BROKEN_PROJECTION;
+    extern const int LOGICAL_ERROR;
 }
 
 namespace
@@ -490,6 +491,8 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         ProjectionDigest with_all_rows;
         /// The calculation of the projection is not repeatable, so it is not verified.
         bool not_repeatable = false;
+        /// The calculation from all rows failed, see below.
+        bool all_rows_failed = false;
     };
 
     std::vector<ProjectionToCheck> projections;
@@ -592,7 +595,24 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
                 if (projection.not_repeatable)
                     continue;
                 projection.with_existing_rows.add(projection.description->calculateByQuery(block, starting_offset, *metadata_snapshot, calculation_context));
-                projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, *metadata_snapshot, calculation_context));
+
+                /// The calculation from all rows evaluates the projection on the deleted rows too, which can fail where the existing
+                /// rows do not (for example, a division by zero). Then the projection part cannot hold the deleted rows either: an older
+                /// version which calculated it from all rows would have failed the same way. So the projection part is compared only
+                /// with the calculation from the existing rows. A bug or an error which says nothing about the rows still propagates.
+                if (projection.all_rows_failed)
+                    continue;
+                try
+                {
+                    projection.with_all_rows.add(projection.description->calculateByQuery(block_with_all_rows, starting_offset, *metadata_snapshot, calculation_context));
+                }
+                catch (const Exception & e)
+                {
+                    if (e.code() == ErrorCodes::LOGICAL_ERROR || isRetryableException(std::current_exception())
+                        || isQueryCancellation(std::current_exception()))
+                        throw;
+                    projection.all_rows_failed = true;
+                }
             }
             starting_offset += block.rows();
         }
@@ -641,7 +661,7 @@ ProjectionContentsCheckResult checkProjectionContents(const MergeTreeData::DataP
         /// The digests do not include the results which depend on the order of the rows, so a projection part is found to hold
         /// lightweight-deleted rows only by values which another order cannot change: keys, counts, and so on.
 
-        if (stored_digest == with_all_rows)
+        if (!projection.all_rows_failed && stored_digest == with_all_rows)
         {
             String reason = fmt::format(
                 "Projection {} of part {} holds lightweight-deleted rows: it matches the projection calculated from all {} rows "
