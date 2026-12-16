@@ -18,9 +18,8 @@
 #include "Poco/Ascii.h"
 #include "Poco/TextConverter.h"
 #include "Poco/StringTokenizer.h"
-#include "Poco/Base64Decoder.h"
+#include "Poco/Base64.h"
 #include "Poco/UTF8Encoding.h"
-#include <sstream>
 
 
 namespace Poco {
@@ -53,17 +52,6 @@ MessageHeader& MessageHeader::operator = (const MessageHeader& messageHeader)
 {
 	NameValueCollection::operator = (messageHeader);
 	return *this;
-}
-
-
-void MessageHeader::write(std::ostream& ostr) const
-{
-	NameValueCollection::ConstIterator it = begin();
-	while (it != end())
-	{
-		ostr << it->first << ": " << it->second << "\r\n";
-		++it;
-	}
 }
 
 
@@ -314,18 +302,25 @@ void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, con
 	std::string encoding = toUpper(tokens[1]);
 	std::string text = tokens[2];
 
-	std::istringstream istr(text);
-
 	if (encoding == "B") 
 	{
 		// Base64 encoding.
-		Base64Decoder decoder(istr);
-		for (char c; decoder.get(c); tempout += c) {}
+		tempout = Poco::base64Decode(text);
 	}
 	else if (encoding == "Q") 
 	{
-		// Quoted encoding.				
-		for (char c; istr.get(c);) 
+		// Quoted encoding.
+		// Takes the next character of the text, if there is one, and otherwise leaves `c` as it is.
+		std::string::size_type pos = 0;
+		auto get = [&](char & c) -> bool
+		{
+			if (pos == text.size())
+				return false;
+			c = text[pos++];
+			return true;
+		};
+
+		for (char c; get(c);) 
 		{
 			if (c == '_') 
 			{
@@ -341,7 +336,7 @@ void MessageHeader::decodeRFC2047(const std::string& ins, std::string& outs, con
 				std::string hex;
 				for (int i = 0; i < 2; i++) 
 				{
-					istr.get(c);
+					get(c);
 					hex += c;
 				}
 				hex = toUpper(hex);

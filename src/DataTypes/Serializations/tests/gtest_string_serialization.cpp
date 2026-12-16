@@ -35,7 +35,7 @@ TEST(StringSerialization, IncorrectStateAfterMemoryLimitExceeded)
     auto src_column = ColumnString::create();
     src_column->insertMany("foobar", rows);
 
-    auto type_string = std::make_shared<DataTypeString>();
+    auto type_string = make_intrusive<DataTypeString>();
 
     {
         auto serialization = type_string->getDefaultSerialization();
