@@ -3008,7 +3008,7 @@ void QueryFuzzer::fuzzCreateQuery(ASTCreateQuery & create)
         {
             if (child.get() == create.as_table_function)
             {
-                /// fuzz() may replace the node (e.g. the arrayReduce rewrite), keep as_table_function valid
+                /// fuzz() may replace the node (e.g. the -State wrappers), keep as_table_function on it
                 const IAST * old_ptr = child.get();
                 fuzzTableFunctionName(child);
                 fuzz(child);
