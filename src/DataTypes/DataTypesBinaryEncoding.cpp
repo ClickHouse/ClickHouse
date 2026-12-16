@@ -410,7 +410,7 @@ void encodeDataTypeImpl(const DataTypePtr & type, WriteBuffer & buf, UInt64 vers
         {
             const auto & fixed_array_type = assert_cast<const DataTypeFixedArray &>(*type);
             writeVarUInt(fixed_array_type.getArraySize(), buf);
-            encodeDataTypeImpl<encode_for_hash_calculation>(fixed_array_type.getNestedType(), buf);
+            encodeDataTypeImpl<encode_for_hash_calculation>(fixed_array_type.getNestedType(), buf, version);
             break;
         }
         case BinaryTypeIndex::NamedTuple:
