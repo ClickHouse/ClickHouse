@@ -63,3 +63,15 @@ CREATE TABLE buf_stripe (arr Array(Int32), b UInt64) ENGINE = Buffer(currentData
 INSERT INTO dst_stripe VALUES ([1, 2]);
 SELECT arr, b FROM buf_stripe;
 SELECT b FROM buf_stripe;
+
+-- A filter forwarded into the destination read, over columns the query does not select.
+INSERT INTO dst VALUES (2);
+SELECT b FROM buf PREWHERE a = 2;
+SELECT k FROM buf_const PREWHERE s = 'x';
+CREATE ROW POLICY rp_06192 ON buf FOR SELECT USING a = 2 TO CURRENT_USER;
+SELECT b FROM buf;
+DROP ROW POLICY rp_06192 ON buf;
+CREATE TABLE dst_flag (f UInt8, b Int32 ALIAS f + 1) ENGINE = MergeTree ORDER BY f;
+CREATE TABLE buf_flag (f UInt8, b Int32) ENGINE = Buffer(currentDatabase(), dst_flag, 1, 100000, 100000, 1000000, 1000000, 1000000000, 1000000000);
+INSERT INTO dst_flag VALUES (0), (1);
+SELECT b FROM buf_flag PREWHERE f;

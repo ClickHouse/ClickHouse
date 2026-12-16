@@ -674,7 +674,6 @@ void StorageBuffer::read(
             if (!served_names.empty())
             {
                 served = buildDestinationExpressions(served_expressions, destination, destination_lock, destination_snapshot, local_context);
-                columns_to_keep.insert(columns_to_keep.end(), served_names.begin(), served_names.end());
                 for (const auto & input : served->inputs)
                     if (std::ranges::find(columns_intersection, input.name) == columns_intersection.end())
                         columns_intersection.push_back(input.name);
@@ -741,6 +740,13 @@ void StorageBuffer::read(
                         filter_column_name = alias_name;
                         remove_filter_column = true;
                     }
+
+                    /// The destination `ALIAS` columns are calculated after the read, so the filter keeps their inputs.
+                    if (served)
+                        for (const auto & served_input : served->inputs)
+                            for (const auto * input : filter_dag.getInputs())
+                                if (input->result_name == served_input.name && !filter_dag.tryFindInOutputs(input->result_name))
+                                    filter_dag.getOutputs().push_back(input);
 
                     Names filter_outputs;
                     std::vector<size_t> passthrough_positions;
@@ -815,6 +821,9 @@ void StorageBuffer::read(
                     {
                         ActionsDAG served_actions(query_plan.getCurrentHeader()->getColumnsWithTypeAndName());
                         served_actions = ActionsDAG::merge(std::move(served_actions), std::move(served->actions));
+                        /// A filter forwarded into the read drops the requested columns only it uses.
+                        std::erase_if(columns_to_keep, [&](const String & name) { return !query_plan.getCurrentHeader()->has(name); });
+                        columns_to_keep.insert(columns_to_keep.end(), served_names.begin(), served_names.end());
                         served_actions.removeUnusedActions(columns_to_keep, /*allow_remove_inputs=*/ false);
 
                         auto calculating = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(served_actions));
