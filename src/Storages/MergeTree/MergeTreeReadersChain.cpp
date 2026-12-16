@@ -2,6 +2,7 @@
 #include <Storages/MergeTree/MergeTreeReadersChain.h>
 #include <Storages/MergeTree/PatchParts/PatchPartsUtils.h>
 #include <Storages/KeyDescription.h>
+#include <Storages/StorageSnapshot.h>
 #include <Interpreters/ExpressionActions.h>
 #include <Common/ProfileEvents.h>
 #include <Common/logger_useful.h>
@@ -14,6 +15,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <Storages/MergeTree/PatchParts/applyPatches.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/NestedUtils.h>
 #include <Functions/IFunction.h>
 
 #include <algorithm>
@@ -1985,7 +1987,22 @@ ColumnsForPatches MergeTreeReadersChain::getColumnsForPatches(
 
             String column_name_in_patch = column.name;
             if (alter_conversions && alter_conversions->isColumnRenamed(column.name))
+            {
                 column_name_in_patch = alter_conversions->getColumnOldName(column.name);
+            }
+            else if (alter_conversions && !alter_conversions->getRenameMap().empty())
+            {
+                /// A rename is recorded for the column, not for its subcolumns.
+                auto options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns();
+                auto column_in_storage = patch_reader->getReader()->getStorageSnapshot()->tryGetColumn(options, column.name);
+
+                if (column_in_storage && column_in_storage->isSubcolumn()
+                    && alter_conversions->isColumnRenamed(column_in_storage->getNameInStorage()))
+                {
+                    auto old_name = alter_conversions->getColumnOldName(column_in_storage->getNameInStorage());
+                    column_name_in_patch = Nested::concatenateName(old_name, column_in_storage->getSubcolumnName());
+                }
+            }
 
             /// Sorting key columns are never updated.
             if (sorting_key_columns.contains(column_name_in_patch))

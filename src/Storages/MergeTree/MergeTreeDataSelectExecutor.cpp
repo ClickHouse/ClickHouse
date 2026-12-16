@@ -1157,7 +1157,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
     const ContextPtr & context,
     LoggerPtr log,
     ReadFromMergeTree::IndexStats & index_stats,
-    RangesInDataParts * deferred_parts)
+    RangesInDataParts * deferred_parts,
+    NameSet * deferred_statistics_columns)
 {
     const auto & settings = context->getSettingsRef();
 
@@ -1231,7 +1232,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
             if (it == estimates.end())
                 continue;
 
-            auto part_column = part.data_part->tryGetColumn(column_name);
+            /// A column that the part does not hold is not taken for a subcolumn of another column named like it.
+            auto part_column = part.data_part->tryGetColumnForTable(column_name, metadata_columns);
             if (!part_column || !metadata_type || !isRepresentationPreservingConversion(part_column->type.get(), metadata_type.get()))
                 estimates.erase(it);
         }
@@ -1282,6 +1284,8 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
 
     if (!load_statistics && deferred_parts)
         *deferred_parts = parts_to_load_statistics;
+    if (!load_statistics && deferred_statistics_columns)
+        *deferred_statistics_columns = required_columns;
 
     /// A part needs its statistics loaded only if it is not decided yet and the read is large enough to load them.
     auto needs_loading = [&](size_t part_index) { return load_statistics && !decided_without_loading[part_index]; };
@@ -2166,9 +2170,9 @@ UInt64 MergeTreeDataSelectExecutor::getSkipIndexProfiledConditionHash(
     /// any change to the running set (a different ignore list, an index dropped/added/redefined, skip
     /// indexes off) changes the key, and a query that did not run an index never reads a verdict
     /// produced by it. Each index contributes a stable identity: its name, its granularity, and the
-    /// tree hash of its definition AST (type, expression, arguments). name and granularity are plain
-    /// members of ASTIndexDeclaration and are not part of its tree hash, so they are folded in
-    /// separately; otherwise two indexes with the same expression and type but a different name or
+    /// tree hash of its definition AST (type, expression, arguments). name and granularity are also
+    /// folded in separately, so that the key stays correct regardless of what the tree hash covers:
+    /// otherwise two indexes with the same expression and type but a different name or
     /// granularity would share a key (the partially-materialized case: a verdict produced while one
     /// index ran could be served to a query running only the other). The name is length-prefixed so
     /// distinct (name, granularity) pairs cannot collide by concatenation. Index names are unique
@@ -3798,6 +3802,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
         /// this variable is stored to avoid reading the same granule twice.
         MergeTreeIndexGranulePtr granule = nullptr;
         size_t last_index_mark = 0;
+        const bool is_vector_similarity_index = index_helper->isVectorSimilarityIndex();
 
         for (size_t i = 0; i < ranges_size; ++i)
         {
@@ -3813,7 +3818,7 @@ std::pair<MarkRanges, RangesInDataPartReadHints> MergeTreeDataSelectExecutor::fi
                     reader.read(index_mark, condition.get(), granule, /*readable_ranges=*/ nullptr, /*index_read_task=*/ nullptr);
                 }
 
-                if (index_helper->isVectorSimilarityIndex())
+                if (is_vector_similarity_index)
                 {
                     auto vector_search_results = condition->calculateApproximateNearestNeighbors(granule);
 

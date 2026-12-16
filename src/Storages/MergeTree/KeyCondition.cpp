@@ -2272,11 +2272,13 @@ static bool applyFunctionChainToColumn(
         /// plain `ColumnNullable`.
         result_column = result_column->convertToFullColumnIfConst();
         const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-        const auto & null_map_data = result_column_nullable.getNullMapData();
-        for (char8_t i : null_map_data)
+        if (auto null_map_data = result_column_nullable.tryGetNullMapData())
         {
-            if (i != 0)
-                return false;
+            for (char8_t i : *null_map_data)
+            {
+                if (i != 0)
+                    return false;
+            }
         }
         result_column = result_column_nullable.getNestedColumnPtr();
         result_type = removeNullable(in_argument_type);
@@ -2406,11 +2408,13 @@ static bool applyFunctionChainToColumn(
         if (result_column->isNullable())
         {
             const auto & result_column_nullable = assert_cast<const ColumnNullable &>(*result_column);
-            const auto & null_map_data = result_column_nullable.getNullMapData();
-            for (char8_t i : null_map_data)
+            if (auto null_map_data = result_column_nullable.tryGetNullMapData())
             {
-                if (i != 0)
-                    return false;
+                for (char8_t i : *null_map_data)
+                {
+                    if (i != 0)
+                        return false;
+                }
             }
             result_column = result_column_nullable.getNestedColumnPtr();
             result_type = removeNullable(result_type);
@@ -2991,9 +2995,10 @@ static bool finalizeTransformedColumn(ColumnPtr & column, DataTypePtr & type)
     if (column->isNullable())
     {
         const auto & n = assert_cast<const ColumnNullable &>(*column);
-        for (char8_t b : n.getNullMapData())
-            if (b)
-                return false;
+        if (auto null_map = n.tryGetNullMapData())
+            for (char8_t b : *null_map)
+                if (b)
+                    return false;
         column = n.getNestedColumnPtr();
         type = removeNullable(type);
     }
@@ -3196,9 +3201,10 @@ static bool castColumnWithoutNulls(
     const auto & n = assert_cast<const ColumnNullable &>(*probe_column);
 
     /// If we have any NULLs after cast, that means cast could not be applied accurately for all values
-    for (char8_t b : n.getNullMapData())
-        if (b)
-            return false;
+    if (auto null_map = n.tryGetNullMapData())
+        for (char8_t b : *null_map)
+            if (b)
+                return false;
 
     /// Every value fits, so ask the reverse cast whether anything was lost on the way. The probe above
     /// is the forward cast, so it is read back instead of being computed again - as its nested column,
@@ -3850,7 +3856,7 @@ static bool fixedStringElementsMatchOneString(const ColumnPtr & set_column)
     std::optional<NullMapView> null_map;
     if (const auto * nullable_column = typeid_cast<const ColumnNullable *>(column))
     {
-        null_map = nullable_column->getNullMapData();
+        null_map = nullable_column->tryGetNullMapData();
         column = &nullable_column->getNestedColumn();
     }
 
@@ -4027,6 +4033,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         /// or a NULL row of a subquery set. Stays nullptr when the set element type is not Nullable.
         /// `Nothing` is another representation of an all-NULL literal array and is handled below.
         std::optional<NullMapView> source_null_map;
+        bool source_is_nullable = false;
         const bool source_is_nothing = WhichDataType(*set_element_type).isNothing();
 
         if (isNullableOrLowCardinalityNullable(set_element_type))
@@ -4043,7 +4050,8 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
             if (!source_nullable_column)
                 return false;
 
-            source_null_map = source_nullable_column->getNullMapData();
+            source_null_map = source_nullable_column->tryGetNullMapData();
+            source_is_nullable = true;
             set_column = source_nullable_column->getNestedColumnPtr();
         }
 
@@ -4054,14 +4062,14 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         if (!cast_nullable_column)
             return false;
 
-        NullMapView cast_failure_null_map = cast_nullable_column->getNullMapData();
-        size_t set_size = cast_failure_null_map.size();
+        std::optional<NullMapView> cast_failure_null_map = cast_nullable_column->tryGetNullMapData();
+        size_t set_size = cast_nullable_column->size();
 
         /// `Set::execute` casts the key into the set's type, so an element the cast above leaves NULL matches no key
         /// only if a conversion between the two types exists: without one, every element is NULL.
         bool cast_failed = false;
         for (size_t i = 0; i < set_size && !cast_failed; ++i)
-            cast_failed = cast_failure_null_map[i] && !(source_null_map && (*source_null_map)[i]);
+            cast_failed = cast_failure_null_map && (*cast_failure_null_map)[i] && !(source_null_map && (*source_null_map)[i]);
         if (cast_failed && !source_is_nothing && !castConversionExists(set_element_type, key_column_type))
             return false;
 
@@ -4072,7 +4080,7 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
         for (size_t i = 0; i < set_size; ++i)
         {
             const bool null_in_source = source_null_map && (*source_null_map)[i];
-            if ((!key_is_nullable && null_in_source) || (cast_failure_null_map[i] && !source_is_nothing))
+            if ((!key_is_nullable && null_in_source) || (cast_failure_null_map && (*cast_failure_null_map)[i] && !source_is_nothing))
                 filter[i] = 0;
         }
 
@@ -4089,10 +4097,15 @@ bool KeyCondition::tryPrepareSetColumnsForIndex(
                 removeNullable(key_column_type), &filter))
             out_is_exact = false;
 
-        if (key_is_nullable && (source_null_map || source_is_nothing))
+        if (key_is_nullable && (source_is_nullable || source_is_nothing))
         {
-            auto null_map = ColumnUInt8::create();
-            null_map->getData().assign(cast_failure_null_map.begin(), cast_failure_null_map.end());
+            MutableColumnPtr null_map;
+            if (cast_failure_null_map)
+            {
+                auto cast_failure_null_map_copy = ColumnUInt8::create();
+                cast_failure_null_map_copy->getData().assign(cast_failure_null_map->begin(), cast_failure_null_map->end());
+                null_map = std::move(cast_failure_null_map_copy);
+            }
             auto nullable_set_column = ColumnNullable::create(cast_nullable_column->getNestedColumn().cloneResized(set_size), std::move(null_map));
             if (source_null_map)
                 nullable_set_column->applyNullMap(*source_null_map);
