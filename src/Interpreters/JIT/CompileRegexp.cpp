@@ -1316,6 +1316,8 @@ RegexpJITMatcher getRegexpJITMatcher(
     /// map - some callers (`extractAll`, `replaceRegexp*`) invoke this unconditionally.
     if (min_count_to_compile == std::numeric_limits<size_t>::max())
         return {};
+    if (pattern.size() > OptimizedRegularExpression::max_pattern_size)
+        return {};
 
     /// Without a compiled-expression cache nothing outlives the call that compiled the matcher, so a hot
     /// pattern pays a full LLVM compile on every call, serialised on one process-wide lock. Stay on RE2.
@@ -1373,6 +1375,8 @@ RegexpBitstreamMatcher getRegexpBitstreamMatcher(
 {
     /// See `getRegexpJITMatcher`.
     if (min_count_to_compile == std::numeric_limits<size_t>::max())
+        return {};
+    if (pattern.size() > OptimizedRegularExpression::max_pattern_size)
         return {};
     auto * compiled_expression_cache = CompiledExpressionCacheFactory::instance().tryGetCache();
     if (!compiled_expression_cache)

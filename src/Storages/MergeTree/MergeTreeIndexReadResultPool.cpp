@@ -124,7 +124,7 @@ void MergeTreeSkipIndexReader::setGlobalRowIndexPruning(DynamicPredicateBuilder 
 
     /// An atom of the predicate is recognized as an atom on this key by the name of its argument, so the expression
     /// must be built exactly as `convertRuntimeFilterToKeyConditionDAG` builds it.
-    auto uint64_type = std::make_shared<DataTypeUInt64>();
+    auto uint64_type = make_intrusive<DataTypeUInt64>();
     ActionsDAG key_dag;
     const auto & part_offset = key_dag.addInput("_part_offset", uint64_type);
     const auto & part_starting_offset = key_dag.addInput("_part_starting_offset", uint64_type);
