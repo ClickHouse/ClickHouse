@@ -15,7 +15,7 @@ void LocalQuerySnapshotParticipant::requestSnapshot(const String & snapshot_id)
     std::lock_guard lock(mutex);
 
     for (auto & [_, step] : steps)
-        step.snapshot = step.factory->createStepSnapshot();
+        step.reported_processors = 0;
 
     requested_snapshot_id = snapshot_id;
 }
@@ -32,7 +32,7 @@ void LocalQuerySnapshotParticipant::registerStep(const String & step_id, size_t 
 
     Step step;
     step.factory = std::move(step_snapshot_factory);
-    step.pending_processor_snapshots = processors;
+    step.expected_processors = processors;
     steps.emplace(step_id, std::move(step));
 }
 
@@ -44,10 +44,13 @@ void LocalQuerySnapshotParticipant::addProcessorSnapshot(const String & snapshot
         std::lock_guard lock(mutex);
 
         auto & step = steps.at(step_id);
-        step.snapshot->addProcessorSnapshot(std::move(snapshot));
-        --step.pending_processor_snapshots;
+        if (!step.snapshot)
+            step.snapshot = step.factory->createStepSnapshot();
 
-        if (!std::ranges::all_of(steps, [](const auto & id_and_step) { return id_and_step.second.pending_processor_snapshots == 0; }))
+        step.snapshot->addProcessorSnapshot(std::move(snapshot));
+        ++step.reported_processors;
+
+        if (!std::ranges::all_of(steps, [](const auto & id_and_step) { return id_and_step.second.reported_processors == id_and_step.second.expected_processors; }))
             return;
 
         for (auto & [id, complete_step] : steps)

@@ -21,7 +21,8 @@ class LocalQuerySnapshotParticipant final : public IQuerySnapshotParticipant
     {
         StepSnapshotFactoryPtr factory;
         StepSnapshotPtr snapshot;
-        size_t pending_processor_snapshots = 0;
+        size_t expected_processors = 0;
+        size_t reported_processors = 0;
     };
 
 public:
