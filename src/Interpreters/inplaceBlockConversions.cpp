@@ -675,8 +675,14 @@ void replaceIdentifierWithSubcolumnExtraction(
 /// Returns false if the expression has an alias `name`: the identifiers refer to it then, and nothing is replaced.
 /// `prefer_column_name_to_alias` is the setting of the same name: with it, an identifier outside of the lambdas
 /// refers to a column of the table rather than to an alias of the expression with the same name.
+/// `columns` are the columns of the table.
 bool replaceReferencesToSubcolumn(
-    ASTPtr & expression, const String & name, const String & column_name, const String & subcolumn_name, bool prefer_column_name_to_alias)
+    ASTPtr & expression,
+    const String & name,
+    const String & column_name,
+    const String & subcolumn_name,
+    const ColumnsDescription & columns,
+    bool prefer_column_name_to_alias)
 {
     /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
     /// also in the bodies of the lambdas that do not bind the name themselves, so the identifiers refer to it.
@@ -717,7 +723,11 @@ bool replaceReferencesToSubcolumn(
             String new_name = "__alias_getSubcolumn";
             while (used_names.contains(new_name))
                 new_name += "_";
-            renameLambdaParameterReferences(expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases);
+            /// With `prefer_column_name_to_alias`, the identifiers `getSubcolumn` refer to the column of the table with
+            /// this name, if there is one, rather than to the alias: only the calls are renamed then.
+            const bool rename_identifiers = !(prefer_column_name_to_alias && columns.has("getSubcolumn"));
+            renameLambdaParameterReferences(
+                expression, "getSubcolumn", new_name, {}, /*rename_calls=*/ true, callable_aliases, {}, rename_identifiers);
             renameLambdaBodyAliases(expression, "getSubcolumn", new_name);
         }
     }
@@ -770,7 +780,7 @@ void replaceReferencesToSubcolumnsOfMissingColumns(
     });
 
     for (const auto & [name, owner] : references)
-        replaceReferencesToSubcolumn(ast, name, owner.first, owner.second, prefer_column_name_to_alias);
+        replaceReferencesToSubcolumn(ast, name, owner.first, owner.second, columns, prefer_column_name_to_alias);
 }
 
 /// Add all required expressions for missing columns calculation
@@ -828,7 +838,7 @@ void addDefaultRequiredExpressionsRecursively(
             if (block.has(column_name))
                 continue;
 
-            if (!replaceReferencesToSubcolumn(column_default_expr, name, column_name, subcolumn_name, prefer_column_name_to_alias))
+            if (!replaceReferencesToSubcolumn(column_default_expr, name, column_name, subcolumn_name, columns, prefer_column_name_to_alias))
                 continue;
 
             required_columns_names.erase(name);
