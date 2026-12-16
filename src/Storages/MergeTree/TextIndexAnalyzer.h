@@ -30,7 +30,10 @@ public:
     public:
         explicit ReadableRows(std::vector<RowsRange> ranges_);
         [[nodiscard]] std::optional<RowsRange> clipRowsRange(const RowsRange & rows_range) const;
+        /// Number of readable rows in `rows_range`.
+        [[nodiscard]] size_t countRowsInRange(const RowsRange & rows_range) const;
         PostingList clipPostings(const PostingList & postings);
+        [[nodiscard]] const std::vector<RowsRange> & getRanges() const { return ranges; }
         [[nodiscard]] size_t getSizeInBytes() const;
 
     private:
@@ -80,6 +83,33 @@ public:
         mutable PaddedPODArrayPtr flat_postings;
     };
 
+    /// Selects the packed blocks of a posting list that have a row in `ranges` (empty means all rows)
+    /// or, if `rows` is set, one of `rows`. It refers to the state of the analyzer, so it must not be used after the analyzer changes.
+    class PostingsBlockFilter final : public IPostingListBlockFilter
+    {
+    public:
+        PostingsBlockFilter(std::span<const RowsRange> ranges_, std::optional<PaddedPODArray<UInt32>> rows_);
+
+        bool needBlock(UInt32 first_row_id, UInt32 last_row_id) override;
+
+        [[nodiscard]] size_t getNumSelectedBlocks() const { return num_selected_blocks; }
+        [[nodiscard]] size_t getNumSkippedBlocks() const { return num_skipped_blocks; }
+
+    private:
+        bool intersectsRanges(UInt32 first_row_id, UInt32 last_row_id);
+        bool intersectsRows(UInt32 first_row_id, UInt32 last_row_id);
+
+        /// Closed, sorted and disjoint ranges of rows.
+        std::span<const RowsRange> ranges;
+        /// The first range that does not end before the last checked block.
+        size_t next_range = 0;
+        /// Sorted rows, and the first of them not before the last checked block.
+        std::optional<PaddedPODArray<UInt32>> rows;
+        size_t next_row = 0;
+        size_t num_selected_blocks = 0;
+        size_t num_skipped_blocks = 0;
+    };
+
     explicit TextIndexAnalyzer(const MergeTreeIndexConditionText & condition_text);
 
     [[nodiscard]] bool alwaysFalse() const { return always_false; }
@@ -95,6 +125,11 @@ public:
     void addMissingToken(std::string_view token);
     void addTokenInfo(std::string_view token, TokenPostingsInfoPtr token_info);
     void addPostings(std::string_view token, const PostingList & postings);
+
+    /// Returns a filter of the blocks of the posting list of `token` that can change what `addPostings` folds:
+    /// rows outside the readable rows are dropped, and an `All` query keeps only the rows of its folded postings.
+    /// Returns nothing unless it is expected to skip at least half of the blocks.
+    [[nodiscard]] std::optional<PostingsBlockFilter> getPostingsBlockFilter(std::string_view token, const TokenPostingsInfo & token_info) const;
 
     /// Pushes the row ranges still readable after the analysis of the primary key and prior skip indexes.
     void setReadableRows(std::vector<RowsRange> readable_ranges);

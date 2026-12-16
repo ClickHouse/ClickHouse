@@ -1,6 +1,7 @@
 #include <Storages/MergeTree/MergeTreeIndexTextPostingListCodec.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
+#include <Storages/MergeTree/PostingListSegment.h>
 #include <Common/PODArray.h>
 #include <Common/ProfileEvents.h>
 
@@ -292,6 +293,110 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
     const char * payload_data = readContiguousBytes(in, header.payload_bytes, buffer);
     segment_data.payload = std::span(reinterpret_cast<const std::byte *>(payload_data), header.payload_bytes);
     return segment_data;
+}
+
+void SegmentedPostingListCodec::readBlockIndex(
+    ReadBuffer & in,
+    UInt64 cardinality,
+    UInt32 first_row_id,
+    UInt64 payload_bytes,
+    PaddedPODArray<UInt32> & block_last_row_ids,
+    PaddedPODArray<UInt64> & block_offsets)
+{
+    const UInt64 expected_num_blocks = (cardinality + BLOCK_SIZE - 1) / BLOCK_SIZE;
+    UInt64 num_blocks = 0;
+    readVarUInt(num_blocks, in);
+
+    if (num_blocks == 0 || num_blocks != expected_num_blocks)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: the Index Section has {} blocks while {} row ids take {} blocks",
+            num_blocks, cardinality, expected_num_blocks);
+    }
+
+    block_last_row_ids.resize(num_blocks);
+    for (size_t i = 0; i < num_blocks; ++i)
+    {
+        block_last_row_ids[i] = Header::readUInt32(in, "block last row id");
+
+        if (i > 0 && block_last_row_ids[i] <= block_last_row_ids[i - 1])
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted posting list segment: last row ids of blocks are not strictly increasing at block {}: previous = {}, current = {}",
+                i, block_last_row_ids[i - 1], block_last_row_ids[i]);
+        }
+    }
+
+    if (block_last_row_ids.front() < first_row_id)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: the first block ends at row id {} before the segment starts at row id {}",
+            block_last_row_ids.front(), first_row_id);
+    }
+
+    block_offsets.resize(num_blocks);
+    for (size_t i = 0; i < num_blocks; ++i)
+    {
+        readVarUInt(block_offsets[i], in);
+
+        if (block_offsets[i] >= payload_bytes)
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted posting list segment: offset {} of block {} is outside the payload of {} bytes",
+                block_offsets[i], i, payload_bytes);
+        }
+
+        if (i > 0 && block_offsets[i] <= block_offsets[i - 1])
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted posting list segment: offsets of blocks are not strictly increasing at block {}: previous = {}, current = {}",
+                i, block_offsets[i - 1], block_offsets[i]);
+        }
+    }
+}
+
+void SegmentedPostingListCodec::decodeSelectedBlocks(const PostingListSegment & segment, IPostingListBlockFilter & filter, PostingList & postings)
+{
+    const auto block_codec = createPostingListBlockCodec(segment.codec_type);
+    PaddedPODArray<UInt32> block_row_ids(BLOCK_SIZE);
+    SortedRowIdsBitmapBuilder builder(postings, segment.doc_count);
+
+    /// `readPostingListSegment` checked that the block offsets are inside the payload and strictly increasing.
+    for (size_t i = 0; i < segment.block_count; ++i)
+    {
+        /// A block restores its deltas from the last row id of the previous block, the first block from the first row id of the segment.
+        const UInt32 base = i == 0 ? segment.first_row_id : segment.block_last_row_ids[i - 1];
+        if (!filter.needBlock(i == 0 ? base : base + 1, segment.block_last_row_ids[i]))
+            continue;
+
+        const size_t begin = segment.block_offsets[i];
+        const size_t end = i + 1 < segment.block_count ? segment.block_offsets[i + 1] : segment.payload_buffer.size();
+        std::span<const std::byte> block_data(reinterpret_cast<const std::byte *>(segment.payload_buffer.data()) + begin, end - begin);
+        std::span<UInt32> row_ids(block_row_ids.data(), i + 1 == segment.block_count && segment.tail_size ? segment.tail_size : BLOCK_SIZE);
+
+        const size_t consumed_bytes = block_codec->decodeBlock(block_data, row_ids.size(), row_ids, base);
+        if (consumed_bytes != end - begin || row_ids.back() != segment.block_last_row_ids[i])
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted posting list segment: block {} of {} bytes ends at row id {} after {} bytes while its Index Section entry is {}",
+                i, end - begin, row_ids.back(), consumed_bytes, segment.block_last_row_ids[i]);
+        }
+
+        builder.add(row_ids);
+    }
+
+    builder.finish();
+}
+
+void SegmentedPostingListCodec::decodeAllBlocks(const PostingListSegment & segment, PostingList & postings)
+{
+    struct AllBlocksFilter final : IPostingListBlockFilter
+    {
+        bool needBlock(UInt32, UInt32) override { return true; }
+    };
+
+    AllBlocksFilter filter;
+    decodeSelectedBlocks(segment, filter, postings);
 }
 
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer)

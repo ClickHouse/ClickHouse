@@ -233,6 +233,8 @@ struct PostingsSerialization
     /// Reads the `segment_idx`-th segment of the posting list described by `info` and checks it against the metadata:
     /// a segment cannot hold more row ids than the token or than its row range, and it starts and ends at the range bounds.
     PostingListPtr deserializeToBitmap(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx);
+    /// True if each segment of the posting list has an Index Section, so its packed blocks can be decoded selectively.
+    static bool hasBlockIndex(const TokenPostingsInfo & info);
     /// The same, but appends the row ids to `row_ids`.
     void deserializeToArray(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx, PaddedPODArray<UInt32> & row_ids);
     [[nodiscard]] const IPostingListCodec * getPostingListCodec() const { return posting_list_codec.get(); }
@@ -445,6 +447,16 @@ private:
     /// Reads the single-segment posting lists of the needed tokens and folds them into the analyzer.
     /// Opens the postings stream itself, once the tokens are known, with a buffer that fits the largest of the lists.
     void analyzePostings(PostingsSerialization & postings_serialization, MergeTreeIndexDeserializationState & state);
+
+    /// Reads the single-segment posting list of `token` to fold it into the analyzer. Unless the whole list is in the cache,
+    /// decodes only the packed blocks that the analyzer cannot drop (see `TextIndexAnalyzer::getPostingsBlockFilter`)
+    /// from the compressed segment, which is cached and shared with the lazy cursors.
+    PostingListPtr readPostingsForAnalysis(
+        std::string_view token,
+        const TokenPostingsInfo & token_info,
+        MergeTreeIndexReaderStream & stream,
+        MergeTreeIndexDeserializationState & state,
+        PostingsSerialization & postings_serialization);
 
     bool is_empty = true;
     MergeTreeIndexTextParams params;
