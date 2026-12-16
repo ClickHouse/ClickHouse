@@ -3482,7 +3482,6 @@ bool InterpreterCreateQuery::doCreateTable(ASTCreateQuery & create,
             /// This is a secondary query from a Replicated database. It cannot be retried with another UUID, we must execute it as is.
             /// We don't have a table with this UUID (and all metadata is loaded),
             /// so the existing directory probably contains some leftovers from previous unsuccessful attempts to create the table
-            /// A directory without data (left by a `CREATE` interrupted before its commit) is moved even without the setting.
 
             fs::path trash_path = pathFromString(getContext()->getPath()) / "trash" / pathFromString(data_path) / getHexUIntLowercase(thread_local_rng());
             LOG_WARNING(getLogger("InterpreterCreateQuery"), "Directory for {} data {} already exists. Will move it to {}",
