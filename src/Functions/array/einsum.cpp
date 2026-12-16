@@ -428,10 +428,17 @@ void calculateRowLayout(const EinsumSpec & spec, const VectorWithMemoryTracking<
     };
 
     layout.num_output_elements = product(spec.output);
-    layout.num_contracted_terms = product(spec.contracted);
+    /// An empty output has no terms to calculate, whatever the number of the contracted terms.
+    layout.num_contracted_terms = layout.num_output_elements == 0 ? 0 : product(spec.contracted);
 
     size_t total = layout.num_output_elements;
     multiply(total, layout.num_contracted_terms);
+
+    /// The result has an array for every element of the dimensions before the last one, even if the last dimension is empty,
+    /// like the 6 empty arrays of the shape 2x3x0, so the number of these arrays is limited like the number of terms.
+    size_t num_arrays = 1;
+    for (size_t dim = 0; dim + 1 < spec.output.size(); ++dim)
+        multiply(num_arrays, layout.sizes[spec.output[dim]]);
 }
 
 
@@ -872,6 +879,7 @@ ColumnPtr wrapResult(MutableColumnPtr elements, const EinsumSignature & signatur
         for (size_t row = 0; row < input_rows_count; ++row)
         {
             const UInt64 * dims = output_dims.data() + row * rank;
+            /// Does not overflow, see `calculateRowLayout`.
             size_t num_arrays = 1;
             for (size_t outer = 0; outer + 1 < dim; ++outer)
                 num_arrays *= dims[outer];
