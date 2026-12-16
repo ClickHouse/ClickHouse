@@ -284,7 +284,12 @@ static void collectUnstableFunctionsInQueryTree(const QueryTreeNodePtr & node, b
         {
             if (const auto function = function_node->getFunction())
             {
-                const auto stability = function->getStability(function_node->getArgumentColumns());
+                auto stability = function->getStability(function_node->getArgumentColumns());
+                /// `getStability` with empty arguments answers for unknown arguments, but a call that actually has
+                /// no arguments has no argument that could carry a time zone, e.g. `concat()` is always an empty string
+                /// (see `collectUnstableFunctions`).
+                if (function_node->getArguments().getNodes().empty())
+                    stability = withoutTimeZoneDependencies(stability);
                 UnstableFunction unstable_function{function->getName(), stability};
                 if (stability != FunctionStability::Stable && !std::ranges::contains(res, unstable_function))
                     res.push_back(std::move(unstable_function));

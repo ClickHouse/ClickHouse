@@ -520,9 +520,16 @@ FunctionStability getStabilityOfConversion(const DataTypePtr & from_type, const 
         return getStabilityOfConversionImpl(from, ConversionTarget::Text, {}, /* uses_cast_settings */ true);
 
     /// A text is parsed into an `Array`, a `Tuple`, a `Map`, a `Dynamic` or a `Bool` by the serialization of the type,
-    /// with the session `FormatSettings`, such as `date_time_input_format`.
+    /// with the session `FormatSettings`, such as `date_time_input_format`, and the points in time inside the type are
+    /// read in their time zones.
     if (isStringOrFixedString(from) && isWrittenWithFormatSettings(*to))
-        return FunctionStability::DependsOnConfiguration;
+        return FunctionStability::DependsOnConfiguration | getStabilityOfTimeZonesInTypeTree(*to);
+
+    /// A `Dynamic` cast to a type that is not handled above, such as an `Array`, a `Tuple` or a `Map`, is converted by
+    /// the conversion of the type of its value (see `FunctionCast::createDynamicToColumnWrapper`): a text is parsed with
+    /// the settings, and a point in time without a time zone is converted in the default time zone.
+    if (isDynamic(from) && !isDynamic(to))
+        return getStabilityOfConversion(make_intrusive<DataTypeString>(), to) | getStabilityOfConversion(make_intrusive<DataTypeDateTime>(), to);
 
     /// A number, or a type whose structure differs from the source, such as a text that is parsed into an array:
     /// the points in time on both sides are written and read in their time zones. Between two points in time

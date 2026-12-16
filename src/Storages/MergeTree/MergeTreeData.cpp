@@ -2665,9 +2665,9 @@ void MergeTreeData::checkStabilityOfKeyExpressions(
             other_metadata ? other_metadata->unique_key.expression_list_ast : nullptr);
         for (const auto & index : metadata.secondary_indices)
         {
-            if (index.isImplicitlyCreated())
-                continue;
-            const String owner = "skip index " + backQuoteIfNeed(index.name);
+            /// An implicitly created index is checked as well: it is not only over a stored column, but also over
+            /// the expression of an `ALIAS` column (see `StorageInMemoryMetadata::addImplicitIndicesForColumn`).
+            const String owner = (index.isImplicitlyCreated() ? "implicitly created skip index " : "skip index ") + backQuoteIfNeed(index.name);
             const IndexDescription * other_index = get_other_index(index.name);
             add(owner, index.expression, index.expression_list_ast, other_index ? other_index->expression_list_ast : nullptr);
             if (index.type == "text")
