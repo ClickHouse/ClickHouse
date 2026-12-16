@@ -1127,6 +1127,12 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
     }
     else
     {
+        /// Only the statistics of the columns that get statistics in the new part are loaded from the merged parts,
+        /// not those of the columns that `exclude_materialize_statistics_on_merge` excludes.
+        NameSet statistics_to_load;
+        for (const auto & [column_name, _] : global_ctx->gathered_data.statistics)
+            statistics_to_load.insert(column_name);
+
         for (const auto & part : global_ctx->future_part->parts)
         {
             /// Skip empty parts,
@@ -1154,10 +1160,11 @@ bool MergeTask::ExecuteAndFinalizeHorizontalPart::prepare() const
             }
             const auto & result_statistics = global_ctx->gathered_data.statistics;
 
+            /// Also keeps `loadStatistics` from getting an empty set of columns, which means all columns.
             if (result_statistics.empty())
                 continue;
 
-            auto part_statistics = part->loadStatistics();
+            auto part_statistics = part->loadStatistics(statistics_to_load);
 
             for (const auto & [column_name, column_stats] : result_statistics)
             {
