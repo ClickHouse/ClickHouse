@@ -5380,7 +5380,9 @@ bool ReadFromMergeTree::slicedPoolRequested() const
 
 bool ReadFromMergeTree::usesSlicedPool() const
 {
-    return slicedPoolRequested() && !needsPreliminaryMerge(getAnalysisResult().parts_with_ranges.size());
+    const auto & analysis = getAnalysisResult();
+    /// A read split into layers is built by `readByLayers`, which does not go through the pool.
+    return slicedPoolRequested() && analysis.split_parts.layers.empty() && !needsPreliminaryMerge(analysis.parts_with_ranges.size());
 }
 
 void ReadFromMergeTree::updatePrewhereInfo(const PrewhereInfoPtr & prewhere_info_value)
