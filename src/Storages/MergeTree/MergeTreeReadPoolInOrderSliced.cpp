@@ -268,15 +268,15 @@ size_t MergeTreeReadPoolInOrderSliced::nextSliceMarks(size_t lane) const
     return std::min(marks, lane_state.unread.getNumberOfMarks());
 }
 
-bool MergeTreeReadPoolInOrderSliced::canShare(size_t lane, const Demand & demand) const
+bool MergeTreeReadPoolInOrderSliced::canShare(size_t lane, bool in_flight, bool read_ahead_at_limit) const
 {
-    if (!demand.lane_in_flight[lane] || !is_part_on_remote_disk[lane])
+    if (!in_flight || !is_part_on_remote_disk[lane])
         return true;
     /// On remote storage a slice read by another source is a request per column.
     /// While the read-ahead budget is below its limit, the query may be answered by the first rows of the
     /// lane. One source reads the ramp, in a forward read on the requests opened for it (see getTask), so
     /// such a query costs the requests of a read in one stream.
-    if (lanes[lane].in_ramp && !demand.read_ahead_at_limit)
+    if (lanes[lane].in_ramp && !read_ahead_at_limit)
         return false;
     /// A lane whose full slices read less than a compressed block is not worth a request per slice: the
     /// source reading the lane gets the next slice for nothing from the block it has already fetched.
@@ -623,10 +623,18 @@ MergeTreeReadPoolInOrderSliced::schedule(const Demand & demand, const std::vecto
     /// Slices are cut for the sources that can take them now; a source still reading takes the next one
     /// itself when it is done.
     auto can_cut = [&]() TSA_REQUIRES(mutex) { return fifo.size() < parked_sources.size(); };
+    /// The router marks a lane in flight only after this call, so the lanes cut in the call are kept here.
+    VectorWithMemoryTracking<size_t> cut_lanes;
     auto cut = [&](size_t lane) TSA_REQUIRES(mutex)
     {
         result.cut.push_back(cutSlice(lane));
+        cut_lanes.push_back(lane);
         marks_cut += result.cut.back().marks;
+    };
+    auto can_share = [&](size_t lane) TSA_REQUIRES(mutex)
+    {
+        const bool in_flight = demand.lane_in_flight[lane] || std::ranges::find(cut_lanes, lane) != cut_lanes.end();
+        return canShare(lane, in_flight, demand.read_ahead_at_limit);
     };
 
     /// The lanes the merge is blocked on are read whatever the read-ahead: those rows are never waste.
@@ -645,7 +653,7 @@ MergeTreeReadPoolInOrderSliced::schedule(const Demand & demand, const std::vecto
         const Block slice_end_key = keyAtMark(lane, reverse ? slice_ranges.front().begin : slice_ranges.back().end);
         while (auto before = nextLaneBefore(slice_end_key, lane))
         {
-            if (!can_cut() || !canShare(*before, demand))
+            if (!can_cut() || !can_share(*before))
                 break;
             cut(*before);
         }
@@ -660,7 +668,7 @@ MergeTreeReadPoolInOrderSliced::schedule(const Demand & demand, const std::vecto
     for (auto it = queue.begin(); it != queue.end() && can_cut();)
     {
         const size_t lane = it->lane;
-        if (!canShare(lane, demand))
+        if (!can_share(lane))
         {
             ++it;
             continue;

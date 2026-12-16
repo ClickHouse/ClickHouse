@@ -223,9 +223,10 @@ private:
     /// refinement for the caller and returns the lane's marks to refine. Locks the mutex itself, with a
     /// lock the analysis does not follow, hence exempt from it.
     std::optional<QueuedSlice> takeSlice(size_t task_idx, std::optional<MarkRanges> & lane_to_refine) TSA_NO_THREAD_SAFETY_ANALYSIS;
-    /// Whether the lane may get a slice while it has slices in flight: the slice must be worth a request
+    /// Whether the lane may get one more slice. A lane in flight (it has slices that the merge has not
+    /// consumed yet, or it got one in this call of `schedule`) gets it only if the slice is worth a request
     /// of its own.
-    bool canShare(size_t lane, const Demand & demand) const TSA_REQUIRES(mutex);
+    bool canShare(size_t lane, bool in_flight, bool read_ahead_at_limit) const TSA_REQUIRES(mutex);
     void enqueueLane(size_t lane) TSA_REQUIRES(mutex);
     void dequeueLane(size_t lane) TSA_REQUIRES(mutex);
     /// The lane at the head of the queue, if its next rows come before the key in reading order.
