@@ -16,7 +16,6 @@
 #include <Parsers/queryNormalization.h>
 
 #include <Access/Common/AccessFlags.h>
-#include <Access/DefinerDependencies.h>
 #include <Databases/DDLDependencyVisitor.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
@@ -290,15 +289,7 @@ StorageMaterializedView::StorageMaterializedView(
     if (storage_metadata.sql_security_type == SQLSecurityType::INVOKER)
         throw Exception(ErrorCodes::QUERY_IS_NOT_SUPPORTED_IN_MATERIALIZED_VIEW, "SQL SECURITY INVOKER can't be specified for MATERIALIZED VIEW");
 
-    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-    {
-        if (!storage_metadata.definer)
-            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
-                "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
-                getName(), table_id_.getNameForLogs());
-        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
-    }
+    storage_metadata.addDefinerDependency(table_id_);
 
     if (!query.select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
@@ -716,9 +707,8 @@ void StorageMaterializedView::drop()
     auto table_id = getStorageID();
 
     /// The override also looks up the target table, which may be unreachable.
-    auto view_metadata = IStorage::getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
-    if (view_metadata->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(table_id);
+    const auto metadata_handle = IStorage::getInMemoryMetadataPtr(getContext(), /*bypass_metadata_cache=*/ false);
+    metadata_handle->removeDefinerDependency(table_id);
 
     bool is_shared_catalog = false;
 
@@ -996,7 +986,14 @@ std::optional<StorageID> StorageMaterializedView::exchangeTargetTable(StorageID 
     rename_query->exchange = exchange;
     rename_query->addElement(fresh_table.database_name, fresh_table.table_name, stale_table_id.database_name, stale_table_id.table_name);
 
-    InterpreterRenameQuery(rename_query, refresh_context).execute();
+    InterpreterRenameQuery interpreter(rename_query, refresh_context);
+    /// The check of the row policies of a rename is about the user who renames: a user for whom a row policy restricts
+    /// the rows of a table must not get the table under a name without the policy. A refresh gives no table to the user:
+    /// the fresh table gets the name of the target table, with the row policies of this name, and the stale table gets
+    /// the name of the temporary table of the refresh only to be dropped (see `dropTempTable`). The temporary table is
+    /// not under the row policies of the target table at any time, with this check or without it.
+    interpreter.setSkipRowPolicyCheck(true);
+    interpreter.execute();
 
     return exchange ? std::make_optional(fresh_table) : std::nullopt;
 }
@@ -1119,11 +1116,7 @@ void StorageMaterializedView::alter(
 
     DatabaseCatalog::instance().getDatabase(table_id.database_name)->alterTable(local_context, table_id, new_metadata, /*validate_new_create_query=*/true);
 
-    auto & instance = DefinerDependencies::instance();
-    if (new_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        instance.addDependency(*new_metadata.definer, table_id);
-    else
-        instance.removeDependencies(table_id);
+    new_metadata.updateDefinerDependency(table_id);
 
     setInMemoryMetadata(new_metadata);
 

@@ -34,6 +34,12 @@
 "\x9E"
 # ZXC
 "\x9F"
+# PCO
+"\xA0"
+# GDeflate
+"\xA1"
+# Wallaby
+"\xA2"
 # MinLZ
 "\xA3"
 # MISA77
@@ -81,6 +87,10 @@
 "\x81"
 # Bit variant, Int64
 "\x84"
+# ByteMask variant (bit 6 set), Int64
+"\x44"
+# BitMask variant (bits 7 and 6 set), Int64
+"\xC4"
 
 # FPC header (2 bytes): [0]=float_width, [1]=compression_level
 # float32, level 12 (default)
@@ -103,6 +113,8 @@
 "\x02\x93\x82"
 # 2 codecs: Gorilla + LZ4
 "\x02\x95\x82"
+# 2 codecs: Delta + ZXC
+"\x02\x92\x9F"
 # 3 codecs: Delta + DoubleDelta + LZ4
 "\x03\x92\x94\x82"
 
