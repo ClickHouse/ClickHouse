@@ -2,11 +2,16 @@
 #include <Storages/MergeTree/MutatePlainMergeTreeTask.h>
 
 #include <Storages/StorageMergeTree.h>
+#include <Storages/MergeTree/MergedPartOffsets.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapSnapshot.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyTxn.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyTxnCommit.h>
 #include <Interpreters/TransactionManager.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/PreparedSets.h>
 #include <Common/ErrorCodes.h>
 #include <Common/FailPoint.h>
-#include <Common/ProfileEventsScope.h>
+#include <Common/ThreadStatus.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/setThreadName.h>
 #include <Common/ThreadGroupSwitcher.h>
@@ -27,12 +32,45 @@ namespace ErrorCodes
 namespace FailPoints
 {
     extern const char mt_mutate_task_pause_before_rename_part[];
+    extern const char unique_key_merge_pause_before_commit[];
 }
 
+
+MutatePlainMergeTreeTask::MutatePlainMergeTreeTask(
+    StorageMergeTree & storage_,
+    StorageMetadataPtr metadata_snapshot_,
+    MergeMutateSelectedEntryPtr merge_mutate_entry_,
+    TableLockHolder table_lock_holder_,
+    IExecutableTask::TaskResultCallback & task_result_callback_)
+    : storage(storage_)
+    , metadata_snapshot(std::move(metadata_snapshot_))
+    , merge_mutate_entry(std::move(merge_mutate_entry_))
+    , table_lock_holder(std::move(table_lock_holder_))
+    , future_part(merge_mutate_entry->future_part)
+    , task_result_callback(task_result_callback_)
+{
+    for (auto & part : future_part->parts)
+        priority.value += part->getBytesOnDisk();
+
+    task_context = createTaskContext();
+    thread_group = ThreadGroup::createForMergeMutate(task_context);
+
+    merge_list_entry = storage.getContext()->getMergeList().insert(
+        storage.getStorageID(),
+        future_part,
+        task_context,
+        thread_group);
+    (*merge_list_entry)->setAssigned();
+}
 
 StorageID MutatePlainMergeTreeTask::getStorageID() const
 {
     return storage.getStorageID();
+}
+
+void MutatePlainMergeTreeTask::setWaitingForPoolSlot(bool waiting) noexcept
+{
+    (*merge_list_entry)->setWaitingForPoolSlot(waiting);
 }
 
 void MutatePlainMergeTreeTask::onCompleted()
@@ -43,13 +81,8 @@ void MutatePlainMergeTreeTask::onCompleted()
 
 void MutatePlainMergeTreeTask::prepare()
 {
-    future_part = merge_mutate_entry->future_part;
-
-    task_context = createTaskContext();
-    merge_list_entry = storage.getContext()->getMergeList().insert(
-        storage.getStorageID(),
-        future_part,
-        task_context);
+    /// The mutation has been listed in `system.merges` since it was assigned; its execution starts now.
+    (*merge_list_entry)->onExecutionStart();
 
     stopwatch = std::make_unique<Stopwatch>();
 
@@ -62,7 +95,7 @@ void MutatePlainMergeTreeTask::prepare()
 
     write_part_log = [this, mutation_ids] (const ExecutionStatus & execution_status)
     {
-        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(profile_counters.getPartiallyAtomicSnapshot());
+        auto profile_counters_snapshot = std::make_shared<ProfileEvents::Counters::Snapshot>(thread_group->performance_counters.getPartiallyAtomicSnapshot());
         storage.writePartLog(
             PartLogElement::MUTATE_PART,
             execution_status,
@@ -78,14 +111,21 @@ void MutatePlainMergeTreeTask::prepare()
     if (task_context->getSettingsRef()[Setting::enable_sharing_sets_for_mutations])
     {
         /// If we have a prepared sets cache for this mutations, we will use it.
+        /// The task gets a cache of its own on top of it, so that it never waits for a set that it builds itself.
         auto mutation_id = future_part->part_info.mutation;
         auto prepared_sets_cache_for_mutation = storage.getPreparedSetsCache(mutation_id);
-        task_context->setPreparedSetsCache(prepared_sets_cache_for_mutation);
+        task_context->setPreparedSetsCache(std::make_shared<PreparedSetsCache>(prepared_sets_cache_for_mutation));
     }
 
+    if (metadata_snapshot->hasUniqueKey())
+        uk_txn = beginUniqueKeyTransaction(merge_mutate_entry->txn, "MUTATE", future_part->parts);
+
+    /// The part's creation tid must be the committing transaction's.
     mutate_task = storage.merger_mutator.mutatePartToTemporaryPart(
             future_part, metadata_snapshot, merge_mutate_entry->commands, merge_list_entry.get(),
-            time(nullptr), task_context, merge_mutate_entry->txn, merge_mutate_entry->tagger->reserved_space, table_lock_holder);
+            time(nullptr), task_context,
+            uk_txn.getTransaction() ? uk_txn.getTransaction() : merge_mutate_entry->txn,
+            merge_mutate_entry->tagger->reserved_space, table_lock_holder);
 }
 
 void MutatePlainMergeTreeTask::finish()
@@ -97,13 +137,9 @@ void MutatePlainMergeTreeTask::finish()
 bool MutatePlainMergeTreeTask::executeStep()
 {
     auto component_guard = Coordination::setCurrentComponent("MutatePlainMergeTreeTask::executeStep");
-    /// Metrics will be saved in the local profile_counters.
-    ProfileEventsScope profile_events_scope(&profile_counters);
 
     /// Make out memory tracker a parent of current thread memory tracker
-    std::optional<ThreadGroupSwitcher> switcher;
-    if (merge_list_entry)
-        switcher.emplace((*merge_list_entry)->thread_group, ThreadName::MERGE_MUTATE, /*allow_existing_group*/ true);
+    ThreadGroupSwitcher switcher(thread_group, ThreadName::MERGE_MUTATE, /*allow_existing_group*/ true);
 
     switch (state)
     {
@@ -130,7 +166,12 @@ bool MutatePlainMergeTreeTask::executeStep()
 
                 FailPointInjection::pauseFailPoint(FailPoints::mt_mutate_task_pause_before_rename_part);
 
-                MergeTreeData::Transaction transaction(storage, merge_mutate_entry->txn.get());
+                /// Before `mutation_wait_mutex`, so nothing waits on the pause.
+                if (uk_txn.getTransaction())
+                    FailPointInjection::pauseFailPoint(FailPoints::unique_key_merge_pause_before_commit);
+
+                /// Taken before the commit: it allocates, and an exception after the commit would report a committed part as failed.
+                const auto affected_rows = mutate_task->getAffectedRows();
 
                 /// `waitForMutation` considers the mutation done as soon as the mutated part is visible,
                 /// and it re-checks on any wakeup (a timeout or an unrelated notification), not only on
@@ -140,19 +181,52 @@ bool MutatePlainMergeTreeTask::executeStep()
                 /// `SYSTEM FLUSH LOGS` misses the `MutatePart` row.
                 std::unique_lock mutation_wait_lock(storage.mutation_wait_mutex);
 
-                /// Hold data_parts_lock across both renameTempPartAndReplace and commit to prevent
-                /// a race with REPLACE PARTITION. Without this, there is a window where the mutation
-                /// result is PreActive (not yet committed): REPLACE PARTITION's
-                /// removePartsInRangeFromWorkingSet only removes Active parts and misses the PreActive
-                /// mutation result. After REPLACE releases the lock, the mutation's commit promotes
-                /// the PreActive part to Active, "resurrecting" old data.
+                if (uk_txn.getTransaction())
                 {
+                    /// Rows stay in place: read below every version, each source kill is a late kill at the same offset,
+                    /// so the row mapping is the identity.
+                    const DeleteBitmapSnapshot nothing_dead(storage.uniqueKeyTxnManager().deleteBitmapStore(), Tx::UnknownCSN);
+                    MergedPartOffsets rows_in_place(1);
+                    const UInt64 source_rows = future_part->parts.front()->rows_count;
+                    if (new_part->rows_count != source_rows)
+                        throw Exception(ErrorCodes::LOGICAL_ERROR,
+                            "UNIQUE KEY mutation: mutated part {} has {} rows, its source part {} had {}",
+                            new_part->name, new_part->rows_count, future_part->parts.front()->name, source_rows);
+                    const std::vector<UInt64> source_part_index(std::min<UInt64>(source_rows, 65536), 0);
+                    for (UInt64 mapped = 0; mapped < source_rows; mapped += source_part_index.size())
+                    {
+                        const size_t batch = std::min<UInt64>(source_part_index.size(), source_rows - mapped);
+                        rows_in_place.insert(source_part_index.data(), source_part_index.data() + batch);
+                    }
+                    rows_in_place.flush();
+
+                    UniqueKeyTxnCommit::merge(
+                        storage,
+                        {.transaction = uk_txn,
+                        .source_parts = future_part->parts,
+                        .merged_part = new_part,
+                        .read_snapshot = nothing_dead,
+                        .merged_part_offsets = rows_in_place});
+                }
+                else
+                {
+                    MergeTreeData::Transaction transaction(storage, merge_mutate_entry->txn.get());
+
+                    /// Hold data_parts_lock across both renameTempPartAndReplace and commit to prevent
+                    /// a race with REPLACE PARTITION. Without this, there is a window where the mutation
+                    /// result is PreActive (not yet committed): REPLACE PARTITION's
+                    /// removePartsInRangeFromWorkingSet only removes Active parts and misses the PreActive
+                    /// mutation result. After REPLACE releases the lock, the mutation's commit promotes
+                    /// the PreActive part to Active, "resurrecting" old data.
                     auto lock = storage.lockParts();
                     storage.renameTempPartAndReplaceUnlocked(new_part, transaction, lock, /*rename_in_transaction=*/ false);
                     transaction.commit(lock);
                 }
 
                 mutate_task->updateProfileEvents();
+
+                /// Add the rows affected by each mutation command in this part to the mutation entries.
+                storage.addAffectedRowsToMutationEntries(affected_rows);
 
                 /// Write the part log entry before reporting the mutation as done, otherwise a
                 /// synchronous mutation (mutations_sync) may return to the client before the
@@ -226,7 +300,8 @@ ContextMutablePtr MutatePlainMergeTreeTask::createTaskContext() const
 {
     auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
     context->makeQueryContextForMutate(*storage.getSettings());
-    auto queryId = getQueryId();
+    /// Called from the constructor, hence the qualified name.
+    auto queryId = MutatePlainMergeTreeTask::getQueryId();
     context->setCurrentQueryId(queryId);
     return context;
 }

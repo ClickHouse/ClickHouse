@@ -9,11 +9,13 @@
 #include <filesystem>
 #include <city.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <absl/container/flat_hash_map.h>
 #include <absl/container/flat_hash_set.h>
 #include <Common/ErrnoException.h>
 #include <Common/ProfileEvents.h>
 #include <Common/filesystemHelpers.h>
+#include <Common/logger_useful.h>
 
 #    include <base/MemorySanitizer.h>
 #    include <Dictionaries/DictionaryHelpers.h>
@@ -30,6 +32,7 @@
 #    include <Common/CurrentMetrics.h>
 #    include <Common/HashTable/HashMap.h>
 #    include <Common/randomSeed.h>
+#include <Common/PaddedSpan.h>
 
 
 namespace ProfileEvents
@@ -58,6 +61,7 @@ namespace ErrorCodes
     extern const int CANNOT_OPEN_FILE;
     extern const int CORRUPTED_DATA;
     extern const int FILE_DOESNT_EXIST;
+    extern const int LOGICAL_ERROR;
     extern const int UNSUPPORTED_METHOD;
     extern const int NOT_IMPLEMENTED;
 }
@@ -146,13 +150,13 @@ public:
     }
 
     /// Check if it is enough place to write key in block
-    bool enoughtPlaceToWriteKey(const SSDCacheSimpleKey & cache_key) const
+    [[nodiscard]] bool enoughtPlaceToWriteKey(const SSDCacheSimpleKey & cache_key) const
     {
         return (current_block_offset + (sizeof(cache_key.key) + sizeof(cache_key.size) + cache_key.size)) <= block_size;
     }
 
     /// Check if it is enough place to write key in block
-    bool enoughtPlaceToWriteKey(const SSDCacheComplexKey & cache_key) const
+    [[nodiscard]] bool enoughtPlaceToWriteKey(const SSDCacheComplexKey & cache_key) const
     {
         std::string_view key = cache_key.key;
         size_t complex_key_size = sizeof(key.size()) + key.size();
@@ -230,7 +234,7 @@ public:
 
     /// Serialized columns of the record at offset_in_block. Their size is the size_t stored
     /// immediately before the payload (see the block layout above); the record must fit the block.
-    std::string_view getRecordView(size_t offset_in_block) const
+    [[nodiscard]] std::string_view getRecordView(size_t offset_in_block) const
     {
         if (offset_in_block < block_header_size + sizeof(size_t) || offset_in_block > block_size)
             throw Exception(ErrorCodes::CORRUPTED_DATA,
@@ -247,7 +251,7 @@ public:
         return {block_data + offset_in_block, size};
     }
 
-    size_t getKeysSize() const { return keys_size; }
+    [[nodiscard]] size_t getKeysSize() const { return keys_size; }
 
     /// Write keys size into block header
     void writeKeysSize()
@@ -257,10 +261,10 @@ public:
     }
 
     /// Get check sum from block header
-    size_t getCheckSum() const { return unalignedLoad<size_t>(block_data); }
+    [[nodiscard]] size_t getCheckSum() const { return unalignedLoad<size_t>(block_data); }
 
     /// Calculate check sum in block
-    size_t calculateCheckSum() const
+    [[nodiscard]] size_t calculateCheckSum() const
     {
         size_t calculated_check_sum = static_cast<size_t>(CityHash_v1_0_2::CityHash64(block_data + block_header_check_sum_size, block_size - block_header_check_sum_size));
 
@@ -268,7 +272,7 @@ public:
     }
 
     /// Check if check sum from block header matched calculated check sum in block
-    bool checkCheckSum() const
+    [[nodiscard]] bool checkCheckSum() const
     {
         size_t calculated_check_sum = calculateCheckSum();
         size_t check_sum = getCheckSum();
@@ -283,7 +287,7 @@ public:
         std::memcpy(block_data, &check_sum, sizeof(size_t));
     }
 
-    size_t getBlockSize() const { return block_size; }
+    [[nodiscard]] size_t getBlockSize() const { return block_size; }
 
     /// Read keys that were serialized in block
     /// It is client responsibility to ensure that simple or complex keys were written in block
@@ -450,18 +454,18 @@ public:
         current_write_block.writeCheckSum();
     }
 
-    std::string_view getRecordView(SSDCacheIndex index) const
+    [[nodiscard]] std::string_view getRecordView(SSDCacheIndex index) const
     {
         SSDCacheBlock block(block_size);
         block.reset(buffer.m_data + index.block_index * block_size);
         return block.getRecordView(index.offset_in_block);
     }
 
-    size_t getCurrentBlockIndex() const { return current_block_index; }
+    [[nodiscard]] size_t getCurrentBlockIndex() const { return current_block_index; }
 
-    const char * getData() const { return buffer.m_data; }
+    [[nodiscard]] const char * getData() const { return buffer.m_data; }
 
-    size_t getSizeInBytes() const { return block_size * partition_blocks_size; }
+    [[nodiscard]] size_t getSizeInBytes() const { return block_size * partition_blocks_size; }
 
     void readKeys(PaddedPODArray<KeyType> & keys) const
     {
@@ -533,7 +537,7 @@ public:
                 ErrnoException::throwFromPathWithErrno(ErrorCodes::CANNOT_OPEN_FILE, file_path, ELOOP, "Cannot open file {}", file_path);
             target_path = target_path.parent_path() / FS::readSymlink(target_path);
         }
-        const std::string target_file_path = target_path.string();
+        target_file_path = target_path.string();
 
         /// rename(2) ignores the replaced file's permissions: a file the server cannot read and write must not be replaced.
         if (::access(target_file_path.c_str(), R_OK | W_OK) != 0 && errno != ENOENT)
@@ -571,6 +575,17 @@ public:
             ::unlink(new_file_path.c_str());
             throw;
         }
+    }
+
+    ~SSDCacheFileBuffer()
+    {
+        /// A newer storage with the same path may have replaced the file, so only our own file is removed.
+        struct stat own_stat{};
+        struct stat path_stat{};
+        if (::fstat(file.fd, &own_stat) == 0 && ::lstat(target_file_path.c_str(), &path_stat) == 0
+            && own_stat.st_dev == path_stat.st_dev && own_stat.st_ino == path_stat.st_ino
+            && ::unlink(target_file_path.c_str()) == 0)
+            LOG_INFO(getLogger("SSDCacheDictionaryStorage"), "Removed cache file {}", target_file_path);
     }
 
     void allocateSizeForNextPartition()
@@ -731,7 +746,7 @@ public:
     }
 
     template <typename FetchBlockFunc>
-    void fetchBlocks(size_t read_from_file_buffer_blocks_size, const PaddedPODArray<size_t> & blocks_to_fetch, FetchBlockFunc && func) const
+    void fetchBlocks(size_t read_from_file_buffer_blocks_size, PaddedSpan<const size_t> blocks_to_fetch, FetchBlockFunc && func) const
     {
         if (blocks_to_fetch.empty())
             return;
@@ -845,7 +860,8 @@ public:
         }
     }
 
-    size_t getCurrentBlockIndex() const { return current_block_index; }
+    [[nodiscard]] size_t getCurrentBlockIndex() const { return current_block_index; }
+    [[nodiscard]] size_t getCurrentBlocksSize() const { return current_blocks_size; }
 
     void reset()
     {
@@ -933,6 +949,7 @@ private:
     }
 
     String file_path;
+    String target_file_path;
     size_t block_size;
     size_t file_blocks_size;
     FileDescriptor file;
@@ -963,9 +980,9 @@ public:
         memory_buffer_partitions.emplace_back(configuration.block_size, configuration.write_buffer_blocks_size);
     }
 
-    bool returnsFetchedColumnsInOrderOfRequestedKeys() const override { return false; }
+    [[nodiscard]] bool returnsFetchedColumnsInOrderOfRequestedKeys() const override { return false; }
 
-    String getName() const override
+    [[nodiscard]] String getName() const override
     {
         if (dictionary_key_type == DictionaryKeyType::Simple)
             return "SSDCache";
@@ -973,10 +990,10 @@ public:
         return "SSDComplexKeyCache";
     }
 
-    bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
+    [[nodiscard]] bool supportsSimpleKeys() const override { return dictionary_key_type == DictionaryKeyType::Simple; }
 
     SimpleKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<UInt64> & keys,
+        PaddedSpan<const UInt64> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -986,7 +1003,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<UInt64> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const UInt64> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertColumnsForKeysImpl(keys, columns);
@@ -994,7 +1011,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for complex key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<UInt64> & keys) override
+    void insertDefaultKeys(PaddedSpan<const UInt64> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             insertDefaultKeysImpl(keys);
@@ -1002,7 +1019,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertDefaultKeys is not supported for complex key storage");
     }
 
-    PaddedPODArray<UInt64> getCachedSimpleKeys() const override
+    [[nodiscard]] PaddedPODArray<UInt64> getCachedSimpleKeys() const override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Simple)
             return getCachedKeysImpl();
@@ -1010,10 +1027,10 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getCachedSimpleKeys is not supported for complex key storage");
     }
 
-    bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
+    [[nodiscard]] bool supportsComplexKeys() const override { return dictionary_key_type == DictionaryKeyType::Complex; }
 
     ComplexKeysStorageFetchResult fetchColumnsForKeys(
-        const PaddedPODArray<std::string_view> & keys,
+        PaddedSpan<const std::string_view> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) override
     {
@@ -1023,7 +1040,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method fetchColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertColumnsForKeys(const PaddedPODArray<std::string_view> & keys, Columns columns) override
+    void insertColumnsForKeys(PaddedSpan<const std::string_view> keys, Columns columns) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertColumnsForKeysImpl(keys, columns);
@@ -1031,7 +1048,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertColumnsForKeys is not supported for simple key storage");
     }
 
-    void insertDefaultKeys(const PaddedPODArray<std::string_view> & keys) override
+    void insertDefaultKeys(PaddedSpan<const std::string_view> keys) override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             insertDefaultKeysImpl(keys);
@@ -1039,7 +1056,7 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method insertDefaultKeys is not supported for simple key storage");
     }
 
-    PaddedPODArray<std::string_view> getCachedComplexKeys() const override
+    [[nodiscard]] PaddedPODArray<std::string_view> getCachedComplexKeys() const override
     {
         if constexpr (dictionary_key_type == DictionaryKeyType::Complex)
             return getCachedKeysImpl();
@@ -1047,9 +1064,9 @@ public:
             throw Exception(ErrorCodes::NOT_IMPLEMENTED, "Method getCachedSimpleKeys is not supported for simple key storage");
     }
 
-    size_t getSize() const override { return index.size(); }
+    [[nodiscard]] size_t getSize() const override { return index.size(); }
 
-    double getLoadFactor() const override
+    [[nodiscard]] double getLoadFactor() const override
     {
         size_t partitions_size = memory_buffer_partitions.size();
 
@@ -1068,7 +1085,7 @@ public:
         return load_factor;
     }
 
-    size_t getBytesAllocated() const override
+    [[nodiscard]] size_t getBytesAllocated() const override
     {
         size_t memory_partitions_bytes_size = memory_buffer_partitions.size() * configuration.write_buffer_blocks_size * configuration.block_size;
         size_t file_partitions_bytes_size = memory_buffer_partitions.size() * configuration.file_blocks_size * configuration.block_size;
@@ -1094,9 +1111,9 @@ private:
         size_t in_memory_partition_index{};
         CellState state{};
 
-        bool isInMemory() const { return state == in_memory; }
-        bool isOnDisk() const { return state == on_disk; }
-        bool isDefaultValue() const { return state == default_value; }
+        [[nodiscard]] bool isInMemory() const { return state == in_memory; }
+        [[nodiscard]] bool isOnDisk() const { return state == on_disk; }
+        [[nodiscard]] bool isDefaultValue() const { return state == default_value; }
     };
 
     struct KeyToBlockOffset
@@ -1111,7 +1128,7 @@ private:
 
     template <typename Result>
     Result fetchColumnsForKeysImpl(
-        const PaddedPODArray<KeyType> & keys,
+        PaddedSpan<const KeyType> keys,
         const DictionaryStorageFetchRequest & fetch_request,
         IColumn::Filter * const default_mask) const
     {
@@ -1241,7 +1258,7 @@ private:
         return result;
     }
 
-    void insertColumnsForKeysImpl(const PaddedPODArray<KeyType> & keys, Columns columns)
+    void insertColumnsForKeysImpl(PaddedSpan<const KeyType> keys, Columns columns)
     {
         size_t columns_to_serialize_size = columns.size();
         PaddedPODArray<std::string_view> temporary_column_data(columns_to_serialize_size);
@@ -1264,6 +1281,12 @@ private:
             {
                 temporary_values_pool.allocContinue(sizes_header_size, block_start);
                 allocated_size_for_columns += sizes_header_size;
+            }
+            else
+            {
+                /// A record of size 0 marks the end of the block, so a record without columns takes one byte
+                *temporary_values_pool.allocContinue(1, block_start) = 0;
+                allocated_size_for_columns = 1;
             }
 
             for (size_t column_index = 0; column_index < columns_to_serialize_size; ++column_index)
@@ -1306,7 +1329,7 @@ private:
         }
     }
 
-    void insertDefaultKeysImpl(const PaddedPODArray<KeyType> & keys)
+    void insertDefaultKeysImpl(PaddedSpan<const KeyType> keys)
     {
         const auto now = std::chrono::system_clock::now();
 
@@ -1336,7 +1359,7 @@ private:
         }
     }
 
-    PaddedPODArray<KeyType> getCachedKeysImpl() const
+    [[nodiscard]] PaddedPODArray<KeyType> getCachedKeysImpl() const
     {
         PaddedPODArray<KeyType> result;
         result.reserve(index.size());
@@ -1488,6 +1511,12 @@ private:
                     }
                     else
                     {
+                        if (file_buffer.getCurrentBlockIndex() == 0)
+                            throw Exception(ErrorCodes::LOGICAL_ERROR,
+                                "Cannot flush write buffer of {} blocks into cache file of {} blocks",
+                                configuration.write_buffer_blocks_size,
+                                file_buffer.getCurrentBlocksSize());
+
                         /// Start reusing old partitions
                         current_partition_index = (current_partition_index + 1) % memory_buffer_partitions.size();
                         file_buffer.reset();

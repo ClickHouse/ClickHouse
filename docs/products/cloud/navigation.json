@@ -49,7 +49,10 @@
               "pages": [
                 "products/cloud/features/infrastructure/on-demand-compute",
                 "products/cloud/features/large-single-replica-services",
+                "products/cloud/features/compute-generations",
+                "products/cloud/features/infrastructure/cross-region-replication",
                 "products/cloud/features/infrastructure/parallel-replicas",
+                "products/cloud/features/infrastructure/automatic-parallel-replicas",
                 "products/cloud/features/infrastructure/replica-aware-routing",
                 "products/cloud/features/infrastructure/shared-catalog",
                 "products/cloud/features/infrastructure/shared-merge-tree",
@@ -177,7 +180,8 @@
                     "products/cloud/guides/security/connectivity/private-networking/gcp-private-service-connect",
                     "products/cloud/guides/security/connectivity/private-networking/azure-privatelink"
                   ]
-                }
+                },
+                "products/cloud/guides/security/connectivity/org-network-connectivity"
               ]
             },
             {
@@ -221,6 +225,7 @@
               "pages": [
                 "products/cloud/features/monitoring/overview",
                 "products/cloud/features/monitoring/cloud-console",
+                "products/cloud/features/monitoring/recommendations",
                 "products/cloud/features/monitoring/advanced-dashboard",
                 "products/cloud/features/monitoring/notifications",
                 "products/cloud/features/monitoring/prometheus",
@@ -259,6 +264,7 @@
           "group": "AI tools and agents",
           "pages": [
             "products/cloud/features/ai-ml/index",
+            "products/cloud/features/ai-ml/schema-advisor",
             "products/cloud/features/ai-ml/langfuse",
             {
               "expanded": false,
@@ -268,6 +274,7 @@
                 "products/cloud/features/ai-ml/mcp/remote-mcp"
               ]
             },
+            "products/cloud/features/ai-ml/linked-billing-claude-platform",
             "products/cloud/features/ai-ml/model-developer-terms"
           ]
         },
@@ -295,7 +302,8 @@
                 "products/cloud/reference/billing/marketplace/azure-marketplace-payg",
                 "products/cloud/reference/billing/marketplace/gcp-marketplace-committed",
                 "products/cloud/reference/billing/marketplace/gcp-marketplace-payg",
-                "products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed"
+                "products/cloud/reference/billing/marketplace/migrate-marketplace-payg-committed",
+                "products/cloud/reference/billing/marketplace/vercel-marketplace"
               ]
             },
             {
