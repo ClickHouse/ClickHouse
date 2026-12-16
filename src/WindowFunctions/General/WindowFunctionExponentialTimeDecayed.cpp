@@ -8,7 +8,7 @@
 #include <Common/Exception.h>
 #include <Common/FieldVisitorConvertToNumber.h>
 #include <Common/assert_cast.h>
-#include <base/intExp.h>
+#include <Common/intExp10.h>
 
 #include <cmath>
 #include <limits>
@@ -78,8 +78,8 @@ Float64 argumentAt(const WindowArguments & arguments, size_t argument, Int64 row
     return arguments.at(argument, row).getFloat64();
 }
 
-/// Reads the time in seconds. A Float64 of a current epoch time has no room for sub-microsecond differences, and the decay
-/// depends only on the differences of times, so a `DateTime64` is read in its ticks relative to `origin`, the first time read.
+/// Reads the time in seconds. Float64 seconds since the epoch cannot hold sub-microsecond differences, and the decay depends
+/// only on the differences of times, so a `DateTime64` is read as ticks relative to `origin`, the first time read.
 class TimeArgument
 {
 public:
@@ -87,7 +87,10 @@ public:
         : argument(argument_)
     {
         if (argument < argument_types.size() && isDateTime64(argument_types[argument]))
-            ticks_per_second = static_cast<Float64>(intExp10(assert_cast<const DataTypeDateTime64 &>(*argument_types[argument]).getScale()));
+        {
+            const auto scale = assert_cast<const DataTypeDateTime64 &>(*argument_types[argument]).getScale();
+            ticks_per_second = static_cast<Float64>(intExp10(static_cast<int>(scale)));
+        }
     }
 
     Float64 at(const WindowArguments & arguments, Int64 row, std::optional<Int64> & origin) const
@@ -98,6 +101,7 @@ public:
         const Int64 ticks = arguments.at(argument, row).getInt();
         if (!origin)
             origin = ticks;
+        /// The difference of two `DateTime64(9)` values can overflow Int64.
         return static_cast<Float64>(static_cast<Int128>(ticks) - *origin) / ticks_per_second;
     }
 
@@ -199,6 +203,7 @@ public:
             if (start < end)
             {
                 max = std::numeric_limits<Float64>::lowest();
+                /// Max keeps no state between frames, so the origin is per frame.
                 std::optional<Int64> origin;
                 const Float64 back_time = time_argument.at(arguments, end - 1, origin);
                 for (Int64 row = start; row < end; ++row)
