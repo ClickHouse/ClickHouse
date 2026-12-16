@@ -29,6 +29,7 @@
 #include <Analyzer/QueryTreePassManager.h>
 #include <Analyzer/getResultColumnOrigins.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/QueryFoldedConstantsCache.h>
 #include <Analyzer/QueryNode.h>
 #include <Analyzer/UnionNode.h>
 #include <Analyzer/TableNode.h>
@@ -149,11 +150,11 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
     if (select_query_options.shard_num)
         result_context->addSpecialScalar(
             "_shard_num",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), std::make_shared<DataTypeUInt32>(), "_shard_num"}});
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_num), make_intrusive<DataTypeUInt32>(), "_shard_num"}});
     if (select_query_options.shard_count)
         result_context->addSpecialScalar(
             "_shard_count",
-            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), std::make_shared<DataTypeUInt32>(), "_shard_count"}});
+            Block{{DataTypeUInt32().createColumnConst(1, *select_query_options.shard_count), make_intrusive<DataTypeUInt32>(), "_shard_count"}});
 
     if (select_query_options.allow_compound_table_identifier_qualification)
         result_context->setAllowCompoundTableIdentifierQualification(*select_query_options.allow_compound_table_identifier_qualification);
@@ -171,6 +172,11 @@ ContextMutablePtr buildContext(const ContextPtr & context, const SelectQueryOpti
             || Context::getAutomaticParallelReplicasMode(settings) == 0
             || settings[Setting::parallel_replicas_mode] != ParallelReplicasMode::READ_TASKS))
         result_context->setSetting("automatic_parallel_replicas_mode", Field(0));
+
+    /// The heuristic compares the plan of this query with a plan with parallel replicas, which comes from an analysis
+    /// of its own (see `buildQueryPlanForAutomaticParallelReplicas`). A nested query keeps the cache of the outer one.
+    if (settings[Setting::automatic_parallel_replicas_mode] != 0 && !result_context->getQueryFoldedConstantsCache())
+        result_context->setQueryFoldedConstantsCache(std::make_shared<QueryFoldedConstantsCache>());
 
     /// Injecting `SHUFFLE` (the setting `inject_random_order_for_select_without_order_by`) is only valid
     /// for a query processed up to the stage `Complete`: the injection wraps the query into
@@ -249,6 +255,9 @@ PlanWithParallelReplicas buildQueryPlanForAutomaticParallelReplicas(
         /// matter: everything on this path only tests it against zero, and the outer one is known non-zero.
         eligibility_context->setSetting("automatic_parallel_replicas_mode", Field{0});
         eligibility_context->setSetting("enable_parallel_replicas", Field{1});
+
+        /// The analysis below folds `now()` and the like to what the analysis of the single-node plan folded them to.
+        ctx->setQueryFoldedConstantsCache(eligibility_context->getQueryFoldedConstantsCache());
 
         /// Adopting the plan hands its reads the index analysis of the single-node plan, which is only valid
         /// for the very snapshot it was made on, and `transplantAnalysisToAllReads` declines otherwise. Without
@@ -645,7 +654,7 @@ void InterpreterSelectQueryAnalyzer::applyDistributedPlanFallbackIfNeeded()
     query_plan.applyDistributedPlanFallbackToLocal(probe_settings);
 }
 
-QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
+QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline(const QueryPlanCallback & after_plan_optimization)
 {
     planner.buildQueryPlanIfNeeded();
     auto & query_plan = planner.getQueryPlan();
@@ -670,6 +679,9 @@ QueryPipelineBuilder InterpreterSelectQueryAnalyzer::buildQueryPipeline()
     /// Otherwise buildQueryPipeline would optimize internally and QueryPipelineBuildMicroseconds
     /// would double-count the optimization phase.
     query_plan.optimize(optimization_settings);
+
+    if (after_plan_optimization)
+        after_plan_optimization(query_plan, optimization_settings);
 
     ProfileEventTimeIncrement<Microseconds> pipeline_build_time_watch(ProfileEvents::QueryPipelineBuildMicroseconds);
     return std::move(*query_plan.buildQueryPipeline(

@@ -181,7 +181,7 @@ public:
 
     explicit AggregateFunctionGini(const DataTypePtr & argument_type)
         : IAggregateFunctionDataHelper<AggregateFunctionGiniData<Value>, AggregateFunctionGini<Value>>(
-            {argument_type}, {}, std::make_shared<DataTypeFloat64>())
+            {argument_type}, {}, make_intrusive<DataTypeFloat64>())
     {}
 
     [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }

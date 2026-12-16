@@ -52,7 +52,7 @@ public:
 
     static DataTypePtr createResultType()
     {
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     bool allocatesMemoryInArena() const override { return false; }
@@ -71,15 +71,19 @@ public:
         ssize_t if_argument_pos) const override
     {
         const auto & nc = assert_cast<const ColumnNullable &>(*columns[0]);
+        auto null_map = nc.tryGetNullMapData();
         if (if_argument_pos >= 0)
         {
             const auto & flags = assert_cast<const ColumnUInt8 &>(*columns[if_argument_pos]).getData();
-            data(place).count += countBytesInFilterWithNull(flags, nc.getNullMapData().data(), row_begin, row_end);
+            if (null_map)
+                data(place).count += countBytesInFilterWithNull(flags, null_map->data(), row_begin, row_end);
+            else
+                data(place).count += countBytesInFilter(flags.data(), row_begin, row_end);
         }
         else
         {
             size_t rows = row_end - row_begin;
-            data(place).count += rows - countBytesInFilter(nc.getNullMapData().data(), row_begin, row_end);
+            data(place).count += rows - (null_map ? countBytesInFilter(null_map->data(), row_begin, row_end) : 0);
         }
     }
 
@@ -92,7 +96,7 @@ public:
     {
         /// Return normalized state type: count()
         AggregateFunctionProperties properties;
-        return std::make_shared<DataTypeAggregateFunction>(
+        return make_intrusive<DataTypeAggregateFunction>(
             AggregateFunctionFactory::instance().get(getName(), NullsAction::EMPTY, {}, {}, properties), DataTypes{}, Array{});
     }
 
