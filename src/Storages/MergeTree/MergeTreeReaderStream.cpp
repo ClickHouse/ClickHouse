@@ -771,7 +771,8 @@ size_t gallopingPartitionPoint(size_t begin, size_t end, Pred && pred)
 
 }
 
-size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(size_t right_mark_non_included, size_t column_position)
+size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(
+    size_t right_mark_non_included, size_t first_column_position, size_t column_position)
 {
     /// NOTE: if we are reading the whole file, then right_mark == marks_count
     /// and we will use max_read_buffer_size for buffer size, thus avoiding the need to load marks.
@@ -786,9 +787,15 @@ size_t MergeTreeReaderStreamMultipleColumns::getRightOffsetOneColumn(size_t righ
     if (right_mark_non_included == 0)
         return marks_getter->getMark(right_mark_non_included, column_position).offset_in_compressed_file;
 
+    /// The data of the column in the granule `right_mark_non_included` starts at the mark of its first substream: the
+    /// marks of all substreams of one column of one granule are adjacent. If that mark is in the middle of a compressed
+    /// block, the block also contains the end of the previous granule, and it has to be read. The marks of the next
+    /// substreams can be in the middle of the block that starts at the first substream (if the substreams are
+    /// compressed together), which does not matter: e.g. at the start of the next stripe it would extend the read
+    /// into the next stripe, over the data of the other columns.
     size_t right_mark_included = right_mark_non_included - 1;
     if (right_mark_non_included != marks_count
-        && marks_getter->getMark(right_mark_non_included, column_position).offset_in_decompressed_block != 0)
+        && marks_getter->getMark(right_mark_non_included, first_column_position).offset_in_decompressed_block != 0)
          ++right_mark_included;
 
     /// The right bound for case, where there is no smaller suitable mark
@@ -857,7 +864,7 @@ std::pair<size_t, size_t> MergeTreeReaderStreamMultipleColumns::estimateMarkRang
             /// We found a start of new stripe, now update values.
             if (current_mark > start_of_next_stripe_mark)
             {
-                auto current_range_bytes = getRightOffsetOneColumn(mark, column_position) - start_of_stripe_offset;
+                auto current_range_bytes = getRightOffsetOneColumn(mark, first_column_position, column_position) - start_of_stripe_offset;
 
                 max_range_bytes = std::max(max_range_bytes, current_range_bytes);
                 sum_range_bytes += current_range_bytes;
@@ -867,7 +874,7 @@ std::pair<size_t, size_t> MergeTreeReaderStreamMultipleColumns::estimateMarkRang
             }
         }
 
-        auto current_range_bytes = getRightOffsetOneColumn(mark_range.end, column_position) - start_of_stripe_offset;
+        auto current_range_bytes = getRightOffsetOneColumn(mark_range.end, first_column_position, column_position) - start_of_stripe_offset;
 
         max_range_bytes = std::max(max_range_bytes, current_range_bytes);
         sum_range_bytes += current_range_bytes;
@@ -944,7 +951,7 @@ size_t MergeTreeReaderStreamMultipleColumns::getFirstMarkOfNextStripe(size_t mar
 
 size_t MergeTreeReaderStreamOneOfMultipleColumns::getRightOffset(size_t right_mark_non_included)
 {
-    return getRightOffsetOneColumn(right_mark_non_included, column_position);
+    return getRightOffsetOneColumn(right_mark_non_included, first_column_position, column_position);
 }
 
 std::pair<size_t, size_t> MergeTreeReaderStreamOneOfMultipleColumns::estimateMarkRangeBytes(const MarkRanges & mark_ranges)

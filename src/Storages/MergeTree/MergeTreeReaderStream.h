@@ -266,7 +266,12 @@ public:
     }
 
 protected:
-    size_t getRightOffsetOneColumn(size_t right_mark_non_included, size_t column_position);
+    size_t getRightOffsetOneColumn(size_t right_mark_non_included, size_t column_position)
+    {
+        return getRightOffsetOneColumn(right_mark_non_included, column_position, column_position);
+    }
+    /// The end of the data of a column with substream marks from `first_column_position` to `column_position`.
+    size_t getRightOffsetOneColumn(size_t right_mark_non_included, size_t first_column_position, size_t column_position);
     std::optional<size_t> getLeftOffsetOneColumn(size_t mark, size_t column_position);
     std::pair<size_t, size_t> estimateMarkRangeBytesOneColumn(const MarkRanges & mark_ranges, size_t column_position);
     std::pair<size_t, size_t> estimateMarkRangeBytesOneColumn(const MarkRanges & mark_ranges, size_t first_column_position, size_t column_position);
