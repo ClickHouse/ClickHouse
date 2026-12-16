@@ -36,6 +36,8 @@ class Handler(BaseHTTPRequestHandler):
         self.skip_body()
         if self.path.split("?")[0].endswith("/_pit"):
             return self.reply('{"id":"p","_shards":{"total":1,"failed":0}}')
+        if self.path.startswith("/source_first/"):
+            return self.reply('{"hits":{"hits":[{"_index":"a","_source":{"n":},"_id":"doc-7","sort":[1]}]},"pit_id":"p"}')
         self.reply('{"hits":{"hits":[{"_index":"a","_id":"doc-7","_source":{"n":},"sort":[1]}]},"pit_id":"p"}')
 
     def do_DELETE(self):
@@ -56,3 +58,4 @@ trap 'kill $MOCK_PID 2>/dev/null; rm -f "$PORT_PIPE"' EXIT
 read -r -t 60 PORT < "$PORT_PIPE"
 
 ${CLICKHOUSE_CLIENT} --send_logs_level=fatal --enable_elasticsearch 1 -q "SELECT * FROM elasticsearch('http://127.0.0.1:${PORT}', 'idx')" 2>&1 | grep -o "_id 'doc-7'"
+${CLICKHOUSE_CLIENT} --send_logs_level=fatal --enable_elasticsearch 1 -q "SELECT * FROM elasticsearch('http://127.0.0.1:${PORT}/source_first', 'idx')" 2>&1 | grep -o "hit #0"

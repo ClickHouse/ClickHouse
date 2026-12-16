@@ -187,7 +187,11 @@ bool ElasticsearchSearchResponse::readHit(MutableColumns & columns)
             }
             catch (Exception & e)
             {
-                e.addMessage("while reading the '_source' of the document with _id '{}'", hit_id);
+                /// Elasticsearch writes `_id` before `_source`, but this order is not documented.
+                if (hit_id.empty())
+                    e.addMessage("while reading the '_source' of hit #{}", hits_read);
+                else
+                    e.addMessage("while reading the '_source' of the document with _id '{}'", hit_id);
                 throw;
             }
             has_source = true;
