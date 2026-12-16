@@ -14888,6 +14888,10 @@ MergeTreeData & MergeTreeData::checkStructureAndGetMergeTreeData(
     if (format_version != src_data->format_version)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different format_version");
 
+    /// The setting decides the names of the offsets streams of `Nested` columns in the files of the parts.
+    if ((*getSettings())[MergeTreeSetting::share_nested_offsets] != (*src_data->getSettings())[MergeTreeSetting::share_nested_offsets])
+        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Tables have different share_nested_offsets");
+
     /// A part of a table with a different partition key is adopted with another partition, which the caller has to find.
     /// It is not possible for the tables with the old syntax: the names of their parts have the range of dates.
     if (!hasSamePartitionKey(*my_snapshot, *src_snapshot)
