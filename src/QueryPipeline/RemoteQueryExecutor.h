@@ -258,6 +258,10 @@ public:
     /// to reacquire the connections from (the retry is silently impossible otherwise).
     void enableQueryRetries() { allow_query_retry = true; }
 
+    /// Opt out of them again: `RemoteSource` does so when the limits of the query, possibly inherited from
+    /// an outer query, are checked against the progress that a retry would defer (see `mayRetryAfterNetworkError`).
+    void disableQueryRetries() { allow_query_retry = false; }
+
     /// The header is the structure of the result of the remote query: the blocks received are adapted to it,
     /// and a header with no columns means a result whose rows carry no values. A caller that does not know
     /// the structure passes no header (`nullptr`) and gets the blocks as the remote server sends them.

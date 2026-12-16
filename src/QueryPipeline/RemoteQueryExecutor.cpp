@@ -1281,6 +1281,10 @@ bool RemoteQueryExecutor::tryPrepareRetryAfterNetworkError(const Exception & e)
                 {
                     if (std::find(failed.begin(), failed.end(), index) != failed.end())
                         return Priority{std::numeric_limits<Priority::Value>::max()};
+                    /// `GetPriorityForLoadBalancing::getPriorityFunc` returns an empty function for
+                    /// `load_balancing = 'random'`: all replicas have the same priority then.
+                    if (!base_priority_func)
+                        return Priority{};
                     return base_priority_func(index);
                 };
             }
