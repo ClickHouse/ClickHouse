@@ -903,4 +903,21 @@ KeeperPathConditions checkAccessToKeeperPath(
         path, object, is_database ? "database" : "table", is_database ? "ALTER DATABASE" : "ALTER TABLE");
 }
 
+void checkAccessToKeeperPathOfEveryReplica(
+    const ContextPtr & context, const String & path, const String & database_name, const String & table_name)
+{
+    if (!context->getAccessControl().doesKeeperPathOfAnotherObjectRequireAlterGrant())
+        return;
+
+    if (context->getAccess()->isGranted(AccessType::ALTER_TABLE))
+        return;
+
+    throw Exception(ErrorCodes::ACCESS_DENIED,
+        "Cannot use the path {} in Keeper for {}: the path has macros that the other replicas of the Replicated database "
+        "expand by themselves when they create the table, so the path can be the one of another object there, "
+        "and it is checked only on this replica. So the grant ALTER TABLE ON *.* is required. "
+        "Use a path that is the same on every replica, or the default path",
+        path, getObjectDescription(KeeperPathKind::ReplicatedTable, database_name, table_name));
+}
+
 }

@@ -67,8 +67,10 @@ run_as_user "${keeper_map_copy}"
 count_tables_of_user
 
 echo "--- a path that nothing uses"
-run_as_user "CREATE TABLE ${database}.copy_replicated (id UInt64, secret String)
-    ENGINE = ReplicatedMergeTree('${tables_path}/copy/{shard}', 'r1_{replica}') ORDER BY id"
+# An explicit path in a `Replicated` database has the macros that the other replicas expand by themselves,
+# and it requires the grant `ALTER TABLE ON *.*`, see 06252_keeper_path_with_host_macros_in_replicated_database_requires_global_alter_grant.
+# The default path does not.
+run_as_user "CREATE TABLE ${database}.copy_replicated (id UInt64, secret String) ENGINE = ReplicatedMergeTree ORDER BY id"
 run_as_user "CREATE TABLE ${database}.copy_keeper_map (key String, secret String)
     ENGINE = KeeperMap('${keeper_map_path}/copy') PRIMARY KEY key"
 count_tables_of_user
@@ -89,6 +91,10 @@ $CLICKHOUSE_CLIENT -q "
 "
 run_as_user "${replicated_copy}"
 run_as_user "${keeper_map_copy}"
+
+echo "--- with the grant on every table"
+$CLICKHOUSE_CLIENT -q "GRANT ALTER TABLE ON *.* TO ${user}"
+run_as_user "${replicated_copy}"
 $CLICKHOUSE_CLIENT -q "SYSTEM SYNC REPLICA ${database}.copy_replicated"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM ${database}.copy_replicated"
 $CLICKHOUSE_CLIENT --user "${user}" -q "SELECT * FROM ${database}.copy_keeper_map"

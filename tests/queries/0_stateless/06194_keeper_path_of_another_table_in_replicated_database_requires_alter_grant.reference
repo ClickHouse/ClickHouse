@@ -8,5 +8,7 @@
 (ACCESS_DENIED)
 0
 --- with the grant on the table that uses the path
+(ACCESS_DENIED)
+--- with the grant on every table
 1	hidden
 k	hidden

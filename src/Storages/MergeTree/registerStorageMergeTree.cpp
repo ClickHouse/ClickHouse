@@ -271,6 +271,7 @@ static TableZnodeInfo extractZooKeeperPathAndReplicaNameFromEngineArgs(
     auto expand_macro = [&] (ASTLiteral * ast_zk_path, ASTLiteral * ast_replica_name, String zookeeper_path, String replica_name, bool validate) -> TableZnodeInfo
     {
         TableZnodeInfo res = TableZnodeInfo::resolve(zookeeper_path, replica_name, table_id, query, mode, local_context, validate);
+        res.is_default_path = zookeeper_path == local_context->getServerSettings()[ServerSetting::default_replica_path].toString();
         ast_zk_path->value = res.full_path_for_metadata;
         ast_replica_name->value = res.replica_name_for_metadata;
         return res;
@@ -630,6 +631,15 @@ static StoragePtr create(const StorageFactory::Arguments & args)
         /// of a table that exists.
         if (!isReplayedTableDefinition(args.mode, args.query, args.getLocalContext()))
         {
+            /// The other replicas of a `Replicated` database replay the query without the user and expand the macros
+            /// of the path by themselves, so this replica cannot check the path that they use. The default path
+            /// is the choice of the administrator, and the default one has the UUID of the table.
+            const bool is_replicated_database = args.getLocalContext()->isDDLOrOnClusterInternal()
+                && DatabaseCatalog::instance().getDatabase(args.table_id.database_name)->getEngineName() == "Replicated";
+            if (is_replicated_database && zookeeper_info.path_depends_on_host && !zookeeper_info.is_default_path)
+                checkAccessToKeeperPathOfEveryReplica(
+                    args.getLocalContext(), zookeeper_info.full_path, args.table_id.database_name, args.getPublishedTableName());
+
             keeper_path_claim.check_access = [local_context = args.getLocalContext(),
                 zookeeper_name = zookeeper_info.zookeeper_name,
                 path = zookeeper_info.path,

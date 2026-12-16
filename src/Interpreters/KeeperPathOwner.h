@@ -255,4 +255,13 @@ KeeperPathConditions checkAccessToKeeperPath(
     const String & database_name,
     const String & table_name);
 
+/// Checks that the query of `context` may define the table `database_name`.`table_name` of a `Replicated` database
+/// with a path in Keeper that has macros that another host can expand differently (`{shard}`, `{replica}`,
+/// the macros from the configuration of the server). The other replicas create the table from the log of the database,
+/// without the user, and expand the path by themselves. So there it can be the path of another object, which
+/// `checkAccessToKeeperPath` on this replica does not see, and the grant `ALTER TABLE ON *.*` is required.
+/// Does nothing unless `access_control_improvements.keeper_path_of_another_object_requires_alter_grant` is enabled.
+void checkAccessToKeeperPathOfEveryReplica(
+    const ContextPtr & context, const String & path, const String & database_name, const String & table_name);
+
 }

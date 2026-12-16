@@ -1,0 +1,11 @@
+--- a path with the macros that the replicas expand by themselves
+(ACCESS_DENIED)
+(ACCESS_DENIED)
+--- the default path
+default_path
+--- a path with the macros in a database that is not Replicated
+with_shard
+--- with the grant on every table
+default_path
+with_replica
+with_shard
