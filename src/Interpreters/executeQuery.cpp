@@ -3186,7 +3186,11 @@ static BlockIO executeQueryImpl(
         if (query.empty())
             query.assign(begin, std::min(static_cast<size_t>(end - begin), max_query_size));
 
-        query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
+        /// A query that was parsed hides its secrets like on the success path.
+        if (out_ast && out_ast->hasSecretParts())
+            query_for_logging = formatASTForQueryLog(*out_ast, log_queries_cut_to_length);
+        else
+            query_for_logging = maskQueryTextForLogging(query, log_queries_cut_to_length);
         logQuery(query_for_logging, context, internal, stage);
 
         normalized_query_hash = normalizedQueryHash(query_for_logging, false);
