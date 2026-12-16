@@ -21,6 +21,7 @@
 #include <Parsers/ASTFunctionWithKeyValueArguments.h>
 #include <Parsers/ASTIdentifier.h>
 #include <Parsers/ASTLiteral.h>
+#include <Parsers/ASTQueryParameter.h>
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/ASTSelectWithUnionQuery.h>
@@ -1653,12 +1654,13 @@ static ASTPtr applySubscripts(ASTPtr base, std::span<const ASTPtr> subscripts, s
 }
 
 /// Whether the subscript can have a free name that is not visible in its syntax: a call of a function can be a call
-/// of a lambda function, like `f` in `WITH y -> y + x AS f`, whose expression is resolved where it is called.
+/// of a lambda function, like `f` in `WITH y -> y + x AS f`, whose expression is resolved where it is called,
+/// and a query parameter, like `{idx:Identifier}`, is substituted after parsing.
 static bool containsFunction(const IAST * node, size_t depth, size_t max_depth)
 {
     checkSubscriptsExpansionDepth(depth, max_depth);
 
-    if (node->as<ASTFunction>() || node->as<ASTSubquery>())
+    if (node->as<ASTFunction>() || node->as<ASTSubquery>() || node->as<ASTQueryParameter>())
         return true;
     for (const auto & child : node->children)
         if (containsFunction(child.get(), depth + 1, max_depth))
@@ -1761,6 +1763,21 @@ static void expandSubscripts(ASTPtr & node, size_t depth, size_t max_depth)
         for (auto & child : node->children)
             if (!expanded_expression || child != expanded_expression)
                 expandSubscripts(child, depth + 1, max_depth);
+
+        /// Square brackets of literals are a literal, see `ArrayLayer`. An element can become a literal only now, like `[1, 2]`
+        /// in `[[1, 2][]]`, so the array is folded here as well, to be the same after formatting and parsing back.
+        if (const auto * function = node->as<ASTFunction>(); function && function->isOperator() && function->name == "array"
+            && function->arguments && allElementsAreCompatibleLiterals(function->arguments->children, Field::Types::Array))
+        {
+            Array array;
+            array.reserve(function->arguments->children.size());
+            for (const auto & element : function->arguments->children)
+                array.push_back(element->as<const ASTLiteral &>().value);
+            auto literal = make_intrusive<ASTLiteral>(std::move(array));
+            literal->setAlias(node->tryGetAlias());
+            literal->setParenthesized(node->isParenthesized());
+            node = std::move(literal);
+        }
         return;
     }
 
