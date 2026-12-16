@@ -47,7 +47,7 @@ SELECT * FROM icebergS3('http://test.s3.amazonaws.com/clickhouse-bucket/test_tab
 ```
 
 <Warning>
-  ClickHouse는 `icebergS3`, `icebergAzure`, `icebergHDFS` 및 `icebergLocal` 테이블 함수와 `IcebergS3`, `IcebergAzure`, `IcebergHDFS` 및 `IcebergLocal` 테이블 엔진을 통해 Iceberg 형식 v1 및 v2를 읽는 기능을 지원합니다. v3는 부분적으로 지원됩니다. 삭제 벡터 읽기는 지원되지만, 매니페스트 컴팩션은 지원되지 않습니다.
+  ClickHouse는 `icebergS3`, `icebergAzure`, `icebergHDFS` 및 `icebergLocal` 테이블 함수와 `IcebergS3`, `IcebergAzure`, `IcebergHDFS` 및 `IcebergLocal` 테이블 엔진을 통해 Iceberg 형식 v1 및 v2를 읽는 기능을 지원합니다. v3는 부분적으로 지원됩니다. 삭제 벡터는 지원되지만, 매니페스트 컴팩션은 지원되지 않습니다.
 </Warning>
 
 ## 명명된 컬렉션 정의하기 {#defining-a-named-collection}
@@ -127,7 +127,7 @@ ClickHouse는 Iceberg 테이블에서 time travel을 지원하므로, 특정 타
 
 ClickHouse는 [position deletes](https://iceberg.apache.org/spec/#position-delete-files) 및 [equality deletes](https://iceberg.apache.org/spec/#equality-delete-files)가 있는 Iceberg 테이블을 지원합니다. Equality deletes는 v25.8부터 지원합니다.
 
-ClickHouse는 [삭제 벡터](https://iceberg.apache.org/spec/#deletion-vectors) (v3에 도입) 읽기도 지원합니다. 이 지원은 읽기 전용입니다. ClickHouse는 삭제 벡터를 쓰거나 업데이트하거나 compact하지 않으며, Iceberg 형식 버전 3 테이블에서는 `ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE`를 지원하지 않습니다.
+ClickHouse는 [삭제 벡터](https://iceberg.apache.org/spec/#deletion-vectors) (v3에 도입)도 지원하며, 이를 읽을 수 있습니다. `ALTER TABLE ... DELETE` 및 `ALTER TABLE ... UPDATE`를 사용하려면 쓰기 포맷이 `Parquet`이어야 하고, 현재 스냅샷의 데이터 파일도 `Parquet`이어야 합니다. 형식 버전 2 테이블에서는 포지션 삭제 파일을 쓰고, 형식 버전 3 테이블에서는 삭제 벡터를 씁니다. ClickHouse는 삭제 벡터를 compact하지 않습니다.
 
 ### 기본 사용법 {#basic-usage}
 
@@ -317,6 +317,8 @@ ClickHouse에서 `iceberg` 테이블 함수를 사용할 때 시스템은 Iceber
 * 버전 번호가 가장 높은 파일이 선택됩니다
 
 * (버전은 `V.metadata.json` 또는 `V-uuid.metadata.json` 형식의 파일명에서 `V`로 표시됩니다)
+
+* 읽을 때 이름에 버전 번호가 없는 파일(`v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` 또는 `<N>-<uuid>.metadata.json` 이외의 이름)은 건너뜁니다
 
 **참고**: 여기서 언급한 설정 중 `iceberg_list_only_v_prefixed_metadata_files`를 제외한 모든 설정은 테이블 함수 설정(전역 설정이나 쿼리 수준 설정이 아님)이며, 아래와 같이 지정해야 합니다:
 

@@ -11,7 +11,7 @@ exp_internal -f $CLICKHOUSE_TMP/$basename.debuglog 0
 
 log_user 0
 set timeout 60
-match_max 100000
+match_max -d 100000
 set stty_init "rows 25 cols 120"
 
 expect_after {

@@ -23,10 +23,13 @@ std::optional<PartProperties::GeneralTTLInfo> buildGeneralTTLInfo(StorageMetadat
 
     return PartProperties::GeneralTTLInfo{
         .has_any_non_finished_ttls = part->ttl_infos.hasAnyNonFinishedTTLs(),
-        .has_any_non_finished_row_ttls = part->ttl_infos.hasAnyNonFinishedRowTTLs(),
+        .has_any_non_finished_row_delete_ttls = part->ttl_infos.hasAnyNonFinishedRowDeleteTTLs(),
+        .has_any_non_finished_group_by_ttls = part->ttl_infos.hasAnyNonFinishedGroupByTTLs(),
         .has_any_non_finished_column_ttls = part->ttl_infos.hasAnyNonFinishedColumnTTLs(),
-        .part_min_ttl = part->ttl_infos.part_min_ttl,
         .part_max_ttl = part->ttl_infos.part_max_ttl,
+        .row_delete_min_ttl = part->ttl_infos.getMinimalNonFinishedRowDeleteTTL(),
+        .group_by_min_ttl = part->ttl_infos.getMinimalNonFinishedGroupByTTL(),
+        .group_by_min_of_max_ttl = part->ttl_infos.getMinimalNonFinishedGroupByMaxTTL(),
         .column_min_ttl = part->ttl_infos.getMinimalNonFinishedColumnTTL(),
     };
 }
