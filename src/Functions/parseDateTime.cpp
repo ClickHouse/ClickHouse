@@ -37,6 +37,7 @@ namespace Setting
     extern const SettingsBool formatdatetime_parsedatetime_m_is_month_name;
     extern const SettingsBool parsedatetime_parse_without_leading_zeros;
     extern const SettingsBool parsedatetime_e_requires_space_padding;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -727,6 +728,37 @@ namespace
 
         static constexpr auto name = Name::name;
         static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionParseDateTimeImpl>(context); }
+
+        static constexpr FunctionResultSetting mysql_result_settings[]
+            = {Setting::formatdatetime_parsedatetime_m_is_month_name,
+               Setting::parsedatetime_parse_without_leading_zeros,
+               Setting::parsedatetime_e_requires_space_padding,
+               Setting::session_timezone};
+        static constexpr FunctionResultSetting joda_result_settings[] = {Setting::session_timezone};
+        static constexpr FunctionResultSettings result_settings
+            = parse_syntax == ParseSyntax::MySQL ? FunctionResultSettings(mysql_result_settings) : FunctionResultSettings(joda_result_settings);
+
+        /// A nonempty time zone argument, after the text and the format, places the parsed time instead of the session, unless a Joda
+        /// format reads the time zone from the text, which can be empty.
+        [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+        [[nodiscard]] bool resultDependsOnSettingOfConstants(
+            const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
+        {
+            if (setting != FunctionResultSetting(Setting::session_timezone) || arguments.size() < 3 || !arguments[2].column)
+                return true;
+            const Field time_zone = (*arguments[2].column)[0];
+            if (time_zone.getType() != Field::Types::String || time_zone.safeGet<String>().empty())
+                return true;
+            if constexpr (parse_syntax == ParseSyntax::Joda)
+            {
+                if (!arguments[1].column)
+                    return true;
+                const Field format = (*arguments[1].column)[0];
+                return format.getType() != Field::Types::String || format.safeGet<String>().contains('z');
+            }
+            return false;
+        }
 
         explicit FunctionParseDateTimeImpl(ContextPtr context)
             : mysql_M_is_month_name(context->getSettingsRef()[Setting::formatdatetime_parsedatetime_m_is_month_name])

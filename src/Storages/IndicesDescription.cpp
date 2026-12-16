@@ -1,5 +1,8 @@
 #include <Interpreters/DDLTask.h>
 #include <Interpreters/ExpressionActions.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
+#include <Storages/KeyDescription.h>
 #include <Interpreters/misc.h>
 #include <Planner/AnalyzeExpression.h>
 #include <Storages/IndicesDescription.h>
@@ -171,6 +174,7 @@ IndexDescription::IndexDescription(const IndexDescription & other)
     , arguments(other.arguments ? other.arguments->clone() : nullptr)
     , column_names(other.column_names)
     , data_types(other.data_types)
+    , result_settings(other.result_settings ? std::make_unique<SettingsChanges>(*other.result_settings) : nullptr)
     , sample_block(other.sample_block)
     , granularity(other.granularity)
     , is_implicitly_created(other.is_implicitly_created)
@@ -211,6 +215,7 @@ IndexDescription & IndexDescription::operator=(const IndexDescription & other)
 
     column_names = other.column_names;
     data_types = other.data_types;
+    result_settings = other.result_settings ? std::make_unique<SettingsChanges>(*other.result_settings) : nullptr;
     sample_block = other.sample_block;
     granularity = other.granularity;
     is_implicitly_created = other.is_implicitly_created;
@@ -372,6 +377,10 @@ void IndexDescription::initExpressionInfo(ASTPtr index_expression, const Columns
         columns.get(GetColumnsOptions(GetColumnsOptions::AllPhysical).withSubcolumns()),
         context,
         true);
+
+    SettingsChanges collected;
+    collectResultSettings(*expr_list, expression->getActionsDAG(), context, collected);
+    result_settings = collected.empty() ? nullptr : std::make_unique<SettingsChanges>(std::move(collected));
 
     sample_block = expression->getSampleBlock();
 }

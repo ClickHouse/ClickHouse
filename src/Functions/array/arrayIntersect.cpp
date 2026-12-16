@@ -1,6 +1,8 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypesNumber.h>
@@ -33,6 +35,11 @@
 namespace DB
 {
 
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
@@ -58,6 +65,12 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return function_name; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
@@ -963,9 +976,12 @@ arrayIntersect([1, 2], [1, 3], [1, 4]) AS non_empty_intersection
     FunctionDocumentation::Category intersect_category = FunctionDocumentation::Category::Array;
     FunctionDocumentation intersect_documentation = {intersect_description, intersect_syntax, intersect_argument, {}, intersect_returned_value, intersect_example, intersect_introduced_in, intersect_category};
 
+    /// `session_timezone`: the common type of a `Date32` and a `DateTime` is a `DateTime64` in the time zone of the session.
+    constexpr FunctionResultSetting array_set_result_settings[] = {Setting::session_timezone};
+
     factory.registerFunction("arrayIntersect",
         [](ContextPtr ctx){ return FunctionArrayIntersect::create("arrayIntersect", ArraySetMode::Intersect, std::move(ctx)); },
-        intersect_documentation);
+        intersect_documentation, FunctionFactory::Case::Sensitive, array_set_result_settings);
 
     FunctionDocumentation::Description union_description = "Takes multiple arrays and returns an array which contains all elements that are present in one of the source arrays.The result contains only unique values.";
     FunctionDocumentation::Syntax union_syntax = "arrayUnion(arr1, arr2, ..., arrN)";
@@ -986,7 +1002,7 @@ arrayUnion([1, 3, NULL], [2, 3, NULL]) as null_example
 
     factory.registerFunction("arrayUnion",
         [](ContextPtr ctx){ return FunctionArrayIntersect::create("arrayUnion", ArraySetMode::Union, std::move(ctx)); },
-        union_documentation);
+        union_documentation, FunctionFactory::Case::Sensitive, array_set_result_settings);
     factory.registerAlias("array_union", "arrayUnion", FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description symdiff_description = R"(Takes multiple arrays and returns an array with elements that are not present in all source arrays. The result contains only unique values.
@@ -1013,7 +1029,7 @@ arraySymmetricDifference([1, 2], [1, 2], [1, 3]) AS non_empty_symmetric_differen
 
     factory.registerFunction("arraySymmetricDifference",
         [](ContextPtr ctx){ return FunctionArrayIntersect::create("arraySymmetricDifference", ArraySetMode::SymmetricDifference, std::move(ctx)); },
-        symdiff_documentation);
+        symdiff_documentation, FunctionFactory::Case::Sensitive, array_set_result_settings);
 }
 
 }

@@ -1,0 +1,12 @@
+udf by name expected	49
+udf by name	49
+nested udf by name expected	8
+nested udf by name	8
+udf tuple alias expected	47
+udf tuple alias	47
+udf in folded call expected	53
+udf in folded call	53
+column named as udf	1
+udf in unreachable branch	42
+udf with unreachable call	42
+parameter named as udf	1

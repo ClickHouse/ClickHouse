@@ -33,9 +33,11 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/DataTypeDynamic.h>
 #include <DataTypes/DataTypeObject.h>
+#include <DataTypes/TypeTree.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Common/JSONParsers/DummyJSONParser.h>
 #include <Common/JSONParsers/SimdJSONParser.h>
 #include <Common/JSONParsers/RapidJSONParser.h>
@@ -55,8 +57,33 @@ namespace Setting
 {
     extern const SettingsBool allow_simdjson;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
+    extern const SettingsUInt64 input_format_json_max_depth;
+    extern const SettingsUInt64Auto max_dynamic_subcolumns_in_json_type_parsing;
+    extern const SettingsBool input_format_json_infer_incomplete_types_as_strings;
+    extern const SettingsBool type_json_skip_duplicate_key_detection;
+    extern const SettingsBool input_format_json_infer_array_of_dynamic_from_array_of_different_types;
+    JSON_INFERENCE_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+    extern const SettingsBool input_format_json_try_infer_numbers_from_strings;
+    extern const SettingsBool input_format_read_datetime_number_as_raw_value;
+    extern const SettingsBool input_format_try_infer_dates;
+    extern const SettingsBool input_format_try_infer_integers;
+    extern const SettingsBool input_format_try_infer_exponent_floats;
+    extern const SettingsBool input_format_try_infer_variants;
+    extern const SettingsBool input_format_try_infer_datetimes;
+    extern const SettingsBool input_format_try_infer_datetimes_only_datetime64;
     extern const SettingsBool json_extract_named_tuples_as_objects;
     extern const SettingsBool json_extract_use_cast_string_to_date_time_mode;
+    extern const SettingsBool json_type_escape_dots_in_keys;
+    JSON_WRITING_RESULT_SETTINGS(DECLARE_JSON_WRITING_RESULT_SETTING)
+    TEXT_WRITING_RESULT_SETTINGS(DECLARE_TEXT_WRITING_RESULT_SETTING)
+    extern const SettingsBool precise_float_parsing;
+    extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsTimezone session_timezone;
+    extern const SettingsUInt64Auto schema_inference_make_columns_nullable;
+    extern const SettingsBool type_json_allow_duplicated_key_with_literal_and_nested_object;
+    extern const SettingsBool type_json_skip_duplicated_paths;
+    extern const SettingsBool type_json_skip_null_typed_paths;
 }
 
 namespace ErrorCodes
@@ -798,7 +825,39 @@ public:
     String getName() const override { return Name::name; }
 
     /// The captured settings decide how a JSON value is parsed into the result, see `IFunctionBase::updateHash`.
-    void updateHash(SipHash & hash) const override { hash.update(settings_hash); }
+    void updateHashImpl(SipHash & hash) const override { hash.update(settings_hash); }
+
+    /// The JSON (text or a `JSON` value) is converted into the result type. Only text is parsed, by the parser that `allow_simdjson`
+    /// selects, and the parsers differ, e.g. on an integer too large for `UInt64`.
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
+    {
+        const auto & arguments = getArgumentTypes();
+        if (arguments.empty())
+            return true;
+        if (setting == FunctionResultSetting(Setting::allow_simdjson))
+            return !functionIgnoresAllowSimdjson<Impl>() && isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]));
+        /// A value deeper than the limit is not rendered as text, e.g. into a `String`, and the result is the default value.
+        if (setting == FunctionResultSetting(Setting::input_format_json_max_depth))
+            return isStringOrFixedString(removeLowCardinalityAndNullable(arguments[0]))
+                && anyInTypeTree(*getResultType(), [](const IDataType & type) { return isStringOrFixedString(type) || mayHoldAnyType(type); });
+        /// Values are written as raw text without escaping forward slashes.
+        if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes))
+            return false;
+        /// A number in quotes is parsed as a float also into an integer or a decimal, e.g. `JSONExtractInt('"1.25e2"')`.
+        if (setting == FunctionResultSetting(Setting::precise_float_parsing))
+        {
+            return anyInTypeTree(*arguments[0], [&](const IDataType & type) { return isStringOrFixedString(type) || mayHoldAnyType(type); })
+                && anyInTypeTree(*getResultType(), [&](const IDataType & type)
+                    { return isNumber(type) || isDecimal(type) || mayHoldAnyType(type); });
+        }
+        if (setting == FunctionResultSetting(Setting::json_extract_use_cast_string_to_date_time_mode))
+            return anyInTypeTree(*getResultType(), [](const IDataType & type)
+                { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || mayHoldAnyType(type); });
+        if (setting == FunctionResultSetting(Setting::json_extract_named_tuples_as_objects))
+            return anyInTypeTree(*getResultType(), [](const IDataType & type)
+                { return isTuple(type) || mayHoldAnyType(type); });
+        return conversionResultDependsOnSetting(setting, arguments[0], getResultType());
+    }
 
     const DataTypes & getArgumentTypes() const override
     {
@@ -929,8 +988,10 @@ public:
         argument_types.reserve(arguments.size());
         for (const auto & argument : arguments)
             argument_types.emplace_back(argument.type);
-        return std::make_unique<FunctionBaseFunctionJSON<Name, Impl, case_insensitive>>(
+        FunctionBasePtr base = std::make_unique<FunctionBaseFunctionJSON<Name, Impl, case_insensitive>>(
             null_presence, allow_simdjson, argument_types, return_type, json_return_type, format_settings, settings_hash);
+        attachResultSettings(base);
+        return base;
     }
 
 private:
@@ -1830,6 +1891,41 @@ using JSONExtractLeafValuesImpl = JSONExtractLeafImpl<JSONParser, false>;
 template <typename JSONParser>
 using JSONExtractLeafPathsAndValuesImpl = JSONExtractLeafImpl<JSONParser, true>;
 
+namespace
+{
+
+/// The parsers accept different text, e.g. of another nesting depth.
+constexpr FunctionResultSetting json_parser_settings[] = {Setting::allow_simdjson};
+
+constexpr FunctionResultSetting json_type_settings[] = {
+    Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_null_typed_paths, Setting::allow_simdjson};
+
+/// A number in quotes is parsed with `precise_float_parsing`.
+constexpr FunctionResultSetting json_numeric_settings[] = {
+    Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_null_typed_paths, Setting::precise_float_parsing,
+    Setting::allow_simdjson};
+
+/// A path of a `JSON` value is written as text, with a time without an explicit time zone in `session_timezone`.
+constexpr FunctionResultSetting json_raw_settings[] = {
+    Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_null_typed_paths, Setting::input_format_json_max_depth,
+    Setting::allow_simdjson, Setting::session_timezone, JSON_WRITING_RESULT_SETTINGS(LIST_JSON_WRITING_RESULT_SETTING)
+    TEXT_WRITING_RESULT_SETTINGS(LIST_TEXT_WRITING_RESULT_SETTING)};
+
+constexpr FunctionResultSetting json_typed_settings[] = {
+    Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_null_typed_paths, Setting::input_format_json_max_depth,
+    Setting::type_json_skip_duplicated_paths, Setting::type_json_allow_duplicated_key_with_literal_and_nested_object,
+    Setting::type_json_skip_duplicate_key_detection, Setting::max_dynamic_subcolumns_in_json_type_parsing,
+    Setting::input_format_read_datetime_number_as_raw_value, Setting::input_format_json_try_infer_numbers_from_strings,
+    Setting::input_format_try_infer_dates, Setting::input_format_try_infer_datetimes,
+    Setting::input_format_try_infer_datetimes_only_datetime64, Setting::schema_inference_make_columns_nullable,
+    Setting::input_format_json_infer_incomplete_types_as_strings, Setting::input_format_json_infer_array_of_dynamic_from_array_of_different_types,
+    Setting::input_format_try_infer_integers, Setting::input_format_try_infer_variants, Setting::input_format_try_infer_exponent_floats,
+    JSON_INFERENCE_RESULT_SETTINGS(LIST_RESULT_SETTING) Setting::precise_float_parsing, Setting::date_time_input_format, Setting::cast_string_to_date_time_mode,
+    Setting::json_extract_use_cast_string_to_date_time_mode, Setting::json_extract_named_tuples_as_objects,
+    Setting::session_timezone, Setting::date_time_overflow_behavior, Setting::allow_simdjson};
+
+}
+
 REGISTER_FUNCTION(JSON)
 {
     /// JSONHas
@@ -1879,7 +1975,7 @@ SELECT JSONHas('{"a": "hello", "b": [-100, 200.0, 300]}', 3);
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONHas, JSONHasImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONHas, JSONHasImpl>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
 
     /// isValidJSON
@@ -1907,7 +2003,7 @@ SELECT isValidJSON('not JSON') = 0;
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, argument, {}, returned_value, example, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameIsValidJSON, IsValidJSONImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameIsValidJSON, IsValidJSONImpl>>(documentation, FunctionFactory::Case::Sensitive, json_parser_settings);
     }
 
     /// JSONLength
@@ -1939,7 +2035,7 @@ SELECT JSONLength('{"a": "hello", "b": [-100, 200.0, 300]}') = 2;
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONLength, JSONLengthImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONLength, JSONLengthImpl>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
     {
         FunctionDocumentation::Description description = R"(
@@ -1962,7 +2058,7 @@ Returns the key of a JSON object field by its index (1-based). If the JSON is pa
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONKey, JSONKeyImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONKey, JSONKeyImpl>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
 
     /// JSONType
@@ -1995,7 +2091,7 @@ SELECT JSONType('{"a": "hello", "b": [-100, 200.0, 300]}', 'b') = 'Array';
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, example, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONType, JSONTypeImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONType, JSONTypeImpl>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
     /// JSONExtractInt
     {
@@ -2024,7 +2120,7 @@ SELECT JSONExtractInt('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 1) AS res;
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractInt, JSONExtractInt64Impl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractInt, JSONExtractInt64Impl>>(documentation, FunctionFactory::Case::Sensitive, json_numeric_settings);
     }
 
     /// JSONExtractUInt
@@ -2054,7 +2150,7 @@ SELECT JSONExtractUInt('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', -1) AS re
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractUInt, JSONExtractUInt64Impl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractUInt, JSONExtractUInt64Impl>>(documentation, FunctionFactory::Case::Sensitive, json_numeric_settings);
     }
 
     /// JSONExtractFloat
@@ -2084,7 +2180,7 @@ SELECT JSONExtractFloat('{"a": "hello", "b": [-100, 200.0, 300]}', 'b', 2) AS re
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractFloat, JSONExtractFloat64Impl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractFloat, JSONExtractFloat64Impl>>(documentation, FunctionFactory::Case::Sensitive, json_numeric_settings);
     }
 
     /// JSONExtractBool
@@ -2114,7 +2210,7 @@ SELECT JSONExtractBool('{"passed": true}', 'passed') AS res;
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractBool, JSONExtractBoolImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractBool, JSONExtractBoolImpl>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
 
     /// JSONExtractString
@@ -2143,7 +2239,7 @@ SELECT JSONExtractString('{"a": "hello", "b": [-100, 200.0, 300]}', 'a') AS res;
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractString, JSONExtractStringImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractString, JSONExtractStringImpl>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtract
@@ -2174,7 +2270,7 @@ SELECT JSONExtract('{"a": "hello", "b": [-100, 200.0, 300]}', 'Tuple(String, Arr
         FunctionDocumentation::IntroducedIn introduced_in = {19, 14};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtract, JSONExtractImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtract, JSONExtractImpl>>(documentation, FunctionFactory::Case::Sensitive, json_typed_settings);
     }
 
     /// JSONExtractKeysAndValues
@@ -2205,7 +2301,7 @@ SELECT JSONExtractKeysAndValues('{"x": {"a": 5, "b": 7, "c": 11}}', 'x', 'Int8')
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValues, JSONExtractKeysAndValuesImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValues, JSONExtractKeysAndValuesImpl>>(documentation, FunctionFactory::Case::Sensitive, json_typed_settings);
     }
 
     /// JSONExtractRaw
@@ -2235,7 +2331,7 @@ SELECT JSONExtractRaw('{"a": "hello", "b": [-100, 200.0, 300]}', 'b') AS res;
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractRaw, JSONExtractRawImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractRaw, JSONExtractRawImpl>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtractArrayRaw
@@ -2265,7 +2361,7 @@ SELECT JSONExtractArrayRaw('{"a": "hello", "b": [-100, 200.0, "hello"]}', 'b') A
         FunctionDocumentation::IntroducedIn introduced_in = {20, 1};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractArrayRaw, JSONExtractArrayRawImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractArrayRaw, JSONExtractArrayRawImpl>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtractKeysAndValuesRaw
@@ -2294,7 +2390,7 @@ SELECT JSONExtractKeysAndValuesRaw('{"a": [-100, 200.0], "b": "hello"}') AS res;
         FunctionDocumentation::IntroducedIn introduced_in = {20, 4};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValuesRaw, JSONExtractKeysAndValuesRawImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValuesRaw, JSONExtractKeysAndValuesRawImpl>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtractKeys
@@ -2324,7 +2420,7 @@ SELECT JSONExtractKeys('{"a": "hello", "b": [-100, 200.0, 300]}') AS res;
         FunctionDocumentation::IntroducedIn introduced_in = {21, 11};
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeys, JSONExtractKeysImpl>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeys, JSONExtractKeysImpl>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
 }
 
@@ -2349,7 +2445,7 @@ Parses JSON and extracts a value of Int type using case-insensitive key matching
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractIntCaseInsensitive, JSONExtractInt64Impl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractIntCaseInsensitive, JSONExtractInt64Impl, true>>(documentation, FunctionFactory::Case::Sensitive, json_numeric_settings);
     }
 
     /// JSONExtractUIntCaseInsensitive
@@ -2373,7 +2469,7 @@ Parses JSON and extracts a value of UInt type using case-insensitive key matchin
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractUIntCaseInsensitive, JSONExtractUInt64Impl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractUIntCaseInsensitive, JSONExtractUInt64Impl, true>>(documentation, FunctionFactory::Case::Sensitive, json_numeric_settings);
     }
 
     /// JSONExtractFloatCaseInsensitive
@@ -2397,7 +2493,7 @@ Parses JSON and extracts a value of Float type using case-insensitive key matchi
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractFloatCaseInsensitive, JSONExtractFloat64Impl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractFloatCaseInsensitive, JSONExtractFloat64Impl, true>>(documentation, FunctionFactory::Case::Sensitive, json_numeric_settings);
     }
 
     /// JSONExtractBoolCaseInsensitive
@@ -2421,7 +2517,7 @@ Parses JSON and extracts a boolean value using case-insensitive key matching. Th
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractBoolCaseInsensitive, JSONExtractBoolImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractBoolCaseInsensitive, JSONExtractBoolImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
 
     /// JSONExtractStringCaseInsensitive
@@ -2446,7 +2542,7 @@ Parses JSON and extracts a string using case-insensitive key matching. This func
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractStringCaseInsensitive, JSONExtractStringImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractStringCaseInsensitive, JSONExtractStringImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtractCaseInsensitive
@@ -2469,7 +2565,7 @@ Parses JSON and extracts a value of the given ClickHouse data type using case-in
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractCaseInsensitive, JSONExtractImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractCaseInsensitive, JSONExtractImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_typed_settings);
     }
 
     /// JSONExtractKeysAndValuesCaseInsensitive
@@ -2491,7 +2587,7 @@ Parses key-value pairs from JSON using case-insensitive key matching. This funct
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValuesCaseInsensitive, JSONExtractKeysAndValuesImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValuesCaseInsensitive, JSONExtractKeysAndValuesImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_typed_settings);
     }
 
     /// JSONExtractRawCaseInsensitive
@@ -2515,7 +2611,7 @@ Returns part of the JSON as an unparsed string using case-insensitive key matchi
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractRawCaseInsensitive, JSONExtractRawImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractRawCaseInsensitive, JSONExtractRawImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtractArrayRawCaseInsensitive
@@ -2539,7 +2635,7 @@ Returns an array with elements of JSON array, each represented as unparsed strin
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractArrayRawCaseInsensitive, JSONExtractArrayRawImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractArrayRawCaseInsensitive, JSONExtractArrayRawImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtractKeysAndValuesRawCaseInsensitive
@@ -2563,7 +2659,7 @@ Extracts raw key-value pairs from JSON using case-insensitive key matching. This
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValuesRawCaseInsensitive, JSONExtractKeysAndValuesRawImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysAndValuesRawCaseInsensitive, JSONExtractKeysAndValuesRawImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_raw_settings);
     }
 
     /// JSONExtractKeysCaseInsensitive
@@ -2588,7 +2684,7 @@ Parses a JSON string and extracts the keys using case-insensitive key matching t
         FunctionDocumentation::Category category = FunctionDocumentation::Category::JSON;
         FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysCaseInsensitive, JSONExtractKeysImpl, true>>(documentation);
+        factory.registerFunction<JSONOverloadResolver<NameJSONExtractKeysCaseInsensitive, JSONExtractKeysImpl, true>>(documentation, FunctionFactory::Case::Sensitive, json_type_settings);
     }
 
     /// JSONExtractLeafValues

@@ -6,6 +6,7 @@
 #include <Analyzer/Passes/OptimizeKeyExpressionsUtils.h>
 #include <Analyzer/QueryNode.h>
 #include <Core/Settings.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/multiIf.h>
 
 #include <unordered_set>
@@ -166,6 +167,9 @@ void IfChainToMultiIfPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr co
         settings[Setting::use_variant_as_common_type],
         settings[Setting::allow_lossy_numeric_supertype],
         /*optimize_if_transform_const_strings_to_lowcardinality=*/false);
+    /// Built as by `FunctionFactory`, so that it matches only a `multiIf` built with the same result settings, e.g. in a sorting key.
+    if (const auto * registered = FunctionFactory::instance().tryGetResultSettings("multiIf"))
+        FunctionFactory::captureResultSettings(*registered, *multi_if_function_ptr, context);
     IfChainToMultiIfPassVisitor visitor(std::move(multi_if_function_ptr), std::move(context));
     visitor.visit(query_tree_node);
 }

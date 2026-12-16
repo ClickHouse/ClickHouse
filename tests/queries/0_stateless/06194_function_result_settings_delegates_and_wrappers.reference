@@ -1,0 +1,102 @@
+concat of one argument expected	1
+concat of one argument	1
+tuple to json parser expected	1
+tuple to json parser	1
+tuple to json time expected	1
+tuple to json time	1
+aggregate bool expected	1
+aggregate bool	1
+map tuple key expected	1
+map tuple key	1
+week of text expected	1
+week of text	1
+conditional with an invalid branch	1
+null time zone	\N	\N
+null limit	\N
+folded float array	1
+parse with an explicit zone	1
+date diff with an explicit zone	1
+tuple of an expression	1
+tuple of an expression named	1
+json comparison expected	1
+json comparison	1
+map as tuples expected	1
+map as tuples	1
+unix timestamp with an explicit zone	1
+point in polygon	1
+json bool	1
+json int	1
+null before a constant of another type	\N	\N
+folded conditional expected	1
+folded conditional	1
+json comparison parser expected	1
+json comparison parser	1
+json comparison duplicates expected	1
+json comparison duplicates	1
+sample of a folded conditional expected	45
+sample of a folded conditional	45
+fixed string to string	1
+float to string	1
+map as object	1
+format query from json	1
+json int with a date time mode	1
+split by regexp with a zero limit	1
+divide exact	1
+parse without a zone expected	1
+parse without a zone	1
+json extract bool type expected	1
+json extract bool type	1
+starts with dates expected	1
+starts with dates	1
+sample of a nested concat expected	20
+sample of a nested concat	20
+comparison variant bool expected	1
+comparison variant bool	1
+comparison json null expected	1
+comparison json null	1
+date diff in days	1
+relative second with an explicit zone	1
+float to json	1
+parse with an empty zone expected	1
+parse with an empty zone	1
+age in days expected	1
+age in days	1
+sample of a conditional concat expected	50
+sample of a conditional concat	50
+map float key to json expected	1
+map float key to json	1
+json extract bool key	1
+dynamic bloom filter	1
+variant bloom filter	1
+nullable to timezone	1
+tuple cast to json	1
+split with a negative limit	1
+function by name expected	49
+function by name	49
+date equals utc	1
+date32 equals utc expected	1
+date32 equals utc	1
+enums equal	1
+json mixed array expected	1
+json mixed array	1
+case date32 when expected	1
+case date32 when	1
+tuple cast json and string expected	1
+tuple cast json and string	1
+scaled times expected	1
+scaled times	1
+times equal	1
+date diff low cardinality	1
+unnamed tuple to json	1
+unix timestamp of date	1
+string to json	1
+midpoint decimals	1
+array remove dates expected	1
+array remove dates	1
+json string path expected	1
+json string path	1
+to date of uint16	1
+lambda arithmetic	1
+map uint64 key to json	1
+cast to enum	1
+date trunc of time	1

@@ -47,6 +47,14 @@ public:
         return is_suitable_for_short_circuit_arguments_execution;
     }
 
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & /*setting*/, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        if constexpr (requires { Impl::resultDependsOnSetting(arguments); })
+            return Impl::resultDependsOnSetting(arguments);
+        return true;
+    }
+
     /// Whether the Impl opts into handling the QBit data type (returns a constant equal to the vector dimension).
     static constexpr bool supportsQBit()
     {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <Columns/ColumnConst.h>
 #include <Functions/IFunction.h>
 #include <DataTypes/IDataType.h>
 #include <Common/typeid_cast.h>
@@ -58,12 +59,26 @@ class FunctionToFunctionBaseAdaptor final : public IFunctionBase
 {
 public:
     FunctionToFunctionBaseAdaptor(
-        std::shared_ptr<IFunction> function_, DataTypes arguments_, DataTypePtr result_type_, bool built_by_generic_resolver_ = false)
+        std::shared_ptr<IFunction> function_, DataTypes arguments_, DataTypePtr result_type_, bool built_by_generic_resolver_ = false,
+        ColumnsWithTypeAndName constant_arguments_ = {})
         : function(std::move(function_))
         , arguments(std::move(arguments_))
         , result_type(std::move(result_type_))
         , built_by_generic_resolver(built_by_generic_resolver_)
+        , constant_arguments(std::move(constant_arguments_))
     {
+    }
+
+    /// The arguments with only their constant columns, for `constant_arguments_`, if `function` uses them.
+    static ColumnsWithTypeAndName constantArguments(const IFunction & function, const ColumnsWithTypeAndName & arguments)
+    {
+        ColumnsWithTypeAndName result;
+        if (function.resultSettingsDependOnConstants())
+        {
+            for (const auto & argument : arguments)
+                result.emplace_back(argument.column && isColumnConst(*argument.column) ? argument.column : nullptr, argument.type, argument.name);
+        }
+        return result;
     }
 
     String getName() const override { return function->getName(); }
@@ -87,7 +102,14 @@ public:
         return true;
     }
 
-    void updateHash(SipHash & hash) const override { function->updateHash(hash); }
+    void updateHashImpl(SipHash & hash) const override { function->updateHash(hash); }
+
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
+    {
+        if (!constant_arguments.empty())
+            return function->resultDependsOnSettingOfConstants(setting, constant_arguments, result_type);
+        return function->resultDependsOnSetting(setting, arguments, result_type);
+    }
 
     const DataTypes & getArgumentTypes() const override { return arguments; }
     const DataTypePtr & getResultType() const override { return result_type; }
@@ -181,6 +203,8 @@ private:
     DataTypePtr result_type;
     /// The factory created `function` for any argument types, unlike the resolvers that create a function for given argument types.
     bool built_by_generic_resolver;
+    /// The arguments with only the constant columns, kept when `IFunction::resultSettingsDependOnConstants`.
+    ColumnsWithTypeAndName constant_arguments;
 };
 
 
@@ -246,7 +270,9 @@ public:
         for (size_t i = 0; i < arguments.size(); ++i)
             data_types[i] = arguments[i].type;
 
-        return std::make_unique<FunctionToFunctionBaseAdaptor>(function, data_types, result_type, /*built_by_generic_resolver=*/ true);
+        return std::make_unique<FunctionToFunctionBaseAdaptor>(
+            function, data_types, result_type, /*built_by_generic_resolver=*/ true,
+            FunctionToFunctionBaseAdaptor::constantArguments(*function, arguments));
     }
 
     void getLambdaArgumentTypesImpl(DataTypes & arguments) const override { function->getLambdaArgumentTypes(arguments); }

@@ -20,7 +20,9 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
+#include <DataTypes/TypeTree.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/LowCardinalityOfKnownValues.h>
@@ -48,6 +50,7 @@ namespace Setting
 {
     extern const SettingsBool optimize_if_transform_const_strings_to_lowcardinality;
     extern const SettingsBool optimize_if_transform_strings_to_enum;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace
@@ -103,6 +106,21 @@ namespace
 
         explicit FunctionTransform(TransformCachePtr cache_) : cache(std::move(cache_)) {}
         FunctionTransform() = default;
+
+        /// `session_timezone`: a `Date` is compared with, or becomes, a time without an explicit time zone in the time zone of the session.
+        [[nodiscard]] bool resultDependsOnSetting(
+            const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+        {
+            if (setting != FunctionResultSetting(Setting::session_timezone))
+                return true;
+            auto any_has = [&](const std::function<bool(const IDataType &)> & predicate)
+            {
+                return (result_type && anyInTypeTree(*result_type, predicate))
+                    || std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, predicate); });
+            };
+            return any_has([](const IDataType & type) { return isDateOrDate32(type); })
+                && any_has(hasImplicitTimeZone);
+        }
 
         String getName() const override { return name; }
 
@@ -976,6 +994,7 @@ namespace
     {
     public:
         static constexpr auto name = "transform";
+        static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
         static FunctionOverloadResolverPtr create(ContextPtr context)
         {
             const auto & settings = context->getSettingsRef();

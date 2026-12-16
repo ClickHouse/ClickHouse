@@ -74,6 +74,9 @@ void MultiIfToIfPass::run(QueryTreeNodePtr & query_tree_node, ContextPtr context
         && !settings[Setting::optimize_if_transform_strings_to_enum];
     auto if_function_ptr = createInternalFunctionIfOverloadResolver(
         settings[Setting::use_variant_as_common_type], settings[Setting::allow_lossy_numeric_supertype], use_low_cardinality_optimisation);
+    /// Built as by `FunctionFactory`, so that it matches only an `if` built with the same result settings, e.g. in a sorting key.
+    if (const auto * registered = FunctionFactory::instance().tryGetResultSettings("if"))
+        FunctionFactory::captureResultSettings(*registered, *if_function_ptr, context);
     MultiIfToIfVisitor visitor(std::move(if_function_ptr), std::move(context));
     visitor.visit(query_tree_node);
 }

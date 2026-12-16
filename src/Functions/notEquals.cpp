@@ -1,4 +1,6 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionsComparison.h>
 #include <Functions/FunctionsLogical.h>
 #include <Functions/isNotDistinctFrom.h>
@@ -12,6 +14,13 @@ using FunctionNotEquals = FunctionComparison<NotEqualsOp, NameNotEquals>;
 extern template class FunctionComparison<EqualsOp, NameEquals>;
 /// Used through `FunctionIsNotDistinctFrom` in `executeArrayLexicographic`; instantiated in isNotDistinctFrom.cpp.
 extern template class FunctionComparison<EqualsOp, NameEquals, true>;
+
+namespace Setting
+{
+COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+}
+
+constexpr FunctionResultSetting result_settings[] = {COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
 
 REGISTER_FUNCTION(NotEquals)
 {
@@ -36,7 +45,7 @@ REGISTER_FUNCTION(NotEquals)
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Comparison;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-    factory.registerFunction<FunctionNotEquals>(documentation);
+    factory.registerFunction(FunctionNotEquals::name, &FunctionNotEquals::create, documentation, FunctionFactory::Case::Sensitive, result_settings);
 }
 
 template <>

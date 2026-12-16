@@ -33,6 +33,10 @@ public:
         return "(A : Array, Any) -> A";
     }
 
+    /// The elements are compared with `equals`.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override;
+
     [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override;
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & return_type, size_t input_rows_count) const override;
 

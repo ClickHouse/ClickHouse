@@ -1,5 +1,10 @@
 #include <Columns/ColumnString.h>
+#include <Core/Settings.h>
+#include <DataTypes/DataTypeMap.h>
 #include <DataTypes/DataTypeString.h>
+#include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/TypeTree.h>
+#include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context.h>
@@ -10,12 +15,48 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
+    extern const SettingsDateTimeOutputFormat date_time_output_format;
+    extern const SettingsIntervalOutputFormat interval_output_format;
+    extern const SettingsTimezone session_timezone;
+    extern const SettingsString bool_true_representation;
+    extern const SettingsString bool_false_representation;
+    extern const SettingsBool json_type_escape_dots_in_keys;
+    extern const SettingsBool output_format_always_write_decimal_point_in_float_and_decimal;
+    extern const SettingsBool output_format_decimal_trailing_zeros;
+    extern const SettingsUInt64 output_format_float_precision;
+    extern const SettingsBool output_format_json_escape_forward_slashes;
+    extern const SettingsBool output_format_json_map_as_array_of_tuples;
+    extern const SettingsBool output_format_json_named_tuples_as_objects;
+    extern const SettingsBool output_format_json_quote_64bit_floats;
+    extern const SettingsBool output_format_json_quote_64bit_integers;
+    extern const SettingsBool output_format_json_quote_decimals;
+    extern const SettingsBool output_format_json_quote_denormals;
+    extern const SettingsBool output_format_json_skip_null_value_in_named_tuples;
+    extern const SettingsBool output_format_trim_fixed_string;
+    extern const SettingsBool type_json_skip_null_typed_paths;
+    extern const SettingsBool output_format_values_escape_quote_with_quote;
+}
+
 namespace
 {
     class FunctionToJSONString final : public IFunction
     {
     public:
         static constexpr auto name = "toJSONString";
+        static constexpr FunctionResultSetting result_settings[] = {
+            Setting::output_format_json_quote_64bit_integers, Setting::output_format_json_quote_64bit_floats,
+            Setting::output_format_json_quote_denormals, Setting::output_format_json_quote_decimals,
+            Setting::output_format_json_escape_forward_slashes, Setting::output_format_json_named_tuples_as_objects,
+            Setting::output_format_json_skip_null_value_in_named_tuples,
+            Setting::output_format_json_map_as_array_of_tuples, Setting::date_time_output_format,
+            Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands, Setting::interval_output_format,
+            Setting::bool_true_representation, Setting::bool_false_representation, Setting::output_format_decimal_trailing_zeros,
+            Setting::output_format_always_write_decimal_point_in_float_and_decimal, Setting::output_format_float_precision,
+            Setting::output_format_trim_fixed_string, Setting::type_json_skip_null_typed_paths, Setting::json_type_escape_dots_in_keys,
+            Setting::session_timezone, Setting::output_format_values_escape_quote_with_quote};
         static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionToJSONString>(context); }
 
         explicit FunctionToJSONString(ContextPtr context)
@@ -30,6 +71,107 @@ namespace
         void updateHash(SipHash & hash) const override { hash.update(format_settings_hash); }
 
         [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
+
+        /// Each setting changes how values of some types are written, e.g. `output_format_float_precision` a float. A `Dynamic`,
+        /// `Variant` or `JSON` value can hold any of them.
+        [[nodiscard]] bool resultDependsOnSetting(
+            const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+        {
+            if (arguments.empty())
+                return true;
+            auto is = [&](auto && predicate)
+            {
+                return anyInTypeTree(*arguments[0], [&](const IDataType & type)
+                    { return mayHoldAnyType(type) || predicate(type); });
+            };
+            /// An interval is written as its number.
+            auto is_64bit_integer = [](const IDataType & type)
+            {
+                const WhichDataType which(type);
+                if (which.isInterval())
+                    return true;
+                return which.isInt64() || which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
+                    || which.isInt512() || which.isUInt512();
+            };
+            auto is_text = [](const IDataType & type)
+                { return isStringOrFixedString(type) || isEnum(type) || type.getTypeId() == TypeIndex::AggregateFunction; };
+
+            if (setting == FunctionResultSetting(Setting::session_timezone))
+                return is(hasImplicitTimeZone);
+            if (setting == FunctionResultSetting(Setting::date_time_output_format))
+                return is([](const IDataType & type) { return isDateTime(type) || isDateTime64(type); });
+            /// `JSON` writes a `Bool` as `true` or `false`, but a key of a map as text with these spellings.
+            if (setting == FunctionResultSetting(Setting::bool_true_representation)
+                || setting == FunctionResultSetting(Setting::bool_false_representation))
+                return is([](const IDataType & type)
+                {
+                    const auto * map = typeid_cast<const DataTypeMap *>(&type);
+                    return map && anyInTypeTree(*map->getKeyType(), [](const IDataType & key) { return isWrittenAsBool(key); });
+                });
+            /// A composite key of a map is written as text, with its strings in quotes.
+            if (setting == FunctionResultSetting(Setting::output_format_values_escape_quote_with_quote))
+                return is([&](const IDataType & type)
+                {
+                    const auto * map = typeid_cast<const DataTypeMap *>(&type);
+                    return map && (isArray(map->getKeyType()) || isTuple(map->getKeyType()) || isMap(map->getKeyType()))
+                        && anyInTypeTree(*map->getKeyType(), is_text);
+                });
+            if (setting == FunctionResultSetting(Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands))
+                return is([](const IDataType & type) { return isDateTime64(type) || isTime64(type); });
+            if (setting == FunctionResultSetting(Setting::interval_output_format))
+                return is([](const IDataType & type) { return isInterval(type); });
+            /// Like `is`, but not for the keys of a map written as an object, which are always quoted text.
+            auto is_value = [&](this auto & self, const IDataType & type, auto && predicate) -> bool
+            {
+                if (mayHoldAnyType(type) || predicate(type))
+                    return true;
+                if (const auto * map = typeid_cast<const DataTypeMap *>(&type); map && !format_settings.json.write_map_as_array_of_tuples)
+                    return self(*map->getValueType(), predicate);
+                for (size_t i = 0; i < type.getNumberOfChildren(); ++i)
+                    if (self(*type.getChild(i), predicate))
+                        return true;
+                return false;
+            };
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_64bit_integers))
+                return is_value(*arguments[0], is_64bit_integer);
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_64bit_floats))
+                return is_value(*arguments[0], [](const IDataType & type) { return WhichDataType(type).isFloat64(); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_denormals))
+                return is_value(*arguments[0], [](const IDataType & type) { return isFloat(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_float_precision))
+                return is([](const IDataType & type) { return isFloat(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_json_quote_decimals))
+                return is_value(*arguments[0], [](const IDataType & type) { return isDecimal(type); });
+            if (setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
+                return is([](const IDataType & type) { return isDecimal(type); });
+            /// `JSON` numbers are written without it, but a key of a map as text with it.
+            if (setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal))
+                return is([&](const IDataType & type)
+                {
+                    const auto * map = typeid_cast<const DataTypeMap *>(&type);
+                    return map && !format_settings.json.write_map_as_array_of_tuples
+                        && anyInTypeTree(*map->getKeyType(), [](const IDataType & key) { return isFloat(key) || isDecimal(key); });
+                });
+            if (setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
+                return is([](const IDataType & type) { return isFixedString(type); });
+            /// Names of tuple elements and keys of maps are text too.
+            if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes))
+                return is([&](const IDataType & type) { return is_text(type) || isTuple(type) || isMap(type); });
+            /// A map is written through named tuples with `output_format_json_map_as_array_of_tuples`.
+            if (setting == FunctionResultSetting(Setting::output_format_json_named_tuples_as_objects)
+                || setting == FunctionResultSetting(Setting::output_format_json_skip_null_value_in_named_tuples))
+                return is([&](const IDataType & type)
+                {
+                    const auto * tuple = typeid_cast<const DataTypeTuple *>(&type);
+                    return (tuple && tuple->hasExplicitNames()) || (isMap(type) && format_settings.json.write_map_as_array_of_tuples);
+                });
+            if (setting == FunctionResultSetting(Setting::output_format_json_map_as_array_of_tuples))
+                return is([](const IDataType & type) { return isMap(type); });
+            if (setting == FunctionResultSetting(Setting::type_json_skip_null_typed_paths)
+                || setting == FunctionResultSetting(Setting::json_type_escape_dots_in_keys))
+                return is([](const IDataType &) { return false; });
+            return true;
+        }
 
         [[nodiscard]] String getSignatureString() const override
         {

@@ -1,8 +1,11 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 
 #include <Functions/IFunction.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 
 #include <Interpreters/Context.h>
@@ -15,6 +18,7 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsTimezone session_timezone;
     extern const SettingsBool allow_nonconst_timezone_arguments;
 }
 
@@ -71,6 +75,15 @@ public:
         return std::make_unique<ExecutableFunctionToTimeZone>();
     }
 
+    /// An empty or a non-constant time zone gives a result without an explicit time zone, which is in the time zone of the session.
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
+    {
+        if (setting != FunctionResultSetting(Setting::session_timezone))
+            return true;
+        const auto * time_zone = dynamic_cast<const TimezoneMixin *>(removeLowCardinalityAndNullable(return_type).get());
+        return !time_zone || !time_zone->hasExplicitTimeZone();
+    }
+
     bool hasInformationAboutMonotonicity() const override { return is_constant_timezone; }
 
     Monotonicity getMonotonicityForRange(const IDataType & /*type*/, const Field & /*left*/, const Field & /*right*/) const override
@@ -93,6 +106,7 @@ class ToTimeZoneOverloadResolver final : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "toTimezone";
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
 
     String getName() const override { return name; }
 

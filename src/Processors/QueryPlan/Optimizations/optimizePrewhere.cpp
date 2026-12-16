@@ -569,6 +569,7 @@ bool optimizePrewhere(
         queried_columns,
         storage.supportedPrewhereColumns(),
         storage.supportedPrewhereColumnsIncludeSubcolumns(),
+        settings,
         getLogger("QueryPlanOptimizePrewhere")};
 
     /// The existing PREWHERE and the row policy observe the values of the columns they read

@@ -1,3 +1,4 @@
+#include <Core/Settings.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
 #include <Common/UnorderedSetWithMemoryTracking.h>
@@ -6,6 +7,7 @@
 #include <DataTypes/DataTypeNothing.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeVariant.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/FunctionVariantAdaptor.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Functions/castNestedResult.h>
@@ -18,6 +20,17 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
+bool FunctionBaseVariantAdaptor::resultDependsOnSetting(const FunctionResultSetting & setting) const
+{
+    if (setting != FunctionResultSetting(Setting::session_timezone))
+        return true;
+    return alternatives_depend_on_session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -678,6 +691,9 @@ FunctionBaseVariantAdaptor::FunctionBaseVariantAdaptor(
             /// Strip LowCardinality from result type for consistency with executeImpl,
             /// where we also strip LC from nested function results.
             result_types.push_back(removeLowCardinality(func_base->getResultType()));
+            /// E.g. `parseDateTime` of a `String` alternative, but not `formatDateTime` with an explicit time zone.
+            alternatives_depend_on_session_timezone = alternatives_depend_on_session_timezone
+                || func_base->resultDependsOnSetting(FunctionResultSetting(Setting::session_timezone));
         }
         catch (const Exception & e)
         {

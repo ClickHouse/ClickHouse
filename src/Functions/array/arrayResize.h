@@ -1,14 +1,30 @@
 #pragma once
+#include <Core/Settings.h>
+#include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/Context_fwd.h>
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 
 class FunctionArrayResize final : public IFunction
 {
 public:
     static constexpr auto name = "arrayResize";
+    /// `session_timezone`: the common type of a `Date32` and a `DateTime` is a `DateTime64` in the time zone of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return commonTypeResultDependsOnSetting(setting, arguments, result_type);
+    }
     static FunctionPtr createImpl() { return std::make_shared<FunctionArrayResize>(); }
     static FunctionPtr create(ContextPtr) { return createImpl(); }
 

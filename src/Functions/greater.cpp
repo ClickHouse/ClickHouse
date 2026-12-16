@@ -1,4 +1,6 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionsComparison.h>
 #include <Functions/FunctionsLogical.h>
 
@@ -10,6 +12,13 @@ using FunctionEquals = FunctionComparison<EqualsOp, NameEquals>;
 
 /// Instantiated in equals.cpp.
 extern template class FunctionComparison<EqualsOp, NameEquals>;
+
+namespace Setting
+{
+COMPARISON_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+}
+
+constexpr FunctionResultSetting result_settings[] = {COMPARISON_RESULT_SETTINGS(LIST_RESULT_SETTING)};
 
 REGISTER_FUNCTION(Greater)
 {
@@ -34,7 +43,7 @@ REGISTER_FUNCTION(Greater)
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Comparison;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-    factory.registerFunction<FunctionGreater>(documentation);
+    factory.registerFunction(FunctionGreater::name, &FunctionGreater::create, documentation, FunctionFactory::Case::Sensitive, result_settings);
 }
 
 template <>

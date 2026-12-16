@@ -2461,7 +2461,9 @@ Pipe ReadFromMergeTree::spreadMarkRangesAmongStreams(
         !query_info.row_level_filter &&
         !query_info.prewhere_info &&
         !reader_settings.use_query_condition_cache && /// the query condition cache produces incorrect results with intersecting ranges
-        !isVectorColumnReplaced()) /// Vector search optimization needs ranges & offsets to be stable
+        !isVectorColumnReplaced() && /// Vector search optimization needs ranges & offsets to be stable
+        /// The ranges are filtered by the sorting key computed by the query, which must match the stored one.
+        storage_snapshot->metadata->getSortingKey().getExpressionsWithChangedResultSettings(settings).empty())
     {
         NameSet column_names_set(column_names.begin(), column_names.end());
         Names in_order_column_names_to_read(column_names);
@@ -4032,6 +4034,10 @@ void ReadFromMergeTree::buildOffsetAndSkipIndexConditions(
         if (ignored_index_names.contains(index.name))
             continue;
 
+        /// The query computes the index expression differently than the stored index values.
+        if (index.result_settings && resultSettingsChanged(*index.result_settings, settings))
+            continue;
+
         auto index_helper = MergeTreeIndexFactory::instance().get(metadata_snapshot, index, data_settings);
 
         /// Inert indices (a removed index type kept only for attach compatibility) hold no data and
@@ -4135,7 +4141,7 @@ bool ReadFromMergeTree::isRowPolicyDeferredAfterFinal() const
     if (!context->getSettingsRef()[Setting::apply_row_policy_after_final])
         return false;
 
-    NameSet sorting_key_set = getSortingKeyNamesSafeBeforeFinal(storage_snapshot);
+    NameSet sorting_key_set = getSortingKeyNamesSafeBeforeFinal(storage_snapshot, context->getSettingsRef());
 
     const auto * filter_output = &query_info.row_level_filter->actions.findInOutputs(
         query_info.row_level_filter->column_name);
@@ -6858,7 +6864,7 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
     /// that passes the filter is dropped. Erased here, because the pruning predicate is built from all the descriptors left.
     if (query_info.isFinal())
     {
-        const NameSet safe_columns = getSortingKeyNamesSafeBeforeFinal(storage_snapshot);
+        const NameSet safe_columns = getSortingKeyNamesSafeBeforeFinal(storage_snapshot, context->getSettingsRef());
         std::erase_if(
             runtime_filters_for_data_read,
             [&](const auto & descr)
@@ -6952,6 +6958,8 @@ void ReadFromMergeTree::initializePipeline(QueryPipelineBuilder & pipeline, [[ma
                 if (ignored_index_names.contains(index.name))
                     continue;
                 if (index.type != "minmax" && index.type != "set" && index.type != "bloom_filter")
+                    continue;
+                if (index.result_settings && resultSettingsChanged(*index.result_settings, context->getSettingsRef()))
                     continue;
                 if (!descr.readsAnyOf(index.column_names))
                     continue;

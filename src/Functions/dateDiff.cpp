@@ -1,5 +1,7 @@
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Common/IntervalKind.h>
 #include <Columns/ColumnString.h>
@@ -10,6 +12,8 @@
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <Functions/extractTimeZoneFromFunctionArguments.h>
 #include <Functions/DateTimeTransforms.h>
 #include <Functions/TransformDateTime64.h>
@@ -25,6 +29,11 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -312,11 +321,14 @@ private:
   *
   * The timezone matters because days can have different lengths.
   */
+/// A `Date` is the midnight of the session.
+constexpr FunctionResultSetting date_diff_result_settings[] = {Setting::session_timezone};
+
 class FunctionDateDiff final : public IFunction
 {
 public:
     FunctionDateDiff(const char * name_, bool is_relative_)
-        : function_name(name_), impl{function_name, is_relative_} {}
+        : function_name(name_), is_relative(is_relative_), impl{function_name, is_relative_} {}
 
     static FunctionPtr create(const char * name, bool is_relative)
     {
@@ -324,6 +336,41 @@ public:
     }
 
     [[nodiscard]] String getName() const override { return function_name; }
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return dateResultDependsOnSetting(setting, arguments);
+    }
+
+    /// A nonempty time zone argument places the dates instead of the session.
+    [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+    [[nodiscard]] bool resultDependsOnSettingOfConstants(
+        const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type) const override
+    {
+        if (arguments.size() > 3 && arguments[3].column)
+        {
+            const Field time_zone = (*arguments[3].column)[0];
+            if (time_zone.getType() == Field::Types::String && !time_zone.safeGet<String>().empty())
+                return false;
+        }
+        /// Two dates differ by whole days, weeks, months, quarters and years without a time zone. `age` counts full units by the time
+        /// of day, which a skipped midnight changes.
+        if (is_relative && arguments.size() >= 3 && arguments[0].column && isDateOrDate32(removeLowCardinalityAndNullable(arguments[1].type))
+            && isDateOrDate32(removeLowCardinalityAndNullable(arguments[2].type)))
+        {
+            const Field unit = (*arguments[0].column)[0];
+            if (unit.getType() == Field::Types::String)
+            {
+                static constexpr std::string_view calendar_units[] = {"year", "years", "yy", "yyyy", "quarter", "quarters", "qq", "q",
+                    "month", "months", "mm", "m", "week", "weeks", "wk", "ww", "day", "days", "dd", "d"};
+                if (std::ranges::contains(calendar_units, Poco::toLower(unit.safeGet<String>())))
+                    return false;
+            }
+        }
+        return IFunction::resultDependsOnSettingOfConstants(setting, arguments, result_type);
+    }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -386,6 +433,8 @@ public:
     }
 private:
     const char * function_name;
+    /// `dateDiff` rather than `age`.
+    const bool is_relative;
     DateDiffImpl impl;
 };
 
@@ -399,6 +448,15 @@ class FunctionTimeDiff final : public IFunction
 public:
     static constexpr auto name = "timeDiff";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionTimeDiff>(); }
+
+    /// A `Date` is the midnight of the session.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        return dateResultDependsOnSetting(setting, arguments);
+    }
 
     [[nodiscard]] String getName() const override { return name; }
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
@@ -503,7 +561,7 @@ SELECT
 
     factory.registerFunction("dateDiff",
         [](ContextPtr){ return FunctionDateDiff::create("dateDiff", true); },
-        documentation, FunctionFactory::Case::Insensitive);
+        documentation, FunctionFactory::Case::Insensitive, date_diff_result_settings);
     factory.registerAlias("date_diff", "dateDiff");
     factory.registerAlias("DATE_DIFF", "dateDiff");
     factory.registerAlias("timestampDiff", "dateDiff");
@@ -633,7 +691,7 @@ SELECT
 
     factory.registerFunction("age",
         [](ContextPtr){ return FunctionDateDiff::create("age", false); },
-        documentation, FunctionFactory::Case::Insensitive);
+        documentation, FunctionFactory::Case::Insensitive, date_diff_result_settings);
 }
 
 }

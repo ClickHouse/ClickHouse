@@ -1,4 +1,6 @@
 #include <Functions/FunctionDynamicAdaptor.h>
+#include <Core/Settings.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Formats/FormatSettings.h>
 #include <Functions/TypeMismatchStrictness.h>
 #include <Functions/castNestedResult.h>
@@ -19,6 +21,15 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
+bool FunctionBaseDynamicAdaptor::resultDependsOnSetting(const FunctionResultSetting & setting) const
+{
+    return setting != FunctionResultSetting(Setting::session_timezone);
+}
 
 namespace ErrorCodes
 {

@@ -1,4 +1,6 @@
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionBinaryArithmetic.h>
 #include <Functions/FunctionExactDivide.h>
 
@@ -85,7 +87,12 @@ public:
     {
         return implementation->getResultType();
     }
-    void updateHash(SipHash & hash) const override
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
+    {
+        return implementation->resultDependsOnSetting(setting);
+    }
+
+    void updateHashImpl(SipHash & hash) const override
     {
         implementation->updateHash(hash);
     }
@@ -224,6 +231,13 @@ private:
     FunctionOverloadResolverPtr integral;
 };
 
+namespace Setting
+{
+extern const SettingsBool decimal_check_overflow;
+}
+
+constexpr FunctionResultSetting result_settings[] = {Setting::decimal_check_overflow};
+
 REGISTER_FUNCTION(Divide)
 {
     FunctionDocumentation::Description description = R"(
@@ -254,7 +268,7 @@ Floating-point division by `0` returns `inf`, `-inf`, or `nan`. `Decimal` divisi
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Arithmetic;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionDivideLegacy>(documentation);
+    factory.registerFunction(NameDivide::name, &FunctionDivideLegacy::create, documentation, FunctionFactory::Case::Sensitive, result_settings);
 
     FunctionDocumentation::Description exact_description = R"(
 Calculates the quotient of `x` and `y`. When both arguments are integers, the quotient is computed without conversion to floating point and truncated toward zero.
@@ -280,7 +294,7 @@ Existing stored `/` and `divide` expressions retain their historical behavior.
     FunctionDocumentation exact_documentation =
     {
         exact_description, exact_syntax, arguments, {}, exact_returned_value, exact_examples, exact_introduced_in, category};
-    factory.registerFunction<FunctionDivideExact>(exact_documentation);
+    factory.registerFunction("divideExact", &FunctionDivideExact::create, exact_documentation, FunctionFactory::Case::Sensitive, result_settings);
 }
 
 struct NameDivideOrNull { static constexpr auto name = "divideOrNull"; };
@@ -303,7 +317,7 @@ The `sql_compatible_division_for_integers` setting does not affect this function
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Arithmetic;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
 
-    factory.registerFunction<FunctionDivideOrNull>(documentation);
+    factory.registerFunction(NameDivideOrNull::name, &FunctionDivideOrNull::create, documentation, FunctionFactory::Case::Sensitive, result_settings);
 }
 
 }

@@ -159,6 +159,9 @@ class SplitByRegexpOverloadResolver final : public IFunctionOverloadResolver
 {
 public:
     static constexpr auto name = "splitByRegexp";
+
+    static constexpr FunctionResultSetting result_settings[] = {Setting::splitby_max_substrings_includes_remaining_string};
+
     static FunctionOverloadResolverPtr create(ContextPtr context) { return std::make_unique<SplitByRegexpOverloadResolver>(context); }
 
     explicit SplitByRegexpOverloadResolver(ContextPtr context_)
@@ -179,7 +182,7 @@ public:
         return std::make_unique<FunctionToFunctionBaseAdaptor>(
             split_by_regexp,
             DataTypes{std::from_range_t{}, arguments | std::views::transform([](auto & elem) { return elem.type; })},
-            return_type);
+            return_type, /*built_by_generic_resolver=*/ false, FunctionToFunctionBaseAdaptor::constantArguments(*split_by_regexp, arguments));
     }
 
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override

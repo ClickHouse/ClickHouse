@@ -9,6 +9,7 @@
 #include <Common/LocalDateTime.h>
 #include <Common/logger_useful.h>
 #include <Core/DecimalFunctions.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -16,10 +17,16 @@
 #include <Functions/FunctionFactory.h>
 #include <Functions/IFunction.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Interpreters/Context.h>
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
+
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
@@ -47,6 +54,18 @@ namespace
         [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
         [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return {1}; }
+
+        [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+        /// Only an empty time zone argument is the time zone of the session.
+        [[nodiscard]] bool resultDependsOnSettingOfConstants(
+            const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
+        {
+            if (setting != FunctionResultSetting(Setting::session_timezone) || arguments.size() < 2 || !arguments[1].column)
+                return true;
+            const Field time_zone = (*arguments[1].column)[0];
+            return time_zone.getType() != Field::Types::String || time_zone.safeGet<String>().empty();
+        }
 
         [[nodiscard]] String getSignatureString() const override
         {
@@ -219,7 +238,10 @@ SELECT toUTCTimestamp(toDateTime('2023-03-16'), 'Asia/Shanghai')
     FunctionDocumentation::Category category_toUTCTimestamp = FunctionDocumentation::Category::DateAndTime;
     FunctionDocumentation documentation_toUTCTimestamp = {description_toUTCTimestamp, syntax_toUTCTimestamp, arguments_toUTCTimestamp, {}, returned_value_toUTCTimestamp, examples_toUTCTimestamp, introduced_in_toUTCTimestamp, category_toUTCTimestamp};
 
-    factory.registerFunction("toUTCTimestamp", [](ContextPtr){ return UTCTimestampTransform::create({}, "toUTCTimestamp", true); }, documentation_toUTCTimestamp);
+    /// `session_timezone`: an empty time zone argument is the time zone of the session.
+    constexpr FunctionResultSetting utc_timestamp_result_settings[] = {Setting::session_timezone};
+
+    factory.registerFunction("toUTCTimestamp", [](ContextPtr){ return UTCTimestampTransform::create({}, "toUTCTimestamp", true); }, documentation_toUTCTimestamp, FunctionFactory::Case::Sensitive, utc_timestamp_result_settings);
     factory.registerAlias("to_utc_timestamp", "toUTCTimestamp", FunctionFactory::Case::Insensitive);
 
     FunctionDocumentation::Description description_fromUTCTimestamp = R"(
@@ -247,7 +269,7 @@ SELECT fromUTCTimestamp(toDateTime64('2023-03-16 10:00:00', 3), 'Asia/Shanghai')
     FunctionDocumentation::Category category_fromUTCTimestamp = FunctionDocumentation::Category::DateAndTime;
     FunctionDocumentation documentation_fromUTCTimestamp = {description_fromUTCTimestamp, syntax_fromUTCTimestamp, arguments_fromUTCTimestamp, {}, returned_value_fromUTCTimestamp, examples_fromUTCTimestamp, introduced_in_fromUTCTimestamp, category_fromUTCTimestamp};
 
-    factory.registerFunction("fromUTCTimestamp", [](ContextPtr){ return UTCTimestampTransform::create({}, "fromUTCTimestamp", false); }, documentation_fromUTCTimestamp);
+    factory.registerFunction("fromUTCTimestamp", [](ContextPtr){ return UTCTimestampTransform::create({}, "fromUTCTimestamp", false); }, documentation_fromUTCTimestamp, FunctionFactory::Case::Sensitive, utc_timestamp_result_settings);
     factory.registerAlias("from_utc_timestamp", "fromUTCTimestamp", FunctionFactory::Case::Insensitive);
 }
 

@@ -217,6 +217,39 @@ struct NullPresence
 
 NullPresence getNullPresense(const ColumnsWithTypeAndName & args);
 
+struct FunctionResultSetting;
+
+/// For `resultDependsOnSetting` of a conversion from `from` to `to`: whether `setting` can change the converted value.
+bool conversionResultDependsOnSetting(
+    const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, bool creates_result_type = true);
+
+/// For `resultDependsOnSetting` of a comparison: text compared with text is not parsed, other sides convert to each other.
+bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right);
+
+/// `comparisonResultDependsOnSetting` with the arguments of the call; only the constant ones have a column.
+bool comparisonResultDependsOnSettingOfConstants(const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments);
+
+/// For `resultDependsOnSetting` of arithmetic, `least` and `greatest`: each setting applies only to the types it changes.
+bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type);
+
+/// For `resultDependsOnSetting` of a function returning `result_type`, a common type of `types`, e.g. `if` or `array`.
+bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types, const DataTypePtr & result_type);
+
+/// For `resultDependsOnSetting` of a function of times: a `Date` has no time zone and is the midnight of the session.
+bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments);
+
+/// For `resultDependsOnSetting` of a function writing its arguments as text with the default format settings, e.g. `concat`.
+bool defaultTextResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments);
+
+/// Whether values of `type` are written and parsed as a `Bool`, also e.g. of `SimpleAggregateFunction(any, Bool)`.
+bool isWrittenAsBool(const IDataType & type);
+
+/// A time without an explicit time zone takes the time zone of the session.
+bool hasImplicitTimeZone(const IDataType & type);
+
+/// A `Dynamic`, `Variant` or `JSON` value can hold a value of any type at runtime.
+bool mayHoldAnyType(const IDataType & type);
+
 bool isDecimalOrNullableDecimal(const DataTypePtr & type);
 bool isLowCardinalityType(const IDataType & type);
 /// Returns true if any of the argument types is or contains LowCardinality

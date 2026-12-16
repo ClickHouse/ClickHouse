@@ -94,6 +94,7 @@ namespace Setting
 {
     extern const SettingsBool cast_ipv4_ipv6_default_on_conversion_error;
     extern const SettingsBool cast_keep_nullable;
+    extern const SettingsTimezone session_timezone;
     extern const SettingsBool cast_string_to_dynamic_use_inference;
     extern const SettingsBool cast_string_to_variant_use_inference;
     extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
@@ -104,6 +105,7 @@ namespace Setting
     extern const SettingsBool precise_float_parsing;
     extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
     extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
 }
 
 namespace ErrorCodes
@@ -4146,6 +4148,36 @@ public:
     [[nodiscard]] const FunctionConvertSettings & getSettings() const { return settings; }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        if (arguments.empty())
+            return true;
+        /// Only the result of a `Dynamic` or `Variant` value is made `Nullable` by it: these functions keep a `Nullable` anyway.
+        if (setting == FunctionResultSetting(Setting::cast_keep_nullable))
+        {
+            const auto type = removeLowCardinality(arguments[0]);
+            return isDynamic(*type) || isVariant(*type);
+        }
+        /// `toString(dt, tz)` writes the time in the given time zone, and `toUnixTimestamp(s, tz)` parses it there.
+        if constexpr (std::is_same_v<Name, NameToString> || std::is_same_v<Name, NameToUnixTimestamp>)
+            if (setting == FunctionResultSetting(Setting::session_timezone) && arguments.size() >= 2)
+                return false;
+        /// `toUnixTimestamp` returns a number, but parses text into a `DateTime` with the implicit time zone. A `DateTime` fits, and a
+        /// number is converted to `UInt32` as it is.
+        if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
+            if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior)
+                && (isDateTime(removeLowCardinalityAndNullable(arguments[0])) || isNumber(removeLowCardinalityAndNullable(arguments[0]))))
+                return false;
+        /// A `Date` is the midnight of UTC, in any time zone.
+        if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
+            if (setting == FunctionResultSetting(Setting::session_timezone) && isDateOrDate32(removeLowCardinalityAndNullable(arguments[0])))
+                return false;
+        if constexpr (std::is_same_v<Name, NameToUnixTimestamp>)
+            return conversionResultDependsOnSetting(setting, arguments[0], make_intrusive<DataTypeDateTime>(), /*creates_result_type=*/ false);
+        else
+            return conversionResultDependsOnSetting(setting, arguments[0], result_type);
+    }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
@@ -4777,6 +4809,16 @@ public:
     }
 
     void updateHash(SipHash & hash) const override { settings.updateHash(hash); }
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        /// The text is parsed in `parsing_mode`, and a `DateTime64` out of range is an error.
+        if (setting == FunctionResultSetting(Setting::cast_string_to_date_time_mode)
+            || setting == FunctionResultSetting(Setting::date_time_input_format)
+            || (to_datetime64 && setting == FunctionResultSetting(Setting::date_time_overflow_behavior)))
+            return false;
+        return arguments.empty() || conversionResultDependsOnSetting(setting, arguments[0], result_type);
+    }
 
     [[nodiscard]] bool isVariadic() const override { return true; }
     [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
@@ -6366,10 +6408,15 @@ public:
 
     String getName() const override { return cast_name; }
 
-    void updateHash(SipHash & hash) const override
+    void updateHashImpl(SipHash & hash) const override
     {
         settings.updateHash(hash);
         hash.update(nulls_from_source_only);
+    }
+
+    [[nodiscard]] bool resultDependsOnSetting(const FunctionResultSetting & setting) const override
+    {
+        return argument_types.empty() || conversionResultDependsOnSetting(setting, argument_types[0], return_type);
     }
 
     bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }

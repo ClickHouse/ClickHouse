@@ -1,6 +1,7 @@
 #include <Functions/pointInPolygon.h>
 
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/PolygonUtils.h>
 #include <Common/Geometry/Measures.h>
 #include <Common/Geometry/Validity.h>
@@ -1013,7 +1014,10 @@ Checks whether the point belongs to the polygon on the plane.
     FunctionDocumentation::IntroducedIn introduced_in = {1, 1};
     FunctionDocumentation::Category category = FunctionDocumentation::Category::Geo;
     FunctionDocumentation documentation = {description, syntax, arguments, {}, returned_value, examples, introduced_in, category};
-    factory.registerFunction<FunctionPointInPolygon<PointInPolygonWithGridF64, PointInMultiPolygonRTreeWithGrid>>(documentation);
+    factory.registerFunction(
+        "pointInPolygon",
+        &FunctionPointInPolygon<PointInPolygonWithGridF64, PointInMultiPolygonRTreeWithGrid>::create,
+        documentation);
 }
 
 }

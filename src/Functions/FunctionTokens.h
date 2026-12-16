@@ -6,6 +6,7 @@
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeString.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Functions/Regexps.h>
 #include <Interpreters/Context.h>
@@ -84,6 +85,25 @@ public:
     [[nodiscard]] size_t getNumberOfArguments() const override { return Generator::getNumberOfArguments(); }
 
     [[nodiscard]] ColumnNumbers getArgumentsThatAreAlwaysConstant() const override { return Generator::getArgumentsThatAreAlwaysConstant(); }
+
+    /// `splitby_max_substrings_includes_remaining_string` applies only with the optional `max_substrings` after the string, which
+    /// is no limit when it is 0.
+    [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+    [[nodiscard]] bool resultDependsOnSettingOfConstants(
+        const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        constexpr size_t max_substrings_position = Generator::strings_argument_position + 1;
+        if (setting != FunctionResultSetting(Setting::splitby_max_substrings_includes_remaining_string))
+            return true;
+        if (arguments.size() <= max_substrings_position)
+            return false;
+        const auto & max_substrings = arguments[max_substrings_position].column;
+        if (!max_substrings || !isNativeInteger(arguments[max_substrings_position].type))
+            return true;
+        /// A negative limit is read as one no `String` reaches.
+        return static_cast<Int64>(max_substrings->getUInt(0)) > 0;
+    }
 
     /// Per-Generator opt-in to declarative signatures: when the Generator defines a
     /// `signature` static member the framework uses it for type checking and return-type

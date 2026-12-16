@@ -7,8 +7,15 @@
 #include <Columns/ColumnVector.h>
 #include <Common/assert_cast.h>
 #include <Common/findExtreme.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeNullable.h>
+#include <Core/Settings.h>
+#include <DataTypes/Serializations/SerializationBool.h>
+#include <DataTypes/TimezoneMixin.h>
+#include <DataTypes/TypeTree.h>
+#include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
 #include <base/wide_integer_to_string.h>
@@ -18,6 +25,68 @@
 
 namespace DB
 {
+
+namespace Setting
+{
+    extern const SettingsAggregateFunctionInputFormat aggregate_function_input_format;
+    extern const SettingsBool allow_simdjson;
+    extern const SettingsBool allow_special_bool_values_inside_variant;
+    extern const SettingsBool input_format_null_as_default;
+    extern const SettingsBool check_conversion_from_numbers_to_enum;
+    extern const SettingsBool enable_extended_results_for_datetime_functions;
+    extern const SettingsString bool_false_representation;
+    extern const SettingsString bool_true_representation;
+    extern const SettingsDateTimeInputFormat cast_string_to_date_time_mode;
+    extern const SettingsBool date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands;
+    extern const SettingsDateTimeInputFormat date_time_input_format;
+    extern const SettingsDateTimeOutputFormat date_time_output_format;
+    extern const SettingsBool cast_ipv4_ipv6_default_on_conversion_error;
+    extern const SettingsBool input_format_ipv4_default_on_conversion_error;
+    extern const SettingsBool input_format_ipv6_default_on_conversion_error;
+    extern const SettingsBool input_format_read_datetime_number_as_raw_value;
+    extern const SettingsBool input_format_tsv_enum_as_number;
+    extern const SettingsIntervalOutputFormat interval_output_format;
+    extern const SettingsBool json_type_escape_dots_in_keys;
+    extern const SettingsBool json_use_optimized_type_conversion;
+    extern const SettingsBool output_format_always_write_decimal_point_in_float_and_decimal;
+    extern const SettingsBool output_format_decimal_trailing_zeros;
+    extern const SettingsUInt64 output_format_float_precision;
+    extern const SettingsBool output_format_trim_fixed_string;
+    extern const SettingsBool output_format_values_escape_quote_with_quote;
+    extern const SettingsBool precise_float_parsing;
+    extern const SettingsBool type_json_skip_invalid_typed_paths;
+    extern const SettingsBool type_json_skip_null_typed_paths;
+    extern const SettingsBool type_json_skip_duplicated_paths;
+    extern const SettingsBool type_json_allow_duplicated_key_with_literal_and_nested_object;
+    extern const SettingsBool type_json_skip_duplicate_key_detection;
+    extern const SettingsUInt64 input_format_json_max_depth;
+    extern const SettingsUInt64Auto max_dynamic_subcolumns_in_json_type_parsing;
+    extern const SettingsBool input_format_json_infer_incomplete_types_as_strings;
+    extern const SettingsBool input_format_json_infer_array_of_dynamic_from_array_of_different_types;
+    JSON_INFERENCE_RESULT_SETTINGS(DECLARE_RESULT_SETTING)
+    extern const SettingsBool type_json_use_partial_match_to_skip_paths_by_regexp;
+    extern const SettingsBool cast_string_to_dynamic_use_inference;
+    extern const SettingsBool cast_string_to_variant_use_inference;
+    extern const SettingsBool input_format_json_try_infer_numbers_from_strings;
+    extern const SettingsBool input_format_try_infer_dates;
+    extern const SettingsBool input_format_try_infer_datetimes;
+    extern const SettingsBool input_format_try_infer_datetimes_only_datetime64;
+    extern const SettingsBool input_format_try_infer_exponent_floats;
+    extern const SettingsBool input_format_try_infer_integers;
+    extern const SettingsBool input_format_try_infer_variants;
+    extern const SettingsBool input_format_tsv_use_best_effort_in_schema_inference;
+    extern const SettingsUInt64Auto schema_inference_make_columns_nullable;
+    extern const SettingsTimezone session_timezone;
+    JSON_WRITING_RESULT_SETTINGS(DECLARE_JSON_WRITING_RESULT_SETTING)
+    extern const SettingsBool decimal_check_overflow;
+    extern const SettingsBool cast_keep_nullable;
+    extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+    extern const SettingsBool least_greatest_legacy_null_behavior;
+    extern const SettingsBool validate_enum_literals_in_operators;
+    extern const SettingsBool use_variant_default_implementation_for_comparisons;
+    extern const SettingsBool use_variant_as_common_type;
+    extern const SettingsBool allow_lossy_numeric_supertype;
+}
 
 namespace ErrorCodes
 {
@@ -477,6 +546,397 @@ NullPresence getNullPresense(const ColumnsWithTypeAndName & args)
     }
 
     return res;
+}
+
+namespace
+{
+
+/// Whether text is parsed into a value of `type` with one of the parsing settings of `conversionResultDependsOnSetting`.
+bool isParsedWithSetting(const FunctionResultSetting & setting, const IDataType & type)
+{
+    if (setting == FunctionResultSetting(Setting::precise_float_parsing))
+        return isFloat(type);
+    if (setting == FunctionResultSetting(Setting::input_format_read_datetime_number_as_raw_value))
+        return isDateTime(type) || isDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::date_time_input_format)
+        || setting == FunctionResultSetting(Setting::cast_string_to_date_time_mode))
+        return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::cast_ipv4_ipv6_default_on_conversion_error))
+        return isIPv4(type) || isIPv6(type);
+    if (setting == FunctionResultSetting(Setting::input_format_ipv4_default_on_conversion_error))
+        return isIPv4(type);
+    if (setting == FunctionResultSetting(Setting::input_format_ipv6_default_on_conversion_error))
+        return isIPv6(type);
+    /// Only the `TSV` formats read an `Enum` by value with it, not the text of a function.
+    if (setting == FunctionResultSetting(Setting::input_format_tsv_enum_as_number))
+        return false;
+    if (setting == FunctionResultSetting(Setting::aggregate_function_input_format))
+        return type.getTypeId() == TypeIndex::AggregateFunction;
+    return true;
+}
+
+/// Whether a value of `type` is written as text with one of `TEXT_WRITING_RESULT_SETTINGS`.
+bool isWrittenWithSetting(const FunctionResultSetting & setting, const IDataType & type)
+{
+    if (setting == FunctionResultSetting(Setting::date_time_output_format))
+        return isDateTime(type) || isDateTime64(type);
+    if (setting == FunctionResultSetting(Setting::date_time_64_output_format_cut_trailing_zeros_align_to_groups_of_thousands))
+        return isDateTime64(type) || isTime64(type);
+    if (setting == FunctionResultSetting(Setting::interval_output_format))
+        return isInterval(type);
+    if (setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros))
+        return isDecimal(type);
+    if (setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal))
+        return isDecimal(type) || isFloat(type);
+    if (setting == FunctionResultSetting(Setting::output_format_float_precision))
+        return isFloat(type);
+    if (setting == FunctionResultSetting(Setting::output_format_trim_fixed_string))
+        return isFixedString(type);
+    /// The quotes of text are escaped in the values of composite types, e.g. `toString(['a'])`.
+    if (setting == FunctionResultSetting(Setting::output_format_values_escape_quote_with_quote))
+        return isStringOrFixedString(type) || isEnum(type) || type.getTypeId() == TypeIndex::AggregateFunction
+            || type.getCustomName() != nullptr;
+    return true;
+}
+
+}
+
+bool conversionResultDependsOnSetting(
+    const FunctionResultSetting & setting, const DataTypePtr & from, const DataTypePtr & to, bool creates_result_type)
+{
+    /// The settings of inferring the type of a value from its text, used only for a `Dynamic`, `Variant` or `JSON` value.
+    static const FunctionResultSetting inference_settings[] = {
+        Setting::cast_string_to_dynamic_use_inference, Setting::cast_string_to_variant_use_inference,
+        Setting::input_format_json_try_infer_numbers_from_strings, Setting::input_format_try_infer_dates,
+        Setting::input_format_try_infer_datetimes, Setting::input_format_try_infer_datetimes_only_datetime64,
+        Setting::input_format_try_infer_exponent_floats, Setting::input_format_try_infer_integers,
+        Setting::input_format_try_infer_variants, Setting::input_format_tsv_use_best_effort_in_schema_inference,
+        Setting::schema_inference_make_columns_nullable, Setting::input_format_json_infer_incomplete_types_as_strings,
+        Setting::input_format_json_infer_array_of_dynamic_from_array_of_different_types, JSON_INFERENCE_RESULT_SETTINGS(LIST_RESULT_SETTING)};
+
+    /// The settings of parsing text.
+    static const FunctionResultSetting parsing_settings[] = {
+        Setting::date_time_input_format, Setting::cast_string_to_date_time_mode, Setting::precise_float_parsing,
+        Setting::input_format_ipv4_default_on_conversion_error, Setting::input_format_ipv6_default_on_conversion_error,
+        Setting::cast_ipv4_ipv6_default_on_conversion_error, Setting::input_format_tsv_enum_as_number, Setting::input_format_read_datetime_number_as_raw_value,
+        Setting::aggregate_function_input_format};
+
+    /// The settings of writing a value as text.
+    static const FunctionResultSetting writing_settings[] = {TEXT_WRITING_RESULT_SETTINGS(LIST_TEXT_WRITING_RESULT_SETTING)};
+
+    /// The spellings of `Bool` values, used both to write and to parse them.
+    static const FunctionResultSetting bool_settings[] = {Setting::bool_true_representation, Setting::bool_false_representation};
+
+    /// The settings of writing a `JSON` value as text.
+    static const FunctionResultSetting json_writing_settings[] = {JSON_WRITING_RESULT_SETTINGS(LIST_JSON_WRITING_RESULT_SETTING)};
+
+    /// The settings of the `JSON` type.
+    static const FunctionResultSetting json_settings[] = {
+        Setting::type_json_skip_null_typed_paths, Setting::json_type_escape_dots_in_keys, Setting::type_json_skip_invalid_typed_paths,
+        Setting::type_json_use_partial_match_to_skip_paths_by_regexp, Setting::type_json_skip_duplicated_paths,
+        Setting::type_json_allow_duplicated_key_with_literal_and_nested_object, Setting::type_json_skip_duplicate_key_detection,
+        Setting::input_format_json_max_depth, Setting::max_dynamic_subcolumns_in_json_type_parsing};
+
+    auto is_text = [](const IDataType & type) { return isStringOrFixedString(type); };
+
+    /// The settings that `getJSONRoundTripFormatSettings` fixes for a value written as `JSON` text.
+    static const FunctionResultSetting round_trip_settings[] = {
+        Setting::output_format_json_quote_64bit_integers, Setting::output_format_json_quote_64bit_floats,
+        Setting::output_format_json_quote_denormals, Setting::output_format_float_precision, Setting::output_format_decimal_trailing_zeros,
+        Setting::output_format_trim_fixed_string, Setting::output_format_always_write_decimal_point_in_float_and_decimal,
+        Setting::interval_output_format, Setting::output_format_json_named_tuples_as_objects,
+        Setting::output_format_json_skip_null_value_in_named_tuples, Setting::output_format_json_map_as_array_of_tuples};
+
+    if (std::ranges::contains(inference_settings, setting))
+        return anyInTypeTree(*to, mayHoldAnyType);
+    /// A `JSON` value becomes another `JSON` type by its paths, or through text, e.g. with a time in another time zone.
+    if (setting == FunctionResultSetting(Setting::json_use_optimized_type_conversion))
+        return anyInTypeTree(*from, [](const IDataType & type) { return isObject(type); })
+            && anyInTypeTree(*to, [](const IDataType & type) { return isObject(type); });
+    /// A value other than text becomes `JSON` through `JSON` text, e.g. `CAST(tuple(d) AS JSON)`.
+    const auto from_type = removeLowCardinalityAndNullable(from);
+    const bool written_as_json = anyInTypeTree(*to, [](const IDataType & type) { return isObject(type); }) && !isStringOrFixedString(from_type);
+    /// Only for the whole value: the elements of a tuple are converted separately, e.g. `CAST(t, 'Tuple(JSON, String)')`.
+    if (written_as_json && isObject(removeLowCardinalityAndNullable(to)) && std::ranges::contains(round_trip_settings, setting)
+        && !anyInTypeTree(*from, mayHoldAnyType))
+        return false;
+
+    if (std::ranges::contains(parsing_settings, setting))
+        return (written_as_json || anyInTypeTree(*from, [&](const IDataType & type) { return is_text(type) || mayHoldAnyType(type); }))
+            && anyInTypeTree(*to, [&](const IDataType & type) { return mayHoldAnyType(type) || isParsedWithSetting(setting, type); });
+    /// A `String` is not written again, e.g. by `JSONExtractRaw` of text. Each setting changes how values of some types are written.
+    if (std::ranges::contains(writing_settings, setting))
+    {
+        if (written_as_json)
+            return anyInTypeTree(*from, [&](const IDataType & type) { return mayHoldAnyType(type) || isWrittenWithSetting(setting, type); });
+        if (!anyInTypeTree(*to, is_text) || isString(from_type))
+            return false;
+        /// A time is written in the simple format as text, and in `date_time_output_format` only inside a composite type, e.g.
+        /// `toString([dt])`.
+        if (setting == FunctionResultSetting(Setting::date_time_output_format) && (isDateTime(from_type) || isDateTime64(from_type)))
+            return false;
+        /// A float, a decimal or a `FixedString` is written by its own conversion, e.g. `toString(f)` with all digits.
+        if ((setting == FunctionResultSetting(Setting::output_format_float_precision)
+             || setting == FunctionResultSetting(Setting::output_format_always_write_decimal_point_in_float_and_decimal)
+             || setting == FunctionResultSetting(Setting::output_format_decimal_trailing_zeros)
+             || setting == FunctionResultSetting(Setting::output_format_trim_fixed_string)
+             || setting == FunctionResultSetting(Setting::output_format_values_escape_quote_with_quote))
+            && (isFloat(from_type) || isDecimal(from_type) || isFixedString(from_type)))
+            return false;
+        return anyInTypeTree(*from, [&](const IDataType & type) { return mayHoldAnyType(type) || isWrittenWithSetting(setting, type); });
+    }
+    /// Text is parsed into a `Bool`, and a `Bool` is written as text.
+    if (std::ranges::contains(bool_settings, setting))
+    {
+        auto is_bool = [&](const IDataType & type) { return mayHoldAnyType(type) || isWrittenAsBool(type); };
+        return (anyInTypeTree(*from, [&](const IDataType & type) { return is_text(type) || mayHoldAnyType(type); }) && anyInTypeTree(*to, is_bool))
+            || (anyInTypeTree(*from, is_bool) && anyInTypeTree(*to, is_text));
+    }
+    /// A `null` inside text parsed into an array, a tuple or a map becomes the default value, e.g. `CAST('[null]' AS Array(UInt64))`.
+    if (setting == FunctionResultSetting(Setting::input_format_null_as_default))
+        return (written_as_json || anyInTypeTree(*from, [&](const IDataType & type) { return is_text(type) || mayHoldAnyType(type); }))
+            && anyInTypeTree(*to, [&](const IDataType & type) { return isArray(type) || isTuple(type) || isMap(type) || mayHoldAnyType(type); });
+    /// A number becomes an `Enum`, and a `Bool` is read inside a `Variant`.
+    if (setting == FunctionResultSetting(Setting::check_conversion_from_numbers_to_enum))
+        return anyInTypeTree(*to, [&](const IDataType & type) { return isEnum(type) || mayHoldAnyType(type); })
+            && anyInTypeTree(*from, [&](const IDataType & type) { return isNumber(type) || mayHoldAnyType(type); });
+    if (setting == FunctionResultSetting(Setting::allow_special_bool_values_inside_variant))
+        return anyInTypeTree(*to, mayHoldAnyType);
+    /// Only a `Date32` or a `DateTime64` gets a result of a wider type, e.g. `toStartOfMonth(d)` of a `Date` is the same.
+    if (setting == FunctionResultSetting(Setting::enable_extended_results_for_datetime_functions))
+        return anyInTypeTree(*from, [&](const IDataType & type) { return isDate32(type) || isDateTime64(type) || mayHoldAnyType(type); });
+    /// Text is parsed into a `JSON` value by the parser of `allow_simdjson`, and the parsers differ, e.g. on a too large integer.
+    if (setting == FunctionResultSetting(Setting::allow_simdjson))
+        return written_as_json || (anyInTypeTree(*to, [](const IDataType & type) { return isObject(type); })
+            && anyInTypeTree(*from, [&](const IDataType & type) { return is_text(type) || mayHoldAnyType(type); }));
+    /// The result of `CAST` keeps the `Nullable` of the argument, and of the other conversions the `NULL` of a `Dynamic` or `Variant`.
+    if (setting == FunctionResultSetting(Setting::cast_keep_nullable))
+    {
+        const auto type = removeLowCardinality(from);
+        return type->isNullable() || isDynamic(*type) || isVariant(*type);
+    }
+    /// Text parsed into `JSON` writes a nested value into a `String` path as `JSON` text, e.g. `{"v":"\/"}` of `JSON(a String)`.
+    if (setting == FunctionResultSetting(Setting::output_format_json_escape_forward_slashes) && anyInTypeTree(*to, [](const IDataType & type) { return isObject(type); })
+        && anyInTypeTree(*from, [&](const IDataType & type) { return is_text(type) || mayHoldAnyType(type); }))
+        return true;
+    if (std::ranges::contains(json_writing_settings, setting))
+        return written_as_json || (anyInTypeTree(*from, mayHoldAnyType) && anyInTypeTree(*to, is_text));
+    if (std::ranges::contains(json_settings, setting))
+        return anyInTypeTree(*from, mayHoldAnyType) || anyInTypeTree(*to, mayHoldAnyType);
+    /// Only a conversion to a date or a time can overflow its range, and not from the same type, e.g. `toDate(d)` of a `Date`.
+    if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior))
+        return !from_type->equals(*removeLowCardinalityAndNullable(to)) && anyInTypeTree(*to, [&](const IDataType & type) { return isDateOrDate32OrTimeOrTime64OrDateTimeOrDateTime64(type) || mayHoldAnyType(type); });
+
+    if (setting != FunctionResultSetting(Setting::session_timezone))
+        return true;
+
+    /// A time without an explicit time zone is written as text in the time zone of the session, e.g. `toString([dt])`. Not counted
+    /// for a `Dynamic` value that may hold one: keys on `CAST(json.a, 'String')` would not be used by any session with a time zone.
+    if (anyInTypeTree(*from, hasImplicitTimeZone) && anyInTypeTree(*to, is_text))
+        return true;
+
+    /// A value becomes `JSON` through text, with such a time written in the time zone of the session.
+    if (written_as_json && anyInTypeTree(*from, hasImplicitTimeZone))
+        return true;
+
+    /// A type inferred from text can be a `DateTime` in the time zone of the session, e.g. a path of `CAST(s AS JSON)`.
+    if (anyInTypeTree(*to, mayHoldAnyType) && anyInTypeTree(*from, [&](const IDataType & type) { return is_text(type) || mayHoldAnyType(type); }))
+        return true;
+
+    /// A number becomes a `Date` as a Unix timestamp in the time zone of the session, e.g. `toDate(n)`, but an 8 or 16 bit integer is a
+    /// day number.
+    if (anyInTypeTree(*to, [](const IDataType & type) { return isDateOrDate32(type); })
+        && anyInTypeTree(*from, [](const IDataType & type)
+            {
+                const WhichDataType which(type);
+                return isNumber(type) && !which.isUInt8() && !which.isUInt16() && !which.isInt8() && !which.isInt16();
+            }))
+        return true;
+
+    /// A time without an explicit time zone becomes a `Time` in the time zone of the session, e.g. `toTime(dt)`.
+    if (anyInTypeTree(*to, [](const IDataType & type) { return isTime(type) || isTime64(type); }) && anyInTypeTree(*from, hasImplicitTimeZone))
+        return true;
+
+    if (!anyInTypeTree(*to, hasImplicitTimeZone))
+        return false;
+
+    /// A type without an explicit time zone that the function creates takes the time zone of the session, which changes how its
+    /// values are written as text later, e.g. `toString(toDateTime(n))`.
+    if (creates_result_type)
+        return true;
+
+    /// Text, and values without a time zone of their own, are placed in the time zone of the result.
+    return anyInTypeTree(*from, [&](const IDataType & type)
+        { return is_text(type) || mayHoldAnyType(type) || isDateOrDate32(type) || isTime(type) || isTime64(type); });
+}
+
+bool comparisonResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypePtr & left, const DataTypePtr & right)
+{
+    /// Text compared with text is not parsed.
+    auto is_text = [](const DataTypePtr & type) { return isStringOrFixedString(removeLowCardinalityAndNullable(type)); };
+    if (is_text(left) && is_text(right))
+        return false;
+
+    auto either_has = [&](auto && predicate) { return anyInTypeTree(*left, predicate) || anyInTypeTree(*right, predicate); };
+    const auto left_type = removeLowCardinalityAndNullable(left);
+    const auto right_type = removeLowCardinalityAndNullable(right);
+    /// A `DateTime64` is a decimal too, scaled to the other scale, e.g. `DateTime64(0)` compared with `DateTime64(9)`.
+    if (setting == FunctionResultSetting(Setting::decimal_check_overflow))
+        return either_has([&](const IDataType & type) { return isDecimal(type) || mayHoldAnyType(type); })
+            || (either_has([](const IDataType & type) { return isDateTime64(type) || isTime64(type); }) && !left_type->equals(*right_type));
+    /// Times are compared as they are, without a conversion that can overflow.
+    if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior)
+        && (left_type->equals(*right_type) || ((isDateTime(left_type) || isDateTime64(left_type)) && (isDateTime(right_type) || isDateTime64(right_type))))
+        && !mayHoldAnyType(*left_type))
+        return false;
+    /// Only text compared with an `Enum` is validated.
+    if (setting == FunctionResultSetting(Setting::validate_enum_literals_in_operators))
+    {
+        auto has_enum = [&](const DataTypePtr & type) { return anyInTypeTree(*type, [&](const IDataType & t) { return isEnum(t) || mayHoldAnyType(t); }); };
+        auto has_text = [&](const DataTypePtr & type)
+            { return anyInTypeTree(*type, [&](const IDataType & t) { return isStringOrFixedString(t) || mayHoldAnyType(t); }); };
+        return (has_enum(left) && has_text(right)) || (has_enum(right) && has_text(left));
+    }
+    if (setting == FunctionResultSetting(Setting::use_variant_default_implementation_for_comparisons))
+        return either_has(mayHoldAnyType);
+
+    /// A `Date` compared with a time is the midnight of the session in their common type, if it has no explicit time zone, e.g.
+    /// `DateTime64` of a `Date32` and a `DateTime('UTC')`.
+    if (setting == FunctionResultSetting(Setting::session_timezone))
+    {
+        auto has_date = [](const IDataType & type) { return isDateOrDate32(type); };
+        auto has_time = [](const IDataType & type) { return isDateTime(type) || isDateTime64(type); };
+        if ((anyInTypeTree(*left, has_date) && anyInTypeTree(*right, has_time)) || (anyInTypeTree(*right, has_date) && anyInTypeTree(*left, has_time)))
+        {
+            auto common_type = tryGetLeastSupertype(DataTypes{left, right});
+            if (!common_type)
+                return true;
+            if (anyInTypeTree(*common_type, hasImplicitTimeZone))
+                return true;
+        }
+    }
+
+    /// Text compared with a `Bool` is parsed with its spellings.
+    if (setting == FunctionResultSetting(Setting::bool_true_representation)
+        || setting == FunctionResultSetting(Setting::bool_false_representation))
+    {
+        /// A `Dynamic`, `Variant` or `JSON` value can hold a `Bool`.
+        auto has_bool = [](const DataTypePtr & type)
+        {
+            return anyInTypeTree(*type, [](const IDataType & element)
+                { return isWrittenAsBool(element) || mayHoldAnyType(element); });
+        };
+        auto has_text_or_any = [](const DataTypePtr & type)
+        {
+            return anyInTypeTree(*type, [](const IDataType & element)
+                { return isStringOrFixedString(element) || mayHoldAnyType(element); });
+        };
+        return (has_bool(left) && has_text_or_any(right)) || (has_bool(right) && has_text_or_any(left));
+    }
+
+    /// A comparison of text with a time parses the text into the type of the time.
+    return conversionResultDependsOnSetting(setting, left, right, /*creates_result_type=*/ false)
+        || conversionResultDependsOnSetting(setting, right, left, /*creates_result_type=*/ false);
+}
+
+bool comparisonResultDependsOnSettingOfConstants(const FunctionResultSetting & setting, const ColumnsWithTypeAndName & arguments)
+{
+    if (arguments.size() != 2)
+        return true;
+    /// A literal that names a value of the `Enum` is compared the same, validated or not.
+    auto names_enum_value = [](const ColumnWithTypeAndName & literal, const ColumnWithTypeAndName & other)
+    {
+        if (!literal.column || literal.column->empty() || !isString(literal.type))
+            return false;
+        const String name = (*literal.column)[0].safeGet<String>();
+        if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(other.type.get()))
+        {
+            Int8 value;
+            return enum8->tryGetValue(value, name);
+        }
+        if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(other.type.get()))
+        {
+            Int16 value;
+            return enum16->tryGetValue(value, name);
+        }
+        return false;
+    };
+    if (setting == FunctionResultSetting(Setting::validate_enum_literals_in_operators)
+        && (names_enum_value(arguments[0], arguments[1]) || names_enum_value(arguments[1], arguments[0])))
+        return false;
+    return comparisonResultDependsOnSetting(setting, arguments[0].type, arguments[1].type);
+}
+
+bool arithmeticResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type)
+{
+    auto has_type = [&](const std::function<bool(const IDataType &)> & predicate)
+    {
+        return anyInTypeTree(*result_type, predicate)
+            || std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, predicate); });
+    };
+
+    if (setting == FunctionResultSetting(Setting::decimal_check_overflow))
+        return has_type([](const IDataType & type) { return isDecimal(type); });
+    if (setting == FunctionResultSetting(Setting::date_time_overflow_behavior))
+        return has_type([](const IDataType & type) { return isDateOrDate32OrDateTimeOrDateTime64(type) || isTime(type) || isTime64(type); });
+    if (setting == FunctionResultSetting(Setting::least_greatest_legacy_null_behavior))
+        return std::ranges::any_of(arguments, [](const DataTypePtr & type) { return canContainNull(*type); });
+    /// A `Date` or text becomes a time in the time zone of the session, e.g. `d + INTERVAL 1 HOUR` or `d + t` of a `Time`.
+    if (setting == FunctionResultSetting(Setting::session_timezone))
+    {
+        return anyInTypeTree(*result_type, hasImplicitTimeZone)
+            && std::ranges::any_of(arguments, [](const DataTypePtr & type)
+                { return anyInTypeTree(*type, [](const IDataType & element) { return isDateOrDate32(element) || isStringOrFixedString(element); }); });
+    }
+    return true;
+}
+
+bool commonTypeResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & types, const DataTypePtr & result_type)
+{
+    /// Both settings are used only when the types have no lossless common type.
+    if (setting == FunctionResultSetting(Setting::use_variant_as_common_type)
+        || setting == FunctionResultSetting(Setting::allow_lossy_numeric_supertype))
+        return types.size() > 1 && !tryGetLeastSupertype(types);
+
+    /// A `Date` becomes a time of the common type in the time zone of the session, e.g. `if(c, d, dt)` of a `Date32` and a
+    /// `DateTime64` without an explicit time zone.
+    if (setting == FunctionResultSetting(Setting::session_timezone))
+    {
+        return result_type && anyInTypeTree(*result_type, hasImplicitTimeZone)
+            && std::ranges::any_of(types, [](const DataTypePtr & type)
+                { return anyInTypeTree(*type, [](const IDataType & element) { return isDateOrDate32(element); }); });
+    }
+    return true;
+}
+
+bool dateResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments)
+{
+    if (setting != FunctionResultSetting(Setting::session_timezone))
+        return true;
+    return std::ranges::any_of(arguments, [](const DataTypePtr & type) { return isDateOrDate32(removeLowCardinalityAndNullable(type)); });
+}
+
+bool defaultTextResultDependsOnSetting(const FunctionResultSetting & setting, const DataTypes & arguments)
+{
+    if (setting != FunctionResultSetting(Setting::session_timezone))
+        return false;
+    return std::ranges::any_of(arguments, [&](const DataTypePtr & type) { return anyInTypeTree(*type, hasImplicitTimeZone); });
+}
+
+bool isWrittenAsBool(const IDataType & type)
+{
+    return type.getName() == "Bool" || typeid_cast<const SerializationBool *>(type.getDefaultSerialization().get());
+}
+
+bool hasImplicitTimeZone(const IDataType & type)
+{
+    const auto * time_zone = dynamic_cast<const TimezoneMixin *>(&type);
+    return time_zone && !time_zone->hasExplicitTimeZone();
+}
+
+bool mayHoldAnyType(const IDataType & type)
+{
+    return isDynamic(type) || isVariant(type) || isObject(type);
 }
 
 bool isDecimalOrNullableDecimal(const DataTypePtr & type)

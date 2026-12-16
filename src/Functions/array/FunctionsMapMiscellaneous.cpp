@@ -40,6 +40,7 @@ namespace DB
 namespace Setting
 {
     extern const SettingsBool enable_lazy_columns_replication;
+    extern const SettingsTimezone session_timezone;
 }
 
 namespace ErrorCodes
@@ -65,6 +66,13 @@ public:
     static constexpr auto name = Name::name;
 
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionMapToArrayAdapter>(context); }
+
+    /// Only `mapConcat` declares a result setting, `session_timezone` of the common type of its values.
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & result_type) const override
+    {
+        return setting == FunctionResultSetting(Setting::session_timezone) && commonTypeResultDependsOnSetting(setting, arguments, result_type);
+    }
 
     explicit FunctionMapToArrayAdapter(const ContextPtr & context)
         : enable_lazy_columns_replication(context->getSettingsRef()[Setting::enable_lazy_columns_replication])
@@ -1003,7 +1011,9 @@ If elements with the same key exist in more than one input map, all elements are
     FunctionDocumentation::IntroducedIn introduced_in_mapConcat = {23, 4};
     FunctionDocumentation::Category category_mapConcat = FunctionDocumentation::Category::Map;
     FunctionDocumentation documentation_mapConcat = {description_mapConcat, syntax_mapConcat, arguments_mapConcat, {}, returned_value_mapConcat, examples_mapConcat, introduced_in_mapConcat, category_mapConcat};
-    factory.registerFunction<FunctionMapConcat>(documentation_mapConcat);
+    factory.registerFunction(
+        NameMapConcat::name, &FunctionMapConcat::create, documentation_mapConcat, FunctionFactory::Case::Sensitive,
+        FunctionArrayConcat::result_settings);
 
     /// mapKeys documentation
     FunctionDocumentation::Description description_mapKeys = R"(

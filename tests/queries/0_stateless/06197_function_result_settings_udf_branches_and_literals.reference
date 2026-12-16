@@ -1,0 +1,13 @@
+udf in branch expected	4
+udf in branch	4
+parameter alias expected	47
+parameter alias	47
+column named as udf	42
+udf chain	0
+json number	1
+json raw	1
+unix timestamp of number	1
+enum literal	1
+enum number literal	1
+json cast	1
+has any	1

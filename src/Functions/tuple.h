@@ -28,6 +28,22 @@ public:
 
     [[nodiscard]] String getName() const override { return name; }
 
+    /// `enable_named_columns_in_function_tuple` names the elements only after unique arguments that are identifiers, not e.g. after
+    /// `x + 1`.
+    [[nodiscard]] bool resultSettingsDependOnConstants() const override { return true; }
+
+    [[nodiscard]] bool resultDependsOnSettingOfConstants(
+        const FunctionResultSetting & /*setting*/, const ColumnsWithTypeAndName & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        NameSet name_set;
+        for (const auto & argument : arguments)
+        {
+            if (!isUnquotedIdentifier(argument.name) || !name_set.emplace(argument.name).second)
+                return false;
+        }
+        return !arguments.empty();
+    }
+
     [[nodiscard]] bool isVariadic() const override { return true; }
 
     [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }

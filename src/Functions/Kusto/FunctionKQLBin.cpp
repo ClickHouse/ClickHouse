@@ -1,4 +1,5 @@
 #include <Columns/ColumnConst.h>
+#include <Core/Settings.h>
 #include <DataTypes/DataTypeDateTime.h>
 #include <DataTypes/DataTypeDateTime64.h>
 #include <DataTypes/DataTypeInterval.h>
@@ -9,6 +10,7 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/IDataType.h>
 #include <Functions/FunctionFactory.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Functions/Kusto/KQLPlan.h>
 #include <Interpreters/Context.h>
@@ -22,6 +24,13 @@ namespace ErrorCodes
 {
 extern const int NUMBER_OF_ARGUMENTS_DOESNT_MATCH;
 extern const int ILLEGAL_TYPE_OF_ARGUMENT;
+}
+
+namespace Setting
+{
+extern const SettingsDateTimeOverflowBehavior date_time_overflow_behavior;
+extern const SettingsBool decimal_check_overflow;
+extern const SettingsTimezone session_timezone;
 }
 
 namespace
@@ -287,10 +296,16 @@ from SQL.
         .category = FunctionDocumentation::Category::Arithmetic,
     };
 
+    /// As of `kqlBinAt`, which computes it for a datetime.
+    constexpr FunctionResultSetting bin_result_settings[]
+        = {Setting::date_time_overflow_behavior, Setting::decimal_check_overflow, Setting::session_timezone};
+
     factory.registerFunction(
         FunctionKQLBinOverloadResolver::name,
         [](ContextPtr context) { return FunctionKQLBinOverloadResolver::create(std::move(context)); },
-        bin_documentation);
+        bin_documentation,
+        FunctionFactory::Case::Sensitive,
+        bin_result_settings);
 }
 
 }

@@ -12,7 +12,9 @@
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/getLeastSupertype.h>
 #include <Functions/FunctionFactory.h>
+#include <Core/Settings.h>
 #include <Functions/FunctionHelpers.h>
+#include <Functions/FunctionResultSetting.h>
 #include <Functions/IFunction.h>
 #include <Interpreters/castColumn.h>
 #include <Common/ColumnsHashing.h>
@@ -25,6 +27,10 @@
 
 namespace DB
 {
+namespace Setting
+{
+    extern const SettingsTimezone session_timezone;
+}
 
 namespace ErrorCodes
 {
@@ -47,6 +53,19 @@ class FunctionArrayTreePreorder final : public IFunction
 {
 public:
     static constexpr auto name = "arrayTreePreorder";
+    /// `session_timezone`: the identifiers are matched as their common type, e.g. a `DateTime64` of a `Date32` and a `DateTime`.
+    static constexpr FunctionResultSetting result_settings[] = {Setting::session_timezone};
+
+    [[nodiscard]] bool resultDependsOnSetting(
+        const FunctionResultSetting & setting, const DataTypes & arguments, const DataTypePtr & /*result_type*/) const override
+    {
+        if (arguments.size() < 2 || !isArray(arguments[0]) || !isArray(arguments[1]))
+            return true;
+        const DataTypes nested{
+            assert_cast<const DataTypeArray &>(*arguments[0]).getNestedType(), assert_cast<const DataTypeArray &>(*arguments[1]).getNestedType()};
+        auto common_type = tryGetLeastSupertype(nested);
+        return !common_type || commonTypeResultDependsOnSetting(setting, nested, common_type);
+    }
 
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayTreePreorder>(); }
 
