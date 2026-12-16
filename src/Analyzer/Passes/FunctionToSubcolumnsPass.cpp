@@ -1612,7 +1612,7 @@ public:
     }
 
 private:
-    bool isOptimizationEnabled() const
+    [[nodiscard]] bool isOptimizationEnabled() const
     {
         const auto & settings = getSettings();
         return settings[Setting::optimize_functions_to_subcolumns]
@@ -1867,14 +1867,14 @@ private:
     SubcolumnSupportCache subcolumn_support_cache;
     const bool only_filter_clauses = false;
 
-    bool isOptimizationEnabled() const
+    [[nodiscard]] bool isOptimizationEnabled() const
     {
         const auto & settings = getSettings();
         return settings[Setting::optimize_functions_to_subcolumns]
             && (!only_filter_clauses || settings[Setting::optimize_functions_to_subcolumns_on_shards]);
     }
 
-    bool shouldOptimizeIdentifier(const ColumnInSource & qualified_name, const IQueryTreeNode * node) const
+    [[nodiscard]] bool shouldOptimizeIdentifier(const ColumnInSource & qualified_name, const IQueryTreeNode * node) const
     {
         /// The first pass never counts a correlated use, but the identifier can still be in
         /// `filter_only` because of a use of the same column in the outer query's WHERE.
