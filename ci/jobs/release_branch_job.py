@@ -17,23 +17,54 @@ reuse. The repo is always shallow at the start (hence the unconditional
 import os
 from pathlib import Path
 
+from ci.praktika.gh import GH
+from ci.praktika.git import Git
 from ci.praktika.info import Info
 from ci.praktika.result import Result
-from ci.praktika.secret import Secret
 from ci.praktika.utils import Shell, Utils
-from ci.jobs.scripts.create_release import (
-    ReleaseContextManager,
-    ReleaseProgress,
-)
-
-_GH_TOKEN_SECRET = Secret.Config(
-    name="/github-tokens/robot-1",
-    type=Secret.Type.AWS_SSM_PARAMETER,
-)
+from ci.jobs.scripts.create_release import GIT_PREFIX, GITHUB_REPOSITORY
 
 REPO_PATH = Utils.cwd()
 
 RELEASE_INFO_FILE = "/tmp/release_info.json"
+TEST_BRANCH = "master_test"
+TYPO_FILE = "docs/changelogs/archive/v21.6.1.6891-prestable.md"
+
+
+def _push_typo_fix(dry_run: bool):
+    token_user = GH.api(
+        "graphql",
+        method="POST",
+        fields={"query": "{viewer{login}}"},
+        jq=".data.viewer.login",
+        strict=True,
+    )
+    print(f"gh session of [{token_user}]")
+    Shell.check(
+        f"{GIT_PREFIX} fetch --quiet origin {TEST_BRANCH}"
+        f" && {GIT_PREFIX} checkout --detach FETCH_HEAD",
+        strict=True,
+        verbose=True,
+    )
+    typo_file = Path(REPO_PATH, TYPO_FILE)
+    text = typo_file.read_text()
+    assert "enviroment" in text, f"no `enviroment` in {TYPO_FILE} on {TEST_BRANCH}"
+    if not dry_run:
+        typo_file.write_text(text.replace("enviroment", "environment"))
+    Shell.check(
+        f"{GIT_PREFIX} commit '{TYPO_FILE}' -m 'Typo fix, testing a push'",
+        strict=True,
+        dry_run=dry_run,
+        verbose=True,
+    )
+    Git.push(
+        GITHUB_REPOSITORY,
+        f"HEAD:refs/heads/{TEST_BRANCH}",
+        dry_run=dry_run,
+        strict=True,
+        retries=3,
+        git_prefix=GIT_PREFIX,
+    )
 
 
 def main():
@@ -54,10 +85,6 @@ def main():
         os.remove(RELEASE_INFO_FILE)
 
     original_branch = Shell.get_output("git rev-parse --abbrev-ref HEAD", strict=True)
-
-    # Export the robot PAT (workflow scope) once; commands reference $GH_TOKEN so
-    # praktika's verbose command logging never writes its value to the job log.
-    os.environ["GH_TOKEN"] = _GH_TOKEN_SECRET.get_value()
 
     results = []
     ok = True
@@ -93,61 +120,8 @@ def main():
     )
 
     step(
-        name="Prepare Release Info",
-        command=[
-            f"python3 ./ci/jobs/scripts/create_release.py --prepare-release-info"
-            " --ref master --release-type new"
-            f" {dry_run_flag}".strip()
-        ],
-        workdir=REPO_PATH,
-    )
-
-    def _push_master_bump():
-        with ReleaseContextManager(
-            release_progress="push master bump"
-        ) as release_info:
-            release_info.push_master_bump(dry_run=dry_run)
-
-    def _push_git_tag_for_release():
-        with ReleaseContextManager(
-            release_progress=ReleaseProgress.PUSH_RELEASE_TAG
-        ) as release_info:
-            release_info.push_release_tag(dry_run=dry_run)
-
-    def _push_new_release_branch():
-        with ReleaseContextManager(
-            release_progress=ReleaseProgress.PUSH_NEW_RELEASE_BRANCH
-        ) as release_info:
-            release_info.push_new_release_branch(dry_run=dry_run)
-
-    def _bump_version():
-        with ReleaseContextManager(
-            release_progress=ReleaseProgress.BUMP_VERSION
-        ) as release_info:
-            release_info.update_version_and_contributors_list(dry_run=dry_run)
-
-    step(
-        name="Push Master Version Bump",
-        command=_push_master_bump,
-        workdir=REPO_PATH,
-    )
-
-    step(
-        name="Push Git Tag for the Release",
-        command=_push_git_tag_for_release,
-        workdir=REPO_PATH,
-    )
-
-    step(
-        name="Push New Release Branch",
-        command=_push_new_release_branch,
-        workdir=REPO_PATH,
-    )
-
-    # Bumps the branch version and opens the release PR; a rerun skips a landed bump.
-    step(
-        name="Bump CH Version and Update Contributors' List",
-        command=_bump_version,
+        name="Push a typo fix",
+        command=lambda: _push_typo_fix(dry_run),
         workdir=REPO_PATH,
     )
 
