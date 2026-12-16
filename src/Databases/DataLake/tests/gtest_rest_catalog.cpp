@@ -126,6 +126,8 @@ enum class CatalogShape
     UriOverride,
     /// `/v1/config` carries a storage secret in `defaults`, as a catalog may for credentials it hands to every client.
     CredentialsInConfig,
+    /// The root namespace listing lists an empty namespace, which is rejected, and carries a storage secret in `config`.
+    SecretInRejectedNamespaceListing,
 };
 
 bool advertisesDoomedNamespace(CatalogShape shape)
@@ -321,6 +323,8 @@ public:
                     writeJSON(response, R"({"namespaces":[["gold"]]})");
                 else if (advertisesDoomedNamespace(shape))
                     writeJSON(response, R"({"namespaces":[["alive"],["doomed"]]})");
+                else if (shape == CatalogShape::SecretInRejectedNamespaceListing)
+                    writeJSON(response, R"({"namespaces":[[]],"config":{"s3.secret-access-key":"FAKE_NAMESPACE_SECRET"}})");
                 else
                     writeJSON(response, R"({"namespaces":[["namespace"]]})");
                 return;
@@ -1187,6 +1191,24 @@ TEST(RestCatalog, CatalogConfigurationSecretsAreNotLogged)
     const auto log = recording.captured();
     EXPECT_NE(log.find("Received catalog configuration settings"), std::string::npos) << log;
     EXPECT_EQ(log.find("FAKE_CONFIG_SECRET"), std::string::npos) << log;
+}
+
+/// A rejected namespace listing is quoted in the error, but without the secrets it carried.
+TEST(RestCatalog, RejectedNamespaceListingSecretsAreNotInTheError)
+{
+    try
+    {
+        restCatalogNamespaces(CatalogShape::SecretInRejectedNamespaceListing, /* flat_namespaces */false);
+        FAIL() << "expected the empty namespace to fail the namespace listing";
+    }
+    catch (const DB::Exception & e)
+    {
+        EXPECT_EQ(e.code(), DB::ErrorCodes::DATALAKE_DATABASE_ERROR);
+        EXPECT_TRUE(e.message().contains("listed an empty namespace")) << e.message();
+        EXPECT_TRUE(e.message().contains("while parsing JSON")) << e.message();
+        EXPECT_TRUE(e.message().contains("[HIDDEN]")) << e.message();
+        EXPECT_FALSE(e.message().contains("FAKE_NAMESPACE_SECRET")) << e.message();
+    }
 }
 
 /// The tests below cover a namespace that another client drops after it was listed but before its

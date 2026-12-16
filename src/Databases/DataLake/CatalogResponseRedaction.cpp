@@ -62,13 +62,14 @@ Poco::Dynamic::Var redactValue(const Poco::Dynamic::Var & value)
 
 bool isSecretCatalogPropertyName(std::string_view name)
 {
-    static constexpr std::array<std::string_view, 7> secret_parts
-        = {"secret", "token", "password", "credential", "access-key", "private-key", "sas-"};
+    static constexpr std::array<std::string_view, 8> secret_parts
+        = {"secret", "token", "password", "credential", "access-key", "private-key", "sas-", "connection-string"};
 
     std::string lowered(name);
     std::transform(lowered.begin(), lowered.end(), lowered.begin(), [](unsigned char c) { return std::tolower(c); });
-    return std::any_of(
-        secret_parts.begin(), secret_parts.end(), [&](std::string_view part) { return lowered.find(part) != std::string::npos; });
+    /// A name ending in `.key` is a key itself, such as `adls.auth.shared-key.account.key` or `s3.sse.key`.
+    return lowered.ends_with(".key")
+        || std::any_of(secret_parts.begin(), secret_parts.end(), [&](std::string_view part) { return lowered.contains(part); });
 }
 
 std::string redactCatalogResponseForLog(const std::string & json_str)

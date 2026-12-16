@@ -8,7 +8,8 @@ namespace DataLake
 
 /// Whether a catalog property or response field with this name may hold a credential, such as the
 /// vended storage credentials of an Iceberg REST LoadTableResponse (`s3.secret-access-key`,
-/// `s3.session-token`, `gcs.oauth2.token`, `adls.sas-token.<account>`). Case-insensitive, and
+/// `s3.session-token`, `gcs.oauth2.token`, `adls.sas-token.<account>`, `adls.auth.shared-key.account.key`,
+/// `adls.connection-string.<account>`, `s3.sse.key`). Case-insensitive, and
 /// deliberately broad: hiding a value that was not secret only makes a log line less detailed.
 bool isSecretCatalogPropertyName(std::string_view name);
 

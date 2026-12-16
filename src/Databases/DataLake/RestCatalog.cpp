@@ -1696,7 +1696,7 @@ RestCatalog::Namespaces RestCatalog::parseNamespaces(DB::ReadBuffer & buf, const
     }
     catch (DB::Exception & e)
     {
-        e.addMessage("while parsing JSON: " + json_str);
+        e.addMessage("while parsing JSON: " + redactCatalogResponseForLog(json_str));
         throw;
     }
 }
@@ -1821,7 +1821,7 @@ DB::Names RestCatalog::parseTables(DB::ReadBuffer & buf, const std::string & bas
     }
     catch (DB::Exception & e)
     {
-        e.addMessage("while parsing JSON: " + json_str);
+        e.addMessage("while parsing JSON: " + redactCatalogResponseForLog(json_str));
         throw;
     }
 }

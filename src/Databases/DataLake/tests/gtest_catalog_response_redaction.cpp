@@ -12,7 +12,7 @@ namespace
 
 bool contains(const std::string & haystack, const std::string & needle)
 {
-    return haystack.find(needle) != std::string::npos;
+    return haystack.contains(needle);
 }
 
 }
@@ -27,12 +27,17 @@ TEST(CatalogResponseRedaction, SecretPropertyNames)
     EXPECT_TRUE(isSecretCatalogPropertyName("token"));
     EXPECT_TRUE(isSecretCatalogPropertyName("credential"));
     EXPECT_TRUE(isSecretCatalogPropertyName("S3.Secret-Access-Key"));
+    EXPECT_TRUE(isSecretCatalogPropertyName("adls.auth.shared-key.account.key"));
+    EXPECT_TRUE(isSecretCatalogPropertyName("adls.connection-string.myaccount"));
+    EXPECT_TRUE(isSecretCatalogPropertyName("s3.sse.key"));
 
     EXPECT_FALSE(isSecretCatalogPropertyName("s3.endpoint"));
     EXPECT_FALSE(isSecretCatalogPropertyName("s3.region"));
     EXPECT_FALSE(isSecretCatalogPropertyName("location"));
     EXPECT_FALSE(isSecretCatalogPropertyName("metadata-location"));
     EXPECT_FALSE(isSecretCatalogPropertyName("snapshot-loading-mode"));
+    EXPECT_FALSE(isSecretCatalogPropertyName("adls.auth.shared-key.account.name"));
+    EXPECT_FALSE(isSecretCatalogPropertyName("s3.sse.type"));
 }
 
 TEST(CatalogResponseRedaction, HidesVendedCredentialsAndKeepsTheRest)
