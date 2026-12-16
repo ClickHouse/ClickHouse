@@ -954,9 +954,14 @@ MutationsInterpreter::MutationsInterpreter(
 /// (skip_empty_columns_on_insert) is absent from the part's column list, so resolve its original type
 /// from the serialization infos, applying the rename mapping to find the marker.
 static DataTypePtr getColumnTypeInPart(
-    const MergeTreeData::DataPartPtr & part, const AlterConversionsPtr & alter_conversions, const String & column_name)
+    const MergeTreeData::DataPartPtr & part,
+    const AlterConversionsPtr & alter_conversions,
+    const String & column_name,
+    const ColumnsDescription & table_columns)
 {
-    if (const auto column = part->tryGetColumn(column_name))
+    /// The column is looked up with the identity that the table gives it: a column `a.size0` that the part
+    /// does not hold is not the sizes of an `Array` column `a`, and its type is the one recorded below.
+    if (const auto column = part->tryGetColumnForTable(column_name, table_columns))
         return column->type;
 
     auto marker_name = column_name;
@@ -1201,7 +1206,7 @@ void MutationsInterpreter::prepare(bool dry_run)
         {
             if (const auto & part = source.getMergeTreeDataPart())
             {
-                auto old_type = getColumnTypeInPart(part, source.getAlterConversions(), command.column_name);
+                auto old_type = getColumnTypeInPart(part, source.getAlterConversions(), command.column_name, columns_desc);
                 if (old_type && !old_type->equals(*command.data_type))
                     type_changed_columns.insert(command.column_name);
             }
@@ -2025,7 +2030,8 @@ void MutationsInterpreter::prepare(bool dry_run)
             {
                 /// Check if the type of this column is changed and there are projections that have this column in the primary key or indices
                 /// that depend on it. We should rebuild such projections and indices
-                DataTypePtr old_type = getColumnTypeInPart(merge_tree_data_part, source.getAlterConversions(), command.column_name);
+                DataTypePtr old_type
+                    = getColumnTypeInPart(merge_tree_data_part, source.getAlterConversions(), command.column_name, columns_desc);
 
                 if (old_type && command.data_type && !old_type->equals(*command.data_type))
                 {

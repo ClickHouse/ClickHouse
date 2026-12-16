@@ -1241,6 +1241,8 @@ ContextPtr getTTLFreshAggregationContext(const ContextPtr & context)
     const auto & query_settings = context->getSettingsRef();
     for (const auto & name : CompressionCodecFactory::instance().getGateSettingNames())
         aggregation_context->setSetting(name, query_settings.get(name));
+    /// A `CAST` to a state version 0 is allowed by the query, as the type of a column is.
+    aggregation_context->setSetting("allow_suspicious_aggregate_function_version_0", query_settings.get("allow_suspicious_aggregate_function_version_0"));
     return aggregation_context;
 }
 
