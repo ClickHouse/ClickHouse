@@ -1,3 +1,4 @@
+#include <Common/Config/ConfigHelper.h>
 #include <Common/Exception.h>
 #include <Common/SensitiveDataMasker.h>
 #include <Poco/AutoPtr.h>
@@ -9,7 +10,6 @@
 #pragma clang diagnostic ignored "-Wundef"
 
 #include <memory>
-#include <sstream>
 #include <string>
 
 #include <gtest/gtest.h>
@@ -87,8 +87,7 @@ TEST(Common, SensitiveDataMasker)
 
     try
     {
-        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            xml_isteam(R"END(<clickhouse>
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
     <query_masking_rules>
         <rule>
             <name>test</name>
@@ -101,7 +100,6 @@ TEST(Common, SensitiveDataMasker)
     </query_masking_rules>
 </clickhouse>)END");
 
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based_exception_check(*xml_config, "query_masking_rules");
 
         ADD_FAILURE() << "XML should throw an error on bad XML" << std::endl;
@@ -116,14 +114,12 @@ TEST(Common, SensitiveDataMasker)
 
     try
     {
-        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            xml_isteam(R"END(<clickhouse>
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
     <query_masking_rules>
         <rule><name>test</name></rule>
     </query_masking_rules>
 </clickhouse>)END");
 
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based_exception_check(*xml_config, "query_masking_rules");
 
         ADD_FAILURE() << "XML should throw an error on bad XML" << std::endl;
@@ -138,14 +134,12 @@ TEST(Common, SensitiveDataMasker)
 
     try
     {
-        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            xml_isteam(R"END(<clickhouse>
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
     <query_masking_rules>
         <rule><name>test</name><regexp>())(</regexp></rule>
     </query_masking_rules>
 </clickhouse>)END");
 
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based_exception_check(*xml_config, "query_masking_rules");
 
         ADD_FAILURE() << "XML should throw an error on bad XML" << std::endl;
@@ -160,8 +154,7 @@ TEST(Common, SensitiveDataMasker)
     }
 
     {
-        std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-            xml_isteam(R"END(
+        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(
 <clickhouse>
     <query_masking_rules>
         <rule>
@@ -194,7 +187,6 @@ TEST(Common, SensitiveDataMasker)
     </query_masking_rules>
 </clickhouse>)END");
 
-        Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
         DB::SensitiveDataMasker masker_xml_based(*xml_config, "query_masking_rules");
         std::string top_secret = "The e-mail of IVAN PETROV is kotik1902@sdsdf.test, and the password is qwerty123";
         EXPECT_EQ(masker_xml_based.wipeSensitiveData(top_secret), 4);
@@ -223,8 +215,7 @@ TEST(Common, ExceptionAddMessageMasked)
 
     // Build a masker with one rule that masks an URL-encoded password parameter,
     // matching the security-sensitive case described in issue #106441.
-    std::istringstream      // STYLE_CHECK_ALLOW_STD_STRING_STREAM
-        xml_isteam(R"END(<clickhouse>
+    Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = DB::ConfigHelper::createFromXMLString(R"END(<clickhouse>
     <query_masking_rules>
         <rule>
             <name>mask URL-encoded password</name>
@@ -234,7 +225,6 @@ TEST(Common, ExceptionAddMessageMasked)
     </query_masking_rules>
 </clickhouse>)END");
 
-    Poco::AutoPtr<Poco::Util::XMLConfiguration> xml_config = new Poco::Util::XMLConfiguration(xml_isteam);
     auto masker = std::make_unique<SensitiveDataMasker>(*xml_config, "query_masking_rules");
     SensitiveDataMasker::setInstance(std::move(masker));
 

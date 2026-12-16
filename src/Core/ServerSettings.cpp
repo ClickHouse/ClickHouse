@@ -335,7 +335,7 @@ A value of `0` (default) means unlimited.
     DECLARE(Bool, shutdown_wait_backups_and_restores, true, R"(If set to true ClickHouse will wait for running backups and restores to finish before shutdown.)", 0) \
     DECLARE(UInt64, max_held_snapshots, 0, R"(Maximum number of lightweight snapshots that can be held at the same time. Zero means unlimited. If the number of snapshots reaches this limit, an exception is thrown when trying to create a new snapshot.)", 0) \
     DECLARE(Double, cannot_allocate_thread_fault_injection_probability, 0, R"(For testing purposes.)", 0) \
-    DECLARE(Int32, max_connections, 4096, R"(Max server connections.)", 0) \
+    DECLARE(Int32, max_connections, 4096, R"(Max server connections. Since version 26.12, the calls of the gRPC server are served by the same threads, so they count against this limit too.)", 0) \
     DECLARE(UInt32, asynchronous_metrics_update_period_s, 1, R"(Period in seconds for updating asynchronous metrics.)", 0) \
     DECLARE(Bool, asynchronous_metrics_enable_heavy_metrics, false, R"(Enable the calculation of heavy asynchronous metrics.)", 0) \
     DECLARE(UInt32, asynchronous_heavy_metrics_update_period_s, 120, R"(Period in seconds for updating heavy asynchronous metrics.)", 0) \
@@ -1349,10 +1349,7 @@ See also: `system.connections`, `system.processes`.)", 0) \
     DECLARE(Bool, user_profile_events_per_cpu, true, R"(Shard per-user `ProfileEvents` counters per CPU to avoid cross-CPU cache-line contention under high thread counts. Each user pays `getNumCPUs() * num_events * sizeof(atomic)` of memory (hundreds of KiB on machines with many cores). Disable to fall back to a single shared atomic per event per user, trading throughput for memory.)", 0) \
     DECLARE(Bool, validate_tcp_client_information, false, R"(Enabled validation of the client information in a query packet against the one from the connection handshake. The setting is deprecated and has no effect: the validation was removed, because it did not apply to secondary queries, and the query kind is reported by the client.)", SettingsTierType::OBSOLETE) \
     DECLARE(Bool, storage_metadata_write_full_object_key, true, R"(Write disk metadata files with VERSION_FULL_OBJECT_KEY format. This is enabled by default. The setting is deprecated.)", SettingsTierType::OBSOLETE) \
-    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(
-Default value for the per-disk `wait_for_blob_removal` setting.
-When enabled, the server waits for background blob removal to complete before acknowledging the operation.
-)", 0) \
+    DECLARE(Bool, disk_transaction_wait_for_blob_removal, true, R"(Former default value for the per-disk `wait_for_blob_removal` setting. The setting is deprecated and has no effect: disk transactions do not wait for background blob removal, and the queue of blobs pending removal is persisted by the `persistent_removal_log` disk setting instead.)", SettingsTierType::OBSOLETE) \
     DECLARE(UInt64, max_materialized_views_count_for_table, 0, R"(
 A limit on the number of materialized views attached to a table.
 
@@ -1797,7 +1794,7 @@ See [Controlling behavior on server CPU overload](/concepts/features/configurati
     DECLARE(Bool, tcp_with_proxy_allow_interserver_mode, true, R"(
 Allows clients connected through `tcp_with_proxy_port` to use the native protocol's interserver mode. Disable this setting when `tcp_with_proxy_port` is exposed to untrusted clients through a proxy. Connections to `tcp_port` and `tcp_port_secure` are not affected.
 )", 0) \
-    DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable.)", 0) \
+    DECLARE(UInt64, handshake_timeout_milliseconds, 30000, R"(Wall-clock timeout in milliseconds for the entire handshake phase of a native protocol (Hello and Addendum), MySQL or PostgreSQL connection, including the TLS negotiation. Limits how long an unauthenticated connection can hold a thread: the deadline is checked on every read, and the socket receive timeout is clamped to it, so a client that sends nothing cannot outlast the budget either. That clamp keeps a floor of 100 milliseconds, so a small value overdraws the budget slightly rather than cutting reads too short. Set to 0 to disable. Since version 26.12, it also limits how long a gRPC call can wait for its first `QueryInfo`, and how long a gRPC call that fails before authentication waits for the client to receive the error: the call is cancelled when either takes longer.)", 0) \
     DECLARE(Bool, skip_binary_checksum_checks, false, R"(Skips ClickHouse binary checksum integrity checks)", 0) \
     DECLARE(Bool, abort_on_logical_error, false, R"(Crash the server on LOGICAL_ERROR exceptions. Only for experts.)", 0) \
     DECLARE(UInt64, jemalloc_merge_tree_arenas, 1, R"(Number of dedicated jemalloc arenas for long-lived MergeTree per-part and per-table metadata. `0` disables the dedicated arena (metadata uses the default per-CPU arenas). `1` uses a single shared arena. `N > 1` creates a pool of `N` arenas and routes allocations per CPU; on many-core machines this avoids serializing metadata allocation on a single arena's locks. Capped at the number of CPUs the process may run on (its affinity mask), so a large value (or the core count) yields one arena per allowed CPU. Applied at startup.)", 0) \
@@ -2060,6 +2057,9 @@ The path to the directory with the schemes for the input data, such as schemas f
 <format_schema_path>/var/lib/clickhouse/format_schemas/</format_schema_path>
 ```
 )", 0) \
+    DECLARE(UInt64, format_schema_cache_max_entries, 1000, R"(
+The maximum number of schemas given in the `format_schema` setting with [`format_schema_source`](/reference/settings/formats/format-schema#format_schema_source) = `'string'` or `'query'` that are kept as files in the `__cache__` subdirectory of [`format_schema_path`](#format_schema_path), and the maximum number of compiled [Protobuf](/reference/formats/Protobuf/Protobuf) schemas kept in memory. When there are more, the least recently used ones are deleted. 0 means no limit. Applied at server startup.
+)", 0) \
     DECLARE(String, google_protos_path, "/usr/share/clickhouse/protos/", R"(
 Defines a directory containing proto files for Protobuf types.
 
@@ -2265,7 +2265,7 @@ The isolation is a facility of the Linux kernel. On other operating systems, `be
     DECLARE(UInt32, listen_backlog, 4096, R"(
 Backlog (queue size of pending connections) of the listen socket. The default value of `<4096>` is the same as that of linux 5.4+).
 
-It also limits the accepted connections of each listener that wait for one of the `max_connections` connection threads: when that many wait, the listener refuses new connections.
+It also limits the accepted connections of each listener that wait for one of the `max_connections` connection threads: when that many wait, the listener refuses new connections. Since version 26.12, it also limits the calls of each gRPC listener that wait for a thread: when that many wait, new calls are refused.
 
 Usually this value does not need to be changed, since:
 - The default value is large enough,
@@ -2404,7 +2404,7 @@ DECLARE_SETTINGS_TRAITS_WITH_PATH(ServerSettingsTraits, LIST_OF_SERVER_SETTINGS_
 struct ServerSettingsImpl : public BaseSettings<ServerSettingsTraits>
 {
     void loadSettingsFromConfig(const Poco::Util::AbstractConfiguration & config);
-    void set(std::string_view name, const Field & value) override;
+    void set(std::string_view name, const Field & value);
 };
 
 void ServerSettingsImpl::set(std::string_view name, const Field & value)
@@ -2660,6 +2660,7 @@ void ServerSettings::checkUnknownSettings(const Poco::Util::AbstractConfiguratio
         "password_complexity",
         "default_password_type",
         "bcrypt_workfactor",
+        "max_bcrypt_workfactor",
         "allow_implicit_no_password",
         "allow_no_password",
         "allow_plaintext_password",

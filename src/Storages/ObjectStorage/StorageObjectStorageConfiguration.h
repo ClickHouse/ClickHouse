@@ -171,8 +171,16 @@ public:
 
     [[nodiscard]] virtual bool isDataLakeConfiguration() const { return false; }
     [[nodiscard]] virtual bool isIcebergConfiguration() const { return false; }
+    [[nodiscard]] virtual bool isDeltaLakeConfiguration() const { return false; }
 
     [[nodiscard]] virtual bool supportsFullyQualifiedPaths() const { return false; }
+
+    /// Set by an Iceberg or Delta Lake table function that only a filtered source grant allows, before the metadata is built.
+    /// It checks the grant for a path in the storage, or for a URI in another bucket.
+    using SourceAccessCheck = std::function<void(const String & path, bool is_uri)>;
+    void setSourceAccessCheck(SourceAccessCheck check) { source_access_check = std::move(check); }
+    [[nodiscard]] const SourceAccessCheck & getSourceAccessCheck() const { return source_access_check; }
+    [[nodiscard]] bool isSourceAccessFiltered() const { return static_cast<bool>(source_access_check); }
 
     [[nodiscard]] virtual bool supportsTotalRows(ContextPtr, ObjectStorageType) const { return false; }
     virtual std::optional<size_t> totalRows(ContextPtr, const std::optional<DataLakeTableStateSnapshot> &) { return {}; }
@@ -511,6 +519,8 @@ private:
     // Path used for reading, by default it is the same as `getRawPath`
     // When using `partition_strategy=hive`, a recursive reading pattern will be appended `'table_root/**.parquet'
     Path read_path;
+
+    SourceAccessCheck source_access_check;
 };
 
 using StorageObjectStorageConfigurationPtr = std::shared_ptr<StorageObjectStorageConfiguration>;
