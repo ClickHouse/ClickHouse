@@ -4261,6 +4261,8 @@ public:
         std::lock_guard lock(mutex);
         std::vector<FuzzedCopy> kept;
         std::vector<FuzzedCopy> taken;
+        kept.reserve(copies.size());
+        taken.reserve(copies.size());
         for (auto & copy : copies)
             (exists(copy.original, context) ? kept : taken).push_back(std::move(copy));
         copies = std::move(kept);
@@ -4316,7 +4318,17 @@ static void dropFuzzedCopiesOfDroppedOriginals(const ContextMutablePtr & context
         try
         {
             const bool has_uuid = copy.copy.uuid != UUIDHelpers::Nil;
-            if (!has_uuid && tryGetObject(copy.copy.database, copy.copy.table, context) != copy.copy.object.lock())
+            if (has_uuid)
+            {
+                /// The copy may have been renamed.
+                auto [database, table] = DatabaseCatalog::instance().tryGetByUUID(copy.copy.uuid);
+                if (!database || (copy.copy.table.empty() != !table))
+                    continue;
+                copy.copy.database = table ? table->getStorageID().database_name : database->getDatabaseName();
+                if (table)
+                    copy.copy.table = table->getStorageID().table_name;
+            }
+            else if (tryGetObject(copy.copy.database, copy.copy.table, context) != copy.copy.object.lock())
                 continue;
 
             auto drop = make_intrusive<ASTDropQuery>();
@@ -4335,6 +4347,7 @@ static void dropFuzzedCopiesOfDroppedOriginals(const ContextMutablePtr & context
             drop_context->resetCurrentTransactionOfCopy();
             drop_context->makeQueryContext();
             drop_context->setCurrentQueryId("");
+            drop_context->setSetting("ignore_drop_queries_probability", Field(0.0));
             InterpreterDropQuery(drop, drop_context).execute();
         }
         catch (...)
