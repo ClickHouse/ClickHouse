@@ -251,7 +251,7 @@ void ParquetV3BlockInputFormat::readFileFooterIfNeeded()
                 footer_cache_cell->column_chunks,
                 shared_column_chunks,
                 key_identifies_content ? footer_cache_cell->kept_offset_indexes : nullptr);
-            if (footer_cache_hit && object_with_metadata->metadata->isEtagUsableAsCacheKey())
+            if (footer_cache_hit && key_identifies_content)
             {
                 metadata_cache_cell = footer_cache_cell;
                 metadata_cache_key = *footer_cache_key;
@@ -420,12 +420,16 @@ std::optional<size_t> ParquetCachedStatisticsFilter::canSkipFile(
     auto cell = metadata_cache.get(ParquetMetadataCache::createKey(path, version));
     if (!cell)
         return std::nullopt;
+    return canSkipFile(*cell);
+}
 
+std::optional<size_t> ParquetCachedStatisticsFilter::canSkipFile(const ParquetMetadataCacheCell & cell) const
+{
     VectorWithMemoryTracking<std::pair<size_t, ParquetKeptStatistics::RangesPtr>> columns;
     columns.reserve(column_keys.size());
     for (const auto & [idx, key] : column_keys)
         /// A column without kept ranges is unknown, like a column without statistics.
-        if (auto ranges = cell->kept_statistics->get(key))
+        if (auto ranges = cell.kept_statistics->get(key))
             columns.emplace_back(idx, std::move(ranges));
     if (columns.empty())
         return std::nullopt;
@@ -443,7 +447,7 @@ std::optional<size_t> ParquetCachedStatisticsFilter::canSkipFile(
         if (key_condition->checkInHyperrectangle(hyperrectangle, key_types).can_be_true)
             return std::nullopt;
     }
-    return cell->footer->metadata.row_groups.size();
+    return cell.footer->metadata.row_groups.size();
 }
 
 void ParquetCachedStatisticsFilter::countSkippedFile(size_t num_pruned_row_groups, bool count_file)

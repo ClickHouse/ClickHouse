@@ -193,6 +193,8 @@ struct ParquetCachedStatisticsFilter
 
     /// If the kept ranges exclude every row group of the file version, the number of row groups of the file.
     std::optional<size_t> canSkipFile(ParquetMetadataCache & metadata_cache, const String & path, const String & version) const;
+    /// The same for a cell that the caller took from the cache.
+    std::optional<size_t> canSkipFile(const ParquetMetadataCacheCell & cell) const;
 
     /// Counts a skipped file as the reader would have counted it: `num_pruned_row_groups` row groups pruned,
     /// and, if `count_file`, the file as skipped. The sources of a split file count each its own row groups,

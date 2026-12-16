@@ -9,6 +9,8 @@
 
 #include <Columns/IColumn.h>
 #include <Core/Settings.h>
+#include <DataTypes/DataTypeNullable.h>
+#include <DataTypes/DataTypeString.h>
 #include <Formats/FormatFactory.h>
 #include <Formats/FormatParserSharedResources.h>
 #include <Formats/ReadSchemaUtils.h>
@@ -26,10 +28,15 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergDeletionVectorReader.h>
 #include <Storages/ObjectStorage/DataLakes/DeletionVectorTransform.h>
 #include <Storages/ObjectStorage/StorageObjectStorageSource.h>
+#if USE_PARQUET
+#include <Processors/Formats/Impl/ParquetMetadataCache.h>
+#include <Processors/Formats/Impl/ParquetV3BlockInputFormat.h>
+#endif
 
 namespace DB::Setting
 {
 extern const SettingsNonZeroUInt64 max_block_size;
+extern const SettingsBool use_parquet_metadata_cache;
 }
 namespace DB::ErrorCodes
 {
@@ -52,6 +59,53 @@ std::optional<std::string_view> fileNameOf(std::string_view path)
         return std::nullopt;
     return name;
 }
+
+#if USE_PARQUET
+
+using CachedStatisticsFilters = std::vector<std::shared_ptr<const ParquetCachedStatisticsFilter>>;
+
+/// A delete file keeps the ranges of `file_path` under the type that the column is read with, `String` or
+/// `Nullable(String)`, as its schema and `schema_inference_make_columns_nullable` decide. One filter for each type
+/// finds them without reading the schema.
+CachedStatisticsFilters makeCachedStatisticsFilters(const ASTPtr & where_ast, const FormatSettings & format_settings, const ContextPtr & context)
+{
+    const DataTypePtr string_type = make_intrusive<DataTypeString>();
+    CachedStatisticsFilters filters;
+    for (const auto & file_path_type : {string_type, makeNullable(string_type)})
+    {
+        NamesAndTypesList columns;
+        columns.emplace_back(IcebergPositionDeleteTransform::data_file_path_column_name, file_path_type);
+        ColumnsWithTypeAndName header_columns;
+        header_columns.emplace_back(file_path_type, IcebergPositionDeleteTransform::data_file_path_column_name);
+        auto filter = ParquetCachedStatisticsFilter::create(
+            std::make_shared<FormatFilterInfo>(
+                std::make_shared<const ActionsDAG>(analyzeExpressionToActionsDAG(where_ast, columns, context, true)),
+                context,
+                nullptr,
+                nullptr,
+                nullptr),
+            Block(header_columns),
+            format_settings);
+        if (filter)
+            filters.push_back(std::move(filter));
+    }
+    return filters;
+}
+
+/// The number of row groups of the file version, if the ranges kept with its footer in the cache exclude the data file.
+std::optional<size_t> canSkipDeleteFile(
+    const CachedStatisticsFilters & filters, ParquetMetadataCache & metadata_cache, const String & path, const String & version)
+{
+    auto cell = metadata_cache.get(ParquetMetadataCache::createKey(path, version));
+    if (!cell)
+        return std::nullopt;
+    for (const auto & filter : filters)
+        if (auto num_row_groups = filter->canSkipFile(*cell))
+            return num_row_groups;
+    return std::nullopt;
+}
+
+#endif
 
 }
 
@@ -115,6 +169,12 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
     std::optional<NamesAndTypesList> filter_header;
     std::shared_ptr<const ActionsDAG> filter_actions_dag;
 
+#if USE_PARQUET
+    auto metadata_cache = context->getSettingsRef()[Setting::use_parquet_metadata_cache] ? context->tryGetParquetMetadataCache() : nullptr;
+    /// Built for the first delete file that can keep its ranges in the cache.
+    std::optional<CachedStatisticsFilters> cached_statistics_filters;
+#endif
+
     for (const auto & position_deletes_object : iceberg_object_info->info.position_deletes_objects)
     {
         if (position_deletes_object.reference_data_file_path.has_value()
@@ -134,6 +194,26 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
         if (format_lower != "parquet" && format_lower != "orc" && format_lower != "avro")
             throw Exception(
                 ErrorCodes::BAD_ARGUMENTS, "Position delete files are only supported in Parquet, ORC and Avro formats, but got {}", format);
+
+        bool keeps_statistics = false;
+#if USE_PARQUET
+        /// Only a file whose rows may name other data files can be skipped, and only such a file keeps its ranges in the cache.
+        const auto content_token = object_info.metadata->getContentCacheToken();
+        const bool may_be_skipped = where_ast && metadata_cache && format_lower == "parquet" && content_token
+            && !position_deletes_object.reference_data_file_path.has_value();
+        if (may_be_skipped && !cached_statistics_filters)
+            cached_statistics_filters
+                = makeCachedStatisticsFilters(where_ast, format_settings ? *format_settings : getFormatSettings(context), context);
+        keeps_statistics = may_be_skipped && !cached_statistics_filters->empty();
+        auto num_row_groups = keeps_statistics
+            ? canSkipDeleteFile(*cached_statistics_filters, *metadata_cache, object_info.getPath(), *content_token)
+            : std::nullopt;
+        if (num_row_groups)
+        {
+            ParquetCachedStatisticsFilter::countSkippedFile(*num_row_groups);
+            continue;
+        }
+#endif
 
         /// Parquet and ORC read the footer at the tail first, so hint the object-storage read buffer to
         /// skip the generic from-start prefetch that it would drop, unless seeks are disabled.
@@ -181,17 +261,15 @@ IcebergPositionDeletesReader::IcebergPositionDeletesReader(
 
         auto delete_format_filter_info = std::make_shared<FormatFilterInfo>(actions_dag_ptr, context, nullptr, nullptr, nullptr);
         delete_format_filter_info->need_row_numbers = true;
-        auto delete_format = FormatFactory::instance().getInput(
-            format,
-            *delete_read_buffers.back(),
-            initial_header,
-            context,
-            context->getSettingsRef()[DB::Setting::max_block_size],
-            format_settings,
-            parser_shared_resources,
-            delete_format_filter_info,
-            object_storage->isRemote(),
-            compression_method);
+        delete_format_filter_info->keep_filter_column_statistics = keeps_statistics;
+        const UInt64 block_size = context->getSettingsRef()[DB::Setting::max_block_size];
+        auto delete_format = keeps_statistics
+            ? FormatFactory::instance().getInputWithMetadata(
+                format, *delete_read_buffers.back(), initial_header, context, block_size, object_info, format_settings,
+                parser_shared_resources, delete_format_filter_info, object_storage->isRemote(), compression_method)
+            : FormatFactory::instance().getInput(
+                format, *delete_read_buffers.back(), initial_header, context, block_size, format_settings,
+                parser_shared_resources, delete_format_filter_info, object_storage->isRemote(), compression_method);
 
         const auto & delete_header = delete_format->getOutputs().back().getHeader();
         position_delete_files.push_back(PositionDeleteFile{
@@ -207,6 +285,8 @@ Chunk IcebergPositionDeletesReader::readPositionDeleteChunk(size_t file_index)
     while (true)
     {
         auto chunk = position_delete_file.format->read();
+        if (!chunk.hasRows())
+            position_delete_file.format->cacheFilterColumnStatistics();
         if (!chunk.hasRows() || filterChunkToCurrentDataFile(chunk, position_delete_file.filename_index) != 0)
             return chunk;
     }
