@@ -5496,7 +5496,8 @@ std::optional<bool> getFixedStringToStringStripTrailingZeros(const IFunctionOver
 {
     if (const auto * resolver_with_mode = dynamic_cast<const IFunctionWithFixedStringToStringMode *>(&resolver))
         return resolver_with_mode->getFixedStringToStringStripTrailingZeros();
-    if (const auto * resolver_adaptor = typeid_cast<const FunctionToOverloadResolverAdaptor *>(&resolver))
+    /// `dynamic_cast`: an adaptor can be subclassed, e.g. the resolver of `toString` (`ToStringOverloadResolver`).
+    if (const auto * resolver_adaptor = dynamic_cast<const FunctionToOverloadResolverAdaptor *>(&resolver))
     {
         if (const auto * function_with_mode = dynamic_cast<const IFunctionWithFixedStringToStringMode *>(resolver_adaptor->getFunction()))
             return function_with_mode->getFixedStringToStringStripTrailingZeros();
