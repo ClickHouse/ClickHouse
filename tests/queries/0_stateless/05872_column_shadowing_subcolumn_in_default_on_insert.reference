@@ -18,3 +18,5 @@
 2	44	44	44
 3	44	44	44
 4	44	44	44
+-- the inserted column is Nullable
+5	88	88	88

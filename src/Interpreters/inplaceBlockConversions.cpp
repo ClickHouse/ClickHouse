@@ -452,6 +452,20 @@ void replaceIdentifierWithSubcolumnExtraction(
         replaceIdentifierWithSubcolumnExtraction(child, name, column_name, subcolumn_name, lambda_parameters, callable_names);
 }
 
+/// Whether a column of `block` other than `column_name` has a subcolumn with the name `name`: the analyzer may resolve
+/// `name` to it (the key `x.y` of a `Map` column `a` for `a.key_x.y`, next to a `Tuple` column `a.key_x`).
+bool isSubcolumnOfAnotherColumn(const Block & block, std::string_view name, std::string_view column_name)
+{
+    for (auto [other_column_name, subcolumn_name] : Nested::getAllColumnAndSubcolumnPairs(name))
+    {
+        if (other_column_name == column_name)
+            continue;
+        if (const auto * column = block.findByName(other_column_name); column && column->type->tryGetSubcolumnType(subcolumn_name))
+            return true;
+    }
+    return false;
+}
+
 /// Add all required expressions for missing columns calculation
 void addDefaultRequiredExpressionsRecursively(
     const Block & block,
@@ -490,6 +504,7 @@ void addDefaultRequiredExpressionsRecursively(
         /// (`d DEFAULT a.x.y` next to an omitted `a.x`). The subcolumn is taken from that calculated column:
         /// left as it is, the name would be looked up in the block, where another column may offer a subcolumn with
         /// the same name (the path `x.y` of a `JSON` column `a`).
+        /// The same holds for a column that is in the block when another column of the block also has a subcolumn with this name.
         for (const auto & name : columns_context.requiredColumns())
         {
             if (block.has(name) || columns.has(name))
@@ -501,7 +516,7 @@ void addDefaultRequiredExpressionsRecursively(
                 continue;
 
             auto column_name = subcolumn->getNameInStorage();
-            if (block.has(column_name))
+            if (block.has(column_name) && !isSubcolumnOfAnotherColumn(block, name, column_name))
                 continue;
 
             /// An alias with this name in the expression (`plus(p.size0, 9 AS p.size0)`) is found before the columns,
