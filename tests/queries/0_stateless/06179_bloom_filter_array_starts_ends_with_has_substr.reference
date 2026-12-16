@@ -1,0 +1,33 @@
+-- Pruning and exact results on Array(Int64) and Array(String)
+1
+1
+1
+1
+1
+1
+-- Granules pruned via EXPLAIN indexes = 1
+Granules: 7/7
+Name: idx_nums
+Granules: 3/7
+Granules: 7/7
+Name: idx_nums
+Granules: 2/7
+Granules: 7/7
+Name: idx_nums
+Granules: 2/7
+-- Negation and empty constant array must not falsely prune
+6
+6
+6
+7
+7
+7
+-- Reversed constant LHS, non-constant RHS, and String columns must not use bloom_filter
+[6,7]
+[6,7]
+[6,7]
+-- Signed floating-point zero declines index; non-zero floats prune
+1
+1
+2
+2
