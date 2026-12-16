@@ -126,6 +126,17 @@ std::optional<Chain> matchChain(QueryPlan::Node & limit_node, const QueryPlanOpt
     if (!canReadMergeTreeLazily(read))
         return reject("the read cannot be read lazily");
 
+    /// A non-deterministic virtual column, such as `_disk_name`, can have another value for the same row on the node of the
+    /// second read, which no longer evaluates the filters. `_part_starting_offset` is the same on every node, see below.
+    {
+        const auto & metadata = *read->getStorageMetadata();
+        const NameSet read_columns(read->getAllColumnNames().begin(), read->getAllColumnNames().end());
+        for (const auto & virtual_column : metadata.virtuals)
+            if (!virtual_column.deterministic && virtual_column.name != part_starting_offset_column
+                && read_columns.contains(virtual_column.name) && !metadata.getColumns().has(virtual_column.name))
+                return reject(fmt::format("non-deterministic virtual column {}", virtual_column.name));
+    }
+
     /// The bucket of a `FINAL` read is a primary key range, and the read is not pruned by the runtime filter.
     if (read->isQueryWithFinal())
         return reject("FINAL");
