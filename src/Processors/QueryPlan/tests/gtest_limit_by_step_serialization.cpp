@@ -22,13 +22,13 @@ constexpr UInt64 current_version = DBMS_QUERY_PLAN_SERIALIZATION_VERSION;
 
 SharedHeader makeHeader()
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = DB::make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block({ColumnWithTypeAndName(type->createColumn(), type, "number")}));
 }
 
 std::unique_ptr<LimitByStep> makeStep(const SharedHeader & header, bool always_read_till_end)
 {
-    return std::make_unique<LimitByStep>(header, 2, 1, Names{"number"}, always_read_till_end);
+    return std::make_unique<LimitByStep>(header, LimitByStep::Settings{}, 2, 1, Names{"number"}, always_read_till_end);
 }
 
 String serializeStep(const IQueryPlanStep & step, UInt64 version)
@@ -48,8 +48,9 @@ std::unique_ptr<LimitByStep> deserializeStep(const String & bytes, const SharedH
     QueryPlanSerializationSettings settings;
     ContextPtr context = getContext().context;
 
+    SharedHeaders input_headers{header};
     IQueryPlanStep::Deserialization ctx{
-        in, registry, {}, context, SharedHeaders{header}, header, settings, 0, version, 0, false};
+        in, registry, {}, context, input_headers, header, settings, 0, version, 0, false};
 
     auto step = LimitByStep::deserialize(ctx);
     EXPECT_TRUE(in.eof());

@@ -11,6 +11,7 @@
 #include <Common/FieldVisitorToString.h>
 #include <Common/typeid_cast.h>
 #include <TableFunctions/registerTableFunctions.h>
+#include <base/arithmeticOverflow.h>
 
 
 namespace DB
@@ -60,62 +61,69 @@ private:
     StepWithSign parseStep(ContextPtr context, ASTPtr & argument) const;
 
     ColumnsDescription getActualTableStructure(ContextPtr context, bool is_insert_query) const override;
+    void parseArguments(const ASTPtr & ast_function, ContextPtr context) override;
+
+    UInt64 start = 0;
+    StepWithSign step{1, false};
+    UInt128 domain_size = 0;
 };
 
 template <size_t alias_num>
 ColumnsDescription TableFunctionGenerateSeries<alias_num>::getActualTableStructure(ContextPtr /*context*/, bool /*is_insert_query*/) const
 {
     /// NOTE: https://bugs.llvm.org/show_bug.cgi?id=47418
-    return ColumnsDescription{{{"generate_series", std::make_shared<DataTypeUInt64>()}}};
+    return ColumnsDescription{{{"generate_series", make_intrusive<DataTypeUInt64>()}}};
+}
+
+template <size_t alias_num>
+void TableFunctionGenerateSeries<alias_num>::parseArguments(const ASTPtr & ast_function, ContextPtr context)
+{
+    const auto * function = ast_function->as<ASTFunction>();
+    if (!function)
+        throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+
+    auto arguments = function->arguments->children;
+
+    if (arguments.size() != 2 && arguments.size() != 3)
+        throw Exception(
+            ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'length' or 'offset, length'.", getName());
+
+    start = evaluateArgument(context, arguments[0]);
+    UInt64 stop = evaluateArgument(context, arguments[1]);
+    step = (arguments.size() == 3) ? parseStep(context, arguments[2]) : StepWithSign{1, false};
+
+    /// Check whether the series direction matches the step sign.
+    /// Otherwise, nothing to generate.
+    bool empty = step.negative ? (start < stop) : (start > stop);
+
+    /// Domain window size: the number of consecutive integers between start and stop (inclusive).
+    /// Stored as UInt128 so that `generate_series(0, UInt64_MAX)` (domain size = 2^64) is representable.
+    domain_size = empty ? UInt128(0) : (step.negative ? UInt128(start - stop) + 1 : UInt128(stop - start) + 1);
+
+    /// Guard against generating more values than can be represented in UInt64.
+    if (!empty)
+    {
+        UInt128 count = (domain_size + step.abs_value - 1) / step.abs_value;
+        if (count > std::numeric_limits<UInt64>::max())
+            throw Exception(
+                ErrorCodes::BAD_ARGUMENTS,
+                "Table function '{}' would generate more values than can be represented in UInt64",
+                getName());
+    }
 }
 
 template <size_t alias_num>
 StoragePtr TableFunctionGenerateSeries<alias_num>::executeImpl(
-    const ASTPtr & ast_function,
-    ContextPtr context,
+    const ASTPtr & /*ast_function*/,
+    ContextPtr /*context*/,
     const std::string & table_name,
     ColumnsDescription /*cached_columns*/,
     bool /*is_insert_query*/) const
 {
-    if (const auto * function = ast_function->as<ASTFunction>())
-    {
-        auto arguments = function->arguments->children;
-
-        if (arguments.size() != 2 && arguments.size() != 3)
-            throw Exception(
-                ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'length' or 'offset, length'.", getName());
-
-        UInt64 start = evaluateArgument(context, arguments[0]);
-        UInt64 stop = evaluateArgument(context, arguments[1]);
-        StepWithSign step = (arguments.size() == 3) ? parseStep(context, arguments[2]) : StepWithSign{1, false};
-
-        StorageID storage_id(getDatabaseName(), table_name);
-
-        /// Check whether the series direction matches the step sign.
-        /// Otherwise, nothing to generate.
-        bool empty = step.negative ? (start < stop) : (start > stop);
-
-        /// Domain window size: the number of consecutive integers between start and stop (inclusive).
-        /// Stored as UInt128 so that `generate_series(0, UInt64_MAX)` (domain size = 2^64) is representable.
-        UInt128 domain_size = empty ? UInt128(0) : (step.negative ? UInt128(start - stop) + 1 : UInt128(stop - start) + 1);
-
-        /// Guard against generating more values than can be represented in UInt64.
-        if (!empty)
-        {
-            UInt128 count = (domain_size + step.abs_value - 1) / step.abs_value;
-            if (count > std::numeric_limits<UInt64>::max())
-                throw Exception(
-                    ErrorCodes::BAD_ARGUMENTS,
-                    "Table function '{}' would generate more values than can be represented in UInt64",
-                    getName());
-        }
-
-        auto res = std::make_shared<StorageSystemNumbers>(
-            storage_id, false, std::string{"generate_series"}, domain_size, start, step.abs_value, step.negative);
-        res->startup();
-        return res;
-    }
-    throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH, "Table function '{}' requires 'limit' or 'offset, limit'.", getName());
+    auto res = std::make_shared<StorageSystemNumbers>(
+        StorageID(getDatabaseName(), table_name), false, std::string{"generate_series"}, domain_size, start, step.abs_value, step.negative);
+    res->startup();
+    return res;
 }
 
 template <size_t alias_num>
@@ -128,7 +136,7 @@ UInt64 TableFunctionGenerateSeries<alias_num>::evaluateArgument(ContextPtr conte
     if (!isNativeNumber(type))
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
-    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
+    ColumnPtr converted = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
     if (!converted)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,
@@ -152,7 +160,7 @@ StepWithSign TableFunctionGenerateSeries<alias_num>::parseStep(ContextPtr contex
         throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} expression, must be numeric type", type->getName());
 
     /// Try converting to Int64 first to detect negative values.
-    ColumnPtr as_signed = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeInt64>());
+    ColumnPtr as_signed = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeInt64>());
     if (as_signed)
     {
         Int64 step_val = as_signed->getInt(0);
@@ -164,13 +172,13 @@ StepWithSign TableFunctionGenerateSeries<alias_num>::parseStep(ContextPtr contex
             /// Avoid signed overflow during conversion (e.g. -INT64_MIN overflows Int64).
             /// Instead, cast to UInt64 first (preserving the bit pattern), then negate in
             /// unsigned arithmetic where overflow is well-defined.
-            return {UInt64(0) - static_cast<UInt64>(step_val), true};
+            return {common::negateIgnoreOverflow(static_cast<UInt64>(step_val)), true};
         }
         return {static_cast<UInt64>(step_val), false};
     }
 
     /// Value too large for Int64 — must be a large positive UInt64.
-    ColumnPtr as_unsigned = convertColumnToTypeOrNull(*column, type, std::make_shared<DataTypeUInt64>());
+    ColumnPtr as_unsigned = convertColumnToTypeOrNull(*column, type, make_intrusive<DataTypeUInt64>());
     if (!as_unsigned)
         throw Exception(
             ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT,

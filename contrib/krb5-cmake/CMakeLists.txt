@@ -492,18 +492,29 @@ add_custom_command(
     WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/util/et"
 )
 
+# The generators write their path and their arguments into the header, so they run in the directory of the output, and
+# with ENABLE_BUILD_PATH_MAPPING, the generators are found through the link `.clickhouse-source` in the build directory
+# (see `cmake/relative_source_path.sh`): with absolute paths, the binary would depend on where the checkout and the build
+# directory are.
+if (ENABLE_BUILD_PATH_MAPPING)
+    file(RELATIVE_PATH _krb5_source_in_checkout "${ClickHouse_SOURCE_DIR}" "${KRB5_SOURCE_DIR}")
+    file(RELATIVE_PATH KRB5_UTIL_DIR "${KRB5_ET_BIN_DIR}" "${CMAKE_BINARY_DIR}/.clickhouse-source/${_krb5_source_in_checkout}/util")
+else()
+    set(KRB5_UTIL_DIR "${KRB5_SOURCE_DIR}/util")
+endif()
+
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/error_map.h"
     COMMAND perl
-    -I../../../util
-    ../../../util/gen-map.pl
-    -o${KRB5_ET_BIN_DIR}/error_map.h
+    -I${KRB5_UTIL_DIR}
+    ${KRB5_UTIL_DIR}/gen-map.pl
+    -oerror_map.h
     NAME=gsserrmap
     KEY=OM_uint32
     VALUE=char*
     COMPARE=compare_OM_uint32
     FREEVALUE=free_string
-    WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/lib/gssapi/krb5"
+    WORKING_DIRECTORY "${KRB5_ET_BIN_DIR}"
 )
 
 
@@ -515,8 +526,8 @@ add_custom_target(
 
 add_custom_command(
     OUTPUT "${KRB5_ET_BIN_DIR}/errmap.h"
-    COMMAND perl -w -I../../../util  ../../../util/gen.pl bimap ${KRB5_ET_BIN_DIR}/errmap.h NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
-    WORKING_DIRECTORY "${KRB5_SOURCE_DIR}/lib/gssapi/generic"
+    COMMAND perl -w -I${KRB5_UTIL_DIR} ${KRB5_UTIL_DIR}/gen.pl bimap errmap.h NAME=mecherrmap LEFT=OM_uint32 RIGHT=struct\ mecherror LEFTPRINT=print_OM_uint32 RIGHTPRINT=mecherror_print LEFTCMP=cmp_OM_uint32 RIGHTCMP=mecherror_cmp
+    WORKING_DIRECTORY "${KRB5_ET_BIN_DIR}"
 )
 
 add_custom_target(
@@ -531,6 +542,12 @@ add_custom_target(
 )
 
 add_library(_krb5)
+
+# `k5_secure_getenv`, the function through which Kerberos reads its configuration: `KRB5_CONFIG`, `KRB5_KTNAME`
+# (documented for the Kerberos authentication of users), `KRB5_CLIENT_KTNAME`, `KRB5CCNAME`, `KRB5_TRACE`,
+# and the rest of what it reads this way: `KRB5RCACHEDIR` / `KRB5RCACHENAME` / `KRB5RCACHETYPE` (the replay cache),
+# `GSS_MECH_CONFIG`, `HOME`, `TMPDIR`.
+clickhouse_allow_getenv("${KRB5_SOURCE_DIR}/util/support/secure_getenv.c")
 
 add_dependencies(
     _krb5
@@ -582,19 +599,11 @@ if(CMAKE_SYSTEM_NAME MATCHES "Darwin")
             WORKING_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/include_private"
         )
     else ()
-        file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.cin"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.cin"
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c" COPYONLY
         )
-        file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.hin"
-            DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
-        )
-        file(RENAME
-            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.cin"
-            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c"
-        )
-        file(RENAME
-            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.hin"
-            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.h"
+        configure_file("${CMAKE_CURRENT_SOURCE_DIR}/kcmrpc.hin"
+            "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.h" COPYONLY
         )
     endif()
     list(APPEND ALL_SRCS "${CMAKE_CURRENT_BINARY_DIR}/include_private/kcmrpc.c")
@@ -630,23 +639,19 @@ file(COPY "${KRB5_SOURCE_DIR}/util/et/com_err.h"
     DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include/"
 )
 
-file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/osconf.h"
-    DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
+# configure_file, unlike file(COPY), reruns CMake when the source header changes.
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/osconf.h"
+    "${CMAKE_CURRENT_BINARY_DIR}/include_private/osconf.h" COPYONLY
 )
 
-file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/profile.h"
-    DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/profile.h"
+    "${CMAKE_CURRENT_BINARY_DIR}/include_private/profile.h" COPYONLY
 )
 
 string(TOLOWER "${CMAKE_SYSTEM_NAME}" _system_name)
 
-file(COPY "${CMAKE_CURRENT_SOURCE_DIR}/autoconf_${_system_name}.h"
-    DESTINATION "${CMAKE_CURRENT_BINARY_DIR}/include_private/"
-)
-
-file(RENAME
-    "${CMAKE_CURRENT_BINARY_DIR}/include_private/autoconf_${_system_name}.h"
-    "${CMAKE_CURRENT_BINARY_DIR}/include_private/autoconf.h"
+configure_file("${CMAKE_CURRENT_SOURCE_DIR}/autoconf_${_system_name}.h"
+    "${CMAKE_CURRENT_BINARY_DIR}/include_private/autoconf.h" COPYONLY
 )
 
 file(MAKE_DIRECTORY
