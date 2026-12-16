@@ -80,12 +80,12 @@ using TimeSeriesBucketsMap = HashMap<UInt64, Bucket, TrivialHash, TimeSeriesBuck
 
 /// The aggregation state of a `timeSeries*ToGrid` function: its float samples and, for a function taking histograms, the grid
 /// buckets of its histogram samples. `GridBucketsSamples` is a map of grid buckets, or all the samples of the state together for
-/// a function with raw samples. `GridBucketHistograms` is `void` for a function over float samples only, whose state has no map
-/// of histograms.
-template <typename GridBucketsSamples, typename GridBucketHistograms>
+/// a function with raw samples. `GridBucketsHistograms` is the map of the histogram grid buckets, or `void` for a function over
+/// float samples only, whose state has no map of histograms.
+template <typename GridBucketsSamples, typename GridBucketsHistograms>
 struct AggregateFunctionTimeseriesState
 {
-    static_assert(GridBucketHistograms::is_position_independent,
+    static_assert(GridBucketsHistograms::mapped_type::is_position_independent,
         "A histogram grid bucket must be position independent (memmove-able) to be stored in a HashMap");
 
     /// The float samples: a map from bucket index to the bucket, or all the samples of the state.
@@ -93,7 +93,7 @@ struct AggregateFunctionTimeseriesState
 
     /// Maps bucket index to its histogram samples. Null until the first histogram is added: a map allocates when it is
     /// created, and a state without histograms must not pay for it.
-    std::unique_ptr<TimeSeriesBucketsMap<GridBucketHistograms>> histograms;
+    std::unique_ptr<GridBucketsHistograms> histograms;
 };
 
 template <typename GridBucketsSamples>
@@ -144,6 +144,7 @@ public:
     /// `add(bucket, histograms, bucket_end)`.
     using GridBucketHistograms = typename Traits::GridBucketHistograms;
     static constexpr bool takes_histograms = !std::is_void_v<GridBucketHistograms>;
+    using GridBucketsHistograms = TimeSeriesBucketsMap<GridBucketHistograms>;
 
     /// Writes the result column, one row per aggregation state.
     using ResultWriter = AggregateFunctionTimeSeriesResultWriter<ResultType>;
@@ -162,7 +163,7 @@ public:
     using GridBucketsSamples = std::conditional_t<raw_samples, Samples, TimeSeriesBucketsMap<Bucket>>;
 
     static_assert(!(raw_samples && takes_histograms), "Combining raw samples with histogram samples is not implemented.");
-    using State = AggregateFunctionTimeseriesState<GridBucketsSamples, GridBucketHistograms>;
+    using State = AggregateFunctionTimeseriesState<GridBucketsSamples, std::conditional_t<takes_histograms, GridBucketsHistograms, void>>;
 
     /// Types of timestamps and intervals with the scale of the grid: grid points, bucket bounds, windows, cut-offs
     /// and sample timestamps converted to the scale of the grid.
@@ -756,8 +757,8 @@ protected:
 
     /// The grid points of one state having grid buckets of both kinds. The aggregator gets the grid buckets in the order of their
     /// indices, the two kinds of one grid bucket in one call.
-    template <typename GridBucketsOfHistograms, typename Writer>
-    void insertResultFromGridBucketsOfBothKinds(const TimeSeriesBucketsMap<Bucket> & buckets, const GridBucketsOfHistograms & histograms,
+    template <typename Writer>
+    void insertResultFromGridBucketsOfBothKinds(const GridBucketsSamples & buckets, const GridBucketsHistograms & histograms,
         ConstAggregateDataPtr place, Writer & writer) const
     {
         auto aggregator = derived().createAggregator(getStackSizeForTwoStacks(buckets.size() + histograms.size()));
@@ -1530,7 +1531,7 @@ private:
     static auto & getOrCreateHistograms(State & state)
     {
         if (!state.histograms)
-            state.histograms = std::make_unique<TimeSeriesBucketsMap<GridBucketHistograms>>();
+            state.histograms = std::make_unique<GridBucketsHistograms>();
         return *state.histograms;
     }
 
