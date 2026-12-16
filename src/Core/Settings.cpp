@@ -9437,6 +9437,7 @@ A higher value reduces the number of HTTP requests for cold scans on object stor
     DECLARE(UInt64, page_cache_max_blocks_per_read, 256, R"(
 The maximum number of consecutive userspace page cache blocks that one read or prefetch loads when a file is read sequentially. A read right after a seek loads one block, and each following sequential read loads twice as many, up to this number and up to the size of the read buffer. With 0 or 1 every read or prefetch loads one block.
 )", 0, \
+        {"27.1", 256, 256, "The change was backported to 26.12 and is recorded there."}, \
         {"26.12", 1, 256, "New setting. A sequential read through the userspace page cache loads several blocks with one read or prefetch."}) \
     \
     DECLARE(Bool, load_marks_asynchronously, true, R"(
@@ -9776,6 +9777,7 @@ Only has an effect in ClickHouse Cloud. Maximum number of attempts for a write r
     DECLARE(UInt64, distributed_cache_retry_range, default_distributed_cache_retry_range, R"(
 Only has an effect in ClickHouse Cloud. When a write to the distributed cache fails on the client side, or the limit of background cache writes (`distributed_cache_write_pool_size`) is reached, suspend the caching of the file and resume it with the first chunk at or after the next offset that is a multiple of this value (in bytes). The value is rounded up to a multiple of the offset alignment of the distributed cache (16 MiB by default) and can be at most 1 TiB. 0 disables such retries: the rest of the file is left uncached.
 )", 0, \
+        {"27.1", 16777216, 16777216, "The change was backported to 26.12 and is recorded there."}, \
         {"26.12", 16777216, 16777216, "New setting to resume write-through caching of a file from the next offset aligned to this value after a failed write on the client side or a reached limit of background cache writes, instead of leaving the rest of the file uncached"}) \
     DECLARE(UInt64, distributed_cache_receive_response_wait_milliseconds, 60000, R"(
 Only has an effect in ClickHouse Cloud. Wait time in milliseconds to receive data for request from distributed cache
@@ -11635,6 +11637,7 @@ See also:
 
 - [select_sequential_consistency](#select_sequential_consistency)
 )", 0, \
+        {"27.1", 0, 0, "The change was backported to 26.12 and is recorded there."}, \
         {"26.12", 0, 0, "New setting."}) \
     DECLARE(UInt64, max_bytes_before_external_join, 0, R"(
 If set to a non-zero value and `join_algorithm` is `hash`, `parallel_hash`, `default`, or `auto`, a hash join spills the right-side data to disk once it exceeds this many bytes. That happens only when `GraceHashJoin` can run the join (one equality disjunct, supported kind and strictness). Multi-disjunct `ON` conditions (`OR`) stay on `hash` and can hit the memory limit with no spill. After the spill, the join continues as a grace hash join, or as a partial merge join when the query plan needs the left stream's row order (read in order through join), so the threshold does not prevent that optimization. Read in order passes through such a join only for `INNER` and `LEFT` joins with `ALL` or `ANY` strictness, with no mixed `ON` condition, without `join_any_take_last_row` for `ANY`, and with keys that are not floating-point, `JSON` or `Dynamic`, also when nested. Together with `max_bytes_ratio_before_external_join`, this is the threshold-based spill trigger for every hash-based `join_algorithm`, including `grace_hash`, which requires one of the two to be non-zero. When set to `0` (default), this absolute byte threshold is disabled, but automatic spilling may still occur via `max_bytes_ratio_before_external_join` (which defaults to `0.5`). With both settings at `0`, the join never spills. The exception is `legacy_join_size_limits_trigger_spilling`: with it on, standalone `grace_hash` ignores both settings and spills on `max_rows_in_join` / `max_bytes_in_join` instead. The threshold also bounds the right side materialized by the [block nested loop join](/reference/statements/select/join#join-with-an-arbitrary-on-condition), whatever `join_algorithm` is set to.
