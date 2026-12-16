@@ -78,6 +78,12 @@ bool framesOverlap(Int64 covered_start, Int64 covered_end, Int64 start, Int64 en
     return covered_start <= start && start < covered_end && covered_end <= end;
 }
 
+/// The running sum cannot drop a NaN or an infinity that left the frame, nor rescale it from an infinite time.
+bool needsRecompute(bool finite, Int64 covered_start, Int64 start, Float64 previous_time)
+{
+    return !finite && (covered_start < start || std::isinf(previous_time));
+}
+
 class WindowFunctionExponentialTimeDecayedSum final : public IGeneralWindowFunction
 {
 public:
@@ -110,7 +116,8 @@ public:
             if (start < end)
             {
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                if (overlap)
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                         sum -= std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
@@ -118,8 +125,9 @@ public:
                     for (Int64 row = state.covered_end; row < end; ++row)
                         sum += std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
                 }
-                else
+                if (!overlap || needsRecompute(std::isfinite(sum), state.covered_start, start, state.previous_time))
                 {
+                    sum = 0;
                     for (Int64 row = start; row < end; ++row)
                         sum += std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length) * argumentAt(arguments, ARGUMENT_VALUE, row);
                 }
@@ -216,7 +224,8 @@ public:
             if (start < end)
             {
                 const Float64 back_time = argumentAt(arguments, 0, end - 1);
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                if (overlap)
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                         count -= std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
@@ -224,8 +233,9 @@ public:
                     for (Int64 row = state.covered_end; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
                 }
-                else
+                if (!overlap || needsRecompute(std::isfinite(count), state.covered_start, start, state.previous_time))
                 {
+                    count = 0;
                     for (Int64 row = start; row < end; ++row)
                         count += std::exp((argumentAt(arguments, 0, row) - back_time) / decay_length);
                 }
@@ -277,7 +287,8 @@ public:
                 Float64 sum = 0;
                 Float64 count = 0;
                 const Float64 back_time = argumentAt(arguments, ARGUMENT_TIME, end - 1);
-                if (framesOverlap(state.covered_start, state.covered_end, start, end))
+                const bool overlap = framesOverlap(state.covered_start, state.covered_end, start, end);
+                if (overlap)
                 {
                     for (Int64 row = state.covered_start; row < start; ++row)
                     {
@@ -295,8 +306,10 @@ public:
                         count += row_decay;
                     }
                 }
-                else
+                if (!overlap || needsRecompute(std::isfinite(sum) && std::isfinite(count), state.covered_start, start, state.previous_time))
                 {
+                    sum = 0;
+                    count = 0;
                     for (Int64 row = start; row < end; ++row)
                     {
                         const Float64 decay = std::exp((argumentAt(arguments, ARGUMENT_TIME, row) - back_time) / decay_length);
