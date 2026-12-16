@@ -63,6 +63,7 @@ private:
     MergeTreeReaderSettings settings;
     const bool interruptible_marks_read;
     IndexPrefetchBudget * const prefetch_budget;
+    const bool is_vector_similarity_index;
 
     StreamMap streams;
     std::vector<std::unique_ptr<MergeTreeReaderStream>> stream_holders;
