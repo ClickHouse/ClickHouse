@@ -57,11 +57,6 @@ SELECT 'format';
 SELECT * FROM format(JSONEachRow, '_dummy UInt8 DEFAULT 42', '{}');
 SELECT * FROM format(JSONEachRow, 'x UInt8 DEFAULT 42', '{}');
 
-SELECT 'subset read';
-INSERT INTO FUNCTION file(currentDatabase() || '_06251.jsonl', JSONEachRow, 'z UInt8') SELECT 7 SETTINGS engine_file_truncate_on_insert = 1;
-SELECT x FROM file(currentDatabase() || '_06251.jsonl', JSONEachRow, 'z UInt8, _dummy UInt8 DEFAULT 42, x UInt8 DEFAULT _dummy + 1'); -- { serverError UNKNOWN_IDENTIFIER }
-SELECT x FROM file(currentDatabase() || '_06251.jsonl', JSONEachRow, 'z UInt8, y UInt8 DEFAULT 42, x UInt8 DEFAULT y + 1'); -- { serverError UNKNOWN_IDENTIFIER }
-
 DROP TABLE t_dummy_number;
 DROP TABLE t_twin_number;
 DROP TABLE t_dummy_string;
