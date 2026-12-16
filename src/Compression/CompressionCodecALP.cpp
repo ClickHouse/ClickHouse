@@ -984,7 +984,8 @@ private:
             __builtin_prefetch(source + offset);
 
         /// Unpack the bit-packed values straight from the stream
-        bitUnpackEncodedFloats(source, bits, frame_of_reference);
+        Compression::FFOR::bitUnpack<ALP_BLOCK_MAX_FLOAT_COUNT>(
+            reinterpret_cast<const UInt64 *>(source), reinterpret_cast<UInt64 *>(block.encoded), bits, frame_of_reference);
         source += bitpacked_size;
 
         /// Write decoded values to output buffer
@@ -1014,14 +1015,6 @@ private:
         [[clang::always_inline]] decodeValues(encoded, exponent, fraction, float_count, dest);
     }
 #endif
-
-    void bitUnpackEncodedFloats(const char * source, const UInt8 bits, const Int64 frame_of_reference)
-    {
-        const UInt64 * __restrict in = reinterpret_cast<const UInt64 *>(source);
-        UInt64 * __restrict out = reinterpret_cast<UInt64 *>(block.encoded);
-
-        Compression::FFOR::bitUnpack<ALP_BLOCK_MAX_FLOAT_COUNT>(in, out, bits, frame_of_reference);
-    }
 };
 
 template <FLOAT T>
