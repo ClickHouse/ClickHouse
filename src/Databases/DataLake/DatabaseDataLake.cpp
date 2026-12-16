@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <Databases/DataLake/DatabaseDataLake.h>
 #include <Access/ContextAccess.h>
@@ -651,7 +652,13 @@ std::shared_ptr<DataLake::ICatalog> DatabaseDataLake::createCatalog(const Databa
 
     /// The catalog is rebuilt whenever the database settings change (see `getCatalog`), so applying the TTL here is enough.
     if (catalog)
-        catalog->setVendedCredentialsCacheTTL(std::chrono::seconds(settings[DatabaseDataLakeSetting::vended_credentials_cache_ttl].value));
+    {
+        /// The setting is `UInt64`, but `std::chrono::seconds` is signed: clamp huge values instead of letting them wrap to negative
+        /// (which the catalog would treat as "caching disabled").
+        const UInt64 ttl_seconds = settings[DatabaseDataLakeSetting::vended_credentials_cache_ttl].value;
+        constexpr auto max_ttl_seconds = static_cast<UInt64>(std::numeric_limits<std::chrono::seconds::rep>::max());
+        catalog->setVendedCredentialsCacheTTL(std::chrono::seconds(static_cast<std::chrono::seconds::rep>(std::min(ttl_seconds, max_ttl_seconds))));
+    }
 
     return catalog;
 }

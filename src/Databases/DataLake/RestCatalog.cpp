@@ -1911,6 +1911,49 @@ std::vector<std::string_view> credentialKeyPrefixes(const std::string & location
     return {};
 }
 
+/// Keys under which a vended Azure SAS token for `location` can be stored, most specific first:
+/// `adls.sas-token.<account_host>` and `adls.sas-token.<account_name>` for `abfss://container@account.dfs.core.windows.net/path`.
+/// Returns `std::nullopt` when the location names no account (`azure://container/path`): any SAS token can be used then.
+std::optional<std::vector<std::string>> azureSasTokenKeysForLocation(const std::string & location)
+{
+    const auto scheme_end = location.find("://");
+    if (scheme_end == std::string::npos)
+        return std::nullopt;
+    const auto authority_start = scheme_end + std::strlen("://");
+    const auto authority = location.substr(authority_start, location.find('/', authority_start) - authority_start);
+    const auto at_pos = authority.find('@');
+    if (at_pos == std::string::npos)
+        return std::nullopt;
+    const auto account_host = authority.substr(at_pos + 1);
+    const auto account_name = account_host.substr(0, account_host.find('.'));
+    return std::vector<std::string>{"adls.sas-token." + account_host, "adls.sas-token." + account_name};
+}
+
+bool hasNonEmptyString(const Poco::JSON::Object::Ptr & object, const std::string & key)
+{
+    if (!object->has(key))
+        return false;
+    const auto value = object->get(key);
+    return value.isString() && !value.extract<String>().empty();
+}
+
+/// Whether `entry_config` contains credentials of the type `key_prefix` that `getCredentialsAndEndpoint` can use for `location`.
+bool suppliesUsableCredentials(const Poco::JSON::Object::Ptr & entry_config, std::string_view key_prefix, const std::string & location)
+{
+    if (key_prefix == "s3.")
+        return hasNonEmptyString(entry_config, "s3.access-key-id") && hasNonEmptyString(entry_config, "s3.secret-access-key");
+    if (key_prefix == "gcs.")
+        return hasNonEmptyString(entry_config, "gcs.oauth2.token");
+    if (key_prefix == "adls.")
+    {
+        if (const auto keys = azureSasTokenKeysForLocation(location))
+            return std::any_of(keys->begin(), keys->end(), [&](const auto & key) { return hasNonEmptyString(entry_config, key); });
+        return std::any_of(
+            entry_config->begin(), entry_config->end(), [](const auto & key_value) { return key_value.first.starts_with("adls.sas-token."); });
+    }
+    return false;
+}
+
 /// Overlay `config` with the `storage-credentials` entry whose prefix best matches the table location
 /// among the entries of the most preferred credential type available.
 Poco::JSON::Object::Ptr effectiveVendedConfig(const Poco::JSON::Object::Ptr & load_table_result, const std::string & location)
@@ -1946,9 +1989,9 @@ Poco::JSON::Object::Ptr effectiveVendedConfig(const Poco::JSON::Object::Ptr & lo
             const auto entry_config = entry->getObject("config");
             if (!entry_config)
                 continue;
-            const bool has_credentials_of_type = std::any_of(
-                entry_config->begin(), entry_config->end(), [&](const auto & key_value) { return key_value.first.starts_with(key_prefix); });
-            if (!has_credentials_of_type)
+            /// Rank only entries that can actually supply credentials for this location: an entry with, e.g., only an expiry
+            /// or a SAS token for another account must not displace complete credentials from `config`.
+            if (!suppliesUsableCredentials(entry_config, key_prefix, location))
                 continue;
             if (!best_config || prefix.size() > best_prefix_size)
             {
@@ -2012,10 +2055,15 @@ bool RestCatalog::getTableMetadataImpl(
     const auto state_snapshot = state.get();
 
     std::optional<VendedStorageCredentials> cached_credentials;
+    /// The request as passed by the caller, for a retry that bypasses the credentials cache: the retry must not see fields
+    /// filled from the rejected response (e.g. the Azure account of a previous location).
+    std::optional<TableMetadata> original_request;
     if (want_credentials)
     {
         if (allow_credentials_cache)
             cached_credentials = tryGetCachedCredentials(namespace_name, table_name, state_snapshot);
+        if (cached_credentials)
+            original_request = result;
 
         /// Header `X-Iceberg-Access-Delegation` tells catalog to include storage credentials in LoadTableResponse.
         /// Value can be one of the two:
@@ -2084,15 +2132,31 @@ bool RestCatalog::getTableMetadataImpl(
     {
         if (cached_credentials)
         {
+            /// If the response explicitly names another endpoint, vend again so that the endpoint and the credentials
+            /// come from the same response. An omitted endpoint keeps the cached one.
+            bool endpoint_changed = false;
+            if (parseStorageTypeFromLocation(location) == StorageType::S3)
+            {
+                if (const auto config_object = effectiveVendedConfig(object, location))
+                {
+                    const auto response_endpoint = getCredentialsAndEndpoint(config_object, location).endpoint;
+                    endpoint_changed = !response_endpoint.empty() && response_endpoint != cached_credentials->endpoint;
+                }
+            }
+
             /// The cache deadline may have passed while the metadata was being loaded.
             if (table_uuid.empty() || cached_credentials->table_uuid != table_uuid || cached_credentials->location != location
-                || std::chrono::system_clock::now() >= cached_credentials->expires_at.value())
+                || endpoint_changed || std::chrono::system_clock::now() >= cached_credentials->expires_at.value())
             {
                 {
                     std::lock_guard lock(credentials_cache_mutex);
                     credentials_cache.erase({namespace_name, table_name});
                 }
-                return getTableMetadataImpl(namespace_name, table_name, result, /* allow_credentials_cache */ false);
+                TableMetadata retry_result = *original_request;
+                if (!getTableMetadataImpl(namespace_name, table_name, retry_result, /* allow_credentials_cache */ false))
+                    return false;
+                result = std::move(retry_result);
+                return true;
             }
             ProfileEvents::increment(ProfileEvents::DataLakeRestCatalogCredentialsCacheHits);
             result.setStorageCredentials(cached_credentials->credentials);
@@ -2786,10 +2850,10 @@ std::chrono::system_clock::time_point parseSasTokenExpiry(const std::string & sa
         std::string decoded;
         Poco::URI::decode(param.substr(3), decoded);
 
-        /// Azure accepts `YYYY-MM-DD`, `YYYY-MM-DDThh:mm<TZD>` and `YYYY-MM-DDThh:mm:ss[.f{1,7}]<TZD>`,
-        /// where `<TZD>` is `Z` or `+hh:mm` / `-hh:mm`.
+        /// Azure accepts `YYYY-MM-DD`, `YYYY-MM-DDThh:mm[<TZD>]` and `YYYY-MM-DDThh:mm:ss[.f{1,7}][<TZD>]`,
+        /// where `<TZD>` is `Z` or `+hh:mm` / `-hh:mm`. The `<TZD>` is optional and defaults to UTC.
         static const re2::RE2 expiry_pattern(
-            R"((\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,7})?)?(?:Z|([+-])(\d{2}):(\d{2})))?)");
+            R"((\d{4})-(\d{2})-(\d{2})(?:T(\d{2}):(\d{2})(?::(\d{2})(?:\.\d{1,7})?)?(?:Z|([+-])(\d{2}):(\d{2}))?)?)");
         int year = 0;
         int month = 0;
         int day = 0;
@@ -2864,14 +2928,9 @@ VendedStorageCredentials RestCatalog::getCredentialsAndEndpoint(Poco::JSON::Obje
             /// or adls.sas-token.<account_name>.dfs.core.windows.net
             /// Select the key matching the account of `location` (abfss://container@account.dfs.core.windows.net/path).
             String sas_token;
-            const auto authority_start = location.find("://") + std::strlen("://");
-            const auto authority = location.substr(authority_start, location.find('/', authority_start) - authority_start);
-            const auto at_pos = authority.find('@');
-            if (at_pos != String::npos)
+            if (const auto keys = azureSasTokenKeysForLocation(location))
             {
-                const auto account_host = authority.substr(at_pos + 1);
-                const auto account_name = account_host.substr(0, account_host.find('.'));
-                for (const auto & key : {"adls.sas-token." + account_host, "adls.sas-token." + account_name})
+                for (const auto & key : *keys)
                 {
                     if (object->has(key))
                     {
@@ -2933,6 +2992,11 @@ void RestCatalog::cacheCredentials(
     const CatalogStateVersion & state_snapshot) const
 {
     if (!parsed.credentials || parsed.credentials->isEmpty())
+        return;
+
+    /// A cache hit is only accepted when the table UUID matches (see `getTableMetadataImpl`), so an entry for a table
+    /// without `table-uuid` (allowed in Iceberg v1) could never be used and would only cost an extra load-table request.
+    if (parsed.table_uuid.empty())
         return;
 
     const auto now = std::chrono::system_clock::now();
