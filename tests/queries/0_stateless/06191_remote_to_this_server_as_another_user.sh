@@ -53,7 +53,9 @@ echo "Remote table engine"
 $CLICKHOUSE_CLIENT --query "CREATE TABLE r_default (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')" 2>&1 | refused
 run "$svc" "CREATE TABLE r_svc (x UInt64) ENGINE = Remote('127.0.0.2:${CLICKHOUSE_PORT_TCP}', ${CLICKHOUSE_DATABASE}, t, '${svc}', '')"
 $CLICKHOUSE_CLIENT --query "GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.r_svc TO ${bob}"
-run "$bob" "SELECT x FROM r_svc"
+# With `serialize_query_plan`, the initiator builds the plan and checks the access to the target table `t` before
+# any connection is made, so the query would be refused by that check instead of the refusal of a query to itself.
+run "$bob" "SELECT x FROM r_svc SETTINGS serialize_query_plan = 0"
 run "$bob" "INSERT INTO r_svc SETTINGS distributed_foreground_insert = 0 VALUES (4)"
 run "$bob" "INSERT INTO r_svc SETTINGS distributed_foreground_insert = 1 VALUES (4)"
 run "$svc" "INSERT INTO r_svc SETTINGS distributed_foreground_insert = 1 VALUES (5)"

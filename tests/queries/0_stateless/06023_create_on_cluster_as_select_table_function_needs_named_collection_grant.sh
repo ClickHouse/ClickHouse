@@ -4,6 +4,11 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
 . "$CUR_DIR"/../shell_config.sh
 
+# The named collection connects as `default` to this server: the test covers the path on which the local shard is read
+# in-process. With `prefer_localhost_replica = 0` the `SELECT` would go through a connection of the server to itself as
+# `default` on behalf of the user, which is refused.
+CLICKHOUSE_CLIENT="${CLICKHOUSE_CLIENT} --prefer_localhost_replica 1"
+
 # A table function that reads a named collection in the `SELECT` of `CREATE TABLE ... AS SELECT` requires the grant
 # `NAMED COLLECTION` on it, also with `ON CLUSTER`, where the hosts run the `SELECT`. A view with `SQL SECURITY INVOKER`
 # that reads it runs its query with the access of its reader: the hosts of `ON CLUSTER` have the rights on the named

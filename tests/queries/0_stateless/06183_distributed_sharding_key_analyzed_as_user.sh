@@ -11,7 +11,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 user="user_06183_${CLICKHOUSE_DATABASE}"
-user_client="$CLICKHOUSE_CLIENT --user $user --password password"
+user_client="$CLICKHOUSE_CLIENT --user $user --password password --prefer_localhost_replica 1"
 db="${CLICKHOUSE_DATABASE}"
 
 # Prints the error code of a query, or OK.

@@ -105,5 +105,7 @@ ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM url(${nc}_url, format
 
 echo "a destination explicitly marked OVERRIDABLE"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM url(${nc}_url_overridable, url = 'http://127.0.0.1:${CLICKHOUSE_PORT_HTTP}/?query=SELECT+2', format = 'TSV', structure = 'x UInt8')"
-${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM remote(${nc}_remote_overridable, host = 'localhost')"
+# The collection connects as `default`: the local shard is read in-process, because over TCP the server would connect
+# to itself as `default` on behalf of the user, which is refused.
+${CLICKHOUSE_CLIENT} --user "$user" --prefer_localhost_replica 1 --query "SELECT * FROM remote(${nc}_remote_overridable, host = 'localhost')"
 ${CLICKHOUSE_CLIENT} --user "$user" --query "SELECT * FROM url(${nc}_url_header_overridable, \`headers.header.value\` = 'text/csv', format = 'TSV', structure = 'x UInt8')"
