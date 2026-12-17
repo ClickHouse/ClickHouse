@@ -29,6 +29,10 @@ PACKET_DATA = 2
 
 BINARY_TYPE_UINT8 = 0x01
 
+# Query plan serialization versions that add fields (see Core/ProtocolDefines.h).
+WITH_FORMAT = 23  # plan format after the version
+WITH_ACTIONS_DAG_VERSION = 23  # version at the start of a top-level ActionsDAG
+
 # ActionsDAG::ActionType
 ACTION_COLUMN = 1
 
@@ -170,7 +174,11 @@ def sendQuery(s, query):
     writeVarUInt(1, ba)  # Query
     writeStringBinary(query_id, ba)
     serializeClientInfo(ba, query_id)
-    writeStringBinary("", ba)  # empty per-query settings
+    # The test reads only the first packet; without this, the server sends ProfileEvents while it waits for the plan.
+    writeStringBinary("send_profile_events", ba)
+    writeVarUInt(1, ba)  # is_important
+    writeStringBinary("0", ba)
+    writeStringBinary("", ba)  # end of per-query settings
     writeStringBinary("", ba)  # interserver externally granted roles (>= 54472)
     writeStringBinary("", ba)  # interserver secret (>= 54441)
     writeVarUInt(STAGE_QUERY_PLAN, ba)
@@ -216,6 +224,8 @@ def queryPlanPacket(query_plan_version, dag_node):
     ba = bytearray()
     writeVarUInt(PACKET_QUERY_PLAN, ba)
     writeVarUInt(query_plan_version, ba)
+    if query_plan_version >= WITH_FORMAT:
+        writeVarUInt(0, ba)  # format: Binary
     writeVarUInt(0, ba)  # max_threads
     ba.append(0)  # concurrency_control
 
@@ -238,6 +248,8 @@ def queryPlanPacket(query_plan_version, dag_node):
     ba.append(BINARY_TYPE_UINT8)
     writeStringBinary("", ba)  # step settings terminator
 
+    if query_plan_version >= WITH_ACTIONS_DAG_VERSION:
+        writeVarUInt(1, ba)  # ActionsDAG version
     writeVarUInt(1, ba)  # DAG nodes
     ba.extend(dag_node)
     writeVarUInt(0, ba)  # DAG inputs

@@ -89,8 +89,8 @@ bool anyArgumentHasNullRows(const ColumnsWithTypeAndName & args, size_t input_ro
             continue;
         }
 
-        const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
-        if (!memoryIsZero(null_map.data(), 0, input_rows_count))
+        auto null_map = assert_cast<const ColumnNullable &>(*arg.column).tryGetNullMapData();
+        if (null_map && !memoryIsZero(null_map->data(), 0, input_rows_count))
             return true;
     }
 
@@ -235,13 +235,17 @@ namespace
 /// happens to define it. A function that reads the nested column of such an argument - `like`,
 /// `match`, anything that turns an `Enum` into its name - is then handed a code that does not exist
 /// and throws `UNKNOWN_ELEMENT_OF_ENUM` for a row whose result is NULL anyway.
+/// The same applies to an enum nested in a tuple or a typed object path.
 ///
 /// Normalize the null slots to the default of the nested type, which for an `Enum` is a declared
-/// value. With `only_enums` the other argument types are left alone, which is what the paths that
+/// value. With the flag set, the other argument types are left alone, which is what the paths that
 /// discard the values of null rows afterwards want; the path that has to produce `f(default(input))`
 /// for a null row (see below) passes false and normalizes everything.
 ///
-/// `only_enums` is deliberately not "every type whose payload some function might reject". An `Enum`
+/// `isDefaultInsertTrivial()` currently identifies non-trivial defaults for Enum and recursively for Tuple/Object.
+/// Revisit this check if another type gains a non-trivial default.
+///
+/// This mode is deliberately not "every type whose payload some function might reject". An `Enum`
 /// payload is outside the domain of its own type - no valid `Enum` column can hold it - so
 /// `createBlockWithNestedColumns` hands the function a malformed column, and installing the type's
 /// default repairs a type invariant. A `String` or a number under a null map, in contrast, is a well
@@ -254,13 +258,13 @@ namespace
 /// `short_circuit_function_evaluation_for_nulls_threshold` lets it;
 /// see https://github.com/ClickHouse/ClickHouse/issues/119614.
 void patchNullSlots(
-    const ColumnsWithTypeAndName & args, ColumnsWithTypeAndName & nested_args, size_t input_rows_count, bool only_enums)
+    const ColumnsWithTypeAndName & args, ColumnsWithTypeAndName & nested_args, size_t input_rows_count, bool only_enum_containing_types)
 {
     for (size_t i = 0; i < args.size(); ++i)
     {
         if (!args[i].type->isNullable())
             continue;
-        if (only_enums && !isEnum(removeNullable(args[i].type)))
+        if (only_enum_containing_types && removeNullable(args[i].type)->isDefaultInsertTrivial())
             continue;
 
         const auto & nested_type = nested_args[i].type;
@@ -272,7 +276,10 @@ void patchNullSlots(
             continue;
         }
 
-        const auto & null_map = assert_cast<const ColumnNullable &>(*args[i].column).getNullMapData();
+        auto null_map_ptr = assert_cast<const ColumnNullable &>(*args[i].column).tryGetNullMapData();
+        if (!null_map_ptr)
+            continue;
+        const auto & null_map = *null_map_ptr;
 
         bool has_any_null = false;
         for (size_t row = 0; row < input_rows_count; ++row)
@@ -355,7 +362,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             /// produces a Nullable column whose nested data still contains `'x'`, so running the
             /// function on it would return `f('x')` instead of the desired `f('')`.
             ColumnsWithTypeAndName patched_columns = createBlockWithNestedColumns(args);
-            patchNullSlots(args, patched_columns, input_rows_count, /*only_enums=*/ false);
+            patchNullSlots(args, patched_columns, input_rows_count, /*only_enum_containing_types=*/ false);
             auto temporary_result_type = removeNullable(result_type);
 
             return executeWithoutLowCardinalityColumns(patched_columns, temporary_result_type, input_rows_count, dry_run);
@@ -406,7 +413,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
             /// When all columns are constant or numeric, the cost of [[countBytesInFilter]] or [[ColumnUInt8::create]] should not be ignored.
             /// That's why we add a fast path for this case.
             ColumnsWithTypeAndName temporary_columns = createBlockWithNestedColumns(args);
-            patchNullSlots(args, temporary_columns, input_rows_count, /*only_enums=*/ true);
+            patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
             auto temporary_result_type = removeNullable(result_type);
 
             auto res = executeWithoutLowCardinalityColumns(temporary_columns, temporary_result_type, input_rows_count, dry_run);
@@ -418,11 +425,16 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
         {
             if (arg.type->isNullable() && !isColumnConst(*arg.column))
             {
+                /// The arguments without a null map have no NULLs.
+                const auto & arg_nullable = assert_cast<const ColumnNullable &>(*arg.column);
+                if (!arg_nullable.hasNullMap())
+                    continue;
+
                 if (result_null_map)
                 {
                     MutableColumnPtr mut = IColumn::mutate(std::move(result_null_map));
                     auto & result_null_map_data = assert_cast<ColumnUInt8 &>(*mut).getData();
-                    const auto & null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapData();
+                    NullMapView null_map = *arg_nullable.tryGetNullMapData();
                     for (size_t i = 0; i < input_rows_count; ++i)
                         result_null_map_data[i] |= null_map[i];
                     result_null_map = std::move(mut);
@@ -430,7 +442,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                 else
                 {
                     /// If only one arg is nullable, share its null map between the arg and the result.
-                    result_null_map = assert_cast<const ColumnNullable &>(*arg.column).getNullMapColumnPtr();
+                    result_null_map = arg_nullable.tryGetNullMapColumnPtr();
                 }
             }
         }
@@ -455,7 +467,7 @@ ColumnPtr IExecutableFunction::defaultImplementationForNulls(
                     && null_ratio >= short_circuit_function_evaluation_for_nulls_threshold));
 
         ColumnsWithTypeAndName temporary_columns = createBlockWithNestedColumns(args);
-        patchNullSlots(args, temporary_columns, input_rows_count, /*only_enums=*/ true);
+        patchNullSlots(args, temporary_columns, input_rows_count, /*only_enum_containing_types=*/ true);
         auto temporary_result_type = removeNullable(result_type);
 
         if (!should_short_circuit)
@@ -586,6 +598,9 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
     {
         if (const auto * res_low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(result_type.get()))
         {
+            if (auto res = executeForLowCardinalityResultImpl(arguments, result_type, input_rows_count))
+                return res;
+
             ColumnsWithTypeAndName columns_without_low_cardinality = arguments;
 
             bool can_be_executed_on_default_arguments = canBeExecutedOnDefaultArguments(arguments);
@@ -643,6 +658,10 @@ ColumnPtr IExecutableFunction::executeWithoutSparseColumns(
             bool has_low_cardinality = false;
             for (const auto & argument : arguments)
             {
+                /// Only types with subtypes and `LowCardinality` itself can change, skip the type copy for the rest.
+                if (!argument.type->haveSubtypes() && !argument.type->lowCardinality())
+                    continue;
+
                 if (recursiveRemoveLowCardinality(argument.type).get() != argument.type.get())
                 {
                     has_low_cardinality = true;
@@ -927,7 +946,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 
         if (canBeExecutedOnLowCardinalityDictionary() && has_low_cardinality && num_full_low_cardinality_columns <= 1
             && num_full_ordinary_columns == 0 && type_without_low_cardinality->canBeInsideLowCardinality())
-            return std::make_shared<DataTypeLowCardinality>(type_without_low_cardinality);
+            return make_intrusive<DataTypeLowCardinality>(type_without_low_cardinality);
         return type_without_low_cardinality;
     }
 
@@ -937,6 +956,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnType(const ColumnsWithTypeAndNam
 FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & arguments) const
 {
     checkAccessOnBuild();
+    checkArgumentsAccessOnBuild(arguments);
 
     FunctionBasePtr base;
 
@@ -944,14 +964,14 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
     if (useDefaultImplementationForDynamic())
     {
         checkNumberOfArguments(arguments.size());
-        for (const auto & arg : arguments)
+        for (size_t i = 0; i != arguments.size(); ++i)
         {
-            if (isDynamic(arg.type))
+            if (isDynamic(arguments[i].type) && useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
             {
                 DataTypes data_types(arguments.size());
-                for (size_t i = 0; i < arguments.size(); ++i)
-                    data_types[i] = arguments[i].type;
-                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types));
+                for (size_t j = 0; j < arguments.size(); ++j)
+                    data_types[j] = arguments[j].type;
+                base = std::make_shared<FunctionBaseDynamicAdaptor>(shared_from_this(), std::move(data_types), i);
                 break;
             }
         }
@@ -971,6 +991,8 @@ FunctionBasePtr IFunctionOverloadResolver::build(const ColumnsWithTypeAndName & 
                 /// handles it directly and keeps the custom name, while ordinary `Variant` inputs still go
                 /// through the adaptor. Keep scanning: another argument may still need the adaptor.
                 if (type->hasCustomName() && !useDefaultImplementationForVariantWithCustomName(type))
+                    continue;
+                if (!useDefaultImplementationForDynamicOrVariantArgument(arguments, i))
                     continue;
 
                 ColumnsWithTypeAndName args_copy = arguments;
@@ -1007,7 +1029,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
         for (const auto & arg : arguments)
         {
             if (isNothing(arg.type))
-                return std::make_shared<DataTypeNothing>();
+                return make_intrusive<DataTypeNothing>();
         }
     }
 
@@ -1017,7 +1039,7 @@ DataTypePtr IFunctionOverloadResolver::getReturnTypeWithoutLowCardinality(const 
 
         if (null_presence.has_null_constant)
         {
-            return makeNullable(std::make_shared<DataTypeNothing>());
+            return makeNullable(make_intrusive<DataTypeNothing>());
         }
         if (null_presence.has_nullable)
         {
@@ -1084,7 +1106,7 @@ namespace
         {
             const NullPresence null_presence = getNullPresense(arguments);
             if (null_presence.has_null_constant)
-                return makeNullable(std::make_shared<DataTypeNothing>());
+                return makeNullable(make_intrusive<DataTypeNothing>());
             if (null_presence.has_nullable)
             {
                 const ColumnsWithTypeAndName nested_columns = createBlockWithNestedColumns(arguments);
