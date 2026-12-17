@@ -499,71 +499,64 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
     /// Connect the children on several threads. The nodes are grouped by a hash of their parent path,
     /// and a small snapshot has few groups, so it needs few threads.
     const size_t num_parent_groups = std::clamp<size_t>(loaded_nodes / SNAPSHOT_LOAD_MIN_NODES_PER_PARENT_GROUP, 1, threads * 8);
-    std::vector<Container::Element *> parents;
     bool can_connect_in_parallel = batches_are_container;
     if (can_connect_in_parallel)
     {
-        std::vector<size_t> batch_offsets(num_batches + 1);
-        for (size_t i = 0; i < num_batches; ++i)
-            batch_offsets[i + 1] = batch_offsets[i] + batch_ranges[i].second;
-        parents.resize(batch_offsets[num_batches]);
-
         /// The scatter works on units of consecutive batches, so that its table does not grow with the
         /// number of batches.
         const size_t num_units = std::min(num_batches, threads * SNAPSHOT_LOAD_JOBS_PER_THREAD);
-        /// Calls `visit(i, node)` for each node of the batches of `unit`, where `i` is the position of
-        /// the node in the snapshot.
+        /// Calls `visit(node)` for each node of the batches of `unit`, in order.
         const auto for_each_node = [&](size_t unit, auto && visit)
         {
             const auto [batch_first, batch_last] = ParallelScatter::slice(unit, num_units, num_batches);
             for (size_t batch_idx = batch_first; batch_idx < batch_last; ++batch_idx)
             {
                 auto it = batch_ranges[batch_idx].first;
-                for (size_t i = batch_offsets[batch_idx]; i < batch_offsets[batch_idx + 1]; ++i, ++it)
-                    visit(i, *it);
+                for (size_t i = 0; i < batch_ranges[batch_idx].second; ++i, ++it)
+                    visit(*it);
             }
         };
         ParallelScatter scatter(num_units, num_parent_groups);
 
-        /// Find the parent of each node, and count the nodes of each unit per group of parents. A node
-        /// without a parent (an orphan) sends the load to the serial code below.
-        std::atomic<bool> found_orphans = false;
+        /// Count the nodes of each unit per group of parents.
         runParallel(threads, num_units, [&](size_t unit)
         {
             size_t * group_sizes = scatter.counts(unit);
-            for_each_node(unit, [&](size_t i, const Container::Element & node)
+            for_each_node(unit, [&](const Container::Element & node)
+            {
+                if (node.key != "/")
+                    ++group_sizes[container.hashKey(Coordination::parentNodePath(node.key)) % num_parent_groups];
+            });
+        });
+
+        /// Turn the counts into positions in `children`: group by group, so that each group keeps the
+        /// order of the snapshot.
+        const std::vector<size_t> group_begin = scatter.finishCounts();
+        std::vector<std::pair<const Container::Element *, Container::Element *>> children(group_begin[num_parent_groups]);
+
+        /// Find the parent of each node, and write each (child, parent) pair to the next position of its
+        /// unit in its group. A node without a parent (an orphan) sends the load to the serial code below;
+        /// up to here only `children` is written, so the container is unchanged.
+        std::atomic<bool> found_orphans = false;
+        runParallel(threads, num_units, [&](size_t unit)
+        {
+            size_t * next_position = scatter.nextPositions(unit);
+            for_each_node(unit, [&](const Container::Element & node)
             {
                 if (node.key == "/")
                     return;
                 const auto parent_path = Coordination::parentNodePath(node.key);
                 const size_t parent_hash = container.hashKey(parent_path);
-                parents[i] = container.findMutableForLoad(parent_path, parent_hash);
-                if (!parents[i])
+                Container::Element * parent = container.findMutableForLoad(parent_path, parent_hash);
+                if (!parent)
                     found_orphans.store(true, std::memory_order_relaxed);
-                ++group_sizes[parent_hash % num_parent_groups];
+                children[next_position[parent_hash % num_parent_groups]++] = {&node, parent};
             });
         });
         can_connect_in_parallel = !found_orphans;
 
         if (can_connect_in_parallel)
         {
-            /// Turn the counts into positions in `children`: group by group, so that each group keeps the
-            /// order of the snapshot.
-            const std::vector<size_t> group_begin = scatter.finishCounts();
-            std::vector<std::pair<const Container::Element *, Container::Element *>> children(group_begin[num_parent_groups]);
-            /// Write each (child, parent) pair to the next position of its unit in its group.
-            runParallel(threads, num_units, [&](size_t unit)
-            {
-                size_t * next_position = scatter.nextPositions(unit);
-                for_each_node(unit, [&](size_t i, const Container::Element & node)
-                {
-                    if (parents[i])
-                        children[next_position[container.hashKey(Coordination::parentNodePath(node.key)) % num_parent_groups]++]
-                            = {&node, parents[i]};
-                });
-            });
-            parents = {};
-
             /// Connect the children: one job per group, so that each parent is changed by one thread only,
             /// and gets its children in the order of the snapshot.
             LOG_TRACE(getLogger("KeeperMemNodeStorage"), "Building structure for children nodes");
@@ -584,7 +577,6 @@ void KeeperMemNodesStorage::loadNodesFromSnapshot(KeeperSnapshotReader & reader,
                 container.addApproximateDataSize(delta);
         }
     }
-    parents = {};
 
     /// Detect orphaned nodes — nodes whose parent is absent from the snapshot. Without special
     /// handling, populating children sets below would fail with an opaque "Could not find key"

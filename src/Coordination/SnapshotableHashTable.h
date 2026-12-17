@@ -561,11 +561,9 @@ public:
         const size_t range_size_degree = degree - num_ranges_degree;
         const auto range_of = [&](size_t hash_value) { return map.placeForLoad(hash_value) >> range_size_degree; };
 
-        struct Item
-        {
-            size_t hash_value;
-            Mapped it;
-        };
+        /// Only the element: the hash is computed again in the fill, so that `items` and the hashes of the
+        /// batches take 16 bytes per element together.
+        using Item = Mapped;
         /// Sort the elements by the range of their home cell into `items`, so that the thread of a range
         /// finds its elements as one run. Inside a range they keep the order of the batches, so the
         /// copies of a key (which all have the same home cell) are seen in the order of the snapshot.
@@ -606,7 +604,7 @@ public:
                 {
                     auto hash_it = batches[batch_idx].hashes.begin();
                     for (auto it = batches[batch_idx].list.begin(); it != batches[batch_idx].list.end(); ++it, ++hash_it)
-                        std::construct_at(&items[next_position[range_of(*hash_it)]++], Item{*hash_it, it});
+                        std::construct_at(&items[next_position[range_of(*hash_it)]++], it);
                 }
             });
         }
@@ -634,8 +632,8 @@ public:
                 const size_t cell_end = (range + 1) << range_size_degree;
                 for (size_t i = range_begin[range]; i < range_begin[range + 1]; ++i)
                 {
-                    const Item & item = items[i];
-                    if (map.emplaceInRangeForLoad(item.it->key, item.hash_value, cell_end, item.it) != IndexMap::LoadEmplaceResult::Inserted)
+                    const Mapped it = items[i];
+                    if (map.emplaceInRangeForLoad(it->key, map.hash(it->key), cell_end, it) != IndexMap::LoadEmplaceResult::Inserted)
                         deferred[job].push_back(i);
                 }
             }
@@ -654,7 +652,7 @@ public:
         size_t duplicates = 0;
         for (const auto & job_deferred : deferred)
             for (size_t i : job_deferred)
-                if (!indexLoadedElement(items[i].it, items[i].hash_value))
+                if (!indexLoadedElement(items[i], map.hash(items[i]->key)))
                     ++duplicates;
 
         chassert(map.size() == list.size());
