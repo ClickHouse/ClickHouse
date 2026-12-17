@@ -2436,7 +2436,7 @@ Poco::JSON::Object::Ptr RestCatalog::removeSnapshots(
             for (const auto & ref_name : refs->getNames())
                 add_ref_requirement(ref_name, refs->getObject(ref_name)->getValue<Int64>("snapshot-id"));
         }
-        else if (base_metadata->has("current-snapshot-id"))
+        else if (base_metadata->has("current-snapshot-id") && !base_metadata->isNull("current-snapshot-id"))
         {
             Int64 current_snapshot_id = base_metadata->getValue<Int64>("current-snapshot-id");
             if (current_snapshot_id >= 0)
