@@ -18,9 +18,16 @@ instance = cluster.add_instance(
 )
 
 
-def get_kafka_producer(port):
-    errors = []
-    for _ in range(15):
+def get_kafka_producer(port, timeout=120):
+    # The harness does not wait for the SASL broker to come up (unlike the plain one,
+    # see `wait_kafka_is_available`), so this loop is the only readiness wait. Until the
+    # broker listens, an attempt fails within a fraction of a second (the published port
+    # accepts the connection and resets it), so the wait has to be bounded by time, not
+    # by the number of attempts: the broker needs 20 seconds and more on a loaded machine.
+    deadline = time.monotonic() + timeout
+    attempts = 0
+    while True:
+        attempts += 1
         try:
             producer = KafkaProducer(
                 bootstrap_servers = "localhost:{}".format(port),
@@ -33,10 +40,13 @@ def get_kafka_producer(port):
             logging.debug("Kafka Connection established: localhost:{}".format(port))
             return producer
         except Exception as e:
-            errors += [str(e)]
+            if time.monotonic() >= deadline:
+                raise Exception(
+                    "Connection not established in {} seconds and {} attempts, the last error: {}".format(
+                        timeout, attempts, e
+                    )
+                )
             time.sleep(1)
-
-    raise Exception("Connection not established, {}".format(errors))
 
 @pytest.fixture(scope="module")
 def kafka_cluster():
