@@ -3,7 +3,6 @@
 #include <Interpreters/InterpreterFactory.h>
 
 #include <Access/AccessControl.h>
-#include <Access/ContextAccess.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
 #include <Access/ContextAccess.h>
