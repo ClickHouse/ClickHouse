@@ -77,6 +77,8 @@ def _ubuntu_setup_component(name: str, *, with_docker: bool):
         "systemctl enable amazon-cloudwatch-agent.service || true",
         "echo 'vm.max_map_count = 2097152' > /etc/sysctl.d/01-increase-map-counts.conf",
         "echo 'vm.mmap_rnd_bits=28' > /etc/sysctl.d/02-vm-mmap_rnd_bits.conf",
+        # Write the pulled job image to disk during the pull: by default the whole image is flushed when its container is created.
+        "echo 'vm.dirty_background_bytes = 268435456' > /etc/sysctl.d/03-dirty-background.conf",
         "echo 'kernel.yama.ptrace_scope=0' > /etc/sysctl.d/10-ptrace.conf",
         "echo 'kernel.dmesg_restrict = 0' > /etc/sysctl.d/10-dmesg.conf",
         "echo 'kernel.core_pattern = core.%e.%p-%P' > /etc/sysctl.d/99-core-dumps.conf",
