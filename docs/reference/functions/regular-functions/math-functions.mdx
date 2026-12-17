@@ -721,12 +721,12 @@ SELECT intExp2(3);
 
 Introduced in: v26.5.0
 
-Returns `1` if the argument is a prime number, otherwise `0`.
+Returns `1` if the argument is a prime number, otherwise `0`. Negative numbers are not prime.
 
 Uses an exact lookup bitmap for small values and a deterministic [Miller-Rabin test](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test)
 for larger values. The result is exact for every supported input type.
 
-For wider unsigned integer types (`UInt128`, `UInt256`), use [`isProbablePrime`](/reference/functions/regular-functions/math-functions#isProbablePrime) instead.
+For wider integer types (`Int128`, `UInt128`, `Int256`, `UInt256`), use [`isProbablePrime`](/reference/functions/regular-functions/math-functions#isProbablePrime) instead.
     
 
 **Syntax**
@@ -737,7 +737,7 @@ isPrime(n)
 
 **Arguments**
 
-- `n` — Unsigned integer to test for primality. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
+- `n` — Integer to test for primality. [`Int8`](/reference/data-types/int-uint) or [`Int16`](/reference/data-types/int-uint) or [`Int32`](/reference/data-types/int-uint) or [`Int64`](/reference/data-types/int-uint) or [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -785,16 +785,36 @@ SELECT isPrime(18446744073709551615)
 0
 ```
 
+**Negative number**
+
+```sql title=Query
+SELECT isPrime(-7)
+```
+
+```response title=Response
+0
+```
+
+**Result of a subtraction (`Int64`)**
+
+```sql title=Query
+SELECT isPrime(toUInt64(10) - toUInt64(3))
+```
+
+```response title=Response
+1
+```
+
 ## isProbablePrime {#isProbablePrime}
 
 Introduced in: v26.5.0
 
-Returns `1` if the argument is probably prime, `0` if it is definitely composite.
+Returns `1` if the argument is probably prime, `0` if it is definitely composite. Negative numbers are not prime.
 
-For `UInt8`, `UInt16`, `UInt32`, and `UInt64`, the result is exact and matches
+For 8- to 64-bit integers, the result is exact and matches
 [`isPrime`](/reference/functions/regular-functions/math-functions#isPrime). The `rounds` argument is ignored.
 
-For `UInt128` and `UInt256`, a return value of `1` is probabilistic. The optional `rounds` argument controls
+For 128- and 256-bit integers, a return value of `1` is probabilistic. The optional `rounds` argument controls
 how many [Miller-Rabin](https://en.wikipedia.org/wiki/Miller-Rabin_primality_test) rounds are used:
 more rounds reduce the chance of a false positive and increase the running time. With uniformly random
 witnesses, the false-positive rate for a fixed composite is bounded by `4^(-rounds)`; the default of `25`
@@ -814,8 +834,8 @@ isProbablePrime(n[, rounds])
 
 **Arguments**
 
-- `n` — Unsigned integer to test for primality. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint) or [`UInt128`](/reference/data-types/int-uint) or [`UInt256`](/reference/data-types/int-uint)
-- `rounds` — Optional positive integer constant in `[1, 256]`. Number of Miller-Rabin rounds for `UInt128`/`UInt256` (ignored for narrower types). Default `25`. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
+- `n` — Integer to test for primality. [`Int8`](/reference/data-types/int-uint) or [`Int16`](/reference/data-types/int-uint) or [`Int32`](/reference/data-types/int-uint) or [`Int64`](/reference/data-types/int-uint) or [`Int128`](/reference/data-types/int-uint) or [`Int256`](/reference/data-types/int-uint) or [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint) or [`UInt128`](/reference/data-types/int-uint) or [`UInt256`](/reference/data-types/int-uint)
+- `rounds` — Optional positive integer constant in `[1, 256]`. Number of Miller-Rabin rounds for 128- and 256-bit integers (ignored for narrower types). Default `25`. [`UInt8`](/reference/data-types/int-uint) or [`UInt16`](/reference/data-types/int-uint) or [`UInt32`](/reference/data-types/int-uint) or [`UInt64`](/reference/data-types/int-uint)
 
 **Returned value**
 
@@ -881,6 +901,16 @@ SELECT isProbablePrime(toUInt256('5789604461865809771178549250434395392663499233
 
 ```response title=Response
 1
+```
+
+**Negative number**
+
+```sql title=Query
+SELECT isProbablePrime(-7)
+```
+
+```response title=Response
+0
 ```
 
 ## lgamma {#lgamma}

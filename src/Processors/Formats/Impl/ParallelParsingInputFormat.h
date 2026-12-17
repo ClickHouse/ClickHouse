@@ -344,7 +344,7 @@ private:
         }
     }
 
-    void segmentatorThreadFunction(ThreadGroupPtr thread_group);
+    void segmentatorThreadFunction();
     void parserThreadFunction(size_t current_ticket_number);
 
     /// Cuts the next segment of the input into `unit`. Returns whether more data follows.
