@@ -69,6 +69,10 @@ public:
     void setMayHaveReplicatedColumns(bool value) { may_have_replicated_columns = value; }
     [[nodiscard]] bool mayHaveReplicatedColumns() const { return may_have_replicated_columns; }
 
+    /// Whether some column of the chunk, or of the chunk of some input, is a `ColumnReplicated`.
+    [[nodiscard]] static bool hasReplicatedColumns(const Chunk & chunk);
+    [[nodiscard]] static bool hasReplicatedColumns(const IMergingAlgorithm::Inputs & inputs);
+
     /// Count the columns whose values have a fixed size (`ColumnPlanes::Shape::Fixed`) in `hasEnoughRowsWithFixedSizeByteCount`
     /// and `rowsToInsertBeforeFlush` from `merged_rows`. Applies only while `mayHaveReplicatedColumns() == false`.
     void enableFixedSizeByteCount();
