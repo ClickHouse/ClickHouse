@@ -1723,7 +1723,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// Storages with a tighter source bound may otherwise recreate the raw stream request
             /// with their optional output resize, so preserve the reported bound here.
             if (storage->getMaxReadStreams(current_streams, context) < current_streams)
-                modified_context->setSetting("parallelize_output_from_storages", Field(0));
+                modified_context->setSettingLimitingParallelism("parallelize_output_from_storages", Field(0));
 
             bool sampling_requested = query_info.getSampleSizeRatio().has_value();
 
@@ -2732,8 +2732,8 @@ ReadFromMerge::ChildPlan ReadFromMerge::createPlanForTable(
     else
     {
         /// Maximum permissible parallelism is streams_num
-        modified_context->setSetting("max_threads", streams_num);
-        modified_context->setSetting("max_streams_to_max_threads_ratio", 1);
+        modified_context->setSettingLimitingParallelism("max_threads", streams_num);
+        modified_context->setSettingLimitingParallelism("max_streams_to_max_threads_ratio", 1);
 
         /// The child plan is united into this pipeline in the same process, where nothing
         /// unmarshalls its blocks, so `BlocksMarshallingStep` must not be added to it.

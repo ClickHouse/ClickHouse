@@ -442,6 +442,10 @@ protected:
     String current_database;
     /// See `Context::getDatabaseOfAdditionalTableFilters`. Empty if it is the current database.
     String additional_table_filters_database;
+    /// See `Context::setSettingLimitingParallelism`: the values assigned to the settings limiting the parallelism,
+    /// and the values they replaced, in the order of the assignments. Null if there are none.
+    std::shared_ptr<const SettingsChanges> parallelism_assigned_settings;
+    std::shared_ptr<const SettingsChanges> parallelism_replaced_settings;
     /// The SQL-defined HTTP handler name and the HTTP request URL are stored in `client_info` (see
     /// `ClientInfo::http_handler_name` / `http_request_url`) so that they are serialized on distributed
     /// fan-out and remain visible to `currentHandler()` / `currentRequestURL()` on remote shards.
@@ -1477,6 +1481,14 @@ public:
     /// Set settings by name.
     void setSetting(std::string_view name, const String & value);
     void setSetting(std::string_view name, const Field & value);
+
+    /// Assign a setting that only limits the parallelism of the reading, such as `max_threads`, which a `Merge` table
+    /// sets differently for each of its children, and remember the value it replaces, so that
+    /// `undoSettingsLimitingParallelism` can tell the contexts that differ only in such assignments.
+    void setSettingLimitingParallelism(std::string_view name, const Field & value);
+    /// Restore in `settings` (a copy of the settings of this context) the values replaced by `setSettingLimitingParallelism`,
+    /// except the ones changed again since then, for example by the `SETTINGS` of a view.
+    void undoSettingsLimitingParallelism(Settings & settings) const;
     void setServerSetting(std::string_view name, const Field & value);
     void applySettingChange(const SettingChange & change);
     void applySettingsChanges(const SettingsChanges & changes);

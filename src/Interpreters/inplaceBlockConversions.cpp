@@ -825,8 +825,9 @@ private:
     /// The contents of a set also depend on the settings of the reader: `transform_null_in` decides whether the set
     /// keeps `NULL`, `max_rows_in_set` with `set_overflow_mode = 'break'` truncates it, and so on, and the readers of
     /// one query may have different settings, for example the children of a `Merge` table that are views with their
-    /// own `SETTINGS`. So the readers also have to have the same settings, except the ones that only limit the
-    /// parallelism of the reading, which a `Merge` table sets differently for each of its children.
+    /// own `SETTINGS`. So the readers also have to have the same settings, except the values that a `Merge` table
+    /// assigns to the settings limiting the parallelism of reading each of its children (`setSettingLimitingParallelism`).
+    /// The values set otherwise, as by the `SETTINGS` of a view, still count: a set can observe them with `getSetting`.
     struct Identity
     {
         ContextAccessParams access;
@@ -854,8 +855,7 @@ private:
     static Identity getIdentity(const ContextPtr & context)
     {
         Settings settings = context->getSettingsCopy();
-        for (const auto * name : {"max_threads", "max_streams_to_max_threads_ratio", "parallelize_output_from_storages"})
-            settings.setDefaultValue(name);
+        context->undoSettingsLimitingParallelism(settings);
         String additional_table_filters_database;
         if (!settings[Setting::additional_table_filters].value.empty())
             additional_table_filters_database = context->getDatabaseOfAdditionalTableFilters();

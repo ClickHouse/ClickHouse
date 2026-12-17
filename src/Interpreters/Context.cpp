@@ -4210,6 +4210,43 @@ void Context::setSetting(std::string_view name, const Field & value)
     contextSanityClampSettingsWithLock(*this, *settings, lock);
 }
 
+void Context::setSettingLimitingParallelism(std::string_view name, const Field & value)
+{
+    std::lock_guard lock(mutex);
+    Field replaced = settings->get(name);
+    setSettingWithLock(name, value, lock);
+    contextSanityClampSettingsWithLock(*this, *settings, lock);
+
+    auto assigned_settings = parallelism_assigned_settings ? std::make_shared<SettingsChanges>(*parallelism_assigned_settings) : std::make_shared<SettingsChanges>();
+    auto replaced_settings = parallelism_replaced_settings ? std::make_shared<SettingsChanges>(*parallelism_replaced_settings) : std::make_shared<SettingsChanges>();
+    assigned_settings->emplace_back(name, settings->get(name));
+    replaced_settings->emplace_back(name, std::move(replaced));
+    parallelism_assigned_settings = std::move(assigned_settings);
+    parallelism_replaced_settings = std::move(replaced_settings);
+}
+
+void Context::undoSettingsLimitingParallelism(Settings & settings_to_restore) const
+{
+    std::shared_ptr<const SettingsChanges> assigned_settings;
+    std::shared_ptr<const SettingsChanges> replaced_settings;
+    {
+        SharedLockGuard lock(mutex);
+        assigned_settings = parallelism_assigned_settings;
+        replaced_settings = parallelism_replaced_settings;
+    }
+    if (!assigned_settings)
+        return;
+
+    /// In the reverse order, so that the nested assignments, as of a `Merge` table read by a child of another one,
+    /// are undone before the ones they replaced.
+    for (size_t i = assigned_settings->size(); i > 0; --i)
+    {
+        const auto & assigned = (*assigned_settings)[i - 1];
+        if (settings_to_restore.get(assigned.name) == assigned.value)
+            settings_to_restore.set(assigned.name, (*replaced_settings)[i - 1].value);
+    }
+}
+
 void Context::setServerSetting(std::string_view name, const Field & value)
 {
     std::lock_guard lock(mutex);
