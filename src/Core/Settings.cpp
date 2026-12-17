@@ -5635,7 +5635,7 @@ Use buffering before merging while reading in order of primary key. It increases
 )", 0, \
         {"24.7", false, true, "Use buffering before merging while reading in order of primary key"}) \
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
-Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, there is no limit by bytes, and every stream reads ahead only a couple of blocks.
+Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(
@@ -11782,6 +11782,10 @@ Enable experimental functions for natural language processing.
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL | FEATURE_GATE) \
+    DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
+Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"26.12", false, false, "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}) \
     DECLARE(Bool, enable_ipcrypt, false, R"(
 Enable experimental IP address encryption functions (`ipcryptEncrypt`, `ipcryptDecrypt`, `ipcryptPrefixEncrypt`, `ipcryptPrefixDecrypt`).
 )", EXPERIMENTAL | FEATURE_GATE, \
@@ -12043,16 +12047,6 @@ On server startup, prevent scheduling of refreshable materialized views, as if w
 Allow to create databases with `Engine = MaterializedPostgreSQL(...)`.
 )", EXPERIMENTAL | FEATURE_GATE, allow_experimental_database_materialized_postgresql, \
         {"26.11", false, false, "Added an alias for setting `allow_experimental_database_materialized_postgresql`."}) \
-    \
-    DECLARE(Bool, enable_database_overlay, false, R"(
-Allow to create databases with `Engine = Overlay(...)`.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting. The `Overlay` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
-    \
-    DECLARE(Bool, enable_database_cluster, false, R"(
-Allow to create databases with `Engine = Cluster(...)`.
-)", EXPERIMENTAL, \
-        {"26.12", false, false, "New setting. The `Cluster` database engine was available without a setting in 26.10 and 26.11, and it is experimental now."}) \
     \
     DECLARE(Bool, allow_nullable_tuple_in_extracted_subcolumns, true, R"(
 Controls whether extracted subcolumns of type `Tuple(...)` can be typed as `Nullable(Tuple(...))`.
