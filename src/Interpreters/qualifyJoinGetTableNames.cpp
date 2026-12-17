@@ -37,7 +37,7 @@ void qualifyJoinGetTableNames(
     IAST & ast,
     const String & database,
     const std::unordered_set<String> & scope_aliases,
-    bool refuse_expressions,
+    bool in_projection,
     std::string_view where)
 {
     if (ast.as<ASTSelectQuery>())
@@ -47,7 +47,7 @@ void qualifyJoinGetTableNames(
         collectScopeAliases(ast, aliases);
         for (const auto & child : ast.children)
             if (child)
-                qualifyJoinGetTableNames(*child, database, aliases, refuse_expressions, where);
+                qualifyJoinGetTableNames(*child, database, aliases, in_projection, where);
         return;
     }
 
@@ -56,7 +56,7 @@ void qualifyJoinGetTableNames(
         /// A parameter of a lambda hides a table name in its body, as an alias does.
         auto names = scope_aliases;
         names.insert_range(RequiredSourceColumnsMatcher::extractNamesFromLambda(*lambda));
-        qualifyJoinGetTableNames(*lambda->arguments->children[1], database, names, refuse_expressions, where);
+        qualifyJoinGetTableNames(*lambda->arguments->children[1], database, names, in_projection, where);
         return;
     }
 
@@ -81,6 +81,12 @@ void qualifyJoinGetTableNames(
                 "The table argument of {} in {} cannot be the alias or lambda parameter `{}`, write the table name instead",
                 function->name, where, alias);
         };
+        /// The other uses of the alias would read the qualified name.
+        auto throw_aliased = [&]
+        {
+            throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                "The table argument of {} in {} cannot have an alias, remove the alias", function->name, where);
+        };
 
         if (const auto * identifier = table_argument->as<ASTIdentifier>())
         {
@@ -92,16 +98,23 @@ void qualifyJoinGetTableNames(
                 /// current database of the evaluation, which is not known here.
                 if (scope_aliases.contains(identifier->name()))
                     throw_alias(identifier->name());
-                /// The qualified name would be read as an element of an alias named like the database.
-                if (scope_aliases.contains(database))
-                    throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                        "The table argument of {} in {} cannot be qualified with the current database `{}`, an alias or lambda parameter "
-                        "of that name hides it, rename it", function->name, where, database);
-                table_argument = make_intrusive<ASTIdentifier>(std::vector<String>{database, identifier->name()});
+                if (!identifier->tryGetAlias().empty())
+                    throw_aliased();
+                if (in_projection)
+                    table_argument = make_intrusive<ASTLiteral>(QualifiedTableName{database, identifier->name()}.getFullName());
+                else
+                {
+                    /// The qualified name would be read as an element of an alias named like the database.
+                    if (scope_aliases.contains(database))
+                        throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                            "The table argument of {} in {} cannot be qualified with the current database `{}`, an alias or lambda "
+                            "parameter of that name hides it, rename it", function->name, where, database);
+                    table_argument = make_intrusive<ASTIdentifier>(std::vector<String>{database, identifier->name()});
+                }
             }
-            else if (refuse_expressions && identifier->isParam())
+            else if (in_projection && identifier->isParam())
                 throw_not_a_table_name();
-            else if (refuse_expressions && scope_aliases.contains(identifier->name_parts.front()))
+            else if (in_projection && scope_aliases.contains(identifier->name_parts.front()))
                 throw_alias(identifier->name_parts.front());
         }
         else if (auto * literal = table_argument->as<ASTLiteral>(); literal && literal->value.getType() == Field::Types::String)
@@ -109,24 +122,26 @@ void qualifyJoinGetTableNames(
             auto qualified_table_name = QualifiedTableName::tryParseFromString(literal->value.safeGet<String>());
             if (qualified_table_name && qualified_table_name->database.empty())
             {
+                if (!literal->tryGetAlias().empty())
+                    throw_aliased();
                 qualified_table_name->database = database;
                 literal->value = qualified_table_name->getFullName();
             }
         }
-        else if (refuse_expressions && !table_argument->as<ASTLiteral>())
+        else if (in_projection && !table_argument->as<ASTLiteral>())
             throw_not_a_table_name();
     }
 
     for (const auto & child : ast.children)
         if (child)
-            qualifyJoinGetTableNames(*child, database, scope_aliases, refuse_expressions, where);
+            qualifyJoinGetTableNames(*child, database, scope_aliases, in_projection, where);
 }
 
 void qualifyJoinGetTableNamesInProjection(IAST & projection_query, const String & database)
 {
     std::unordered_set<String> aliases;
     collectScopeAliases(projection_query, aliases);
-    qualifyJoinGetTableNames(projection_query, database, aliases, /*refuse_expressions=*/ true, "a projection");
+    qualifyJoinGetTableNames(projection_query, database, aliases, /*in_projection=*/ true, "a projection");
 }
 
 }

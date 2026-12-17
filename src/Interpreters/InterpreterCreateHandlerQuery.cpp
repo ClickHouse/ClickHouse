@@ -145,7 +145,7 @@ void qualifyStatement(ASTPtr & statement, const AddDefaultDatabaseVisitor & visi
         /// The full traversal of the visitor expects the common table expressions to be expanded.
         ApplyWithSubqueryVisitor::visit(select, max_expanded_ast_elements);
         visitor.visit(select);
-        qualifyJoinGetTableNames(*select, database, {}, /*refuse_expressions=*/ false, "the query of a handler");
+        qualifyJoinGetTableNames(*select, database, {}, /*in_projection=*/ false, "the query of a handler");
     };
 
     if (auto * insert = statement->as<ASTInsertQuery>())

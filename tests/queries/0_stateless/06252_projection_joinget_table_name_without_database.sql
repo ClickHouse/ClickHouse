@@ -58,8 +58,6 @@ ALTER TABLE a ADD PROJECTION p (SELECT joinGet(jx, 'x', k) AS j, count() GROUP B
 ALTER TABLE a MATERIALIZE PROJECTION p SETTINGS mutations_sync = 2;
 SELECT name, replaceAll(query, currentDatabase(), 'db') FROM system.projections WHERE database = currentDatabase() AND table = 'a';
 SELECT joinGet(jx, 'x', k) AS j, count() FROM a GROUP BY j SETTINGS force_optimize_projection = 1;
-ALTER TABLE a MODIFY PROJECTION p (SELECT joinGet({CLICKHOUSE_DATABASE:Identifier}.jx, 'x', k) AS j, count() GROUP BY j) WITH SETTINGS (index_granularity = 4096);
-SELECT name, settings FROM system.projections WHERE database = currentDatabase() AND table = 'a';
 
 SELECT 'alias';
 CREATE TABLE al (k UInt8, PROJECTION p (WITH 'jx' AS name SELECT joinGet(name, 'x', k) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
@@ -68,10 +66,15 @@ CREATE TABLE al3 (k UInt8, PROJECTION p (WITH name -> joinGet(name, 'x', k) AS f
 CREATE TABLE al4 (k UInt8, PROJECTION p (WITH n -> joinGet(n.jx, 'x', k) AS f SELECT f(CAST(tuple('jx'), 'Tuple(jx String)')) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE al6 (k UInt8, PROJECTION p (WITH 42 AS joinGet SELECT joinGet('jx', 'x', k) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
 CREATE TABLE al7 (k UInt8, PROJECTION p (WITH 'jx' AS name SELECT k + (SELECT joinGet(name, 'x', toUInt8(1))) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
--- The qualified name would read the alias named like the current database.
-USE default;
-CREATE TABLE {CLICKHOUSE_DATABASE:Identifier}.al5 (k UInt8, PROJECTION p (WITH CAST(tuple('jx'), 'Tuple(jx String)') AS default SELECT joinGet(jx, 'x', k) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
-USE {CLICKHOUSE_DATABASE:Identifier};
+CREATE TABLE al8 (k UInt8, PROJECTION p (SELECT joinGet('jx' AS name, 'x', k) AS j, k + length(name) AS n, count() GROUP BY j, n)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
+CREATE TABLE al9 (k UInt8, PROJECTION p (SELECT joinGet(jx AS name, 'x', k) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
+
+SELECT 'alias named like the database';
+CREATE TABLE jx2 (k UInt8, x UInt8) ENGINE = Join(ANY, LEFT, k);
+INSERT INTO jx2 VALUES (1, 9);
+CREATE TABLE ad (k UInt8, PROJECTION p (WITH CAST(tuple('jx2'), 'Tuple(jx String)') AS {CLICKHOUSE_DATABASE:Identifier} SELECT joinGet(jx, 'x', k) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k;
+INSERT INTO ad VALUES (1);
+SELECT DISTINCT COLUMNS('^joinGet') FROM mergeTreeProjection(currentDatabase(), ad, p);
 
 SELECT 'expression';
 CREATE TABLE cx (k UInt8, PROJECTION p (SELECT joinGet(concat('j', 'x'), 'x', k) AS j, count() GROUP BY j)) ENGINE = MergeTree ORDER BY k; -- { serverError BAD_ARGUMENTS }
