@@ -267,7 +267,7 @@ CollationRanks computeRanks(const std::string & locale, const UCollator * collat
                 /// Stop before its UTF-8 lead byte. For example, U+FDD1 followed by `4` is a contraction,
                 /// but `4` still has its ordinary rank after an unrelated Cyrillic prefix.
                 int32_t pos = 0;
-                UChar32 first;
+                UChar32 first = 0;
                 U16_NEXT(str, pos, length, first);
                 uint8_t bytes[U8_MAX_LENGTH];
                 pos = 0;
