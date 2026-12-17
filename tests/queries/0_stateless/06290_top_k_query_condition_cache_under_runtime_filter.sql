@@ -1,4 +1,4 @@
--- Tags: no-fasttest, no-parallel, no-random-merge-tree-settings, need-query-parameters
+-- Tags: no-fasttest, no-parallel, no-random-merge-tree-settings, need-query-parameters, no-random-detach
 -- Tag no-fasttest: Iceberg needs Avro, and the data file of the Iceberg table is Parquet.
 -- Tag no-parallel: the test runs SYSTEM DROP QUERY CONDITION CACHE and counts the entries of the
 -- instance-wide query condition cache, which a parallel sibling test can wipe at any moment
@@ -6,6 +6,7 @@
 -- Tag no-random-merge-tree-settings: the asserted cache entries name the marks of the table,
 -- so the granularity of `t_06290` must be the one its SETTINGS clause pins.
 -- Tag need-query-parameters: the path of the Iceberg table is built from {CLICKHOUSE_DATABASE:String}.
+-- Tag no-random-detach: reattaching the Iceberg table drops its query condition cache entries, which the test counts.
 
 -- The query condition cache is an ephemeral index: it may skip granules and row groups, but it must
 -- never change the result of a query (`use_query_condition_cache`, `use_query_condition_cache_for_top_k`
