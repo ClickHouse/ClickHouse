@@ -675,6 +675,7 @@ struct FormatSettings : FormatSettingsEnums
         bool decode_types_in_binary_format = false;
         bool write_json_as_string = false;
         bool use_flattened_dynamic_and_json_serialization = false;
+        bool write_header_for_empty_result = true;
     } native{};
 
     struct

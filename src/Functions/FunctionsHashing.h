@@ -888,6 +888,31 @@ struct ImplXxHash32
     static constexpr bool return_bigint_instead_of_fixedstring = false;
 };
 
+/// `XXH64` with the 32-byte stripe loop kept scalar: in the AVX-512 clone, clang vectorizes it with `vpmullq`, which is slower,
+/// because the guard of `XXH64_round` checks `__AVX512F__`, which a target attribute does not define.
+ALWAYS_INLINE inline UInt64 xxHash64WithScalarStripes(const char * s, size_t len, UInt64 seed)
+{
+    const auto * p = reinterpret_cast<const xxh_u8 *>(s);
+    UInt64 h = seed + XXH_PRIME64_5;
+    if (len >= 32)
+    {
+        UInt64 acc[4];
+        XXH64_initAccs(acc, seed);
+        const auto * limit = p + len - 31;
+        do
+        {
+            for (auto & a : acc)
+            {
+                a = XXH64_round(a, XXH_readLE64(p));
+                __asm__("" : "+r"(a)); /// Blocks SLP vectorization of the 4 lanes; `#pragma clang loop vectorize(disable)` does not stop it.
+                p += 8;
+            }
+        } while (p < limit);
+        h = XXH64_mergeAccs(acc);
+    }
+    return XXH64_finalize(h + len, p, len, XXH_unaligned);
+}
+
 struct ImplXxHash64
 {
     static constexpr auto name = "xxHash64";
@@ -895,6 +920,7 @@ struct ImplXxHash64
     using uint128_t = CityHash_v1_0_2::uint128;
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH64(s, len, 0); }
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len) { return xxHash64WithScalarStripes(s, len, 0); }
 
     /*
        With current implementation with more than 1 arguments it will give the results
@@ -923,6 +949,7 @@ struct ImplXxHash64Spark
     static constexpr Int64 custom_null_hash = 42; /// (3)
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH64(s, len, 42); }
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len) { return xxHash64WithScalarStripes(s, len, 42); }
 
     static Int64 combineHashes(UInt64 /*h1*/, UInt64 /*h2*/)
     {
@@ -940,6 +967,11 @@ struct ImplXXH3
     using uint128_t = CityHash_v1_0_2::uint128;
 
     static auto apply(const char * s, const size_t len) { return XXH_INLINE_XXH3_64bits(s, len); }
+    /// `XXH3_64bits` is not always inlined: call its always inlined body, with the same arguments.
+    static ALWAYS_INLINE UInt64 applyPadded(const char * s, const size_t len)
+    {
+        return XXH3_64bits_internal(s, len, 0, XXH3_kSecret, sizeof(XXH3_kSecret), XXH3_hashLong_64b_default);
+    }
 
     /*
        With current implementation with more than 1 arguments it will give the results
@@ -2239,7 +2271,7 @@ public:
     }
 
     /// For data that is followed by at least 7 readable bytes, such as a value of a padded column.
-    static ToType applyPadded(const KeyType & key, const char * begin, size_t size)
+    static ALWAYS_INLINE ToType applyPadded(const KeyType & key, const char * begin, size_t size)
     {
         if constexpr (!Keyed && requires { Impl::applyPadded(begin, size); })
             return Impl::applyPadded(begin, size);
