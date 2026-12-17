@@ -140,7 +140,7 @@ class SchemaCacheLookupKeys
 public:
     SchemaCacheLookupKeys(const std::optional<String> & format, const std::optional<FormatSettings> & format_settings_, const ContextPtr & context_);
 
-    size_t size() const { return formats.size(); }
+    [[nodiscard]] size_t size() const { return formats.size(); }
     const SchemaCache::Key & get(size_t i, const String & source);
 
 private:
