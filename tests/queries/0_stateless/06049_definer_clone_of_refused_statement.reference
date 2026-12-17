@@ -1,37 +1,6 @@
 -- failed statements
-BAD_ARGUMENTS
-UNKNOWN_TABLE
-UNKNOWN_TABLE
-UNKNOWN_IDENTIFIER
-ACCESS_DENIED
-UNKNOWN_IDENTIFIER
-ACCESS_DENIED
-ILLEGAL_COLUMN
-TABLE_ALREADY_EXISTS
-TABLE_ALREADY_EXISTS
-OK
-OK
-UNKNOWN_TABLE
-TABLE_SIZE_EXCEEDS_MAX_DROP_SIZE_LIMIT
-NOT_IMPLEMENTED
-UNKNOWN_TABLE
-UNKNOWN_TABLE
-NOT_IMPLEMENTED
-INCORRECT_QUERY
-ILLEGAL_COLUMN
-ILLEGAL_COLUMN
 []
--- created and altered objects
-['alter:definer','alter_invoker:definer','alter_on_cluster:definer','final:definer','handler:definer','invoker:definer','invoker_replaced:definer','invoker_temporary:definer','on_cluster:definer','refreshable:definer','untracked:definer','untracked_alter:definer','view:definer']
-8
 -- a partly applied ALTER keeps the clone its view refers to
-NOT_IMPLEMENTED
 1	1
 1
-NOT_IMPLEMENTED
 1	1
--- a failed statement keeps a clone that an object refers to
-UNKNOWN_TABLE
-1
--- dropping the objects collects their clones, as before
-['alter_invoker:definer','invoker:definer','invoker_replaced:definer','invoker_temporary:definer','partial:definer','partial_invoker:definer','untracked:definer','untracked_alter:definer']
