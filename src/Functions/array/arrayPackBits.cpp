@@ -71,11 +71,11 @@ struct ArrayPackBitsImpl
                 expression_return->getName());
 
         if constexpr (std::is_same_v<ResultType, ColumnUInt64>)
-            return std::make_shared<DataTypeUInt64>();
+            return make_intrusive<DataTypeUInt64>();
         else if constexpr (std::is_same_v<ResultType, ColumnString>)
-            return std::make_shared<DataTypeString>();
+            return make_intrusive<DataTypeString>();
         else
-            return std::make_shared<DataTypeFixedString>(fixed_string_size);
+            return make_intrusive<DataTypeFixedString>(fixed_string_size);
     }
 
     static void checkArguments(const String & name, const ColumnWithTypeAndName * fixed_arguments)

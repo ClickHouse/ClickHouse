@@ -437,8 +437,8 @@ std::map<String, UInt64> DatabaseMySQL::fetchTablesWithModificationTime(ContextP
 {
     Block tables_status_sample_block
     {
-        { std::make_shared<DataTypeString>(),   "table_name" },
-        { std::make_shared<DataTypeDateTime>(), "modification_time" },
+        { make_intrusive<DataTypeString>(),   "table_name" },
+        { make_intrusive<DataTypeDateTime>(), "modification_time" },
     };
 
     WriteBufferFromOwnString query;
@@ -815,6 +815,7 @@ void registerDatabaseMySQL(DatabaseFactory & factory)
         if (auto named_collection = tryGetNamedCollectionWithOverrides(
                 arguments,
                 args.context,
+                mysqlPostgreSQLSecretArguments(3),
                 /*throw_unknown_collection=*/ true,
                 /*complex_args=*/ nullptr,
                 /*dependent_table_id=*/ nullptr,
