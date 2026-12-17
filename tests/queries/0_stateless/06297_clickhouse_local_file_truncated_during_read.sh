@@ -16,7 +16,7 @@ $CLICKHOUSE_LOCAL --max_threads=1 --max_block_size=1000 --input_format_parallel_
     -q "SELECT * FROM file('$DATA_FILE', TSV, 'n UInt64, s String') FORMAT TSV" > "$FIFO" 2>/dev/null &
 PID=$!
 exec 3<"$FIFO"
-head -c 1000000 <&3 > /dev/null
+head -c 1000000 <&3 | wc -c
 truncate -s 4096 "$DATA_FILE"
 cat <&3 > /dev/null
 exec 3<&-
