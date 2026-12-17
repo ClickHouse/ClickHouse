@@ -1,8 +1,8 @@
 #pragma once
 
-#include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
-#include <Storages/MergeTree/Streaming/PartitionsClassification.h>
-#include <Storages/MergeTree/Streaming/ReadState.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/ReadRoundContext.h>
+#include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadRound/ReadState.h>
 
 #include <QueryPipeline/Pipe.h>
 #include <QueryPipeline/QueryPlanResourceHolder.h>

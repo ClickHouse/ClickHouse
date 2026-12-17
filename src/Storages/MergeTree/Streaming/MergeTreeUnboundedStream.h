@@ -1,9 +1,9 @@
 #pragma once
 
 #include <Storages/MergeTree/Streaming/Subscription/MergeTreeBoundsSubscription.h>
-#include <Storages/MergeTree/Streaming/PartitionsClassification.h>
-#include <Storages/MergeTree/Streaming/ReadManager.h>
-#include <Storages/MergeTree/Streaming/ReadState.h>
+#include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadRound/ReadManager.h>
+#include <Storages/MergeTree/Streaming/ReadRound/ReadState.h>
 #include <Storages/SelectQueryInfo.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 

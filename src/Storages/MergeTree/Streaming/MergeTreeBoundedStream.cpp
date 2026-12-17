@@ -1,9 +1,9 @@
 #include <Storages/MergeTree/Streaming/MergeTreeBoundedStream.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
-#include <Storages/MergeTree/Streaming/PartitionsClassification.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/AlignStreams.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/ReadRoundContext.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/StampPartitionCursors.h>
+#include <Storages/MergeTree/Streaming/ReadRound/PartitionsClassification.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/ReadRoundContext.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/StampPartitionCursors.h>
 
 #include <Storages/MergeTree/MergeTreeData.h>
 

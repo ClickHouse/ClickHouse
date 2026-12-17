@@ -1,5 +1,5 @@
-#include <Storages/MergeTree/Streaming/ReadingPlan/AlignStreams.h>
-#include <Storages/MergeTree/Streaming/ReadingPlan/StampPartitionCursors.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/AlignStreams.h>
+#include <Storages/MergeTree/Streaming/ReadRound/Plan/StampPartitionCursors.h>
 #include <Storages/MergeTree/Streaming/Cursors/CursorUtils.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
 
