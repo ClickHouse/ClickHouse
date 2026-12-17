@@ -129,8 +129,9 @@ bool isURLInsideBase(const String & url, const String & base, const ContextPtr &
     if (!base_location)
         return false;
 
-    /// The delegates read a pattern differently: `file` expands its `{a,b}` groups into paths, an object storage key is
-    /// literal, and only the `url` table function generates alternatives separated by `,` and `|`.
+    /// The delegates read a pattern differently: `file` expands its `{a,b}` groups into paths, an HTTP server and HDFS
+    /// resolve `..` in a path, an S3 or Azure key is literal, and only the `url` table function generates alternatives
+    /// separated by `,` and `|`.
     const auto target = classifyURLScheme(base);
     const size_t last_slash = base_location->path.rfind('/');
     const String base_directory = last_slash == String::npos ? String{} : base_location->path.substr(0, last_slash + 1);
@@ -146,7 +147,7 @@ bool isURLInsideBase(const String & url, const String & base, const ContextPtr &
                 || isPathPatternInsideDirectory(
                     getLocalPathOfFileURL(alternative, context), getLocalPathOfFileURL("file://" + base_directory, context));
 
-        if (target != URLSchemeTarget::URL)
+        if (target == URLSchemeTarget::S3 || target == URLSchemeTarget::Azure)
             return location->path.starts_with(base_directory);
         return base_location->path.empty() || isPathPatternInsideDirectory(decodeURLPath(location->path), decodeURLPath(base_directory));
     };
@@ -157,11 +158,20 @@ bool isURLInsideBase(const String & url, const String & base, const ContextPtr &
     const size_t max_addresses = context->getSettingsRef()[Setting::glob_expansion_max_elements];
     const auto caller = globCaller("Database engine 'URL'");
     RemoteDescriptionGenerator shards(url, 0, url.size(), ',', max_addresses, caller, '|');
+    /// The limit covers the replicas of all shards together, as it does for the `url` reader.
+    size_t remaining = max_addresses;
     String shard;
     while (shards.next(shard))
+    {
+        const auto count = countReplicasOfShard(shard, url, remaining, caller);
+        if (!count)
+            throwTooManyAddressesForDescription(url, ',', '|', caller, max_addresses);
+        remaining -= *count;
+
         for (const auto & replica : parseReplicasOfShard(shard, url, max_addresses, caller))
             if (!is_inside(replica))
                 return false;
+    }
     return true;
 }
 

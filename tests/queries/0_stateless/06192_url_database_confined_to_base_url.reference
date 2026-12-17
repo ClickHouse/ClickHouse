@@ -12,6 +12,10 @@ nested
 1
 0
 0
+-- HDFS paths under an hdfs:// base, where HDFS resolves .., checked without a request
+1
+1
+0
 -- another authority or scheme
 (UNKNOWN_TABLE)
 (UNKNOWN_TABLE)
