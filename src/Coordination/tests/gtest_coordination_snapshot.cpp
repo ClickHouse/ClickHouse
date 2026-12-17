@@ -2464,6 +2464,56 @@ TEST_P(CoordinationTest, PendingInstallCoveredByLocalCommitsIsReleased)
     EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 14);
 }
 
+/// Keeper opts in to `keeps_received_snapshot_apart`: the objects of an unfinished transfer do not
+/// change the state that commits change, and the next local snapshot removes the transfer's files.
+TEST_P(CoordinationTest, ReceivedObjectsKeptApartUntilApply)
+{
+    ChangelogDirTest snapshots("./snapshots");
+
+    auto ctx = makeContextForSnapshotApply(GetParam(), "./snapshots");
+    DB::SnapshotsQueue snapshots_queue{1};
+    auto state_machine = std::make_shared<DB::KeeperStateMachine>(nullptr, snapshots_queue, ctx, nullptr);
+    state_machine->init();
+
+    const auto commit_create = [&](uint64_t idx)
+    {
+        auto entry = makeCreateEntry(*state_machine, fmt::format("/n{}", idx), "v");
+        state_machine->pre_commit(idx, entry->get_buf());
+        state_machine->commit(idx, entry->get_buf());
+    };
+
+    for (uint64_t idx = 1; idx <= 2; ++idx)
+        commit_create(idx);
+
+    ASSERT_TRUE(state_machine->keeps_received_snapshot_apart());
+
+    auto storage = DB::KeeperStorage::create(500, "", ctx);
+    addNode(*storage, "/from_snap10", "x");
+    auto buf = makeInstallBuffer(*storage, 10, ctx);
+    ASSERT_GT(buf->size(), 1);
+    nuraft::snapshot s10(10, 0, std::make_shared<nuraft::cluster_config>());
+    uint64_t obj_id = 0;
+    state_machine->save_logical_snp_obj(
+        s10, obj_id, *sliceBuffer(buf, 0, buf->size() / 2), /*is_first_obj=*/true, /*is_last_obj=*/false);
+    EXPECT_EQ(obj_id, 1);
+    EXPECT_FALSE(snapshotFilesForIdx("./snapshots", 10, /*include_tmp_markers=*/true).empty());
+
+    for (uint64_t idx = 3; idx <= 5; ++idx)
+        commit_create(idx);
+
+    EXPECT_TRUE(committedNodeExists(state_machine->getStorageUnsafe(), "/n5"));
+    EXPECT_FALSE(committedNodeExists(state_machine->getStorageUnsafe(), "/from_snap10"));
+    EXPECT_EQ(state_machine->last_commit_index(), 5);
+    EXPECT_EQ(state_machine->last_snapshot(), nullptr);
+
+    nuraft::snapshot s5(5, 0, std::make_shared<nuraft::cluster_config>());
+    auto info = executeCreateSnapshotTask(*state_machine, snapshots_queue, s5);
+    ASSERT_NE(info, nullptr);
+    EXPECT_TRUE(snapshotFilesForIdx("./snapshots", 10, /*include_tmp_markers=*/true).empty());
+    ASSERT_NE(state_machine->last_snapshot(), nullptr);
+    EXPECT_EQ(state_machine->last_snapshot()->get_last_log_idx(), 5);
+}
+
 /// A queued same-index create that drains after a state-equivalent install at the same index was
 /// saved (but not applied) writes a fresh unique file, then publish adopts the registered install
 /// entry and retires+unlinks the loser. The armed disk (failing any write whose path matches the
