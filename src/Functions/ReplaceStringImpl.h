@@ -37,6 +37,25 @@ struct ReplaceStringImpl
         size_t input_rows_count,
         const std::function<void()> & check_cancellation = {})
     {
+        if (replacement.size() == 1)
+            vectorConstantConstantImpl<true>(
+                haystack_data, haystack_offsets, needle, replacement, res_data, res_offsets, input_rows_count, check_cancellation);
+        else
+            vectorConstantConstantImpl<false>(
+                haystack_data, haystack_offsets, needle, replacement, res_data, res_offsets, input_rows_count, check_cancellation);
+    }
+
+    template <bool single_byte_replacement>
+    static void vectorConstantConstantImpl(
+        ColumnString::CharsView haystack_data,
+        ColumnString::OffsetsView haystack_offsets,
+        const String & needle,
+        const String & replacement,
+        ColumnString::Chars & res_data,
+        ColumnString::Offsets & res_offsets,
+        size_t input_rows_count,
+        const std::function<void()> & check_cancellation)
+    {
         CancellationBudget budget(check_cancellation);
 
         if (needle.empty())
@@ -95,6 +114,10 @@ struct ReplaceStringImpl
         /// The current index in the column of strings.
         size_t i = 0;
 
+        const size_t replacement_size = single_byte_replacement ? 1 : replacement.size();
+        const char * const replacement_data = replacement.data();
+        const UInt8 replacement_byte = single_byte_replacement ? static_cast<UInt8>(replacement_data[0]) : 0;
+
         Volnitsky searcher(needle.data(), needle.size(), end - pos);
 
         /// We will search for the next occurrence in all rows at once.
@@ -127,14 +150,14 @@ struct ReplaceStringImpl
             /// We check that the entry does not go through the boundaries of strings.
             if (match + needle.size() <= begin + haystack_offsets[i])
             {
-                res_data.resize(res_data.size() + replacement.size());
-                if (replacement.size() == 1)
-                    res_data[res_offset] = static_cast<UInt8>(replacement[0]);
+                res_data.resize(res_data.size() + replacement_size);
+                if constexpr (single_byte_replacement)
+                    res_data[res_offset] = replacement_byte;
                 else
-                    memcpy(&res_data[res_offset], replacement.data(), replacement.size());
-                res_offset += replacement.size();
+                    memcpy(&res_data[res_offset], replacement_data, replacement_size);
+                res_offset += replacement_size;
                 /// The output is work too: a large replacement writes far more than it reads.
-                budget.charge(replacement.size());
+                budget.charge(replacement_size);
                 pos = match + needle.size();
                 if constexpr (replace == ReplaceStringTraits::Replace::First)
                     can_finish_current_string = true;
