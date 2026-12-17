@@ -5661,7 +5661,7 @@ Use buffering before merging while reading in order of primary key. It increases
     DECLARE(UInt64, read_in_order_max_bytes_to_prefetch, 128_MiB, R"(
 Maximal total size in bytes of the blocks buffered ahead when reading a single part in order of the primary key with a filter, where the part is split into several streams that are concatenated in order instead of merged. The streams that come later in the order read ahead into memory while the earlier ones are consumed, and this budget is given to the nearest streams first. A larger value allows more streams to be read in parallel. The stream that is currently consumed may buffer a couple of blocks beyond this limit. With 0, the streams are not concatenated: they are merged, as in the versions before 26.12.
 
-With `read_in_order_use_sliced_pool`, the setting also bounds the slices of a part on a remote disk: the slices of all reading threads together are estimated to stay within this size. A smaller value means smaller slices and more requests to the storage. With 0, such a part is read in the same small slices as a part on a local disk.
+With `read_in_order_use_sliced_pool`, the setting also bounds the slices of a part on a remote disk: the slices of all reading threads together are estimated to stay within this size. A smaller value means smaller slices and more requests to the storage. The slices are never smaller than the slices of a part on a local disk, and with 0 they have that size.
 )", 0, \
         {"26.12", 0, 134217728, "New setting to limit the memory for reading ahead the streams concatenated in order when reading a single part in order of the primary key."}) \
     DECLARE(UInt64, aggregation_in_order_max_block_bytes, 50000000, R"(

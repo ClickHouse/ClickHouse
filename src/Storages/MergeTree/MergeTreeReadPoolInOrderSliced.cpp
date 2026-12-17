@@ -212,7 +212,8 @@ VectorWithMemoryTracking<size_t> MergeTreeReadPoolInOrderSliced::calculateMaxSli
 
         /// On a remote disk every slice is a request per column, so the slices grow to the task size the
         /// other pools use there (`merge_tree_min_bytes_per_task_for_remote_reading`). The router keeps up
-        /// to a slice per source in memory, so a slice also stays within the source's share of the budget.
+        /// to a slice per source in memory, so the growth stays within the source's share of the budget.
+        /// The budget does not shrink a slice below the local size: that would only add requests.
         const size_t bytes_per_mark = uncompressedBytesPerMark(*parts_ranges[lane].data_part, column_names);
         if (bytes_per_mark == 0)
             continue;
