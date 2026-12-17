@@ -15288,6 +15288,21 @@ std::shared_ptr<const MergeTreeData> MergeTreeData::tryGetSourceTableWithDiffere
     return source_data;
 }
 
+static bool hasSimpleAggregateFunction(const DataTypePtr & type)
+{
+    if (dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(type->getCustomName()))
+        return true;
+
+    const auto * tuple = Nested::tryGetFlattenableTuple(type);
+    if (!tuple)
+        return false;
+
+    for (const auto & element : tuple->getElements())
+        if (hasSimpleAggregateFunction(element))
+            return true;
+    return false;
+}
+
 /// The types are `equals`, so the elements of tuples match by position.
 static bool haveSameSimpleAggregateFunctions(const DataTypePtr & lhs, const DataTypePtr & rhs)
 {
@@ -15295,6 +15310,10 @@ static bool haveSameSimpleAggregateFunctions(const DataTypePtr & lhs, const Data
     const auto * rhs_simple = dynamic_cast<const DataTypeCustomSimpleAggregateFunction *>(rhs->getCustomName());
     if (lhs_simple && rhs_simple)
         return lhs_simple->getFunctionName() == rhs_simple->getFunctionName() && lhs_simple->getParameters() == rhs_simple->getParameters();
+
+    /// A plain type on the other side is allowed, a tuple with aggregated elements is not.
+    if (lhs_simple || rhs_simple)
+        return !hasSimpleAggregateFunction(lhs_simple ? rhs : lhs);
 
     const auto * lhs_tuple = Nested::tryGetFlattenableTuple(lhs);
     const auto * rhs_tuple = Nested::tryGetFlattenableTuple(rhs);
