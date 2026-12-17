@@ -58,5 +58,13 @@ right
 subcolumn of the alias
 10	[1,2]	2	UInt64
 20	[3]	1	UInt64
+aliases of aliases
+1
+key	key
+key	value
+above the array join
+[1,2]	[1,2]
+1	1
+2	2
 consecutive array joins
 1

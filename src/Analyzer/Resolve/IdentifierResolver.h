@@ -227,7 +227,7 @@ public:
 
     /// Compatibility with the old analyzer: an `ALIAS` column of a table that is named by the alias of an array-joined
     /// column of that table. It is used only for an identifier that is not resolved in any other way.
-    static IdentifierResolveResult tryResolveAliasColumnByArrayJoinAlias(
+    IdentifierResolveResult tryResolveAliasColumnByArrayJoinAlias(
         const IdentifierLookup & identifier_lookup,
         IdentifierResolveScope & scope);
 

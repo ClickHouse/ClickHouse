@@ -2126,7 +2126,7 @@ IdentifierResolveResult QueryAnalyzer::tryResolveIdentifier(const IdentifierLook
       * keeps its meaning, so the queries that were analyzed without it are analyzed in the same way.
       */
     if (!resolve_result.resolved_identifier && !resolve_result.ambiguous_in_join_tree && identifier_resolve_context.allow_to_check_join_tree)
-        resolve_result = IdentifierResolver::tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, scope);
+        resolve_result = identifier_resolver.tryResolveAliasColumnByArrayJoinAlias(identifier_lookup, scope);
 
     it->second.count--;
     if (it->second.count == 0)

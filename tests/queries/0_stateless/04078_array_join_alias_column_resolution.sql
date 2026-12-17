@@ -204,6 +204,78 @@ SELECT aa.v.y FROM t_array_join_alias_nested ARRAY JOIN a AS aa; -- { serverErro
 
 DROP TABLE t_array_join_alias_nested;
 
+-- An ALIAS of another ALIAS column is selected if no ALIAS column on the way converts the values.
+SELECT 'aliases of aliases';
+
+DROP TABLE IF EXISTS t_array_join_alias_chain;
+
+CREATE TABLE t_array_join_alias_chain
+(
+    a Map(String, UInt64),
+    `a.small` Array(UInt8) ALIAS mapValues(a),
+    `a.v` Array(UInt64) ALIAS a.small
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_chain VALUES (map('x', 257));
+
+SELECT v FROM t_array_join_alias_chain ARRAY JOIN a.v AS v;
+SELECT aa.v FROM t_array_join_alias_chain ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+SELECT aa.small FROM t_array_join_alias_chain ARRAY JOIN a AS aa; -- { serverError UNKNOWN_IDENTIFIER }
+
+DROP TABLE t_array_join_alias_chain;
+
+-- The array-joined column is an ALIAS column: the columns with its name are selected, not the columns
+-- with the name of the column that it stands for.
+DROP TABLE IF EXISTS t_array_join_alias_source;
+
+CREATE TABLE t_array_join_alias_source
+(
+    a Map(String, String),
+    b Map(String, String) ALIAS a,
+    `a.k` Array(String) ALIAS mapValues(a),
+    `b.k` Array(String) ALIAS mapKeys(b)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_source VALUES (map('key', 'value'));
+
+SELECT bb.keys, bb.k FROM t_array_join_alias_source ARRAY JOIN b AS bb;
+SELECT aa.keys, aa.k FROM t_array_join_alias_source ARRAY JOIN a AS aa;
+
+DROP TABLE t_array_join_alias_source;
+
+-- What the JOIN TREE does with an ordinary identifier above the ARRAY JOIN is done with this identifier as well.
+SELECT 'above the array join';
+
+DROP TABLE IF EXISTS t_array_join_alias_stages;
+
+CREATE TABLE t_array_join_alias_stages
+(
+    a Array(Map(String, UInt64)),
+    `a.v` Array(Array(UInt64)) ALIAS getSubcolumn(a, 'values')
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_stages VALUES ([map('x', 1, 'y', 2)]);
+
+SELECT aa.values, aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ORDER BY ALL;
+SELECT aa.values, aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa ORDER BY aa.values;
+
+DROP TABLE t_array_join_alias_stages;
+
+DROP TABLE IF EXISTS t_array_join_alias_using;
+
+CREATE TABLE t_array_join_alias_using
+(
+    a Map(String, UInt64),
+    `a.v` Array(UInt64) ALIAS mapValues(a)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_using VALUES (map('left', 1));
+
+SELECT aa.v FROM t_array_join_alias_using ARRAY JOIN a AS aa
+RIGHT JOIN (SELECT ('right', 2)::Tuple(keys String, values UInt64) AS aa) AS r USING (aa); -- { serverError AMBIGUOUS_IDENTIFIER }
+
+DROP TABLE t_array_join_alias_using;
+
 -- The identifier is looked up once at every ARRAY JOIN: with two lookups, 30 of them take 2^30 lookups.
 SELECT 'consecutive array joins';
 SELECT a.x
