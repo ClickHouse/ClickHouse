@@ -4,6 +4,7 @@
 #include <Access/GSSAcceptor.h>
 #include <Access/HTTPAuthClient.h>
 #include <Access/LDAPClient.h>
+#include <Access/TokenAuthCache.h>
 #include <Interpreters/ClientInfo.h>
 #include <base/defines.h>
 #include <base/extended_types.h>
@@ -13,9 +14,11 @@
 
 #include <chrono>
 #include <map>
+#include <memory>
 #include <mutex>
 #include <optional>
 #include <unordered_map>
+#include <vector>
 
 
 namespace Poco
@@ -32,6 +35,7 @@ namespace DB
 {
 
 class SettingsChanges;
+class ITokenProcessor;
 
 class ExternalAuthenticators
 {
@@ -44,6 +48,7 @@ public:
         const LDAPClient::RoleSearchParamsList * role_search_params = nullptr, LDAPClient::SearchResultsList * role_search_results = nullptr) const;
     bool checkKerberosCredentials(const String & realm, const GSSAcceptorContext & credentials) const;
     bool checkHTTPBasicCredentials(const String & server, const BasicCredentials & credentials, const ClientInfo & client_info, SettingsChanges & settings) const;
+    bool checkTokenCredentials(const TokenCredentials & credentials) const;
 
     GSSAcceptorContext::Params getKerberosParams() const;
 
@@ -66,6 +71,10 @@ private:
     mutable LDAPCaches ldap_caches TSA_GUARDED_BY(mutex) ;
     std::optional<GSSAcceptorContext::Params> kerberos_params TSA_GUARDED_BY(mutex) ;
     std::unordered_map<String, HTTPAuthClientParams> http_auth_servers TSA_GUARDED_BY(mutex) ;
+
+    /// Token processors, kept in config-declaration order
+    std::vector<std::shared_ptr<ITokenProcessor>> token_processors TSA_GUARDED_BY(mutex) ;
+    mutable TokenAuthCache token_auth_cache;
 
     void resetImpl() TSA_REQUIRES(mutex);
 };

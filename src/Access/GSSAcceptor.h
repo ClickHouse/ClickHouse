@@ -11,6 +11,12 @@
 #   include <gssapi/gssapi.h>
 #   include <gssapi/gssapi_ext.h>
 #   include <gssapi/gssapi_krb5.h>
+/// krb5.h (pulled in transitively) defines `TRUE`/`FALSE` as C macros, which collide with
+/// enumerators of the same name (e.g. `RPNEvaluationIndexUsefulnessState` in MergeTreeIndices.h)
+/// in any translation unit that includes both. The GSSAPI code here uses the `GSS_C_*` symbols,
+/// not these macros, so drop them to avoid leaking them to every includer.
+#   undef TRUE
+#   undef FALSE
 #   define MAYBE_NORETURN
 #else
 #   define MAYBE_NORETURN [[noreturn]]
