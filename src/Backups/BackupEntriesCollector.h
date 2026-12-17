@@ -74,6 +74,10 @@ public:
     /// 1) we need to join (in a backup) the data of replicated tables gathered on different hosts.
     void addPostTask(std::function<void()> task);
 
+    /// Counts the backup entries that a table keeps until its post task adds them, so that the memory limit is checked
+    /// while the tables are collected, as for the entries added right away.
+    void countBackupEntriesHeldByPostTask(size_t num_entries);
+
 private:
     /// Returns true if the table's data is excluded via EXCEPT DATA FROM TABLE. Used internally
     /// while gathering metadata, to decide whether a table's data entries should be collected.
@@ -260,6 +264,7 @@ private:
 
     BackupEntries backup_entries;
     std::queue<std::function<void()>> post_tasks;
+    size_t num_backup_entries_held_by_post_tasks = 0;
 
     ThreadPool & threadpool;
     std::mutex mutex;

@@ -12931,6 +12931,12 @@ void StorageReplicatedMergeTree::backupData(
 
     auto parts_backup_entries = backupParts(data_parts, /* data_path_in_backup */ "", backup_settings, local_context);
 
+    /// The post task below keeps these entries until all tables are collected.
+    size_t num_backup_entries = 0;
+    for (const auto & part_backup_entries : parts_backup_entries)
+        num_backup_entries += part_backup_entries.backup_entries.size();
+    backup_entries_collector.countBackupEntriesHeldByPostTask(num_backup_entries);
+
     auto coordination = backup_entries_collector.getBackupCoordination();
 
     coordination->addReplicatedDataPath(zookeeper_info.full_path, data_path_in_backup);

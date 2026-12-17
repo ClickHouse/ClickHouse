@@ -1149,7 +1149,9 @@ void BackupEntriesCollector::addBackupEntries(const BackupEntries & backup_entri
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
+    size_t num_entries_before = backup_entries.size();
     insertAtEnd(backup_entries, backup_entries_);
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, backup_entries.size());
 }
 
 void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
@@ -1157,7 +1159,9 @@ void BackupEntriesCollector::addBackupEntries(BackupEntries && backup_entries_)
     std::lock_guard lock(mutex);
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of backup entries is not allowed");
+    size_t num_entries_before = backup_entries.size();
     insertAtEnd(backup_entries, std::move(backup_entries_));
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, backup_entries.size());
 }
 
 void BackupEntriesCollector::addPostTask(std::function<void()> task)
@@ -1166,6 +1170,14 @@ void BackupEntriesCollector::addPostTask(std::function<void()> task)
     if (current_stage == Stage::WRITING_BACKUP)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "Adding of post tasks is not allowed");
     post_tasks.push(std::move(task));
+}
+
+void BackupEntriesCollector::countBackupEntriesHeldByPostTask(size_t num_entries)
+{
+    std::lock_guard lock(mutex);
+    size_t num_entries_before = num_backup_entries_held_by_post_tasks;
+    num_backup_entries_held_by_post_tasks += num_entries;
+    BackupUtils::checkMemoryLimitPeriodically(num_entries_before, num_backup_entries_held_by_post_tasks);
 }
 
 /// Runs all the tasks added with addPostCollectingTask().

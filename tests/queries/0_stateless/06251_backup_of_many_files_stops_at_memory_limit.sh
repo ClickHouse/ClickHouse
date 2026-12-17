@@ -43,3 +43,22 @@ $CLICKHOUSE_CLIENT --max_memory_usage 1M -q "BACKUP TABLE s TO Null SETTINGS id 
 $CLICKHOUSE_CLIENT -q "SELECT status, error LIKE '%MEMORY_LIMIT_EXCEEDED%' FROM system.backups WHERE id = '$incremental_id'"
 
 $CLICKHOUSE_CLIENT -q "DROP TABLE t; DROP TABLE s"
+
+# A backup of a database of many small tables: each table has fewer than 1000 files, but all of them together do not fit
+# in the limit, and the backup fails while it collects them. 40 tables of 8 wide parts of 21 columns make about 16 thousand files.
+small_columns=$(seq 1 20 | sed 's/.*/c& UInt64/' | paste -sd, -)
+small_values=$(seq 1 20 | sed 's/.*/number/' | paste -sd, -)
+for i in $(seq 1 40); do
+    echo "CREATE TABLE small_$i (k UInt64, $small_columns) ENGINE = MergeTree ORDER BY k
+        SETTINGS min_bytes_for_wide_part = 0, min_rows_for_wide_part = 0, min_bytes_for_full_part_storage = 0,
+            max_bytes_to_merge_at_max_space_in_pool = 1;
+        INSERT INTO small_$i SELECT number, $small_values FROM numbers(8)
+        SETTINGS max_block_size = 1, min_insert_block_size_rows = 1, max_insert_block_size = 1;"
+done | $CLICKHOUSE_CLIENT
+
+$CLICKHOUSE_CLIENT -q "SELECT count(), max(c) < 1000 FROM (SELECT table, sum(files) AS c FROM system.parts WHERE database = currentDatabase() AND active GROUP BY table)"
+
+database_id="${CLICKHOUSE_TEST_UNIQUE_NAME}_database"
+$CLICKHOUSE_CLIENT --max_memory_usage 5M -q "BACKUP DATABASE ${CLICKHOUSE_DATABASE} TO Null SETTINGS id = '$database_id'" >/dev/null 2>&1
+
+$CLICKHOUSE_CLIENT -q "SELECT status, error LIKE '%MEMORY_LIMIT_EXCEEDED%', error LIKE '%While collecting data of%' FROM system.backups WHERE id = '$database_id'"
