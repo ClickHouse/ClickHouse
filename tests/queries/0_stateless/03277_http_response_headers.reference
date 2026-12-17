@@ -21,3 +21,30 @@ BAD_ARGUMENTS
 BAD_ARGUMENTS
 It does not let duplicate entries:
 BAD_ARGUMENTS
+An invalid header rejects the query before it runs:
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+[3]
+0
+0
+An error response carries no custom headers:
+0
+0
+An invalid SET does not change the session:
+BAD_ARGUMENTS
+1
+1
+0
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+4
+A SET repairs a session whose user has an invalid value:
+BAD_ARGUMENTS
+BAD_ARGUMENTS
+6
+A SET profile keeps valid headers and fails on an invalid URL value without taking effect:
+1
+BAD_ARGUMENTS
+1000

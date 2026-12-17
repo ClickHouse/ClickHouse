@@ -24,6 +24,9 @@ using PostingList = roaring::Roaring;
 /// Shared immutable array of UInt32 values of one posting-list block, e.g. row ids or weights.
 using PaddedPODArrayPtr = std::shared_ptr<const PaddedPODArray<UInt32>>;
 
+/// The same without padding, for arrays that are only read element by element, e.g. phrase-search results.
+using PODArrayPtr = std::shared_ptr<const PODArray<UInt32>>;
+
 /// Incrementally encodes the posting list of a single token during the text index build.
 /// Sorted row ids arrive in batches via `append`, are split into fixed-size segments and
 /// encoded right away; `finalize` writes the buffered encoded segments to the output.
