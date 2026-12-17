@@ -120,7 +120,8 @@ std::vector<GPU::DeviceColumnView> columnsAt(const GPUChunk & chunk, const std::
 }
 
 /// Adds the rows of the chunks it takes to the groups of the step, on stream `index` of it, as `AggregatingTransform` on the
-/// CPU. The last of the transforms of the step to be done finalizes the groups, and emits a chunk per part of them.
+/// CPU, and emits at once the groups a batch finishes, of a strategy whose batches do. The last of the transforms of the
+/// step to be done finalizes the groups, and emits a chunk per part of them.
 class GPUAggregatingTransform : public IAccumulatingTransform
 {
 public:
@@ -153,6 +154,9 @@ protected:
         ProfileEvents::increment(ProfileEvents::GPUAggregationRows, device_batch->rows());
         ProfileEvents::increment(ProfileEvents::GPUAggregationBatches);
         ProfileEvents::increment(ProfileEvents::GPUAggregationMicroseconds, watch.elapsedMicroseconds());
+
+        if (std::shared_ptr<const GPU::IFinishedGroups> finished{data->group_by->takeFinishedGroups(lane)})
+            setReadyChunk(finishedGroupsChunk(std::move(finished)));
     }
 
     Chunk generate() override
@@ -160,7 +164,6 @@ protected:
         if (!done)
         {
             done = true;
-            data->group_by->finishLane(lane);
             previous.reset();
             is_last = data->num_finished.fetch_add(1) + 1 == data->streams.size();
             if (is_last)
@@ -180,6 +183,18 @@ protected:
     }
 
 private:
+    /// On the stream of the lane, which the groups are made on.
+    Chunk finishedGroupsChunk(std::shared_ptr<const GPU::IFinishedGroups> finished)
+    {
+        data->num_groups.fetch_add(finished->rows());
+        auto groups = std::make_shared<GPUChunk>(stream, finished->rows());
+        for (size_t i = 0; i < layout.key_positions.size(); ++i)
+            groups->addColumn(finished->key(i), finished);
+        for (size_t i = 0; i < layout.aggregates.size(); ++i)
+            groups->addColumn(finished->value(i), finished);
+        return toChunk(std::move(groups));
+    }
+
     const Layout layout;
     const GPUManyAggregatedDataPtr data;
     const size_t lane;
@@ -248,6 +263,9 @@ public:
 protected:
     void transform(Chunk & chunk) override
     {
+        /// The groups a batch finished, which are final already.
+        if (!chunk.getChunkInfos().has<GPUPartInfo>())
+            return;
         const auto info = infoOrThrow<GPUPartInfo>(chunk, getName());
         chunk.clear();
         GPUManyAggregatedData & data = *info->data;
@@ -294,13 +312,15 @@ GPUAggregatingStep::GPUAggregatingStep(
     Names keys_,
     std::vector<Aggregate> aggregates_,
     std::optional<Columns> result_over_no_rows_,
-    GPUGroupsStatistics statistics_)
+    GPUGroupsStatistics statistics_,
+    GPU::GroupByMethod method_)
     : ITransformingStep(
           std::move(input_header_), std::move(output_header_), gpuStepTraits(/*per_stream=*/false, /*preserves_number_of_rows=*/false))
     , keys(std::move(keys_))
     , aggregates(std::move(aggregates_))
     , result_over_no_rows(std::move(result_over_no_rows_))
     , statistics(std::move(statistics_))
+    , method(method_)
 {
     const Block & input = *input_headers.front();
     if (aggregates.empty())
@@ -343,7 +363,18 @@ GPUAggregatingStep::GPUAggregatingStep(
             aggregates.size(),
             result_over_no_rows->size());
 
-    layout.key_positions = positionsIn(input, keys, getName());
+    layout = layoutOf(input, *output_header, keys, aggregates);
+    if (!GPU::canGroupBy(method, layout.key_types, layout.value_types, layout.aggregates))
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR, "A GROUP BY on the GPU of {} keys {}, which does not group them", keys.size(), GPU::toString(method));
+}
+
+GPUAggregatingStep::Layout
+GPUAggregatingStep::layoutOf(const Block & input, const Block & output, const Names & keys, const std::vector<Aggregate> & aggregates)
+{
+    static constexpr std::string_view step = "GPUAggregating";
+    Layout layout;
+    layout.key_positions = positionsIn(input, keys, step);
     DataTypes key_types;
     for (const size_t position : layout.key_positions)
         key_types.push_back(input.getByPosition(position).type);
@@ -359,7 +390,7 @@ GPUAggregatingStep::GPUAggregatingStep(
             const auto [value, inserted] = value_by_name.emplace(*aggregate.argument, static_cast<uint32_t>(layout.value_positions.size()));
             if (inserted)
             {
-                const size_t position = positionsIn(input, {*aggregate.argument}, getName()).front();
+                const size_t position = positionsIn(input, {*aggregate.argument}, step).front();
                 layout.value_positions.push_back(position);
                 layout.value_types.push_back(GPU::uploadTypeOrThrow(*input.getByPosition(position).type));
             }
@@ -368,9 +399,10 @@ GPUAggregatingStep::GPUAggregatingStep(
         layout.aggregates.push_back({
             .aggregation = aggregate.aggregation,
             .column = column,
-            .result_type = GPU::columnTypeOrThrow(*output_header->getByPosition(keys.size() + i).type),
+            .result_type = GPU::columnTypeOrThrow(*output.getByPosition(keys.size() + i).type),
         });
     }
+    return layout;
 }
 
 void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, const BuildQueryPipelineSettings &)
@@ -384,6 +416,7 @@ void GPUAggregatingStep::transformPipeline(QueryPipelineBuilder & pipeline, cons
         .num_lanes = num_streams,
         .num_part_streams = num_part_streams,
         .expected_groups = statistics.expectedGroups(),
+        .method = method,
         .stream = cuda::stream_ref{data->own_stream->get()},
     };
     data->group_by = GPU::makeGroupByStrategy(layout.key_types, layout.value_types, layout.aggregates, options);
@@ -408,6 +441,7 @@ void GPUAggregatingStep::describeActions(FormatSettings & format_settings) const
             format_settings.out << (i == 0 ? "" : ", ") << keys[i];
         format_settings.out << "\n";
     }
+    format_settings.out << format_settings.detail_prefix << "Method: " << GPU::toString(method) << "\n";
     format_settings.out << format_settings.detail_prefix << "Aggregates: ";
     for (size_t i = 0; i < aggregates.size(); ++i)
         format_settings.out << (i == 0 ? "" : ", ") << aggregates[i].description;
@@ -423,6 +457,7 @@ void GPUAggregatingStep::describeActions(JSONBuilder::JSONMap & map) const
             keys_array->add(key);
         map.add("Keys", std::move(keys_array));
     }
+    map.add("Method", GPU::toString(method));
     auto aggregates_array = std::make_unique<JSONBuilder::JSONArray>();
     for (const auto & aggregate : aggregates)
         aggregates_array->add(aggregate.description);

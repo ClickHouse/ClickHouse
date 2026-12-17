@@ -38,7 +38,7 @@ constexpr UInt64 version_without_sides = DBMS_MIN_QUERY_PLAN_SERIALIZATION_VERSI
 
 SharedHeader makeHeader(const String & name)
 {
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     return std::make_shared<const Block>(Block{ColumnWithTypeAndName(type->createColumn(), type, name)});
 }
 
@@ -47,7 +47,7 @@ std::unique_ptr<JoinStepLogical> makeStep(const String & left_name, const String
 {
     auto left_header = makeHeader(left_name);
     auto right_header = makeHeader(right_name);
-    auto type = std::make_shared<DataTypeUInt64>();
+    auto type = make_intrusive<DataTypeUInt64>();
     ActionsDAG dag;
     dag.addInput(right_name, type);
     dag.getOutputs().push_back(&dag.addInput(left_name, type));
@@ -70,9 +70,8 @@ protected:
     {
         WriteBufferFromOwnString out;
         SerializedSetsRegistry sets;
-        IQueryPlanStep::Serialization ctx{out, sets};
-        ctx.version = plan_version;
-        ctx.step_version = registry.versionToWrite("Join", plan_version);
+        IQueryPlanStep::Serialization ctx(
+            out, sets, QueryPlanSerializationVersion(plan_version), registry.versionToWrite("Join", plan_version));
         step.serialize(ctx);
         return out.str();
     }
@@ -83,9 +82,9 @@ protected:
         ReadBufferFromString in(bytes);
         QueryPlanSerializationSettings settings;
         DeserializedSetsRegistry sets;
-        IQueryPlanStep::Deserialization ctx{
-            in, sets, {}, getContext().context, input_headers, original.getOutputHeader(), settings,
-            /*max_type_complexity=*/ 0, plan_version, registry.versionToWrite("Join", plan_version), /*skipping=*/ false};
+        IQueryPlanStep::Deserialization ctx(
+            in, sets, getContext().context, input_headers, original.getOutputHeader(), settings,
+            QueryPlanSerializationVersion(plan_version), registry.versionToWrite("Join", plan_version));
         auto step = registry.createStep("Join", ctx);
         EXPECT_TRUE(in.eof());
         return std::unique_ptr<JoinStepLogical>(static_cast<JoinStepLogical *>(step.release()));

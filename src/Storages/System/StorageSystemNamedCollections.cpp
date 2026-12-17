@@ -25,10 +25,10 @@ ColumnsDescription StorageSystemNamedCollections::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"name", std::make_shared<DataTypeString>(), "Name of the collection."},
-        {"collection", std::make_shared<DataTypeMap>(std::make_shared<DataTypeString>(), std::make_shared<DataTypeString>()), "Collection internals."},
-        {"source", std::make_shared<DataTypeString>(), "Named collection source."},
-        {"create_query", std::make_shared<DataTypeString>(), "Named collection create query."},
+        {"name", make_intrusive<DataTypeString>(), "Name of the collection."},
+        {"collection", make_intrusive<DataTypeMap>(make_intrusive<DataTypeString>(), make_intrusive<DataTypeString>()), "Collection internals."},
+        {"source", make_intrusive<DataTypeString>(), "Named collection source."},
+        {"create_query", make_intrusive<DataTypeString>(), "Named collection create query."},
     };
 }
 
