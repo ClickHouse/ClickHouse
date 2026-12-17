@@ -92,6 +92,26 @@ std::vector<ReadFromMergeTree *> collectReadSteps(const QueryPlan::Node * root)
     return steps;
 }
 
+/// the projection half of a read that the optimizer split, as only some parts have the projection it chose
+ReadFromMergeTree * findProjectionHalfOfSplitRead(const std::vector<ReadFromMergeTree *> & read_steps, size_t reads_before_optimization)
+{
+    /// a union or a self-join has two reads before optimization too
+    if (read_steps.size() != 2 || reads_before_optimization != 1)
+        return nullptr;
+
+    /// the optimizer adds the plan of a materialized CTE under `MaterializingCTEsStep`, and that plan can read another table
+    if (read_steps[0]->getMergeTreeData().getStorageID() != read_steps[1]->getMergeTreeData().getStorageID())
+        return nullptr;
+
+    auto reads_projection = [](const ReadFromMergeTree * step)
+    {
+        const auto analysis = step->getAnalyzedResult();
+        return analysis && analysis->readFromProjection();
+    };
+    const bool first = reads_projection(read_steps[0]);
+    return first == reads_projection(read_steps[1]) ? nullptr : read_steps[first ? 0 : 1];
+}
+
 /// optimizes `plan` with the `IN` sets that earlier plans of the statement built, then keeps the sets that it builds
 void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const BuiltSetsByHashPtr & built_sets)
 {
@@ -161,6 +181,18 @@ void appendNoCandidatesRow(WhatIfResult & result)
     result.candidates.push_back(std::move(none));
 }
 
+/// the row of a hypothetical projection that the statement does not estimate
+WhatIfCandidateResult notApplicableProjection(const HypotheticalObjectStore::ProjectionEntry & hypothetical, const String & reason)
+{
+    WhatIfCandidateResult result;
+    result.kind = WhatIfCandidateResult::Projection;
+    result.name = hypothetical.projection.name;
+    result.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
+    result.status = WhatIfCandidateResult::NotApplicable;
+    result.not_applicable_reason = reason;
+    return result;
+}
+
 /// nothing was scanned, so every candidate gets the same reason
 WhatIfResult buildResultWithoutScan(
     const MergeTreeData & data, const HypotheticalObjectStore & store, const String & reason, const ContextPtr & context)
@@ -180,11 +212,7 @@ WhatIfResult buildResultWithoutScan(
     auto metadata = data.getInMemoryMetadataPtr(context, /* bypass_metadata_cache = */ false);
     for (const auto & hypothetical : store.getProjectionsForTable(data.getStorageID()))
     {
-        WhatIfCandidateResult r;
-        r.name = hypothetical.projection.name;
-        r.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
-        r.status = WhatIfCandidateResult::NotApplicable;
-        r.not_applicable_reason = reason;
+        auto r = notApplicableProjection(hypothetical, reason);
         refreshHypotheticalProjection(hypothetical, data, metadata, context, r.not_applicable_reason);
         result.candidates.push_back(std::move(r));
     }
@@ -465,19 +493,7 @@ WhatIfResult estimateHypotheticalObjects(
             "EXPLAIN WHATIF requires a query reading from a MergeTree family table");
     }
 
-    /// the optimizer splits one read in two when only some of its parts have the projection that it chooses
-    ReadFromMergeTree * projection_read = nullptr;
-    if (read_steps.size() == 2 && reads_before_optimization == 1
-        && read_steps[0]->getMergeTreeData().getStorageID() == read_steps[1]->getMergeTreeData().getStorageID())
-    {
-        auto reads_projection = [](const ReadFromMergeTree * step)
-        {
-            const auto step_analysis = step->getAnalyzedResult();
-            return step_analysis && step_analysis->readFromProjection();
-        };
-        if (reads_projection(read_steps[0]) != reads_projection(read_steps[1]))
-            projection_read = reads_projection(read_steps[0]) ? read_steps[0] : read_steps[1];
-    }
+    auto * projection_read = findProjectionHalfOfSplitRead(read_steps, reads_before_optimization);
 
     if (read_steps.size() > 1 && !projection_read)
         throw Exception(ErrorCodes::NOT_IMPLEMENTED,
@@ -712,21 +728,9 @@ WhatIfResult estimateHypotheticalObjects(
     }
 
     for (const auto & hypothetical : hypo_projections)
-    {
-        if (projection_read)
-        {
-            WhatIfCandidateResult r;
-            r.kind = WhatIfCandidateResult::Projection;
-            r.name = hypothetical.projection.name;
-            r.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
-            r.status = WhatIfCandidateResult::NotApplicable;
-            r.not_applicable_reason = blanket_not_applicable_reason;
-            result.candidates.push_back(std::move(r));
-            continue;
-        }
-        result.candidates.push_back(
-            evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, scan_budget, plan_context));
-    }
+        result.candidates.push_back(projection_read
+            ? notApplicableProjection(hypothetical, blanket_not_applicable_reason)
+            : evaluateProjection(hypothetical, read_step, analysis, baseline_parts, settings, weigh, scan_budget, plan_context));
 
     if (result.candidates.empty())
         appendNoCandidatesRow(result);

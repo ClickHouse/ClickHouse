@@ -22,4 +22,13 @@ EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42;
 EXPLAIN WHATIF SELECT * FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT * FROM t2 WHERE a < 100; -- { serverError NOT_IMPLEMENTED }
 EXPLAIN WHATIF SELECT * FROM t2 AS x JOIN t2 AS y ON x.a = y.a WHERE x.a < 100; -- { serverError NOT_IMPLEMENTED }
 
+-- a materialized CTE that the query reads twice gets its plan during optimization, so one read becomes two here too:
+-- the read of t2 from p_b and the read of another table
+DROP TABLE IF EXISTS t3;
+CREATE TABLE t3 (x UInt64) ENGINE = MergeTree ORDER BY x;
+INSERT INTO t3 SELECT number FROM numbers(100);
+SET enable_materialized_cte = 1;
+EXPLAIN WHATIF WITH c AS MATERIALIZED (SELECT x FROM t3) SELECT a FROM t2 WHERE b = 42 AND a >= 10000 UNION ALL SELECT x FROM c UNION ALL SELECT x FROM c; -- { serverError NOT_IMPLEMENTED }
+
+DROP TABLE t3;
 DROP TABLE t2;
