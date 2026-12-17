@@ -1065,6 +1065,14 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 #       `r2` by hand and drops both tables only in its last statement. A file stopped before that statement leaves the
 #       table, and then every restart refuses to attach it. Requires the attach thread, the fixture tables and the code
 #       together, so the same refusal of any other table still fails this job.
+# `MergeFromLogEntryTask` + `Different number of files` + `CHECKSUM_DOESNT_MATCH` on `t_merge_missing_znode_r2` is the
+#       same fixture of `05230`: its merge entry, written by hand, has no part format, which replication reads as `Wide`
+#       with storage `Full`, while the real merge of `r1` writes, e.g., a `Compact` part. When the file stops before its
+#       last statement, a restart that brings back the source parts of `r2` merges them by that entry into a part with
+#       other files than the part of `r1`, and `r2` fetches the part. The line names the table only by its UUID, so it is
+#       ignored only for the UUIDs of this table in this log (see `merge_missing_znode_fixture_merges.txt` below), with
+#       the task, the code and the file counts together: the same error of any other table still fails this job. Remove
+#       the entry when the previous release's copy of the test writes the part format into its entry.
 # `MutatePlainMergeTreeTask` / `MergeTreeBackgroundExecutor` + `FUNCTION_THROW_IF_VALUE_IS_NON_ZERO` for the task
 #       `1_1_1_0_3` is the mutation of `05331_replace_partition_covers_outdated_mutated_parts`, which fails on purpose
 #       (`k = 2 OR throwIf(k = 1)`). When an injected `Code: 241` fails the commit of the empty covering part of its
@@ -1088,6 +1096,13 @@ cp /var/log/clickhouse-server/clickhouse-server.upgrade.log /test_output/clickho
 grep -ao -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&" /test_output/clickhouse-server.upgrade.log \
     | sed -e 's/.*&part=\([A-Za-z0-9_-]*\)&$/<Error> InterserverIOHTTPHandler: Code: 232\\. DB::Exception: No part \1 in table\\. (NO_SUCH_DATA_PART)/' \
     | sort -u > /tmp/part_move_fixture_missing_parts.txt
+
+# The UUIDs of the `r2` table of `05230_merge_entry_for_local_part_missing_in_zookeeper` in this log, as patterns for the
+# merge lines of that table, which name it only by its UUID. Without the table the file is empty, and an empty file of
+# patterns matches nothing.
+grep -ao -e "test_[a-z0-9_]*\.t_merge_missing_znode_r2 ([0-9a-f-]*)" /test_output/clickhouse-server.upgrade.log \
+    | sed -e 's/.* (\([0-9a-f-]*\))$/<Error> \1::[^ ]* (MergeFromLogEntryTask): Code: 40\\. DB::Exception: Different number of files: [0-9]* compressed (expected [0-9]*) and [0-9]* uncompressed ones (expected [0-9]*)\\. (CHECKSUM_DOESNT_MATCH)/' \
+    | sort -u > /tmp/merge_missing_znode_fixture_merges.txt
 
 echo "Check for Error messages in server log:"
 rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
@@ -1129,6 +1144,7 @@ rg -Fav -e "Code: 236. DB::Exception: Cancelled merging parts" \
     | grep -av -e "(PartMovesBetweenShardsOrchestrator): .*Code: 232\. DB::Exception: Part [^ ]* is not active on replica [^ ]*, it cannot be attached on shard /clickhouse/\(05565_part_move_to_shard_source_part_removed\|05842_part_move_to_shard_source_part_mutated\)_[^/]*/dst\. (NO_SUCH_DATA_PART)" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.dst\( ([0-9a-f-]*)\)\?: .*StorageReplicatedMergeTree::processQueueEntry.*Code: 86\. DB::HTTPException: Received error from remote server [^ ]*%2Fclickhouse%2F05842_part_move_to_shard_source_part_mutated_[^%]*%2Fsrc%2Freplicas%2Fr1&part=[A-Za-z0-9_-]*&.*Code: 232\. DB::Exception: No part [^ ]* in table\. (NO_SUCH_DATA_PART)" \
     | grep -av -f /tmp/part_move_fixture_missing_parts.txt \
+    | grep -av -f /tmp/merge_missing_znode_fixture_merges.txt \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_\(sibling\|two_indices\|rematerialize\|absent\)_[a-z_]*\( ([0-9a-f-]*)\)\?: Cannot quickly remove directory [^ ]*/delete_tmp_[^/ ]* by removing files; fallback to recursive removal\. Reason: Code: 566\. .*\(strerror: Directory not empty\|Unable to remove directory [^ ]*/delete_tmp_[^/ ]*, the directory is not empty\).*(CANNOT_RMDIR)" \
     | grep -av -e "<Error> void DB::MetadataOperationsHolder::commit(): Code: 566\. DB::ErrnoException: Cannot remove directory /var/lib/clickhouse/disks/s3/[^ ]*/delete_tmp_[^/ ]*: , errno: 39, strerror: Directory not empty: While committing metadata operation" \
     | grep -av -e "<Error> test_[a-z0-9_]*\.t_replace_cover_rep (ReplicatedMergeTreeAttachThread): Initialization failed, table will remain readonly\. Error: Code: 231\. DB::Exception: The local set of parts of table test_[a-z0-9_]*\.t_replace_cover_rep .*(TOO_MANY_UNEXPECTED_DATA_PARTS)" \
