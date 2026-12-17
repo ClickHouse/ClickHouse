@@ -1,7 +1,5 @@
 #!/usr/bin/env bash
 # Tags: no-fasttest, no-parallel, no-random-settings, no-random-merge-tree-settings, no-flaky-check, no-distributed-cache
-# min_bytes_for_full_part_storage = 0: the test checks the file segments of the separate files of a part,
-# and on object storage a small part is in packed storage by default.
 # no-flaky-check: the test is long and timeouts because of thread-fuzzer
 
 CURDIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -13,8 +11,7 @@ DROP TABLE IF EXISTS test;
 CREATE TABLE test (a Int32, b String)
 ENGINE = MergeTree()
 ORDER BY a
-SETTINGS min_bytes_for_full_part_storage = 0,
-         disk = disk(type = cache,
+SETTINGS disk = disk(type = cache,
                      max_size = '1Gi',
                      max_file_segment_size = '40Mi',
                      boundary_alignment = '20Mi',
@@ -29,6 +26,7 @@ INSERT INTO test SELECT number, randomString(100) FROM numbers(1000000);
 QUERY_ID=$RANDOM
 $CLICKHOUSE_CLIENT --query_id "$QUERY_ID" -m -q "
 SET enable_filesystem_cache_log = 1;
+SET read_through_distributed_cache=0;
 SET use_concurrency_control = 0;
 SYSTEM CLEAR FILESYSTEM CACHE;
 SELECT * FROM test WHERE NOT ignore() LIMIT 1 FORMAT Null;

@@ -36,7 +36,7 @@
 # Parquet/ORC reads in the perf suite); memcpy-sve.S, which uses SVE only for
 # the small-copy tail, is on par with it. SVE is not in the aarch64 baseline,
 # so both variants are built and a trampoline picks one from the HWCAP bits
-# in the auxiliary vector (with direct calls, see dispatch.c) rather than an ifunc
+# in the auxiliary vector. It is a function pointer rather than an ifunc
 # because a static musl binary cannot process IRELATIVE relocations. The
 # same trampoline prefers the MOPS variants (memcpy-mops.S, memmove-mops.S:
 # the Armv8.8 cpyf*/cpy* instructions, as glibc does) on cores that have

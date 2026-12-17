@@ -15,20 +15,6 @@ import { VersionHistory } from "/snippets/es/components/VersionHistory/VersionHi
 
 Estos ajustes están disponibles en [system.merge&#95;tree&#95;settings](/es/reference/system-tables/merge_tree_settings) y se autogeneran a partir del código fuente de ClickHouse.
 
-## adaptive_codec_selection_period {#adaptive_codec_selection_period}
-
-<SettingsInfoBlock type="NonZeroUInt64" default_value="8" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "8"},{"label": "La selección adaptativa de códec está lista para producción. El valor predeterminado no cambia."}]}, {"id": "row-2","items": [{"label": "26.11"},{"label": "8"},{"label": "nueva configuración"}]}]} />
-
-Evaluar un bloque significa comprimirlo con cada códec candidato y quedarse con la salida más pequeña. Con `enable_adaptive_codec_selection`, el stream de una columna se divide en ventanas de este número de bloques. En cada ventana, un bloque actúa como muestra: se evalúa, y los demás bloques reutilizan el códec ganador.
-Un bloque que reutiliza el ganador se vuelve a evaluar cuando el ganador escribe más por byte de origen que el segundo mejor en el bloque evaluado. Si ningún códec logró reducir el tamaño del bloque evaluado, no hay ganador y se evalúa el bloque siguiente.
-Un bloque evaluado nunca ocupa más de lo que ocuparía con el códec predeterminado; un bloque que reutiliza el ganador sí puede ocupar más.
-Con `1` se evalúan todos los bloques. En las partes compactas siempre se evalúan todos los bloques.
-Los eventos de perfilado `AdaptiveCodecBlocksPriced`, `AdaptiveCodecBlocksRepriced` y `AdaptiveCodecBlocksReused` cuentan los bloques de cada tipo por fusión o mutación en `system.part_log`.
-`AdaptiveCodecBytesDefault` y `AdaptiveCodecBytesWritten` suman, respectivamente, el tamaño con el códec predeterminado y el tamaño escrito de los bloques de muestra, por lo que su proporción representa el ahorro obtenido con la selección adaptativa, que es exacto con un período de `1`.
-No se contabilizan los streams cuyos únicos candidatos son el códec predeterminado y `NONE`.
-
 ## adaptive_write_buffer_initial_size {#adaptive_write_buffer_initial_size}
 
 <SettingsInfoBlock type="NonZeroUInt64" default_value="16384" />
@@ -86,7 +72,7 @@ Antes de habilitarla, compruebe que todas las réplicas sean compatibles con UUI
 
 <SettingsInfoBlock type="String" default_value="basic, uniq_v2" />
 
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "En 26.7 se sustituyó `minmax, uniq` por `basic, uniq_v2` (`basic` es un superconjunto del obsoleto `minmax`, y `uniq_v2` genera menos sobrecarga en las inserciones, las fusiones y la memoria). El cambio se registra en 26.4 para que `compatibility` con las versiones 26.4 a 26.6 no restaure `minmax, uniq`."}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "basic, uniq_v2"},{"label": "Activar las estadísticas automáticas de forma predeterminada. Las versiones 26.4 a 26.6 incluían `minmax, uniq`, pero `compatibility` con estas versiones da como resultado `basic, uniq_v2`: las estadísticas solo afectan a la planificación de consultas, no a los resultados, y la fusión de los grandes estados `uniq` de cada parte hace que la planificación de consultas sea muchas veces más lenta en las versiones más recientes."}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "Nueva configuración"}]}]} />
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.7"},{"label": "basic, uniq_v2"},{"label": "Marcar como obsoleto el tipo de estadísticas `minmax` y sustituirlo por `basic` (un superconjunto de `minmax`) en las estadísticas automáticas predeterminadas; sustituir también `uniq` por `uniq_v2` para reducir la sobrecarga en las inserciones y en la memoria"}]}, {"id": "row-2","items": [{"label": "26.4"},{"label": "minmax, uniq"},{"label": "Activar las estadísticas automáticas de forma predeterminada"}]}, {"id": "row-3","items": [{"label": "25.10"},{"label": ""},{"label": "Nueva opción de configuración"}]}]} />
 
 Lista separada por comas de los tipos de estadísticas que se calcularán automáticamente en todas las columnas compatibles.
 Tipos de estadísticas compatibles: basic, tdigest, countmin, uniq, uniq&#95;v2.
@@ -98,16 +84,6 @@ El tipo de estadísticas `minmax` está obsoleto: es un subconjunto de `basic`, 
 
 Tiempo objetivo para ejecutar un paso de fusión o mutation. Puede superarse si
 un paso tarda más
-
-## cache_temporarily_for_merges {#cache_temporarily_for_merges}
-
-<ExperimentalBadge />
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nuevo ajuste experimental."}]}]} />
-
-Las lecturas de las fusiones en segundo plano y de las mutaciones usan la caché del sistema de archivos como búfer temporal: cuando se produce un fallo de caché, los datos se leen en la caché y se sirven desde ella, y la caché los elimina cuando ya nadie los retiene, salvo que los haya usado un lector o escritor ajeno a este modo. Solo el `ReaderExecutor` experimental admite este comportamiento; los demás lectores omiten la caché. `force_read_through_cache_for_merges` tiene precedencia.
 
 ## clean_deleted_rows {#clean_deleted_rows}
 
@@ -146,19 +122,6 @@ que consume el contador persistido `num_defaults` (las columnas Nullable
 además necesitan `nullable_serialization_version = 'allow_sparse'`).
 Dejarlo deshabilitado mantiene las inserciones/fusiones tan rápidas como antes; al habilitarlo
 se añade una pasada O(rows) por cada columna apta para dispersión.
-
-## count_affected_rows_in_mutations {#count_affected_rows_in_mutations}
-
-<SettingsInfoBlock type="Bool" default_value="1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1"},{"label": "Nueva configuración"}]}]} />
-
-Cuenta las filas afectadas por cada comando `ALTER TABLE ... DELETE` y `ALTER TABLE ... UPDATE` y las muestra en
-la columna `affected_rows` de [system.mutations](/es/reference/system-tables/mutations). Las partes modificadas mientras esta opción está
-deshabilitada no suman nada a `affected_rows`.
-
-El recuento añade una columna temporal con el índice del comando a cada bloque de una parte modificada, además de una lectura adicional de
-cada parte cuyas filas se eliminan por completo mediante varios comandos `DELETE`. Desactívela si este coste le importa más que el recuento.
 
 ## deduplicate_merge_projection_mode {#deduplicate_merge_projection_mode}
 
@@ -202,29 +165,7 @@ Orden de selección del códec de compresión para una columna:
 1. Códec de compresión definido para la columna en la declaración de la tabla
 2. Códec de compresión definido en `default_compression_codec` (esta configuración)
 3. Códec de compresión predeterminado definido en la configuración `compression`
-
-El combinador de códecs `FirstApplicable` selecciona un códec para el tipo de datos de cada columna (y de cada uno de sus streams);
-por ejemplo, `FirstApplicable(PCO, ZSTD(3))` comprime los números con `PCO` y el resto de los datos con `ZSTD(3)`. Al menos una de sus
-alternativas debe ser aplicable a cualquier tipo de datos, y no se permiten códecs con pérdida entre ellas.
-Valor predeterminado: una cadena vacía (no definido).
-
-## delay_merges_after_startup_seconds {#delay_merges_after_startup_seconds}
-
-<SettingsInfoBlock type="UInt64" default_value="60" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "60"},{"label": "Nueva configuración para retrasar las fusiones en segundo plano tras el inicio del servidor"}]}]} />
-
-Las fusiones en segundo plano de una tabla que el servidor carga durante el inicio no comienzan
-hasta que transcurre este número de segundos desde el inicio de la tabla, de modo que las primeras consultas
-tras un reinicio no compitan con ellas. La primera operación `INSERT`, `OPTIMIZE`,
-mutación o actualización ligera de la tabla en este servidor pone fin al retraso. Una
-réplica de una tabla `ReplicatedMergeTree` pospone las fusiones de su
-cola de replicación, incluidas las que recuperaría como parte fusionada, por lo que
-`SYSTEM SYNC REPLICA` y las mutaciones iniciadas en otra réplica pueden quedar a la espera
-hasta que finalice el retraso. Las tablas creadas con `CREATE TABLE`, adjuntadas con
-`ATTACH TABLE` o restauradas con `UNDROP TABLE` no sufren este retraso. Las fusiones no se
-retrasan mientras una partición tenga al menos `parts_to_delay_insert` partes activas.
-Un valor de 0 desactiva el retraso.
+   Valor predeterminado: una cadena vacía (no definido).
 
 ## disco {#disk}
 
@@ -243,16 +184,6 @@ Valores posibles:
 * `v1`
 * `v2`
 * `v3`
-
-## empty_parts_lifetime {#empty_parts_lifetime}
-
-<SettingsInfoBlock type="Seconds" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "0"},{"label": "Nueva configuración"}]}]} />
-
-Antigüedad mínima, en segundos, que debe tener una parte vacía antes de que `remove_empty_parts` la elimine. La antigüedad se calcula a partir del `modification_time` de la parte, por lo que una fusión o una mutación que genere una nueva parte vacía reinicia el contador. No retrasa
-otras formas de reemplazar la parte: una fusión que la incluya, o un `TRUNCATE` o `DROP` que la abarque, la marca como obsoleta
-igual que a cualquier otra parte. Con 0, las partes vacías se eliminan sin esperar.
 
 ## enforce_index_structure_match_on_partition_manipulation {#enforce_index_structure_match_on_partition_manipulation}
 
@@ -283,10 +214,8 @@ Posibles valores:
 
 <SettingsInfoBlock type="UInt64" default_value="100" />
 
-Cuántos registros sobre mutaciones finalizadas se deben conservar. Si es cero, no se conserva
-ninguna entrada de mutación finalizada: el proceso de limpieza en segundo plano elimina la
-entrada de una mutación en cuanto esta finaliza. Para conservar todas las entradas, establezca
-un valor alto (en versiones anteriores, cero significaba conservarlas todas).
+Cuántos registros sobre mutaciones finalizadas se deben conservar. Si es cero, se conservan
+todos.
 
 ## force_read_through_cache_for_merges {#force_read_through_cache_for_merges}
 
@@ -295,26 +224,6 @@ un valor alto (en versiones anteriores, cero significaba conservarlas todas).
 <SettingsInfoBlock type="Bool" default_value="0" />
 
 Controla cómo gestionan los fallos de caché las lecturas que realizan las fusiones en segundo plano y las mutaciones. Cuando está deshabilitado, se utilizan los rangos que ya están almacenados en caché, pero los rangos que faltan se leen directamente del almacenamiento subyacente sin rellenar la caché. Cuando está habilitado, los rangos que faltan se leen a través de la caché y se almacenan en la caché del sistema de archivos y, si está habilitada, también en la Distributed Cache. Esto permite precalentar los datos para lecturas posteriores, aunque también consume capacidad de la caché.
-
-## group_fsync_before_insert_finish {#group_fsync_before_insert_finish}
-
-<SettingsInfoBlock type="BoolAuto" default_value="auto" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "auto"},{"label": "nueva configuración"}]}]} />
-
-Surte efecto junto con `fsync_after_insert`, si la tabla está almacenada en discos locales.
-Un `INSERT` que escribe muchas partes no espera al fsync después de cada parte: las partes
-se confirman (commit) justo después de escribirse, y los archivos de todas las partes se sincronizan con fsync
-de forma conjunta antes de que finalice el `INSERT` (las partes confirmadas hace más de 30 segundos
-se sincronizan antes). Mientras tanto, el SO vuelca los datos a disco en segundo plano.
-Las partes pueden ser visibles para las consultas antes de ser persistentes, pero el `INSERT`
-solo se confirma después de que lo sean.
-
-Si está deshabilitado, cada parte se sincroniza con fsync justo después de escribirse, antes de confirmarse.
-
-El valor predeterminado `auto` lo habilita solo para tablas no replicadas. En las tablas replicadas,
-otra réplica puede eliminar duplicados de un `INSERT` con respecto a una parte que está confirmada pero que aún no
-se ha sincronizado con fsync en esta réplica, y confirmarlo antes de que los datos sean persistentes.
 
 ## initialization_retry_period {#initialization_retry_period}
 
@@ -442,18 +351,6 @@ Valores posibles:
 * `v3`
 
 Solo la versión `v3` permite cambiar la versión de serialización de los datos compartidos.
-
-## object_typed_shared_data_serialization_version {#object_typed_shared_data_serialization_version}
-
-<SettingsInfoBlock type="MergeTreeObjectTypedSharedDataSerializationVersion" default_value="v1" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.11"},{"label": "v1"},{"label": "Nueva configuración"}]}]} />
-
-Versión de serialización de los datos compartidos tipados dentro del tipo de datos JSON: la estructura que almacena de forma conjunta las rutas tipadas declaradas como `SHARED` en una parte, en un número constante de archivos, en lugar de usar un conjunto de archivos independiente para cada ruta.
-
-Valores posibles:
-
-* `v1` - para cada gránulo, los datos de todas las rutas `SHARED` ordenados por ruta, con el inicio de los datos de cada ruta registrado en un stream de marcas, de modo que al leer solo algunas rutas se decodifiquen únicamente esas.
 
 ## old_parts_lifetime {#old_parts_lifetime}
 
@@ -653,38 +550,13 @@ Valores posibles:
 
 Los parches con formato antiguo almacenados en disco siguen siendo legibles independientemente de esta configuración.
 
-## persist_ttl_merge_times {#persist_ttl_merge_times}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nueva configuración para almacenar en las partes la hora de la última fusión por TTL, de modo que `merge_with_ttl_timeout` se conserve tras un reinicio."}]}]} />
-
-Almacena la hora de la última fusión con TTL de eliminación y de la última fusión con TTL de recompresión en el
-archivo `ttl.txt` de las partes, y calcula `merge_with_ttl_timeout` y `merge_with_recompression_ttl_timeout`
-a partir de ella. Si no está activado, la hora se conserva solo en memoria: tras un reinicio del servidor, todas las particiones con filas
-expiradas reciben una fusión por TTL de inmediato, y cada réplica de una tabla `ReplicatedMergeTree` calcula el tiempo de espera
-a partir de las fusiones por TTL que se asignó a sí misma.
-
-Cuando está deshabilitado, las horas almacenadas se ignoran, y las fusiones y mutaciones que vuelven a escribir `ttl.txt`
-no las trasladan a las nuevas partes.
-
-Actívelo solo cuando todas las réplicas se hayan actualizado a una versión que reconozca este parámetro de configuración: las versiones anteriores
-escriben `ttl.txt` sin la hora, por lo que una fusión por TTL ejecutada por ellas no es byte-identical a la misma fusión
-ejecutada con este parámetro activado, y la réplica que la confirme (commit) más tarde tendrá que recuperar la parte fusionada.
-
-Use el mismo valor en todas las réplicas: `ALTER TABLE ... MODIFY SETTING` no se replica, así que utilice `ON CLUSTER`.
-Con valores distintos, una parte fusionada o modificada puede acabar con una suma de comprobación diferente, y la réplica tendrá que recuperarla.
-
 ## propagate_types_serialization_versions_to_nested_types {#propagate_types_serialization_versions_to_nested_types}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "26.3"},{"label": "1"},{"label": "Propaga de forma predeterminada la versión de serialización de los tipos de datos a los tipos anidados"}]}]} />
 
-Controla si las versiones de serialización, como `string_serialization_version`, se aplican a
-los tipos anidados dentro de `Array`, `Map`, `Nullable`, `Variant` y `JSON`.
-
-Cuando está deshabilitado, las versiones de serialización solo se aplican a las columnas de nivel superior y a los elementos de `Tuple`.
+Si está establecido en true, las versiones de serialización como string&#95;serialization&#95;version se propagarán dentro de tipos anidados como Array/Map/Nullable/JSON/etc. Si se desactiva, la versión de serialización se aplicará solo a las columnas de nivel superior de este tipo y Tuple el
 
 ## ratio_of_defaults_for_sparse_serialization {#ratio_of_defaults_for_sparse_serialization}
 
@@ -868,17 +740,6 @@ Durante las actualizaciones progresivas, configúralo como `basic` para que los 
 partes de datos compatibles con los servidores antiguos. Cuando la actualización se complete,
 cámbialo a `with_types` (o `with_missing_columns`) para habilitar las características correspondientes.
 
-## serialize_statistics_bounds_with_column_type {#serialize_statistics_bounds_with_column_type}
-
-<SettingsInfoBlock type="Bool" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "nueva configuración"}]}]} />
-
-Cuando está habilitado, el mínimo y el máximo de las estadísticas `minmax` y `basic` se escriben con la serialización
-del tipo de columna, en el formato de archivo de estadísticas `V5`, en lugar de con la codificación genérica `Field` de `V4`.
-Las versiones anteriores no pueden leer los archivos de estadísticas `V5`, por lo que no debe habilitarse hasta que todas las réplicas se hayan actualizado:
-tras una reversión a una versión anterior, las estadísticas de las partes escritas con esta opción deben volver a materializarse.
-
 ## share_nested_offsets {#share_nested_offsets}
 
 <SettingsInfoBlock type="Bool" default_value="1" />
@@ -934,27 +795,20 @@ Nombre de la política de discos de almacenamiento
 
 <VersionHistory rows={[{"id": "row-1","items": [{"label": "25.11"},{"label": "with_size_stream"},{"label": "Cambia al formato más reciente con tamaños separados"}]}, {"id": "row-2","items": [{"label": "25.10"},{"label": "single_stream"},{"label": "Nueva configuración"}]}]} />
 
-Controla el formato de serialización de las columnas `String`.
+Controla el formato de serialización de las columnas `String` de nivel superior.
 
 Esta configuración solo surte efecto cuando `serialization_info_version` está configurado como &quot;with&#95;types&quot; o una versión posterior.
-Cuando se configura como `with_size_stream`, las columnas `String` se serializan con una
+Cuando se configura como `with_size_stream`, las columnas `String` de nivel superior se serializan con una
 subcolumna `.size` independiente que almacena las longitudes de las cadenas, en lugar de incluirlas en línea. Esto permite subcolumnas
 `.size` reales y puede mejorar la eficiencia de compresión.
 
-De forma predeterminada, esta configuración también se aplica a los tipos `String` dentro de tipos anidados, como
-`Array`, `Map`, `Nullable`, `Variant` y `JSON`. Establezca
-`propagate_types_serialization_versions_to_nested_types` en `false` para limitarla a
-las columnas de nivel superior y a los elementos de `Tuple`.
-
-Un stream `.size` independiente puede ocupar más espacio en disco que las longitudes en línea cuando su códec de compresión
-no es eficaz para la distribución de longitudes de las cadenas. Esto puede notarse especialmente
-en los valores `String` de columnas `Map` que usan un códec `ZSTD` de nivel bajo. Use `single_stream` si,
-con sus datos, el menor uso de almacenamiento compensa las ventajas de una subcolumna `.size`.
+Los tipos `String` anidados (por ejemplo, dentro de `Nullable`, `LowCardinality`, `Array` o `Map`)
+no se ven afectados, excepto cuando aparecen en una `Tuple`.
 
 Valores posibles:
 
 * `single_stream` — Usa el formato de serialización estándar con tamaños en línea.
-* `with_size_stream` — Usa un stream de tamaños independiente para las columnas `String`.
+* `with_size_stream` — Usa un flujo de tamaños independiente para las columnas `String` de nivel superior.
 
 ## temporary_directories_lifetime {#temporary_directories_lifetime}
 

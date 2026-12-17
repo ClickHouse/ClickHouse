@@ -107,7 +107,7 @@ public:
         return "(Any) -> UInt8";
     }
 
-    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return make_intrusive<DataTypeUInt8>(); }
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override { return std::make_shared<DataTypeUInt8>(); }
 
     [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 

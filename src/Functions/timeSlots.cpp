@@ -14,8 +14,6 @@
 
 #include <IO/WriteHelpers.h>
 
-#include <base/arithmeticOverflow.h>
-
 namespace DB
 {
 namespace ErrorCodes
@@ -43,7 +41,7 @@ struct TimeSlotsImpl
 {
     /// The following three methods process DateTime type
     static void vectorVector(
-        PaddedSpan<const UInt32> starts, PaddedSpan<const UInt32> durations, UInt32 time_slot_size,
+        const PaddedPODArray<UInt32> & starts, const PaddedPODArray<UInt32> & durations, UInt32 time_slot_size,
         PaddedPODArray<UInt32> & result_values, ColumnArray::Offsets & result_offsets,
         size_t input_rows_count)
     {
@@ -56,11 +54,9 @@ struct TimeSlotsImpl
         ColumnArray::Offset current_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            /// `start + duration` can leave the `DateTime` range; keep the historical wrapped end.
-            /// The counter is wider than `UInt32` so that it does not wrap after the last slot `UINT32_MAX`.
-            for (UInt64 value = starts[i] / time_slot_size, end = common::addIgnoreOverflow(starts[i], durations[i]) / time_slot_size; value <= end; ++value)
+            for (UInt32 value = starts[i] / time_slot_size, end = (starts[i] + durations[i]) / time_slot_size; value <= end; ++value)
             {
-                result_values.push_back(static_cast<UInt32>(value * time_slot_size));
+                result_values.push_back(value * time_slot_size);
                 ++current_offset;
             }
 
@@ -69,7 +65,7 @@ struct TimeSlotsImpl
     }
 
     static void vectorConstant(
-        PaddedSpan<const UInt32> starts, UInt32 duration, UInt32 time_slot_size,
+        const PaddedPODArray<UInt32> & starts, UInt32 duration, UInt32 time_slot_size,
         PaddedPODArray<UInt32> & result_values, ColumnArray::Offsets & result_offsets,
         size_t input_rows_count)
     {
@@ -82,11 +78,9 @@ struct TimeSlotsImpl
         ColumnArray::Offset current_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            /// `start + duration` can leave the `DateTime` range; keep the historical wrapped end.
-            /// The counter is wider than `UInt32` so that it does not wrap after the last slot `UINT32_MAX`.
-            for (UInt64 value = starts[i] / time_slot_size, end = common::addIgnoreOverflow(starts[i], duration) / time_slot_size; value <= end; ++value)
+            for (UInt32 value = starts[i] / time_slot_size, end = (starts[i] + duration) / time_slot_size; value <= end; ++value)
             {
-                result_values.push_back(static_cast<UInt32>(value * time_slot_size));
+                result_values.push_back(value * time_slot_size);
                 ++current_offset;
             }
 
@@ -95,7 +89,7 @@ struct TimeSlotsImpl
     }
 
     static void constantVector(
-        UInt32 start, PaddedSpan<const UInt32> durations, UInt32 time_slot_size,
+        UInt32 start, const PaddedPODArray<UInt32> & durations, UInt32 time_slot_size,
         PaddedPODArray<UInt32> & result_values, ColumnArray::Offsets & result_offsets,
         size_t input_rows_count)
     {
@@ -108,11 +102,9 @@ struct TimeSlotsImpl
         ColumnArray::Offset current_offset = 0;
         for (size_t i = 0; i < input_rows_count; ++i)
         {
-            /// `start + duration` can leave the `DateTime` range; keep the historical wrapped end.
-            /// The counter is wider than `UInt32` so that it does not wrap after the last slot `UINT32_MAX`.
-            for (UInt64 value = start / time_slot_size, end = common::addIgnoreOverflow(start, durations[i]) / time_slot_size; value <= end; ++value)
+            for (UInt32 value = start / time_slot_size, end = (start + durations[i]) / time_slot_size; value <= end; ++value)
             {
-                result_values.push_back(static_cast<UInt32>(value * time_slot_size));
+                result_values.push_back(value * time_slot_size);
                 ++current_offset;
             }
 
@@ -125,8 +117,8 @@ struct TimeSlotsImpl
     Adjusting different scales can cause overflow -- it is OK for us. Don't use scales that differ a lot :)
     */
     static NO_SANITIZE_UNDEFINED void vectorVector(
-        PaddedSpan<const DateTime64> starts,
-        PaddedSpan<const Decimal64> durations,
+        const PaddedPODArray<DateTime64> & starts,
+        const PaddedPODArray<Decimal64> & durations,
         Decimal64 time_slot_size,
         PaddedPODArray<DateTime64> & result_values,
         ColumnArray::Offsets & result_offsets,
@@ -162,7 +154,7 @@ struct TimeSlotsImpl
     }
 
     static NO_SANITIZE_UNDEFINED void vectorConstant(
-        PaddedSpan<const DateTime64> starts, Decimal64 duration, Decimal64 time_slot_size,
+        const PaddedPODArray<DateTime64> & starts, Decimal64 duration, Decimal64 time_slot_size,
         PaddedPODArray<DateTime64> & result_values, ColumnArray::Offsets & result_offsets, UInt16 dt_scale, UInt16 duration_scale, UInt16 time_slot_scale,
         size_t input_rows_count)
     {
@@ -194,7 +186,7 @@ struct TimeSlotsImpl
     }
 
     static NO_SANITIZE_UNDEFINED void constantVector(
-        DateTime64 start, PaddedSpan<const Decimal64> durations, Decimal64 time_slot_size,
+        DateTime64 start, const PaddedPODArray<Decimal64> & durations, Decimal64 time_slot_size,
         PaddedPODArray<DateTime64> & result_values, ColumnArray::Offsets & result_offsets, UInt16 dt_scale, UInt16 duration_scale, UInt16 time_slot_scale,
         size_t input_rows_count)
     {
@@ -300,7 +292,7 @@ public:
         /// Note that there is no explicit time zone argument for this function (we specify 2 as an argument number with explicit time zone).
         if (WhichDataType(arguments[0].type).isDateTime())
         {
-            return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false)));
+            return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>(extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false)));
         }
 
         auto start_time_scale = assert_cast<const DataTypeDateTime64 &>(*arguments[0].type).getScale();
@@ -312,7 +304,7 @@ public:
         /// (wrong timestamps). This honors the documented "highest scale among all arguments".
         if (arguments.size() == 3)
             result_scale = std::max(result_scale, assert_cast<const DataTypeDecimal64 &>(*arguments[2].type).getScale());
-        return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(
+        return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime64>(
             result_scale, extractTimeZoneNameFromFunctionArguments(arguments, 3, 0, false)));
     }
 
