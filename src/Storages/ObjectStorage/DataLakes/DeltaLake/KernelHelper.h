@@ -11,6 +11,7 @@
 #include <vector>
 
 struct ExclusiveEngineBuilder;
+struct SharedExternEngine;
 
 #if USE_AZURE_BLOB_STORAGE
 namespace DB::AzureBlobStorage
@@ -63,6 +64,14 @@ public:
 };
 
 using KernelHelperPtr = std::shared_ptr<IKernelHelper>;
+
+/// Builds a kernel engine for the table of `helper`. Every engine runs on one task executor shared by the
+/// whole process, so the number of kernel threads does not grow with the number of tables.
+[[nodiscard]] ::SharedExternEngine * buildEngine(const IKernelHelper & helper);
+
+/// Releases the process's reference to the shared task executor. Call it after the tables are shut down:
+/// engines that are still alive keep the executor running, and the last of them to be freed stops it.
+void shutdownKernelTaskExecutor();
 
 #if USE_AZURE_BLOB_STORAGE
 /// Computes the ordered list of delta-kernel-rs object_store builder options
