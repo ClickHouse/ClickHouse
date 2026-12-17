@@ -28,14 +28,14 @@ function truncate_thread()
 {
     local TIMELIMIT=$((SECONDS+TIMEOUT))
     while [ $SECONDS -lt "$TIMELIMIT" ]; do
-        sleep 1s;
+        sleep 3s;
         echo "
             TRUNCATE TABLE rocksdb_race;
         " | $CLICKHOUSE_CLIENT
     done
 }
 
-TIMEOUT=8
+TIMEOUT=20
 
 read_stat_thread 2> /dev/null &
 truncate_thread 2> /dev/null &

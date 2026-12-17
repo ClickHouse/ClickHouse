@@ -27,8 +27,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
 DB="rdb_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 DB_RENAMED="${DB}_renamed"
-# Defined in `tests/config/config.d/named_collection.xml`. Only the server config can set `cluster_secret`.
-COLL="replicated_database_cluster_secret"
+COLL="coll_${CLICKHOUSE_TEST_UNIQUE_NAME}"
 ZK_PATH="/test/${CLICKHOUSE_TEST_UNIQUE_NAME}/rdb"
 
 # Run a query through the database's own implicit cluster. Only a zero exit status counts as
@@ -46,6 +45,8 @@ probe() {
     fi
 }
 
+$CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS $COLL"
+$CLICKHOUSE_CLIENT -q "CREATE NAMED COLLECTION $COLL AS cluster_username = 'default', cluster_secret = 'secret_${CLICKHOUSE_TEST_UNIQUE_NAME}'"
 $CLICKHOUSE_CLIENT -q "CREATE DATABASE $DB ENGINE = Replicated('$ZK_PATH', 's1', 'r1') SETTINGS collection_name = '$COLL'"
 
 # This also warms the cache: the cluster object is built on first use and kept in `DatabaseReplicated::cluster`.
@@ -62,3 +63,4 @@ probe after-rename "$DB_RENAMED"
 
 $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS $DB_RENAMED SYNC"
 $CLICKHOUSE_CLIENT -q "DROP DATABASE IF EXISTS $DB SYNC"
+$CLICKHOUSE_CLIENT -q "DROP NAMED COLLECTION IF EXISTS $COLL"

@@ -4,7 +4,6 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/Operators.h>
 #include <IO/ReadBufferFromFile.h>
-#include <IO/ReadHelpers.h>
 #include <Interpreters/Context.h>
 
 namespace DB
@@ -71,7 +70,7 @@ void ParsedTemplateFormatString::parse(const String & format_string, const Colum
                     else
                         throwInvalidFormat("At pos " + std::to_string(pos - format_string.c_str()) +
                                            ": Expected '{' or '$' after '$'" +
-                                           ", got \"" + std::string(pos, std::min<ptrdiff_t>(end - pos, 16)) + "\"", columnsCount());
+                                           ", got \"" + std::string(pos, std::min(end - pos, 16l)) + "\"", columnsCount());
                 }
                 break;
 
@@ -90,7 +89,7 @@ void ParsedTemplateFormatString::parse(const String & format_string, const Colum
                 else
                     throwInvalidFormat("At pos " + std::to_string(pos - format_string.c_str()) +
                                        ": Expected ':' or '}' after column name \"" + column_names.back() + "\"" +
-                                       ", got \"" + std::string(pos, std::min<ptrdiff_t>(end - pos, 16)) + "\"", columnsCount());
+                                       ", got \"" + std::string(pos, std::min(end - pos, 16l)) + "\"", columnsCount());
 
                 token_begin = pos + 1;
                 column_idx.reset();

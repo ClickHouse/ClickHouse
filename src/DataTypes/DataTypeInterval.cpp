@@ -11,53 +11,53 @@ SerializationPtr DataTypeInterval::doGetSerialization(const SerializationInfoSet
 
 bool DataTypeInterval::equals(const IDataType & rhs) const
 {
-    return typeidEquals(typeid(rhs), typeid(*this)) && kind == static_cast<const DataTypeInterval &>(rhs).kind;
+    return typeid(rhs) == typeid(*this) && kind == static_cast<const DataTypeInterval &>(rhs).kind;
 }
 
 void DataTypeInterval::updateHashImpl(SipHash & hash) const
 {
-    hash.update(kind.toBinary());
+    hash.update(static_cast<uint8_t>(IntervalKind::Kind(kind)));
 }
 
 void registerDataTypeInterval(DataTypeFactory & factory)
 {
-    factory.registerSimpleDataType("IntervalNanosecond", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Nanosecond)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalNanosecond", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Nanosecond)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of nanoseconds; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalNanosecond",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalMicrosecond", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Microsecond)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalMicrosecond", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Microsecond)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of microseconds; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalMicrosecond",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalMillisecond", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Millisecond)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalMillisecond", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Millisecond)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of milliseconds; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalMillisecond",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalSecond", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Second)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalSecond", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Second)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of seconds; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalSecond",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalMinute", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Minute)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalMinute", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Minute)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of minutes; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalMinute",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalHour", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Hour)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalHour", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Hour)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of hours; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalHour",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalDay", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Day)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalDay", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Day)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = R"DOCS_MD(
 The family of data types representing time and date intervals. The resulting types of the [INTERVAL](/reference/operators#interval) operator.
@@ -182,25 +182,25 @@ SELECT INTERVAL '+1:30' HOUR TO MINUTE;
             .syntax = "IntervalDay",
             .related = {"IntervalSecond", "IntervalMonth"},
         });
-    factory.registerSimpleDataType("IntervalWeek", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Week)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalWeek", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Week)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of weeks; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalWeek",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalMonth", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Month)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalMonth", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Month)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of months; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalMonth",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalQuarter", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Quarter)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalQuarter", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Quarter)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of quarters; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalQuarter",
             .related = {"IntervalDay"},
         });
-    factory.registerSimpleDataType("IntervalYear", [] { return DataTypePtr(make_intrusive<DataTypeInterval>(IntervalKind::Kind::Year)); }, DataTypeFactory::Case::Sensitive,
+    factory.registerSimpleDataType("IntervalYear", [] { return DataTypePtr(std::make_shared<DataTypeInterval>(IntervalKind::Kind::Year)); }, DataTypeFactory::Case::Sensitive,
         Documentation{
             .description = "Represents an interval of years; used as the result of arithmetic on dates/times. See the `IntervalDay` entry for full documentation.",
             .syntax = "IntervalYear",

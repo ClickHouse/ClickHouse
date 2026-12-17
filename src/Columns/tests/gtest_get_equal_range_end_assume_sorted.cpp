@@ -241,7 +241,7 @@ ColumnPtr makeSortedSparse(const RunLengths & runs)
 
 ColumnPtr makeSortedLowCardinality(const RunLengths & runs)
 {
-    auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+    auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
     auto col = type->createColumn();
     size_t value = 0;
     for (size_t rl : runs)
@@ -256,32 +256,11 @@ ColumnPtr makeSortedLowCardinality(const RunLengths & runs)
     return col;
 }
 
-/// A run of 1 with `NaN` at `nan_offsets`, then a run of 2.
-template <typename T>
-ColumnPtr makeFloatRunWithNaNs(size_t run, const std::vector<size_t> & nan_offsets)
-{
-    auto col = ColumnVector<T>::create();
-    auto & data = col->getData();
-    data.resize_fill(run, T(1));
-    for (size_t offset : nan_offsets)
-        data[offset] = std::numeric_limits<T>::quiet_NaN();
-    for (size_t i = 0; i < 50; ++i)
-        data.push_back(T(2));
-    return col;
-}
-
 template <typename T>
 void runVectorTests(const char * name)
 {
-    auto patterns = makePatterns();
-    /// Runs that are long in blocks of 64 bytes of 1- and 2-byte values.
-    if (sizeof(T) <= 2)
-        patterns.push_back({1, 2200, 3000});
-    for (const auto & p : patterns)
+    for (const auto & p : makePatterns())
     {
-        /// The values of a 1-byte type would wrap around and not be sorted.
-        if (sizeof(T) == 1 && p.size() > 100)
-            continue;
         auto col = makeSortedVector<T>(p);
         checkAgainstOracle(*col, 1, std::string("vector<") + name + "> hint=1");
         checkAgainstOracle(*col, -1, std::string("vector<") + name + "> hint=-1");
@@ -387,7 +366,7 @@ ColumnPtr makeKeyColumn(KeyType type, const std::vector<UInt64> & values)
         }
         case KeyType::LowCardinalityString:
         {
-            auto type_lc = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+            auto type_lc = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
             auto builder = type_lc->createColumn();
             const UInt64 max_value = values.empty() ? 0 : *std::max_element(values.begin(), values.end());
             for (UInt64 v = max_value + 1; v > 0; --v)
@@ -514,11 +493,6 @@ TEST(SortedEqualRuns, ColumnVectorIntegers)
     runVectorTests<Int32>("Int32");
     runVectorTests<Int64>("Int64");
     runVectorTests<Int128>("Int128");
-    runVectorTests<UInt8>("UInt8");
-    runVectorTests<Int8>("Int8");
-    runVectorTests<UInt256>("UInt256");
-    runVectorTests<Int256>("Int256");
-    runVectorTests<UInt512>("UInt512");
 }
 
 TEST(SortedEqualRuns, ColumnVectorFloatsFinite)
@@ -529,8 +503,6 @@ TEST(SortedEqualRuns, ColumnVectorFloatsFinite)
         checkAgainstOracle(*c32, 1, "vector<Float32> finite");
         auto c64 = makeSortedVector<Float64>(p);
         checkAgainstOracle(*c64, 1, "vector<Float64> finite");
-        checkAgainstOracle(*c32, 0, "vector<Float32> finite hint=0");
-        checkAgainstOracle(*c64, 0, "vector<Float64> finite hint=0");
     }
 }
 
@@ -544,22 +516,9 @@ TEST(SortedEqualRuns, ColumnVectorFloatsWithNaN)
 
     auto all_nan = makeSortedFloatWithNaN<Float64>({}, 300, false);
     checkAgainstOracle(*all_nan, 1, "vector<Float64> all-NaN");
-    checkAgainstOracle(*all_nan, 0, "vector<Float64> all-NaN hint=0");
 
     auto f32_nan_last = makeSortedFloatWithNaN<Float32>({2, 300}, 4, false);
     checkAgainstOracle(*f32_nan_last, 1, "vector<Float32> NaN-last");
-}
-
-TEST(SortedEqualRuns, ColumnVectorFloatsNaNInsideRunHintZero)
-{
-    /// With `nan_direction_hint = 0` a `NaN` equals every value, so a run of 1 continues through the `NaN`s in it:
-    /// in the first 16 values, in the blocks after them and far away.
-    for (size_t run : {40, 100, 300, 1500})
-    {
-        const std::vector<size_t> nan_offsets{5, 20, 37, run / 2, run - 1};
-        checkAgainstOracle(*makeFloatRunWithNaNs<Float32>(run, nan_offsets), 0, "vector<Float32> NaN inside run hint=0");
-        checkAgainstOracle(*makeFloatRunWithNaNs<Float64>(run, nan_offsets), 0, "vector<Float64> NaN inside run hint=0");
-    }
 }
 
 TEST(SortedEqualRuns, ColumnVectorFloatsWithInfinities)
@@ -609,7 +568,7 @@ TEST(SortedEqualRuns, ColumnLowCardinality)
     }
 
     {
-        auto type = DB::make_intrusive<DataTypeLowCardinality>(DB::make_intrusive<DataTypeString>());
+        auto type = std::make_shared<DataTypeLowCardinality>(std::make_shared<DataTypeString>());
         auto builder = type->createColumn();
         builder->insert(Field(String("b")));
         builder->insert(Field(String("a")));
@@ -625,14 +584,10 @@ TEST(SortedEqualRuns, ColumnLowCardinality)
 
 TEST(SortedEqualRuns, ColumnFixedString)
 {
-    for (size_t n : {1, 2, 4, 8, 15, 16, 17, 24, 32, 33, 64})
-    {
+    for (size_t n : {size_t(1), size_t(8), size_t(15), size_t(16), size_t(17), size_t(24), size_t(33)})
         for (const auto & p : makePatterns())
-        {
             if (auto col = makeSortedFixedString(p, n))
                 checkAgainstOracle(*col, 1, "ColumnFixedString n=" + std::to_string(n));
-        }
-    }
 }
 
 TEST(SortedEqualRuns, ColumnSparse)

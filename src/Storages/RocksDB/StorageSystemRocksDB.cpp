@@ -29,10 +29,10 @@ ColumnsDescription StorageSystemRocksDB::getColumnsDescription()
 {
     return ColumnsDescription
     {
-        {"database", make_intrusive<DataTypeString>(), "Database name."},
-        {"table", make_intrusive<DataTypeString>(), "Name of the table with StorageEmbeddedRocksDB engine."},
-        {"name", make_intrusive<DataTypeString>(), "Metric name."},
-        {"value", make_intrusive<DataTypeUInt64>(), "Metric value."},
+        {"database", std::make_shared<DataTypeString>(), "Database name."},
+        {"table", std::make_shared<DataTypeString>(), "Name of the table with StorageEmbeddedRocksDB engine."},
+        {"name", std::make_shared<DataTypeString>(), "Metric name."},
+        {"value", std::make_shared<DataTypeUInt64>(), "Metric value."},
     };
 }
 
@@ -40,8 +40,8 @@ ColumnsDescription StorageSystemRocksDB::getColumnsDescription()
 Block StorageSystemRocksDB::getFilterSampleBlock() const
 {
     return {
-        { {}, make_intrusive<DataTypeString>(), "database" },
-        { {}, make_intrusive<DataTypeString>(), "table" },
+        { {}, std::make_shared<DataTypeString>(), "database" },
+        { {}, std::make_shared<DataTypeString>(), "table" },
     };
 }
 
@@ -92,8 +92,8 @@ void StorageSystemRocksDB::fillData(MutableColumns & res_columns, ContextPtr con
     {
         Block filtered_block
         {
-            { col_database_to_filter, make_intrusive<DataTypeString>(), "database" },
-            { col_table_to_filter, make_intrusive<DataTypeString>(), "table" },
+            { col_database_to_filter, std::make_shared<DataTypeString>(), "database" },
+            { col_table_to_filter, std::make_shared<DataTypeString>(), "table" },
         };
 
         VirtualColumnUtils::filterBlockWithPredicate(predicate, filtered_block, context);
