@@ -316,13 +316,6 @@ private:
         if (field_type == Field::Types::Null || field_type == Field::Types::Bool)
             return true;
 
-        /// A template is not made, as before the analyzer was used for it, and the rows are calculated one by one.
-        /// Keeping the literals of the set in the template would change the result of the expression: the other
-        /// literals become placeholders of wider types (`bitNot(0)` is `UInt64` there, and `UInt8` otherwise).
-        if (inside_set_of_in)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                            "The set of IN is not supported in a template of a constant expression, the rows are calculated one by one");
-
         if (token_info.has_value())
         {
             /// Do not replace empty array and array of NULLs
@@ -347,6 +340,15 @@ private:
                     if (value.isNull())
                         return true;
             }
+
+            /// A literal of the set of `IN` that would become a placeholder makes no template, as before the analyzer
+            /// was used for it, and the rows are calculated one by one. Keeping the literals of the set in the template
+            /// would change the result of the expression: the other literals become placeholders of wider types
+            /// (`bitNot(0)` is `UInt64` there, and `UInt8` otherwise). The literals that are never replaced (an array
+            /// of only `NULL`, a tuple with `NULL`) keep the template, as before.
+            if (inside_set_of_in)
+                throw Exception(ErrorCodes::BAD_ARGUMENTS,
+                                "The set of IN is not supported in a template of a constant expression, the rows are calculated one by one");
 
             /// When generating placeholder names, ensure that we use names
             /// requiring quotes to be valid identifiers. This prevents the
