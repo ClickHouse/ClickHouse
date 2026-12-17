@@ -628,12 +628,13 @@ bool storageUsesClientIdentity(const IStorage & storage, const ContextPtr & cont
     return false;
 }
 
-/// Whether `name` is a table function that reads from remote servers, which charge their own quotas by the quota key and
-/// the forwarded addresses of the client.
-bool isRemoteTableFunction(const String & name)
+/// Whether `name` is a table function that can read from remote servers, which charge their own quotas by the quota key
+/// and the forwarded addresses of the client: the remote table functions, and `merge` and `loop`, which read the tables
+/// they select by their arguments (e.g. a regular expression), so they are assumed to reach a remote table.
+bool tableFunctionMayReadFromRemote(const String & name)
 {
     return name == "remote" || name == "remoteSecure" || name == "cluster" || name == "clusterAllReplicas"
-        || name.ends_with("Cluster");
+        || name.ends_with("Cluster") || name == "merge" || name == "loop";
 }
 
 /// Whether reading `storage` reads from remote servers: a remote storage, or a view, a materialized view or an `Alias`
@@ -667,7 +668,7 @@ bool queryReadsUsingClientIdentity(
     {
         if (const auto * function = table_expression->table_function ? table_expression->table_function->as<ASTFunction>() : nullptr)
         {
-            if (isRemoteTableFunction(function->name))
+            if (tableFunctionMayReadFromRemote(function->name))
                 return true;
         }
     }
@@ -777,33 +778,96 @@ bool insertUsesClientIdentity(const StoragePtr & table, const ContextPtr & conte
     return false;
 }
 
-/// Whether an insert into `table` runs materialized views that read in the context of the user who inserts, with the quota
-/// of that user: of the table itself, or of the target of a materialized view or of an `Alias` it is. A view with
-/// `SQL SECURITY DEFINER` or `NONE` reads in a context of its own (and so do the views it pushes to), without that quota.
+/// Whether `query`, the query of a materialized view whose source is `source`, reads anything but the inserted block:
+/// a table function (e.g. `numbers`), a table other than the source, or a table named by the right operand of `IN`,
+/// in the query itself or in its subqueries (including scalar ones). Tables without a database are resolved in
+/// `default_database`.
+bool viewQueryReadsTables(const IAST & query, const StorageID & source, const String & default_database)
+{
+    if (const auto * table_expression = query.as<ASTTableExpression>())
+    {
+        if (table_expression->table_function)
+            return true;
+        if (table_expression->subquery)
+            return viewQueryReadsTables(*table_expression->subquery, source, default_database);
+        if (const auto * identifier = table_expression->database_and_table_name
+                ? table_expression->database_and_table_name->as<ASTTableIdentifier>() : nullptr)
+        {
+            auto table_id = identifier->getTableId();
+            if (table_id.database_name.empty())
+                table_id.database_name = default_database;
+            return table_id.database_name != source.database_name || table_id.table_name != source.table_name;
+        }
+        return table_expression->database_and_table_name != nullptr;
+    }
+    /// A table identifier outside a table expression, e.g. the right operand of `IN` with the default database added.
+    if (query.as<ASTTableIdentifier>())
+        return true;
+    /// The right operand of `IN` that names a table (`x IN t`, `x IN db.t`) is a plain identifier.
+    if (const auto * function = query.as<ASTFunction>())
+    {
+        if (functionIsInOrGlobalInOperator(function->name) && function->arguments && function->arguments->children.size() == 2
+            && function->arguments->children[1]->as<ASTIdentifier>())
+            return true;
+    }
+
+    for (const auto & child : query.children)
+    {
+        if (child && viewQueryReadsTables(*child, source, default_database))
+            return true;
+    }
+    return false;
+}
+
+/// Whether an insert into `table` runs materialized views that read tables in the context of the user who inserts, with
+/// the quota of that user: views that depend on the table itself, on the target of a materialized view or of an `Alias`
+/// it is, or on a table written by such a view, directly or through other views. A view with `SQL SECURITY DEFINER` or
+/// `NONE` runs in a context of its own (and so do the views it pushes to), without that quota. A view whose query reads
+/// only the inserted block (e.g. `SELECT x FROM src`) reads nothing charged to a quota.
 bool insertRunsViews(const StoragePtr & table, const ContextPtr & context)
 {
     SetWithMemoryTracking<String> visited;
-    StoragePtr storage = table;
-    while (storage && visited.insert(storage->getStorageID().getFullTableName()).second)
+    VectorWithMemoryTracking<StoragePtr> to_visit{table};
+    visited.insert(table->getStorageID().getFullTableName());
+
+    auto add = [&](const StoragePtr & storage)
     {
+        if (storage && visited.insert(storage->getStorageID().getFullTableName()).second)
+            to_visit.push_back(storage);
+    };
+
+    while (!to_visit.empty())
+    {
+        const StoragePtr storage = std::move(to_visit.back());
+        to_visit.pop_back();
+
+        /// An insert into a materialized view or an `Alias` writes to its target.
+        if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
+            add(materialized_view->tryGetTargetTable());
+        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
+            add(alias->tryGetTargetTable());
+
         for (const auto & view_id : DatabaseCatalog::instance().getDependentViews(storage->getStorageID()))
         {
+            if (visited.contains(view_id.getFullTableName()))
+                continue;
             /// A view that is not found (e.g. dropped concurrently) is not run.
             auto view = DatabaseCatalog::instance().tryGetTable(view_id, context);
             if (!view)
                 continue;
             const auto view_metadata = view->getInMemoryMetadataPtr(context, false);
             const auto sql_security_type = view_metadata->sql_security_type;
-            if (sql_security_type != SQLSecurityType::DEFINER && sql_security_type != SQLSecurityType::NONE)
+            if (sql_security_type == SQLSecurityType::DEFINER || sql_security_type == SQLSecurityType::NONE)
+                continue;
+            if (view_metadata->hasSelectQuery() && view_metadata->getSelectQuery().select_query
+                && viewQueryReadsTables(
+                    *view_metadata->getSelectQuery().select_query,
+                    view_metadata->getSelectQuery().select_table_id,
+                    view_id.getDatabaseName()))
                 return true;
+            /// The view writes to its target, whose views run in the same context.
+            add(view);
         }
-
-        if (const auto * materialized_view = dynamic_cast<const StorageMaterializedView *>(storage.get()))
-            storage = materialized_view->tryGetTargetTable();
-        else if (const auto * alias = dynamic_cast<const StorageAlias *>(storage.get()))
-            storage = alias->tryGetTargetTable();
-        else
-            break;
     }
     return false;
 }

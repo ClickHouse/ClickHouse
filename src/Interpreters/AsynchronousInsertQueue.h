@@ -336,7 +336,7 @@ private:
         std::promise<void>  ready_promise;
         std::shared_future<void> ready_future;
         size_t size_in_bytes = 0;
-        /// Whether the insert runs materialized views, which can read: then a quota of a submitting query whose reads are
+        /// Whether the insert runs materialized views that read tables with the quota of the submitting user: then a quota of a submitting query whose reads are
         /// exhausted rejects its entry, as its reads are charged to the buckets not shared by all the entries only after
         /// the flush, without a check (see `chargeFlushToQuotas`). Set by the flush before the entries are processed.
         bool insert_runs_views = false;
