@@ -12,11 +12,6 @@
 namespace DB
 {
 
-bool StorageSystemMacros::canReadAllMacros(const ContextPtr & context, const Strings & columns)
-{
-    return context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", columns);
-}
-
 ColumnsDescription StorageSystemMacros::getColumnsDescription()
 {
     return ColumnsDescription
@@ -34,7 +29,7 @@ void StorageSystemMacros::fillData(MutableColumns & res_columns, ContextPtr cont
         columns.push_back("macro");
     if (columns_mask[1] || columns.empty())
         columns.push_back("substitution");
-    const bool can_read_all = canReadAllMacros(context, columns);
+    const bool can_read_all = context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", columns);
 
     for (const auto & macro : macros->getMacroMap())
     {

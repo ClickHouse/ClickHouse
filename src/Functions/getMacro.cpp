@@ -8,7 +8,7 @@
 #include <Columns/ColumnString.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
-#include <Storages/System/StorageSystemMacros.h>
+#include <Access/ContextAccess.h>
 #include <Common/Macros.h>
 #include <Core/Field.h>
 
@@ -47,7 +47,7 @@ public:
         : macros(context->getMacros())
         , is_distributed(context->isDistributed())
         , access_check(context)
-        , can_read_all_macros(StorageSystemMacros::canReadAllMacros(context, {"macro", "substitution"}))
+        , can_read_all_macros(context->getAccess()->isSelectGrantedWithoutPublicSystemTables("macros", {"macro", "substitution"}))
     {
     }
 
