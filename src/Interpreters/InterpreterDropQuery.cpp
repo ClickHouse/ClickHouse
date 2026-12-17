@@ -58,7 +58,6 @@ namespace ErrorCodes
 {
     extern const int LOGICAL_ERROR;
     extern const int SYNTAX_ERROR;
-    extern const int DATABASE_NOT_EMPTY;
     extern const int UNKNOWN_DATABASE;
     extern const int UNKNOWN_TABLE;
     extern const int NOT_IMPLEMENTED;
@@ -558,8 +557,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
     bool drop = query.kind == ASTDropQuery::Kind::Drop;
     bool truncate = query.kind == ASTDropQuery::Kind::Truncate;
 
-    if (!query.no_access_check)
-        getContext()->checkAccess(AccessType::DROP_DATABASE, database_name);
+    getContext()->checkAccess(AccessType::DROP_DATABASE, database_name);
 
     auto * const db_replicated = dynamic_cast<DatabaseReplicated *>(database.get());
     if (truncate && db_replicated)
@@ -585,17 +583,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
             tryLogCurrentException("InterpreterDropQuery", "Async loading failed", LogsLevel::warning);
     }
 
-    /// The tables of the other database engines are not dropped with it.
-    const bool only_if_no_tables = query.if_no_tables && database->shouldBeEmptyOnDetach();
-    auto check_no_tables = [&]
-    {
-        if (!database->empty() || database->getDetachedTablesIterator(getContext(), {}, false)->isValid())
-            throw Exception(ErrorCodes::DATABASE_NOT_EMPTY, "Database {} has tables", backQuoteIfNeed(database_name));
-    };
-    /// Also before any side effect. A table created after this check stops the drop under the exclusive guard below.
-    if (only_if_no_tables)
-        check_no_tables();
-
     /// Check before `stopReplication` and `flushAndPrepareForShutdown`, so a rejected drop leaves the tables running.
     if (database->shouldBeEmptyOnDetach() && (drop || (truncate && !query.has_tables)))
         StorageMaterializedView::checkDatabaseHasNoIncrementalRefreshSources(*database, database_name, getContext(), /*is_drop_database*/ true);
@@ -620,7 +607,7 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
         }
     }
 
-    if (database->shouldBeEmptyOnDetach() && !only_if_no_tables)
+    if (database->shouldBeEmptyOnDetach())
     {
         /// Cancel restarting replicas in that database, wait for remaining RESTART queries to finish.
         /// So it will not startup tables concurrently with the flushAndPrepareForShutdown call below.
@@ -948,8 +935,6 @@ BlockIO InterpreterDropQuery::executeToDatabaseImpl(const ASTDropQuery & query, 
 
     /// Protects from concurrent CREATE TABLE queries
     auto db_guard = DatabaseCatalog::instance().getExclusiveDDLGuardForDatabase(database_name);
-    if (only_if_no_tables)
-        check_no_tables();
     // only if operation is DETACH
     if (!drop && !truncate)
         database->assertCanBeDetached(true);
