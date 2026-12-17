@@ -73,6 +73,7 @@ namespace Setting
 
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsString disk;
     extern const MergeTreeSettingsString storage_policy;
     extern const MergeTreeSettingsBool table_readonly;
 }
@@ -174,19 +175,25 @@ std::optional<String> tryGetDistributedStoragePolicyName(const ASTCreateQuery & 
     return literal->value.safeGet<String>();
 }
 
-/// The storage policy that a `MergeTree` table naming neither `disk` nor `storage_policy` takes from the server's
-/// `merge_tree` (or `replicated_merge_tree`) defaults, as in `registerStorageMergeTree`.
-String getDefaultStoragePolicyName(const ASTCreateQuery & create_query, const ContextPtr & context)
+/// The server's `merge_tree` (or `replicated_merge_tree`) defaults that a `MergeTree` table naming neither `disk` nor
+/// `storage_policy` takes, as in `registerStorageMergeTree`.
+const MergeTreeSettings & getDefaultMergeTreeSettings(const ASTCreateQuery & create_query, const ContextPtr & context)
 {
     const bool replicated = create_query.storage && create_query.storage->engine
         && create_query.storage->engine->name.starts_with("Replicated");
-    const auto & default_settings = replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
-    return default_settings[MergeTreeSetting::storage_policy];
+    return replicated ? context->getReplicatedMergeTreeSettings() : context->getMergeTreeSettings();
 }
 
-/// The name of the disk whose implicit storage policy (`__<disk>`) a `MergeTree` table uses without naming it,
-/// because the policy is the default from the server's configuration (see `MergeTreeSettingsImpl::loadFromQuery`).
-std::optional<String> tryGetDiskOfDefaultImplicitStoragePolicy(const ASTCreateQuery & create_query, const ContextPtr & context)
+/// The disk that a `MergeTree` table uses without naming it, because it comes from the server's configuration: the default
+/// `disk`, or the disk whose implicit storage policy (`__<disk>`) is the default `storage_policy` (`by_implicit_storage_policy`).
+/// See `MergeTreeSettings::getRegistrationOfDefaultDisk`.
+struct DefaultDisk
+{
+    String name;
+    bool by_implicit_storage_policy = false;
+};
+
+std::optional<DefaultDisk> tryGetDefaultDisk(const ASTCreateQuery & create_query, const ContextPtr & context)
 {
     if (!create_query.storage || !create_query.storage->engine || !create_query.storage->engine->name.ends_with("MergeTree"))
         return {};
@@ -198,10 +205,15 @@ std::optional<String> tryGetDiskOfDefaultImplicitStoragePolicy(const ASTCreateQu
             return {};
     }
 
-    auto policy_name = getDefaultStoragePolicyName(create_query, context);
+    const auto & default_settings = getDefaultMergeTreeSettings(create_query, context);
+    /// A `disk` takes precedence over `storage_policy`, as in `MergeTreeData::getStoragePolicy`.
+    if (default_settings[MergeTreeSetting::disk].changed)
+        return DefaultDisk{default_settings[MergeTreeSetting::disk].value, false};
+
+    String policy_name = default_settings[MergeTreeSetting::storage_policy];
     if (!policy_name.starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
         return {};
-    return policy_name.substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX));
+    return DefaultDisk{policy_name.substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)), true};
 }
 
 /// Fills `defined` and `referenced` from the storage settings of the table: the inline `disk(...)` definition,
@@ -213,8 +225,8 @@ void collectCustomDiskNames(const ASTCreateQuery & create_query, const ContextPt
         policy_name && policy_name->starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX))
         referenced.insert(policy_name->substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)));
 
-    if (auto disk_name = tryGetDiskOfDefaultImplicitStoragePolicy(create_query, context))
-        referenced.insert(*disk_name);
+    if (auto default_disk = tryGetDefaultDisk(create_query, context))
+        referenced.insert(default_disk->name);
 
     if (!create_query.storage || !create_query.storage->settings)
         return;
@@ -268,9 +280,14 @@ NameSet getMissingDisksReferencedByName(const ASTCreateQuery & create_query, con
         policy_name && policy_name->starts_with(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX) && !context->tryGetStoragePolicy(*policy_name))
         missing.insert(policy_name->substr(strlen(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX)));
 
-    if (auto disk_name = tryGetDiskOfDefaultImplicitStoragePolicy(create_query, context);
-        disk_name && !context->tryGetStoragePolicy(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX + *disk_name))
-        missing.insert(*disk_name);
+    /// As for the `disk` and `storage_policy` settings below.
+    if (auto default_disk = tryGetDefaultDisk(create_query, context))
+    {
+        if (default_disk->by_implicit_storage_policy
+                ? !context->tryGetStoragePolicy(StoragePolicySelector::TMP_STORAGE_POLICY_PREFIX + default_disk->name)
+                : !context->getDisksMap().contains(default_disk->name))
+            missing.insert(default_disk->name);
+    }
 
     if (!create_query.storage || !create_query.storage->settings)
         return missing;
@@ -574,11 +591,13 @@ StoragePolicyPtr DatabaseOrdinary::getStoragePolicyFromCreateQuery(
         }
     }
 
-    /// The default storage policy from the server's configuration can be the implicit storage policy of a custom disk too.
-    if (auto disk_name = tryGetDiskOfDefaultImplicitStoragePolicy(create_query, getContext());
-        disk_name && !create_custom_disk && !is_configured_disk(*disk_name))
+    /// The default disk or storage policy from the server's configuration can be a custom disk or its implicit storage policy too.
+    auto default_disk = tryGetDefaultDisk(create_query, getContext());
+    if (default_disk && !create_custom_disk && !is_configured_disk(default_disk->name))
         return nullptr;
-    return getContext()->getStoragePolicy(getDefaultStoragePolicyName(create_query, getContext()));
+    if (default_disk && !default_disk->by_implicit_storage_policy)
+        return getContext()->getStoragePolicyFromDisk(default_disk->name);
+    return getContext()->getStoragePolicy(getDefaultMergeTreeSettings(create_query, getContext())[MergeTreeSetting::storage_policy]);
 }
 
 String DatabaseOrdinary::getConvertToReplicatedFlagPath(const ASTCreateQuery & create_query)

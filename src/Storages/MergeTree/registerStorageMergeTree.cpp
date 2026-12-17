@@ -1345,6 +1345,12 @@ static StoragePtr create(const StorageFactory::Arguments & args)
 
         if (args.storage_def->ttl_table && is_fresh_definition)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Table TTL is not allowed for MergeTree in old syntax");
+
+        /// The old syntax has no `SETTINGS`, so the disk of the table comes from the server's `merge_tree` defaults, which
+        /// can name a custom disk or its implicit storage policy. Keep it registered for this table, as `loadFromQuery` does.
+        custom_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
+            (*storage_settings)[MergeTreeSetting::disk].changed ? (*storage_settings)[MergeTreeSetting::disk].value : String{},
+            (*storage_settings)[MergeTreeSetting::storage_policy].value, SettingsChanges{}, context);
     }
 
     /// Only a fresh definition, so that a table stored by an earlier version keeps loading.

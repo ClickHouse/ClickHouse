@@ -3366,10 +3366,11 @@ CustomDiskRegistrationPtr MergeTreeSettingsImpl::loadFromQuery(
     APPLY_FOR_IMMUTABLE_MERGE_TREE_SETTINGS(ADD_IF_ABSENT)
 #undef ADD_IF_ABSENT
 
-    /// The server's `merge_tree` defaults can name the implicit storage policy of a custom disk as well. The table
-    /// uses it without naming it, so keep the disk registered for this table as if the policy was in its definition.
+    /// The server's `merge_tree` defaults can name a custom disk (`disk`) or its implicit storage policy (`storage_policy`)
+    /// as well. The table uses the disk without naming it, so keep it registered for this table as if it was in its definition.
     if (!custom_disk_registration)
-        custom_disk_registration = MergeTreeSettings::getRegistrationOfDefaultStoragePolicy(
+        custom_disk_registration = MergeTreeSettings::getRegistrationOfDefaultDisk(
+            (*this)[MergeTreeSetting::disk].changed ? (*this)[MergeTreeSetting::disk].value : String{},
             (*this)[MergeTreeSetting::storage_policy].value, changes, context);
 
     return custom_disk_registration;
