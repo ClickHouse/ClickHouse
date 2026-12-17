@@ -115,3 +115,24 @@ SYSTEM DISABLE FAILPOINT projection_calculation_ignore_lightweight_delete_mask;
 CHECK TABLE t_check_proj_exact SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
 SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_exact' AND active ORDER BY name;
 DROP TABLE t_check_proj_exact;
+
+-- The states of the results which are not exact are compared without finalizing them, which can fail for a group: here the
+-- deleted group has one sample, and `mannWhitneyUTest` requires both samples to be non empty.
+SELECT 'aggregate functions which cannot finalize a group';
+
+DROP TABLE IF EXISTS t_check_proj_finalize;
+CREATE TABLE t_check_proj_finalize
+(
+    k UInt64,
+    g UInt64,
+    v Float64,
+    sample UInt8,
+    PROJECTION p (SELECT g, mannWhitneyUTest(v, sample) GROUP BY g)
+)
+ENGINE = MergeTree ORDER BY k
+SETTINGS min_bytes_for_wide_part = 0, lightweight_mutation_projection_mode = 'rebuild';
+INSERT INTO t_check_proj_finalize VALUES (1, 0, 1, 0), (2, 0, 2, 1), (3, 1, 3, 0);
+DELETE FROM t_check_proj_finalize WHERE k = 3;
+CHECK TABLE t_check_proj_finalize SETTINGS check_query_single_value_result = 1, check_query_verify_projection_deleted_rows = 1;
+SELECT name, is_broken FROM system.projection_parts WHERE database = currentDatabase() AND table = 't_check_proj_finalize' AND active;
+DROP TABLE t_check_proj_finalize;

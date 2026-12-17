@@ -118,10 +118,11 @@ bool isExactResult(const DataTypeAggregateFunction & state_type)
 
 /// The digest of the rows of one projection, calculated from blocks of the projection part or of its calculation.
 /// The blocks of an aggregate projection can hold several rows for one key, so they are merged by the key, as the
-/// writer of a projection part merges them, and the states are finalized before the rows are hashed. Only some results are
-/// the same for the same rows aggregated in another order, which differs between the projection part and the calculation,
-/// see `isExactResult`. `RowsDigest::sum` leaves the others out, and `RowsDigest::full_sum` hashes whole rows, so that a result
-/// stays with its key.
+/// writer of a projection part merges them. Only some results are the same for the same rows aggregated in another order,
+/// which differs between the projection part and the calculation, see `isExactResult`: their states are finalized, and the
+/// values are hashed. The states of the other results are hashed as they are, without finalizing them, which can fail for a
+/// group (for example, `mannWhitneyUTest` of a group with one sample). `RowsDigest::sum` leaves them out, and
+/// `RowsDigest::full_sum` hashes whole rows, so that a result stays with its key.
 class ProjectionDigest
 {
 public:
@@ -164,11 +165,10 @@ public:
                     auto & column = merged.getByName(name);
                     if (const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(column.type.get()))
                     {
-                        const bool exact = isExactResult(*state_type);
+                        if (!isExactResult(*state_type))
+                            continue;
                         column.column = ColumnAggregateFunction::convertToValues(IColumn::mutate(std::move(column.column)));
                         column.type = state_type->getReturnType();
-                        if (!exact)
-                            continue;
                     }
                     exact_columns.push_back(name);
                 }

@@ -17,3 +17,6 @@ exact aggregate functions
 p_bool_and	1
 p_count_if	1
 p_sum	1
+aggregate functions which cannot finalize a group
+1
+p	0
