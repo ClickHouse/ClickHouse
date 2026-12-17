@@ -6593,31 +6593,6 @@ void checkKeysIndicesAndProjectionsBuildAsLoaded(const StorageInMemoryMetadata &
 
 }
 
-void MergeTreeData::checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults)
-{
-    auto context = Context::createCopy(local_context);
-    context->setAnalyzingBackgroundExpressions(true);
-
-    checkKeysIndicesAndProjectionsBuildAsLoaded(metadata, context);
-
-    const auto & columns = metadata.columns;
-
-    /// A column TTL resets the column to its `DEFAULT` or `MATERIALIZED` expression in merges.
-    ASTPtr ttl_default_expr_list = make_intrusive<ASTExpressionList>();
-    for (const auto & [name, ttl_ast] : columns.getColumnTTLs())
-    {
-        TTLDescription::getTTLFromAST(ttl_ast, columns, context, metadata.primary_key, TTLValidationMode::SkipValidation);
-        const auto & default_desc = columns.get(name).default_desc;
-        if (analyze_ttl_defaults && default_desc.expression && (default_desc.kind == ColumnDefaultKind::Default || default_desc.kind == ColumnDefaultKind::Materialized))
-            ttl_default_expr_list->children.emplace_back(setAlias(default_desc.expression->clone(), name + "_tmp_ttl_default"));
-    }
-    if (!ttl_default_expr_list->children.empty())
-        validateColumnsDefaultsAndGetSampleBlock(ttl_default_expr_list, columns.getAll(), context);
-    if (metadata.table_ttl.definition_ast)
-        TTLTableDescription::getTTLForTableFromAST(
-            metadata.table_ttl.definition_ast, columns, context, metadata.primary_key, TTLValidationMode::SkipValidation);
-}
-
 void MergeTreeData::checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const
 {
     /// Reject schema-changing ALTER while a streaming query holds a subscription on this storage.
