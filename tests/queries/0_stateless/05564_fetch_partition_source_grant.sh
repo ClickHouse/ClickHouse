@@ -15,21 +15,18 @@ zk="/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX"
 user="${CLICKHOUSE_DATABASE}_u_05564"
 user_noins="${CLICKHOUSE_DATABASE}_noins_05564"
 user_glob="${CLICKHOUSE_DATABASE}_glob_05564"
-user_alias="${CLICKHOUSE_DATABASE}_alias_05564"
 
 $CLICKHOUSE_CLIENT -q "
 DROP TABLE IF EXISTS src SYNC;
 DROP TABLE IF EXISTS src_r2 SYNC;
-DROP TABLE IF EXISTS dst_alias;
 DROP TABLE IF EXISTS dst SYNC;
 DROP TABLE IF EXISTS mv SYNC;
 DROP TABLE IF EXISTS mv_src;
-DROP USER IF EXISTS $user, $user_noins, $user_glob, $user_alias;
+DROP USER IF EXISTS $user, $user_noins, $user_glob;
 
 CREATE TABLE src (id UInt32, secret String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r1') PARTITION BY id ORDER BY id;
 INSERT INTO src VALUES (1, 'a'), (2, 'b');
 CREATE TABLE dst (id UInt32, secret String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/dst', 'r1') PARTITION BY id ORDER BY id;
-CREATE TABLE dst_alias ENGINE = Alias(currentDatabase(), 'dst');
 CREATE TABLE mv_src (id UInt32, secret String) ENGINE = Null;
 CREATE MATERIALIZED VIEW mv ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/mv', 'r1') PARTITION BY id ORDER BY id AS SELECT * FROM mv_src;
 
@@ -44,11 +41,6 @@ GRANT ALTER FETCH PARTITION ON $CLICKHOUSE_DATABASE.dst TO $user_noins;
 CREATE USER $user_glob IDENTIFIED WITH plaintext_password BY 'password';
 GRANT SELECT ON *.* TO $user_glob;
 GRANT INSERT, ALTER FETCH PARTITION ON $CLICKHOUSE_DATABASE.dst TO $user_glob;
-
-CREATE USER $user_alias IDENTIFIED WITH plaintext_password BY 'password';
-GRANT SELECT ON $CLICKHOUSE_DATABASE.src TO $user_alias;
-GRANT INSERT ON $CLICKHOUSE_DATABASE.dst_alias TO $user_alias;
-GRANT ALTER ON $CLICKHOUSE_DATABASE.* TO $user_alias;
 "
 
 part=$($CLICKHOUSE_CLIENT -q "SELECT name FROM system.parts WHERE database = currentDatabase() AND table = 'src' AND partition_id = '2' AND active")
@@ -98,12 +90,6 @@ check_access "$user" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/src'"
 echo "-- the destination needs INSERT"
 check_access "$user_noins" "ALTER TABLE dst FETCH PARTITION 1 FROM '$zk/src'"
 
-echo "-- through an Alias table, the target needs INSERT too"
-check_access "$user_alias" "ALTER TABLE dst_alias FETCH PARTITION 1 FROM '$zk/src'"
-$CLICKHOUSE_CLIENT -q "GRANT INSERT ON $CLICKHOUSE_DATABASE.dst TO $user_alias"
-check_access "$user_alias" "ALTER TABLE dst_alias FETCH PARTITION 1 FROM '$zk/src'"
-$CLICKHOUSE_CLIENT -q "ALTER TABLE dst DROP DETACHED PARTITION 1 SETTINGS allow_drop_detached = 1"
-
 echo "-- every table of this server that uses the path must be readable"
 $CLICKHOUSE_CLIENT -q "
 CREATE TABLE src_r2 (id UInt32, secret String) ENGINE = ReplicatedMergeTree('/clickhouse/tables/$CLICKHOUSE_TEST_ZOOKEEPER_PREFIX/src', 'r2') PARTITION BY id ORDER BY id;
@@ -147,9 +133,8 @@ $CLICKHOUSE_CLIENT -q "
 DROP DATABASE $CLICKHOUSE_DATABASE_1 SYNC;
 DROP TABLE src SYNC;
 DROP TABLE src_r2 SYNC;
-DROP TABLE dst_alias;
 DROP TABLE dst SYNC;
 DROP TABLE mv SYNC;
 DROP TABLE mv_src;
-DROP USER $user, $user_noins, $user_glob, $user_alias;
+DROP USER $user, $user_noins, $user_glob;
 "

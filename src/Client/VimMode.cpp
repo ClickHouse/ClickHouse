@@ -1,4 +1,4 @@
-#include <Client/LineReader.h>
+#include <Client/ReplxxLineReader.h>
 #include <Common/UTF8Helpers.h>
 
 #include <algorithm>
@@ -7,34 +7,100 @@
 
 namespace DB
 {
+using Replxx = replxx::Replxx;
 
-void LineReader::withVimState(const std::function<void(int &, LineEditor::Text &)> & func)
+/// `replxx` measures cursor positions in code points while its state text is UTF-8, so the vim
+/// handlers work on decoded code points and the text is converted at the `replxx` boundary.
+/// The text comes from `replxx`, which keeps it as code points internally, so it is valid UTF-8.
+static std::u32string decodeUTF8(const char * text)
 {
-    int pos = line_editor.getCursorPosition();
-    LineEditor::Text text = line_editor.getCodePoints();
+    std::u32string result;
+    const auto * s = reinterpret_cast<const unsigned char *>(text);
+    while (*s)
+    {
+        char32_t c = *s;
+        int extra = 0;
+        if (c >= 0xF0)
+        {
+            c &= 0x07;
+            extra = 3;
+        }
+        else if (c >= 0xE0)
+        {
+            c &= 0x0F;
+            extra = 2;
+        }
+        else if (c >= 0xC0)
+        {
+            c &= 0x1F;
+            extra = 1;
+        }
+        ++s;
+        for (; extra > 0 && (*s & 0xC0) == 0x80; --extra, ++s)
+            c = (c << 6) | (*s & 0x3F);
+        result.push_back(c);
+    }
+    return result;
+}
+
+static std::string encodeUTF8(const std::u32string & text)
+{
+    std::string result;
+    result.reserve(text.size());
+    for (char32_t c : text)
+    {
+        if (c < 0x80)
+            result.push_back(static_cast<char>(c));
+        else if (c < 0x800)
+        {
+            result.push_back(static_cast<char>(0xC0 | (c >> 6)));
+            result.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        }
+        else if (c < 0x10000)
+        {
+            result.push_back(static_cast<char>(0xE0 | (c >> 12)));
+            result.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+            result.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        }
+        else
+        {
+            result.push_back(static_cast<char>(0xF0 | (c >> 18)));
+            result.push_back(static_cast<char>(0x80 | ((c >> 12) & 0x3F)));
+            result.push_back(static_cast<char>(0x80 | ((c >> 6) & 0x3F)));
+            result.push_back(static_cast<char>(0x80 | (c & 0x3F)));
+        }
+    }
+    return result;
+}
+
+void ReplxxLineReader::withVimState(const std::function<void(int &, std::u32string &)> & func)
+{
+    auto state = rx.get_state();
+    int pos = state.cursor_position();
+    std::u32string text = decodeUTF8(state.text());
 
     func(pos, text);
 
-    line_editor.setCodePoints(std::move(text), pos);
+    rx.set_state(Replxx::State(encodeUTF8(text).c_str(), pos));
 }
 
-void LineReader::resetVimForNewInput()
+void ReplxxLineReader::resetVimForNewInput()
 {
     resetVim();
-    line_editor.setEditingMode(MODE_INSERT);
+    rx.set_editing_mode(MODE_INSERT);
 }
 
-int LineReader::vimReps() const
+int ReplxxLineReader::vimReps() const
 {
     uint64_t reps = std::max<uint64_t>(vimbuffer, 1) * std::max<uint64_t>(vimbufferinner, 1);
     return static_cast<int>(std::min<uint64_t>(reps, 1000000));
 }
 
-void LineReader::fixTrailingNewline(int * pos, LineEditor::Text * text)
+void ReplxxLineReader::fixTrailingNewline(int * pos, std::u32string * text)
 {
     if (pos)
     {
-        int length = static_cast<int>(text->size());
+        int length = static_cast<int>(text->length());
         /* In normal mode the cursor is on a character, not after the end of a nonempty line, also
          * when that line is followed by the empty last line. Only a cursor that is already after the
          * trailing newline stays on the empty last line. */
@@ -45,7 +111,7 @@ void LineReader::fixTrailingNewline(int * pos, LineEditor::Text * text)
     }
 }
 
-void LineReader::resetVim(int * pos, LineEditor::Text * text)
+void ReplxxLineReader::resetVim(int * pos, std::u32string * text)
 {
     vimbuffer = vimbufferinner = flag = op = 0;
     inclusivity_flip = 0;
@@ -58,10 +124,10 @@ void LineReader::resetVim(int * pos, LineEditor::Text * text)
     }
 }
 
-void LineReader::find(LineEditor::Text & text, int & pos, char direction, UInt32 c, bool repeat)
+void ReplxxLineReader::find(std::u32string & text, int & pos, char direction, char32_t c, bool repeat)
 {
     int oldpos = pos;
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     bool forward = direction == 'f' || direction == 't';
 
     int found = pos >= length || text[pos] == '\n' ? -1 : pos;
@@ -99,40 +165,40 @@ void LineReader::find(LineEditor::Text & text, int & pos, char direction, UInt32
     {
         if (forward)
         {
-            LineEditor::eraseText(text, oldpos, pos - oldpos + 1 - inclusivity_flip);
+            text.erase(oldpos, pos - oldpos + 1 - inclusivity_flip);
             pos = oldpos;
         }
         else
         {
-            LineEditor::eraseText(text, pos, oldpos - pos + inclusivity_flip);
+            text.erase(pos, oldpos - pos + inclusivity_flip);
         }
     }
     if (op == OPERATOR_C && found >= 0)
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
     }
     else
     {
-        line_editor.setEditingMode(MODE_NORMAL);
+        rx.set_editing_mode(MODE_NORMAL);
         resetVim(&pos, &text);
     }
 }
 
-static int iskeyword(UInt32 c)
+static int iskeyword(char32_t c)
 {
     return ('0' <= c && c <= '9') || ('a' <= c && c <= 'z') || ('A' <= c && c <= 'Z') || c == '_' || (192 <= c);
 }
 
-static int iswhitespace(UInt32 c)
+static int iswhitespace(char32_t c)
 {
     return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
 }
 
 /* Special case if we are at the last word of a line and we are using an operator. */
-static int wordForward(const LineEditor::Text & text, int pos, int reps, bool bigword, bool op_pending)
+static int wordForward(const std::u32string & text, int pos, int reps, bool bigword, bool op_pending)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     int limit = op_pending ? length : length - 1;
     for (int rep = 0; rep < reps; rep++)
     {
@@ -175,14 +241,14 @@ static int wordForward(const LineEditor::Text & text, int pos, int reps, bool bi
     return pos;
 }
 
-static bool atWordEnd(const LineEditor::Text & text, int pos, bool bigword)
+static bool atWordEnd(const std::u32string & text, int pos, bool bigword)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     if (pos < 0 || pos >= length || iswhitespace(text[pos]))
         return false;
     if (pos + 1 >= length)
         return true;
-    UInt32 next = text[pos + 1];
+    char32_t next = text[pos + 1];
     if (bigword)
         return iswhitespace(next);
     if (iskeyword(text[pos]))
@@ -190,9 +256,9 @@ static bool atWordEnd(const LineEditor::Text & text, int pos, bool bigword)
     return iswhitespace(next) || iskeyword(next);
 }
 
-static int wordEndForward(const LineEditor::Text & text, int pos, int reps, bool bigword, bool stop)
+static int wordEndForward(const std::u32string & text, int pos, int reps, bool bigword, bool stop)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     for (int rep = 0; rep < reps; rep++)
     {
         if (stop)
@@ -234,7 +300,7 @@ static int wordEndForward(const LineEditor::Text & text, int pos, int reps, bool
     return pos;
 }
 
-static int wordBackward(const LineEditor::Text & text, int pos, int reps, bool bigword)
+static int wordBackward(const std::u32string & text, int pos, int reps, bool bigword)
 {
     for (int rep = 0; rep < reps; rep++)
     {
@@ -275,9 +341,9 @@ static int wordBackward(const LineEditor::Text & text, int pos, int reps, bool b
 }
 
 /* The start of the line with the given 1-based number, or of the last line if there are fewer lines. */
-static int lineStart(const LineEditor::Text & text, int line)
+static int lineStart(const std::u32string & text, int line)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     int start = 0;
     for (int pos = 0; line > 1 && pos < length; pos++)
     {
@@ -291,18 +357,18 @@ static int lineStart(const LineEditor::Text & text, int line)
 }
 
 /* The first non-blank character of the line that starts at `line_start`, or the end of the line. */
-static int firstNonBlank(const LineEditor::Text & text, int line_start)
+static int firstNonBlank(const std::u32string & text, int line_start)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     int pos = line_start;
     for (; pos < length && (text[pos] == ' ' || text[pos] == '\t'); pos++)
         ;
     return pos;
 }
 
-static int charClass(const LineEditor::Text & text, int i, bool bigword)
+static int charClass(const std::u32string & text, int i, bool bigword)
 {
-    UInt32 c = text[i];
+    char32_t c = text[i];
     if (c == '\n')
         return -1;
     if (iswhitespace(c))
@@ -314,7 +380,7 @@ static int charClass(const LineEditor::Text & text, int i, bool bigword)
 
 /* Like `charClass`, but for the extra chunks of a counted word object, which continue
  * across lines: a line break is whitespace, and an empty line is a word of its own. */
-static int chunkClass(const LineEditor::Text & text, int i, bool bigword)
+static int chunkClass(const std::u32string & text, int i, bool bigword)
 {
     if (text[i] == '\n')
         return i > 0 && text[i - 1] == '\n' ? 3 : 0;
@@ -322,9 +388,9 @@ static int chunkClass(const LineEditor::Text & text, int i, bool bigword)
 }
 
 /* Extend the position over the same character class. */
-static int extendChunk(const LineEditor::Text & text, int & end, bool bigword)
+static int extendChunk(const std::u32string & text, int & end, bool bigword)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     if (end + 1 >= length)
         return -1;
     int cls = chunkClass(text, end + 1, bigword);
@@ -343,15 +409,15 @@ static int extendChunk(const LineEditor::Text & text, int & end, bool bigword)
 /* For every position, whether it belongs to a quoted string literal or identifier. A quote inside
  * a comment, e.g. the apostrophe in `-- it's`, does not start a literal: the brackets after it stay
  * visible. The brackets inside comments are not quoted, like vim, which does not know about comments. */
-static std::vector<bool> quotedPositions(const LineEditor::Text & text)
+static std::vector<bool> quotedPositions(const std::u32string & text)
 {
-    size_t length = text.size();
+    size_t length = text.length();
     std::vector<bool> quoted(length);
-    UInt32 quote = 0;
+    char32_t quote = 0;
     for (size_t i = 0; i < length; ++i)
     {
-        UInt32 c = text[i];
-        UInt32 next = i + 1 < length ? text[i + 1] : 0;
+        char32_t c = text[i];
+        char32_t next = i + 1 < length ? text[i + 1] : 0;
         if (quote)
         {
             quoted[i] = true;
@@ -395,25 +461,25 @@ static std::vector<bool> quotedPositions(const LineEditor::Text & text)
 }
 
 /* Like vim, brackets inside quotes are ignored, unless the cursor is inside quotes itself. */
-static std::vector<bool> ignoredBrackets(const LineEditor::Text & text, int pos)
+static std::vector<bool> ignoredBrackets(const std::u32string & text, int pos)
 {
     std::vector<bool> quoted = quotedPositions(text);
-    if (pos >= 0 && pos < static_cast<int>(text.size()) && quoted[pos])
-        return std::vector<bool>(text.size());
+    if (pos >= 0 && pos < static_cast<int>(text.length()) && quoted[pos])
+        return std::vector<bool>(text.length());
     return quoted;
 }
 
 static bool findEnclosingPair(
-    const LineEditor::Text & text,
+    const std::u32string & text,
     const std::vector<bool> & ignored,
     int from_open,
     int from_close,
-    UInt32 open_char,
-    UInt32 close_char,
+    char32_t open_char,
+    char32_t close_char,
     int & open,
     int & close)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     int depth = 0;
     open = -1;
     for (int i = std::min(from_open, length - 1); i >= 0; i--)
@@ -456,15 +522,15 @@ static bool findEnclosingPair(
 }
 
 static bool findBracketPair(
-    const LineEditor::Text & text,
+    const std::u32string & text,
     const std::vector<bool> & ignored,
     int pos,
-    UInt32 open_char,
-    UInt32 close_char,
+    char32_t open_char,
+    char32_t close_char,
     int & open,
     int & close)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
 
     bool on_bracket = pos < length && !ignored[pos];
     int from_open = on_bracket && text[pos] == close_char ? pos - 1 : pos;
@@ -508,64 +574,64 @@ static bool findBracketPair(
 }
 
 /* A character typed as an argument of a command, e.g. after `f` or `r`, as opposed to a special key. */
-static bool isVimCharacter(UInt32 c)
+static bool isVimCharacter(char32_t c)
 {
-    return (c >= 32 || c == '\t') && c != 127 && c < LineEditor::Key::BASE;
+    return (c >= 32 || c == '\t') && c != 127 && c < Replxx::KEY::BASE;
 }
 
 template <typename T>
-LineEditor::KeyHandler LineReader::vimHandler(T && f)
+Replxx::key_press_handler_t ReplxxLineReader::vimHandler(T && f)
 {
     using F = std::decay_t<T>;
-    return [this, func = std::forward<T>(f)](UInt32 c)
+    return [this, func = std::forward<T>(f)](char32_t c)
     {
-        if constexpr (std::is_invocable_v<F &, int &, LineEditor::Text &, UInt32>)
+        if constexpr (std::is_invocable_v<F &, int &, std::u32string &, char32_t>)
         {
-            withVimState([&](int & pos, LineEditor::Text & text) { func(pos, text, c); });
+            withVimState([&](int & pos, std::u32string & text) { func(pos, text, c); });
         }
-        else if constexpr (std::is_invocable_v<F &, UInt32>)
+        else if constexpr (std::is_invocable_v<F &, char32_t>)
         {
             (void)this;
             func(c);
         }
-        return LineEditor::ActionResult::Continue;
+        return Replxx::ACTION_RESULT::CONTINUE;
     };
 }
 
 template <typename T>
-void LineReader::bindKey(UInt32 key, T && f, int mode)
+void ReplxxLineReader::bindKey(char32_t key, T && f, int mode)
 {
-    LineEditor::KeyHandler handler = vimHandler(std::forward<T>(f));
+    Replxx::key_press_handler_t handler = vimHandler(std::forward<T>(f));
     /* After `di` or `da` only a text object can complete the command: any other key cancels it
      * instead of running as an ordinary motion, e.g. `di$` must not act like `d$`. */
-    if (mode == MODE_NORMAL && !LineEditor::isOneOf(key, "wWb()[]{}<>"))
+    if (mode == MODE_NORMAL && !std::u32string_view(U"wWb()[]{}<>").contains(key))
     {
-        handler = [this, inner = std::move(handler)](UInt32 c)
+        handler = [this, inner = std::move(handler)](char32_t c)
         {
             if (flag)
             {
                 resetVim();
-                return LineEditor::ActionResult::Continue;
+                return Replxx::ACTION_RESULT::CONTINUE;
             }
             return inner(c);
         };
     }
-    line_editor.bindKey(key, std::move(handler), mode);
+    rx.bind_key(key, std::move(handler), mode);
 }
 
 template <typename T>
-void LineReader::bindDefaultKey(T && f, int mode)
+void ReplxxLineReader::bindDefaultKey(T && f, int mode)
 {
-    line_editor.bindDefaultKey(vimHandler(std::forward<T>(f)), mode);
+    rx.bind_default_key(vimHandler(std::forward<T>(f)), mode);
 }
 
 namespace
 {
 
-/* The number of terminal columns that the line editor uses to display a character of the input. */
-int displayWidth(UInt32 c)
+/* The number of terminal columns that replxx uses to display a character of the input. */
+int displayWidth(char32_t c)
 {
-    /* The line editor displays a tab as four spaces and other control characters as two, like `^A`. */
+    /* replxx displays a tab as four spaces and other control characters as two, like `^A`. */
     if (c == '\t')
         return 4;
     if (c < ' ' || (c >= 0x7F && c <= 0x9F))
@@ -577,9 +643,9 @@ int displayWidth(UInt32 c)
 
 /* The position on the line starting at `line_start` of the character displayed at `column`,
  * or of the last character of the line if the line is shorter. */
-int displayColumnToPos(const LineEditor::Text & text, int line_start, int column)
+int displayColumnToPos(const std::u32string & text, int line_start, int column)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     int line_column = 0;
     int i = line_start;
     for (; i < length && text[i] != '\n'; i++)
@@ -593,13 +659,13 @@ int displayColumnToPos(const LineEditor::Text & text, int line_start, int column
 
 }
 
-void LineReader::recomputeCurswant(int pos, LineEditor::Text & text)
+void ReplxxLineReader::recomputeCurswant(int pos, std::u32string & text)
 {
     /* Like vim, `j` and `k` keep the display column rather than the character offset, so tabs and
      * wide characters are accounted for. The column is relative to the input text: continuation
      * lines are not indented by the prompt width. The buffer can be empty and the cursor can be at
      * its end: never index `text` past its last character. */
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     int line_start = std::min(pos, length);
     while (line_start > 0 && text[line_start - 1] != '\n')
         --line_start;
@@ -608,7 +674,7 @@ void LineReader::recomputeCurswant(int pos, LineEditor::Text & text)
         curswant += displayWidth(text[i]);
 }
 
-void LineReader::vimWordMotion(int & pos, LineEditor::Text & text, char motion)
+void ReplxxLineReader::vimWordMotion(int & pos, std::u32string & text, char motion)
 {
     if (flag)
     {
@@ -627,12 +693,12 @@ void LineReader::vimWordMotion(int & pos, LineEditor::Text & text, char motion)
     int reps = vimReps();
 
     /* Special case, cw on a blank line acts like ce (dw acts normally though). */
-    if (kind == 'w' && op == OPERATOR_C && pos < static_cast<int>(text.size()) && !iswhitespace(text[pos]))
+    if (kind == 'w' && op == OPERATOR_C && pos < static_cast<int>(text.length()) && !iswhitespace(text[pos]))
     {
         pos = wordEndForward(text, pos, reps, bigword, true);
-        LineEditor::eraseText(text, oldpos, pos - oldpos + 1 - inclusivity_flip);
+        text.erase(oldpos, pos - oldpos + 1 - inclusivity_flip);
         pos = oldpos;
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
         return;
     }
@@ -640,18 +706,18 @@ void LineReader::vimWordMotion(int & pos, LineEditor::Text & text, char motion)
     /* On an empty line `cw` keeps the line break, like vim: the exclusive motion that ends in the
      * first column of the next line ends at the end of the empty line instead. */
     if (kind == 'w' && op == OPERATOR_C && (pos == 0 || text[pos - 1] == '\n')
-        && (pos == static_cast<int>(text.size()) || text[pos] == '\n'))
+        && (pos == static_cast<int>(text.length()) || text[pos] == '\n'))
     {
         pos = wordForward(text, pos, reps, bigword, true);
         if (inclusivity_flip)
             /* Like vim, `v` makes the motion inclusive: it also changes the character where it ends,
              * e.g. `cvw` on an empty line changes its line break and the first character of the next line. */
-            pos = std::min(pos + 1, static_cast<int>(text.size()));
+            pos = std::min(pos + 1, static_cast<int>(text.length()));
         else if (pos > oldpos && text[pos - 1] == '\n')
             pos--;
-        LineEditor::eraseText(text, oldpos, pos - oldpos);
+        text.erase(oldpos, pos - oldpos);
         pos = oldpos;
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
         return;
     }
@@ -665,12 +731,12 @@ void LineReader::vimWordMotion(int & pos, LineEditor::Text & text, char motion)
 
     /* `e` is inclusive: it selects the character under the cursor even when the cursor stays put,
      * e.g. on the last character of the input. */
-    bool selected = pos != oldpos || (kind == 'e' && oldpos < static_cast<int>(text.size()));
+    bool selected = pos != oldpos || (kind == 'e' && oldpos < static_cast<int>(text.length()));
     /* Like vim, `ce` on an empty last line, or in an empty buffer, enters insert mode. */
-    if (kind == 'e' && op == OPERATOR_C && !selected && oldpos == static_cast<int>(text.size())
+    if (kind == 'e' && op == OPERATOR_C && !selected && oldpos == static_cast<int>(text.length())
         && (oldpos == 0 || text[oldpos - 1] == '\n'))
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
         return;
     }
@@ -684,21 +750,21 @@ void LineReader::vimWordMotion(int & pos, LineEditor::Text & text, char motion)
             int line_start = oldpos;
             for (; line_start > 0 && text[line_start - 1] != '\n'; line_start--)
                 ;
-            if (std::all_of(text.begin() + line_start, text.begin() + oldpos, [](UInt32 c) { return c == ' ' || c == '\t'; }))
+            if (std::all_of(text.begin() + line_start, text.begin() + oldpos, [](char32_t c) { return c == ' ' || c == '\t'; }))
             {
-                LineEditor::eraseText(text, line_start, pos - line_start - (op == OPERATOR_C));
+                text.erase(line_start, pos - line_start - (op == OPERATOR_C));
                 pos = op == OPERATOR_C ? line_start : firstNonBlank(text, line_start);
             }
             else
             {
-                LineEditor::eraseText(text, oldpos, pos - 1 - oldpos);
+                text.erase(oldpos, pos - 1 - oldpos);
                 pos = oldpos;
             }
         }
         else if (pos > oldpos || (kind == 'e' && selected))
         {
             int count = pos - oldpos;
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             if (kind == 'e')
                 count += 1 - inclusivity_flip;
             else if ((pos == length || text[pos] == '\n') && text[pos - 1] != '\n')
@@ -711,7 +777,7 @@ void LineReader::vimWordMotion(int & pos, LineEditor::Text & text, char motion)
             if (vimDeleteLinewise(pos, text, oldpos, oldpos + count))
                 return;
             if (count > 0)
-                LineEditor::eraseText(text, oldpos, count);
+                text.erase(oldpos, count);
             pos = oldpos;
         }
         else if (pos < oldpos)
@@ -724,32 +790,32 @@ void LineReader::vimWordMotion(int & pos, LineEditor::Text & text, char motion)
                 int line_start = pos;
                 for (; line_start > 0 && text[line_start - 1] != '\n'; line_start--)
                     ;
-                if (std::all_of(text.begin() + line_start, text.begin() + pos, [](UInt32 c) { return c == ' ' || c == '\t'; }))
+                if (std::all_of(text.begin() + line_start, text.begin() + pos, [](char32_t c) { return c == ' ' || c == '\t'; }))
                 {
                     pos = line_start;
-                    LineEditor::eraseText(text, pos, oldpos - pos - (op == OPERATOR_C));
+                    text.erase(pos, oldpos - pos - (op == OPERATOR_C));
                 }
                 else
-                    LineEditor::eraseText(text, pos, oldpos - 1 - pos);
+                    text.erase(pos, oldpos - 1 - pos);
             }
             else if (!vimDeleteLinewise(pos, text, pos, oldpos))
-                LineEditor::eraseText(text, pos, oldpos - pos + inclusivity_flip);
+                text.erase(pos, oldpos - pos + inclusivity_flip);
             else
                 return;
         }
     }
     if (op == OPERATOR_C && selected)
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
     }
     else
         resetVim(&pos, &text);
 }
 
-void LineReader::vimWordObject(int & pos, LineEditor::Text & text, bool bigword)
+void ReplxxLineReader::vimWordObject(int & pos, std::u32string & text, bool bigword)
 {
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     bool around = flag == FLAG_AROUND;
     int reps = vimReps();
 
@@ -765,7 +831,7 @@ void LineReader::vimWordObject(int & pos, LineEditor::Text & text, bool bigword)
     /* `ciw` on an empty line, including an empty last line, keeps the line break and enters insert mode, as in Vim. */
     if (cls == -1 && empty_line && op == OPERATOR_C)
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
         return;
     }
@@ -865,18 +931,18 @@ void LineReader::vimWordObject(int & pos, LineEditor::Text & text, bool bigword)
     if (end >= start && vimDeleteLinewise(pos, text, start, end + 1))
         return;
     if (end >= start)
-        LineEditor::eraseText(text, start, end - start + 1);
+        text.erase(start, end - start + 1);
     pos = start;
     if (op == OPERATOR_C)
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
     }
     else
         resetVim(&pos, &text);
 }
 
-void LineReader::vimForcedBracketObject(int & pos, LineEditor::Text & text, int open, int close, bool around)
+void ReplxxLineReader::vimForcedBracketObject(int & pos, std::u32string & text, int open, int close, bool around)
 {
     /* Like vim, `v` after the operator toggles the inclusivity of the characterwise bracket object,
      * e.g. `dvi(` or `dva(`. Vim computes the object as follows: `a(` is inclusive from the opening
@@ -952,7 +1018,7 @@ void LineReader::vimForcedBracketObject(int & pos, LineEditor::Text & text, int 
     vimLinewise(pos, text, end);
 }
 
-void LineReader::vimBracketObject(int & pos, LineEditor::Text & text, UInt32 open_char, UInt32 close_char)
+void ReplxxLineReader::vimBracketObject(int & pos, std::u32string & text, char32_t open_char, char32_t close_char)
 {
     if (!op || !flag)
     {
@@ -999,7 +1065,7 @@ void LineReader::vimBracketObject(int & pos, LineEditor::Text & text, UInt32 ope
         for (; close_line > 0 && text[close_line - 1] != '\n'; close_line--)
             ;
         bool close_in_indent = close_line > open
-            && std::all_of(text.begin() + close_line, text.begin() + close, [](UInt32 c) { return c == ' ' || c == '\t'; });
+            && std::all_of(text.begin() + close_line, text.begin() + close, [](char32_t c) { return c == ' ' || c == '\t'; });
         if (!close_in_indent)
             count = close - start;
         else if (after_line_break && start < close_line)
@@ -1013,18 +1079,18 @@ void LineReader::vimBracketObject(int & pos, LineEditor::Text & text, UInt32 ope
     if (count > 0 && !linewise && vimDeleteLinewise(pos, text, start, start + count))
         return;
     if (count > 0)
-        LineEditor::eraseText(text, start, count);
+        text.erase(start, count);
     pos = linewise && op != OPERATOR_C ? firstNonBlank(text, start) : start;
     if (op == OPERATOR_C)
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
     }
     else
         resetVim(&pos, &text);
 }
 
-void LineReader::vimCharwise(int & pos, LineEditor::Text & text, int oldpos, bool allow_empty)
+void ReplxxLineReader::vimCharwise(int & pos, std::u32string & text, int oldpos, bool allow_empty)
 {
     /* Exclusive characterwise range between the old and the new position, e.g. `dh`, `cl`.
      * An empty range means that the motion failed, unless `allow_empty` is set: like vim,
@@ -1034,20 +1100,20 @@ void LineReader::vimCharwise(int & pos, LineEditor::Text & text, int oldpos, boo
     if (op && count > 0)
     {
         if (inclusivity_flip)
-            count = std::min(count + 1, static_cast<int>(text.size()) - start);
-        LineEditor::eraseText(text, start, count);
+            count = std::min(count + 1, static_cast<int>(text.length()) - start);
+        text.erase(start, count);
         pos = start;
     }
     if (op == OPERATOR_C && (count > 0 || allow_empty))
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
     }
     else
         resetVim(&pos, &text);
 }
 
-void LineReader::vimLinewise(int & pos, LineEditor::Text & text, int oldpos)
+void ReplxxLineReader::vimLinewise(int & pos, std::u32string & text, int oldpos)
 {
     /* Like vim, `v` after the operator forces a linewise motion to be characterwise exclusive, e.g. `dvj`.
      * Like for an empty exclusive range, `c` still enters insert mode. */
@@ -1079,7 +1145,7 @@ void LineReader::vimLinewise(int & pos, LineEditor::Text & text, int oldpos)
     {
         /* Linewise: from the start of the first line of the range
          * through the end of the last one. */
-        int length = static_cast<int>(text.size());
+        int length = static_cast<int>(text.length());
         int start = std::min(oldpos, pos);
         int end = std::max(oldpos, pos);
         for (; start > 0 && text[start - 1] != '\n'; start--)
@@ -1087,16 +1153,16 @@ void LineReader::vimLinewise(int & pos, LineEditor::Text & text, int oldpos)
         for (; end < length && text[end] != '\n'; end++)
             ;
         if (op == OPERATOR_C)
-            LineEditor::eraseText(text, start, end - start);
+            text.erase(start, end - start);
         else if (end < length)
-            LineEditor::eraseText(text, start, end - start + 1);
+            text.erase(start, end - start + 1);
         else
         {
             /* The range reaches the end of the input: also remove the preceding newline, and
              * place the cursor at the start of the line that is now the last one, like vim does. */
             if (start > 0)
                 start--;
-            LineEditor::eraseText(text, start, end - start);
+            text.erase(start, end - start);
             for (; start > 0 && text[start - 1] != '\n'; start--)
                 ;
         }
@@ -1105,25 +1171,25 @@ void LineReader::vimLinewise(int & pos, LineEditor::Text & text, int oldpos)
     }
     if (op == OPERATOR_C)
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
     }
     else
     {
-        line_editor.setEditingMode(MODE_NORMAL);
+        rx.set_editing_mode(MODE_NORMAL);
         resetVim(&pos, &text);
     }
 }
 
-bool LineReader::vimDeleteLinewise(int & pos, LineEditor::Text & text, int start, int end)
+bool ReplxxLineReader::vimDeleteLinewise(int & pos, std::u32string & text, int start, int end)
 {
     /* Like vim, a characterwise delete without `v` over several lines becomes linewise when only
      * blanks precede its start and follow its end on their lines, e.g. `d%` over whole lines. */
     if (op != OPERATOR_D || inclusivity_flip || end <= start)
         return false;
-    if (std::find(text.begin() + start, text.begin() + end, '\n') == text.begin() + end)
+    if (std::find(text.begin() + start, text.begin() + end, U'\n') == text.begin() + end)
         return false;
-    auto is_blank = [](UInt32 c) { return c == ' ' || c == '\t'; };
+    auto is_blank = [](char32_t c) { return c == ' ' || c == '\t'; };
     int line_start = start;
     for (; line_start > 0 && text[line_start - 1] != '\n'; line_start--)
         ;
@@ -1132,7 +1198,7 @@ bool LineReader::vimDeleteLinewise(int & pos, LineEditor::Text & text, int start
     /* A range that ends with a line break ends at the end of that line. */
     if (text[end - 1] != '\n')
     {
-        int length = static_cast<int>(text.size());
+        int length = static_cast<int>(text.length());
         int i = end;
         for (; i < length && is_blank(text[i]); i++)
             ;
@@ -1144,12 +1210,12 @@ bool LineReader::vimDeleteLinewise(int & pos, LineEditor::Text & text, int start
     return true;
 }
 
-void LineReader::vimForcedDoubledOperator(int & pos, LineEditor::Text & text)
+void ReplxxLineReader::vimForcedDoubledOperator(int & pos, std::u32string & text)
 {
     /* Like vim, `v` forces a doubled operator, e.g. `dvd` or `cvc`, to be characterwise exclusive:
      * from the cursor to the first non-blank of the last line of the count. */
     int oldpos = pos;
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     int line_start = pos;
     for (; line_start > 0 && text[line_start - 1] != '\n'; line_start--)
         ;
@@ -1178,16 +1244,16 @@ void LineReader::vimForcedDoubledOperator(int & pos, LineEditor::Text & text)
     vimLinewise(pos, text, oldpos);
 }
 
-void LineReader::vimChangeLines(int & pos, LineEditor::Text & text)
+void ReplxxLineReader::vimChangeLines(int & pos, std::u32string & text)
 {
     /* Replace count lines, starting from the current one, with an empty line. Like vim, a count
      * fails on the last line, and stops there otherwise. */
-    if (vimReps() > 1 && std::find(text.begin() + pos, text.end(), '\n') == text.end())
+    if (vimReps() > 1 && std::find(text.begin() + pos, text.end(), U'\n') == text.end())
     {
         resetVim(&pos, &text);
         return;
     }
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     for (; pos > 0 && text[pos - 1] != '\n'; pos--)
         ;
     int end = pos;
@@ -1198,16 +1264,16 @@ void LineReader::vimChangeLines(int & pos, LineEditor::Text & text)
         if (reps > 1 && end < length)
             end++;
     }
-    LineEditor::eraseText(text, pos, end - pos);
+    text.erase(pos, end - pos);
 
-    line_editor.setEditingMode(MODE_INSERT);
+    rx.set_editing_mode(MODE_INSERT);
     resetVim();
 }
 
-void LineReader::vimDollar(int & pos, LineEditor::Text & text)
+void ReplxxLineReader::vimDollar(int & pos, std::u32string & text)
 {
     int oldpos = pos;
-    int length = static_cast<int>(text.size());
+    int length = static_cast<int>(text.length());
     /* A count moves to the end of a following line, like vim: `2$` is the end of the next line.
      * A count past the last line stops there, and any count fails on the last line. */
     int reps = vimReps();
@@ -1232,12 +1298,12 @@ void LineReader::vimDollar(int & pos, LineEditor::Text & text)
     if (op)
     {
         /* Like vim, `d` over several lines becomes linewise when only blanks precede the cursor. */
-        if (op == OPERATOR_D && std::find(text.begin() + oldpos, text.begin() + pos, '\n') != text.begin() + pos)
+        if (op == OPERATOR_D && std::find(text.begin() + oldpos, text.begin() + pos, U'\n') != text.begin() + pos)
         {
             int line_start = oldpos;
             for (; line_start > 0 && text[line_start - 1] != '\n'; line_start--)
                 ;
-            if (std::all_of(text.begin() + line_start, text.begin() + oldpos, [](UInt32 c) { return c == ' ' || c == '\t'; }))
+            if (std::all_of(text.begin() + line_start, text.begin() + oldpos, [](char32_t c) { return c == ' ' || c == '\t'; }))
             {
                 vimLinewise(pos, text, oldpos);
                 return;
@@ -1245,12 +1311,12 @@ void LineReader::vimDollar(int & pos, LineEditor::Text & text)
         }
         /* The end is inclusive, but an empty line has no character to include. */
         int count = pos - oldpos + (pos < length && text[pos] != '\n') - inclusivity_flip;
-        LineEditor::eraseText(text, oldpos, std::max(count, 0));
+        text.erase(oldpos, std::max(count, 0));
         pos = oldpos;
     }
     if (op == OPERATOR_C)
     {
-        line_editor.setEditingMode(MODE_INSERT);
+        rx.set_editing_mode(MODE_INSERT);
         resetVim();
     }
     else
@@ -1263,58 +1329,58 @@ void LineReader::vimDollar(int & pos, LineEditor::Text & text)
     }
 }
 
-void LineReader::setupVimKeybindings(bool allow_editor)
+void ReplxxLineReader::setupVimKeybindings(bool allow_editor)
 {
     for (int i = 0; i < MODE_END; i++)
     {
         if (i == MODE_INSERT)
         {
             bindKey(
-                LineEditor::Key::ESCAPE,
-                [this](int & pos, LineEditor::Text & text, UInt32)
+                Replxx::KEY::ESCAPE,
+                [this](int & pos, std::u32string & text, char32_t)
                 {
                     if (pos > 0 && text[pos - 1] != '\n')
                         pos--;
                     resetVim(&pos, &text);
-                    line_editor.setEditingMode(MODE_NORMAL);
+                    rx.set_editing_mode(MODE_NORMAL);
                 },
                 i);
         }
         else
         {
             bindKey(
-                LineEditor::Key::ESCAPE,
-                [this](UInt32)
+                Replxx::KEY::ESCAPE,
+                [this](char32_t)
                 {
                     resetVim();
-                    line_editor.setEditingMode(MODE_NORMAL);
+                    rx.set_editing_mode(MODE_NORMAL);
                 },
                 i);
         }
 
-        line_editor.bindKey(
-            LineEditor::Key::control('J'),
-            [this](UInt32 code)
+        rx.bind_key(
+            Replxx::KEY::control('J'),
+            [this](char32_t code)
             {
                 /* A pending command must not leak into the next input. */
                 resetVimForNewInput();
-                return line_editor.invoke(LineEditor::Action::CommitLine, code);
+                return rx.invoke(Replxx::ACTION::COMMIT_LINE, code);
             },
             i);
 
-        /* The line editor dispatches only through the keymap of the current mode, so a paste outside of
+        /* `replxx` dispatches only through the keymap of the current mode, so a paste outside of
          * insert mode would otherwise be interpreted as commands. Insert it as text instead. */
         if (i != MODE_INSERT)
         {
-            line_editor.bindKey(
-                LineEditor::Key::PASTE_START,
-                [this](UInt32 code)
+            rx.bind_key(
+                Replxx::KEY::PASTE_START,
+                [this](char32_t code)
                 {
                     resetVim();
-                    line_editor.setEditingMode(MODE_NORMAL);
+                    rx.set_editing_mode(MODE_NORMAL);
                     suppress_hints_once = true;
-                    LineEditor::ActionResult ret = line_editor.invoke(LineEditor::Action::BracketedPaste, code);
-                    withVimState([this](int & pos, LineEditor::Text & text) { resetVim(&pos, &text); });
+                    Replxx::ACTION_RESULT ret = rx.invoke(Replxx::ACTION::BRACKETED_PASTE, code);
+                    withVimState([this](int & pos, std::u32string & text) { resetVim(&pos, &text); });
                     suppressHintsForDisplayedLine();
                     return ret;
                 },
@@ -1324,41 +1390,41 @@ void LineReader::setupVimKeybindings(bool allow_editor)
         /* Go through `historyNavigate`, so the recalled line does not pop hints. In insert mode
          * the recalled line stays editable with the cursor at its end; in normal mode the cursor
          * is normalized to the last character. */
-        auto history_navigate = [this, i](LineEditor::Action action, UInt32 code)
+        auto history_navigate = [this, i](Replxx::ACTION action, char32_t code)
         {
             resetVim();
-            LineEditor::ActionResult ret = historyNavigate(action, code);
+            Replxx::ACTION_RESULT ret = historyNavigate(action, code);
             if (i != MODE_INSERT)
             {
-                line_editor.setEditingMode(MODE_NORMAL);
-                withVimState([this](int & pos, LineEditor::Text & text) { resetVim(&pos, &text); });
+                rx.set_editing_mode(MODE_NORMAL);
+                withVimState([this](int & pos, std::u32string & text) { resetVim(&pos, &text); });
             }
             return ret;
         };
-        line_editor.bindKey(
-            LineEditor::Key::control('P'),
-            [history_navigate](UInt32 code) { return history_navigate(LineEditor::Action::HistoryPrevious, code); },
+        rx.bind_key(
+            Replxx::KEY::control('P'),
+            [history_navigate](char32_t code) { return history_navigate(Replxx::ACTION::HISTORY_PREVIOUS, code); },
             i);
-        line_editor.bindKey(
-            LineEditor::Key::control('N'),
-            [history_navigate](UInt32 code) { return history_navigate(LineEditor::Action::HistoryNext, code); },
+        rx.bind_key(
+            Replxx::KEY::control('N'),
+            [history_navigate](char32_t code) { return history_navigate(Replxx::ACTION::HISTORY_NEXT, code); },
             i);
-        line_editor.bindKey(
-            LineEditor::Key::control('C'),
-            [this](UInt32 code)
+        rx.bind_key(
+            Replxx::KEY::control('C'),
+            [this](char32_t code)
             {
                 resetVim();
-                line_editor.setEditingMode(MODE_INSERT);
-                LineEditor::ActionResult ret = line_editor.invoke(LineEditor::Action::AbortLine, code);
-                withVimState([this](int & pos, LineEditor::Text & text) { resetVim(&pos, &text); });
+                rx.set_editing_mode(MODE_INSERT);
+                Replxx::ACTION_RESULT ret = rx.invoke(Replxx::ACTION::ABORT_LINE, code);
+                withVimState([this](int & pos, std::u32string & text) { resetVim(&pos, &text); });
                 return ret;
             },
             i);
     }
 
     bindKey(
-        LineEditor::Key::BACKSPACE,
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        Replxx::KEY::BACKSPACE,
+        [this](int & pos, std::u32string & text, char32_t)
         {
             /* Like `h`, but wraps to the previous line. */
             int oldpos = pos;
@@ -1378,21 +1444,21 @@ void LineReader::setupVimKeybindings(bool allow_editor)
         MODE_NORMAL);
 
     bindKey(
-        LineEditor::Key::ENTER,
-        [this](int &pos, LineEditor::Text & text, UInt32)
+        Replxx::KEY::ENTER,
+        [this](int &pos, std::u32string & text, char32_t)
         {
             pos++;
-            text.insert(text.begin() + (pos - 1), '\n');
+            text.insert(pos - 1, 1, '\n');
             resetVim(&pos, &text);
         },
         MODE_INSERT);
 
     bindKey(
-        LineEditor::Key::ENTER,
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        Replxx::KEY::ENTER,
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             int reps = vimReps();
             for (int rep = 0; rep < reps; rep++)
             {
@@ -1409,7 +1475,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             if (op)
             {
                 /* Linewise, like `j`: there is nothing to operate on without a next line. */
-                if (std::find(text.begin() + oldpos, text.begin() + pos, '\n') != text.begin() + pos)
+                if (std::find(text.begin() + oldpos, text.begin() + pos, U'\n') != text.begin() + pos)
                     vimLinewise(pos, text, oldpos);
                 else
                 {
@@ -1424,7 +1490,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         '~',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
@@ -1433,12 +1499,12 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             }
             /* Toggle the case of up to count characters until the end of the line, and move past
              * them, but not past the last character of the line. */
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             int reps = vimReps();
             int end = pos;
             for (; end - pos < reps && end < length && text[end] != '\n'; end++)
             {
-                UInt32 c = text[end];
+                char32_t c = text[end];
                 if ('a' <= c && c <= 'z')
                     text[end] = c + 'A' - 'a';
                 else if ('A' <= c && c <= 'Z')
@@ -1452,7 +1518,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'i',
-        [this](UInt32)
+        [this](char32_t)
         {
             if (op)
             {
@@ -1462,31 +1528,31 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                     resetVim();
             }
             else
-                line_editor.setEditingMode(MODE_INSERT);
+                rx.set_editing_mode(MODE_INSERT);
         },
         MODE_NORMAL);
 
     bindKey(
         'I',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
                 resetVim();
                 return;
             }
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             for (; pos > 0 && text[pos - 1] != '\n'; pos--)
                 ;
             for (; pos < length - 1 && iswhitespace(text[pos]) && text[pos] != '\n'; pos++)
                 ;
-            line_editor.setEditingMode(MODE_INSERT);
+            rx.set_editing_mode(MODE_INSERT);
         },
         MODE_NORMAL);
 
     bindKey(
         'a',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
@@ -1497,32 +1563,32 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             }
             else
             {
-                if (pos < static_cast<int>(text.size()) && text[pos] != '\n')
+                if (pos < static_cast<int>(text.length()) && text[pos] != '\n')
                     pos++;
-                line_editor.setEditingMode(MODE_INSERT);
+                rx.set_editing_mode(MODE_INSERT);
             }
         },
         MODE_NORMAL);
 
     bindKey(
         'A',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
                 resetVim();
                 return;
             }
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             for (; pos < length && text[pos] != '\n'; pos++)
                 ;
-            line_editor.setEditingMode(MODE_INSERT);
+            rx.set_editing_mode(MODE_INSERT);
         },
         MODE_NORMAL);
 
     bindKey(
         'v',
-        [this, allow_editor](UInt32)
+        [this, allow_editor](char32_t)
         {
             if (!op)
             {
@@ -1535,13 +1601,13 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                 openEditor(false);
                 /* Remove the trailing newline. */
                 withVimState(
-                    [this](int & pos, LineEditor::Text & text)
+                    [this](int & pos, std::u32string & text)
                     {
-                        int length = static_cast<int>(text.size());
+                        int length = static_cast<int>(text.length());
                         if (length > 0 && text[length - 1] == '\n')
-                            LineEditor::eraseText(text, length - 1, 1);
+                            text.erase(length - 1, 1);
 
-                        pos = std::max(static_cast<int>(text.size()) - 1, 0);
+                        pos = std::max(static_cast<int>(text.length()) - 1, 0);
                         resetVim(&pos, &text);
                     });
             }
@@ -1554,7 +1620,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'h',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
             int reps = vimReps();
@@ -1566,10 +1632,10 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'l',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             int reps = vimReps();
             if (op && inclusivity_flip)
             {
@@ -1598,10 +1664,10 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'j',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
 
             int reps = vimReps();
             for (int rep = 0; rep < reps; rep++)
@@ -1629,10 +1695,10 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'k',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             int reps = vimReps();
             for (int rep = 0; rep < reps && pos > 0; rep++)
             {
@@ -1666,7 +1732,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         '0',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
             if (!op && vimbuffer)
@@ -1680,12 +1746,12 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                 if (op)
                 {
                     /* `v` makes `0` inclusive, but an empty line has no character to include. */
-                    bool on_character = oldpos < static_cast<int>(text.size()) && text[oldpos] != '\n';
-                    LineEditor::eraseText(text, pos, oldpos - pos + (inclusivity_flip && on_character));
+                    bool on_character = oldpos < static_cast<int>(text.length()) && text[oldpos] != '\n';
+                    text.erase(pos, oldpos - pos + (inclusivity_flip && on_character));
                 }
                 if (op == OPERATOR_C)
                 {
-                    line_editor.setEditingMode(MODE_INSERT);
+                    rx.set_editing_mode(MODE_INSERT);
                     resetVim();
                 }
                 else
@@ -1698,7 +1764,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
     {
         bindKey(
             c,
-            [this](UInt32 code)
+            [this](char32_t code)
             {
                 if (op)
                 {
@@ -1712,14 +1778,14 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             MODE_NORMAL);
     }
 
-    bindKey('$', [this](int & pos, LineEditor::Text & text, UInt32) { vimDollar(pos, text); }, MODE_NORMAL);
+    bindKey('$', [this](int & pos, std::u32string & text, char32_t) { vimDollar(pos, text); }, MODE_NORMAL);
 
     bindKey(
         '%',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             if (vimbuffer || vimbufferinner)
             {
                 /* Like vim, a count is a percentage of the input: `50%` goes to the first non-blank
@@ -1730,7 +1796,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                     resetVim(&pos, &text);
                     return;
                 }
-                int lines = 1 + static_cast<int>(std::count(text.begin(), text.end(), '\n'));
+                int lines = 1 + static_cast<int>(std::count(text.begin(), text.end(), U'\n'));
                 pos = firstNonBlank(text, lineStart(text, (percent * lines + 99) / 100));
                 vimLinewise(pos, text, oldpos);
                 return;
@@ -1738,7 +1804,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             /* Like vim, use the first bracket from the cursor to the end of the line. The operator
              * range still starts at the original cursor position. Angle brackets are not in vim's
              * default `matchpairs`, and in SQL they are comparison operators. */
-            for (; pos < length && text[pos] != '\n' && !LineEditor::isOneOf(text[pos], "(){}[]"); pos++)
+            for (; pos < length && text[pos] != '\n' && !std::u32string_view(U"(){}[]").contains(text[pos]); pos++)
                 ;
             if (pos >= length || text[pos] == '\n')
             {
@@ -1746,8 +1812,8 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                 resetVim(&pos, &text);
                 return;
             }
-            UInt32 paren = text[pos];
-            UInt32 matching = 0;
+            char32_t paren = text[pos];
+            char32_t matching = 0;
             bool opening = true;
             switch (paren)
             {
@@ -1780,7 +1846,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             {
                 if (ignored[i])
                     continue;
-                UInt32 c = text[i];
+                char32_t c = text[i];
                 if (c == paren)
                     paren_count++;
                 else if (c == matching)
@@ -1801,19 +1867,19 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                 {
                     if (vimDeleteLinewise(pos, text, oldpos, pos + 1))
                         return;
-                    LineEditor::eraseText(text, oldpos, pos - oldpos + 1 - inclusivity_flip);
+                    text.erase(oldpos, pos - oldpos + 1 - inclusivity_flip);
                     pos = oldpos;
                 }
                 else if (pos < oldpos)
                 {
                     if (vimDeleteLinewise(pos, text, pos, std::min(oldpos + 1, length)))
                         return;
-                    LineEditor::eraseText(text, pos, oldpos - pos + 1 - inclusivity_flip);
+                    text.erase(pos, oldpos - pos + 1 - inclusivity_flip);
                 }
             }
             if (op == OPERATOR_C && moved)
             {
-                line_editor.setEditingMode(MODE_INSERT);
+                rx.set_editing_mode(MODE_INSERT);
                 resetVim();
             }
             else
@@ -1823,40 +1889,40 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'f',
-        [this](UInt32)
+        [this](char32_t)
         {
             find_direction = 'f';
-            line_editor.setEditingMode(MODE_FIND);
+            rx.set_editing_mode(MODE_FIND);
         },
         MODE_NORMAL);
     bindKey(
         'F',
-        [this](UInt32)
+        [this](char32_t)
         {
             find_direction = 'F';
-            line_editor.setEditingMode(MODE_FIND);
+            rx.set_editing_mode(MODE_FIND);
         },
         MODE_NORMAL);
     bindKey(
         't',
-        [this](UInt32)
+        [this](char32_t)
         {
             find_direction = 't';
-            line_editor.setEditingMode(MODE_FIND);
+            rx.set_editing_mode(MODE_FIND);
         },
         MODE_NORMAL);
     bindKey(
         'T',
-        [this](UInt32)
+        [this](char32_t)
         {
             find_direction = 'T';
-            line_editor.setEditingMode(MODE_FIND);
+            rx.set_editing_mode(MODE_FIND);
         },
         MODE_NORMAL);
 
     bindKey(
         ';',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (strchr("fFtT", last_find_direction) && last_find_char)
                 find(text, pos, last_find_direction, last_find_char, /* repeat= */ true);
@@ -1869,11 +1935,11 @@ void LineReader::setupVimKeybindings(bool allow_editor)
     /* The character after `f`, `F`, `t`, `T` or `r` can be any code point, not only ASCII, so these
      * modes take every key without its own binding. A special key cancels the command. */
     bindDefaultKey(
-        [this](int & pos, LineEditor::Text & text, UInt32 c)
+        [this](int & pos, std::u32string & text, char32_t c)
         {
             if (!isVimCharacter(c))
             {
-                line_editor.setEditingMode(MODE_NORMAL);
+                rx.set_editing_mode(MODE_NORMAL);
                 resetVim(&pos, &text);
                 return;
             }
@@ -1884,11 +1950,11 @@ void LineReader::setupVimKeybindings(bool allow_editor)
         MODE_FIND);
 
     bindDefaultKey(
-        [this](int & pos, LineEditor::Text & text, UInt32 c)
+        [this](int & pos, std::u32string & text, char32_t c)
         {
             if (isVimCharacter(c))
             {
-                int length = static_cast<int>(text.size());
+                int length = static_cast<int>(text.length());
                 int reps = vimReps();
                 int count = 0;
                 while (count < reps && pos + count < length && text[pos + count] != '\n')
@@ -1901,26 +1967,26 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                     pos += reps - 1;
                 }
             }
-            line_editor.setEditingMode(MODE_NORMAL);
+            rx.set_editing_mode(MODE_NORMAL);
             resetVim(&pos, &text);
         },
         MODE_REPLACE);
 
     bindDefaultKey(
-        [this](UInt32)
+        [this](char32_t)
         {
-            line_editor.setEditingMode(MODE_NORMAL);
+            rx.set_editing_mode(MODE_NORMAL);
             resetVim();
         },
         MODE_G);
 
     /* Like vim, a key without a binding cancels the pending operator, count and text object,
      * so that a later motion does not complete a stale command. */
-    bindDefaultKey([this](UInt32) { resetVim(); }, MODE_NORMAL);
+    bindDefaultKey([this](char32_t) { resetVim(); }, MODE_NORMAL);
 
     for (char motion : {'w', 'e', 'b', 'W', 'E', 'B'})
     {
-        bindKey(motion, [this, motion](int & pos, LineEditor::Text & text, UInt32) { vimWordMotion(pos, text, motion); }, MODE_NORMAL);
+        bindKey(motion, [this, motion](int & pos, std::u32string & text, char32_t) { vimWordMotion(pos, text, motion); }, MODE_NORMAL);
     }
 
     /* Both brackets of a pair name the same text object, e.g. `di(` and `di)`. */
@@ -1930,7 +1996,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
         {
             bindKey(
                 pair[k],
-                [this, open_char = static_cast<UInt32>(pair[0]), close_char = static_cast<UInt32>(pair[1])](int & pos, LineEditor::Text & text, UInt32)
+                [this, open_char = static_cast<char32_t>(pair[0]), close_char = static_cast<char32_t>(pair[1])](int & pos, std::u32string & text, char32_t)
                 { vimBracketObject(pos, text, open_char, close_char); },
                 MODE_NORMAL);
         }
@@ -1938,10 +2004,10 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'G',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             int oldpos = pos;
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             if (vimbuffer || vimbufferinner)
             {
                 /* A count is an absolute line number, not a repeat. */
@@ -1956,15 +2022,15 @@ void LineReader::setupVimKeybindings(bool allow_editor)
         MODE_NORMAL);
 
 
-    bindKey('g', [this](UInt32) { line_editor.setEditingMode(MODE_G); }, MODE_NORMAL);
+    bindKey('g', [this](char32_t) { rx.set_editing_mode(MODE_G); }, MODE_NORMAL);
 
     bindKey(
         'g',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             /* Leave the `g` prefix mode on every path, also when a forced characterwise delete
              * returns early. A change selects insert mode afterwards. */
-            line_editor.setEditingMode(MODE_NORMAL);
+            rx.set_editing_mode(MODE_NORMAL);
             int oldpos = pos;
             /* A count is an absolute line number, not a repeat. */
             pos = vimbuffer || vimbufferinner ? lineStart(text, vimReps()) : 0;
@@ -1976,7 +2042,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'd',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (!op)
             {
@@ -1988,28 +2054,28 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             {
                 int reps = vimReps();
                 /* Like vim, a count fails on the last line, and stops there otherwise. */
-                if (reps > 1 && std::find(text.begin() + pos, text.end(), '\n') == text.end())
+                if (reps > 1 && std::find(text.begin() + pos, text.end(), U'\n') == text.end())
                 {
                     resetVim(&pos, &text);
                     return;
                 }
                 for (int rep = 0; rep < reps; rep++)
                 {
-                    int length = static_cast<int>(text.size());
+                    int length = static_cast<int>(text.length());
                     for (; pos > 0 && text[pos - 1] != '\n'; pos--)
                         ;
                     int end = pos;
                     for (; end < length && text[end] != '\n'; end++)
                         ;
                     if (end < length)
-                        LineEditor::eraseText(text, pos, end - pos + 1);
+                        text.erase(pos, end - pos + 1);
                     else
                     {
                         /* The last line: also remove the preceding newline, and place the
                          * cursor at the start of the line that is now the last one. */
                         if (pos > 0)
                             pos--;
-                        LineEditor::eraseText(text, pos, end - pos);
+                        text.erase(pos, end - pos);
                         for (; pos > 0 && text[pos - 1] != '\n'; pos--)
                             ;
                         break;
@@ -2027,7 +2093,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'c',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (!op)
             {
@@ -2045,28 +2111,28 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         's',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
                 resetVim();
                 return;
             }
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             int reps = vimReps();
             int count = 0;
             while (count < reps && pos + count < length && text[pos + count] != '\n')
                 count++;
             if (count > 0)
-                LineEditor::eraseText(text, pos, count);
-            line_editor.setEditingMode(MODE_INSERT);
+                text.erase(pos, count);
+            rx.set_editing_mode(MODE_INSERT);
             resetVim();
         },
         MODE_NORMAL);
 
     bindKey(
         'r',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
@@ -2074,8 +2140,8 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                 return;
             }
             /* Keep the count the replacement character handler will reset it. */
-            if (pos < static_cast<int>(text.size()) && text[pos] != '\n')
-                line_editor.setEditingMode(MODE_REPLACE);
+            if (pos < static_cast<int>(text.length()) && text[pos] != '\n')
+                rx.set_editing_mode(MODE_REPLACE);
             else
                 resetVim();
         },
@@ -2083,7 +2149,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'x',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             /* Not a motion: cancel a pending operator, like vim does for e.g. `dx`. */
             if (op)
@@ -2091,7 +2157,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
                 resetVim();
                 return;
             }
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
             int reps = vimReps();
             int count = 0;
             while (count < reps && pos + count < length && text[pos + count] != '\n')
@@ -2099,14 +2165,14 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             /* The cursor at the end of the input is moved onto the last character of a nonempty last line,
              * but stays on an empty last line. */
             if (count > 0)
-                LineEditor::eraseText(text, pos, count);
+                text.erase(pos, count);
             resetVim(&pos, &text);
         },
         MODE_NORMAL);
 
     bindKey(
         'D',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             /* `D` is `d$` and `C` is `c$`, with the count of the `$` motion. */
             if (op)
@@ -2121,7 +2187,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'C',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
@@ -2135,7 +2201,7 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'S',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             /* `S` is `cc`, with its count. */
             if (op)
@@ -2149,27 +2215,27 @@ void LineReader::setupVimKeybindings(bool allow_editor)
 
     bindKey(
         'o',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
                 resetVim();
                 return;
             }
-            int length = static_cast<int>(text.size());
+            int length = static_cast<int>(text.length());
 
             for (; pos < length && text[pos] != '\n'; pos++)
                 ;
-            text.insert(text.begin() + pos, '\n');
+            text.insert(pos, 1, '\n');
             pos++;
-            line_editor.setEditingMode(MODE_INSERT);
+            rx.set_editing_mode(MODE_INSERT);
             resetVim();
         },
         MODE_NORMAL);
 
     bindKey(
         'O',
-        [this](int & pos, LineEditor::Text & text, UInt32)
+        [this](int & pos, std::u32string & text, char32_t)
         {
             if (op)
             {
@@ -2178,8 +2244,8 @@ void LineReader::setupVimKeybindings(bool allow_editor)
             }
             for (; pos > 0 && text[pos - 1] != '\n'; pos--)
                 ;
-            text.insert(text.begin() + pos, '\n');
-            line_editor.setEditingMode(MODE_INSERT);
+            text.insert(pos, 1, '\n');
+            rx.set_editing_mode(MODE_INSERT);
             resetVim();
         },
         MODE_NORMAL);

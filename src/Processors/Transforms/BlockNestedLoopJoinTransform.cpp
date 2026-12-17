@@ -9,10 +9,10 @@
 #include <Processors/Transforms/BlockNestedLoopJoinTransform.h>
 #include <Common/ProfileEvents.h>
 #include <Common/assert_cast.h>
-#include <Common/iota.h>
 
 #include <algorithm>
 #include <limits>
+#include <numeric>
 #include <utility>
 
 namespace ProfileEvents
@@ -312,7 +312,7 @@ void BlockNestedLoopProbeTransform::startProbeChunk(Chunk chunk)
         walk.probe_row_matched.resize_fill(walk.probe_num_rows, 0);
 
     walk.active_probe_rows.resize_exact(walk.probe_num_rows);
-    iota(walk.active_probe_rows.data(), walk.active_probe_rows.size(), UInt64(0));
+    std::iota(walk.active_probe_rows.begin(), walk.active_probe_rows.end(), UInt64(0));
 }
 
 void BlockNestedLoopProbeTransform::work()
@@ -439,7 +439,7 @@ size_t BlockNestedLoopProbeTransform::matchNextTile()
         /// in the walk against the `j`-th build row of the tile. A build row's index into the
         /// block's columns is its position in the block, so the first row's indexes are the
         /// sub-range itself and every later row repeats them.
-        iota(build_values.data(), tile_build_rows, UInt64(walk.build_row_cursor));
+        std::iota(build_values.begin(), build_values.begin() + tile_build_rows, UInt64(walk.build_row_cursor));
         for (size_t i = 0; i < tile_probe_rows; ++i)
         {
             const size_t offset = i * tile_build_rows;

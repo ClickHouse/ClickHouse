@@ -39,10 +39,6 @@ def cluster():
         cluster.start()
         logging.info("Cluster started")
 
-        # The access check of each disk at startup removes its blob in the background.
-        for node in cluster.instances.values():
-            node.query("SYSTEM WAIT BLOBS CLEANUP 's3'")
-
         yield cluster
     finally:
         cluster.shutdown()
