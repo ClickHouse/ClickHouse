@@ -3,6 +3,7 @@
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeArray.h>
 #include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeTuple.h>
 #include <DataTypes/NestedUtils.h>
 
 #include <Functions/FunctionFactory.h>
@@ -2989,6 +2990,32 @@ std::optional<String> tryGetNameOfColumnOrSubcolumn(const IQueryTreeNode * expre
     return column_name;
 }
 
+/// The name of the element that `tupleElement` takes from a tuple, by its name or by its index. It is the name
+/// of a subcolumn. The tuple can be inside of arrays: then the function and the subcolumn are the arrays of the elements.
+std::optional<String> tryGetTupleElementName(const DataTypePtr & type, const Field & name_or_index)
+{
+    if (name_or_index.getType() == Field::Types::String)
+        return name_or_index.safeGet<String>();
+
+    if (name_or_index.getType() != Field::Types::UInt64)
+        return {};
+
+    const IDataType * tuple_type_in_arrays = type.get();
+    while (const auto * array_type = typeid_cast<const DataTypeArray *>(tuple_type_in_arrays))
+        tuple_type_in_arrays = array_type->getNestedType().get();
+
+    const auto * tuple_type = typeid_cast<const DataTypeTuple *>(tuple_type_in_arrays);
+    if (!tuple_type)
+        return {};
+
+    UInt64 index = name_or_index.safeGet<UInt64>();
+    const auto & element_names = tuple_type->getElementNames();
+    if (index == 0 || index > element_names.size())
+        return {};
+
+    return element_names[index - 1];
+}
+
 /// A column of a table expression and the path of a subcolumn in it. The path is empty for the column itself.
 struct ColumnWithSubcolumnPath
 {
@@ -3002,6 +3029,7 @@ struct ColumnWithSubcolumnPath
   * - a column of the table expression with the name of the subcolumn, `a.keys`, when the storage reads subcolumns;
   * - `getSubcolumn(a, 'keys')` otherwise, and `getSubcolumn(getSubcolumn(a, 'x'), 'y')` for a path;
   * - `mapKeys(a)` and `mapValues(a)`, which are the subcolumns `keys` and `values` of a `Map`;
+  * - `tupleElement(a, 'x')` and `tupleElement(a, 1)` (`a.1`), which is the subcolumn with the name of the element;
   * - an `ALIAS` column of the table expression that stands for any of these, if the conversion to its declared type
   *   (`_CAST`) does not change the values. It is checked for every `ALIAS` column on the way, because a conversion
   *   of an `ALIAS` column in the middle changes the values of the columns that refer to it.
@@ -3074,6 +3102,19 @@ std::optional<ColumnWithSubcolumnPath> tryGetColumnWithSubcolumnPath(
             return {};
 
         subcolumn_name = subcolumn_name_node->getValue().safeGet<String>();
+    }
+    else if (function_name == "tupleElement" && function_arguments.size() == 2)
+    {
+        /// With the third argument, the default value, it is not a subcolumn.
+        const auto * element_node = function_arguments[1]->as<ConstantNode>();
+        if (!element_node)
+            return {};
+
+        auto element_name = tryGetTupleElementName(function_arguments[0]->getResultType(), element_node->getValue());
+        if (!element_name)
+            return {};
+
+        subcolumn_name = std::move(*element_name);
     }
     else
     {
@@ -3418,6 +3459,10 @@ IdentifierResolveResult IdentifierResolver::tryResolveAliasColumnByArrayJoinAlia
 
         resolve_result.resolved_identifier = buildCastFunction(resolve_result.resolved_identifier, converted_type, scope.context, true /*resolve*/);
     }
+
+    /// The result has the name of the identifier as it is written, not the name of the subcolumn, also where a column
+    /// is taken with its own name: in the list of `COLUMNS`, if an `ARRAY JOIN` above has made the subcolumn a column.
+    node_to_projection_name.insert_or_assign(resolve_result.resolved_identifier, identifier_lookup.identifier.getFullName());
 
     return resolve_result;
 }

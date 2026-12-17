@@ -66,6 +66,10 @@ aliases of aliases
 1
 key	key
 key	value
+tuple elements
+1	one	1	one	1
+2	two	2	two	2
+7	seven	7	seven
 above the array join
 [1,2]	[1,2]
 1	1
@@ -76,6 +80,11 @@ above the array join
 2	2	UInt64
 [1,2]	[1,2]	1
 [1,2]	[1,2]	2
+aa.v
+1
+2
+1
+2
 ['one','two']	Array(LowCardinality(String))
 x	['one','two']	Array(LowCardinality(String))
 y	['one','two']	Array(LowCardinality(String))

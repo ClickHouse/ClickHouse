@@ -271,6 +271,29 @@ SELECT aa.keys, aa.k FROM t_array_join_alias_source ARRAY JOIN a AS aa;
 DROP TABLE t_array_join_alias_source;
 
 -- What the JOIN TREE does with an ordinary identifier above the ARRAY JOIN is done with this identifier as well.
+SELECT 'tuple elements';
+
+DROP TABLE IF EXISTS t_array_join_alias_tuple;
+
+CREATE TABLE t_array_join_alias_tuple
+(
+    a Array(Tuple(x UInt64, y String)),
+    b Array(Tuple(UInt64, String)),
+    `a.by_name` Array(UInt64) ALIAS tupleElement(a, 'x'),
+    `a.by_index` Array(String) ALIAS a.2,
+    `a.by_subcolumn` Array(UInt64) ALIAS getSubcolumn(a, 'x'),
+    `b.first` Array(UInt64) ALIAS b.1,
+    `b.second` Array(String) ALIAS tupleElement(b, 2)
+) ENGINE = Memory;
+
+INSERT INTO t_array_join_alias_tuple VALUES ([(1, 'one'), (2, 'two')], [(7, 'seven')]);
+
+-- An element of a tuple is a subcolumn as well, by its name or by its index.
+SELECT aa.x, aa.y, aa.by_name, aa.by_index, aa.by_subcolumn FROM t_array_join_alias_tuple ARRAY JOIN a AS aa ORDER BY ALL;
+SELECT bb.1, bb.2, bb.first, bb.second FROM t_array_join_alias_tuple ARRAY JOIN b AS bb;
+
+DROP TABLE t_array_join_alias_tuple;
+
 SELECT 'above the array join';
 
 DROP TABLE IF EXISTS t_array_join_alias_stages;
@@ -291,6 +314,10 @@ SELECT aa.values, aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY J
 SELECT aa.values, aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa AS aa ORDER BY aa.values;
 SELECT aa.values, aa.v, toTypeName(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values AS `aa.values` ORDER BY aa.values;
 SELECT aa.values, aa.v, bb.values FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa AS bb ORDER BY bb.values;
+
+-- The name of the result is the identifier as it is written, also in the list of COLUMNS when the subcolumn has become a column.
+SELECT COLUMNS(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values ORDER BY aa.v FORMAT TSVWithNames;
+SELECT `aa.v` FROM (SELECT COLUMNS(aa.v) FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN aa.values) ORDER BY 1;
 
 -- The alias is of another ARRAY JOIN now, which has no such column.
 SELECT aa.v FROM t_array_join_alias_stages ARRAY JOIN a AS aa ARRAY JOIN [map('z', 3)] AS aa; -- { serverError UNKNOWN_IDENTIFIER }
