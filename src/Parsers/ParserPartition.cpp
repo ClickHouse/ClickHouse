@@ -51,10 +51,6 @@ bool ParserPartition::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
         }
         else if (parser_expr.parse(pos, value, expected))
         {
-            /// `(1 AS x)` is parsed with the alias, which is formatted as `(1) AS x` and does not parse back.
-            if (!value->tryGetAlias().empty())
-                return false;
-
             if (const auto * function_ast = value->as<ASTFunction>(); function_ast)
             {
                 if (function_ast->name == "tuple")
