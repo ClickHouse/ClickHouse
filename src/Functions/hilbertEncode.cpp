@@ -23,9 +23,13 @@ public:
         return std::make_shared<FunctionHilbertEncode>();
     }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    /// `hilbertEncode` only implements the one- and two-dimensional curves; `executeImpl` below
+    /// rejects anything wider. Declare that limit so the call is rejected during analysis.
+    [[nodiscard]] size_t getMaxDimensions() const override { return 2; }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         if (input_rows_count == 0)
             return ColumnUInt64::create();
@@ -62,25 +66,34 @@ public:
             return value;
         };
 
-        const ColumnPtr & col0 = arguments[0 + vector_start_index].column;
+        const auto span0 = makeUIntColumnSpan(*arguments[0 + vector_start_index].column);
         if (num_dimensions == 1)
         {
-            for (size_t i = 0; i < input_rows_count; ++i)
+            span0.withReader([&](auto read0)
             {
-                vec_res[i] = expand(i, col0->getUInt(i), 0);
-            }
+                for (size_t i = 0; i < input_rows_count; ++i)
+                {
+                    vec_res[i] = expand(i, read0(i), 0);
+                }
+            });
             return col_res;
         }
 
-        const ColumnPtr & col1 = arguments[1 + vector_start_index].column;
+        const auto span1 = makeUIntColumnSpan(*arguments[1 + vector_start_index].column);
         if (num_dimensions == 2)
         {
-            for (size_t i = 0; i < input_rows_count; ++i)
+            span0.withReader([&](auto read0)
             {
-                vec_res[i] = FunctionHilbertEncode2DWIthLookupTableImpl<3>::encode(
-                    expand(i, col0->getUInt(i), 0),
-                    expand(i, col1->getUInt(i), 1));
-            }
+                span1.withReader([&](auto read1)
+                {
+                    for (size_t i = 0; i < input_rows_count; ++i)
+                    {
+                        vec_res[i] = FunctionHilbertEncode2DWIthLookupTableImpl<3>::encode(
+                            expand(i, read0(i), 0),
+                            expand(i, read1(i), 1));
+                    }
+                });
+            });
             return col_res;
         }
 
@@ -106,8 +119,8 @@ Accepts up to 2 unsigned integers as arguments and produces a UInt64 code.
 
 **Expanded mode**
 
-Accepts a range mask ([Tuple](../../sql-reference/data-types/tuple.md)) as the
-first argument and up to 2 [unsigned integers](../../sql-reference/data-types/int-uint.md)
+Accepts a range mask ([Tuple](/reference/data-types/tuple)) as the
+first argument and up to 2 [unsigned integers](/reference/data-types/int-uint)
 as other arguments.
 
 Each number in the mask configures the number of bits by which the corresponding

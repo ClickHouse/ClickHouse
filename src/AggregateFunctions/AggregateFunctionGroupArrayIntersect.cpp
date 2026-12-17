@@ -37,9 +37,7 @@ namespace ErrorCodes
 }
 struct Settings;
 
-/// Guard against allocation bombs in deserialize(): a crafted state can declare
-/// a huge element count and make set.reserve allocate gigabytes before any key
-/// is read. The constant is arbitrary (matches windowFunnel).
+/// The constant is arbitrary (matches `windowFunnel`).
 static constexpr size_t MAX_GROUP_ARRAY_INTERSECT_STATE_SIZE = 100'000'000;
 
 
@@ -71,9 +69,9 @@ public:
         : IAggregateFunctionDataHelper<AggregateFunctionGroupArrayIntersectData<T>,
           AggregateFunctionGroupArrayIntersect<T>>({argument_type}, parameters_, result_type_) {}
 
-    String getName() const override { return "groupArrayIntersect"; }
+    [[nodiscard]] String getName() const override { return "groupArrayIntersect"; }
 
-    bool allocatesMemoryInArena() const override { return false; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return false; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena *) const override
     {
@@ -160,7 +158,8 @@ public:
         if (size > MAX_GROUP_ARRAY_INTERSECT_STATE_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                 "Too large array size ({}) in groupArrayIntersect deserialization", size);
-        set.reserve(size);
+        /// Reserving is only an optimization here, so it is derived from payload that already arrived.
+        set.reserve(std::min(size, buf.available() / sizeof(T)));
         for (size_t i = 0; i < size; ++i)
         {
             T key{};
@@ -218,9 +217,9 @@ public:
         : IAggregateFunctionDataHelper<AggregateFunctionGroupArrayIntersectGenericData, AggregateFunctionGroupArrayIntersectGeneric<is_plain_column>>({input_data_type_}, parameters_, result_type_)
         , input_data_type(result_type_) {}
 
-    String getName() const override { return "groupArrayIntersect"; }
+    [[nodiscard]] String getName() const override { return "groupArrayIntersect"; }
 
-    bool allocatesMemoryInArena() const override { return true; }
+    [[nodiscard]] bool allocatesMemoryInArena() const override { return true; }
 
     void add(AggregateDataPtr __restrict place, const IColumn ** columns, size_t row_num, Arena * arena) const override
     {
@@ -335,7 +334,9 @@ public:
         if (size > MAX_GROUP_ARRAY_INTERSECT_STATE_SIZE)
             throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE,
                 "Too large array size ({}) in groupArrayIntersect deserialization", size);
-        set.reserve(size);
+        /// Reserving is only an optimization here, so it is derived from payload that already arrived.
+        /// Elements are variable length, so the divisor is the size of a slot, not of an element.
+        set.reserve(std::min(size, buf.available() / sizeof(typename State::Set::cell_type)));
         for (size_t i = 0; i < size; ++i)
         {
             auto key = readStringBinaryInto(*arena, buf);
@@ -369,7 +370,7 @@ class AggregateFunctionGroupArrayIntersectDate final : public AggregateFunctionG
 public:
     explicit AggregateFunctionGroupArrayIntersectDate(const DataTypePtr & argument_type, const Array & parameters_)
         : AggregateFunctionGroupArrayIntersect<DataTypeDate::FieldType>(argument_type, parameters_, createResultType()) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDate>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDate>()); }
 };
 
 class AggregateFunctionGroupArrayIntersectDateTime final : public AggregateFunctionGroupArrayIntersect<DataTypeDateTime::FieldType>
@@ -377,7 +378,7 @@ class AggregateFunctionGroupArrayIntersectDateTime final : public AggregateFunct
 public:
     explicit AggregateFunctionGroupArrayIntersectDateTime(const DataTypePtr & argument_type, const Array & parameters_)
         : AggregateFunctionGroupArrayIntersect<DataTypeDateTime::FieldType>(argument_type, parameters_, createResultType()) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime>()); }
 };
 
 class AggregateFunctionGroupArrayIntersectDate32 final : public AggregateFunctionGroupArrayIntersect<DataTypeDate32::FieldType>
@@ -385,7 +386,7 @@ class AggregateFunctionGroupArrayIntersectDate32 final : public AggregateFunctio
 public:
     explicit AggregateFunctionGroupArrayIntersectDate32(const DataTypePtr & argument_type, const Array & parameters_)
         : AggregateFunctionGroupArrayIntersect<DataTypeDate32::FieldType>(argument_type, parameters_, createResultType()) {}
-    static DataTypePtr createResultType() { return std::make_shared<DataTypeArray>(std::make_shared<DataTypeDate32>()); }
+    static DataTypePtr createResultType() { return make_intrusive<DataTypeArray>(make_intrusive<DataTypeDate32>()); }
 };
 
 IAggregateFunction * createWithExtraTypes(const DataTypePtr & argument_type, const Array & parameters)
@@ -399,7 +400,7 @@ IAggregateFunction * createWithExtraTypes(const DataTypePtr & argument_type, con
     if (which.idx == TypeIndex::DateTime64)
     {
         const auto * datetime64_type = dynamic_cast<const DataTypeDateTime64 *>(argument_type.get());
-        const auto return_type = std::make_shared<DataTypeArray>(std::make_shared<DataTypeDateTime64>(datetime64_type->getScale()));
+        const auto return_type = make_intrusive<DataTypeArray>(make_intrusive<DataTypeDateTime64>(datetime64_type->getScale()));
 
         return new AggregateFunctionGroupArrayIntersectGeneric<true>(argument_type, parameters, return_type);
     }
@@ -473,9 +474,9 @@ INSERT INTO numbers VALUES
 SELECT groupArrayIntersect(a) AS intersection FROM numbers;
             )",
             R"(
-┌─intersection──────┐
-│ [1, 2]            │
-└───────────────────┘
+┌─intersection─┐
+│ [1,2]        │
+└──────────────┘
             )"
         }
     };

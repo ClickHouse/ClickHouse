@@ -6,10 +6,6 @@ tags: ['Deployments and Scaling']
 keywords: ['Query', 'Remote Cluster']
 ---
 
-{frontMatter.description}
-{/* truncate */}
----
-
 ## Question {#question}
 How do I create a table that can query other clusters or instances?
 
@@ -74,7 +70,7 @@ ORDER BY id;
 
 Insert sample rows:
 ```
-insert into db1.table1_remote1
+insert into db1.table1_remote2
 values
 (4, '2023-09-29 00:04:00', 'x'),
 (5, '2023-09-29 00:05:00', 'y'),
@@ -121,7 +117,7 @@ create table db1.table1_merge_remote
   timestamp_column DateTime,
   string_column String
 )
-engine = Merge('db1', 'table.\_main');
+engine = Merge('db1', 'table1_remote.\_main');
 ```
 
 Test the results:

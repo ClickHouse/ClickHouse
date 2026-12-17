@@ -10,9 +10,12 @@
 #include <Functions/IFunction.h>
 #include <Functions/castTypeToEither.h>
 #include <Interpreters/Context_fwd.h>
+#include <Common/NaNUtils.h>
 
+#include <algorithm>
 #include <numeric>
 #include <pdqsort.h>
+#include <Common/iota.h>
 
 namespace DB
 {
@@ -30,9 +33,9 @@ struct Impl
 {
     template <typename T1, typename T2>
     static void vectorConst(
-        const PaddedPODArray<T1> & array_predicted_data,
-        const ColumnArray::Offsets & array_predicted_offsets,
-        const PaddedPODArray<T2> & array_labels_const,
+        PaddedSpan<const T1> array_predicted_data,
+        ColumnArray::OffsetsView array_predicted_offsets,
+        PaddedSpan<const T2> array_labels_const,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
         PaddedPODArray<Float64> & col_gini_normalized)
@@ -49,14 +52,14 @@ struct Impl
 
         for (size_t i = 0; i < size; ++i)
         {
-            size_t array1_size = array_predicted_offsets[i] - array_predicted_offsets[i - 1];
+            size_t array1_size = array_predicted_offsets[i] - array_predicted_offsets[static_cast<ssize_t>(i) - 1];
             if (array1_size != array_size)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "All arrays in function arrayNormalizedGini should have same size");
 
             // Why we need to create a new array here every loop, because array2 will be sorted in calculateNormalizedGini.
             PODArrayWithStackMemory<T2, 1024> array2(array_labels_const.begin(), array_labels_const.end());
 
-            auto [gini_predicted, gini_labels, gini_normalized] = calculateNormalizedGini(array_predicted_data, array_predicted_offsets[i - 1], array2, array_size);
+            auto [gini_predicted, gini_labels, gini_normalized] = calculateNormalizedGini(array_predicted_data, array_predicted_offsets[static_cast<ssize_t>(i) - 1], array2, array_size);
 
             col_gini_predicted[i] = gini_predicted;
             col_gini_labels[i] = gini_labels;
@@ -66,31 +69,31 @@ struct Impl
 
     template <typename T1, typename T2>
     static void vectorVector(
-        const PaddedPODArray<T1> & array_predicted_data,
-        const ColumnArray::Offsets & array_predicted_offsets,
-        const PaddedPODArray<T2> & array_labels_data,
-        const ColumnArray::Offsets & array_labels_offsets,
+        PaddedSpan<const T1> array_predicted_data,
+        ColumnArray::OffsetsView array_predicted_offsets,
+        PaddedSpan<const T2> array_labels_data,
+        ColumnArray::OffsetsView array_labels_offsets,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
         PaddedPODArray<Float64> & col_gini_normalized)
     {
         size_t size = col_gini_predicted.size();
-        size_t array_size = size > 0 ? array_predicted_offsets[0] - array_predicted_offsets[-1] : 0;
-
-        if (array_size > MAX_ARRAY_SIZE)
-            throw Exception(
-                ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size in arrayNormalizedGini: {}, maximum: {}", array_size, MAX_ARRAY_SIZE);
 
         for (size_t i = 0; i < size; ++i)
         {
-            size_t array1_size = array_predicted_offsets[i] - array_predicted_offsets[i - 1];
-            size_t array2_size = array_labels_offsets[i] - array_labels_offsets[i - 1];
-            if (array1_size != array_size || array2_size != array_size)
-                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "All arrays in function arrayNormalizedGini should have same size");
+            size_t array_size = array_predicted_offsets[i] - array_predicted_offsets[static_cast<ssize_t>(i) - 1];
+            size_t array2_size = array_labels_offsets[i] - array_labels_offsets[static_cast<ssize_t>(i) - 1];
 
-            PODArrayWithStackMemory<T2, 1024> array2(array_labels_data.data() + array_labels_offsets[i - 1], array_labels_data.data() + array_labels_offsets[i]);
+            if (array_size > MAX_ARRAY_SIZE)
+                throw Exception(
+                    ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size in arrayNormalizedGini: {}, maximum: {}", array_size, MAX_ARRAY_SIZE);
 
-            auto [gini_predicted, gini_labels, gini_normalized] = calculateNormalizedGini(array_predicted_data, array_predicted_offsets[i - 1], array2, array_size);
+            if (array2_size != array_size)
+                throw Exception(ErrorCodes::ILLEGAL_COLUMN, "Prediction and label arrays in function arrayNormalizedGini should have same size for each row");
+
+            PODArrayWithStackMemory<T2, 1024> array2(array_labels_data.data() + array_labels_offsets[static_cast<ssize_t>(i) - 1], array_labels_data.data() + array_labels_offsets[i]);
+
+            auto [gini_predicted, gini_labels, gini_normalized] = calculateNormalizedGini(array_predicted_data, array_predicted_offsets[static_cast<ssize_t>(i) - 1], array2, array_size);
 
             col_gini_predicted[i] = gini_predicted;
             col_gini_labels[i] = gini_labels;
@@ -100,9 +103,9 @@ struct Impl
 
     template <typename T1, typename T2>
     static void constVector(
-        const PaddedPODArray<T1> & array_predicted_const,
-        const PaddedPODArray<T2> & array_labels_data,
-        const ColumnArray::Offsets & array_labels_offsets,
+        PaddedSpan<const T1> array_predicted_const,
+        PaddedSpan<const T2> array_labels_data,
+        ColumnArray::OffsetsView array_labels_offsets,
         PaddedPODArray<Float64> & col_gini_predicted,
         PaddedPODArray<Float64> & col_gini_labels,
         PaddedPODArray<Float64> & col_gini_normalized)
@@ -116,11 +119,11 @@ struct Impl
 
         for (size_t i = 0; i < size; ++i)
         {
-            size_t array1_size = array_labels_offsets[i] - array_labels_offsets[i - 1];
+            size_t array1_size = array_labels_offsets[i] - array_labels_offsets[static_cast<ssize_t>(i) - 1];
             if (array1_size != array_size)
                 throw Exception(ErrorCodes::ILLEGAL_COLUMN, "All arrays in function arrayNormalizedGini should have same size");
 
-            PODArrayWithStackMemory<T2, 1024> array2(array_labels_data.data() + array_labels_offsets[i - 1], array_labels_data.data() + array_labels_offsets[i]);
+            PODArrayWithStackMemory<T2, 1024> array2(array_labels_data.data() + array_labels_offsets[static_cast<ssize_t>(i) - 1], array_labels_data.data() + array_labels_offsets[i]);
 
             auto [gini_predicted, gini_labels, gini_normalized] = calculateNormalizedGini(array_predicted_const, 0, array2, array_size);
 
@@ -133,24 +136,42 @@ struct Impl
 private:
     template <typename T1, typename T2>
     static std::tuple<Float64, Float64, Float64> calculateNormalizedGini(
-        const PaddedPODArray<T1> & array1, size_t offset,
+        PaddedSpan<const T1> array1, size_t offset,
         PODArrayWithStackMemory<T2, 1024> & array2, size_t array_size)
     {
-        auto sort_idx = sortIndexes(array1, offset, array_size);
+        static constexpr Float64 nan = std::numeric_limits<Float64>::quiet_NaN();
 
-        PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
+        /// NaN has no place in the sort orders below.
+        if (std::any_of(array2.begin(), array2.end(), [](T2 x) { return isNaN(x); }))
+            return {nan, nan, nan};
+
+        bool has_nan_prediction = false;
         for (size_t i = 0; i < array_size; ++i)
-            sorted_array2[i] = array2[sort_idx[i]];
+            has_nan_prediction |= isNaN(array1[offset + i]);
 
         Float64 total_sum = std::accumulate(array2.begin(), array2.end(), 0.0);
+        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
 
-        PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
-
-        Float64 pred_cumsum = 0;
-        for (size_t i = 0; i < array_size; ++i)
+        Float64 pred_gini = nan;
+        if (!has_nan_prediction)
         {
-            pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
-            pred_cumsum_ratio[i] = pred_cumsum;
+            auto sort_idx = sortIndexes(array1, offset, array_size);
+
+            PODArrayWithStackMemory<T2, 1024> sorted_array2(array_size);
+            for (size_t i = 0; i < array_size; ++i)
+                sorted_array2[i] = array2[sort_idx[i]];
+
+            PODArrayWithStackMemory<Float64, 1024> pred_cumsum_ratio(array_size);
+
+            Float64 pred_cumsum = 0;
+            for (size_t i = 0; i < array_size; ++i)
+            {
+                pred_cumsum += static_cast<Float64>(sorted_array2[i]) / total_sum;
+                pred_cumsum_ratio[i] = pred_cumsum;
+            }
+
+            Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
+            pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
         }
 
         pdqsort(array2.begin(), array2.end());
@@ -163,21 +184,17 @@ private:
             ltv_cumsum_ratio[i] = ltv_cumsum;
         }
 
-        Float64 random_gain_cumsum_ratio = 0.5 * static_cast<Float64>(array_size + 1);
-        Float64 accumulate_pred_ratio = std::accumulate(pred_cumsum_ratio.begin(), pred_cumsum_ratio.end(), 0.0);
         Float64 accumulate_ltv_ratio = std::accumulate(ltv_cumsum_ratio.begin(), ltv_cumsum_ratio.end(), 0.0);
-
-        Float64 pred_gini = (random_gain_cumsum_ratio - accumulate_pred_ratio) / static_cast<Float64>(array_size);
         Float64 gini_labels = (random_gain_cumsum_ratio - accumulate_ltv_ratio) / static_cast<Float64>(array_size);
 
         return std::make_tuple(pred_gini, gini_labels, pred_gini / gini_labels);
     }
 
     template <typename T>
-    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(const PaddedPODArray<T> & array, size_t offset, size_t array_size)
+    static PODArrayWithStackMemory<size_t, 1024> sortIndexes(PaddedSpan<const T> array, size_t offset, size_t array_size)
     {
         PODArrayWithStackMemory<size_t, 1024> idx(array_size);
-        std::iota(idx.begin(), idx.end(), 0);
+        iota(idx.data(), idx.size(), size_t{0});
         pdqsort(idx.begin(), idx.end(), [&array, offset](size_t i1, size_t i2) { return array[i1 + offset] < array[i2 + offset]; });
         return idx;
     }
@@ -192,12 +209,17 @@ public:
     static constexpr auto name = "arrayNormalizedGini";
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionArrayNormalizedGini>(); }
 
-    String getName() const override { return name; }
-    size_t getNumberOfArguments() const override { return 2; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
-    bool useDefaultImplementationForConstants() const override { return true; }
+    [[nodiscard]] String getName() const override { return name; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 2; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool useDefaultImplementationForConstants() const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(Array(Number), Array(Number)) -> Tuple(Float64, Float64, Float64)";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
     {
         if (arguments.size() != 2)
             throw Exception(ErrorCodes::NUMBER_OF_ARGUMENTS_DOESNT_MATCH,
@@ -220,11 +242,11 @@ public:
                 getName(),
                 arguments[1]->getName());
 
-        return std::make_shared<DataTypeTuple>(
-            DataTypes{std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>(), std::make_shared<DataTypeFloat64>()});
+        return make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>(), make_intrusive<DataTypeFloat64>()});
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto & col_predicted = arguments[0].column;
         const auto & col_labels = arguments[1].column;
@@ -398,7 +420,7 @@ private:
 
 REGISTER_FUNCTION(NormalizedGini)
 {
-    FunctionDocumentation::Description doc_description = "Calculates the normalized Gini coefficient.";
+    FunctionDocumentation::Description doc_description = "Calculates the normalized Gini coefficient.\n\nIf a predicted value is `NaN`, the first and the third element of the result are `NaN`. If a label is `NaN`, all three are `NaN`.";
     FunctionDocumentation::Syntax doc_syntax = "arrayNormalizedGini(predicted, label)";
     FunctionDocumentation::Arguments doc_arguments = {
         {"predicted", "The predicted value.", {"Array(T)"}},
@@ -406,7 +428,7 @@ REGISTER_FUNCTION(NormalizedGini)
     };
     FunctionDocumentation::ReturnedValue doc_returned_value = {"A tuple containing the Gini coefficients of the predicted values, the Gini coefficient of the normalized values, and the normalized Gini coefficient (= the ratio of the former two Gini coefficients)", {"Tuple(Float64, Float64, Float64)"}};
     FunctionDocumentation::Examples doc_examples = {
-        {"Usage example", "SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7],[6, 1, 0, 2]);", "(0.18055555555555558, 0.2638888888888889, 0.6842105263157896)"}
+        {"Usage example", "SELECT arrayNormalizedGini([0.9, 0.3, 0.8, 0.7],[6, 1, 0, 2]);", "(0.18055555555555558,0.2638888888888889,0.6842105263157896)"}
     };
     FunctionDocumentation::IntroducedIn doc_introduced_in = {25, 1};
     FunctionDocumentation::Category doc_category = FunctionDocumentation::Category::Array;

@@ -14,6 +14,8 @@ class ASTAsterisk : public IAST
 public:
     String getID(char) const override { return "Asterisk"; }
     ASTPtr clone() const override;
+    void writeJSON(WriteBuffer & out) const override;
+    void readJSON(const Poco::JSON::Object & json) override;
     void appendColumnName(WriteBuffer & ostr) const override;
 
     ASTPtr expression;
@@ -22,5 +24,8 @@ public:
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
 };
+
+/// Writes the `expression` of an expression matcher (`expression.*`, `expression.COLUMNS(...)`) followed by the dot.
+void formatMatcherExpression(const IAST & expression, WriteBuffer & ostr, const IAST::FormatSettings & settings, IAST::FormatState & state, IAST::FormatStateStacked frame);
 
 }

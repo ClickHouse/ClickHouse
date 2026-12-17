@@ -29,6 +29,12 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_exchange_type = 'exchange_type',]
     [rabbitmq_routing_key_list = 'key1,key2,...',]
     [rabbitmq_secure = 0,]
+    [rabbitmq_ca_file = '',]
+    [rabbitmq_client_cert_file = '',]
+    [rabbitmq_client_key_file = '',]
+    [rabbitmq_ca_pem = '',]
+    [rabbitmq_client_cert_pem = '',]
+    [rabbitmq_client_key_pem = '',]
     [rabbitmq_schema = '',]
     [rabbitmq_num_consumers = N,]
     [rabbitmq_num_queues = N,]
@@ -45,6 +51,7 @@ CREATE TABLE [IF NOT EXISTS] [db.]table_name [ON CLUSTER cluster]
     [rabbitmq_password = '',]
     [rabbitmq_commit_on_select = false,]
     [rabbitmq_max_rows_per_message = 1,]
+    [rabbitmq_max_idle_producer_connections = 0,]
     [rabbitmq_handle_error_mode = 'default']
 ```
 
@@ -64,17 +71,24 @@ Optional parameters:
 - `rabbitmq_queue_base` - Specify a hint for queue names. Use cases of this setting are described below.
 - `rabbitmq_persistent` - If set to 1 (true), in insert query delivery mode will be set to 2 (marks messages as 'persistent'). Default: `0`.
 - `rabbitmq_skip_broken_messages` – RabbitMQ message parser tolerance to schema-incompatible messages per block. If `rabbitmq_skip_broken_messages = N` then the engine skips *N* RabbitMQ messages that cannot be parsed (a message equals a row of data). Default: `0`.
-- `rabbitmq_max_block_size` - Number of row collected before flushing data from RabbitMQ. Default: [max_insert_block_size](/reference/settings/session-settings#max_insert_block_size).
-- `rabbitmq_flush_interval_ms` - Timeout for flushing data from RabbitMQ. Default: [stream_flush_interval_ms](/reference/settings/session-settings#stream_flush_interval_ms).
+- `rabbitmq_max_block_size` - Number of row collected before flushing data from RabbitMQ. Default: [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size).
+- `rabbitmq_flush_interval_ms` - Timeout for flushing data from RabbitMQ. Default: [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms).
 - `rabbitmq_queue_settings_list` - allows to set RabbitMQ settings when creating a queue. Available settings: `x-max-length`, `x-max-length-bytes`, `x-message-ttl`, `x-expires`, `x-priority`, `x-max-priority`, `x-overflow`, `x-dead-letter-exchange`, `x-queue-type`. The `durable` setting is enabled automatically for the queue.
-- `rabbitmq_address` - Address for connection. Use ether this setting or `rabbitmq_host_port`.
+- `rabbitmq_address` - Address for connection: `amqp(s)://user:password@host:port/vhost`. Use either this setting or `rabbitmq_host_port`; if both are set, `rabbitmq_address` is the one used. Its host and port are checked against [remote_url_allow_hosts](/reference/settings/server-settings/settings/remote#remote_url_allow_hosts).
 - `rabbitmq_vhost` - RabbitMQ vhost. Default: `'/'`.
+- `rabbitmq_ca_file` - Path to a file with the trusted CA certificates. With it, the certificate of the server is verified. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_cert_file` - Path to the client certificate presented to the server. Requires `rabbitmq_client_key_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_key_file` - Path to the private key of `rabbitmq_client_cert_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_ca_pem` - The trusted CA certificates in the PEM format, instead of `rabbitmq_ca_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_cert_pem` - The client certificate in the PEM format, instead of `rabbitmq_client_cert_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
+- `rabbitmq_client_key_pem` - The private key of the client certificate in the PEM format, instead of `rabbitmq_client_key_file`. See [SSL connection](#ssl-connection). Available since version 27.1.
 - `rabbitmq_queue_consume` - Use user-defined queues and do not make any RabbitMQ setup: declaring exchanges, queues, bindings. Default: `false`.
 - `rabbitmq_username` - RabbitMQ username.
 - `rabbitmq_password` - RabbitMQ password.
 - `reject_unhandled_messages` - Reject messages (send RabbitMQ negative acknowledgement) in case of errors. This setting is automatically enabled if there is a `x-dead-letter-exchange` defined in `rabbitmq_queue_settings_list`.
 - `rabbitmq_commit_on_select` - Commit messages when select query is made. Default: `false`.
 - `rabbitmq_max_rows_per_message` — The maximum number of rows written in one RabbitMQ message for row-based formats. Default : `1`.
+- `rabbitmq_max_idle_producer_connections` - The maximum number of idle connections, each with an open channel, that the table keeps for subsequent `INSERT` queries. Reusing them avoids the cost of connecting to RabbitMQ (and of the TLS handshake) for every `INSERT`, for example when a materialized view writes to the table on each insert into its source. Idle connections are checked every few seconds, and a connection that was lost is closed. `0` disables the reuse: every `INSERT` opens and closes its own connection. Default: `0`.
 - `rabbitmq_empty_queue_backoff_start_ms` — A start backoff point to reschedule read if the rabbitmq queue is empty.
 - `rabbitmq_empty_queue_backoff_end_ms` — An end backoff point to reschedule read if the rabbitmq queue is empty.
 - `rabbitmq_empty_queue_backoff_step_ms` — A backoff step to reschedule read if the rabbitmq queue is empty.
@@ -82,8 +96,54 @@ Optional parameters:
 
 ### SSL connection {#ssl-connection}
 
-Use either `rabbitmq_secure = 1` or `amqps` in connection address: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`.
-The default behaviour of the used library is not to check if the created TLS connection is sufficiently secure. Whether the certificate is expired, self-signed, missing or invalid: the connection is simply permitted. More strict checking of certificates can possibly be implemented in the future.
+With the `rabbitmq_host_port` form, set `rabbitmq_secure = 1` to use TLS.
+With the `rabbitmq_address` form the transport comes from the URI scheme, so use `amqps`: `rabbitmq_address = 'amqps://guest:guest@localhost/vhost'`. `rabbitmq_secure` is ignored for the address form, and `rabbitmq_secure = 1` together with a plaintext `amqp://` address is rejected rather than silently connecting in cleartext.
+
+Since version 27.1, a CA makes the table verify the certificate of the server against that CA.
+Its host name is verified too.
+Without a CA, the certificate of the server is not verified.
+
+A client certificate and its key are given to a server that requires one (`ssl_options.fail_if_no_peer_cert = true`).
+The login still uses `rabbitmq_username` and `rabbitmq_password`.
+
+The CA, the client certificate and its key can each be given in one of two forms:
+
+- A path to a PEM file: `rabbitmq_ca_file`, `rabbitmq_client_cert_file` and `rabbitmq_client_key_file`.
+  They are accepted only from a [named collection](/concepts/features/configuration/server-config/named-collections) defined in the server configuration file.
+  The query must not override `rabbitmq_host_port` or `rabbitmq_address` of that collection.
+- The PEM contents: `rabbitmq_ca_pem`, `rabbitmq_client_cert_pem` and `rabbitmq_client_key_pem`.
+  They are accepted anywhere, also in the `SETTINGS` of the query, and are hidden like `rabbitmq_password`.
+
+```xml
+<named_collections>
+    <rabbitmq_tls>
+        <rabbitmq_host_port>rabbitmq.example.com:5671</rabbitmq_host_port>
+        <rabbitmq_secure>1</rabbitmq_secure>
+        <rabbitmq_username>root</rabbitmq_username>
+        <rabbitmq_password>clickhouse</rabbitmq_password>
+        <rabbitmq_ca_file>/etc/clickhouse-server/rabbitmq_ca.pem</rabbitmq_ca_file>
+        <rabbitmq_client_cert_file>/etc/clickhouse-server/rabbitmq_client.pem</rabbitmq_client_cert_file>
+        <rabbitmq_client_key_file>/etc/clickhouse-server/rabbitmq_client.key</rabbitmq_client_key_file>
+    </rabbitmq_tls>
+</named_collections>
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ(rabbitmq_tls, rabbitmq_exchange_name = 'exchange1', rabbitmq_format = 'JSONEachRow');
+```
+
+```sql
+CREATE TABLE queue (key UInt64, value UInt64)
+ENGINE = RabbitMQ SETTINGS
+    rabbitmq_host_port = 'rabbitmq.example.com:5671',
+    rabbitmq_secure = 1,
+    rabbitmq_username = 'root',
+    rabbitmq_password = 'clickhouse',
+    rabbitmq_exchange_name = 'exchange1',
+    rabbitmq_format = 'JSONEachRow',
+    rabbitmq_ca_pem = '-----BEGIN CERTIFICATE-----\nMIIB...\n-----END CERTIFICATE-----\n';
+```
 
 Also format settings can be added along with rabbitmq-related settings.
 
@@ -148,7 +208,7 @@ Setting `rabbitmq_queue_base` may be used for the following cases:
 - to be able to restore reading from certain durable queues when not all messages were successfully consumed. To resume consumption from one specific queue - set its name in `rabbitmq_queue_base` setting and do not specify `rabbitmq_num_consumers` and `rabbitmq_num_queues` (defaults to 1). To resume consumption from all queues, which were declared for a specific table - just specify the same settings: `rabbitmq_queue_base`, `rabbitmq_num_consumers`, `rabbitmq_num_queues`. By default, queue names will be unique to tables.
 - to reuse queues as they are declared durable and not auto-deleted. (Can be deleted via any of RabbitMQ CLI tools.)
 
-To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/server-settings/settings) milliseconds, the data will be flushed to the table regardless of the completeness of the block.
+To improve performance, received messages are grouped into blocks the size of [max_insert_block_size](/reference/settings/session-settings/max-insert#max_insert_block_size). If the block wasn't formed within [stream_flush_interval_ms](/reference/settings/session-settings/stream#stream_flush_interval_ms) milliseconds, the data will be flushed to the table regardless of the completeness of the block. A block can also end early when the broker's prefetch window is exhausted.
 
 If `rabbitmq_num_consumers` and/or `rabbitmq_num_queues` settings are specified along with `rabbitmq_exchange_type`, then:
 
@@ -207,5 +267,11 @@ RabbitMQ engine supports all [formats](/reference/formats/index) supported in Cl
 The number of rows in one RabbitMQ message depends on whether the format is row-based or block-based:
 
 - For row-based formats the number of rows in one RabbitMQ message can be controlled by setting `rabbitmq_max_rows_per_message`.
-- For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings#max_block_size).
+- For block-based formats we cannot divide block into smaller parts, but the number of rows in one block can be controlled by general setting [max_block_size](/reference/settings/session-settings/max#max_block_size).
+
+## Data durability on power loss {#data-durability}
+
+The `RabbitMQ` engine can silently lose already-consumed rows if the OS page cache is discarded before the inserted data is written to disk. After a batch is pushed to the dependent materialized views, the consumer sends `basic.ack` to the broker, which lets the broker delete those messages. The inserted rows, however, are only durable once the target part is fsynced, which does not happen synchronously by default (`fsync_after_insert = 0`). If the page cache is lost after the acknowledgement but before the target part is fsynced, the broker has already dropped the messages and the consumer resumes past them on reconnect, so the rows are lost with no error and `count()` is simply smaller. A plain process kill does not expose this, because the kernel keeps the page cache and eventually writes it back. A loss of the page cache does expose it; examples are a device-level power loss and an unclean host or kernel reset.
+
+For the recommended materialized-view consumption path (the acknowledgement is sent only after the whole insert pipeline finishes), setting `fsync_after_insert = 1` (and `fsync_part_directory = 1`) on the target `MergeTree` tables makes the inserted parts durable before the acknowledgement is sent, which narrows this window substantially. The setting must be enabled on every `MergeTree` table the batch is inserted into, including cascaded materialized-view targets; any such table left at the default can still lose its part. Asynchronous intermediaries do not gain durability from this setting alone: for example a `Distributed` target inserts in the background when `distributed_foreground_insert = 0`, which is the default outside ClickHouse Cloud, so it needs its own durability settings or synchronous insertion. This mitigation also does not apply to a direct `INSERT ... SELECT ... FROM <rabbitmq_table>` with `rabbitmq_commit_on_select = 1`, where messages are acknowledged when the read reaches its end rather than after the destination has written a durable part.
 {/*AUTOGENERATED_END*/}

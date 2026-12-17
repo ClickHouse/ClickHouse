@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Core/StreamingHandleErrorMode.h>
+#include <Formats/FormatSettings.h>
 #include <Processors/ISource.h>
 #include <Storages/RabbitMQ/RabbitMQConsumer.h>
 #include <Storages/RabbitMQ/StorageRabbitMQ.h>
@@ -26,12 +27,12 @@ public:
             bool nack_broken_messages_,
             bool ack_in_suffix,
             LoggerPtr log_,
-            std::optional<UInt64> cancel_epoch_ = {});
+            std::optional<UInt64> cancel_epoch_ = {},
+            bool wait_on_worker_ = false);
 
     ~RabbitMQSource() override;
 
     String getName() const override { return storage.getName(); }
-    void updateChannel(RabbitMQConnection & connection) { consumer->updateChannel(connection); }
     String getChannelID() const { return consumer->getChannelID(); }
 
     Chunk generate() override;
@@ -43,6 +44,11 @@ public:
     bool sendNack(bool requeue = false);
 
     bool wasConsumptionAborted() const { return consumption_aborted; }
+
+    /// The format settings for parsing the data consumed in the background, pinned to the engine context so the definer's
+    /// profile cannot change how the data is parsed (see `StreamingSQLSecurity::makeParsingFormatSettings`). A background
+    /// streaming source must set this; a direct `SELECT` leaves it empty, so the format uses `context`'s settings.
+    void setParsingFormatSettings(std::optional<FormatSettings> value) { parsing_format_settings = std::move(value); }
 
 private:
     StorageRabbitMQ & storage;
@@ -56,6 +62,8 @@ private:
 
     bool is_finished = false;
     bool consumption_aborted = false;
+    /// Set only for a REFRESH-while-stopped background cycle; see waitUntilMessage.
+    bool wait_on_worker = false;
     const Block non_virtual_header;
     const Block virtual_header;
     const UInt64 cancel_epoch;
@@ -65,8 +73,13 @@ private:
 
     uint64_t max_execution_time_ms = 0;
     Stopwatch total_stopwatch {CLOCK_MONOTONIC_COARSE};
+    /// Per-source deadline for the self-driving REFRESH cycle (see waitUntilMessage).
+    std::optional<Stopwatch> drive_stopwatch;
 
     RabbitMQConsumer::CommitInfo commit_info;
+    /// Pinned to the engine context when parsing as the definer, so the definer's profile cannot change how the data is
+    /// parsed. Empty for a direct `SELECT` and for parsing without a definer: then the format uses `context`'s settings.
+    std::optional<FormatSettings> parsing_format_settings;
 
     RabbitMQSource(
         StorageRabbitMQ & storage_,
@@ -80,9 +93,18 @@ private:
         bool nack_broken_messages_,
         bool ack_in_suffix,
         LoggerPtr log_,
-        std::optional<UInt64> cancel_epoch_ = {});
+        std::optional<UInt64> cancel_epoch_ = {},
+        bool wait_on_worker_ = false);
 
     Chunk generateImpl();
+
+    /// Absolute budget bounding the whole self-driving REFRESH cycle: the flush interval when set, else
+    /// a finite default (the flush interval may be 0, i.e. no per-cycle time budget).
+    uint64_t driveBudgetMs() const;
+
+    /// Wait on this worker until a message is pending (bounded, cancel-aware).
+    /// Returns true if a message is now pending, false if it timed out / was cancelled / stopped.
+    bool waitUntilMessage();
 };
 
 }

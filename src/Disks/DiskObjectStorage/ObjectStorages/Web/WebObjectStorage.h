@@ -3,6 +3,7 @@
 
 #include <Disks/DiskObjectStorage/ObjectStorages/IObjectStorage.h>
 #include <IO/HTTPHeaderEntries.h>
+#include <Poco/URI.h>
 
 #include <list>
 #include <mutex>
@@ -53,13 +54,19 @@ public:
 
     std::string getDescription() const override { return getBaseURL(); }
 
+    /// A valid web origin may omit `ETag`, `Content-Length`, and `Last-Modified` altogether,
+    /// leaving the metadata with no token to compare object generations by.
+    bool supportsObjectGenerationComparison() const override { return false; }
+
     const String & getBaseURL() const { return url_shards.front().front().base_url; }
     const String & getQueryFragment() const { return url_shards.front().front().query_fragment; }
     const URLShards & getURLShards() const { return url_shards; }
     const HTTPHeaderEntries & getHeaders() const { return headers; }
     ContextPtr getRequestContext() const;
+    ObjectStoragePtr cloneImpl() const override;
     std::vector<String> buildURLs(const std::string & path) const;
     std::vector<String> buildURLs(const std::string & path, size_t shard_index) const;
+    static std::string buildURL(const URL & url_option, const std::string & path);
 
     bool exists(const StoredObject & object) const override;
     void listObjects(const std::string & path, RelativePathsWithMetadata & children, size_t max_keys) const override;
@@ -81,7 +88,9 @@ public:
 
     void removeObjectIfExists(const StoredObject & object) override;
 
-    void removeObjectsIfExist(const StoredObjects & objects) override;
+    void removeObjectsIfExist( /// NOLINT
+        const StoredObjects & objects,
+        StoredObjects * successful_objects = nullptr) override;
 
     ObjectMetadata getObjectMetadata(const std::string & path, bool with_tags) const override;
     std::optional<ObjectMetadata> tryGetObjectMetadata(const std::string & path, bool with_tags) const override;
@@ -111,7 +120,6 @@ protected:
     [[noreturn]] static void throwNotAllowed();
     bool exists(const std::string & path) const;
     std::string buildURL(const std::string & path) const;
-    static std::string buildURL(const URL & url_option, const std::string & path);
 
 private:
     enum class HeadSupport

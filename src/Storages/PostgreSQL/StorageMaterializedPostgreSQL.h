@@ -83,8 +83,13 @@ public:
         std::unique_ptr<MaterializedPostgreSQLSettings> replication_settings);
 
     String getName() const override { return "MaterializedPostgreSQL"; }
+    bool hasUnreplicatedTableDataOnDisk() const override { return true; }
 
     void shutdown(bool is_drop) override;
+
+    /// A standalone table stops its replication here and keeps the nested table writable until `shutdown`.
+    void stopBackgroundWrites() override;
+    bool hasBackgroundWrites() const override { return !is_materialized_postgresql_database; }
 
     /// Used only for single MaterializedPostgreSQL storage.
     void dropInnerTableIfAny(bool sync, ContextPtr local_context) override;
@@ -95,6 +100,24 @@ public:
     void checkTableSizeBelowDropLimit(ContextPtr query_context) const override;
 
     bool needRewriteQueryWithFinal(const Names & column_names) const override;
+
+    /// The read is delegated to the nested `ReplacingMergeTree` (see `read`), which receives the very same
+    /// `SelectQueryInfo`, so the wrapper must advertise the capabilities and the statistics of the nested
+    /// table instead of the `IStorage` defaults. Otherwise a query over the wrapper - directly or through
+    /// `Merge` - silently loses `PREWHERE`, the optimization to subcolumns and the size estimates.
+    bool supportsPrewhere() const override;
+    bool canMoveConditionsToPrewhere() const override;
+    bool supportedPrewhereColumnsIncludeSubcolumns() const override;
+    bool supportsSubcolumns() const override;
+    bool supportsOptimizationToSubcolumns() const override;
+    bool supportsSubcolumnOptimizationWithFinal() const override;
+    bool hasBucketedMapSerialization() const override;
+
+    ColumnSizeByName getColumnSizes() const override;
+    ColumnSizeByName getColumnSizes(const Names & columns, bool calculate_subcolumn_sizes) const override;
+
+    std::optional<UInt64> totalRows(ContextPtr query_context) const override;
+    std::optional<UInt64> totalBytes(ContextPtr query_context) const override;
 
     void read(
         QueryPlan & query_plan,
@@ -146,6 +169,11 @@ public:
 
     bool supportsFinal() const override { return true; }
 
+    /// NOTE: `supportsTrivialCountOptimization` is deliberately not forwarded to the nested table. The nested
+    /// `ReplacingMergeTree` still holds the deleted rows (`_sign = 0`) and the superseded versions of the
+    /// updated rows, and `read` filters them out with `FINAL` and a `_sign = 1` filter, so counting the parts
+    /// of the nested table would report more rows than a read returns.
+
 private:
     static boost::intrusive_ptr<ASTColumnDeclaration> getMaterializedColumnsDeclaration(
             String name, String type, UInt64 default_value);
@@ -159,6 +187,8 @@ private:
     /// Not nullptr only for single MaterializedPostgreSQL storage, because for MaterializedPostgreSQL
     /// database engine there is one replication handler for all tables.
     std::unique_ptr<PostgreSQLReplicationHandler> replication_handler;
+    /// Server shutdown can stop the handler while a concurrent `DROP TABLE` resets it.
+    std::mutex replication_handler_mutex;
 
     /// Distinguish between single MaterilizePostgreSQL table engine and MaterializedPostgreSQL database engine,
     /// because table with engine MaterilizePostgreSQL acts differently in each case.

@@ -3,7 +3,7 @@ description: 'Paramètres de configuration des utilisateurs et des rôles.'
 sidebarTitle: 'Paramètres utilisateur'
 slug: /operations/settings/settings-users
 title: 'Paramètres des utilisateurs et des rôles'
-doc_type: 'référence'
+doc_type: 'reference'
 ---
 
 La section `users` du fichier de configuration `users.xml` contient les paramètres des utilisateurs.
@@ -16,14 +16,14 @@ Structure de la section `users` :
 
 ```xml
 <users>
-    <!-- If user name was not specified, 'default' user is used. -->
+    <!-- If user name was not specified, the user from the 'default_session_user' server setting is used ('default' unless configured otherwise). -->
     <user_name>
         <!-- Exactly one authentication method may be specified at the users.user_name level. For example: -->
         <password></password>
         <!-- Or (exclusive) -->
         <password_sha256_hex></password_sha256_hex>
  
-        <!-- Or (exclusive) (N.B. multiple clés SSH are allowed for compatibilité descendante) -->
+        <!-- Or (exclusive) (N.B. multiple SSH keys are allowed for backwards compatibility) -->
         <ssh_keys>
             <ssh_key>
                 <type>ssh-ed25519</type>
@@ -54,6 +54,8 @@ Structure de la section `users` :
         </auth_methods>
 
         <access_management>0|1</access_management>
+        <named_collection_control>0|1</named_collection_control>
+        <show_named_collections_secrets>0|1</show_named_collections_secrets>
 
         <networks incl="networks" replace="replace">
         </networks>
@@ -78,11 +80,9 @@ Structure de la section `users` :
 </users>
 ```
 
-<div id="user-namepassword">
-  ### user_name/password
-</div>
+### user_name/password {#user-namepassword}
 
-Le mot de passe peut être spécifié en clair ou en SHA256 (format hexadécimal).
+Le mot de passe peut être spécifié en clair ou sous forme de hachage SHA256, SCRAM-SHA-256, double SHA1 ou bcrypt.
 
 * Pour définir un mot de passe en clair (**non recommandé**), placez-le dans un élément `password`.
 
@@ -90,35 +90,47 @@ Le mot de passe peut être spécifié en clair ou en SHA256 (format hexadécimal
 
 <a id="password_sha256_hex" />
 
-* Pour définir un mot de passe à l’aide de son hash SHA256, placez-le dans un élément `password_sha256_hex`.
+* Pour définir un mot de passe à l’aide de son hachage SHA256, placez-le dans un élément `password_sha256_hex`.
 
   Par exemple, `<password_sha256_hex>65e84be33532fb784c48129675f9eff3a682b27168c0ea744b2cf58ee02337c5</password_sha256_hex>`.
 
-  Exemple de génération d’un mot de passe depuis le shell :
+  Exemple de génération d’un mot de passe depuis le shell :
 
   ```bash
   PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha256sum | tr -d '-'
   ```
 
-  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hash SHA256 correspondant.
+  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hachage SHA256 correspondant.
 
 <a id="password_double_sha1_hex" />
 
-* Pour assurer la compatibilité avec les clients MySQL, le mot de passe peut être spécifié sous forme de hash double SHA1. Placez-le dans l’élément `password_double_sha1_hex`.
+* Pour assurer la compatibilité avec les clients MySQL, le mot de passe peut être spécifié sous forme de hachage double SHA1. Placez-le dans l’élément `password_double_sha1_hex`.
 
   Par exemple, `<password_double_sha1_hex>08b4a0f1de6ad37da17359e592c8d74788a83eb0</password_double_sha1_hex>`.
 
-  Exemple de génération d’un mot de passe depuis le shell :
+  Exemple de génération d’un mot de passe depuis le shell :
 
   ```bash
   PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; echo -n "$PASSWORD" | sha1sum | tr -d '-' | xxd -r -p | sha1sum | tr -d '-'
   ```
 
-  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hash double SHA1 correspondant.
+  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hachage double SHA1 correspondant.
 
-<div id="totp-authentication-configuration">
-  ### Configuration de l’authentification TOTP
-</div>
+<a id="password_bcrypt_hash" />
+
+* Pour définir un mot de passe à l’aide de son hachage bcrypt, placez-le dans un élément `password_bcrypt_hash`.
+
+  Par exemple, `<password_bcrypt_hash>$2a$12$rz5iy2LhuwBezsM88ZzWiemOVUeJ94xHTzwAlLMDhTzwUxOHaY64q</password_bcrypt_hash>`.
+
+  Exemple de génération d’un mot de passe depuis le shell (nécessite le paquet Python `bcrypt`) :
+
+  ```bash
+  PASSWORD=$(base64 < /dev/urandom | head -c8); echo "$PASSWORD"; python3 -c 'import bcrypt, sys; print(bcrypt.hashpw(sys.argv[1].encode(), bcrypt.gensalt()).decode())' "$PASSWORD"
+  ```
+
+  La première ligne du résultat correspond au mot de passe. La deuxième ligne est le hachage bcrypt correspondant.
+
+### Configuration de l’authentification TOTP {#totp-authentication-configuration}
 
 Le mot de passe à usage unique basé sur le temps (TOTP) peut être utilisé pour authentifier les utilisateurs de ClickHouse en générant des codes d’accès temporaires valables pendant une durée limitée.
 Cette méthode d’authentification TOTP est conforme à la norme [RFC 6238](https://datatracker.ietf.org/doc/html/rfc6238), ce qui la rend compatible avec des applications TOTP populaires comme Google Authenticator, 1Password et d’autres outils similaires.
@@ -127,6 +139,13 @@ Elle n’est pas encore prise en charge par le contrôle d’accès piloté par 
 
 Pour s’authentifier à l’aide de TOTP, les utilisateurs doivent fournir un mot de passe principal ainsi qu’un mot de passe à usage unique généré par leur application TOTP, soit via l’option de ligne de commande `--one-time-password`, soit en le concaténant au mot de passe principal avec le caractère &#39;+&#39;.
 Par exemple, si le mot de passe principal est `some_password` et que le code TOTP généré est `345123`, l’utilisateur peut spécifier `--password some_password+345123` ou `--password some_password --one-time-password 345123` lors de la connexion à ClickHouse. Si aucun mot de passe n’est indiqué, `clickhouse-client` le demandera de manière interactive.
+Lorsqu’aucun code n’est fourni pour un compte utilisant TOTP, le serveur renvoie l’erreur `REQUIRED_SECOND_FACTOR`, que le mot de passe soit correct ou non, et `clickhouse-client` demande alors le code ; le mot de passe n’est vérifié qu’en même temps que le code.
+
+Chaque code n’est accepté qu’une seule fois, conformément à l’exigence de la [RFC 6238](https://datatracker.ietf.org/doc/html/rfc6238#section-5.2) : un utilisateur ne peut donc s’authentifier avec succès qu’une fois par `period`.
+Gardez ce point à l’esprit pour les clients qui s’authentifient à chaque requête ou connexion (par exemple, des scripts utilisant l’interface HTTP) : chaque authentification nécessite un nouveau code.
+
+Par défaut, chaque serveur assure de son côté le suivi des codes acceptés : dans un cluster, un code accepté par un serveur peut donc encore être accepté une fois par chacun des autres serveurs.
+Activez le paramètre du serveur `totp_track_used_codes_in_keeper` pour assurer plutôt ce suivi dans ZooKeeper ou ClickHouse Keeper : les codes ne sont alors acceptés qu’une seule fois sur l’ensemble des serveurs partageant le même Keeper, et les enregistrements sont conservés après un redémarrage des serveurs.
 
 Pour activer l’authentification TOTP pour un utilisateur, configurez la section `time_based_one_time_password` dans `users.xml`. Cette section définit les paramètres TOTP, tels que le secret, la durée de validité, le nombre de chiffres et l’algorithme de hachage.
 
@@ -205,9 +224,9 @@ Remplacez `ssh-ed25519` par `ssh-rsa` ou `ecdsa-sha2-nistp256` dans le cas des a
 
 Un même utilisateur peut être configuré avec plusieurs méthodes d’authentification à l’aide de l’élément `<auth_methods>`. Cela permet à un utilisateur de s’authentifier avec n’importe laquelle des méthodes indiquées — par exemple, un utilisateur peut disposer à la fois d’un mot de passe et d’un identifiant LDAP, et pourra se connecter avec l’un ou l’autre.
 
-Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom arbitraire qui contient exactement un type d’authentification. Le nom de cet élément conteneur (par ex. `<method1>`, `<primary>`, `<a1>`) n’a pas d’importance ; seul l’élément d’authentification imbriqué est utilisé.
+Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom arbitraire qui contient exactement un type d’authentification. Le nom de cet élément conteneur (par ex. `<method1>`, `<primary>`, `<a1>`) n’a pas d’importance ; seul l’élément d’authentification imbriqué est utilisé.
 
-**Exemple : plusieurs mots de passe**
+**Exemple : plusieurs mots de passe**
 
 ```xml
 <users>
@@ -224,7 +243,7 @@ Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom ar
 </users>
 ```
 
-**Exemple : plusieurs types d’authentification**
+**Exemple : plusieurs types d’authentification**
 
 ```xml
 <users>
@@ -246,26 +265,27 @@ Chaque élément enfant de `<auth_methods>` est un élément conteneur au nom ar
 </users>
 ```
 
-Les types d&#39;authentification suivants sont pris en charge dans `<auth_methods>` :
+Les types d&#39;authentification suivants sont pris en charge dans `<auth_methods>` :
 
 * **`password`** — mot de passe en clair
 * **`password_sha256_hex`** — hachage SHA256 du mot de passe
 * **`password_scram_sha256_hex`** — hachage SCRAM-SHA-256 du mot de passe
 * **`password_double_sha1_hex`** — hachage double SHA1 du mot de passe
+* **`password_bcrypt_hash`** - hachage bcrypt du mot de passe
 * **`ldap`** — authentification via le serveur LDAP
 * **`kerberos`** — authentification Kerberos
 * **`ssl_certificates`** — authentification par certificat SSL
 * **`ssh_keys`** — authentification par clé SSH
 * **`http_authentication`** — authentification HTTP
 
-**Règles et restrictions :**
+**Règles et restrictions :**
 
 * `<auth_methods>` **ne peut pas** être utilisé avec des méthodes d&#39;authentification définies au niveau de l&#39;utilisateur. Utilisez soit l&#39;une, soit l&#39;autre, mais pas les deux.
 * `<auth_methods>` doit contenir au moins une méthode d&#39;authentification.
 * Chaque élément conteneur dans `<auth_methods>` doit contenir exactement un type d&#39;authentification (à l&#39;exception de `<ssh_keys>`, qui peut en contenir plusieurs, pour la compatibilité descendante).
-* TOTP (`<time_based_one_time_password>`) est défini au niveau de l&#39;utilisateur (en dehors de `<auth_methods>`) et s&#39;applique à toutes les méthodes basées sur un mot de passe de la liste. Au moins une méthode basée sur un mot de passe est requise lorsque TOTP est activé.
+* TOTP (`<time_based_one_time_password>`) est défini au niveau de l&#39;utilisateur (en dehors de `<auth_methods>`) et s&#39;applique à toutes les méthodes fondées sur un mot de passe de la liste. Au moins une méthode fondée sur un mot de passe est requise lorsque TOTP est activé.
 
-**Exemple : `auth_methods` avec TOTP**
+**Exemple : `auth_methods` avec TOTP**
 
 ```xml
 <users>
@@ -287,7 +307,7 @@ Les types d&#39;authentification suivants sont pris en charge dans `<auth_method
 </users>
 ```
 
-Dans cet exemple, la vérification TOTP s’applique à la méthode par mot de passe (`<password>`), tandis que la méthode LDAP s’authentifie de manière indépendante auprès du serveur externe.
+Dans cet exemple, la vérification TOTP s’applique à la méthode fondée sur un mot de passe (`<password>`), tandis que la méthode LDAP s’authentifie de manière indépendante auprès du serveur externe.
 
 ### access_management
 
@@ -299,6 +319,48 @@ Valeurs possibles :
 * 1 — Activé.
 
 Valeur par défaut : 0.
+
+### named_collection_control
+
+Ce paramètre active ou désactive la gestion des [named collections](/fr/concepts/features/configuration/server-config/named-collections) pour l&#39;utilisateur.
+Il correspond au privilège `NAMED COLLECTION ADMIN`, à l&#39;exception de `SHOW NAMED COLLECTIONS SECRETS`, qui est contrôlé séparément par [`show_named_collections_secrets`](#show_named_collections_secrets-user-setting).
+
+`named_collection_admin` est accepté comme synonyme de ce paramètre.
+
+Valeurs possibles :
+
+* 0 — Désactivé.
+* 1 — Activé.
+
+Valeur par défaut : 0.
+
+### show_named_collections_secrets
+
+Ce paramètre active ou désactive le privilège `SHOW NAMED COLLECTIONS SECRETS` pour l&#39;utilisateur, ce qui lui permet de voir les valeurs stockées dans les [collections nommées](/fr/concepts/features/configuration/server-config/named-collections), par exemple dans la table [`system.named_collections`](/fr/reference/system-tables/named_collections).
+
+Il est également nécessaire pour redéfinir une clé stockée dans une collection nommée lors de l&#39;utilisation de celle-ci, par exemple `url` dans `s3(my_collection, url = '...')`, dans une clause `SETTINGS` d&#39;un table engine ou pour une clé d&#39;une source de dictionnaire. L&#39;ajout d&#39;une clé absente de la collection ne le requiert pas.
+
+Il est désactivé par défaut : pouvoir gérer les collections nommées ne signifie pas pouvoir relire les identifiants qui y sont déjà stockés.
+
+Ce paramètre n&#39;a d&#39;effet qu&#39;en combinaison avec `named_collection_control`, car lorsque `named_collection_control` est désactivé, tous les privilèges relatifs aux collections nommées, y compris `SHOW NAMED COLLECTIONS SECRETS`, sont de toute façon révoqués.
+
+Valeurs possibles :
+
+* 0 — Désactivé.
+* 1 — Activé.
+
+Valeur par défaut : 0.
+
+<Note>
+  Un utilisateur ne peut accorder que les privilèges qu&#39;il détient lui-même : un utilisateur pour lequel l&#39;un des paramètres `access_management`, `named_collection_control` ou `show_named_collections_secrets` est désactivé ne dispose donc pas de l&#39;ensemble complet des privilèges et ne peut pas le transmettre à un tiers. Par exemple, `GRANT ALL ON *.* TO another_user WITH GRANT OPTION` est rejeté pour un utilisateur dont seuls `access_management` et `named_collection_control` sont activés :
+
+  ```text
+  Not enough privileges. To execute this query, it's necessary to have the grant ALL ON *.* WITH GRANT OPTION.
+  (Missing permissions: SHOW NAMED COLLECTIONS SECRETS ON *)
+  ```
+
+  Activez les trois paramètres pour faire de l&#39;utilisateur un administrateur à part entière.
+</Note>
 
 ### grants
 
@@ -401,7 +463,7 @@ Le `filter` peut être n’importe quelle expression qui renvoie une valeur de t
 
 Vous pouvez créer tous les rôles prédéfinis à l’aide de la section `roles` du fichier de configuration `user.xml`.
 
-Structure de la section `roles` :
+Structure de la section `roles` :
 
 ```xml
 <roles>
@@ -415,7 +477,7 @@ Structure de la section `roles` :
 </roles>
 ```
 
-Ces rôles peuvent également être attribués aux utilisateurs dans la section `users` :
+Ces rôles peuvent également être attribués aux utilisateurs dans la section `users` :
 
 ```xml
 <users>
@@ -425,5 +487,5 @@ Ces rôles peuvent également être attribués aux utilisateurs dans la section 
             <query>GRANT test_role</query>
         </grants>
     </user_name>
-<users>
+</users>
 ```

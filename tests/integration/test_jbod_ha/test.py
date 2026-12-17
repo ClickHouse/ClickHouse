@@ -1,10 +1,45 @@
+import random
 import time
 
 import pytest
 
 from helpers.cluster import ClickHouseCluster
+from helpers.test_tools import assert_eq_with_retry
 
 cluster = ClickHouseCluster(__file__)
+
+
+def _umount_with_retry(node, mount_point, retries=15, delay=0.1, jitter=1.0):
+    """Run ``umount`` on a container mount point, retrying briefly on EBUSY.
+
+    The disk health check thread (controlled by ``local_disk_check_period_ms``)
+    periodically opens files under storage paths, so ``umount`` can transiently
+    fail with ``target is busy``. Only that error is retried; anything else, and
+    the final attempt, propagates unchanged so genuine failures still surface.
+
+    ``jitter`` must span a whole check period: sleeping a fixed amount would
+    keep every retry at the same phase of the checker loop, so a first collision
+    could repeat. Sleeping ``delay`` plus a uniform sample over one period makes
+    the next attempt's phase independent of the current one.
+    """
+    for _ in range(retries - 1):
+        try:
+            node.exec_in_container(
+                ["bash", "-c", "umount {}".format(mount_point)],
+                privileged=True,
+                user="root",
+            )
+            return
+        except Exception as e:
+            if "target is busy" not in str(e):
+                raise
+            time.sleep(delay + random.uniform(0, jitter))
+    node.exec_in_container(
+        ["bash", "-c", "umount {}".format(mount_point)],
+        privileged=True,
+        user="root",
+    )
+
 
 node1 = cluster.add_instance(
     "node1",
@@ -84,28 +119,40 @@ def test_jbod_ha(start_cluster):
             ["bash", "-c", "mount -t proc proc /test_jbod_ha_jbod1"], privileged=True, user="root"
         )
 
-        time.sleep(3)
-
-        # after 3 seconds jbod1 will be set as broken disk. Let's wait for another 5 seconds for data to be recovered
-        time.sleep(5)
-
-        assert (
-            int(
-                node1.query("select total_space from system.disks where name = 'jbod1'")
-            )
-            == 0
+        # The disk checker (see `local_disk_check_period_ms`) marks jbod1 as broken.
+        assert_eq_with_retry(
+            node1,
+            "select total_space from system.disks where name = 'jbod1'",
+            "0",
+            retry_count=120,
+            sleep_time=0.5,
         )
 
-        assert int(node1.query("select count(p) from tbl")) == 2500
+        # A query that reads the data fails on a part of the lost disk and reports it, and then the parts
+        # of the lost disk are checked. Their directories are gone together with the disk, so there is
+        # nothing to keep in `detached`, and it must not prevent the replica from forgetting these parts
+        # and from fetching them again from the other replica to the remaining disks.
+        # Note that `count(p)` would not show it: it is answered from the metadata of the parts in memory,
+        # without reading from the disk.
+        assert_eq_with_retry(
+            node1,
+            "select count(), sum(length(d)) from tbl",
+            "2500\t40000",
+            retry_count=240,
+            sleep_time=0.5,
+        )
+        assert_eq_with_retry(
+            node1,
+            "select count() from system.parts where table = 'tbl' and active and disk_name = 'jbod1'",
+            "0",
+            retry_count=240,
+            sleep_time=0.5,
+        )
 
         # Mimic disk recovery
         #
         # NOTE: this will unmount only proc from /test_jbod_ha_jbod1 and leave tmpfs
-        node1.exec_in_container(
-            ["bash", "-c", "umount  /test_jbod_ha_jbod1"],
-            privileged=True,
-            user="root",
-        )
+        _umount_with_retry(node1, "/test_jbod_ha_jbod1")
 
         node1.restart_clickhouse()
         time.sleep(5)
@@ -153,11 +200,7 @@ def test_jbod_ha_fetch_partition(start_cluster):
         assert int(node2.query("select count(p) from tbl")) == 10
 
         # Mimic disk recovery, just in case we add more tests later
-        node2.exec_in_container(
-            ["bash", "-c", "umount  /test_jbod_ha_jbod1"],
-            privileged=True,
-            user="root",
-        )
+        _umount_with_retry(node2, "/test_jbod_ha_jbod1")
 
         node2.restart_clickhouse()
 

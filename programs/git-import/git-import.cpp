@@ -1,3 +1,4 @@
+#include <base/pathToString.h>
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -173,7 +174,7 @@ clickhouse-client --query "INSERT INTO git.commits FORMAT TSV" < commits.tsv
 clickhouse-client --query "INSERT INTO git.file_changes FORMAT TSV" < file_changes.tsv
 clickhouse-client --query "INSERT INTO git.line_changes FORMAT TSV" < line_changes.tsv
 
-Check out this presentation: https://presentations.clickhouse.com/matemarketing_2020/
+Check out this presentation: https://presentations.clickhouse.com/2020-matemarketing/
 )";
 
 namespace po = boost::program_options;
@@ -860,7 +861,7 @@ static void processFileChanges(
             readText(file_change.path, in);
         }
 
-        file_change.file_extension = std::filesystem::path(file_change.path).extension();
+        file_change.file_extension = pathToGenericString(std::filesystem::path(file_change.path).extension());
         /// It gives us extension in form of '.cpp'. There is a reason for it but we remove initial dot for simplicity.
         if (!file_change.file_extension.empty() && file_change.file_extension.front() == '.')
             file_change.file_extension = file_change.file_extension.substr(1, std::string::npos);

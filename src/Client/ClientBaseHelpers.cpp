@@ -19,9 +19,6 @@
 #include <unordered_set>
 #include <vector>
 
-#if USE_REPLXX
-namespace replxx { char const * ansi_color(Replxx::Color); }
-#endif
 
 namespace DB
 {
@@ -31,6 +28,55 @@ namespace Setting
     extern const SettingsBool implicit_select;
     extern const SettingsUInt64 max_parser_depth;
     extern const SettingsUInt64 max_parser_backtracks;
+}
+
+Settings networkCompressionSettings(const Settings & settings)
+{
+    static constexpr std::string_view compression_setting_names[]
+        = {"network_compression_method", "network_zstd_compression_level", "allow_suspicious_codecs", "allow_experimental_codecs"};
+
+    /// The server re-derives the settings that `compatibility` changed, and a profile may pin them as
+    /// read-only, so an explicitly serialized compatibility-derived value would make the helper query fail
+    /// where an ordinary query succeeds. Drop them first, exactly as ordinary queries do, to tell an
+    /// explicit override apart from a derived value.
+    const Settings * source = &settings;
+    Settings settings_without_compat;
+    if (settings.hasSettingsChangedByCompatibility())
+    {
+        settings_without_compat = settings;
+        settings_without_compat.resetSettingsChangedByCompatibility();
+        source = &settings_without_compat;
+    }
+
+    Settings result;
+
+    /// `compatibility` itself is an explicit user setting; forward it so the server applies it to the
+    /// helper query the same way it does to an ordinary query of this session. Setting it re-derives its
+    /// effects inside `result`, so the network settings it changed get their derived values back.
+    if (source->isChanged("compatibility"))
+        result.set("compatibility", source->get("compatibility"));
+
+    /// An explicit override wins over a derived value; `set` also stops tracking the setting as
+    /// compatibility-derived, so it survives the demotion below and is serialized to the server
+    /// (the server cannot re-derive an explicit override).
+    for (std::string_view name : compression_setting_names)
+        if (source->isChanged(name))
+            result.set(name, source->get(name));
+
+    /// The derived values must select the client-side network codec in `Connection::sendQuery`, but they
+    /// must not be serialized as explicit changes. Keep the values, clear the `changed` flags.
+    result.markSettingsChangedByCompatibilityAsUnchanged();
+
+    /// Force ClickHouse SQL unconditionally, and after the demotion above so that the override stays
+    /// `changed` and is therefore serialized: dropping the session `dialect` is not enough, because the
+    /// server takes the parser from the effective `dialect` of the authenticated user, which a profile
+    /// may itself default to Kusto or PRQL. The same override, for the same reason, is applied to
+    /// secondary queries by the interserver senders (`MultiplexedConnections`, `HedgedConnections`,
+    /// `RemoteInserter`). Sending the value a user already has is a no-op for setting constraints, so
+    /// this does not trip a profile that pins `dialect` as read-only to `clickhouse`.
+    result.set("dialect", String("clickhouse"));
+
+    return result;
 }
 
 /// Should we celebrate a bit?
@@ -139,21 +185,25 @@ bool isCloudEndpoint(const std::string & host)
     return endsWith(host, ".clickhouse.cloud") || endsWith(host, ".clickhouse-staging.com") || endsWith(host, ".clickhouse-dev.com");
 }
 
-#if USE_REPLXX
-/// Issue: https://github.com/ClickHouse/ClickHouse/issues/83987
-/// countCodePointsWithSeqLength calculates utf-8 code point position consistently with
-/// colors vector allocation (with iteration and `UTF8::seqLength`). This function replaces the use
-/// of `UTF8::countCodePoints()`, since, `UTF8::countCodePoints` and `UTF8::seqLength` seem to handle
-/// invalid utf-8 sequences inconsistently (e.g., hex literals like x'A0'), causing count mismatches
-/// and crashes. TODO: @bharatnc fix `UTF8::countCodePoints` to handle invalid utf-8 sequences consistently
-/// with `UTF8::seqLength` so that this helper function's usage can be removed.
-static size_t countCodePointsWithSeqLength(const String & query, const char * end)
+/// Like `UTF8::seqLength`, but a malformed sequence covers only the continuation bytes that follow it, up to `end`.
+static size_t codePointLength(const char * pos, const char * end)
 {
+    const size_t max_length = std::min<size_t>(UTF8::seqLength(*pos), end - pos);
+    size_t length = 1;
+    while (length < max_length && UTF8::isContinuationOctet(pos[length]))
+        ++length;
+    return length;
+}
+
+/// The number of code points (as partitioned by `codePointLength`) that start before `pos`.
+static size_t countCodePointsBefore(const String & query, const char * pos)
+{
+    const char * const end = query.data() + query.size();
     size_t code_points = 0;
-    const char * pos = query.data();
-    while (pos < end)
+    const char * current = query.data();
+    while (current < pos)
     {
-        pos += UTF8::seqLength(*pos);
+        current += codePointLength(current, end);
         ++code_points;
     }
     return code_points;
@@ -163,9 +213,8 @@ static size_t countCodePointsWithSeqLength(const String & query, const char * en
 /// and colors each token by its kind. It is used as a fallback for input that the parser cannot parse,
 /// most importantly the query fragments that appear throughout the documentation (e.g. `f(x)` or
 /// `ENGINE = MergeTree`). The token kinds and colors mirror the Web UI (`programs/server/play.html`).
-static void highlightWithLexer(const String & query, std::vector<replxx::Replxx::Color> & colors)
+static void highlightWithLexer(const String & query, std::vector<LineEditor::Color> & colors)
 {
-    using namespace replxx;
 
     /// SQL keywords recognized for highlighting. The lexer reports them as `BareWord`, so they are
     /// disambiguated from identifiers here. Ported verbatim from `programs/server/play.html`.
@@ -196,30 +245,30 @@ static void highlightWithLexer(const String & query, std::vector<replxx::Replxx:
         if (token.isEnd())
             break;
 
-        Replxx::Color color = Replxx::Color::DEFAULT;
+        LineEditor::Color color = LineEditor::Color::Default;
         switch (token.type)
         {
-            case TokenType::Comment: color = Replxx::Color::GRAY; break;
-            case TokenType::Number: color = replxx::color::rgb666(0, 4, 0); break;
+            case TokenType::Comment: color = LineEditor::Color::Gray; break;
+            case TokenType::Number: color = LineEditor::rgb666(0, 4, 0); break;
             case TokenType::StringLiteral:
-            case TokenType::HereDoc: color = Replxx::Color::GREEN; break;
-            case TokenType::QuotedIdentifier: color = replxx::color::rgb666(0, 4, 4); break;
+            case TokenType::HereDoc: color = LineEditor::Color::Green; break;
+            case TokenType::QuotedIdentifier: color = LineEditor::rgb666(0, 4, 4); break;
             case TokenType::BareWord: {
                 String upper(token.begin, token.end);
                 std::transform(
                     upper.begin(), upper.end(), upper.begin(), [](char c) { return std::toupper(static_cast<unsigned char>(c)); });
                 if (keywords.contains(upper))
-                    color = replxx::color::bold(Replxx::Color::DEFAULT);
+                    color = LineEditor::bold(LineEditor::Color::Default);
                 else
                 {
                     /// A bare word immediately followed by `(` is a function; otherwise an identifier.
-                    color = Replxx::Color::CYAN;
+                    color = LineEditor::Color::Cyan;
                     for (size_t j = i + 1; j < tokens.size(); ++j)
                     {
                         if (tokens[j].type == TokenType::Whitespace || tokens[j].type == TokenType::Comment)
                             continue;
                         if (tokens[j].type == TokenType::OpeningRoundBracket)
-                            color = Replxx::Color::BROWN;
+                            color = LineEditor::Color::Brown;
                         break;
                     }
                 }
@@ -227,7 +276,7 @@ static void highlightWithLexer(const String & query, std::vector<replxx::Replxx:
             }
             default:
                 if (token.isError())
-                    color = Replxx::Color::RED;
+                    color = LineEditor::Color::Red;
                 /// Operators, brackets and punctuation keep the default color.
                 break;
         }
@@ -236,20 +285,19 @@ static void highlightWithLexer(const String & query, std::vector<replxx::Replxx:
         while (char_pos < token.begin && code_point_pos < colors.size())
         {
             ++code_point_pos;
-            char_pos += UTF8::seqLength(*char_pos);
+            char_pos += codePointLength(char_pos, end);
         }
         while (char_pos < token.end && code_point_pos < colors.size())
         {
             colors[code_point_pos] = color;
             ++code_point_pos;
-            char_pos += UTF8::seqLength(*char_pos);
+            char_pos += codePointLength(char_pos, end);
         }
     }
 }
 
-void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors, const Context & context, int cursor_position, bool rainbow_parentheses, bool lexer_fallback)
+void highlight(const String & query, std::vector<LineEditor::Color> & colors, const Context & context, int cursor_position, bool rainbow_parentheses, bool * last_is_delimiter, bool lexer_fallback)
 {
-    using namespace replxx;
 
     /// The `colors` array maps to a Unicode code point position in a string into a color.
     /// A color is set for every position individually (not for a range).
@@ -261,17 +309,17 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
     /// The colors should be legible (and look gorgeous) in both dark and light themes.
     /// When modifying this, check it in both themes.
 
-    static const std::unordered_map<Highlight, Replxx::Color> type_to_color =
+    static const std::unordered_map<Highlight, LineEditor::Color> type_to_color =
     {
-        {Highlight::keyword, replxx::color::bold(Replxx::Color::DEFAULT)},
-        {Highlight::identifier, Replxx::Color::CYAN},
-        {Highlight::function, Replxx::Color::BROWN},
-        {Highlight::alias, replxx::color::rgb666(0, 4, 4)},
-        {Highlight::substitution, Replxx::Color::MAGENTA},
-        {Highlight::number, replxx::color::rgb666(0, 4, 0)},
-        {Highlight::string, Replxx::Color::GREEN},
-        {Highlight::string_escape, replxx::color::bold(Replxx::Color::LIGHTGRAY)},
-        {Highlight::string_metacharacter, replxx::color::bold(Replxx::Color::BRIGHTMAGENTA)},
+        {Highlight::keyword, LineEditor::bold(LineEditor::Color::Default)},
+        {Highlight::identifier, LineEditor::Color::Cyan},
+        {Highlight::function, LineEditor::Color::Brown},
+        {Highlight::alias, LineEditor::rgb666(0, 4, 4)},
+        {Highlight::substitution, LineEditor::Color::Magenta},
+        {Highlight::number, LineEditor::rgb666(0, 4, 0)},
+        {Highlight::string, LineEditor::Color::Green},
+        {Highlight::string_escape, LineEditor::bold(LineEditor::Color::LightGray)},
+        {Highlight::string_metacharacter, LineEditor::bold(LineEditor::Color::BrightMagenta)},
     };
 
     /// We set reasonably small limits for size/depth, because we don't want the CLI to be slow.
@@ -288,7 +336,7 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
     Expected expected;
     expected.enable_highlighting = true;
 
-    /// We don't do highlighting for foreign dialects, such as PRQL and Kusto.
+    /// We don't do highlighting for foreign dialects, such as PRQL.
     /// Only normal ClickHouse SQL queries are highlighted.
 
     ParserQuery parser(end, false, context.getSettingsRef()[Setting::implicit_select]);
@@ -351,7 +399,7 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
             while (char_pos < range.begin)
             {
                 ++code_point_pos;
-                char_pos += UTF8::seqLength(*char_pos);
+                char_pos += codePointLength(char_pos, end);
             }
 
             if (!highlight_matching_identifiers
@@ -400,7 +448,7 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
                 }
 
                 ++code_point_pos;
-                char_pos += UTF8::seqLength(*char_pos);
+                char_pos += codePointLength(char_pos, end);
             }
 
             /// Highlight digit groups inside numbers
@@ -414,7 +462,7 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
                     for (int64_t offset = number_length - 4; offset >= 0; offset -= 3)
                     {
                         size_t number_code_point_pos = *regular_number_before_decimal_code_point_first + offset;
-                        colors[number_code_point_pos] = replxx::color::underline(colors[number_code_point_pos]);
+                        colors[number_code_point_pos] = LineEditor::underline(colors[number_code_point_pos]);
                     }
                 }
             }
@@ -433,46 +481,46 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
                 while (identifiers_char_pos < range.begin)
                 {
                     ++identifiers_code_point_pos;
-                    identifiers_char_pos += UTF8::seqLength(*identifiers_char_pos);
+                    identifiers_char_pos += codePointLength(identifiers_char_pos, end);
                 }
 
                 while (identifiers_char_pos < range.end)
                 {
-                    colors[identifiers_code_point_pos] = replxx::color::underline(colors[identifiers_code_point_pos]);
+                    colors[identifiers_code_point_pos] = LineEditor::underline(colors[identifiers_code_point_pos]);
                     ++identifiers_code_point_pos;
-                    identifiers_char_pos += UTF8::seqLength(*identifiers_char_pos);
+                    identifiers_char_pos += codePointLength(identifiers_char_pos, end);
                 }
             }
         }
     }
 
     // Pride flag colors.
-    static const std::array<Replxx::Color, 8> default_colormap =
+    static const std::array<LineEditor::Color, 8> default_colormap =
     {
-        replxx::color::rgb666(4, 2, 3), // Soft pink
-        replxx::color::rgb666(4, 1, 1), // Red
-        replxx::color::rgb666(4, 3, 1), // Gold-orange
-        replxx::color::rgb666(4, 4, 1), // Yellow
-        replxx::color::rgb666(1, 4, 1), // Green
-        replxx::color::rgb666(1, 4, 4), // Teal
-        replxx::color::rgb666(2, 1, 4), // Indigo
-        replxx::color::rgb666(4, 1, 4)  // Violet
+        LineEditor::rgb666(4, 2, 3), // Soft pink
+        LineEditor::rgb666(4, 1, 1), // Red
+        LineEditor::rgb666(4, 3, 1), // Gold-orange
+        LineEditor::rgb666(4, 4, 1), // Yellow
+        LineEditor::rgb666(1, 4, 1), // Green
+        LineEditor::rgb666(1, 4, 4), // Teal
+        LineEditor::rgb666(2, 1, 4), // Indigo
+        LineEditor::rgb666(4, 1, 4)  // Violet
     };
 
-    static const std::unordered_map<Replxx::Color, Replxx::Color> bright_colormap =
+    static const std::unordered_map<LineEditor::Color, LineEditor::Color> bright_colormap =
     {
-        {replxx::color::rgb666(4, 2, 3), replxx::color::rgb666(5, 3, 4)}, // Soft pink
-        {replxx::color::rgb666(4, 1, 1), replxx::color::rgb666(5, 2, 2)}, // Red
-        {replxx::color::rgb666(4, 3, 1), replxx::color::rgb666(5, 4, 2)}, // Gold-orange
-        {replxx::color::rgb666(4, 4, 1), replxx::color::rgb666(5, 5, 2)}, // Yellow
-        {replxx::color::rgb666(1, 4, 1), replxx::color::rgb666(2, 5, 2)}, // Green
-        {replxx::color::rgb666(1, 4, 4), replxx::color::rgb666(2, 5, 5)}, // Teal
-        {replxx::color::rgb666(2, 1, 4), replxx::color::rgb666(3, 2, 5)}, // Indigo
-        {replxx::color::rgb666(4, 1, 4), replxx::color::rgb666(5, 2, 5)}  // Violet
+        {LineEditor::rgb666(4, 2, 3), LineEditor::rgb666(5, 3, 4)}, // Soft pink
+        {LineEditor::rgb666(4, 1, 1), LineEditor::rgb666(5, 2, 2)}, // Red
+        {LineEditor::rgb666(4, 3, 1), LineEditor::rgb666(5, 4, 2)}, // Gold-orange
+        {LineEditor::rgb666(4, 4, 1), LineEditor::rgb666(5, 5, 2)}, // Yellow
+        {LineEditor::rgb666(1, 4, 1), LineEditor::rgb666(2, 5, 2)}, // Green
+        {LineEditor::rgb666(1, 4, 4), LineEditor::rgb666(2, 5, 5)}, // Teal
+        {LineEditor::rgb666(2, 1, 4), LineEditor::rgb666(3, 2, 5)}, // Indigo
+        {LineEditor::rgb666(4, 1, 4), LineEditor::rgb666(5, 2, 5)}  // Violet
     };
 
     size_t current_color = 0;
-    std::vector<Replxx::Color> color_stack;
+    std::vector<LineEditor::Color> color_stack;
     std::vector<Token> brace_stack;
     std::optional<std::tuple<size_t, size_t>> active_matching_brace;
 
@@ -513,15 +561,13 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
                     continue;
                 }
 
-                /// TODO: @bharatnc replace the usages of countCodePointsWithSeqLength() below with UTF8::countCodePoints()
-                /// once it's fixed to handle invalid utf-8 sequences consistently with seqLength.
                 /// Highlight the closing round bracket.
-                auto highlight_pos = countCodePointsWithSeqLength(query, highlight_token_iterator->begin);
+                auto highlight_pos = countCodePointsBefore(query, highlight_token_iterator->begin);
                 if (highlight_pos < colors.size())
                     colors[highlight_pos] = color_stack.back();
 
                 /// Highlight the matching opening round bracket.
-                auto matching_brace_pos = countCodePointsWithSeqLength(query, brace_stack.back().begin);
+                auto matching_brace_pos = countCodePointsBefore(query, brace_stack.back().begin);
                 if (matching_brace_pos < colors.size())
                     colors[matching_brace_pos] = color_stack.back();
 
@@ -579,12 +625,12 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
         && !(insert_data && expected.max_parsed_pos >= insert_data)
         && expected.max_parsed_pos >= char_pos)
     {
-        code_point_pos += countCodePointsWithSeqLength(query, expected.max_parsed_pos) - countCodePointsWithSeqLength(query, char_pos);
+        code_point_pos += countCodePointsBefore(query, expected.max_parsed_pos) - countCodePointsBefore(query, char_pos);
 
         if (code_point_pos >= colors.size())
             code_point_pos = colors.size() - 1;
 
-        colors[code_point_pos] = Replxx::Color::BRIGHTRED;
+        colors[code_point_pos] = LineEditor::Color::BrightRed;
 
         if (active_matching_brace)
         {
@@ -595,30 +641,32 @@ void highlight(const String & query, std::vector<replxx::Replxx::Color> & colors
             /// highlight both with a brighter color.
             if (code_point_pos == matching_brace_pos || code_point_pos == highlight_pos)
             {
-                colors[matching_brace_pos] = replxx::color::rgb666(5, 0, 1);
-                colors[highlight_pos] = replxx::color::rgb666(5, 0, 1);
+                colors[matching_brace_pos] = LineEditor::rgb666(5, 0, 1);
+                colors[highlight_pos] = LineEditor::rgb666(5, 0, 1);
             }
         }
     }
 
     /// This is a callback for the client/local app to better find query end. Note: this is a kludge, remove it.
+    if (!last_is_delimiter)
+        return;
     if (last_token.type == TokenType::Semicolon || last_token.type == TokenType::VerticalDelimiter
         || query.ends_with(';') || query.ends_with("\\G"))  /// This is for raw data in INSERT queries, which is not necessarily tokenized.
     {
-        ReplxxLineReader::setLastIsDelimiter(true);
+        *last_is_delimiter = true;
     }
     else if (last_token.type != TokenType::Whitespace)
     {
-        ReplxxLineReader::setLastIsDelimiter(false);
+        *last_is_delimiter = false;
     }
 }
 
 String highlighted(const String & query, const Context & context, bool rainbow_parentheses, bool lexer_fallback)
 {
-    const size_t num_code_points = countCodePointsWithSeqLength(query, query.data() + query.size());
+    const size_t num_code_points = countCodePointsBefore(query, query.data() + query.size());
 
-    std::vector<replxx::Replxx::Color> colors(num_code_points, replxx::Replxx::Color::DEFAULT);
-    highlight(query, colors, context, 0, rainbow_parentheses, lexer_fallback);
+    std::vector<LineEditor::Color> colors(num_code_points, LineEditor::Color::Default);
+    highlight(query, colors, context, 0, rainbow_parentheses, nullptr, lexer_fallback);
 
     String res;
     size_t query_size = query.size();
@@ -626,26 +674,25 @@ String highlighted(const String & query, const Context & context, bool rainbow_p
 
     size_t byte_pos = 0;
     size_t code_point_pos = 0;
-    replxx::Replxx::Color prev_color = replxx::Replxx::Color::DEFAULT;
+    LineEditor::Color prev_color = LineEditor::Color::Default;
     while (byte_pos < query_size)
     {
         auto curr_color = colors[code_point_pos];
         if (curr_color != prev_color)
         {
-            res += replxx::ansi_color(curr_color);
+            res += LineEditor::colorSequence(curr_color);
             prev_color = curr_color;
         }
-        size_t code_point_length = UTF8::seqLength(query[byte_pos]);
+        size_t code_point_length = codePointLength(query.data() + byte_pos, query.data() + query_size);
         res.append(query.data() + byte_pos, code_point_length);
         byte_pos += code_point_length;
         ++code_point_pos;
     }
-    if (replxx::Replxx::Color::DEFAULT != prev_color)
-        res += replxx::ansi_color(replxx::Replxx::Color::DEFAULT);
+    if (LineEditor::Color::Default != prev_color)
+        res += LineEditor::colorSequence(LineEditor::Color::Default);
 
     return res;
 }
-#endif
 
 void skipSpacesAndComments(const char*& pos, const char* end, std::function<void(std::string_view)> comment_callback)
 {

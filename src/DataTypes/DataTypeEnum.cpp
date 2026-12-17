@@ -12,7 +12,6 @@
 #include <Common/UTF8Helpers.h>
 #include <Common/SipHash.h>
 #include <Columns/ColumnSparse.h>
-#include <Poco/UTF8Encoding.h>
 #include <Interpreters/Context.h>
 #include <Core/Settings.h>
 
@@ -33,6 +32,7 @@ namespace ErrorCodes
     extern const int ARGUMENT_OUT_OF_BOUND;
     extern const int BAD_ARGUMENTS;
     extern const int LOGICAL_ERROR;
+    extern const int UNKNOWN_ELEMENT_OF_ENUM;
 }
 
 template <typename FieldType> struct EnumName;
@@ -77,6 +77,7 @@ DataTypeEnum<Type>::DataTypeEnum(const Values & values_, bool is_add_, RelativeF
     , type_name(generateName(this->getValues()))
     , is_add(is_add_)
     , relative_flags(is_add_ ? std::move(relative_flags_) : std::vector<UInt8>{})
+    , serialization_hash(SerializationEnum<Type>::getHash(this->getValues()))
 {
     if (is_add && relative_flags.size() != this->getValues().size())
         throw Exception(ErrorCodes::LOGICAL_ERROR,
@@ -122,7 +123,7 @@ void DataTypeEnum<Type>::insertDefaultInto(IColumn & column) const
 template <typename Type>
 bool DataTypeEnum<Type>::equals(const IDataType & rhs) const
 {
-    return typeid(rhs) == typeid(*this) && type_name == static_cast<const DataTypeEnum<Type> &>(rhs).type_name;
+    return typeidEquals(typeid(rhs), typeid(*this)) && type_name == static_cast<const DataTypeEnum<Type> &>(rhs).type_name;
 }
 
 template <typename Type>
@@ -144,7 +145,7 @@ bool DataTypeEnum<Type>::textCanContainOnlyValidUTF8() const
             if (pos + length > end)
                 return false;
 
-            if (Poco::UTF8Encoding::isLegal(reinterpret_cast<const unsigned char *>(pos), static_cast<int>(length)))
+            if (UTF8::isLegalSequence(reinterpret_cast<const UInt8 *>(pos), length))
                 pos += length;
             else
                 return false;
@@ -153,11 +154,18 @@ bool DataTypeEnum<Type>::textCanContainOnlyValidUTF8() const
     return true;
 }
 
+/// The value of an integer `field` if `Type` can hold it. No element of the enum has any other value.
 template <typename Type>
-static void checkOverflow(Int64 value)
+static Int64 checkOverflow(const Field & field)
 {
-    if (!(std::numeric_limits<Type>::min() <= value && value <= std::numeric_limits<Type>::max()))
-        throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "DataTypeEnum: Unexpected value {}", toString(value));
+    /// `safeGet<Int64>` would read a `UInt64` above the `Int64` range as a negative number.
+    if (field.getType() == Field::Types::UInt64 && field.safeGet<UInt64>() > static_cast<UInt64>(std::numeric_limits<Type>::max()))
+        throw Exception(ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM, "Unexpected value {} in enum", field.safeGet<UInt64>());
+
+    const Int64 value = field.safeGet<Int64>();
+    if (value < std::numeric_limits<Type>::min() || value > std::numeric_limits<Type>::max())
+        throw Exception(ErrorCodes::UNKNOWN_ELEMENT_OF_ENUM, "Unexpected value {} in enum", value);
+    return value;
 }
 
 
@@ -166,13 +174,12 @@ Field DataTypeEnum<Type>::castToName(const Field & value_or_name) const
 {
     if (value_or_name.getType() == Field::Types::String)
     {
-        this->getValue(value_or_name.safeGet<String>()); /// Check correctness
+        (void)this->getValue(value_or_name.safeGet<String>()); /// Check correctness
         return value_or_name.safeGet<String>();
     }
     if (value_or_name.getType() == Field::Types::Int64)
     {
-        Int64 value = value_or_name.safeGet<Int64>();
-        checkOverflow<Type>(value);
+        Int64 value = checkOverflow<Type>(value_or_name);
         return std::string{this->getNameForValue(static_cast<Type>(value))};
     }
     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "DataTypeEnum: Unsupported type of field {}", value_or_name.getTypeName());
@@ -187,9 +194,8 @@ Field DataTypeEnum<Type>::castToValue(const Field & value_or_name) const
     }
     if (value_or_name.getType() == Field::Types::Int64 || value_or_name.getType() == Field::Types::UInt64)
     {
-        Int64 value = value_or_name.safeGet<Int64>();
-        checkOverflow<Type>(value);
-        this->getNameForValue(static_cast<Type>(value)); /// Check correctness
+        Int64 value = checkOverflow<Type>(value_or_name);
+        (void)this->getNameForValue(static_cast<Type>(value)); /// Check correctness
         return value;
     }
     throw Exception(ErrorCodes::BAD_TYPE_OF_FIELD, "DataTypeEnum: Unsupported type of field {}", value_or_name.getTypeName());
@@ -209,13 +215,32 @@ bool DataTypeEnum<Type>::contains(const IDataType & rhs) const
 template <typename Type>
 SerializationPtr DataTypeEnum<Type>::doGetSerialization(const SerializationInfoSettings &) const
 {
-    return SerializationEnum<Type>::create(std::static_pointer_cast<const DataTypeEnum<Type>>(shared_from_this()));
+    return SerializationEnum<Type>::create(boost::static_pointer_cast<const DataTypeEnum<Type>>(getPtr()));
 }
 
 
 /// Explicit instantiations.
 template class DataTypeEnum<Int8>;
 template class DataTypeEnum<Int16>;
+
+bool isUnknownEnumElement(const IDataType & type, const Field & value)
+{
+    if (value.getType() != Field::Types::String)
+        return false;
+
+    const auto & name = value.safeGet<String>();
+    if (const auto * enum8 = typeid_cast<const DataTypeEnum8 *>(&type))
+    {
+        Int8 res = 0;
+        return !enum8->tryGetValue(res, name);
+    }
+    if (const auto * enum16 = typeid_cast<const DataTypeEnum16 *>(&type))
+    {
+        Int16 res = 0;
+        return !enum16->tryGetValue(res, name);
+    }
+    return false;
+}
 
 static void checkASTStructure(const ASTPtr & child)
 {
@@ -309,8 +334,8 @@ static std::vector<UInt8> autoAssignNumberForEnum(const ASTPtr & arguments, bool
 
     if (assign_count != 0 && assign_count != arguments->children.size() - 1)
         throw Exception(ErrorCodes::UNEXPECTED_AST_STRUCTURE,
-                        "All elements of Enum data type must be of form: "
-                        "'name' = number or 'name', where name is string literal and number is an integer");
+                        "All elements of Enum data type after the first one must be of the same form: "
+                        "either all 'name' = number, or all 'name'");
 
     arguments->children = assign_number_child;
     return relative_flags;
@@ -356,7 +381,7 @@ static DataTypePtr createExact(const ASTPtr & arguments, bool is_add = false, bo
         values.emplace_back(field_name, value);
     }
 
-    return std::make_shared<DataTypeEnum>(values, is_add, std::move(relative_flags));
+    return make_intrusive<DataTypeEnum>(values, is_add, std::move(relative_flags));
 }
 
 static DataTypePtr create(const ASTPtr & arguments, bool is_add = false)
@@ -445,7 +470,7 @@ DataTypePtr mergeEnumTypes(const DataTypeEnum<TypeBase> & base, const DataTypeEn
         }
     }
 
-    return std::make_shared<DataTypeEnum<TypeBase>>(merged_values);
+    return make_intrusive<DataTypeEnum<TypeBase>>(merged_values);
 }
 
 template DataTypePtr mergeEnumTypes(const DataTypeEnum8 & base, const DataTypeEnum8 & add);
@@ -605,9 +630,9 @@ SELECT toTypeName(CAST('a', 'Enum(\'a\' = 1, \'b\' = 2)'))
 
 Each of the values is assigned a number in the range `-128 ... 127` for `Enum8` or in the range `-32768 ... 32767` for `Enum16`. All the strings and numbers must be different. An empty string is allowed. If this type is specified (in a table definition), numbers can be in an arbitrary order. However, the order does not matter.
 
-Neither the string nor the numeric value in an `Enum` can be [NULL](../../sql-reference/syntax.md).
+Neither the string nor the numeric value in an `Enum` can be [NULL](/reference/syntax).
 
-An `Enum` can be contained in [Nullable](../../sql-reference/data-types/nullable.md) type. So if you create a table using the query
+An `Enum` can be contained in [Nullable](/reference/data-types/nullable) type. So if you create a table using the query
 
 ```sql
 CREATE TABLE t_enum_nullable
@@ -643,7 +668,7 @@ Using ALTER, it is possible to change an Enum8 to an Enum16 or vice versa, just 
 
 ## ADD ENUM VALUES {#add-enum-values}
 
-There is a syntactic sugar to add new values to enum using ALTER [MODIFY COLUMN ADD ENUM VALUES](/sql-reference/statements/alter/column#modify-column-add-enum-values)
+There is a syntactic sugar to add new values to enum using ALTER [MODIFY COLUMN ADD ENUM VALUES](/reference/statements/alter/column#modify-column-add-enum-values)
 
 ```sql
 CREATE TABLE enum

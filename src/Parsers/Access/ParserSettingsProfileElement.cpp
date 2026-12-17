@@ -1,3 +1,4 @@
+#include <Common/StringUtils.h>
 #include <Parsers/ASTIdentifier_fwd.h>
 #include <Parsers/ASTLiteral.h>
 #include <Parsers/Access/ASTSettingsProfileElement.h>
@@ -6,8 +7,8 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/ExpressionListParsers.h>
 #include <Parsers/parseIdentifierOrStringLiteral.h>
-#include <boost/algorithm/string/predicate.hpp>
 #include <base/insertAtEnd.h>
+#include <Common/VectorWithMemoryTracking.h>
 
 
 namespace DB
@@ -146,7 +147,7 @@ namespace
             if (!has_value_or_constraint)
                 return false;
 
-            if (boost::iequals(res_setting_name, toStringView(Keyword::PROFILE)) && !res_value && !res_min_value && !res_max_value
+            if (equalsCaseInsensitive(res_setting_name, toStringView(Keyword::PROFILE)) && !res_value && !res_min_value && !res_max_value
                 && res_writability == SettingConstraintWritability::CONST)
             {
                 /// Ambiguity: "profile readonly" can be treated either as a profile named "readonly" or
@@ -169,9 +170,9 @@ namespace
                                       Expected & expected,
                                       bool id_mode,
                                       bool use_inherit_keyword,
-                                      std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> & res)
+                                      VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> & res)
     {
-        std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+        VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
         bool found_none = false;
 
         bool expect_profiles = false;
@@ -263,7 +264,7 @@ namespace
 
 bool ParserSettingsProfileElement::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
     if (!parseSettingsProfileElements(pos, expected, id_mode, use_inherit_keyword, elements))
         return false;
 
@@ -277,7 +278,7 @@ bool ParserSettingsProfileElement::parseImpl(Pos & pos, ASTPtr & node, Expected 
 
 bool ParserSettingsProfileElements::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> elements;
     if (!parseSettingsProfileElements(pos, expected, id_mode, use_inherit_keyword, elements))
         return false;
 
@@ -290,13 +291,13 @@ bool ParserSettingsProfileElements::parseImpl(Pos & pos, ASTPtr & node, Expected
 
 bool ParserAlterSettingsProfileElements::parseImpl(Pos & pos, ASTPtr & node, Expected & expected)
 {
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> add_settings;
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> modify_settings;
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> drop_settings;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> add_settings;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> modify_settings;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> drop_settings;
     bool drop_all_settings = false;
     bool drop_all_profiles = false;
 
-    std::vector<boost::intrusive_ptr<ASTSettingsProfileElement>> old_style_settings;
+    VectorWithMemoryTracking<boost::intrusive_ptr<ASTSettingsProfileElement>> old_style_settings;
     if (parseSettingsProfileElements(pos, expected, /* id_mode= */ false, use_inherit_keyword, old_style_settings))
     {
         /// old style: "SETTINGS ..." replaces all the settings ad profiles.

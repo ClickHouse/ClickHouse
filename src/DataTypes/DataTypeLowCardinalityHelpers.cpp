@@ -4,6 +4,7 @@
 #include <Columns/ColumnLowCardinality.h>
 #include <Columns/ColumnMap.h>
 #include <Columns/ColumnNullable.h>
+#include <Columns/ColumnReplicated.h>
 #include <Columns/ColumnTuple.h>
 
 #include <DataTypes/DataTypeArray.h>
@@ -41,7 +42,7 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
         auto nested_no_lc = recursiveRemoveLowCardinality(nested);
         if (nested_no_lc.get() == nested.get())
             return type;
-        return std::make_shared<DataTypeNullable>(std::move(nested_no_lc));
+        return make_intrusive<DataTypeNullable>(std::move(nested_no_lc));
     }
 
     if (const auto * array_type = typeid_cast<const DataTypeArray *>(type.get()))
@@ -50,7 +51,7 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
         auto nested_no_lc = recursiveRemoveLowCardinality(nested);
         if (nested_no_lc.get() == nested.get())
             return type;
-        return std::make_shared<DataTypeArray>(std::move(nested_no_lc));
+        return make_intrusive<DataTypeArray>(std::move(nested_no_lc));
     }
 
     if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(type.get()))
@@ -71,8 +72,8 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
             return type;
 
         if (tuple_type->hasExplicitNames())
-            return std::make_shared<DataTypeTuple>(elements, tuple_type->getElementNames());
-        return std::make_shared<DataTypeTuple>(elements);
+            return make_intrusive<DataTypeTuple>(elements, tuple_type->getElementNames());
+        return make_intrusive<DataTypeTuple>(elements);
     }
 
     if (const auto * map_type = typeid_cast<const DataTypeMap *>(type.get()))
@@ -83,7 +84,7 @@ DataTypePtr recursiveRemoveLowCardinality(const DataTypePtr & type)
         auto value_no_lc = recursiveRemoveLowCardinality(value);
         if (key_no_lc.get() == key.get() && value_no_lc.get() == value.get())
             return type;
-        return std::make_shared<DataTypeMap>(std::move(key_no_lc), std::move(value_no_lc));
+        return make_intrusive<DataTypeMap>(std::move(key_no_lc), std::move(value_no_lc));
     }
 
     if (const auto * low_cardinality_type = typeid_cast<const DataTypeLowCardinality *>(type.get()))
@@ -102,7 +103,7 @@ ColumnPtr recursiveRemoveLowCardinality(const ColumnPtr & column)
         const auto & nested = column_nullable->getNestedColumnPtr();
         auto nested_no_lc = recursiveRemoveLowCardinality(nested);
         if (nested.get() != nested_no_lc.get())
-            res = ColumnNullable::create(nested_no_lc, column_nullable->getNullMapColumnPtr());
+            res = ColumnNullable::create(nested_no_lc, column_nullable->tryGetNullMapColumnPtr());
     }
     else if (const auto * column_array = typeid_cast<const ColumnArray *>(column.get()))
     {
@@ -146,6 +147,13 @@ ColumnPtr recursiveRemoveLowCardinality(const ColumnPtr & column)
     else if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
     {
         res = column_low_cardinality->convertToFullColumn();
+    }
+    else if (const auto * column_replicated = typeid_cast<const ColumnReplicated *>(column.get()))
+    {
+        const auto & nested = column_replicated->getNestedColumn();
+        auto nested_no_lc = recursiveRemoveLowCardinality(nested);
+        if (nested.get() != nested_no_lc.get())
+            res = ColumnReplicated::create(nested_no_lc, column_replicated->getIndexesColumn());
     }
 
     if (res != column)
@@ -195,7 +203,7 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
                 return column;
 
             /// Keep the original null map, only change the nested data.
-            return ColumnNullable::create(nested_result, column_nullable->getNullMapColumnPtr());
+            return ColumnNullable::create(nested_result, column_nullable->tryGetNullMapColumnPtr());
         }
     }
 
@@ -243,7 +251,8 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
 
     if (const auto * from_tuple_type = typeid_cast<const DataTypeTuple *>(from_type.get()))
     {
-        if (const auto * to_tuple_type = typeid_cast<const DataTypeTuple *>(to_type.get()))
+        if (const auto * to_tuple_type = typeid_cast<const DataTypeTuple *>(to_type.get());
+            to_tuple_type && to_tuple_type->getElements().size() == from_tuple_type->getElements().size())
         {
             const auto * column_tuple = typeid_cast<const ColumnTuple *>(column.get());
             if (!column_tuple)
@@ -259,7 +268,9 @@ ColumnPtr recursiveLowCardinalityTypeConversion(const ColumnPtr & column, const 
             {
                 auto & element = columns[i];
                 auto element_no_lc = recursiveLowCardinalityTypeConversion(element, from_elements.at(i), to_elements.at(i));
-                if (element.get() != element_no_lc.get())
+                /// Only compare pointer identity here: go through the const `get` so a shared
+                /// tuple element is not treated as mutable (`assumeMutableRef`) just for a read.
+                if (std::as_const(element).get() != element_no_lc.get())
                 {
                     element = element_no_lc;
                     has_converted = true;

@@ -1,12 +1,34 @@
 #include <Processors/QueryPlan/BlocksMarshallingStep.h>
 
+#include <Core/ProtocolDefines.h>
+#include <Core/Settings.h>
+#include <Interpreters/Context.h>
 #include <Processors/ISimpleTransform.h>
+#include <Processors/QueryPlan/QueryPlanStepRegistry.h>
 #include <Processors/QueryPlan/Serialization.h>
 #include <Processors/Transforms/SortChunksBySequenceNumber.h>
 #include <QueryPipeline/QueryPipelineBuilder.h>
 
 namespace DB
 {
+
+namespace ErrorCodes
+{
+    extern const int INCORRECT_DATA;
+}
+
+namespace Setting
+{
+    extern const SettingsBool enable_parallel_blocks_marshalling;
+}
+
+bool contextAllowsBlocksMarshalling(const Context & context)
+{
+    const auto & client_info = context.getClientInfo();
+    return context.getSettingsRef()[Setting::enable_parallel_blocks_marshalling]
+        && client_info.distributed_depth <= 1 // Makes sense for higher depths too, just not supported
+        && !client_info.is_replicated_database_internal;
+}
 
 static ITransformingStep::Traits getTraits()
 {
@@ -73,12 +95,19 @@ void BlocksMarshallingStep::transformPipeline(QueryPipelineBuilder & pipeline, c
 
 QueryPlanStepPtr BlocksMarshallingStep::deserialize(Deserialization & ctx)
 {
-    chassert(ctx.input_headers.size() == 1);
+    if (ctx.input_headers.size() != 1)
+        throw Exception(ErrorCodes::INCORRECT_DATA, "BlocksMarshallingStep must have exactly one input, got {}", ctx.input_headers.size());
     return std::make_unique<BlocksMarshallingStep>(ctx.input_headers.front());
 }
 
 void BlocksMarshallingStep::updateOutputHeader()
 {
+}
+
+void registerBlocksMarshallingStep(QueryPlanStepRegistry & registry);
+void registerBlocksMarshallingStep(QueryPlanStepRegistry & registry)
+{
+    registry.registerStep("BlocksMarshalling", BlocksMarshallingStep::deserialize);
 }
 
 }

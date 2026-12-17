@@ -27,9 +27,10 @@ SELECT JSONExtract('{"t": 1234567890}', 't', 'DateTime') SETTINGS date_time_outp
 SELECT 'DateTime from string';
 SELECT JSONExtract('{"t": "2009-02-13 23:31:30"}', 't', 'DateTime') SETTINGS date_time_output_format = 'iso';
 
--- DateTime64 from numeric value (already works, sanity check)
+-- DateTime64 from a raw scaled value (ticks): since 26.8 an unquoted number is a Unix timestamp in
+-- seconds by default, so reading it as the raw scaled value needs the compatibility setting.
 SELECT 'DateTime64 from Int64 numeric';
-SELECT JSONExtract('{"t": 1234567890123}', 't', 'DateTime64(3)') SETTINGS date_time_output_format = 'iso';
+SELECT JSONExtract('{"t": 1234567890123}', 't', 'DateTime64(3)') SETTINGS date_time_output_format = 'iso', input_format_read_datetime_number_as_raw_value = 1;
 
 -- Large UInt64 value that is genuinely UInt64 (> INT64_MAX) for DateTime
 SELECT 'DateTime from large UInt64';
@@ -41,3 +42,11 @@ SELECT JSONExtract('{"t": 1}', 't', 'DateTime');
 SELECT JSONExtract('{"t": 1234567890}', 't', 'DateTime');
 SELECT JSONExtract('{"t": -1}', 't', 'DateTime');
 SELECT JSONExtract('{"t": -1234567890}', 't', 'DateTime');
+
+-- RapidJSON types every non-negative integer as UInt64.
+SELECT 'Time64 out of range, RapidJSON';
+SELECT JSONExtract('{"t": 3600000000}', 't', 'Nullable(Time64(3))') SETTINGS allow_simdjson = 0;
+SELECT JSONExtract('{"t": -3600000000}', 't', 'Nullable(Time64(3))') SETTINGS allow_simdjson = 0;
+SELECT JSONExtract('{"t": 3599999999}', 't', 'Nullable(Time64(3))') SETTINGS allow_simdjson = 0;
+SELECT variantType(JSONExtract('{"t": 1700000000123}', 't', 'Variant(String, Time64(3))')) SETTINGS allow_simdjson = 0;
+SELECT CAST('{"t": 3600000000}' AS JSON(t Time64(3))) SETTINGS allow_simdjson = 0; -- { serverError INCORRECT_DATA }

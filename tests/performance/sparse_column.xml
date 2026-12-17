@@ -20,6 +20,7 @@
     <create_query>
         CREATE TABLE test_full_{ratio} (id UInt64, u8 UInt8, u64 UInt64, str String)
         ENGINE = MergeTree ORDER BY id
+        SETTINGS ratio_of_defaults_for_sparse_serialization = 1
     </create_query>
 
     <create_query>
@@ -51,13 +52,19 @@
     <query>SELECT id FROM test_{serialization}_{ratio} ORDER BY u8, u64 DESC LIMIT 100 FORMAT Null</query>
     <query>SELECT * FROM test_{serialization}_{ratio} ORDER BY u8, u64 DESC LIMIT 100 FORMAT Null</query>
 
+    <!-- With a larger limit the sorting keeps a threshold row and filters every next block by it (`PartialSortingTransform`). -->
+    <query>SELECT id FROM test_{serialization}_{ratio} ORDER BY str LIMIT 5000 FORMAT Null</query>
+    <query>SELECT id FROM test_{serialization}_{ratio} ORDER BY str DESC LIMIT 5000 FORMAT Null</query>
+
     <query>SELECT sum(u64) FROM test_{serialization}_{ratio} GROUP BY id % 11 FORMAT Null</query>
     <query>SELECT uniq(str) FROM test_{serialization}_{ratio} GROUP BY id % 11 FORMAT Null</query>
-    <query>SELECT sum(u64) FROM test_{serialization}_{ratio} FORMAT Null</query>
+    <query>SELECT sum(u64) FROM test_{serialization}_{ratio} SETTINGS optimize_use_implicit_projections = 0 FORMAT Null</query>
     <query>SELECT uniq(str) FROM test_{serialization}_{ratio} FORMAT Null</query>
 
     <query>SELECT count() FROM test_{serialization}_{ratio} WHERE u64 > 0</query>
     <query>SELECT count() FROM test_{serialization}_{ratio} WHERE notEmpty(str)</query>
+    <query>SELECT max(length(str || 'x')) FROM test_{serialization}_{ratio}</query>
+    <query>SELECT substring(str, 1, 1) AS k, count() FROM test_{serialization}_{ratio} GROUP BY k FORMAT Null</query>
 
     <drop_query>DROP TABLE IF EXISTS test_{serialization}_{ratio}</drop_query>
 </test>

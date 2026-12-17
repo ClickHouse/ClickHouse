@@ -17,7 +17,7 @@ Calculates the sum of the numbers and counts the number of rows at the same time
 
 **See also**
 
-- [`optimize_syntax_fuse_functions`](/reference/settings/session-settings#optimize_syntax_fuse_functions) setting.
+- [`optimize_syntax_fuse_functions`](/reference/settings/session-settings/optimize#optimize_syntax_fuse_functions) setting.
     
 
 **Syntax**
@@ -39,7 +39,7 @@ Returns a tuple `(sum, count)`, where `sum` is the sum of numbers and `count` is
 **Basic usage**
 
 ```sql title=Query
-CREATE TABLE s_table (x Int8) ENGINE = Log;
+CREATE TABLE s_table (x Nullable(Int8)) ENGINE = Log;
 INSERT INTO s_table SELECT number FROM numbers(0, 20);
 INSERT INTO s_table VALUES (NULL);
 SELECT sumCount(x) FROM s_table;
@@ -54,4 +54,4 @@ SELECT sumCount(x) FROM s_table;
 
 **See also**
 
-- [optimize_syntax_fuse_functions](/reference/settings/session-settings#optimize_syntax_fuse_functions) setting.
+- [optimize_syntax_fuse_functions](/reference/settings/session-settings/optimize#optimize_syntax_fuse_functions) setting.

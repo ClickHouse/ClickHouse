@@ -1,7 +1,16 @@
+#include "config.h"
+
+#if USE_NURAFT
+
 #include <gtest/gtest.h>
 #include <Common/Exception.h>
 #include <Coordination/CompactChildrenSet.h>
+#include <base/StringViewHash.h>
+#include <string>
 #include <string_view>
+#include <type_traits>
+#include <unordered_set>
+#include <vector>
 
 using namespace DB;
 
@@ -485,3 +494,68 @@ TEST(CompactChildrenSet, ReserveOnSingleThenEraseToZero)
     EXPECT_EQ(cs.size(), 0);
     EXPECT_EQ(cs.heapSizeInBytes(), 0);
 }
+
+TEST(CompactChildrenSet, ChildNameHashKeepsHashOfLongNames)
+{
+    /// Names of 8 bytes or more hash exactly as with StringViewHash.
+    for (const std::string_view name : {"12345678", "123456789", "child_000", "lock-0000000042", "202612_1_1_0", "abcdefghijklmnopqrstuvwxyz"})
+        EXPECT_EQ(ChildNameHash{}(name), StringViewHash{}(name)) << name;
+}
+
+TEST(CompactChildrenSet, ChildNameHashUsesTopBitsForShortNames)
+{
+    /// abseil takes the control byte of a slot from the 7 most significant bits of the hash. With a 32-bit
+    /// hash of a short name these bits were always 0, so every slot matched every probe.
+    std::unordered_set<size_t> top_bits;
+    for (size_t id = 0; id < 100000; ++id)
+    {
+        const std::string name = std::to_string(id);
+        const size_t hash = ChildNameHash{}(name);
+        const size_t base_hash = StringViewHash{}(name);
+
+        /// The lower half is the hash of StringViewHash.
+        EXPECT_EQ(hash & 0xFFFFFFFFULL, base_hash & 0xFFFFFFFFULL) << name;
+        if constexpr (std::is_base_of_v<CRC32Hash, StringViewHash>)
+            EXPECT_EQ(hash >> 32, hash & 0xFFFFFFFFULL) << name;
+        else
+            EXPECT_EQ(hash, base_hash) << name;
+
+        top_bits.insert(hash >> 57);
+    }
+    EXPECT_GE(top_bits.size(), 120);
+}
+
+TEST(CompactChildrenSet, ManyShortNames)
+{
+    /// Decimal ids of 1 to 6 bytes, the names whose hash ChildNameHash fills.
+    std::vector<std::string> names;
+    names.reserve(200000);
+    for (size_t id = 0; id < 200000; ++id)
+        names.push_back(std::to_string(id));
+
+    CompactChildrenSet cs;
+    for (size_t i = 0; i < 100000; ++i)
+        cs.insert(names[i]);
+    EXPECT_EQ(cs.size(), 100000);
+
+    for (size_t i = 0; i < 100000; ++i)
+        ASSERT_TRUE(cs.contains(names[i])) << names[i];
+    for (size_t i = 100000; i < 200000; ++i)
+        ASSERT_FALSE(cs.contains(names[i])) << names[i];
+
+    for (size_t i = 0; i < 100000; i += 2)
+        cs.erase(names[i]);
+    EXPECT_EQ(cs.size(), 50000);
+    for (size_t i = 0; i < 100000; ++i)
+        ASSERT_EQ(cs.contains(names[i]), i % 2 == 1) << names[i];
+
+    size_t iterated = 0;
+    for (const auto & name : cs)
+    {
+        EXPECT_TRUE(cs.contains(name));
+        ++iterated;
+    }
+    EXPECT_EQ(iterated, 50000);
+}
+
+#endif

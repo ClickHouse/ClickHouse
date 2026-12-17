@@ -2,6 +2,7 @@
 
 #include <Columns/ColumnsNumber.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Functions/IFunction.h>
 #include <Functions/TimeSeries/TimeSeriesTagsFunctionHelpers.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/ContextTimeSeriesTagsCollector.h>
@@ -18,6 +19,7 @@ namespace ErrorCodes
 /// Function timeSeriesGroupToSamplingKey(group) returns a stable UInt64 hash derived from the tags
 /// of a specified group. The value is intended as a deterministic sort key for sampling operations
 /// like `limitk` and `limit_ratio`, where Prometheus requires a "deterministic pseudo-random" order.
+/// Function timeSeriesTagsToSamplingKey(tags) returns the same hash for the tags themselves.
 class FunctionTimeSeriesGroupToSamplingKey final : public IFunction
 {
 public:
@@ -26,26 +28,31 @@ public:
     static FunctionPtr create(ContextPtr context) { return std::make_shared<FunctionTimeSeriesGroupToSamplingKey>(context); }
     explicit FunctionTimeSeriesGroupToSamplingKey(ContextPtr context) : tags_collector(context->getQueryContext()->getTimeSeriesTagsCollector()) {}
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    size_t getNumberOfArguments() const override { return 1; }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 1; }
 
     /// Function timeSeriesGroupToSamplingKey returns information stored in the query context, it's deterministic in the scope of the current query.
-    bool isDeterministic() const override { return false; }
-    bool isDeterministicInScopeOfQuery() const override { return true; }
+    [[nodiscard]] bool isDeterministic() const override { return false; }
+    [[nodiscard]] bool isDeterministicInScopeOfQuery() const override { return true; }
 
     /// Stateful: result depends on the per-query tags collector populated by timeSeriesStoreTags().
-    bool isStateful() const override { return true; }
+    [[nodiscard]] bool isStateful() const override { return true; }
 
     /// Disable constant folding: the per-query tags collector is not populated at analysis time.
-    bool isSuitableForConstantFolding() const override { return false; }
+    [[nodiscard]] bool isSuitableForConstantFolding() const override { return false; }
 
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return true; }
 
-    DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
+    [[nodiscard]] String getSignatureString() const override
+    {
+        return "(UInt64) -> UInt64";
+    }
+
+    [[nodiscard]] DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         checkArgumentTypes(arguments);
-        return std::make_shared<DataTypeUInt64>();
+        return make_intrusive<DataTypeUInt64>();
     }
 
     static void checkArgumentTypes(const ColumnsWithTypeAndName & arguments)
@@ -59,17 +66,13 @@ public:
         TimeSeriesTagsFunctionHelpers::checkArgumentTypeForGroup(name, arguments, 0);
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t input_rows_count) const override
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & /* result_type */, size_t input_rows_count) const override
     {
         auto groups = TimeSeriesTagsFunctionHelpers::extractGroupFromArgument(name, arguments, 0);
 
-        auto sampling_keys = tags_collector->getSamplingKeyByGroup(groups);
-        chassert(sampling_keys.size() == input_rows_count);
-
         auto result_column = ColumnUInt64::create();
-        result_column->reserve(sampling_keys.size());
-        for (UInt64 key : sampling_keys)
-            result_column->insertValue(key);
+        tags_collector->getSamplingKeyByGroup(groups, result_column->getData());
+        chassert(result_column->size() == input_rows_count);
         return result_column;
     }
 
@@ -85,11 +88,13 @@ Returns a stable `UInt64` sampling key derived from the tags of a specified grou
 
 The value is deterministic: identical input tags always produce the same key.
 It's intended as a sort key for sampling operators like `limitk` and `limit_ratio`.
+
+The function [timeSeriesTagsToSamplingKey](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToSamplingKey) returns the same sampling key for the tags themselves.
     )";
     FunctionDocumentation::Syntax syntax = "timeSeriesGroupToSamplingKey(group)";
-    FunctionDocumentation::Arguments arguments = {{"group", "A group of tags.", {"UInt64"}}};
+    FunctionDocumentation::Arguments arguments = {{"group", "A group of tags, see [timeSeriesTagsToGroup](/reference/functions/regular-functions/time-series-functions#timeSeriesTagsToGroup).", {"UInt64"}}};
     FunctionDocumentation::ReturnedValue returned_value = {
-        "A stable `UInt64` hash derived from the tags associated with the group.",
+        "A stable `UInt64` hash derived from the tags of the group.",
         {"UInt64"}
     };
     FunctionDocumentation::Examples examples = {
@@ -101,7 +106,7 @@ SELECT timeSeriesTagsToGroup([('region', 'eu'), ('env', 'dev')], '__name__', 'ht
         )",
         R"(
 ┌─group─┬─────────sampling_key─┐
-│     1 │ 12876543210987654321 │
+│     1 │ 15511321834549144507 │
 └───────┴──────────────────────┘
         )"
     }

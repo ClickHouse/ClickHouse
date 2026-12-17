@@ -11,7 +11,7 @@ doc_type: 'guide'
 <Tip>
   **避免在列名中使用点号**
 
-  当 `flatten_nested = 1` (默认值) 时，包含点号的列名、具有相同点号前缀的列，以及 `Array` 类型的列，都可能被解释为扁平化 Nested 结构的一部分。这可能导致在插入时出现意外的数组长度校验，以及重命名限制。
+  无论 `flatten_nested` 设置的值如何，包含点号的列名、具有相同点号前缀的列，以及 `Array` 类型的列，都可能被解释为扁平化 Nested 结构的一部分。这可能导致在插入时出现意外的数组长度校验，以及重命名限制。对于 `MergeTree` 表，只有在建表时指定设置 `share_nested_offsets = 0`，才能禁用这种解释。
 
   如无必要，请避免在列名中使用点号。
   除非你确实需要 `Nested` 语义，否则请在列名中使用下划线 (`_`) 或其他分隔符来代替点号。
@@ -55,9 +55,9 @@ VALUES
 ```
 
 上述 `CREATE TABLE` DDL 语句声明了 `Goals` 嵌套数据结构，其中包含有关转化或已实现目标的数据。
-`visits` 表中的每一行都对应零次或多次转化。
+&#39;visits&#39; 表中的每一行都对应零次或多次转化。
 
-当 [`flatten_nested`](/zh/reference/settings/session-settings#flatten_nested) 设置为 `0` 时 (默认值为 `flatten_nested=1`) ，支持任意级别的嵌套。
+当 [`flatten_nested`](/zh/reference/settings/session-settings/other#flatten_nested) 设置为 `0` 时 (默认值为 `flatten_nested=1`) ，支持任意级别的嵌套。
 
 在大多数情况下，处理嵌套数据结构时，其列使用以点分隔的列名来指定。
 这些列构成一个由对应类型组成的数组。
@@ -105,9 +105,7 @@ LIMIT 10
   可以把嵌套数据结构简单理解为一组长度相等的多个列数组。
 </Tip>
 
-<div id="filtering-nested-columns-in-where">
-  ### 在 WHERE 中过滤 Nested 列
-</div>
+### 在 WHERE 中过滤 Nested 列 {#filtering-nested-columns-in-where}
 
 由于 `Nested` 结构中的每一列都存储为 `Array`，因此在 `WHERE` 子句中引用它时，拿到的是每一行的整个数组，而不是单个元素。你不能将嵌套列直接与标量值比较，因此必须改用[数组函数](/zh/reference/functions/regular-functions/array-functions)。
 
@@ -199,9 +197,7 @@ LIMIT 10
 
 你不能对整个嵌套数据结构执行 `SELECT`。只能显式列出其中的各个列。
 
-<div id="inserting-data">
-  ### 插入数据
-</div>
+### 插入数据 {#inserting-data}
 
 对于 `INSERT` 查询，应分别传入嵌套数据结构中各组成列的数组 (就像它们是彼此独立的列数组一样) 。插入时，系统会检查它们的长度是否一致。
 
@@ -237,9 +233,7 @@ VALUES
 
 对于 `DESCRIBE` 查询，嵌套数据结构中的各列也会以相同方式分别列出。
 
-<div id="alter-limitations">
-  ### ALTER 的限制
-</div>
+### ALTER 的限制 {#alter-limitations}
 
 对嵌套数据结构执行 `ALTER` 查询时有以下限制：
 

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <span>
 #include <vector>
 #include <algorithm>
 
@@ -7,10 +8,15 @@
 #include <Columns/ColumnFixedString.h>
 #include <Columns/ColumnNullable.h>
 #include <Columns/ColumnString.h>
+#include <Columns/ColumnVector.h>
 #include <Columns/IColumn.h>
+#include <Columns/findEqualRangeEndAssumeSorted.h>
 #include <Core/ColumnNumbers.h>
+#include <Core/CompareHelper.h>
 #include <Core/SortDescription.h>
+#include <Core/TypeId.h>
 #include <Common/assert_cast.h>
+#include <Common/Concepts.h>
 #include <Common/VectorWithMemoryTracking.h>
 
 #include "config.h"
@@ -32,6 +38,111 @@ using IColumnPermutation = PaddedPODArray<size_t>;
 struct SortCursorImpl
 {
     ColumnRawPtrs sort_columns;
+
+    /// Per sort column: the nested column and null map of a `ColumnNullable`, otherwise the column itself and nullptr.
+    struct SortValueColumn
+    {
+        const IColumn * column = nullptr;
+        const UInt8 * null_map = nullptr;
+        /// For a `ColumnVector` of `UInt8`-`UInt64`, `Int8`-`Int64`, `Float32` or `Float64`: its data and the type of the
+        /// values. For a `ColumnLowCardinality`: the data of its indexes and `TypeIndex::LowCardinality`. Otherwise nullptr
+        /// and `TypeIndex::Nothing`.
+        const void * values = nullptr;
+        TypeIndex values_type = TypeIndex::Nothing;
+        /// For a `ColumnLowCardinality`: the size of an index, the values of the dictionary without the null map, and
+        /// whether the dictionary is of a `Nullable` type (then index 0 is NULL).
+        UInt8 index_size = 0;
+        bool dictionary_has_null = false;
+        const IColumn * dictionary_values = nullptr;
+    };
+    VectorWithMemoryTracking<SortValueColumn> sort_value_columns;
+
+    template <typename T>
+    [[nodiscard]] static ALWAYS_INLINE int compareValuesOfType(
+        const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
+    {
+        return CompareHelper<T>::compare(
+            static_cast<const T *>(lhs.values)[lhs_pos], static_cast<const T *>(rhs.values)[rhs_pos], nan_direction_hint);
+    }
+
+    /// The result of `compareAt` of the columns of `lhs` and `rhs`, which have the same position in the sort description.
+    [[nodiscard]] static ALWAYS_INLINE int compareSortValues(
+        const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
+    {
+        if (lhs.values_type == rhs.values_type)
+        {
+            if (lhs.values_type == TypeIndex::UInt64)
+                return compareValuesOfType<UInt64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+
+            switch (lhs.values_type)
+            {
+                case TypeIndex::LowCardinality:
+                    return compareLowCardinalityValues(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::UInt8: return compareValuesOfType<UInt8>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::UInt16: return compareValuesOfType<UInt16>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::UInt32: return compareValuesOfType<UInt32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int8: return compareValuesOfType<Int8>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int16: return compareValuesOfType<Int16>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int32: return compareValuesOfType<Int32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Int64: return compareValuesOfType<Int64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Float32: return compareValuesOfType<Float32>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                case TypeIndex::Float64: return compareValuesOfType<Float64>(lhs, lhs_pos, rhs, rhs_pos, nan_direction_hint);
+                default: break;
+            }
+        }
+        return lhs.column->compareAt(lhs_pos, rhs_pos, *rhs.column, nan_direction_hint);
+    }
+
+    /// Whether `compareAt` of the sort columns of `lhs` and `rhs` with `nan_direction_hint = 1` returns 0.
+    [[nodiscard]] static ALWAYS_INLINE bool sortValuesEqual(const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos)
+    {
+        chassert(!lhs.null_map == !rhs.null_map);
+        if (lhs.null_map)
+        {
+            const bool lhs_is_null = lhs.null_map[lhs_pos];
+            const bool rhs_is_null = rhs.null_map[rhs_pos];
+            if (lhs_is_null || rhs_is_null)
+                return lhs_is_null && rhs_is_null;
+        }
+
+        return compareSortValues(lhs, lhs_pos, rhs, rhs_pos, /* nan_direction_hint = */ 1) == 0;
+    }
+
+    [[nodiscard]] static ALWAYS_INLINE size_t lowCardinalityIndexAt(const SortValueColumn & values, size_t pos)
+    {
+        switch (values.index_size)
+        {
+            case sizeof(UInt8): return static_cast<const UInt8 *>(values.values)[pos];
+            case sizeof(UInt16): return static_cast<const UInt16 *>(values.values)[pos];
+            case sizeof(UInt32): return static_cast<const UInt32 *>(values.values)[pos];
+            default: return static_cast<const UInt64 *>(values.values)[pos];
+        }
+    }
+
+    /// As `ColumnLowCardinality::compareAt`.
+    [[nodiscard]] static ALWAYS_INLINE int compareLowCardinalityValues(
+        const SortValueColumn & lhs, size_t lhs_pos, const SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
+    {
+        const size_t lhs_index = lowCardinalityIndexAt(lhs, lhs_pos);
+        const size_t rhs_index = lowCardinalityIndexAt(rhs, rhs_pos);
+        if (lhs.dictionary_values == rhs.dictionary_values && lhs_index == rhs_index)
+            return 0;
+
+        if (lhs.dictionary_has_null)
+        {
+            const bool lhs_is_null = lhs_index == 0;
+            const bool rhs_is_null = rhs_index == 0;
+            if (lhs_is_null || rhs_is_null)
+            {
+                if (lhs_is_null && rhs_is_null)
+                    return 0;
+                return lhs_is_null ? nan_direction_hint : -nan_direction_hint;
+            }
+        }
+
+        return lhs.dictionary_values->compareAt(lhs_index, rhs_index, *rhs.dictionary_values, nan_direction_hint);
+    }
+
     ColumnRawPtrs all_columns;
     SortDescription desc;
     size_t sort_columns_size = 0;
@@ -82,7 +193,7 @@ struct SortCursorImpl
         reset(columns, header, num_rows, perm);
     }
 
-    bool empty() const { return rows == 0; }
+    [[nodiscard]] bool empty() const { return rows == 0; }
 
     /// Set the cursor to the beginning of the new block.
     void reset(const Block & block, IColumnPermutation * perm = nullptr);
@@ -90,7 +201,7 @@ struct SortCursorImpl
     /// Set the cursor to the beginning of the new block.
     void reset(const Columns & columns, const Block & block, UInt64 num_rows, IColumnPermutation * perm = nullptr);
 
-    size_t getRow() const
+    [[nodiscard]] size_t getRow() const
     {
         if (permutation)
             return (*permutation)[pos];
@@ -99,18 +210,18 @@ struct SortCursorImpl
 
     /// We need a possibility to change pos (see MergeJoin).
     size_t & getPosRef() { return pos; }
-    size_t getPos() const { return pos; }
+    [[nodiscard]] size_t getPos() const { return pos; }
 
-    bool isFirst() const { return pos == 0; }
-    bool isLast() const { return pos + 1 >= rows; }
-    bool isLast(size_t size) const { return pos + size >= rows; }
-    bool isValid() const { return pos < rows; }
+    [[nodiscard]] bool isFirst() const { return pos == 0; }
+    [[nodiscard]] bool isLast() const { return pos + 1 >= rows; }
+    [[nodiscard]] bool isLast(size_t size) const { return pos + size >= rows; }
+    [[nodiscard]] bool isValid() const { return pos < rows; }
 
     void next() { ++pos; }
     void next(size_t size) { pos += size; }
 
-    size_t getSize() const { return rows; }
-    size_t rowsLeft() const { return rows - pos; }
+    [[nodiscard]] size_t getSize() const { return rows; }
+    [[nodiscard]] size_t rowsLeft() const { return rows - pos; }
 
 /// Prevent using pos instead of getRow()
 private:
@@ -126,18 +237,18 @@ struct SortCursorHelper
 {
     SortCursorImpl * impl;
 
-    const Derived & derived() const { return static_cast<const Derived &>(*this); }
+    [[nodiscard]] const Derived & derived() const { return static_cast<const Derived &>(*this); }
 
     explicit SortCursorHelper(SortCursorImpl * impl_) : impl(impl_) {}
     SortCursorImpl * operator-> () { return impl; }
     const SortCursorImpl * operator-> () const { return impl; }
 
-    bool ALWAYS_INLINE greater(const SortCursorHelper & rhs) const
+    [[nodiscard]] bool ALWAYS_INLINE greater(const SortCursorHelper & rhs) const
     {
         return derived().greaterAt(rhs.derived(), impl->getRow(), rhs.impl->getRow());
     }
 
-    bool ALWAYS_INLINE greaterWithOffset(const SortCursorHelper & rhs, size_t lhs_offset, size_t rhs_offset) const
+    [[nodiscard]] bool ALWAYS_INLINE greaterWithOffset(const SortCursorHelper & rhs, size_t lhs_offset, size_t rhs_offset) const
     {
         return derived().greaterAt(rhs.derived(), impl->getRow() + lhs_offset, rhs.impl->getRow() + rhs_offset);
     }
@@ -149,7 +260,7 @@ struct SortCursorHelper
     }
 
     /// Checks that all rows in the current block of this cursor are less than or equal to all the rows of the current block of another cursor.
-    bool ALWAYS_INLINE totallyLessOrEquals(const SortCursorHelper & rhs) const
+    [[nodiscard]] bool ALWAYS_INLINE totallyLessOrEquals(const SortCursorHelper & rhs) const
     {
         if (impl->rows == 0 || rhs.impl->rows == 0)
             return false;
@@ -158,7 +269,7 @@ struct SortCursorHelper
         return !derived().greaterAt(rhs.derived(), impl->rows - 1, 0);
     }
 
-    bool ALWAYS_INLINE totallyLess(const SortCursorHelper & rhs) const
+    [[nodiscard]] bool ALWAYS_INLINE totallyLess(const SortCursorHelper & rhs) const
     {
         if (impl->rows == 0 || rhs.impl->rows == 0)
             return false;
@@ -175,7 +286,7 @@ struct SortCursor : SortCursorHelper<SortCursor>
 
     /// The specified row of this cursor is greater than the specified row of another cursor.
     template <bool consider_order = true>
-    bool ALWAYS_INLINE greaterAt(const SortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
+    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
 #if USE_EMBEDDED_COMPILER
         if (impl->desc.compiled_sort_description && rhs.impl->desc.compiled_sort_description)
@@ -204,10 +315,21 @@ struct SortCursor : SortCursorHelper<SortCursor>
         for (size_t i = 0; i < impl->sort_columns_size; ++i)
         {
             const auto & desc = impl->desc[i];
-            int direction = desc.direction;
-            int nulls_direction = desc.nulls_direction;
-            int res = direction * impl->sort_columns[i]->compareAt(lhs_pos, rhs_pos, *(rhs.impl->sort_columns[i]), nulls_direction);
+            const auto & lhs_values = impl->sort_value_columns[i];
+            const auto & rhs_values = rhs.impl->sort_value_columns[i];
+            chassert(!lhs_values.null_map == !rhs_values.null_map);
 
+            int res = 0;
+            if (lhs_values.null_map && unlikely(lhs_values.null_map[lhs_pos] || rhs_values.null_map[rhs_pos]))
+            {
+                bool lhs_is_null = lhs_values.null_map[lhs_pos];
+                bool rhs_is_null = rhs_values.null_map[rhs_pos];
+                res = (lhs_is_null && rhs_is_null) ? 0 : (lhs_is_null ? desc.nulls_direction : -desc.nulls_direction);
+            }
+            else
+                res = SortCursorImpl::compareSortValues(lhs_values, lhs_pos, rhs_values, rhs_pos, desc.nulls_direction);
+
+            res *= desc.direction;
             if (res > 0)
                 return true;
             if (res < 0)
@@ -228,7 +350,7 @@ struct SimpleSortCursor : SortCursorHelper<SimpleSortCursor>
     using SortCursorHelper<SimpleSortCursor>::SortCursorHelper;
 
     template <bool consider_order = true>
-    bool ALWAYS_INLINE greaterAt(const SimpleSortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
+    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SimpleSortCursor & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         int res = 0;
 
@@ -256,28 +378,58 @@ struct SimpleSortCursor : SortCursorHelper<SimpleSortCursor>
     }
 };
 
+/// The type of the values that `makeSortValueColumn` exposes in `SortCursorImpl::SortValueColumn::values` for a column of
+/// type `ColumnType`, `void` if it does not expose them.
+template <typename ColumnType>
+struct SortValuesOf
+{
+    using Type = void;
+};
+
+template <is_any_of<UInt8, UInt16, UInt32, UInt64, Int8, Int16, Int32, Int64, Float32, Float64> T>
+struct SortValuesOf<ColumnVector<T>>
+{
+    using Type = T;
+};
+
+/// As `ColumnType::compareAt` of the columns of `lhs` and `rhs`.
+template <typename ColumnType>
+[[nodiscard]] ALWAYS_INLINE int compareSingleSortValues(
+    const SortCursorImpl::SortValueColumn & lhs, size_t lhs_pos, const SortCursorImpl::SortValueColumn & rhs, size_t rhs_pos, int nan_direction_hint)
+{
+    using T = typename SortValuesOf<ColumnType>::Type;
+    if constexpr (std::is_void_v<T>)
+    {
+        const auto & lhs_column = assert_cast<const ColumnType &>(*lhs.column);
+        const auto & rhs_column = assert_cast<const ColumnType &>(*rhs.column);
+        return lhs_column.compareAt(lhs_pos, rhs_pos, rhs_column, nan_direction_hint);
+    }
+    else
+    {
+        chassert(lhs.values_type == TypeToTypeIndex<T> && rhs.values_type == TypeToTypeIndex<T>);
+        return CompareHelper<T>::compare(
+            static_cast<const T *>(lhs.values)[lhs_pos], static_cast<const T *>(rhs.values)[rhs_pos], nan_direction_hint);
+    }
+}
+
 template <typename ColumnType>
 struct SpecializedSingleColumnSortCursor : SortCursorHelper<SpecializedSingleColumnSortCursor<ColumnType>>
 {
     using SortCursorHelper<SpecializedSingleColumnSortCursor>::SortCursorHelper;
 
     template <bool consider_order = true>
-    bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
+    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         auto & this_impl = this->impl;
 
-        auto & lhs_columns = this_impl->sort_columns;
-        auto & rhs_columns = rhs.impl->sort_columns;
-
-        chassert(lhs_columns.size() == 1);
-        chassert(rhs_columns.size() == 1);
-
-        const auto & lhs_column = assert_cast<const ColumnType &>(*lhs_columns[0]);
-        const auto & rhs_column = assert_cast<const ColumnType &>(*rhs_columns[0]);
+        chassert(this_impl->sort_value_columns.size() == 1);
+        chassert(rhs.impl->sort_value_columns.size() == 1);
 
         const auto & desc = this->impl->desc[0];
 
-        int res = desc.direction * lhs_column.compareAt(lhs_pos, rhs_pos, rhs_column, desc.nulls_direction);
+        int res = desc.direction
+            * compareSingleSortValues<ColumnType>(
+                this_impl->sort_value_columns[0], lhs_pos, rhs.impl->sort_value_columns[0], rhs_pos, desc.nulls_direction);
 
         if constexpr (consider_order)
             return res ? res > 0 : this_impl->order > rhs.impl->order;
@@ -292,29 +444,24 @@ struct SpecializedSingleNullableColumnSortCursor : SortCursorHelper<SpecializedS
     using SortCursorHelper<SpecializedSingleNullableColumnSortCursor>::SortCursorHelper;
 
     template <bool consider_order = true>
-    bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleNullableColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
+    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursorHelper<SpecializedSingleNullableColumnSortCursor> & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         auto & this_impl = this->impl;
 
-        auto & lhs_columns = this_impl->sort_columns;
-        auto & rhs_columns = rhs.impl->sort_columns;
+        chassert(this_impl->sort_value_columns.size() == 1);
+        chassert(rhs.impl->sort_value_columns.size() == 1);
 
-        chassert(lhs_columns.size() == 1);
-        chassert(rhs_columns.size() == 1);
-
-        const auto & lhs_column = assert_cast<const ColumnNullable &>(*lhs_columns[0]);
-        const auto & rhs_column = assert_cast<const ColumnNullable &>(*rhs_columns[0]);
-        const auto & lhs_nullmap = lhs_column.getNullMapData();
-        const auto & rhs_nullmap = rhs_column.getNullMapData();
-        const auto & denull_lhs_column = assert_cast<const ColumnType &>(lhs_column.getNestedColumn());
-        const auto & denull_rhs_column = assert_cast<const ColumnType &>(rhs_column.getNestedColumn());
+        /// The nested columns and the null maps of the `ColumnNullable` columns, which are zeros without a null map.
+        const auto & lhs_values = this_impl->sort_value_columns[0];
+        const auto & rhs_values = rhs.impl->sort_value_columns[0];
+        chassert(lhs_values.null_map && rhs_values.null_map);
 
         const auto & desc = this->impl->desc[0];
 
         auto get_compare_result = [&]() -> int
         {
-            bool lval_is_null = lhs_nullmap[lhs_pos];
-            bool rval_is_null = rhs_nullmap[rhs_pos];
+            bool lval_is_null = lhs_values.null_map[lhs_pos];
+            bool rval_is_null = rhs_values.null_map[rhs_pos];
 
             if (unlikely(lval_is_null || rval_is_null))
             {
@@ -323,7 +470,7 @@ struct SpecializedSingleNullableColumnSortCursor : SortCursorHelper<SpecializedS
                 return lval_is_null ? desc.nulls_direction : -desc.nulls_direction;
             }
 
-            return denull_lhs_column.compareAt(lhs_pos, rhs_pos, denull_rhs_column, desc.nulls_direction);
+            return compareSingleSortValues<ColumnType>(lhs_values, lhs_pos, rhs_values, rhs_pos, desc.nulls_direction);
         };
 
 
@@ -342,7 +489,7 @@ struct SortCursorWithCollation : SortCursorHelper<SortCursorWithCollation>
     using SortCursorHelper<SortCursorWithCollation>::SortCursorHelper;
 
     template <bool consider_order = true>
-    bool ALWAYS_INLINE greaterAt(const SortCursorWithCollation & rhs, size_t lhs_pos, size_t rhs_pos) const
+    [[nodiscard]] bool ALWAYS_INLINE greaterAt(const SortCursorWithCollation & rhs, size_t lhs_pos, size_t rhs_pos) const
     {
         for (size_t i = 0; i < impl->sort_columns_size; ++i)
         {
@@ -374,16 +521,81 @@ enum class SortingQueueStrategy : uint8_t
     Batch
 };
 
+enum class SortingQueueContainer : uint8_t
+{
+    /// Binary heap of cursors. The minimum cursor is identified in O(1) comparisons (it is at
+    /// the front), reinsertion of the advanced front cursor costs up to 2 * log2(K) comparisons
+    /// (only one comparison when the front cursor is still the minimum, which is the common
+    /// case for clustered data).
+    Heap,
+
+    /// Sorted array of cursors. Reinsertion of the advanced front cursor costs one comparison
+    /// when it is still the minimum and otherwise ceil(log2(K - 1)) further comparisons (a binary
+    /// search among the other cursors) plus a shift of on average half of the array. The shifted
+    /// elements are plain pointers, so the shift is cheap and this container
+    /// wins when comparisons are expensive relative to the data structure maintenance: generic
+    /// cursors compare through a virtual call per column (possibly over several columns),
+    /// strings, or a collation. With too many cursors the shifts start to dominate, so above
+    /// `max_array_container_size` cursors the implementation falls back to the heap behavior
+    /// (a sorted array is a valid heap layout, which makes the switch free).
+    Array
+};
+
+/// Comparisons through these cursors are expensive: a loop with a virtual call per column
+/// (possibly over several columns), or a collation. For them the number of comparisons matters
+/// more than the data structure maintenance costs, and the sorted array container performs
+/// fewer of them than the heap (see `SortingQueueContainer`). Measured on 64-way merges of
+/// non-clustered data: the multi-column cursor is 7-8% faster with the sorted array, while the
+/// specialized single-column cursors (including strings, whose comparisons usually resolve
+/// within the first bytes) are faster with the heap.
+template <typename Cursor>
+inline constexpr bool sort_cursor_compare_is_expensive = false;
+
+template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursor> = true;
+template <> inline constexpr bool sort_cursor_compare_is_expensive<SortCursorWithCollation> = true;
+
+/// The runtime counterpart of `sort_cursor_compare_is_expensive` for code that always merges
+/// through the generic `SortCursor` regardless of the sort description (the special merge
+/// algorithms: Replacing/Summing/Aggregating/Collapsing/VersionedCollapsing/Graphite).
+/// Mirrors the cursor selection in `SortQueueVariants`: a single-column description without
+/// a collation would get a specialized cursor with a cheap comparator there, so such merges
+/// should keep the heap container even though the cursor type says otherwise.
+inline bool sortDescriptionCompareIsExpensive(const SortDescription & description)
+{
+    if (description.size() > 1)
+        return true;
+
+    for (const auto & column_description : description)
+        if (column_description.collator)
+            return true;
+
+    return false;
+}
+
 /// Allows to fetch data from multiple sort cursors in sorted order (merging sorted data streams).
-template <typename Cursor, SortingQueueStrategy strategy>
+template <typename Cursor, SortingQueueStrategy strategy, SortingQueueContainer container = SortingQueueContainer::Heap>
 class SortingQueueImpl
 {
 public:
     SortingQueueImpl() = default;
 
+    /// `enable_array_container` allows to keep the heap behavior at runtime when the actual
+    /// comparator is known to be cheap even though the cursor type is marked expensive (e.g.
+    /// a single-column sorting key merged through the generic `SortCursor` by the special
+    /// merge algorithms). It only matters for the Array container.
+    ///
+    /// `enable_batch_detection` (only for the Batch strategy) allows to skip the detection of
+    /// batches longer than one row: `current` then reports a batch of one row (or the whole
+    /// remainder of the last cursor), and the queue is restructured after every row exactly
+    /// like with the Default strategy. This is for clients that can not make use of batches
+    /// and merge through a cheap comparator: for them the detection is pure overhead when the
+    /// keys are interleaved between the cursors.
     template <typename Cursors>
-    explicit SortingQueueImpl(Cursors & cursors)
+    explicit SortingQueueImpl(Cursors & cursors, bool enable_array_container = true, bool enable_batch_detection = true)
     {
+        if constexpr (strategy == SortingQueueStrategy::Batch)
+            batch_detection_enabled = enable_batch_detection;
+
         size_t size = cursors.size();
         queue.reserve(size);
 
@@ -395,7 +607,18 @@ public:
             queue.emplace_back(&cursors[i]);
         }
 
-        std::make_heap(queue.begin(), queue.end());
+        if constexpr (container == SortingQueueContainer::Array)
+        {
+            /// The decision is based on the number of sources rather than the number of
+            /// non-empty cursors: `push` re-adds sources that were empty here or removed
+            /// later, so the queue can grow up to the number of sources.
+            array_mode = enable_array_container && size <= max_array_container_size;
+        }
+
+        if (isArrayMode())
+            std::sort(queue.begin(), queue.end(), [](const Cursor & lhs, const Cursor & rhs) { return rhs.greater(lhs); });
+        else
+            std::make_heap(queue.begin(), queue.end());
 
         if constexpr (strategy == SortingQueueStrategy::Batch)
         {
@@ -404,7 +627,7 @@ public:
         }
     }
 
-    bool isValid() const { return !queue.empty(); }
+    [[nodiscard]] bool isValid() const { return !queue.empty(); }
 
     Cursor & current() requires (strategy == SortingQueueStrategy::Default)
     {
@@ -451,7 +674,10 @@ public:
         if (!queue.front()->isLast(batch_size_value))
         {
             queue.front()->next(batch_size_value);
-            updateTop(false /*check_in_order*/);
+            /// The batch detection has already established that the next row of the front
+            /// cursor is not less than the second cursor's row, so no need to check it again.
+            /// Without the detection the order is unknown and must be checked.
+            updateTop(/*check_in_order=*/ !batch_detection_enabled);
         }
         else
         {
@@ -467,9 +693,16 @@ public:
 
     void removeTop()
     {
-        std::pop_heap(queue.begin(), queue.end());
-        queue.pop_back();
-        next_child_idx = 0;
+        if (isArrayMode())
+        {
+            queue.erase(queue.begin());
+        }
+        else
+        {
+            std::pop_heap(queue.begin(), queue.end());
+            queue.pop_back();
+            next_child_idx = 0;
+        }
 
         if constexpr (strategy == SortingQueueStrategy::Batch)
         {
@@ -482,9 +715,24 @@ public:
 
     void push(SortCursorImpl & cursor)
     {
-        queue.emplace_back(&cursor);
-        std::push_heap(queue.begin(), queue.end());
-        next_child_idx = 0;
+        if (isArrayMode())
+        {
+            Cursor new_cursor(&cursor);
+            queue.insert(queue.begin() + arrayUpperBound(new_cursor, 0), new_cursor);
+
+            if constexpr (container == SortingQueueContainer::Array)
+            {
+                /// A sorted array is a valid heap layout, so the switch is free.
+                if (queue.size() > max_array_container_size)
+                    array_mode = false;
+            }
+        }
+        else
+        {
+            queue.emplace_back(&cursor);
+            std::push_heap(queue.begin(), queue.end());
+            next_child_idx = 0;
+        }
 
         if constexpr (strategy == SortingQueueStrategy::Batch)
             updateBatchSize();
@@ -498,8 +746,44 @@ private:
     size_t next_child_idx = 0;
     size_t batch_size = 0;
 
+    /// Whether batches longer than one row are detected (only with the Batch strategy, see the constructor).
+    bool batch_detection_enabled = true;
+
+    /// Whether the queue currently operates as a sorted array (only with the Array container,
+    /// see `SortingQueueContainer`). Above `max_array_container_size` cursors the shifts of the
+    /// sorted array become noticeable, so the queue switches to the heap behavior.
+    static constexpr size_t max_array_container_size = 256;
+    bool array_mode = false;
+
+    [[nodiscard]] bool ALWAYS_INLINE isArrayMode() const
+    {
+        if constexpr (container == SortingQueueContainer::Heap)
+            return false;
+        else
+            return array_mode;
+    }
+
+    /// The first position in [first, queue.size()) whose cursor is greater than the given one.
+    [[nodiscard]] size_t ALWAYS_INLINE arrayUpperBound(const Cursor & cursor, size_t first) const
+    {
+        size_t lo = first;
+        size_t hi = queue.size();
+        while (lo < hi)
+        {
+            size_t mid = lo + (hi - lo) / 2;
+            if (queue[mid].greater(cursor))
+                hi = mid;
+            else
+                lo = mid + 1;
+        }
+        return lo;
+    }
+
     size_t ALWAYS_INLINE nextChildIndex()
     {
+        if (isArrayMode())
+            return 1;
+
         if (next_child_idx == 0)
         {
             next_child_idx = 1;
@@ -520,6 +804,41 @@ private:
         size_t size = queue.size();
         if (size < 2)
             return;
+
+        if (isArrayMode())
+        {
+            /// Check if the front cursor is still the minimum.
+            if (check_in_order && queue[1].greater(queue[0]))
+            {
+                if constexpr (strategy == SortingQueueStrategy::Batch)
+                    updateBatchSize();
+                return;
+            }
+
+            /// The front cursor is known to be not less than the second one: either the check
+            /// above has just failed, or the caller has established it (the batch strategy ends
+            /// a batch exactly when the next row of the front cursor is not less than the second
+            /// cursor's row). Reinsert the advanced front cursor at its sorted position among the
+            /// remaining ones: ceil(log2(size - 1)) comparisons, then a shift of plain pointers.
+            /// With two cursors this costs no comparisons at all.
+            Cursor top = queue[0];
+            size_t upper = arrayUpperBound(top, 2);
+            if (upper == 2)
+            {
+                /// The common case of interleaved keys (and the only case with two cursors):
+                /// a swap instead of a call to `memmove` for a single element.
+                std::swap(queue[0], queue[1]);
+            }
+            else
+            {
+                std::move(queue.begin() + 1, queue.begin() + upper, queue.begin());
+                queue[upper - 1] = top;
+            }
+
+            if constexpr (strategy == SortingQueueStrategy::Batch)
+                updateBatchSize();
+            return;
+        }
 
         auto begin = queue.begin();
 
@@ -567,47 +886,85 @@ private:
             updateBatchSize();
     }
 
-    /// Update batch size of elements that client can extract from current cursor
-    void updateBatchSize()
+    /// Update batch size of elements that client can extract from current cursor.
+    /// The common cases are handled inline: a single cursor takes its whole remainder, and a
+    /// batch of one row (interleaved keys) costs exactly one comparison - the same comparison the
+    /// heap would spend to notice that the advanced front cursor is not the minimum anymore, so
+    /// the batch strategy is never more expensive than the default one here. Longer batches are
+    /// detected out of line, so that the hot loops of the merging algorithms stay compact.
+    void ALWAYS_INLINE updateBatchSize()
     {
         chassert(!queue.empty());
 
         auto & begin_cursor = *queue.begin();
-        size_t min_cursor_size = begin_cursor->getSize();
-        size_t min_cursor_pos = begin_cursor->getPosRef();
+        size_t rows_left = begin_cursor->getSize() - begin_cursor->getPosRef();
 
         if (queue.size() == 1)
         {
-            batch_size = min_cursor_size - min_cursor_pos;
+            batch_size = rows_left;
             return;
         }
 
         batch_size = 1;
-        size_t child_idx = nextChildIndex();
-        auto & next_child_cursor = *(queue.begin() + child_idx);
-
-        if (min_cursor_pos + batch_size < min_cursor_size && next_child_cursor.greaterWithOffset(begin_cursor, 0, batch_size))
-            ++batch_size;
-        else
+        if (!batch_detection_enabled)
             return;
 
+        auto & next_child_cursor = *(queue.begin() + nextChildIndex());
+
+        if (batch_size < rows_left && next_child_cursor.greaterWithOffset(begin_cursor, 0, batch_size))
+            updateBatchSizeSlow(begin_cursor, next_child_cursor, rows_left);
+    }
+
+    /// The second row of the front cursor is known to be extractable too: find the end of the batch.
+    void NO_INLINE updateBatchSizeSlow(const Cursor & begin_cursor, const Cursor & next_child_cursor, size_t rows_left)
+    {
+        batch_size = 2;
+
         /// Linear detection at most 16 elements to quickly find a small batch size.
-        /// This heuristic helps to avoid the overhead of binary search for small batches.
+        /// This heuristic helps to avoid the overhead of the checks below for small batches.
         constexpr size_t max_linear_detection = 16;
         size_t i = 0;
-        while (i < max_linear_detection && min_cursor_pos + batch_size < min_cursor_size
+        while (i < max_linear_detection && batch_size < rows_left
                && next_child_cursor.greaterWithOffset(begin_cursor, 0, batch_size))
         {
             ++batch_size;
             ++i;
         }
 
-        if (i < max_linear_detection)
+        if (i < max_linear_detection || batch_size == rows_left)
             return;
 
-        /// Binary search for the rest of elements in case of large batch size especially when sort columns have low cardinality.
+        /// The batch is larger than the linear detection limit. Check the last row of the
+        /// cursor: if even it is less than the next cursor's current row, the whole remainder
+        /// forms one batch. This makes merging cursors with non-intersecting key ranges (e.g.
+        /// parts sorted by the primary key that do not overlap) cost O(1) comparisons here
+        /// instead of a binary search over the remainder. When the check does not hit, it
+        /// costs one comparison and excludes the last row from the search below.
+        if (next_child_cursor.greaterWithOffset(begin_cursor, 0, rows_left - 1))
+        {
+            batch_size = rows_left;
+            return;
+        }
+
+        /// Galloping detection: bracket the end of the batch with exponentially growing steps.
+        /// Compared to an immediate binary search over the whole remainder, this costs
+        /// O(log(batch size)) comparisons on rows near the current position instead of
+        /// O(log(rows left)) comparisons on far rows that miss caches - which matters when the
+        /// batch is much smaller than the block. The last row is already known to be not
+        /// extractable, so it bounds the bracket.
         size_t start_offset = batch_size;
-        size_t end_offset = min_cursor_size - min_cursor_pos;
+        size_t end_offset = rows_left - 1;
+        for (size_t step = max_linear_detection; start_offset + step < end_offset; step *= 2)
+        {
+            if (!next_child_cursor.greaterWithOffset(begin_cursor, 0, start_offset + step))
+            {
+                end_offset = start_offset + step;
+                break;
+            }
+            start_offset += step + 1;
+        }
+
+        /// Binary search for the exact end of the batch inside the bracketed range.
         while (start_offset < end_offset)
         {
             size_t mid_offset = start_offset + (end_offset - start_offset) / 2;
@@ -625,6 +982,14 @@ using SortingQueue = SortingQueueImpl<Cursor, SortingQueueStrategy::Default>;
 
 template <typename Cursor>
 using SortingQueueBatch = SortingQueueImpl<Cursor, SortingQueueStrategy::Batch>;
+
+/// The queue type used for the given cursor: cursors with expensive comparators get the sorted
+/// array container, the rest get the heap (see `SortingQueueContainer`).
+template <typename Cursor, SortingQueueStrategy strategy>
+using SortingQueueForCursor = SortingQueueImpl<
+    Cursor,
+    strategy,
+    sort_cursor_compare_is_expensive<Cursor> ? SortingQueueContainer::Array : SortingQueueContainer::Heap>;
 
 /** SortQueueVariants allow to specialize sorting queue for concrete types and sort description.
   * To access queue variant callOnVariant method must be used.
@@ -654,91 +1019,95 @@ public:
         return std::visit(func, batch_queue_variants);
     }
 
-    bool variantSupportJITCompilation() const
+    [[nodiscard]] bool variantSupportJITCompilation() const
     {
-        return std::holds_alternative<SortingQueue<SimpleSortCursor>>(default_queue_variants)
-            || std::holds_alternative<SortingQueue<SortCursor>>(default_queue_variants)
-            || std::holds_alternative<SortingQueue<SortCursorWithCollation>>(default_queue_variants);
+        return std::holds_alternative<SortingQueueForCursor<SimpleSortCursor, SortingQueueStrategy::Default>>(default_queue_variants)
+            || std::holds_alternative<SortingQueueForCursor<SortCursor, SortingQueueStrategy::Default>>(default_queue_variants)
+            || std::holds_alternative<SortingQueueForCursor<SortCursorWithCollation, SortingQueueStrategy::Default>>(default_queue_variants);
     }
 
 private:
     template <typename Cursor>
     void initializeQueues()
     {
-        default_queue_variants = SortingQueue<Cursor>();
-        batch_queue_variants = SortingQueueBatch<Cursor>();
+        default_queue_variants = SortingQueueForCursor<Cursor, SortingQueueStrategy::Default>();
+        batch_queue_variants = SortingQueueForCursor<Cursor, SortingQueueStrategy::Batch>();
     }
 
     static DataTypes extractSortDescriptionTypesFromHeader(const Block & header, const SortDescription & sort_description);
 
+    /// Every queue here is one more instantiation of everything that merges sorted data, and `MergingSortedAlgorithm.cpp`
+    /// is close to the limit on the size of an object file (see `utils/check-large-objects.sh`). So the 512-bit types
+    /// (`Int512`, `UInt512`, `Decimal512`), which are rare, have no queues of their own: a single column of such a type
+    /// is merged with `SimpleSortCursor`, as the columns of all the types that are not here.
     template <SortingQueueStrategy strategy>
     using QueueVariants = std::variant<
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<UInt8>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<UInt16>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<UInt32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<UInt64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<UInt128>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<UInt256>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt8>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt16>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt128>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UInt256>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Int8>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Int16>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Int32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Int64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Int128>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Int256>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Int8>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Int16>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Int32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Int64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Int128>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Int256>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<BFloat16>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Float32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<Float64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<BFloat16>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Float32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<Float64>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal128>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal256>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnDecimal<DateTime64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnDecimal<Time64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal128>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Decimal256>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<DateTime64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnDecimal<Time64>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<UUID>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<IPv4>>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnVector<IPv6>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<UUID>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<IPv4>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnVector<IPv6>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnString>, strategy>,
-        SortingQueueImpl<SpecializedSingleColumnSortCursor<ColumnFixedString>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnString>, strategy>,
+        SortingQueueForCursor<SpecializedSingleColumnSortCursor<ColumnFixedString>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt8>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt16>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt128>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt256>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int8>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int16>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int128>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int256>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt8>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt16>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt128>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UInt256>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int8>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int16>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int128>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Int256>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<BFloat16>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Float32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<Float64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<BFloat16>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Float32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<Float64>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal32>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal128>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal256>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<DateTime64>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Time64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal32>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal128>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Decimal256>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<DateTime64>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnDecimal<Time64>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<UUID>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<IPv4>>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnVector<IPv6>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<UUID>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<IPv4>>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnVector<IPv6>>, strategy>,
 
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnString>, strategy>,
-        SortingQueueImpl<SpecializedSingleNullableColumnSortCursor<ColumnFixedString>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnString>, strategy>,
+        SortingQueueForCursor<SpecializedSingleNullableColumnSortCursor<ColumnFixedString>, strategy>,
 
-        SortingQueueImpl<SimpleSortCursor, strategy>,
-        SortingQueueImpl<SortCursor, strategy>,
-        SortingQueueImpl<SortCursorWithCollation, strategy>>;
+        SortingQueueForCursor<SimpleSortCursor, strategy>,
+        SortingQueueForCursor<SortCursor, strategy>,
+        SortingQueueForCursor<SortCursorWithCollation, strategy>>;
 
     using DefaultQueueVariants = QueueVariants<SortingQueueStrategy::Default>;
     using BatchQueueVariants = QueueVariants<SortingQueueStrategy::Batch>;
@@ -770,14 +1139,8 @@ namespace detail
 template <typename GetColumn, typename GetHint>
 size_t equalRangeEndAcrossColumns(size_t count, size_t begin, size_t end, GetColumn && column, GetHint && hint)
 {
-    size_t run_end = end;
-    for (size_t i = 0; i < count; ++i)
-    {
-        run_end = column(i)->getEqualRangeEndAssumeSorted(begin, run_end, hint(i));
-        if (run_end <= begin + 1)
-            break; /// single-row run: cannot shrink further
-    }
-    return run_end;
+    return findKeyRangeEndAssumeSorted(
+        count, begin, end, [&](size_t i, size_t from, size_t bound) { return column(i)->getEqualRangeEndAssumeSorted(from, bound, hint(i)); });
 }
 }
 
@@ -798,7 +1161,7 @@ size_t getEqualRangeEndAssumeSorted(const TColumns & columns, size_t begin, size
   */
 template <typename TColumns>
 size_t getEqualRangeEndAssumeSorted(
-    const TColumns & columns, const std::vector<size_t> & positions, size_t begin, size_t end, int nan_direction_hint)
+    const TColumns & columns, std::span<const size_t> positions, size_t begin, size_t end, int nan_direction_hint)
 {
     return detail::equalRangeEndAcrossColumns(
         positions.size(), begin, end, [&](size_t i) -> decltype(auto) { return columns[positions[i]]; }, [&](size_t) { return nan_direction_hint; });
@@ -812,5 +1175,44 @@ size_t getEqualRangeEndAssumeSorted(const TColumns & columns, const TSortDescrip
 {
     return detail::equalRangeEndAcrossColumns(
         descr.size(), begin, end, [&](size_t i) -> decltype(auto) { return columns[i]; }, [&](size_t i) { return descr[i].nulls_direction; });
+}
+
+/** Same as the overloads above, for a caller that finds the runs of one range one after another (see `SortedKeyRuns`).
+  * `runs` must be sized to the number of key columns and reset as `SortedKeyRuns` requires.
+  */
+template <typename TColumns>
+ALWAYS_INLINE size_t getEqualRangeEndAssumeSorted(SortedKeyRuns & runs, const TColumns & columns, size_t begin, size_t end, int nan_direction_hint)
+{
+    if (columns.size() < 2)
+        return getEqualRangeEndAssumeSorted(columns, begin, end, nan_direction_hint);
+    chassert(runs.keySize() == columns.size());
+    return runs.findRunEnd(
+        begin, end, [&](size_t i, size_t from, size_t bound) { return columns[i]->getEqualRangeEndAssumeSorted(from, bound, nan_direction_hint); });
+}
+
+template <typename TColumns>
+ALWAYS_INLINE size_t getEqualRangeEndAssumeSorted(
+    SortedKeyRuns & runs, const TColumns & columns, std::span<const size_t> positions, size_t begin, size_t end, int nan_direction_hint)
+{
+    if (positions.size() < 2)
+        return getEqualRangeEndAssumeSorted(columns, positions, begin, end, nan_direction_hint);
+    chassert(runs.keySize() == positions.size());
+    return runs.findRunEnd(
+        begin,
+        end,
+        [&](size_t i, size_t from, size_t bound) { return columns[positions[i]]->getEqualRangeEndAssumeSorted(from, bound, nan_direction_hint); });
+}
+
+template <typename TColumns, typename TSortDescription>
+requires requires (const TSortDescription & d) { d.size(); d[0].nulls_direction; }
+ALWAYS_INLINE size_t getEqualRangeEndAssumeSorted(SortedKeyRuns & runs, const TColumns & columns, const TSortDescription & descr, size_t begin, size_t end)
+{
+    if (descr.size() < 2)
+        return getEqualRangeEndAssumeSorted(columns, descr, begin, end);
+    chassert(runs.keySize() == descr.size());
+    return runs.findRunEnd(
+        begin,
+        end,
+        [&](size_t i, size_t from, size_t bound) { return columns[i]->getEqualRangeEndAssumeSorted(from, bound, descr[i].nulls_direction); });
 }
 }

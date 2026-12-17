@@ -1,17 +1,23 @@
 #include <Parsers/parseQuery.h>
 
 #include <Parsers/ParserQuery.h>
+#include <Parsers/ParserSetQuery.h>
 #include <Parsers/ASTInsertQuery.h>
 #include <Parsers/ASTExplainQuery.h>
 #include <Parsers/CommonParsers.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/TokenIterator.h>
+#include <Parsers/hideSecretsInUnparsedQuery.h>
+#include <Common/SensitiveDataMasker.h>
 #include <Common/StringUtils.h>
+#include <Common/levenshteinDistance.h>
 #include <Common/typeid_cast.h>
 #include <Common/UTF8Helpers.h>
+#include <Common/VectorWithMemoryTracking.h>
 #include <IO/WriteHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <IO/Operators.h>
+#include <algorithm>
 
 
 namespace DB
@@ -102,29 +108,98 @@ void writeQueryWithHighlightedErrorPositions(
 }
 
 
+/// The query is quoted in the error message in two ways.
+///
+/// With `hilite`, the message is for the terminal of the user who has typed the query,
+/// and the whole query is shown as it is, with the place of the error highlighted.
+///
+/// Without it, the message is for anyone: it is written to the server log, to `system.query_log`, to `system.errors`,
+/// and whatever has sent the query writes it down as well. A part of the query that begins at the place of the error
+/// is shown in it, and this part was not parsed, so it is unknown what is secret there: a query with a typo before
+/// `IDENTIFIED BY 'password'` is no less likely than any other. So what is likely to be a secret is hidden,
+/// see `hideSecretsInUnparsedQuery`. The position of the error is still in the message.
+struct QuotedQuery
+{
+    const char * begin;
+    /// The end of the query: no more than that is shown.
+    const char * end;
+    /// The end of the text that is looked at to tell if the quotes are paired in it.
+    const char * text_end;
+    bool hilite;
+    /// The parser reads the text in a dialect that quotes string literals the way SQL quotes names.
+    bool hide_quoted_identifiers;
+
+    /// No more than this is shown of what the query has starting from some token, so no more is needed.
+    static constexpr size_t max_size = 4 * SHOW_CHARS_ON_SYNTAX_ERROR;
+
+    /// The part of the query that begins at the token `from`, to be shown without highlighting.
+    [[nodiscard]] String textFrom(const Token & from) const
+    {
+        const char * shown_end = std::max(end, from.end);
+        const char * looked_at_end = std::max(text_end, from.end);
+
+        /// `query_masking_rules` are applied to the error message, but they are written for the text of the query
+        /// as it is, and a rule can stop matching it after the secrets are hidden here: in
+        /// `remote('h', 'db', 't', 'user', password)` the rule `'user', \w+` would no longer find the password.
+        /// So the rules are applied first, to the part of the query that the message can show. It is not known
+        /// in advance how much of it is shown: a long string literal is shown as a short placeholder.
+        if (auto masker = SensitiveDataMasker::getInstance())
+        {
+            const std::string_view shown_part(from.begin, shown_end - from.begin);
+            if (masker->hasSensitiveData(shown_part))
+            {
+                String masked_part(shown_part);
+                masker->wipeSensitiveData(masked_part);
+
+                /// The text before and after is kept, to tell whether the quotes are paired.
+                String text;
+                text.reserve((from.begin - begin) + masked_part.size() + (looked_at_end - shown_end));
+                text.append(begin, from.begin);
+                text += masked_part;
+                const size_t to = text.size();
+                text.append(shown_end, looked_at_end);
+
+                const char * text_begin = text.data();
+                return hideSecretsInUnparsedQuery(
+                    text_begin, text_begin + text.size(), text_begin + (from.begin - begin), text_begin + to,
+                    hide_quoted_identifiers, nullptr, max_size);
+            }
+        }
+
+        return hideSecretsInUnparsedQuery(begin, looked_at_end, from.begin, shown_end, hide_quoted_identifiers, nullptr, max_size);
+    }
+
+    /// A token, to be shown by itself.
+    [[nodiscard]] String token(const Token & token) const
+    {
+        if (hilite)
+            return String(token.begin, token.end);
+
+        return hideSecretsInUnparsedQuery(begin, std::max(text_end, token.end), token.begin, token.end, hide_quoted_identifiers);
+    }
+};
+
+
 void writeQueryAroundTheError(
     WriteBuffer & out,
-    const char * begin,
-    const char * end,
-    bool hilite,
+    const QuotedQuery & query,
     const Token * positions_to_hilite,
     size_t num_positions_to_hilite)
 {
-    if (hilite)
+    if (query.hilite)
     {
         out << ":\n\n";
-        writeQueryWithHighlightedErrorPositions(out, begin, end, positions_to_hilite, num_positions_to_hilite);
+        writeQueryWithHighlightedErrorPositions(out, query.begin, query.end, positions_to_hilite, num_positions_to_hilite);
         out << "\n\n";
     }
     else
     {
         if (num_positions_to_hilite)
         {
-            const char * example_begin = positions_to_hilite[0].begin;
-            size_t total_bytes = end - example_begin;
+            const String example = query.textFrom(positions_to_hilite[0]);
             size_t show_bytes = UTF8::computeBytesBeforeWidth(
-                reinterpret_cast<const UInt8 *>(example_begin), total_bytes, 0, SHOW_CHARS_ON_SYNTAX_ERROR);
-            out << ": " << std::string(example_begin, show_bytes) << (show_bytes < total_bytes ? "... " : ". ");
+                reinterpret_cast<const UInt8 *>(example.data()), example.size(), 0, SHOW_CHARS_ON_SYNTAX_ERROR);
+            out << ": " << std::string_view(example.data(), show_bytes) << (show_bytes < example.size() ? "... " : ". ");
         }
     }
 }
@@ -132,11 +207,13 @@ void writeQueryAroundTheError(
 
 void writeCommonErrorMessage(
     WriteBuffer & out,
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     Token last_token,
     const std::string & query_description)
 {
+    const char * begin = query.begin;
+    const char * end = query.end;
+
     out << "Syntax error";
 
     if (!query_description.empty())
@@ -151,12 +228,12 @@ void writeCommonErrorMessage(
     else
     {
         /// Do not print too long tokens.
-        size_t token_size_bytes = last_token.end - last_token.begin;
+        const String token = query.token(last_token);
         size_t token_preview_size_bytes = UTF8::computeBytesBeforeWidth(
-            reinterpret_cast<const UInt8 *>(last_token.begin), token_size_bytes, 0, SHOW_CHARS_ON_SYNTAX_ERROR);
+            reinterpret_cast<const UInt8 *>(token.data()), token.size(), 0, SHOW_CHARS_ON_SYNTAX_ERROR);
 
-        out << " (" << std::string(last_token.begin, token_preview_size_bytes)
-            << (token_preview_size_bytes < token_size_bytes ? "..." : "") << ")";
+        out << " (" << std::string_view(token.data(), token_preview_size_bytes)
+            << (token_preview_size_bytes < token.size() ? "..." : "") << ")";
     }
 
     /// If query is multiline.
@@ -172,54 +249,223 @@ void writeCommonErrorMessage(
 }
 
 
+/** A typo in a keyword is the most common syntax mistake, and the parser answers it with a list of every
+  * alternative it could accept at that place - dozens of them, with the keyword the user meant being just
+  * one item somewhere in the middle. Find that item by the edit distance and name it explicitly.
+  *
+  * Returns an empty string if there is no close enough keyword. The thresholds are deliberately tighter
+  * than in `NamePrompter`: here the candidates are keywords of the language rather than names from the
+  * query, so almost every short word is within a small distance of some keyword (`hits` is two edits away
+  * from `WITH`), and a wrong guess is worse than no guess.
+  */
+std::string_view getKeywordTypoHint(const Token & last_token, const Expected & expected)
+{
+    if (last_token.type != TokenType::BareWord)
+        return {};
+
+    const String token(last_token.begin, last_token.end - last_token.begin);
+    if (token.size() < 3)
+        return {};
+
+    /// Keywords consist of letters only, so a word with a digit in it is a name, not a mistyped keyword.
+    /// Without this, aliases such as `an1` in a query with many joined tables get matched against `ANY`.
+    if (std::any_of(token.begin(), token.end(), isNumericASCII))
+        return {};
+
+    /// One mistaken character, plus one more for longer words, where a transposition of two letters
+    /// (`ESLECT`) already costs two edits.
+    const size_t max_distance = token.size() < 6 ? 1 : 2;
+
+    size_t best_distance = max_distance + 1;
+    std::string_view best_variant;
+
+    for (const char * variant : expected.variants)
+    {
+        /// Only a description that is a keyword itself can be meant literally: the parser also adds prose
+        /// such as `SELECT query, possibly with UNION`. A single word cannot be a typo of a multi-word
+        /// keyword either, so anything with a space is not a candidate.
+        const std::string_view variant_view(variant);
+        if (variant_view.size() + max_distance < token.size() || token.size() + max_distance < variant_view.size())
+            continue;
+        if (!std::all_of(variant_view.begin(), variant_view.end(), [](char c) { return isUpperAlphaASCII(c) || c == '_'; }))
+            continue;
+
+        const size_t distance = levenshteinDistanceCaseInsensitive(token, String(variant_view));
+        /// Zero distance means the token is that keyword, so it cannot be the reason of the failure.
+        if (distance > 0 && distance < best_distance)
+        {
+            best_distance = distance;
+            best_variant = variant_view;
+        }
+    }
+
+    return best_variant;
+}
+
+
 std::string getSyntaxErrorMessage(
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     Token last_token,
     const Expected & expected,
-    bool hilite,
     const std::string & query_description)
 {
     WriteBufferFromOwnString out;
-    writeCommonErrorMessage(out, begin, end, last_token, query_description);
-    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1);
+    writeCommonErrorMessage(out, query, last_token, query_description);
+    writeQueryAroundTheError(out, query, &last_token, 1);
 
     if (!expected.variants.empty())
+    {
+        if (const std::string_view hint = getKeywordTypoHint(last_token, expected); !hint.empty())
+            out << "Maybe you meant: " << hint << ". ";
+
         out << "Expected " << expected;
+    }
 
     return out.str();
 }
 
 
 std::string getLexicalErrorMessage(
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     Token last_token,
-    bool hilite,
     const std::string & query_description)
 {
     WriteBufferFromOwnString out;
     out << getErrorTokenDescription(last_token.type) << ": ";
-    writeCommonErrorMessage(out, begin, end, last_token, query_description);
-    writeQueryAroundTheError(out, begin, end, hilite, &last_token, 1);
+    writeCommonErrorMessage(out, query, last_token, query_description);
+    writeQueryAroundTheError(out, query, &last_token, 1);
     return out.str();
 }
 
 
+/// Describe a bracket as `'(' at position 42 (line 3, col 5)`.
+void writeBracketPosition(WriteBuffer & out, const char * begin, const char * end, const Token & bracket)
+{
+    out << "'" << std::string_view(bracket.begin, bracket.end - bracket.begin)
+        << "' at position " << (bracket.begin - begin + 1);
+
+    /// If query is multiline.
+    const char * nl = find_first_symbols<'\n'>(begin, end);
+    if (nl + 1 < end)
+    {
+        const auto [line, col] = getLineAndCol(begin, bracket.begin);
+        out << " (line " << line << ", col " << col << ")";
+    }
+}
+
+
 std::string getUnmatchedParenthesesErrorMessage(
-    const char * begin,
-    const char * end,
+    const QuotedQuery & query,
     const UnmatchedParentheses & unmatched_parens,
-    bool hilite,
+    Token last_token,
     const std::string & query_description)
 {
+    const char * begin = query.begin;
+    const char * end = query.end;
+
+    /** `checkUnmatchedParentheses` reports either a closing bracket that has nothing to close, or the whole
+      * stack of brackets that are never closed - and in the latter case the first element of that stack is
+      * the outermost bracket, which is a poor place to point at. In
+      *   SELECT a FROM (SELECT count(* FROM t) x
+      * the bracket of `count(` gets matched with the `)` that was meant to close the subquery, so the
+      * leftover bracket is the one of the subquery: bracket counting alone cannot tell which of the nested
+      * brackets the user forgot to close, and in a large query the outermost one is thousands of characters
+      * away from the mistake.
+      *
+      * The token where the parser stopped does not have that problem - it is right next to the mistake
+      * (`FROM` in the example above) - so report it as the error position, and list the leftover brackets
+      * with their own positions separately.
+      */
+
+    const bool closing_bracket_is_unmatched
+        = unmatched_parens.back().type == TokenType::ClosingRoundBracket
+        || unmatched_parens.back().type == TokenType::ClosingSquareBracket;
+
+    /** The bracket to fall back to when the parser position is of no use: the closing bracket that closes
+      * nothing, or the outermost bracket that is never closed.
+      *
+      * A closing bracket that closes nothing has the mirror image of the problem described above. It can be
+      * excessive, and then it is itself the mistake, but it can just as well be the *opening* bracket that
+      * is missing - `CREATE TABLE t a UInt32, b UInt32)` - and then the closing bracket is as far from the
+      * mistake as the whole column list is long. The parser stops right where the opening bracket belongs,
+      * so prefer its position whenever it is before the bracket.
+      */
+    const Token & fallback_bracket = closing_bracket_is_unmatched ? unmatched_parens.back() : unmatched_parens.front();
+
+    const bool point_at_parser_position = closing_bracket_is_unmatched
+        ? last_token.begin < fallback_bracket.begin
+        : last_token.begin > fallback_bracket.begin;
+
+    const Token error_token = point_at_parser_position ? last_token : fallback_bracket;
+
     WriteBufferFromOwnString out;
-    writeCommonErrorMessage(out, begin, end, unmatched_parens[0], query_description);
-    writeQueryAroundTheError(out, begin, end, hilite, unmatched_parens.data(), unmatched_parens.size());
+    writeCommonErrorMessage(out, query, error_token, query_description);
+
+    if (query.hilite)
+    {
+        /// Highlight both the brackets and the place where the parser stopped. The positions must be
+        /// passed in ascending order, and the parser can stop before some of the brackets.
+        UnmatchedParentheses positions_to_hilite(unmatched_parens);
+        if (point_at_parser_position)
+            positions_to_hilite.push_back(error_token);
+        std::sort(positions_to_hilite.begin(), positions_to_hilite.end(),
+            [](const Token & lhs, const Token & rhs) { return lhs.begin < rhs.begin; });
+
+        /// The parser can stop exactly at one of the unmatched brackets, as in
+        ///   CREATE TABLE t [a UInt32) ENGINE = Memory
+        /// where it stops at `[` while the brackets in question are `[` and `)`. The highlighting
+        /// requires strictly ascending positions, so the duplicate has to be removed.
+        positions_to_hilite.erase(
+            std::unique(positions_to_hilite.begin(), positions_to_hilite.end(),
+                [](const Token & lhs, const Token & rhs) { return lhs.begin == rhs.begin; }),
+            positions_to_hilite.end());
+
+        writeQueryAroundTheError(out, query, positions_to_hilite.data(), positions_to_hilite.size());
+    }
+    else
+    {
+        /// Without highlighting only a fragment of the query is printed, starting from the first passed
+        /// position. Show the text around the mistake rather than around the outermost bracket.
+        ///
+        /// When the parser stopped at the end of the query (or at the `;` that ends the statement), as in
+        ///   SELECT (1, 2
+        /// there is nothing after the error position to show, so the excerpt would be empty. In that case
+        /// start it at the innermost bracket that is never closed: it is the one nearest to the mistake,
+        /// and the excerpt then covers everything from that bracket to the end of the statement.
+        const bool nothing_after_error_position
+            = error_token.type == TokenType::EndOfStream || error_token.type == TokenType::Semicolon;
+
+        const Token & excerpt_begin = nothing_after_error_position && !closing_bracket_is_unmatched
+            ? unmatched_parens.back()
+            : error_token;
+
+        writeQueryAroundTheError(out, query, &excerpt_begin, 1);
+    }
 
     out << "Unmatched parentheses: ";
-    for (const Token & paren : unmatched_parens)
-        out << *paren.begin;
+
+    if (closing_bracket_is_unmatched && unmatched_parens.size() >= 2)
+    {
+        writeBracketPosition(out, begin, end, unmatched_parens.back());
+        out << " does not match ";
+        writeBracketPosition(out, begin, end, unmatched_parens[unmatched_parens.size() - 2]);
+        out << ".";
+    }
+    else if (closing_bracket_is_unmatched)
+    {
+        writeBracketPosition(out, begin, end, unmatched_parens.back());
+        out << " has no matching opening bracket.";
+    }
+    else
+    {
+        for (size_t i = 0; i < unmatched_parens.size(); ++i)
+        {
+            if (i != 0)
+                out << ", ";
+            writeBracketPosition(out, begin, end, unmatched_parens[i]);
+        }
+        out << (unmatched_parens.size() == 1 ? " is never closed." : " are never closed.");
+    }
 
     return out.str();
 }
@@ -264,8 +510,24 @@ ASTPtr tryParseQuery(
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks,
-    bool skip_insignificant)
+    bool skip_insignificant,
+    ParserDiagnostics * diagnostics)
 {
+    /// The caller owns `diagnostics` and may reuse it across queries, so start from a clean slate:
+    /// everything the parse fills in is an output, and only the knobs the caller set - highlighting
+    /// and the literal token map - are kept.
+    if (diagnostics)
+    {
+        diagnostics->expected.variants.clear();
+        diagnostics->expected.max_parsed_pos = nullptr;
+        diagnostics->expected.highlights.clear();
+        diagnostics->expected.failed_keyword_readings.reset();
+        diagnostics->expected.failed_subquery_readings.reset();
+        diagnostics->expected.failed_literal_readings.reset();
+        diagnostics->error_token = Token{};
+        diagnostics->backtracks = 0;
+    }
+
     const char * query_begin = _out_query_end;
     Tokens tokens(query_begin, all_queries_end, max_query_size, skip_insignificant);
     /// NOTE: consider use UInt32 for max_parser_depth setting.
@@ -274,13 +536,24 @@ ASTPtr tryParseQuery(
     if (token_iterator->isEnd()
         || token_iterator->type == TokenType::Semicolon)
     {
-        out_error_message = "Empty query";
         // Token iterator skips over comments, so we'll get this error for queries
         // like this:
         // "
         // -- just a comment
         // ;
         //"
+        out_error_message = "Empty query";
+
+        /// Name what was empty, the same way the syntax errors below do. The text is not always a query
+        /// the user has sent: it can be a fragment parsed on its own, such as the value of a setting
+        /// (`parallel_replicas_custom_key`, `additional_result_filter`) or a stored expression, and a
+        /// bare `Empty query` gives nothing to look for in that case.
+        if (!query_description.empty())
+            out_error_message += " (" + query_description + ")";
+
+        if (diagnostics)
+            diagnostics->error_token = *token_iterator;
+
         // Advance the position, so that we can use this parser for stream parsing
         // even in presence of such queries.
         _out_query_end = token_iterator->begin;
@@ -304,7 +577,10 @@ ASTPtr tryParseQuery(
         return std::max(iter->end, min_end);
     };
 
-    Expected expected;
+    /// The parse reports into the caller's `Expected` when one is supplied (it may have
+    /// highlighting enabled, and it carries the expected-token variants back to the caller).
+    Expected local_expected;
+    Expected & expected = diagnostics ? diagnostics->expected : local_expected;
 
     /** A shortcut - if Lexer found invalid tokens, fail early without full parsing.
       * But there are certain cases when invalid tokens are permitted:
@@ -314,24 +590,81 @@ ASTPtr tryParseQuery(
       *
       * This shortcut is needed to avoid complex backtracking in case of obviously erroneous queries.
       */
+    /// 3. A dialect parser's raw text may contain tokens the SQL lexer rejects (e.g. PromQL's `=~`)
+    /// to find the statement end. It also skips case 1's carve-out: raw text has no FORMAT clause.
     IParser::Pos lookahead(token_iterator);
-    if (!ParserKeyword(Keyword::INSERT_INTO).ignore(lookahead))
+    IParser::Pos set_lookahead(token_iterator);
+    const bool committed_to_set = parser.consumesRawText() && isCommittedToSetQuery(set_lookahead);
+    const bool consumes_raw_text = parser.consumesRawText() && !committed_to_set;
+
+    /// The query as an error message quotes it. The dialects whose parsers read the raw text
+    /// quote string literals with double quotes and backticks, which the lexer takes for names.
+    auto quoted_query = [&](const char * statement_end)
     {
+        /// A text that is one query is looked at as a whole: a quote that is not closed after a `;` tells that the `;`
+        /// is inside a string literal. A text of many queries is not: to look through the rest of it
+        /// for every query with an error is quadratic.
+        const char * text_end = allow_multi_statements ? statement_end : std::max(statement_end, all_queries_end);
+        return QuotedQuery{query_begin, statement_end, text_end, hilite, /*hide_quoted_identifiers=*/ consumes_raw_text};
+    };
+    /// The walk below also matches the brackets. If they match up to the first `;` or the end, and the parse does not
+    /// look past it, `checkUnmatchedParentheses` would find nothing in this statement, so it is skipped.
+    const char * brackets_match_until = nullptr;
+    if (consumes_raw_text || !ParserKeyword(Keyword::INSERT_INTO).ignore(lookahead))
+    {
+        /// A closing bracket that matches nothing stays on the stack, so the stack never gets empty again.
+        VectorWithMemoryTracking<TokenType> open_brackets;
         while (lookahead->type != TokenType::Semicolon && lookahead->type != TokenType::EndOfStream)
         {
-            if (lookahead->isError())
+            const TokenType type = lookahead->type;
+            if (type == TokenType::OpeningRoundBracket || type == TokenType::OpeningSquareBracket)
+            {
+                open_brackets.push_back(type);
+            }
+            else if (type == TokenType::ClosingRoundBracket || type == TokenType::ClosingSquareBracket)
+            {
+                const TokenType opening
+                    = type == TokenType::ClosingRoundBracket ? TokenType::OpeningRoundBracket : TokenType::OpeningSquareBracket;
+                if (!open_brackets.empty() && open_brackets.back() == opening)
+                    open_brackets.pop_back();
+                else
+                    open_brackets.push_back(type);
+            }
+
+            if (lookahead->isError() && (!consumes_raw_text || lookahead->type == TokenType::ErrorMaxQuerySizeExceeded))
             {
                 // Advance the position for further processing of possible test hint.
                 // Capture max() BEFORE current_statement_end, which walks fresh tokens
                 // and would otherwise inflate the max-visited position.
                 _out_query_end = token_iterator.max().end;
+                if (diagnostics)
+                    diagnostics->error_token = *lookahead;
+
+                /// A caller that asked for highlighting expects them for the prefix that is fine even
+                /// when the query as a whole is not - an editor keeps coloring while the user types -
+                /// and only a parse produces them, so the shortcut cannot skip it. The result of that
+                /// parse is thrown away: the lexical error below is the better message, and it is the
+                /// one this position has always reported. What the shortcut existed to avoid is paid
+                /// here instead, which is why only a caller that asked for highlighting pays it: the
+                /// parse of an obviously erroneous query can backtrack up to `max_parser_backtracks`
+                /// and, on reaching it, report by throwing rather than by returning.
+                if (diagnostics && diagnostics->expected.enable_highlighting)
+                {
+                    ASTPtr discarded;
+                    IParser::Pos highlighting_iterator(token_iterator);
+                    parser.parse(highlighting_iterator, discarded, expected);
+                }
+
                 out_error_message = getLexicalErrorMessage(
-                    query_begin, current_statement_end(lookahead->end), *lookahead, hilite, query_description);
+                    quoted_query(current_statement_end(lookahead->end)), *lookahead, query_description);
                 return nullptr;
             }
 
             ++lookahead;
         }
+
+        if (open_brackets.empty())
+            brackets_match_until = lookahead->begin;
 
         /// We should not spoil the info about maximum parsed position in the original iterator.
         tokens.reset();
@@ -339,6 +672,8 @@ ASTPtr tryParseQuery(
 
     ASTPtr res;
     const bool parse_res = parser.parse(token_iterator, res, expected);
+    if (diagnostics)
+        diagnostics->backtracks = token_iterator.backtracks;
     const auto last_token = token_iterator.max();
     _out_query_end = last_token.end;
 
@@ -353,19 +688,29 @@ ASTPtr tryParseQuery(
         return res;
 
     // More granular checks for queries other than INSERT w/inline data.
-    /// Lexical error
-    if (last_token.isError())
+    /// Lexical error, unless the parser read the raw text itself and only used the tokens
+    /// to delimit the statement (see IParser::consumesRawText). An input committed to SET
+    /// is ordinary SQL even under a raw-text dialect, so it keeps the lexical error.
+    /// Exceeding `max_query_size` is an error for any parser.
+    if (last_token.isError() && (!consumes_raw_text || last_token.type == TokenType::ErrorMaxQuerySizeExceeded))
     {
+        if (diagnostics)
+            diagnostics->error_token = last_token;
         out_error_message = getLexicalErrorMessage(
-            query_begin, current_statement_end(last_token.end), last_token, hilite, query_description);
+            quoted_query(current_statement_end(last_token.end)), last_token, query_description);
         return nullptr;
     }
 
-    /// Unmatched parentheses
-    UnmatchedParentheses unmatched_parens = checkUnmatchedParentheses(TokenIterator(tokens));
+    /// Unmatched parentheses. Skipped for raw-text parsers: `TokenIterator::isValid()` stops at
+    /// the first error token, so a lexer-rejected token before a later `)` reads as unmatched.
+    /// Only the parens inside the current statement are reported, so the walk stops after it once every
+    /// bracket is closed: walking the rest of a multi-statement input for each statement is quadratic.
+    UnmatchedParentheses unmatched_parens;
+    if (!consumes_raw_text && !(brackets_match_until && last_token.begin <= brackets_match_until))
+        unmatched_parens = checkUnmatchedParentheses(TokenIterator(tokens), last_token.end);
     if (!unmatched_parens.empty())
     {
-        /// `checkUnmatchedParentheses` walks the entire remaining input, so it can
+        /// `checkUnmatchedParentheses` can walk past the current statement, so it can
         /// report parens that live in later statements. Restrict to parens inside
         /// the current statement; otherwise the highlight loop in
         /// `writeQueryWithHighlightedErrorPositions` asserts on positions past `end`.
@@ -384,8 +729,10 @@ ASTPtr tryParseQuery(
 
         if (!scoped_parens.empty())
         {
+            if (diagnostics)
+                diagnostics->error_token = scoped_parens[0];
             out_error_message = getUnmatchedParenthesesErrorMessage(
-                query_begin, statement_end, scoped_parens, hilite, query_description);
+                quoted_query(statement_end), scoped_parens, last_token, query_description);
             return nullptr;
         }
     }
@@ -398,8 +745,10 @@ ASTPtr tryParseQuery(
     if (!parse_res)
     {
         /// Generic parse error.
-        out_error_message = getSyntaxErrorMessage(query_begin, this_query_end_pos->end,
-            last_token, expected, hilite, query_description);
+        if (diagnostics)
+            diagnostics->error_token = last_token;
+        out_error_message = getSyntaxErrorMessage(quoted_query(this_query_end_pos->end),
+            last_token, expected, query_description);
         return nullptr;
     }
 
@@ -407,9 +756,11 @@ ASTPtr tryParseQuery(
     if (!token_iterator->isEnd()
         && token_iterator->type != TokenType::Semicolon)
     {
+        if (diagnostics)
+            diagnostics->error_token = last_token;
         expected.add(last_token.begin, "end of query");
-        out_error_message = getSyntaxErrorMessage(query_begin, this_query_end_pos->end,
-            last_token, expected, hilite, query_description);
+        out_error_message = getSyntaxErrorMessage(quoted_query(this_query_end_pos->end),
+            last_token, expected, query_description);
         return nullptr;
     }
 
@@ -424,8 +775,10 @@ ASTPtr tryParseQuery(
     if (!allow_multi_statements
         && !token_iterator->isEnd())
     {
-        out_error_message = getSyntaxErrorMessage(query_begin, all_queries_end,
-            last_token, {}, hilite,
+        if (diagnostics)
+            diagnostics->error_token = last_token;
+        out_error_message = getSyntaxErrorMessage(quoted_query(all_queries_end),
+            last_token, {},
             (query_description.empty() ? std::string() : std::string(". "))
                 + "Multi-statements are not allowed");
         return nullptr;
@@ -493,9 +846,15 @@ ASTPtr parseQuery(
 }
 
 
+ASTPtr parseQueryFromText(IParser & parser, std::string_view query)
+{
+    return parseQuery(parser, query.data(), query.data() + query.size(), "", 0, 0, 0);
+}
+
+
 std::pair<const char *, bool> splitMultipartQuery(
     const std::string & queries,
-    std::vector<std::string> & queries_list,
+    Strings & queries_list,
     size_t max_query_size,
     size_t max_parser_depth,
     size_t max_parser_backtracks,
