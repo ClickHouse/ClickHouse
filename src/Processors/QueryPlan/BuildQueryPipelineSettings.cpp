@@ -45,6 +45,8 @@ BuildQueryPipelineSettings::BuildQueryPipelineSettings(ContextPtr from)
     block_marshalling_callback = from->getBlockMarshallingCallback();
     if (from->hasQueryCoordinationCallback())
         query_coordination_callback = from->getQueryCoordinationCallback();
+
+    query_condition_cache_sink = from->getQueryConditionCacheSink();
 }
 
 bool BuildQueryPipelineSettings::isSchedulerSpillingEnabled() const
