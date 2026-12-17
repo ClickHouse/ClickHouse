@@ -11848,6 +11848,10 @@ Enable experimental functions for natural language processing.
     DECLARE(Bool, allow_experimental_hash_functions, false, R"(
 Has no effect. No hash function currently requires this setting. It is kept so that queries and settings profiles that set it continue to work.
 )", EXPERIMENTAL | FEATURE_GATE) \
+    DECLARE(Bool, enable_keyed_recursive_cte, false, R"(
+Enables the experimental `USING KEY` modifier of a recursive common table expression (`WITH RECURSIVE name USING KEY (columns) AS (...)`), which switches the recursion to keyed (semi-naive) evaluation.
+)", EXPERIMENTAL | FEATURE_GATE, \
+        {"27.1", false, false, "New setting gating the experimental `USING KEY` modifier of a recursive CTE."}) \
     DECLARE(Bool, enable_ipcrypt, false, R"(
 Enable experimental IP address encryption functions (`ipcryptEncrypt`, `ipcryptDecrypt`, `ipcryptPrefixEncrypt`, `ipcryptPrefixDecrypt`).
 )", EXPERIMENTAL | FEATURE_GATE, \
@@ -11857,8 +11861,9 @@ Enable the experimental XGBoost integration: the `XGBOOST` dictionary layout and
 )", EXPERIMENTAL | FEATURE_GATE, \
         {"26.10", false, false, "New setting to gate the experimental XGBoost integration (the `XGBOOST` dictionary layout and the `predictXGBoost` function)."}) \
     DECLARE(Bool, enable_elasticsearch, false, R"(
-Enable the experimental Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
-)", EXPERIMENTAL | FEATURE_GATE, \
+Enable the Elasticsearch integration: the `Elasticsearch` table engine and the `elasticsearch` table function.
+)", BETA | FEATURE_GATE, \
+        {"27.1", false, false, "The Elasticsearch integration was moved to Beta."}, \
         {"26.11", false, false, "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}, \
         {"26.10", false, false, "New setting to gate the experimental Elasticsearch integration (the `Elasticsearch` table engine and the `elasticsearch` table function)."}) \
     DECLARE_WITH_ALIAS(Bool, enable_time_series_table, false, R"(

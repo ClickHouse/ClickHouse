@@ -1207,6 +1207,74 @@ TEST(TimeSeriesRateToGridStreaming, PollDuringLongMergeCopiesAndBucketSplits)
     check_split(disjoint);
 }
 
+TEST(TimeSeriesRateToGridStreaming, CancelWhileMergingChunkLists)
+{
+    MainThreadStatus::getInstance();
+    using Samples = AggregateFunctionTimeseriesSamples<UInt32, Float64, CurrentThread::checkIfNotCancelled>;
+    /// Sixteen ordered chunks avoid a merge on growth. A final run of even
+    /// timestamps spans all sixteen, forcing a second batch and a list merge.
+    std::vector<RawSample<UInt32, Float64>> input;
+    for (UInt32 run = 0; run <= 16; ++run)
+    {
+        for (UInt32 i = 0; i < 4096; ++i)
+        {
+            const UInt32 timestamp = run < 16 ? 2 * (run * 4096 + i) + 1 : 32 * i + 2;
+            input.push_back({timestamp, static_cast<Float64>(timestamp)});
+        }
+    }
+    auto [ts, values] = makeFlatColumns(input);
+    auto fill = [&](Samples & samples)
+    {
+        const auto & timestamps = typeid_cast<const ColumnUInt32 &>(*ts).getData();
+        const auto & data = typeid_cast<const ColumnFloat64 &>(*values).getData();
+        samples.addMany(timestamps.data(), data.data(), input.size());
+    };
+
+    Samples interrupted;
+    fill(interrupted);
+    /// The entry check and the first batch (four passes of 65536 samples)
+    /// account for 65 polls. Even polling at both list boundaries is not enough:
+    /// the first copied prefix alone spans 65280 samples.
+    expectCancellation(74, [&] { interrupted.getSortedChunks(); });
+
+    Samples complete;
+    fill(complete);
+    const auto chunks = complete.getSortedChunks();
+    ASSERT_GT(chunks.size(), 1u);
+    UInt32 expected = 1;
+    for (const auto & chunk : chunks)
+    {
+        for (const auto & [timestamp, value] : *chunk)
+        {
+            ASSERT_EQ(timestamp, expected);
+            ASSERT_EQ(value, expected);
+            expected += (expected - 1) % 32 <= 1 ? 1 : 2;
+        }
+    }
+    EXPECT_EQ(expected, 2u * 65536 + 1);
+
+    auto fn = makeExtrapolatedFunction(
+        "timeSeriesRateToGrid", make_intrusive<DataTypeDateTime>(), make_intrusive<DataTypeFloat64>(),
+        Array{UInt64{131072}, UInt64{131072}, UInt64{131072}, UInt64{131072}});
+    const auto * streaming = dynamic_cast<const ITimeSeriesRateToGridStreaming *>(fn.get());
+    ASSERT_NE(streaming, nullptr);
+    auto state = streaming->createStreamingState({input.size(), 1});
+    auto add = [&] { streaming->addRawSamples(*state, *ts, *values, 0, input.size(), true); };
+    auto finish = [&] { streaming->finishExternalBucket(*state); };
+    auto out = fn->getResultType()->createColumn();
+    auto emit = [&] { streaming->insertStreamingResultInto(*state, *out); };
+    add();
+    expectCancellation(74, finish);
+    expectLogicalError(finish);
+    expectLogicalError(emit);
+    streaming->resetStreamingState(*state);
+    add();
+    finish();
+    emit();
+    const auto reference = evaluateMaterialized<UInt32, Float64>(fn, {input}, true);
+    expectGridBitIdentical(extractGridRow(*out), extractGridRow(*reference));
+}
+
 TEST(TimeSeriesRateToGridStreaming, CancelStreamingEmissionAndRetry)
 {
     MainThreadStatus::getInstance();
