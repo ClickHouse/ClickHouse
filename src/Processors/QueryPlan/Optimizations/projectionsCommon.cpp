@@ -10,6 +10,7 @@
 #include <Processors/QueryPlan/FilterStep.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/Optimizations/Optimizations.h>
+#include <Processors/QueryPlan/Optimizations/actionsDAGUtils.h>
 #include <Processors/QueryPlan/Optimizations/optimizePrewhere.h>
 #include <Processors/QueryPlan/Optimizations/projectionsCommon.h>
 #include <Storages/MergeTree/WhatIf/HypotheticalProjection.h>
@@ -19,6 +20,7 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <DataTypes/FieldToDataType.h>
+#include <Functions/FunctionFactory.h>
 #include <Functions/IFunctionAdaptors.h>
 #include <Functions/FunctionsLogical.h>
 #include <Interpreters/ClusterProxy/executeQuery.h>
@@ -173,6 +175,23 @@ bool isConstantOfLiteral(const ActionsDAG::Node & node, const Field & literal)
         return false;
 
     return accurateEquals(value, literal);
+}
+
+bool hasTypesOfContext(const ActionsDAG::Node & node, const ContextPtr & context)
+{
+    if (node.type == ActionsDAG::ActionType::ALIAS)
+        return hasTypesOfContext(*node.children.front(), context);
+    if (node.type != ActionsDAG::ActionType::FUNCTION)
+        return true;
+    if (!node.function_base)
+        return false;
+
+    for (const auto * child : node.children)
+        if (!hasTypesOfContext(*child, context))
+            return false;
+
+    auto resolver = FunctionFactory::instance().tryGet(node.function_base->getName(), context);
+    return resolver && resolver->build(getFunctionArgumentColumns(node))->getResultType()->equals(*node.result_type);
 }
 
 void QueryDAG::appendExpression(const ActionsDAG & expression)

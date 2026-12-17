@@ -66,6 +66,10 @@ INSERT INTO cast_keep_nullable_where SETTINGS cast_keep_nullable = 1 VALUES (NUL
 SELECT count() FROM cast_keep_nullable_where WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 0, force_optimize_projection = 1, cast_keep_nullable = 0;
 SELECT count() FROM cast_keep_nullable_where WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 0, force_optimize_projection = 0, cast_keep_nullable = 1;
 SELECT count() FROM cast_keep_nullable_where WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 0, force_optimize_projection = 1, cast_keep_nullable = 1; -- { serverError PROJECTION_NOT_USED }
+-- a filter of an enclosing query with another `cast_keep_nullable` than the subquery that reads the table
+SELECT count() FROM (SELECT * FROM cast_keep_nullable_where SETTINGS cast_keep_nullable = 0) WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 0, force_optimize_projection = 0, cast_keep_nullable = 1;
+SELECT count() FROM (SELECT * FROM cast_keep_nullable_where SETTINGS cast_keep_nullable = 0) WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 0, force_optimize_projection = 1, cast_keep_nullable = 1; -- { serverError PROJECTION_NOT_USED }
+SELECT count() FROM (SELECT * FROM cast_keep_nullable_where WHERE toUInt64(d) = 0 SETTINGS cast_keep_nullable = 0) WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, optimize_use_implicit_projections = 0, force_optimize_projection = 0, cast_keep_nullable = 1;
 DROP TABLE cast_keep_nullable_where;
 
 DROP TABLE IF EXISTS cast_keep_nullable_where_normal;
@@ -73,4 +77,12 @@ CREATE TABLE cast_keep_nullable_where_normal (k UInt64, d Dynamic, PROJECTION p 
 INSERT INTO cast_keep_nullable_where_normal SETTINGS cast_keep_nullable = 1 VALUES (1, NULL), (2, 0), (3, 1);
 SELECT count() FROM cast_keep_nullable_where_normal WHERE isNull(toUInt64(d)) SETTINGS optimize_use_projections = 1, force_optimize_projection = 0, cast_keep_nullable = 1;
 SELECT count() FROM cast_keep_nullable_where_normal WHERE isNull(toUInt64(d)) SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, cast_keep_nullable = 1; -- { serverError PROJECTION_NOT_USED }
+SELECT count() FROM (SELECT * FROM cast_keep_nullable_where_normal SETTINGS cast_keep_nullable = 0) WHERE isNull(toUInt64(d)) SETTINGS optimize_use_projections = 1, force_optimize_projection = 0, cast_keep_nullable = 1;
 DROP TABLE cast_keep_nullable_where_normal;
+
+DROP TABLE IF EXISTS cast_keep_nullable_where_normal_used;
+CREATE TABLE cast_keep_nullable_where_normal_used (k UInt64, d Dynamic, PROJECTION p (SELECT k, d WHERE toUInt64(d) = 0 ORDER BY k)) ENGINE = MergeTree ORDER BY tuple() SETTINGS index_granularity = 1, index_granularity_bytes = 10485760;
+INSERT INTO cast_keep_nullable_where_normal_used VALUES (1, NULL), (2, 0), (3, 1);
+SELECT count() FROM cast_keep_nullable_where_normal_used WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, cast_keep_nullable = 0;
+SELECT count() FROM (SELECT * FROM cast_keep_nullable_where_normal_used SETTINGS cast_keep_nullable = 0) WHERE toUInt64(d) = 0 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, cast_keep_nullable = 0;
+DROP TABLE cast_keep_nullable_where_normal_used;

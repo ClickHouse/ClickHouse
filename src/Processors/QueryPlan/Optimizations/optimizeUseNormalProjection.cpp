@@ -229,7 +229,8 @@ static bool doesQueryFilterImplyProjectionWhere(
 {
     if (!projection_where)
         return true; /// No projection filter = always applicable
-    /// the rows of a projection are filtered with the server's `cast_keep_nullable`
+    /// the rows of a projection are filtered with the server's `cast_keep_nullable`, and a filter of an enclosing
+    /// query, which can have another value, must have the types that it gives
     if (context->getSettingsRef()[Setting::cast_keep_nullable] != context->getGlobalContext()->getSettingsRef()[Setting::cast_keep_nullable])
         return false;
 
@@ -282,7 +283,7 @@ static bool doesQueryFilterImplyProjectionWhere(
         bool found = std::any_of(
             query_atoms.begin(),
             query_atoms.end(),
-            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj); });
+            [&](const auto * atom) { return matchDAGNodeToAST(atom, proj_conj) && hasTypesOfContext(*atom, context); });
 
         if (!found)
             return false;
