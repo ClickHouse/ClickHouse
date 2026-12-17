@@ -13,6 +13,11 @@ Code: 36. Unknown top level operator '$where' in a filter
 [1,2]	[2]	[2,3]	[]	[2,3]
 [1,2]	[2]	[2,3]	[]	[3]
 -- $substr
-cdef	вгде	cd	cdef	бвгде
-cdef	вгде	cd	cd	бв
-cdef	вгде	cd		
+cdef	cd	cdef
+cdef	cd	cd
+cdef	cd	
+-- $substrCP
+вгд	бв
+вгд	
+Code: 36. The count of '$substrCP' must not be negative
+The count of '$substrCP' must not be negative

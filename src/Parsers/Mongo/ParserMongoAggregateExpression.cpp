@@ -1386,7 +1386,21 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         auto offset = makeASTFunction("plus", arguments[1], makeLiteral(Field(UInt64(1))));
         /// Mongo returns an empty string for a `null` or a missing value.
         auto input = makeASTFunction("ifNull", arguments[0], makeLiteral(Field(String())));
-        const char * function = name == "$substrCP" ? "substringUTF8" : "substring";
+        if (name == "$substrCP")
+        {
+            /// The count of code points of `$substrCP` must not be negative, unlike the length of `$substr`.
+            if (const auto * count = arguments[2]->as<ASTLiteral>())
+            {
+                if (isNegativeNumber(count->value))
+                    throw Exception(ErrorCodes::BAD_ARGUMENTS, "The count of '$substrCP' must not be negative");
+                return makeASTFunction("substringUTF8", std::move(input), offset, arguments[2]);
+            }
+            /// `throwIf` answers `0` for a count that is not negative and, as an argument of `plus`, is always evaluated.
+            auto is_negative = makeASTFunction("less", arguments[2]->clone(), makeLiteral(Field(UInt64(0))));
+            auto check = makeASTFunction("throwIf", std::move(is_negative), makeLiteral(Field(String("The count of '$substrCP' must not be negative"))));
+            auto count = makeASTFunction("plus", makeASTFunction("toInt64", arguments[2]->clone()), std::move(check));
+            return makeASTFunction("substringUTF8", std::move(input), offset, std::move(count));
+        }
         /** A negative length reads to the end of the string in Mongo, while `substring` takes it for
           * the number of characters to leave out at the end. Without a length, `substring` reads to
           * the end; a length computed per document is replaced by one that reaches past the end,
@@ -1395,8 +1409,8 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
         if (const auto * length = arguments[2]->as<ASTLiteral>())
         {
             if (isNegativeNumber(length->value))
-                return makeASTFunction(function, std::move(input), offset);
-            return makeASTFunction(function, std::move(input), offset, arguments[2]);
+                return makeASTFunction("substring", std::move(input), offset);
+            return makeASTFunction("substring", std::move(input), offset, arguments[2]);
         }
         auto is_negative = makeASTFunction("less", arguments[2], makeLiteral(Field(UInt64(0))));
         auto length = makeASTFunction(
@@ -1404,7 +1418,7 @@ ASTPtr parseOperator(std::string_view name, const rapidjson::Value & argument)
             std::move(is_negative),
             makeASTFunction("toInt64", makeASTFunction("length", input->clone())),
             makeASTFunction("toInt64", arguments[2]->clone()));
-        return makeASTFunction(function, std::move(input), offset, std::move(length));
+        return makeASTFunction("substring", std::move(input), offset, std::move(length));
     }
 
     if (name == "$cond")

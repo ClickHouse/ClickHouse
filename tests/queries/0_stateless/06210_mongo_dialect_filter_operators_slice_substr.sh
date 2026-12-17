@@ -4,6 +4,7 @@
 #   rather than taken for a condition that every row satisfies.
 # - `$slice` with a negative position before the beginning of the array starts at the beginning.
 # - `$substr` with a negative length reads to the end of the string.
+# - `$substrCP` refuses a negative count, both a literal and a computed one.
 #
 # The refused queries run on their own rather than in a `.sql` file with `-- { clientError ... }`
 # hints: a comment is part of the query text in the Mongo dialect.
@@ -44,6 +45,13 @@ echo '-- $slice'
 mongo 'db.filter_operators.aggregate([{"$sort" : {"a" : 1}}, {"$project" : {"_id" : 0, "before" : {"$slice" : [[1, 2, 3], -15, 2]}, "end" : {"$slice" : [[1, 2, 3], -2, 1]}, "past" : {"$slice" : [[1, 2, 3], 1, 5]}, "after" : {"$slice" : [[1, 2, 3], 5, 2]}, "field" : {"$slice" : [[1, 2, 3], "$n", 2]}}}]);'
 
 echo '-- $substr'
-mongo 'db.filter_operators.aggregate([{"$sort" : {"a" : 1}}, {"$project" : {"_id" : 0, "bytes" : {"$substr" : ["abcdef", 2, -1]}, "code_points" : {"$substrCP" : ["абвгде", 2, -1]}, "count" : {"$substrBytes" : ["abcdef", 2, 2]}, "field" : {"$substr" : ["abcdef", 2, "$l"]}, "field_code_points" : {"$substrCP" : ["абвгде", 1, "$l"]}}}]);'
+mongo 'db.filter_operators.aggregate([{"$sort" : {"a" : 1}}, {"$project" : {"_id" : 0, "bytes" : {"$substr" : ["abcdef", 2, -1]}, "count" : {"$substrBytes" : ["abcdef", 2, 2]}, "field" : {"$substr" : ["abcdef", 2, "$l"]}}}]);'
+
+echo '-- $substrCP'
+mongo 'db.filter_operators.aggregate([{"$match" : {"a" : {"$gt" : 1}}}, {"$sort" : {"a" : 1}}, {"$project" : {"_id" : 0, "code_points" : {"$substrCP" : ["абвгде", 2, 3]}, "field_code_points" : {"$substrCP" : ["абвгде", 1, "$l"]}}}]);'
+run 'db.filter_operators.aggregate([{"$project" : {"_id" : 0, "v" : {"$substrCP" : ["абвгде", 2, -1]}}}]);'
+# A computed count is checked by the server, so the error is not on the first line `run` keeps.
+mongo 'db.filter_operators.aggregate([{"$project" : {"_id" : 0, "v" : {"$substrCP" : ["абвгде", 1, "$l"]}}}]);' 2>&1 \
+    | grep -o -m1 "The count of '\$substrCP' must not be negative"
 
 ${CLICKHOUSE_CLIENT} --query "DROP TABLE filter_operators"
