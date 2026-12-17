@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest, no-parallel
+# Tags: no-fasttest, no-parallel, no-replicated-database
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
 # - no-parallel: the fail point is global, and the `remove_orphan_files` of another test could hit it.
+# - no-replicated-database: `ALTER TABLE ... EXECUTE` runs as replicated DDL there and returns no result rows
 
 # A deletion of `remove_orphan_files` whose request was not confirmed may still reach the storage later. Until its
 # marker expires, `add_files` must stay excluded: it would register a file that the late deletion then removes.
@@ -24,8 +25,12 @@ $CH --query "INSERT INTO FUNCTION file('${TABLE}/import/f.parquet') SELECT toInt
 touch -d '2020-01-01 00:00:00' "${TABLE_PATH}import/f.parquet"
 
 $CH --query "SYSTEM ENABLE FAILPOINT iceberg_remove_orphan_files_lose_delete_request"
+# The cutoff is taken from the clock of the server, which sees the file times shifted with its clock in the
+# `clock offset` jobs: a fixed date could be earlier than the file. A day back, so that it is not in the future in
+# any time zone that the cutoff is parsed in.
+OLDER_THAN=$($CH --query "SELECT toString(now() - INTERVAL 1 DAY)")
 # Prints only non-zero metrics: the one deletion failed.
-$CH --query "ALTER TABLE ${TABLE} EXECUTE remove_orphan_files(older_than = '2023-01-01 00:00:00')" | grep -v $'\t0$'
+$CH --query "ALTER TABLE ${TABLE} EXECUTE remove_orphan_files(older_than = '${OLDER_THAN}')" | grep -v $'\t0$'
 
 echo "cleanup markers kept: $(find "${TABLE_PATH}_orphan_cleanup_leases" -name 'cleanup.*' | wc -l | tr -d ' ')"
 echo "data files: $(find "${TABLE_PATH}" -name '*.parquet' | wc -l | tr -d ' ')"

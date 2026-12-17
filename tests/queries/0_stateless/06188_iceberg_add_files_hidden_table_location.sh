@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
+# - no-replicated-database: `ALTER TABLE ... EXECUTE` runs as replicated DDL there and returns no result rows
 
 # The expansion of a directory skips hidden files and directories below it, but a hidden component above it, here in
 # the table location, must not hide every file of the directory.

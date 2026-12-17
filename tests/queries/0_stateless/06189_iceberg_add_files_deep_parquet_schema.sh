@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
+# - no-replicated-database: `ALTER TABLE ... EXECUTE` runs as replicated DDL there and returns no result rows
 
 # The parquet schema of a file to register is untrusted: its depth is bounded by `max_parser_depth`, like in the parquet
 # reader, rather than recursed over without a limit.

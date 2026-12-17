@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
+# - no-replicated-database: `ALTER TABLE ... EXECUTE` runs as replicated DDL there and returns no result rows
 
 # A file that lacks an optional top-level struct is rejected unless `allow_missing_columns = 1`, also when every
 # descendant of the struct is a list or a map, so that the struct has no primitive leaf to be found by its column path.

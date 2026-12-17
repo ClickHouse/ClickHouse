@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Tags: no-fasttest
+# Tags: no-fasttest, no-replicated-database
 # - no-fasttest: requires `IcebergLocal` (USE_AVRO build option)
+# - no-replicated-database: `ALTER TABLE ... EXECUTE` runs as replicated DDL there and returns no result rows
 
 # The parquet reader names a nested column by its dotted path, so a file with a top-level column `s.a` and a struct `s`
 # with a field `a` has two columns `s.a`. Such a file is ambiguous and must not be registered: every read of the column
