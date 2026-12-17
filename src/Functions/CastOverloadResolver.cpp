@@ -252,8 +252,13 @@ public:
             return std::make_unique<CastOverloadResolverImpl>(context_, cast_type, internal, diagnostic, false /*keep_nullable*/, DataTypeValidationSettings{});
 
         const auto & settings_ref = context_->getSettingsRef();
+        DataTypeValidationSettings validation_settings(settings_ref);
+        /// A `CAST` of a stored definition (a key, an index, a TTL) keeps the version it spells,
+        /// and a DDL worker replays what its initiator accepted.
+        if (!context_->shouldCheckAggregateFunctionsAgainstSettings() || context_->isDDLOrOnClusterInternal())
+            validation_settings.allow_suspicious_aggregate_function_version_0 = true;
         return std::make_unique<CastOverloadResolverImpl>(
-            context_, cast_type, internal, diagnostic, settings_ref[Setting::cast_keep_nullable], DataTypeValidationSettings(settings_ref));
+            context_, cast_type, internal, diagnostic, settings_ref[Setting::cast_keep_nullable], validation_settings);
     }
 
     static FunctionBasePtr createInternalCast(

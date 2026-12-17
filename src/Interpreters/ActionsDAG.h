@@ -11,6 +11,7 @@
 #include <Core/ColumnsWithTypeAndName.h>
 #include <Core/NamesAndTypes.h>
 #include <Core/Names.h>
+#include <Core/SerializationVersions.h>
 #include <Common/ListWithMemoryTracking.h>
 #include <Common/SipHash.h>
 #include <DataTypes/DataTypePtr_fwd.h>
@@ -215,17 +216,31 @@ public:
     [[nodiscard]] std::vector<const Node *> getIdToNode() const;
     [[nodiscard]] UnorderedMapWithMemoryTracking<const Node *, size_t> getNodeToIdMap() const;
 
-    void serialize(WriteBuffer & out, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
+    /// The version 0 means unversioned: the version is not written. Other versions are written at the start of the stream.
+    void serialize(
+        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header = nullptr) const;
+    /// The version 0 means unversioned: the version is not read. Else the version in the stream is from 1 to `version`.
     /// max_type_complexity guards binary type decoding (0 == unlimited). Callers pass the effective
     /// input_format_binary_max_type_complexity for client-reachable QueryPlan packets, or leave it at the
     /// default 0 for trusted internal metadata (e.g. data-lake schema transforms).
-    /// `nesting_depth` is the depth of lambda captures, it is used internally to limit the recursion.
     static ActionsDAG deserialize(
         ReadBuffer & in,
+        ActionsDAGSerializationVersion version,
         DeserializedSetsRegistry & registry,
         const ContextPtr & context,
-        size_t max_type_complexity = 0,
-        size_t nesting_depth = 0);
+        size_t max_type_complexity = 0);
+
+    /// The nodes of a DAG without the version: for a DAG inside another DAG (a lambda), which has the version of the
+    /// outer DAG. `nesting_depth` is the depth of lambda captures, it is used to limit the recursion.
+    void serializeNodes(
+        WriteBuffer & out, ActionsDAGSerializationVersion version, SerializedSetsRegistry & registry, const Block * input_header) const;
+    static ActionsDAG deserializeNodes(
+        ReadBuffer & in,
+        ActionsDAGSerializationVersion version,
+        DeserializedSetsRegistry & registry,
+        const ContextPtr & context,
+        size_t max_type_complexity,
+        size_t nesting_depth);
 
     static Node createAlias(const Node & child, std::string alias);
 
