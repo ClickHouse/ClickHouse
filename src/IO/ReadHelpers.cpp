@@ -24,11 +24,6 @@
     #include <emmintrin.h>
 #endif
 
-#if defined(__aarch64__) && defined(__ARM_NEON)
-#    include <arm_neon.h>
-#      pragma clang diagnostic ignored "-Wreserved-identifier"
-#endif
-
 namespace DB
 {
 
@@ -1180,14 +1175,14 @@ void readCSVStringInto(Vector & s, ReadBuffer & buf, const FormatSettings::CSV &
                         return;
                     }
                 }
-#elif defined(__aarch64__) && defined(__ARM_NEON)
-                auto rc = vdupq_n_u8('\r');
-                auto nc = vdupq_n_u8('\n');
-                auto dc = vdupq_n_u8(delimiter);
+#elif CH_SIMD_ARM
+                const UInt8x16 rc = UInt8x16{} + static_cast<uint8_t>('\r');
+                const UInt8x16 nc = UInt8x16{} + static_cast<uint8_t>('\n');
+                const UInt8x16 dc = UInt8x16{} + static_cast<uint8_t>(delimiter);
                 for (; next_pos + 15 < buf.buffer().end(); next_pos += 16)
                 {
-                    uint8x16_t bytes = vld1q_u8(reinterpret_cast<const uint8_t *>(next_pos));
-                    auto eq = vorrq_u8(vorrq_u8(vceqq_u8(bytes, rc), vceqq_u8(bytes, nc)), vceqq_u8(bytes, dc));
+                    UInt8x16 bytes = simdLoad16(next_pos);
+                    UInt8x16 eq = simdEqual(bytes, rc) | simdEqual(bytes, nc) | simdEqual(bytes, dc);
                     uint64_t bit_mask = getNibbleMask(eq);
                     if (bit_mask)
                     {
@@ -1824,7 +1819,9 @@ ReturnType readDateTimeTextFallback(
         }
         datetime *= negative_multiplier;
 
-        if (too_short && negative_multiplier != -1)
+        /// A fractional part makes a short number a DT64 timestamp, see above.
+        const bool has_fractional_part = dt64_mode && !buf.eof() && *buf.position() == '.';
+        if (too_short && negative_multiplier != -1 && !has_fractional_part)
         {
             if constexpr (throw_exception)
                 throw Exception(ErrorCodes::CANNOT_PARSE_DATETIME, "Cannot parse DateTime");
