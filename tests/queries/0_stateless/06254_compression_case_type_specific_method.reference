@@ -15,6 +15,7 @@ i	0	29	30
 s	\N	\N	30
 1
 CODEC(LZ4)
+CODEC(LZ4)
 -- T64 case that first matches on a merge, only columns of a type T64 applies to
 all_1_1_0	LZ4
 all_2_2_0	LZ4
@@ -26,6 +27,7 @@ i	i	['T64']
 all_1_3_1	FirstApplicable(T64, LZ4)
 i	0	29	30
 1
+CODEC(LZ4)
 CODEC(LZ4)
 -- FPC case
 test
