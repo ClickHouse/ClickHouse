@@ -113,6 +113,13 @@ void WriteBufferFromHTTPServerResponse::finishSendHeaders()
     writeHeaderSummary();
     writeExceptionCode();
 
+    /// Without a length or chunks, only closing the connection ends a body (RFC 9112, 6.3).
+    const auto status = response.getStatus();
+    const bool has_body = !is_http_method_head && status >= 200 && status != Poco::Net::HTTPResponse::HTTP_NO_CONTENT
+        && status != Poco::Net::HTTPResponse::HTTP_NOT_MODIFIED;
+    if (has_body && !response.getChunkedTransferEncoding() && !response.hasContentLength())
+        response.setKeepAlive(false);
+
     WriteBufferFromOwnString header;
     response.writeHeaders(header);
     socketSendStr(header.str());

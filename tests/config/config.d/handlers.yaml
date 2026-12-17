@@ -36,4 +36,13 @@ http_handlers:
             response_content: 'hi'
             http_response_headers:
                 Content-Length: '0'
+    rule_configured_content_length_100:
+        url: '/upyachka_content_length_100'
+        methods: 'GET,HEAD'
+        handler:
+            type: static
+            status: 200
+            response_content: 'hi'
+            http_response_headers:
+                Content-Length: '100'
     defaults:

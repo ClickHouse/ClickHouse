@@ -94,10 +94,6 @@ void HTTPServerResponse::writeHeaders(WriteBuffer & out)
 {
     allowKeepAliveIFFRequestIsFullyRead();
 
-    /// A chunked body carries its own length, so a message must not also send `Content-Length` (RFC 9112, 6.2).
-    if (getChunkedTransferEncoding())
-        erase(Poco::Net::HTTPMessage::CONTENT_LENGTH);
-
     std::string headers;
     Poco::Net::MessageHeader::write(headers);
     writeString(headers, out);
