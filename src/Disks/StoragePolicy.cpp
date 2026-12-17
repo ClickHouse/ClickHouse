@@ -289,12 +289,12 @@ UInt64 StoragePolicy::getMaxUnreservedFreeSpace() const
     {
         auto volume_unreserved_space = volume->getMaxUnreservedFreeSpace();
         if (!volume_unreserved_space)
-            return std::numeric_limits<UInt64>::max(); /// There is at least one unlimited disk.
+            return -1ULL; /// There is at least one unlimited disk.
 
         if (!res || *volume_unreserved_space > *res)
             res = volume_unreserved_space;
     }
-    return res.value_or(std::numeric_limits<UInt64>::max());
+    return res.value_or(-1ULL);
 }
 
 
@@ -632,18 +632,6 @@ void StoragePolicySelector::add(StoragePolicyPtr storage_policy)
     auto [_, inserted] = policies.emplace(storage_policy->getName(), storage_policy);
     if (!inserted)
         throw Exception(ErrorCodes::LOGICAL_ERROR, "StoragePolicy is already present in StoragePolicySelector");
-}
-
-void StoragePolicySelector::addOrReplaceTemporary(StoragePolicyPtr storage_policy)
-{
-    const auto & name = storage_policy->getName();
-    if (!name.starts_with(TMP_STORAGE_POLICY_PREFIX))
-        throw Exception(
-            ErrorCodes::LOGICAL_ERROR,
-            "StoragePolicy {} is not temporary, it cannot be replaced (temporary names start with {})",
-            backQuote(name),
-            backQuote(TMP_STORAGE_POLICY_PREFIX));
-    policies[name] = std::move(storage_policy);
 }
 
 }

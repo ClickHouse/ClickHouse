@@ -33,11 +33,6 @@ public:
     /// The key is back-quoted to handle special characters (dots, backticks, etc.).
     static String getCombinedSubcolumnName(const String & key);
 
-    /// Removes from `subcolumn_name` of `type` the type hints (`.:\`Type\``) without which it resolves to the same
-    /// subcolumn: a hint on a typed path of the hinted type. Index and key expressions are matched by column name,
-    /// so a subcolumn read with and without such a hint must have one name.
-    static String removeRedundantTypeHints(const IDataType & type, std::string_view subcolumn_name);
-
     /// The typed paths by name; the hasher takes a string_view, so a prefix of a name is looked up without a copy.
     using TypedPathsMap = std::unordered_map<String, DataTypePtr, StringHashForHeterogeneousLookup, std::equal_to<>>;
 
@@ -70,7 +65,7 @@ public:
     bool canBeInsideSparseColumns() const override { return false; }
     bool isComparable() const override { return true; }
     bool isComparableForEquality() const override { return true; }
-    bool haveSubtypes() const override { return true; }
+    bool haveSubtypes() const override { return false; }
 
     bool equals(const IDataType & rhs) const override;
     /// Equal except for the set of SHARED typed paths. Such types have identical columns.
@@ -88,10 +83,6 @@ public:
     bool hasDynamicSubcolumnsData() const override { return true; }
     bool hasDynamicStructure() const override { return true; }
     std::unique_ptr<SubcolumnInfo> getDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level, bool throw_if_null) const override;
-    /// A typed path, or a typed path followed by a subcolumn its type knows.
-    std::unique_ptr<SubcolumnInfo> getKnownDynamicSubcolumnInfo(std::string_view subcolumn_name, const SubstreamData & data, size_t initial_array_level) const override;
-    /// Any name is a valid path, so JSON can claim every name.
-    bool canResolveDynamicSubcolumn(std::string_view /*subcolumn_name*/) const override { return true; }
     void forEachKnownDynamicSubcolumnName(const SubcolumnNameCallback & callback, size_t array_level) const override;
 
     SerializationPtr doGetSerialization(const SerializationInfoSettings & settings) const override;
@@ -128,14 +119,6 @@ public:
 
 private:
     DataTypePtr doCloneWithChildren(const DataTypes & new_children) const override;
-
-    /// With `allow_dynamic_subcolumns` false, resolves only the typed paths and the subcolumns their types know.
-    std::unique_ptr<SubcolumnInfo> resolveSubcolumn(
-        std::string_view subcolumn_name,
-        const SubstreamData & data,
-        size_t initial_array_level,
-        bool throw_if_null,
-        bool allow_dynamic_subcolumns) const;
 
     /// Don't change these constants, it can break backward compatibility.
     static constexpr size_t NESTED_OBJECT_MAX_DYNAMIC_PATHS_REDUCE_FACTOR = 4;
