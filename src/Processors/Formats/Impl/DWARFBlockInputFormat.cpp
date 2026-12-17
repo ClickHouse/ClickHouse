@@ -239,6 +239,9 @@ void describeEmptySink(const SinkBinding & binding, ChDwarfSink & sink)
     {
         if (!array.empty())
             throw Exception(ErrorCodes::LOGICAL_ERROR, "A DWARF sink must start empty");
+        /// Rust writes anywhere up to the capacity, so the array is sized to it (ASan reports writes past the size
+        /// of a `PODArray`), and `commitSink` shrinks it to the elements Rust has initialized.
+        array.resize_assume_reserved(array.capacity());
         sink.data = array.capacity() ? reinterpret_cast<uint8_t *>(array.data()) : nullptr;
         sink.len = 0;
         sink.cap = array.capacity();
@@ -276,6 +279,7 @@ void growSink(const SinkBinding & binding, ChDwarfSink & sink, size_t min_cap)
             /// `PODArray` only preserves the elements up to `size()`, so expose what Rust has written.
             array.resize_assume_reserved(sink.len);
             array.reserve(wanted);
+            array.resize_assume_reserved(array.capacity());
         }
 
         sink.data = array.capacity() ? reinterpret_cast<uint8_t *>(array.data()) : nullptr;

@@ -17,6 +17,10 @@
 #include <sys/mman.h>
 #endif
 
+#if defined(ADDRESS_SANITIZER)
+#include <sanitizer/common_interface_defs.h>
+#endif
+
 /** Whether we can use memcpy instead of a loop with assignment to T from U.
   * It is Ok if types are the same. And if types are integral and of the same size,
   *  example: char, signed char, unsigned char.
@@ -133,6 +137,7 @@ protected:
         c_start = allocated + pad_left;
         c_end = c_start;
         c_end_of_storage = allocated + bytes - pad_right;
+        poisonUnusedCapacity();
 
         if (pad_left)
             memset(c_start - ELEMENT_SIZE, 0, ELEMENT_SIZE);
@@ -144,6 +149,7 @@ protected:
             return;
 
         unprotect();
+        unpoisonUnusedCapacity();
 
         TAllocator::free(c_start - pad_left, allocated_bytes());
     }
@@ -158,6 +164,7 @@ protected:
         }
 
         unprotect();
+        unpoisonUnusedCapacity();
 
         ptrdiff_t end_diff = c_end - c_start;
 
@@ -167,7 +174,32 @@ protected:
         c_start = allocated + pad_left;
         c_end = c_start + end_diff;
         c_end_of_storage = allocated + bytes - pad_right;
+        poisonUnusedCapacity();
     }
+
+    /// Under ASan, the unused capacity is poisoned like in `std::vector`, so that an access to it is reported
+    /// as a container overflow: `[c_start, c_end + pad_right)` is accessible, the rest of the storage is not.
+    /// The right padding past `c_end` stays accessible, because reading and writing it is allowed by design.
+    /// Every change of `c_end` goes through `setEnd`, and the storage is unpoisoned as a whole before it is
+    /// given back to the allocator, which may copy or reuse it.
+    void annotateEnd(const char * old_end [[maybe_unused]], const char * new_end [[maybe_unused]]) const
+    {
+#if defined(ADDRESS_SANITIZER)
+        if (old_end != new_end)
+            __sanitizer_annotate_contiguous_container(c_start, c_end_of_storage + pad_right, old_end + pad_right, new_end + pad_right);
+#endif
+    }
+
+    /// Set `c_end`. Call it before writing the new elements: they are not accessible until then.
+    void setEnd(char * new_end)
+    {
+        annotateEnd(c_end, new_end);
+        c_end = new_end;
+    }
+
+    /// For storage that is accessible as a whole, such as just allocated.
+    void poisonUnusedCapacity() const { annotateEnd(c_end_of_storage, c_end); }
+    void unpoisonUnusedCapacity() const { annotateEnd(c_end, c_end_of_storage); }
 
     [[nodiscard]] bool isInitialized() const
     {
@@ -232,7 +264,7 @@ public:
     /// This method is safe to use only for information about memory usage.
     size_t allocated_bytes() const { return c_end_of_storage - c_start + pad_right + pad_left; } /// NOLINT
 
-    void clear() { c_end = c_start; }
+    void clear() { setEnd(c_start); }
 
     template <typename ... TAllocatorParams>
     ALWAYS_INLINE void reserve(size_t n, TAllocatorParams &&... allocator_params)
@@ -270,7 +302,7 @@ public:
 
     void resize_assume_reserved(const size_t n) /// NOLINT
     {
-        c_end = c_start + PODArrayDetails::byte_size(n, ELEMENT_SIZE);
+        setEnd(c_start + PODArrayDetails::byte_size(n, ELEMENT_SIZE));
     }
 
     const char * raw_data() const /// NOLINT
@@ -285,8 +317,9 @@ public:
         if (unlikely(required_capacity > capacity()))
             reserve(required_capacity, std::forward<TAllocatorParams>(allocator_params)...);
 
-        memcpy(c_end, ptr, ELEMENT_SIZE);
-        c_end += ELEMENT_SIZE;
+        char * old_end = c_end;
+        setEnd(old_end + ELEMENT_SIZE);
+        memcpy(old_end, ptr, ELEMENT_SIZE);
     }
 
     void protect()
@@ -351,7 +384,7 @@ public:
     explicit PODArray(size_t n)
     {
         this->alloc_for_num_elements(n);
-        this->c_end += PODArrayDetails::byte_size(n, sizeof(T));
+        this->setEnd(this->c_end + PODArrayDetails::byte_size(n, sizeof(T)));
     }
 
     PODArray(size_t n, const T & x)
@@ -421,22 +454,22 @@ public:
     {
         size_t old_size = this->size();
         if (n > old_size)
-        {
             this->reserve(n);
-            memset(this->c_end, 0, PODArrayDetails::byte_size(n - old_size, sizeof(T)));
-        }
-        this->c_end = this->c_start + PODArrayDetails::byte_size(n, sizeof(T));
+        char * old_end = this->c_end;
+        this->setEnd(this->c_start + PODArrayDetails::byte_size(n, sizeof(T)));
+        if (n > old_size)
+            memset(old_end, 0, PODArrayDetails::byte_size(n - old_size, sizeof(T)));
     }
 
     void resize_fill(size_t n, const T & value) /// NOLINT
     {
         size_t old_size = this->size();
         if (n > old_size)
-        {
             this->reserve(n);
-            std::fill(t_end(), t_end() + (n - old_size), value);
-        }
-        this->c_end = this->c_start + PODArrayDetails::byte_size(n, sizeof(T));
+        T * old_end = t_end();
+        this->setEnd(this->c_start + PODArrayDetails::byte_size(n, sizeof(T)));
+        if (n > old_size)
+            std::fill(old_end, old_end + (n - old_size), value);
     }
 
     template <typename U, typename ... TAllocatorParams>
@@ -444,8 +477,9 @@ public:
     {
         if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
             this->reserveForNextSize(std::forward<TAllocatorParams>(allocator_params)...);
-        new (reinterpret_cast<void*>(t_end())) T(std::forward<U>(x));
-        this->c_end += sizeof(T);
+        T * old_end = t_end();
+        this->setEnd(this->c_end + sizeof(T));
+        new (reinterpret_cast<void*>(old_end)) T(std::forward<U>(x));
     }
 
     /** This method doesn't allow to pass parameters for Allocator,
@@ -457,13 +491,14 @@ public:
         if (unlikely(this->c_end + sizeof(T) > this->c_end_of_storage))
             this->reserveForNextSize();
 
-        new (t_end()) T(std::forward<Args>(args)...);
-        this->c_end += sizeof(T);
+        T * old_end = t_end();
+        this->setEnd(this->c_end + sizeof(T));
+        new (old_end) T(std::forward<Args>(args)...);
     }
 
     void pop_back() /// NOLINT
     {
-        this->c_end -= sizeof(T);
+        this->setEnd(this->c_end - sizeof(T));
     }
 
     /// Do not insert into the array a piece of itself. Because with the resize, the iterators on themselves can be invalidated.
@@ -501,8 +536,9 @@ public:
         size_t bytes_to_copy = PODArrayDetails::byte_size(from_end - from_begin, sizeof(T));
         if (bytes_to_copy)
         {
-            memcpy(this->c_end, reinterpret_cast<const void *>(rhs.begin() + from_begin), bytes_to_copy);
-            this->c_end += bytes_to_copy;
+            char * old_end = this->c_end;
+            this->setEnd(old_end + bytes_to_copy);
+            memcpy(old_end, reinterpret_cast<const void *>(rhs.begin() + from_begin), bytes_to_copy);
         }
     }
 
@@ -514,8 +550,9 @@ public:
         static_assert(sizeof(T) == sizeof(*from_begin));
         insertPrepare(from_begin, from_end, std::forward<TAllocatorParams>(allocator_params)...);
         size_t bytes_to_copy = PODArrayDetails::byte_size(from_end - from_begin, sizeof(T));
-        memcpySmallAllowReadWriteOverflow15(this->c_end, reinterpret_cast<const void *>(&*from_begin), bytes_to_copy);
-        this->c_end += bytes_to_copy;
+        char * old_end = this->c_end;
+        this->setEnd(old_end + bytes_to_copy);
+        memcpySmallAllowReadWriteOverflow15(old_end, reinterpret_cast<const void *>(&*from_begin), bytes_to_copy);
     }
 
     /// Do not insert into the array a piece of itself. Because with the resize, the iterators on themselves can be invalidated.
@@ -532,12 +569,13 @@ public:
 
         insertPrepare(from_begin, from_end);
 
+        char * old_end = this->c_end;
+        this->setEnd(old_end + bytes_to_copy);
+
         if (unlikely(bytes_to_move))
-            memmove(this->c_end + bytes_to_copy - bytes_to_move, this->c_end - bytes_to_move, bytes_to_move);
+            memmove(old_end + bytes_to_copy - bytes_to_move, old_end - bytes_to_move, bytes_to_move);
 
-        memcpy(this->c_end - bytes_to_move, reinterpret_cast<const void *>(&*from_begin), bytes_to_copy);
-
-        this->c_end += bytes_to_copy;
+        memcpy(old_end - bytes_to_move, reinterpret_cast<const void *>(&*from_begin), bytes_to_copy);
     }
 
     template <typename ... TAllocatorParams>
@@ -560,8 +598,9 @@ public:
         if (bytes_to_copy)
         {
             auto begin = this->c_start + PODArrayDetails::byte_size(start_index, sizeof(T));
-            memcpy(this->c_end, reinterpret_cast<const void *>(&*begin), bytes_to_copy);
-            this->c_end += bytes_to_copy;
+            char * old_end = this->c_end;
+            this->setEnd(old_end + bytes_to_copy);
+            memcpy(old_end, reinterpret_cast<const void *>(&*begin), bytes_to_copy);
         }
     }
 
@@ -574,8 +613,9 @@ public:
         size_t bytes_to_copy = PODArrayDetails::byte_size(from_end - from_begin, sizeof(T));
         if (bytes_to_copy)
         {
-            memcpy(this->c_end, reinterpret_cast<const void *>(&*from_begin), bytes_to_copy);
-            this->c_end += bytes_to_copy;
+            char * old_end = this->c_end;
+            this->setEnd(old_end + bytes_to_copy);
+            memcpy(old_end, reinterpret_cast<const void *>(&*from_begin), bytes_to_copy);
         }
     }
 
@@ -600,6 +640,8 @@ public:
 
             /// Keep track of the stack content we have to copy.
             char * stack_c_start = arr1.c_start;
+            /// The stack memory of arr1 is given to arr2 below, or not used anymore.
+            arr1.unpoisonUnusedCapacity();
 
             /// arr1 takes ownership of the heap memory of arr2.
             arr1.c_start = arr2.c_start;
@@ -609,8 +651,8 @@ public:
             /// Allocate stack space for arr2.
             arr2.alloc(stack_allocated, std::forward<TAllocatorParams>(allocator_params)...);
             /// Copy the stack content.
+            arr2.setEnd(arr2.c_start + PODArrayDetails::byte_size(stack_size, sizeof(T)));
             memcpy(arr2.c_start, stack_c_start, PODArrayDetails::byte_size(stack_size, sizeof(T)));
-            arr2.c_end = arr2.c_start + PODArrayDetails::byte_size(stack_size, sizeof(T));
         };
 
         auto do_move = [&](PODArray & src, PODArray & dest)
@@ -619,9 +661,11 @@ public:
             {
                 dest.dealloc();
                 dest.alloc(src.allocated_bytes(), std::forward<TAllocatorParams>(allocator_params)...);
+                dest.setEnd(dest.c_start + PODArrayDetails::byte_size(src.size(), sizeof(T)));
                 memcpy(dest.c_start, src.c_start, PODArrayDetails::byte_size(src.size(), sizeof(T)));
-                dest.c_end = dest.c_start + PODArrayDetails::byte_size(src.size(), sizeof(T));
 
+                /// The stack memory of src is not used anymore.
+                src.unpoisonUnusedCapacity();
                 src.c_start = Base::null;
                 src.c_end = Base::null;
                 src.c_end_of_storage = Base::null;
@@ -651,21 +695,29 @@ public:
 
         if (this->isAllocatedFromStack() && rhs.isAllocatedFromStack())
         {
+            /// The elements are copied past the size of the smaller array.
+            this->unpoisonUnusedCapacity();
+            rhs.unpoisonUnusedCapacity();
+
             size_t min_size = std::min(this->size(), rhs.size());
             size_t max_size = std::max(this->size(), rhs.size());
 
+            /// Not `operator[]`, which checks the index against the size.
+            T * lhs_data = this->t_start();
+            T * rhs_data = rhs.t_start();
+
             for (size_t i = 0; i < min_size; ++i)
-                std::swap(this->operator[](i), rhs[i]);
+                std::swap(lhs_data[i], rhs_data[i]);
 
             if (this->size() == max_size)
             {
                 for (size_t i = min_size; i < max_size; ++i)
-                    rhs[i] = this->operator[](i);
+                    rhs_data[i] = lhs_data[i];
             }
             else
             {
                 for (size_t i = min_size; i < max_size; ++i)
-                    this->operator[](i) = rhs[i];
+                    lhs_data[i] = rhs_data[i];
             }
 
             size_t lhs_size = this->size();
@@ -679,6 +731,9 @@ public:
 
             this->c_end = this->c_start + PODArrayDetails::byte_size(rhs_size, sizeof(T));
             rhs.c_end = rhs.c_start + PODArrayDetails::byte_size(lhs_size, sizeof(T));
+
+            this->poisonUnusedCapacity();
+            rhs.poisonUnusedCapacity();
         }
         else if (this->isAllocatedFromStack() && !rhs.isAllocatedFromStack())
         {
@@ -714,10 +769,9 @@ public:
             this->reserve_exact(required_capacity, std::forward<TAllocatorParams>(allocator_params)...);
 
         size_t bytes_to_copy = PODArrayDetails::byte_size(required_capacity, sizeof(T));
+        this->setEnd(this->c_start + bytes_to_copy);
         if (bytes_to_copy)
             memcpy(this->c_start, reinterpret_cast<const void *>(&*from_begin), bytes_to_copy);
-
-        this->c_end = this->c_start + bytes_to_copy;
     }
 
     // ISO C++ has strict ambiguity rules, thus we cannot apply TAllocatorParams here.
@@ -743,7 +797,7 @@ public:
             --items_to_move;
         }
 
-        this->c_end = reinterpret_cast<char *>(first_no_const);
+        this->setEnd(reinterpret_cast<char *>(first_no_const));
     }
 
     void erase(const_iterator pos)
