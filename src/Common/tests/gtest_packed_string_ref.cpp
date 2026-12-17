@@ -8,9 +8,9 @@
 
 #include <base/PackedStringRef.h>
 #include <base/defines.h>
+#include <Common/transformEndianness.h>
 
 #include <gtest/gtest.h>
-#include <Common/transformEndianness.h>
 
 namespace
 {
@@ -130,8 +130,9 @@ TEST(PackedStringRef, LargeLayout)
     EXPECT_TRUE(ref.isLarge());
     EXPECT_EQ(ref.getLargeSize(), len);
     EXPECT_EQ(ref.getLargePtr(), ptr);
-    /// The low 32 bits of the length act as the hash surrogate on big and little endian.
-    /// The hash surrogate is stored as little endian on all platforms.
+    /// The low 32 bits of the length act as the hash surrogate. The length is stored as little-endian bytes,
+    /// and `getHash` reads the first 4 bytes in native byte order, so on big-endian hosts it returns the
+    /// byte-swapped low 32 bits of the length.
     uint32_t expected_hash = static_cast<uint32_t>(len);
     DB::transformEndianness<std::endian::little>(expected_hash);
     EXPECT_EQ(ref.getHash(), expected_hash);
