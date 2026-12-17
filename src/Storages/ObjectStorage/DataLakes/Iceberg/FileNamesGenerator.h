@@ -5,7 +5,7 @@
 #include <IO/CompressionMethod.h>
 #include <Storages/ObjectStorage/DataLakes/Iceberg/IcebergPath.h>
 
-#include <Poco/UUIDGenerator.h>
+#include <optional>
 
 namespace DB
 {
@@ -42,12 +42,9 @@ public:
     FileNamesGenerator() = default;
     explicit FileNamesGenerator(
         const String & table_location_,
-        bool use_uuid_in_metadata_,
+        bool has_catalog_,
         CompressionMethod compression_method_,
         const String & format_name_);
-
-    FileNamesGenerator(const FileNamesGenerator & other);
-    FileNamesGenerator & operator=(const FileNamesGenerator & other);
 
     /// All generate* methods return IcebergPathFromMetadata.
     /// These paths are ready to be written into Iceberg metadata files.
@@ -61,7 +58,7 @@ public:
     Iceberg::IcebergPathFromMetadata generateDeletionVectorFile();
     Iceberg::IcebergPathFromMetadata generateStatisticsFileName(Int64 snapshot_id);
 
-    void setVersion(Int32 initial_version_) { initial_version = initial_version_; }
+    void setVersion(Int32 version) { next_version = version; }
 
     void setNextVersion(Int32 base_version, const String & metadata_path);
 
@@ -75,16 +72,19 @@ public:
     }
 
 private:
-    Poco::UUIDGenerator uuid_generator;
+    struct UUIDMetadataName
+    {
+        String uuid;
+        bool has_v_prefix;
+    };
+
     String table_location;
     String data_location; /// Optional override from `write.data.path` table property
-    bool use_uuid_in_metadata = false;
+    bool has_catalog = false;
     CompressionMethod compression_method = CompressionMethod::None;
     String format_name;
-    String metadata_uuid;
-    bool use_v_prefix_in_metadata = false;
-
-    Int64 initial_version = 0;
+    std::optional<UUIDMetadataName> base_uuid_name;
+    Int64 next_version = 0;
 };
 
 #endif

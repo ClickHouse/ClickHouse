@@ -723,7 +723,7 @@ static bool writeConsolidatedManifestFile(
     // Create file name generator for new metadata files
     FileNamesGenerator generator(
         path_resolver.getTableLocation(),
-        /* use_uuid_in_metadata */ catalog != nullptr,
+        catalog != nullptr,
         compression_method,
         write_format);
     generator.setNextVersion(metadata_version, metadata_file_path);

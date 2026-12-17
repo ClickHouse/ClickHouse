@@ -42,7 +42,7 @@ Poco::JSON::Object::Ptr makeMinimalV2Metadata()
 
 void appendSnapshot(Poco::JSON::Object::Ptr metadata, Int64 parent_snapshot_id = -1, std::optional<UInt64> metadata_previous_versions_max = std::nullopt)
 {
-    FileNamesGenerator generator("s3://bucket/table", /*use_uuid_in_metadata=*/ false, CompressionMethod::None, "Parquet");
+    FileNamesGenerator generator("s3://bucket/table", /*has_catalog=*/ false, CompressionMethod::None, "Parquet");
     generator.setVersion(1);
     auto metadata_info = generator.generateMetadataPathWithInfo();
     MetadataGenerator(metadata, metadata_previous_versions_max).generateNextMetadata(
@@ -64,7 +64,7 @@ String snapshotOperation(
     Int64 num_deleted_rows,
     MetadataGenerator::SnapshotOperation operation = MetadataGenerator::SnapshotOperation::Append)
 {
-    FileNamesGenerator generator("s3://bucket/table", /*use_uuid_in_metadata=*/ false, CompressionMethod::None, "Parquet");
+    FileNamesGenerator generator("s3://bucket/table", /*has_catalog=*/ false, CompressionMethod::None, "Parquet");
     generator.setVersion(1);
     auto metadata_info = generator.generateMetadataPathWithInfo();
     auto result = MetadataGenerator(metadata, /* metadata_previous_versions_max */ std::nullopt).generateNextMetadata(
@@ -85,7 +85,7 @@ String snapshotOperation(
 
 void callManifestOnlySnapshot(Poco::JSON::Object::Ptr metadata, Int64 parent_snapshot_id)
 {
-    FileNamesGenerator generator("s3://bucket/table", /*use_uuid_in_metadata=*/ false, CompressionMethod::None, "Parquet");
+    FileNamesGenerator generator("s3://bucket/table", /*has_catalog=*/ false, CompressionMethod::None, "Parquet");
     generator.setVersion(1);
     auto metadata_info = generator.generateMetadataPathWithInfo();
     MetadataGenerator(metadata, /* metadata_previous_versions_max */ std::nullopt).generateManifestOnlySnapshot(generator, metadata_info.path, parent_snapshot_id);

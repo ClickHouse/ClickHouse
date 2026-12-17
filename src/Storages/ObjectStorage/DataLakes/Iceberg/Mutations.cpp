@@ -1461,7 +1461,7 @@ void mutate(
 
         FileNamesGenerator filename_generator(
             persistent_table_components.path_resolver.getTableLocation(),
-            /* use_uuid_in_metadata */ catalog != nullptr,
+            catalog != nullptr,
             CompressionMethod::None,
             write_format);
         filename_generator.setNextVersion(last_version, metadata_path);
@@ -1743,7 +1743,7 @@ void alter(
 
         FileNamesGenerator filename_generator(
             persistent_table_components.path_resolver.getTableLocation(),
-            /* use_uuid_in_metadata */ catalog != nullptr,
+            catalog != nullptr,
             CompressionMethod::None,
             write_format);
         filename_generator.setNextVersion(last_version, metadata_path);

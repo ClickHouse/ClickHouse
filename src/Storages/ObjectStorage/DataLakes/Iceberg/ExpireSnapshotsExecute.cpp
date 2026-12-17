@@ -728,7 +728,7 @@ ExpireSnapshotsResult expireSnapshots(
     {
         FileNamesGenerator filename_generator(
             persistent_table_components.path_resolver.getTableLocation(),
-            /* use_uuid_in_metadata */ catalog != nullptr,
+            catalog != nullptr,
             CompressionMethod::None,
             write_format);
         auto log = getLogger("IcebergExpireSnapshots");

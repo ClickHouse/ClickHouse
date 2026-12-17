@@ -1022,7 +1022,7 @@ void IcebergMetadata::truncate(ContextPtr context, std::shared_ptr<DataLake::ICa
 
         FileNamesGenerator filename_generator(
             persistent_components.path_resolver.getTableLocation(),
-            /* use_uuid_in_metadata */ catalog != nullptr,
+            catalog != nullptr,
             compression_method,
             write_format);
         filename_generator.setNextVersion(last_version, metadata_file_path);

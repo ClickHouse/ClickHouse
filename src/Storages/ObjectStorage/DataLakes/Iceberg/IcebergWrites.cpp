@@ -367,7 +367,7 @@ void IcebergWriteSession::readLatestMetadata()
     else
         filename_generator = FileNamesGenerator(
             persistent_table_components.path_resolver.getTableLocation(),
-            /* use_uuid_in_metadata */ catalog != nullptr, metadata_compression_method, write_format);
+            catalog != nullptr, metadata_compression_method, write_format);
     filename_generator.setNextVersion(last_version, metadata_path);
 
     /// A change of the schema between the attempts conflicts with this insert.

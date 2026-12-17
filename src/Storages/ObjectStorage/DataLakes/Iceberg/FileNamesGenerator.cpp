@@ -4,8 +4,10 @@
 
 #include <filesystem>
 #include <limits>
+#include <string_view>
 
 #include <Poco/UUID.h>
+#include <Poco/UUIDGenerator.h>
 
 #include <boost/algorithm/string/case_conv.hpp>
 #include <fmt/format.h>
@@ -31,11 +33,11 @@ std::string toIcebergMetadataCompressionExtension(CompressionMethod method)
 
 FileNamesGenerator::FileNamesGenerator(
     const String & table_location_,
-    bool use_uuid_in_metadata_,
+    bool has_catalog_,
     CompressionMethod compression_method_,
     const String & format_name_)
     : table_location(table_location_)
-    , use_uuid_in_metadata(use_uuid_in_metadata_)
+    , has_catalog(has_catalog_)
     , compression_method(compression_method_)
     , format_name(boost::to_lower_copy(format_name_))
 {
@@ -43,57 +45,34 @@ FileNamesGenerator::FileNamesGenerator(
         table_location += '/';
 }
 
-FileNamesGenerator::FileNamesGenerator(const FileNamesGenerator & other)
-{
-    initial_version = other.initial_version;
-    table_location = other.table_location;
-    data_location = other.data_location;
-    use_uuid_in_metadata = other.use_uuid_in_metadata;
-    compression_method = other.compression_method;
-    format_name = other.format_name;
-    metadata_uuid = other.metadata_uuid;
-    use_v_prefix_in_metadata = other.use_v_prefix_in_metadata;
-}
-
-FileNamesGenerator & FileNamesGenerator::operator=(const FileNamesGenerator & other)
-{
-    if (this == &other)
-        return *this;
-
-    initial_version = other.initial_version;
-    table_location = other.table_location;
-    data_location = other.data_location;
-    use_uuid_in_metadata = other.use_uuid_in_metadata;
-    compression_method = other.compression_method;
-    format_name = other.format_name;
-    metadata_uuid = other.metadata_uuid;
-    use_v_prefix_in_metadata = other.use_v_prefix_in_metadata;
-
-    return *this;
-}
-
 void FileNamesGenerator::setNextVersion(Int32 base_version, const String & metadata_path)
 {
-    initial_version = static_cast<Int64>(base_version) + 1;
-    if (use_uuid_in_metadata)
-        return;
+    if (!has_catalog)
+    {
+        const String filename = std::filesystem::path(metadata_path).filename();
+        const auto stem = std::string_view(filename).substr(0, filename.find('.'));
+        if (const auto dash = stem.find('-'); dash != std::string_view::npos)
+        {
+            String uuid(stem.substr(dash + 1));
+            if (!Poco::UUID{}.tryParse(uuid))
+                throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid UUID in Iceberg metadata filename '{}'", filename);
+            base_uuid_name = UUIDMetadataName{std::move(uuid), filename.starts_with('v')};
+        }
+        else
+            base_uuid_name.reset();
+    }
+    next_version = static_cast<Int64>(base_version) + 1;
+}
 
-    metadata_uuid.clear();
-    const String filename = std::filesystem::path(metadata_path).filename();
-    const auto dash = filename.find_first_of(".-");
-    if (dash == String::npos || filename[dash] != '-')
-        return;
-
-    const auto uuid = filename.substr(dash + 1, filename.find('.', dash) - dash - 1);
-    if (!Poco::UUID{}.tryParse(uuid))
-        throw Exception(ErrorCodes::BAD_ARGUMENTS, "Invalid UUID in Iceberg metadata filename '{}'", filename);
-    metadata_uuid = uuid;
-    use_v_prefix_in_metadata = filename.starts_with('v');
+static String generateFileUUID()
+{
+    static Poco::UUIDGenerator generator;
+    return generator.createRandom().toString();
 }
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateDataFileName()
 {
-    auto uuid_str = uuid_generator.createRandom().toString();
+    const auto uuid_str = generateFileUUID();
     if (!data_location.empty())
         return Iceberg::IcebergPathFromMetadata(fmt::format("{}/data-{}.{}", data_location, uuid_str, format_name));
     return Iceberg::IcebergPathFromMetadata(fmt::format("{}data/data-{}.{}", table_location, uuid_str, format_name));
@@ -101,53 +80,42 @@ Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateDataFileName()
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateManifestEntryName()
 {
-    auto uuid_str = uuid_generator.createRandom().toString();
-    return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/{}.avro", table_location, uuid_str));
+    return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/{}.avro", table_location, generateFileUUID()));
 }
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateStatisticsFileName(Int64 snapshot_id)
 {
-    auto uuid_str = uuid_generator.createRandom().toString();
-    return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/{}-{}.stats", table_location, snapshot_id, uuid_str));
+    return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/{}-{}.stats", table_location, snapshot_id, generateFileUUID()));
 }
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateManifestListName(Int64 snapshot_id, Int32 format_version)
 {
-    auto uuid_str = uuid_generator.createRandom().toString();
-    return Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/snap-{}-{}-{}.avro", table_location, snapshot_id, format_version, uuid_str));
+    return Iceberg::IcebergPathFromMetadata(
+        fmt::format("{}metadata/snap-{}-{}-{}.avro", table_location, snapshot_id, format_version, generateFileUUID()));
 }
 
 GeneratedMetadataFileWithInfo FileNamesGenerator::generateMetadataPathWithInfo()
 {
-    auto compression_suffix = toIcebergMetadataCompressionExtension(compression_method);
-    if (!compression_suffix.empty())
-        compression_suffix = "." + compression_suffix;
-    if (initial_version > std::numeric_limits<Int32>::max())
+    if (next_version > std::numeric_limits<Int32>::max())
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Iceberg metadata version cannot be incremented");
-    const auto used_version = static_cast<Int32>(initial_version++);
-    if (!use_uuid_in_metadata && metadata_uuid.empty())
-    {
-        return GeneratedMetadataFileWithInfo{
-            .path = Iceberg::IcebergPathFromMetadata(
-                fmt::format("{}metadata/v{}{}.metadata.json", table_location, used_version, compression_suffix)),
-            .version = used_version,
-            .compression_method = compression_method};
-    }
+    const auto version = static_cast<Int32>(next_version++);
+
+    String stem;
+    if (has_catalog)
+        stem = fmt::format("{:05d}-{}", version, generateFileUUID());
+    else if (base_uuid_name)
+        stem = fmt::format("{}{:05d}-{}", base_uuid_name->has_v_prefix ? "v" : "", version, base_uuid_name->uuid);
     else
-    {
-        auto uuid_str = metadata_uuid.empty() ? uuid_generator.createRandom().toString() : metadata_uuid;
-        return GeneratedMetadataFileWithInfo{
-            .path = Iceberg::IcebergPathFromMetadata(
-                fmt::format(
-                    "{}metadata/{}{:05d}-{}{}.metadata.json",
-                    table_location,
-                    use_v_prefix_in_metadata ? "v" : "",
-                    used_version,
-                    uuid_str,
-                    compression_suffix)),
-            .version = used_version,
-            .compression_method = compression_method};
-    }
+        stem = fmt::format("v{}", version);
+
+    const auto codec = toIcebergMetadataCompressionExtension(compression_method);
+    if (!codec.empty())
+        stem.append(".").append(codec);
+
+    return GeneratedMetadataFileWithInfo{
+        .path = Iceberg::IcebergPathFromMetadata(fmt::format("{}metadata/{}.metadata.json", table_location, stem)),
+        .version = version,
+        .compression_method = compression_method};
 }
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateVersionHint()
@@ -157,7 +125,7 @@ Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateVersionHint()
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generatePositionDeleteFile()
 {
-    auto uuid_str = uuid_generator.createRandom().toString();
+    const auto uuid_str = generateFileUUID();
     if (!data_location.empty())
         return Iceberg::IcebergPathFromMetadata(fmt::format("{}/{}-deletes.{}", data_location, uuid_str, format_name));
     return Iceberg::IcebergPathFromMetadata(fmt::format("{}data/{}-deletes.{}", table_location, uuid_str, format_name));
@@ -165,7 +133,7 @@ Iceberg::IcebergPathFromMetadata FileNamesGenerator::generatePositionDeleteFile(
 
 Iceberg::IcebergPathFromMetadata FileNamesGenerator::generateDeletionVectorFile()
 {
-    auto uuid_str = uuid_generator.createRandom().toString();
+    const auto uuid_str = generateFileUUID();
     if (!data_location.empty())
         return Iceberg::IcebergPathFromMetadata(fmt::format("{}/{}-deletes.puffin", data_location, uuid_str));
     return Iceberg::IcebergPathFromMetadata(fmt::format("{}data/{}-deletes.puffin", table_location, uuid_str));
