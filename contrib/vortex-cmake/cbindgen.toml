@@ -1,4 +1,4 @@
-# Configuration for generating `include/vortex_ffi.h` from `src/lib.rs`; `build.rs` runs it.
+# Configuration for generating `include/vortex_ffi.h` from `src`; `build.rs` runs it.
 #
 # Everything that cannot be derived from Rust - the file comment and the Arrow C Data Interface
 # definitions - lives in `header` below, so that the generated file stays entirely machine-produced.
@@ -26,7 +26,7 @@ header = """
 /// crate. The scan exports into ClickHouse column buffers. Schema exchange and the writer use
 /// the Arrow C Data Interface. IO is delegated back through callbacks.
 ///
-/// THIS FILE IS GENERATED FROM `src/lib.rs` BY `build.rs`. DO NOT EDIT IT BY HAND: change the Rust
+/// THIS FILE IS GENERATED FROM `src` BY `build.rs`. DO NOT EDIT IT BY HAND: change the Rust
 /// side, including its doc comments, and regenerate with
 /// `VORTEX_FFI_HEADER_UPDATE=1 cargo check -p _ch_rust_vortex`.
 ///

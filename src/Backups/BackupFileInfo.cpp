@@ -2,6 +2,7 @@
 #include <Backups/IBackup.h>
 #include <Backups/IBackupEntry.h>
 #include <Common/CurrentThread.h>
+#include <Common/MapWithMemoryTracking.h>
 #include <Common/ZooKeeper/ZooKeeperCommon.h>
 #include <Common/logger_useful.h>
 #include <Common/scope_guard_safe.h>
@@ -299,6 +300,9 @@ BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup
     }
     catch (...)
     {
+        /// Not every failure comes from a task that has set `failed`: scheduling in `add` can throw (`CANNOT_SCHEDULE_TASK`
+        /// when the pool cannot start a thread, or `std::bad_alloc`), so set it here to stop the tasks that have not started yet.
+        failed = true;
         /// `~TaskTracker` asserts that no task is left before it waits, so a failed or cancelled backup has to
         /// drain it here, as `copyS3File` does, or the assertion aborts a debug build while it unwinds.
         task_tracker.safeWaitAll();
@@ -306,6 +310,30 @@ BackupFileInfosAndEntries buildFileInfosForBackupEntries(BackupEntries && backup
     }
 
     return res;
+}
+
+VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> selectPackMembers(const BackupFileInfos & file_infos)
+{
+    /// Any entry of a data file can be its member: `prepare` gives every duplicate its representative's base_size,
+    /// so all of them write the same suffix. The second pass buckets the picks by pack_id.
+    MapWithMemoryTracking<size_t, size_t> member_index_by_data_file_index;
+    for (size_t i = 0; i != file_infos.size(); ++i)
+    {
+        const auto & info = file_infos[i];
+        if (info.pack_id < 0)
+            continue;
+        member_index_by_data_file_index.try_emplace(info.data_file_index, i);
+    }
+
+    VectorWithMemoryTracking<VectorWithMemoryTracking<size_t>> member_indices_by_pack_id;
+    for (const auto & [data_file_index, member_index] : member_index_by_data_file_index)
+    {
+        const auto pack_id = static_cast<size_t>(file_infos[member_index].pack_id);
+        if (pack_id >= member_indices_by_pack_id.size())
+            member_indices_by_pack_id.resize(pack_id + 1);
+        member_indices_by_pack_id[pack_id].push_back(member_index);
+    }
+    return member_indices_by_pack_id;
 }
 
 }
