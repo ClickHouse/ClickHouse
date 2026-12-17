@@ -17,9 +17,10 @@
 
 #include <fmt/ranges.h>
 
-#include <algorithm>
-
 #include <Common/UnorderedSetWithMemoryTracking.h>
+
+#include <boost/algorithm/string/case_conv.hpp>
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <vortex_ffi.h>
 
@@ -135,15 +136,25 @@ VortexScanPlan planVortexScan(
     ///
     /// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only
     /// extract once the whole field `name` has been read - hence the second name per column, and a third when `name` has a dot.
+    /// With case-insensitive matching all fields equal to the name up to case are read, `ArrowIPC::buildChunk` picks one.
+    const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
+    auto normalize = [&](std::string_view name)
+    {
+        std::string result(name);
+        if (case_insensitive)
+            boost::to_lower(result);
+        return result;
+    };
     UnorderedSetWithMemoryTracking<std::string> added_column_names;
     UnorderedSetWithMemoryTracking<std::string> file_field_names;
     for (const auto & field : file_schema.fields)
-        file_field_names.insert(field.name);
-    auto in_file = [&](std::string_view name) { return file_field_names.contains(std::string(name)); };
+        file_field_names.insert(normalize(field.name));
+    auto in_file = [&](std::string_view name) { return file_field_names.contains(normalize(name)); };
     auto add_column_name = [&](const std::string & name)
     {
-        if (in_file(name) && added_column_names.emplace(name).second)
-            plan.column_names.push_back(name);
+        for (const auto & field : file_schema.fields)
+            if ((case_insensitive ? boost::iequals(field.name, name) : field.name == name) && added_column_names.emplace(field.name).second)
+                plan.column_names.push_back(field.name);
     };
     for (const auto & column : header)
     {
