@@ -323,8 +323,8 @@ void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes &)
 
     if (auto * limit = typeid_cast<LimitStep *>(step))
     {
-        /// Steps may stay between the limit and the sorting: an expression that the limit cannot be pushed below,
-        /// such as a row-dependent `rowNumberInAllBlocks` with an offset, any projection with
+        /// Steps may stay between the limit and the sorting (or the placeholder, for an unordered limit):
+        /// an expression that the limit cannot be pushed below, such as a row-dependent `rowNumberInAllBlocks` with an offset, any projection with
         /// `query_plan_push_down_limit = 0`, or `Extremes`. They run above the sorting and keep the number of rows,
         /// so the shards can still sort and keep their first `limit + offset` rows.
         auto * sorting_node = child_node;
@@ -354,6 +354,14 @@ void tryPushDownToRemotePlan(QueryPlan::Node & node, QueryPlan::Nodes &)
                 /// No-op if the coordinated Top-K above has already copied the sorting and the limit.
                 tryCopySortingAndLimitToRemotePlan(*limit, *sorting, *placeholder, optimization_settings);
             }
+            return;
+        }
+
+        /// Without a sorting, the steps between keep the rows too, so each shard can keep its first `limit + offset` rows.
+        if (has_steps_between)
+        {
+            if (auto * placeholder = typeid_cast<ReadFromRemotePlanStep *>(sorting_node->step.get()))
+                tryCopyLimitToRemotePlan(*limit, *placeholder, placeholder->getPushdownSettings());
             return;
         }
     }
