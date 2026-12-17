@@ -9634,7 +9634,9 @@ To restrict which rows a user can read, use [row policies](/concepts/features/se
     DECLARE(String, additional_result_filter, "", R"(
 An additional filter expression to apply to the result of `SELECT` query.
 This setting is not applied to any subquery.
-Inside a view with `SQL SECURITY DEFINER` or `NONE`, for example in the query that such a materialized view runs on an `INSERT` into its source, the value set by the user who runs the query is not applied: a `DEFINER` view uses the value from the settings of its definer.
+In a view with `SQL SECURITY DEFINER` or `NONE`, the value set by the user who runs the query is not applied.
+This includes the query that such a materialized view runs on an `INSERT` into its source.
+A `DEFINER` view uses the value from the settings of its definer.
 
 **Example**
 

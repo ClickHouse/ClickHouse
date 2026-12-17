@@ -7,6 +7,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # The `additional_table_filters` in the `SETTINGS` of a dictionary are a part of its definition, like the `WHERE`
 # of its source: they apply to the queries of the source also when the dictionary has an SQL SECURITY clause.
 # The context of such a query is built like the one of the body of a view, where the filters of the invoker are dropped.
+# The same holds for the `additional_result_filter` of a dictionary (the `r_*` dictionaries below).
 
 db="${CLICKHOUSE_DATABASE}"
 definer="definer_${db}"
