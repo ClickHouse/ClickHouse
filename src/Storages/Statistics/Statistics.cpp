@@ -1,6 +1,10 @@
 #include <Storages/Statistics/Statistics.h>
 
 #include <AggregateFunctions/IAggregateFunction.h>
+#include <Columns/ColumnLowCardinality.h>
+#include <Columns/ColumnSparse.h>
+#include <Columns/ColumnsNumber.h>
+#include <Common/PODArray.h>
 #include <Core/Field.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
@@ -56,6 +60,57 @@ bool StatisticsUtils::isSame(const IAggregateFunction & a, const IAggregateFunct
         if (!a_types[i]->equals(*b_types[i]))
             return false;
     return true;
+}
+
+void StatisticsUtils::addDistinctValuesOfColumn(const IAggregateFunction & function, char * place, const IColumn & column)
+{
+    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(&column))
+    {
+        const IColumn * values = &column_sparse->getValuesColumn();
+        function.addBatchSinglePlace(0, values->size(), place, &values, nullptr);
+    }
+    else if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(&column))
+    {
+        const IColumn * keys = column_low_cardinality->getDictionary().getNestedColumn().get();
+        PaddedPODArray<UInt8> referenced(keys->size(), 0);
+        size_t num_referenced = 0;
+
+        auto mark_referenced = [&]<typename IndexType>()
+        {
+            const auto * indexes = typeid_cast<const ColumnVector<IndexType> *>(&column_low_cardinality->getIndexes());
+            if (!indexes)
+                return false;
+            for (auto index : indexes->getData())
+            {
+                num_referenced += !referenced[index];
+                referenced[index] = 1;
+            }
+            return true;
+        };
+
+        if (!mark_referenced.operator()<UInt8>() && !mark_referenced.operator()<UInt16>()
+            && !mark_referenced.operator()<UInt32>() && !mark_referenced.operator()<UInt64>())
+            throw Exception(ErrorCodes::LOGICAL_ERROR, "Unexpected type of indexes of a LowCardinality column: {}",
+                column_low_cardinality->getIndexes().getName());
+
+        if (num_referenced == keys->size())
+        {
+            function.addBatchSinglePlace(0, keys->size(), place, &keys, nullptr);
+        }
+        else
+        {
+            /// Not every aggregate function adapter supports a filter argument in `addBatchSinglePlace`
+            /// (the unary `Null` adapter does not), so add the referenced keys one by one.
+            for (size_t i = 0; i < keys->size(); ++i)
+                if (referenced[i])
+                    function.add(place, &keys, i, nullptr);
+        }
+    }
+    else
+    {
+        const IColumn * values = &column;
+        function.addBatchSinglePlace(0, values->size(), place, &values, nullptr);
+    }
 }
 
 void StatisticsUtils::updateMin(Field & accumulator, const Field & value)

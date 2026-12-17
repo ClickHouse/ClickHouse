@@ -38,28 +38,7 @@ StatisticsUniqV2::~StatisticsUniqV2()
 
 void StatisticsUniqV2::build(const ColumnPtr & column)
 {
-    const IColumn * raw_column_ptr = nullptr;
-    ColumnPtr compacted_dictionary;
-
-    /// For sparse and low cardinality columns an extra default
-    /// value may be added. That is ok since the uniq count is an estimation.
-    if (const auto * column_sparse = typeid_cast<const ColumnSparse *>(column.get()))
-    {
-        raw_column_ptr = &column_sparse->getValuesColumn();
-    }
-    else if (const auto * column_low_cardinality = typeid_cast<const ColumnLowCardinality *>(column.get()))
-    {
-        /// The dictionary may keep keys that no row references anymore (e.g. after a filter by a `DELETE`
-        /// mutation), so count only the keys that are still referenced by the indexes.
-        compacted_dictionary = column_low_cardinality->cutAndCompact(0, column_low_cardinality->size())->getDictionary().getNestedColumn();
-        raw_column_ptr = compacted_dictionary.get();
-    }
-    else
-    {
-        raw_column_ptr = column.get();
-    }
-
-    collector->addBatchSinglePlace(0, raw_column_ptr->size(), data, &raw_column_ptr, nullptr);
+    StatisticsUtils::addDistinctValuesOfColumn(*collector, data, *column);
     invalidateCachedCardinality();
 }
 

@@ -44,6 +44,7 @@ static constexpr StatisticsFileVersion COMPATIBLE_STATISTICS_FILE_VERSION = Stat
 class Field;
 class Block;
 class IAggregateFunction;
+class IColumn;
 
 struct StatisticsUtils
 {
@@ -64,6 +65,14 @@ struct StatisticsUtils
     /// merged: a column type change (e.g. numeric → String) may preserve the state size while
     /// switching to a different hash function, producing wrong estimates if the states are mixed.
     static bool isSame(const IAggregateFunction & a, const IAggregateFunction & b);
+
+    /// Add the distinct values of `column` to the state `place` of a `uniq`-like aggregate function.
+    /// Only the values matter, not their multiplicity, so for a sparse column only its values are added
+    /// (with one extra default value, which is fine for an estimation), and for a `LowCardinality` column
+    /// only the dictionary keys still referenced by the indexes: the dictionary may keep keys that no row
+    /// references anymore (e.g. after a filter by a `DELETE` mutation). Nothing is copied, because the
+    /// dictionary can be large.
+    static void addDistinctValuesOfColumn(const IAggregateFunction & function, char * place, const IColumn & column);
 
     /// Fold `value` into the running minimum (`updateMin`) or maximum (`updateMax`) accumulator.
     ///
