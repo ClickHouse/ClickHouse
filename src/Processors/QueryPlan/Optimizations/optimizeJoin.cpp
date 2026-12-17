@@ -1211,7 +1211,7 @@ static VectorWithMemoryTracking<QueryGraph::ReadInOrder> findReadInOrderPrefixes
     return prefixes;
 }
 
-static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation)
+static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, QueryPlan::Nodes & nodes, JoinStrictness join_strictness, JoinSetOperation set_operation, bool keep_sides)
 {
     const bool disjunctions_optimization_applied = query_graph_builder.disjunctions_optimization_applied;
 
@@ -1461,6 +1461,10 @@ static QueryPlan::Node chooseJoinOrder(QueryGraphBuilder query_graph_builder, Qu
                 && !skip_flip_any_join;
             if (join_operator.strictness != JoinStrictness::All && !suitable_swap_only_join)
                 flip_join = false;
+
+            /// A set-operation graph has only its two arms, and relation 0 is the first arm: put it on the left.
+            if (keep_sides)
+                flip_join = !left_rels.test(0);
 
             if (flip_join)
             {
@@ -1908,12 +1912,12 @@ void optimizeJoinLogical(QueryPlan::Node & node, QueryPlan::Nodes & nodes, const
 /// The planner casts the second arm of `INTERSECT` to the types of the first arm only if `IDataType::equals` says that
 /// they are different, and `equals` ignores the time zone of `DateTime`, `Bool` vs `UInt8` and the parameters of
 /// aggregate functions. A swapped join returns the columns of the second arm, so with such keys it keeps its sides.
-static bool keysHaveSameTypeNames(const JoinOperator & join_operator)
+static bool keysHaveSameTypes(const JoinOperator & join_operator)
 {
     return std::ranges::all_of(join_operator.expression, [](const JoinActionRef & key)
     {
         auto [op, left, right] = key.asBinaryPredicate();
-        return left.getNode()->result_type->getName() == right.getNode()->result_type->getName();
+        return isSameType(*left.getNode()->result_type, *right.getNode()->result_type);
     });
 }
 
@@ -1935,7 +1939,6 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
         || locality != JoinLocality::Unspecified
         || kind == JoinKind::Paste
         || !join_operator.residual_filter.empty()
-        || (set_operation == JoinSetOperation::IntersectDistinct && !keysHaveSameTypeNames(join_operator))
     )
     {
         join_step->setOptimized();
@@ -1965,7 +1968,8 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     /// full graph size limit. The `ANY` strictness stays capped, as CD does not model it.
     const bool cd_reorders_top = reorder_semi_anti
         && (strictness == JoinStrictness::Semi || strictness == JoinStrictness::Anti || isFull(kind));
-    if ((isSwapOnlyJoinStrictness(strictness) || isSwapOnlyJoinKind(kind)) && query_graph_size_limit > 2 && !cd_reorders_top)
+    if ((set_operation != JoinSetOperation::None || isSwapOnlyJoinStrictness(strictness) || isSwapOnlyJoinKind(kind))
+        && query_graph_size_limit > 2 && !cd_reorders_top)
         /// Do not reorder joins, only allow swap
         query_graph_size_limit = 2;
 
@@ -1988,8 +1992,9 @@ void optimizeJoinLogicalImpl(JoinStepLogical * join_step, QueryPlan::Node & node
     /// The step above `node` keeps the input header it took from this join.
     auto replaced_header = node.step->getOutputHeader();
 
+    const bool keep_sides = set_operation == JoinSetOperation::IntersectDistinct && !keysHaveSameTypes(join_operator);
     buildQueryGraph(query_graph_builder, node, nodes, query_graph_size_limit);
-    node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation);
+    node = chooseJoinOrder(std::move(query_graph_builder), nodes, strictness, set_operation, keep_sides);
 
     auto reordered_header = node.step->getOutputHeader();
     if (!blocksHaveEqualStructure(*replaced_header, *reordered_header))

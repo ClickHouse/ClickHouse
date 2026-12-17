@@ -10,5 +10,8 @@ true	Bool
 1
 5	AggregateFunction(quantileExact(0.25), UInt64)
 1
+1	2020-01-01 22:00:00	DateTime(\'UTC\')
+1
+0
 2020-01-01 22:00:00
 5

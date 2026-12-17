@@ -8,14 +8,15 @@
 -- The `EXPLAIN` checks return 1 when the first query is the left side of the join.
 
 SET rewrite_intersect_except_distinct_to_join = 1, query_plan_optimize_join_order_limit = 10, query_plan_join_swap_table = 'true';
+SET query_plan_optimize_join_order_randomize = 0;
 
 DROP TABLE IF EXISTS t_first;
 DROP TABLE IF EXISTS t_second;
-CREATE TABLE t_first (d DateTime('UTC'), d64 DateTime64(3, 'UTC'), b Bool, s AggregateFunction(quantileExact(0.25), UInt64)) ENGINE = Memory;
-CREATE TABLE t_second (d DateTime('Asia/Tokyo'), d64 DateTime64(3, 'Asia/Tokyo'), b UInt8, s AggregateFunction(quantileExact(0.75), UInt64)) ENGINE = Memory;
+CREATE TABLE t_first (k UInt64, d DateTime('UTC'), d64 DateTime64(3, 'UTC'), b Bool, s AggregateFunction(quantileExact(0.25), UInt64)) ENGINE = Memory;
+CREATE TABLE t_second (k UInt64, d DateTime('Asia/Tokyo'), d64 DateTime64(3, 'Asia/Tokyo'), b UInt8, s AggregateFunction(quantileExact(0.75), UInt64)) ENGINE = Memory;
 -- The same values in both tables.
-INSERT INTO t_first SELECT '2020-01-01 22:00:00', '2020-01-01 22:00:00.123', true, quantileExactState(0.25)(number) FROM numbers(20);
-INSERT INTO t_second SELECT '2020-01-02 07:00:00', '2020-01-02 07:00:00.123', 1, quantileExactState(0.75)(number) FROM numbers(20);
+INSERT INTO t_first SELECT 1, '2020-01-01 22:00:00', '2020-01-01 22:00:00.123', true, quantileExactState(0.25)(number) FROM numbers(20);
+INSERT INTO t_second SELECT 1, '2020-01-02 07:00:00', '2020-01-02 07:00:00.123', 1, quantileExactState(0.75)(number) FROM numbers(20);
 
 SELECT d, toHour(d), toTypeName(d) FROM (SELECT d FROM t_first INTERSECT DISTINCT SELECT d FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT d FROM t_first INTERSECT DISTINCT SELECT d FROM t_second);
@@ -34,6 +35,13 @@ SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN acti
 
 SELECT finalizeAggregation(s), toTypeName(s) FROM (SELECT s FROM t_first INTERSECT DISTINCT SELECT s FROM t_second);
 SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT s FROM t_first INTERSECT DISTINCT SELECT s FROM t_second);
+
+-- Only the second column differs in type: the join keeps its sides.
+SELECT k, d, toTypeName(d) FROM (SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
+SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT k, d FROM t_first INTERSECT DISTINCT SELECT k, d FROM t_second);
+
+-- All types are the same: the join still swaps its inputs.
+SELECT max(explain LIKE '%Input (left): __set_operation_0_%') FROM (EXPLAIN actions = 1 SELECT k FROM t_first INTERSECT DISTINCT SELECT k FROM t_second);
 
 -- A filter above the set operation sees the values with the types of the first query.
 SELECT d FROM (SELECT d FROM t_first INTERSECT DISTINCT SELECT d FROM t_second) WHERE toHour(d) = 22;
