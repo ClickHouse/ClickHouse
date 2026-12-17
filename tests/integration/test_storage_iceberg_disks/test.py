@@ -78,7 +78,6 @@ def generate_cluster_def(common_path, port, azure_container):
                 <access_key_id>minio</access_key_id>
                 <secret_access_key>ClickHouse_Minio_P@ssw0rd</secret_access_key>
                 <skip_access_check>true</skip_access_check>
-                <persistent_removal_log>true</persistent_removal_log>
             </disk_s3_common>
             <disk_azure_common>
                 <type>object_storage</type>
@@ -88,9 +87,6 @@ def generate_cluster_def(common_path, port, azure_container):
                 <skip_access_check>true</skip_access_check>
                 <account_name>devstoreaccount1</account_name>
                 <account_key>Eby8vdM02xNOcqFlqUwJPLlmEtlCDXJ1OUzFT50uSRZ6IFsuFq2UVErCz4I6tq/K1SZFPTOtr/KBHBeksoGMGw==</account_key>
-                <!-- Placeholder changed by test_azure_disk_client_rebuilt_only_on_change -->
-                <max_tries>10</max_tries>
-                <persistent_removal_log>true</persistent_removal_log>
             </disk_azure_common>
             <disk_s3_with_cache>
                 <type>cache</type>
@@ -110,7 +106,7 @@ def generate_cluster_def(common_path, port, azure_container):
     </storage_configuration>
     <allowed_disks_for_table_engines>disk_local_common,disk_s3_common,disk_azure_common,disk_s3_with_cache,disk_azure_with_cache</allowed_disks_for_table_engines>
     <remote_url_allow_hosts>
-        <host>blocked.invalid</host>
+        <host>azurite1</host>
     </remote_url_allow_hosts>
     <access_control_improvements>
         <enable_read_write_grants>1</enable_read_write_grants>
@@ -130,7 +126,6 @@ def started_cluster():
             SCRIPT_DIR, f"{cluster.instances_dir_name}/node1/database/user_files"
         )
         conf_path = generate_cluster_def(user_files_path + "/", port, "mycontainer")
-        cluster.disks_config_name = os.path.basename(conf_path)
 
         cluster.add_instance(
             "node1",
@@ -469,6 +464,8 @@ def test_cluster_table_function(started_cluster, storage_type, with_cache):
         int(instance.query(f"SELECT count() FROM {table_function_expr_cluster}"))
         == 100 * 3
     )
+<<<<<<< ours
+=======
 
 
 def azure_clients_created(instance):
@@ -555,3 +552,4 @@ def test_azure_disk_requires_the_whole_source_grant(started_cluster):
         assert instance.query(query, user=user) == "100\n"
     finally:
         instance.query(f"DROP USER IF EXISTS {user}")
+>>>>>>> theirs

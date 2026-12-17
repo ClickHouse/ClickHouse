@@ -7,16 +7,15 @@
 #include <IO/ReadBufferFromPocoSocket.h>
 #include <IO/ReadHelpers.h>
 #include <IO/ReadBuffer.h>
+#include <Server/HTTP/DeadlineReadBuffer.h>
 #include <Server/HTTP/HTTPServerResponse.h>
 #include <Server/HTTP/ReadHeaders.h>
 
+#include <Poco/Net/HTTPHeaderStream.h>
+#include <Poco/Net/HTTPStream.h>
 #include <Poco/Net/NetException.h>
-#include <Poco/String.h>
 
-#include <Common/NetException.h>
-#include <Common/checkSSLReturnCode.h>
 #include <Common/logger_useful.h>
-#include <Common/scope_guard_safe.h>
 
 #if USE_SSL
 #include <Poco/Net/SecureStreamSocketImpl.h>
@@ -28,12 +27,6 @@ static constexpr UInt64 HTTP_MAX_CHUNK_SIZE = 100ULL << 30;
 
 namespace DB
 {
-
-namespace ErrorCodes
-{
-    extern const int SOCKET_TIMEOUT;
-}
-
 HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse & response, Poco::Net::HTTPServerSession & session, const ProfileEvents::Event & read_event)
     : max_uri_size(context->getMaxUriSize())
     , max_fields_number(context->getMaxFields())
@@ -52,34 +45,37 @@ HTTPServerRequest::HTTPServerRequest(HTTPContextPtr context, HTTPServerResponse 
     auto send_timeout = context->getSendTimeout();
     auto headers_read_timeout = context->getHeadersReadTimeout();
 
-    session.socket().setReceiveTimeout(receive_timeout);
+    /// Use the smaller of headers_read_timeout and receive_timeout during header parsing
+    /// to enforce a total deadline on the entire handshake phase.
+    auto effective_timeout = (headers_read_timeout > Poco::Timespan(0) &&
+                              (receive_timeout <= Poco::Timespan(0) || headers_read_timeout < receive_timeout))
+        ? headers_read_timeout : receive_timeout;
+
+    session.socket().setReceiveTimeout(effective_timeout);
     session.socket().setSendTimeout(send_timeout);
 
     auto socket_in = std::make_unique<ReadBufferFromPocoSocket>(session.socket(), read_event);
     socket = session.socket().impl();
 
+    /// Wrap the socket buffer with a deadline check if configured.
+    /// The deadline is enforced in DeadlineReadBuffer::nextImpl on every buffer refill,
+    /// which protects all parsing (request line, URI, headers) automatically.
+    if (headers_read_timeout > Poco::Timespan(0))
     {
-        /// Bounds the request line, the URI and the headers. Clearing it restores the body timeouts,
-        /// which is also what the error response is written with, so it has to happen while unwinding.
-        /// It can fail there: macOS rejects `setsockopt` on a connection the peer has reset.
-        if (headers_read_timeout > Poco::Timespan(0))
-            socket_in->setHandshakeTimeout(headers_read_timeout.totalMilliseconds());
-        SCOPE_EXIT_SAFE({ socket_in->clearHandshakeTimeout(); });
-
-        try
-        {
-            readRequest(*socket_in);  /// Try parse according to RFC7230
-        }
-        catch (const NetException & e)
-        {
-            /// Writing the error response would start the timed-out TLS handshake over, on the body timeouts.
-            if (e.code() != ErrorCodes::SOCKET_TIMEOUT || secureHandshakePending(socket))
-                throw;
-            /// `HTTPServerConnection` answers 400 to this; a `DB` exception escapes its handlers.
-            throw Poco::Net::MessageException("Timeout exceeded while reading HTTP headers");
-        }
+        auto deadline = std::chrono::steady_clock::now()
+            + std::chrono::microseconds(headers_read_timeout.totalMicroseconds());
+        DeadlineReadBuffer deadline_in(*socket_in, deadline);
+        readRequest(deadline_in);  /// Try parse according to RFC7230
+    }
+    else
+    {
+        readRequest(*socket_in);  /// Try parse according to RFC7230
     }
 
+    /// Restore the original receive timeout for body reads.
+    session.socket().setReceiveTimeout(receive_timeout);
+
+    /// Build the body stream from the underlying socket buffer (not the deadline wrapper).
     auto in = std::move(socket_in);
 
     /// If a client crashes, most systems will gracefully terminate the connection with FIN just like it's done on close().
@@ -148,43 +144,62 @@ X509Certificate HTTPServerRequest::peerCertificate() const
 }
 #endif
 
-std::string HTTPServerRequest::getTLSServerNameIndication() const
-{
-#if USE_SSL
-    if (secure)
-        if (const auto * secure_socket = dynamic_cast<const Poco::Net::SecureStreamSocketImpl *>(socket))
-            return secure_socket->getServerNameIndication();
-#endif
-    return {};
-}
-
 void HTTPServerRequest::readRequest(ReadBuffer & in)
 {
-    readHTTPRequestHead(
-        in,
-        *this,
-        HTTPRequestHeadLimits{
-            .max_uri_size = max_uri_size,
-            .max_fields_number = max_fields_number,
-            .max_field_name_size = max_field_name_size,
-            .max_field_value_size = max_field_value_size,
-            .max_request_header_size = max_request_header_size,
-        });
+    char ch = 0;
+    std::string method;
+    std::string uri;
+    std::string version;
+
+    method.reserve(16);
+    uri.reserve(64);
+    version.reserve(16);
+
+    if (in.eof())
+        throw Poco::Net::NoMessageException();
+
+    skipWhitespaceIfAny(in);
+
+    if (in.eof())
+        throw Poco::Net::MessageException("No HTTP request header");
+
+    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && method.size() <= MAX_METHOD_LENGTH)
+        method += ch;
+
+    if (method.size() > MAX_METHOD_LENGTH)
+        throw Poco::Net::MessageException("HTTP request method invalid or too long");
+
+    skipWhitespaceIfAny(in);
+
+    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && uri.size() <= max_uri_size)
+        uri += ch;
+
+    if (uri.size() > max_uri_size)
+        throw Poco::Net::MessageException("HTTP request URI invalid or too long");
+
+    skipWhitespaceIfAny(in);
+
+    while (in.read(ch) && !Poco::Ascii::isSpace(ch) && version.size() <= MAX_VERSION_LENGTH)
+        version += ch;
+
+    if (version.size() > MAX_VERSION_LENGTH)
+        throw Poco::Net::MessageException(fmt::format("Invalid HTTP version string: {}", version));
+
+    // since HTTP always use Windows-style EOL '\r\n' we always can safely skip to '\n'
+
+    skipToNextLineOrEOF(in);
+
+    readHeaders(*this, in, max_fields_number, max_field_name_size, max_field_value_size, max_request_header_size);
+
+    skipToNextLineOrEOF(in);
+
+    setMethod(method);
+    setURI(uri);
+    setVersion(version);
 }
 
 std::string HTTPServerRequest::toStringForLogging() const
 {
-    std::string forwarded_for;
-    for (const auto & header : *this)
-    {
-        if (Poco::icompare(header.first, "X-Forwarded-For") == 0)
-        {
-            if (!forwarded_for.empty())
-                forwarded_for += ", ";
-            forwarded_for += header.second;
-        }
-    }
-
     return fmt::format(
         "Method: {}, Address: {}, User-Agent: {}{}, Content Type: {}, Transfer Encoding: {}, X-Forwarded-For: {}",
         getMethod(),
@@ -193,7 +208,7 @@ std::string HTTPServerRequest::toStringForLogging() const
         (hasContentLength() ? fmt::format(", Length: {}", getContentLength()) : ""),
         getContentType(),
         getTransferEncoding(),
-        forwarded_for.empty() ? "(none)" : forwarded_for);
+        get("X-Forwarded-For", "(none)"));
 }
 
 }

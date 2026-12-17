@@ -1,7 +1,0 @@
-size: Hello/World!/
-size_and_marker: Hello/World!/
-marker: Hello/World!/
-no_marker: Cannot decompress the LZMA stream
-smaller_size: Cannot decompress the LZMA stream
-larger_size_and_marker: Cannot decompress the LZMA stream
-larger_size: Cannot decompress the LZMA stream
