@@ -39,6 +39,9 @@ struct LambdaCapture;
   * `Options::function_substitutions`. It is used for a partition key with `moduloLegacy` and a predicate with `modulo`.
   * The order in which the nodes are added does not matter.
   *
+  * The types are compared by their names (`isSameType`), because `IDataType::equals` ignores the time zone of `DateTime` and
+  * the custom names, e.g. `Bool`, and a function can give other values for them, e.g. `toString`.
+  *
   * The functions are compared by their names, which the analyzer makes the same for the aliases and the case variants of a
   * function. The factory handle (`IFunctionBase::getFactoryHandle`) is another way, if a resolver gives one function two names.
   */

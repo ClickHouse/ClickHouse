@@ -1759,8 +1759,14 @@ std::shared_ptr<KeyCondition::KeyStructure> KeyCondition::makeKeyStructure(const
 
     const auto & key_dag = key_expr.getActionsDAG();
     result->classes->addNodes(key_dag);
+    /// The nodes of one class can have other `Nullable` and `LowCardinality` wrappers. A key subexpression is replaced by one
+    /// input of the type of its first node (see `collectKeyWrappingDags`), so it has only the nodes of that type.
     for (const auto & node : key_dag.getNodes())
-        result->key_nodes_by_class[*result->classes->tryGetClass(&node)].push_back(&node);
+    {
+        auto & nodes = result->key_nodes_by_class[*result->classes->tryGetClass(&node)];
+        if (nodes.empty() || isSameType(*nodes.front()->result_type, *node.result_type))
+            nodes.push_back(&node);
+    }
 
     for (const auto * output : key_dag.getOutputs())
         if (key_columns.contains(output->result_name))
@@ -1840,7 +1846,10 @@ void KeyCondition::getAllSpaceFillingCurves(const BuildInfo & info)
                 /// All arguments should be regular input columns.
                 if (child->type == ActionsDAG::ActionType::INPUT)
                 {
-                    curve.arguments.push_back({child->result_name, child->result_type});
+                    std::optional<size_t> structural_class;
+                    if (info.key_structure)
+                        structural_class = info.key_structure->classes->tryGetClass(child);
+                    curve.arguments.push_back({child->result_name, child->result_type, structural_class});
                 }
                 else
                 {
@@ -5034,13 +5043,22 @@ bool KeyCondition::tryMatchKeyColumnThroughMonotonicChainImpl(
       * We currently don't support such columns being wrapped in monotonic function chain,
       * e.g. WHERE x+1 = 101.
       */
-    if (out_functions_chain.empty())
+    if (out_functions_chain.empty() && !key_space_filling_curves.empty())
     {
+        /// The arguments of a curve are inputs of the key expression, not key columns, so `name` does not identify them.
+        auto is_curve_argument = [&](const SpaceFillingCurveArgument & argument)
+        {
+            if (!info.key_structure)
+                return argument.name == node.getColumnName();
+            return argument.structural_class
+                && *argument.structural_class == info.key_structure->classes->addSubtree(node.getDAGNode());
+        };
+
         for (const auto & curve : key_space_filling_curves)
         {
             for (size_t i = 0, size = curve.arguments.size(); i < size; ++i)
             {
-                if (curve.arguments[i].name == name)
+                if (is_curve_argument(curve.arguments[i]))
                 {
                     out_key_column_num = curve.key_column_pos;
                     out_argument_num_of_space_filling_curve = i;

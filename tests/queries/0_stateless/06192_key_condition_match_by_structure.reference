@@ -35,3 +35,10 @@ lambda, captured column, without index	1
 nested lambda, by structure	1
 nested lambda, without index	1
 nested lambda, other body, without index	1
+negative zero	1
+intDiv, other divisor type	1
+other time zone	1
+Bool and UInt8	1
+Nullable in one key column	1
+curve, by structure	1
+curve, by name	1

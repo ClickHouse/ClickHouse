@@ -2656,11 +2656,13 @@ public:
 
     [[nodiscard]] bool isNameInsensitive() const override { return true; }
 
-    /// The arithmetic operations compute the mathematical result of the values in the result type, so an integer constant of
-    /// another type with the same value gives the same result if the result types are equal: with an `Int64` column `x`, both
-    /// `x + toUInt8(1)` and `x + toInt32(1)` are `Int64`. The bit operations are not here: e.g. `bitHammingDistance` counts the
-    /// bits of a negative value in the width of its own type. A floating point constant is not here either: an integral value of
-    /// a floating point type can give another result, e.g. `intDiv(x, 2.)` divides in `Float64`. The types of dates, decimals and
+    /// `plus`, `minus`, `multiply` and `divide` compute the mathematical result of the values in the result type, so an integer
+    /// constant of another type with the same value gives the same result if the result types are equal: with an `Int64` column
+    /// `x`, both `x + toUInt8(1)` and `x + toInt32(1)` are `Int64`. The integer division and the modulo are not here: they convert
+    /// the divisor to a type that depends on its own type, e.g. with an `Int8` column `x`, `intDiv(x, toUInt8(200))` divides by
+    /// -56, but `intDiv(x, toUInt16(200))` divides by 200, and both are `Int8`. The bit operations are not here: e.g.
+    /// `bitHammingDistance` counts the bits of a negative value in the width of its own type. A floating point constant is not
+    /// here either: an integral value of a floating point type can give another result. The types of dates, decimals and
     /// intervals change what a value means, so only native numbers are allowed.
     [[nodiscard]] bool hasSameResultFor(
         const ColumnsWithTypeAndName & arguments,
@@ -2671,15 +2673,13 @@ public:
         if (IFunction::hasSameResultFor(arguments, result_type, other_arguments, other_result_type))
             return true;
 
-        static constexpr std::string_view arithmetic_functions[]
-            = {"plus", "minus", "multiply", "divide", "intDiv", "intDivOrZero", "modulo", "moduloLegacy", "moduloOrZero",
-               "positiveModulo", "gcd", "lcm"};
+        static constexpr std::string_view arithmetic_functions[] = {"plus", "minus", "multiply", "divide"};
         if (std::ranges::find(arithmetic_functions, std::string_view(name)) == std::end(arithmetic_functions))
             return false;
 
         const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
         if (arguments.size() != other_arguments.size() || !isNativeNumber(remove_wrappers(result_type))
-            || !remove_wrappers(result_type)->equals(*remove_wrappers(other_result_type)))
+            || !isSameType(*remove_wrappers(result_type), *remove_wrappers(other_result_type)))
             return false;
 
         for (size_t i = 0; i < arguments.size(); ++i)
@@ -2698,7 +2698,7 @@ public:
 
             if (!is_constant)
             {
-                if (!type->equals(*other_type))
+                if (!isSameType(*type, *other_type))
                     return false;
                 continue;
             }

@@ -30,6 +30,7 @@
 #include <cstdlib>
 #include <memory>
 #include <algorithm>
+#include <bit>
 
 #if USE_EMBEDDED_COMPILER
 #    include <llvm/IR/IRBuilder.h>
@@ -1385,6 +1386,38 @@ bool isConstantArgument(const ColumnWithTypeAndName & argument)
     return argument.column && isColumnConst(*argument.column);
 }
 
+/// Unlike `Field::operator==`, the floating point values are compared by their bits: a function can give different results for
+/// `0.` and `-0.`, e.g. `1 / x` or `cityHash64(x)`, and for NaNs with different payloads.
+bool isSameValue(const Field & value, const Field & other_value)
+{
+    if (value.getType() != other_value.getType())
+        return false;
+
+    const auto is_same_elements = [](const auto & elements, const auto & other_elements)
+    {
+        return elements.size() == other_elements.size() && std::equal(elements.begin(), elements.end(), other_elements.begin(), isSameValue);
+    };
+
+    switch (value.getType())
+    {
+        case Field::Types::Float64:
+            return std::bit_cast<UInt64>(value.safeGet<Float64>()) == std::bit_cast<UInt64>(other_value.safeGet<Float64>());
+        case Field::Types::Array:
+            return is_same_elements(value.safeGet<Array>(), other_value.safeGet<Array>());
+        case Field::Types::Tuple:
+            return is_same_elements(value.safeGet<Tuple>(), other_value.safeGet<Tuple>());
+        case Field::Types::Map:
+            return is_same_elements(value.safeGet<Map>(), other_value.safeGet<Map>());
+        default:
+            return value == other_value;
+    }
+}
+
+bool isSameConstant(const ColumnWithTypeAndName & argument, const ColumnWithTypeAndName & other_argument)
+{
+    return isSameValue((*argument.column)[0], (*other_argument.column)[0]);
+}
+
 /// The same types and the same constants.
 bool haveSameTypesAndConstants(
     const ColumnsWithTypeAndName & arguments,
@@ -1392,17 +1425,17 @@ bool haveSameTypesAndConstants(
     const ColumnsWithTypeAndName & other_arguments,
     const DataTypePtr & other_result_type)
 {
-    if (arguments.size() != other_arguments.size() || !result_type->equals(*other_result_type))
+    if (arguments.size() != other_arguments.size() || !isSameType(*result_type, *other_result_type))
         return false;
 
     for (size_t i = 0; i < arguments.size(); ++i)
     {
         const auto & argument = arguments[i];
         const auto & other_argument = other_arguments[i];
-        if (!argument.type->equals(*other_argument.type) || isConstantArgument(argument) != isConstantArgument(other_argument))
+        if (!isSameType(*argument.type, *other_argument.type) || isConstantArgument(argument) != isConstantArgument(other_argument))
             return false;
 
-        if (isConstantArgument(argument) && (*argument.column)[0] != (*other_argument.column)[0])
+        if (isConstantArgument(argument) && !isSameConstant(argument, other_argument))
             return false;
     }
 
@@ -1459,19 +1492,19 @@ bool IFunction::hasSameResultFor(
         return false;
 
     const auto remove_wrappers = [](const DataTypePtr & type) { return removeNullable(removeLowCardinality(type)); };
-    if (!remove_wrappers(result_type)->equals(*remove_wrappers(other_result_type)))
+    if (!isSameType(*remove_wrappers(result_type), *remove_wrappers(other_result_type)))
         return false;
 
     for (size_t i = 0; i < arguments.size(); ++i)
     {
         const auto & argument = arguments[i];
         const auto & other_argument = other_arguments[i];
-        if (!remove_wrappers(argument.type)->equals(*remove_wrappers(other_argument.type))
+        if (!isSameType(*remove_wrappers(argument.type), *remove_wrappers(other_argument.type))
             || isConstantArgument(argument) != isConstantArgument(other_argument))
             return false;
 
         /// `Field` of a `Nullable` or a `LowCardinality` constant is the value of its nested type.
-        if (isConstantArgument(argument) && (*argument.column)[0] != (*other_argument.column)[0])
+        if (isConstantArgument(argument) && !isSameConstant(argument, other_argument))
             return false;
     }
 

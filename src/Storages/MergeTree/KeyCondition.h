@@ -1057,6 +1057,8 @@ private:
     {
         String name;
         DataTypePtr type;
+        /// The class of the input node of the key expression, if the key matches by structure.
+        std::optional<size_t> structural_class;
     };
 
     struct SpaceFillingCurveDescription

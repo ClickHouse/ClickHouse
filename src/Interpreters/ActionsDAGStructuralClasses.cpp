@@ -213,7 +213,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getInputClass(
 
     auto & inputs = inputs_by_name[node.result_name];
     for (const auto & input : inputs)
-        if (input.type->equals(*node.result_type))
+        if (isSameType(*input.type, *node.result_type))
             return input.class_id;
 
     inputs.push_back({.type = node.result_type, .class_id = createClass()});
@@ -240,7 +240,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getConstantCla
     /// different hashes, although `compareAt` finds them equal.
     auto & constants = constants_by_hash[hashConstant(*value_type, *value)];
     for (const auto & constant : constants)
-        if (constant.type->equals(*value_type) && constant.column->compareAt(0, 0, *value, /*nan_direction_hint=*/1) == 0)
+        if (isSameType(*constant.type, *value_type) && constant.column->compareAt(0, 0, *value, /*nan_direction_hint=*/1) == 0)
             return constant.class_id;
 
     constants.push_back({.type = value_type, .column = value, .class_id = createClass()});
@@ -286,10 +286,10 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
     auto matches = [&](const FunctionCall & other)
     {
         if (other.state_hash != call.state_hash || other.argument_names != call.argument_names || other.arguments.size() != call.arguments.size()
-            || !remove_wrappers(other.result_type)->equals(*remove_wrappers(call.result_type)))
+            || !isSameType(*remove_wrappers(other.result_type), *remove_wrappers(call.result_type)))
             return false;
 
-        bool same_types = other.result_type->equals(*call.result_type);
+        bool same_types = isSameType(*other.result_type, *call.result_type);
         for (size_t i = 0; i < call.arguments.size(); ++i)
         {
             const bool is_constant = call.arguments[i].column != nullptr;
@@ -304,7 +304,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getFunctionCla
                 same_types = false;
             }
 
-            if (!other.arguments[i].type->equals(*call.arguments[i].type))
+            if (!isSameType(*other.arguments[i].type, *call.arguments[i].type))
                 same_types = false;
         }
 
@@ -352,7 +352,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaClass
     const ClassId body_class = addSubtree(body, body_scope);
 
     for (const auto & lambda : lambdas)
-        if (lambda.body_class == body_class && lambda.captured_classes == captured_classes && lambda.type->equals(*type))
+        if (lambda.body_class == body_class && lambda.captured_classes == captured_classes && isSameType(*lambda.type, *type))
             return lambda.class_id;
 
     lambdas.push_back({.type = type, .captured_classes = std::move(captured_classes), .body_class = body_class, .class_id = createClass()});
@@ -363,7 +363,7 @@ ActionsDAGStructuralClasses::ClassId ActionsDAGStructuralClasses::getLambdaArgum
 {
     auto & arguments = lambda_arguments[{depth, position}];
     for (const auto & argument : arguments)
-        if (argument.type->equals(*type))
+        if (isSameType(*argument.type, *type))
             return argument.class_id;
 
     arguments.push_back({.type = type, .class_id = createClass()});

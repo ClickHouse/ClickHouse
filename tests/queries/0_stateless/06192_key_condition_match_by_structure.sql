@@ -111,3 +111,49 @@ SELECT 'nested lambda, without index', count() FROM t_nested_lambda WHERE xxHash
 SELECT 'nested lambda, other body, by structure', count() FROM t_nested_lambda WHERE xxHash64(arrayMap(a -> arrayMap(b -> b + b, arr), arr)) = xxHash64(CAST([[14, 16], [14, 16]], 'Array(Array(UInt64))')) SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1; -- { serverError INDEX_NOT_USED }
 SELECT 'nested lambda, other body, without index', count() FROM t_nested_lambda WHERE xxHash64(arrayMap(a -> arrayMap(b -> b + b, arr), arr)) = xxHash64(CAST([[14, 16], [14, 16]], 'Array(Array(UInt64))')) SETTINGS use_primary_key = 0;
 DROP TABLE t_nested_lambda;
+
+-- The cases below must not match: the expressions give other values. Each count must be 1.
+SET optimize_use_implicit_projections = 0;
+
+-- `0.` and `-0.` are other values for `cityHash64`.
+DROP TABLE IF EXISTS t_zero;
+CREATE TABLE t_zero (x UInt64) ENGINE = MergeTree PARTITION BY cityHash64(x, toFloat64(0)) ORDER BY tuple();
+INSERT INTO t_zero VALUES (7);
+SELECT 'negative zero', count() FROM t_zero WHERE cityHash64(x, -toFloat64(0)) = cityHash64(toUInt64(7), -toFloat64(0));
+DROP TABLE t_zero;
+
+-- `intDiv` converts the divisor to `Int8` for an `Int8` dividend: `toUInt8(200)` becomes -56, `toUInt16(200)` stays 200.
+DROP TABLE IF EXISTS t_int_division;
+CREATE TABLE t_int_division (x Int8) ENGINE = MergeTree PARTITION BY intDiv(x, toUInt8(200)) ORDER BY tuple();
+INSERT INTO t_int_division VALUES (120);
+SELECT 'intDiv, other divisor type', count() FROM t_int_division WHERE intDiv(x, toUInt16(200)) = 0;
+DROP TABLE t_int_division;
+
+-- `DateTime` types with other time zones are equal for `IDataType::equals`, but `toString` gives other values.
+DROP TABLE IF EXISTS t_time_zone;
+CREATE TABLE t_time_zone (x UInt64) ENGINE = MergeTree PARTITION BY toString(tuple(x, toDateTime(1704067200, 'UTC'))) ORDER BY tuple();
+INSERT INTO t_time_zone VALUES (7);
+SELECT 'other time zone', count() FROM t_time_zone WHERE toString(tuple(x, toDateTime(1704067200, 'Asia/Tokyo'))) = toString(tuple(toUInt64(7), toDateTime(1704067200, 'Asia/Tokyo')));
+DROP TABLE t_time_zone;
+
+-- `Bool` and `UInt8` are equal for `IDataType::equals`, but `toJSONString` gives other values.
+DROP TABLE IF EXISTS t_bool;
+CREATE TABLE t_bool (x UInt64) ENGINE = MergeTree PARTITION BY toJSONString(tuple(x, true)) ORDER BY tuple();
+INSERT INTO t_bool VALUES (7);
+SELECT 'Bool and UInt8', count() FROM t_bool WHERE toJSONString(tuple(x, toUInt8(1))) = toJSONString(tuple(toUInt64(7), toUInt8(1)));
+DROP TABLE t_bool;
+
+-- `x + 1` and `x + toNullable(1)` are in one class, but the key subexpression has only the nodes of one type.
+DROP TABLE IF EXISTS t_nullable_tuple;
+CREATE TABLE t_nullable_tuple (x Int64) ENGINE = MergeTree ORDER BY toString(tuple(x + 1, x + toNullable(1)));
+INSERT INTO t_nullable_tuple SELECT number FROM numbers(100);
+SELECT 'Nullable in one key column', count() FROM t_nullable_tuple WHERE x + 1 = 10;
+DROP TABLE t_nullable_tuple;
+
+-- The arguments of a space-filling curve are inputs of the key expression, not key columns.
+DROP TABLE IF EXISTS t_curve;
+CREATE TABLE t_curve (x UInt32, y UInt32) ENGINE = MergeTree ORDER BY mortonEncode(x, y) SETTINGS index_granularity = 1;
+INSERT INTO t_curve SELECT number % 32, intDiv(number, 32) FROM numbers(1024);
+SELECT 'curve, by structure', count() FROM t_curve WHERE x = 7 AND y = 7 SETTINGS analyze_index_match_key_by_structure = 1, force_primary_key = 1;
+SELECT 'curve, by name', count() FROM t_curve WHERE x = 7 AND y = 7 SETTINGS analyze_index_match_key_by_structure = 0, force_primary_key = 1;
+DROP TABLE t_curve;
