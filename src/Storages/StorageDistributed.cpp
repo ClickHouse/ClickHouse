@@ -1400,12 +1400,15 @@ static void stripInitiatorOnlySettingsFromQueryText(ASTInsertQuery & query)
 namespace
 {
 
+/// The aliases of a subquery are not visible outside of it, so they are collected when the subquery is entered.
 void collectAliases(const ASTPtr & ast, std::unordered_set<String> & aliases)
 {
     if (!ast)
         return;
     if (String alias = ast->tryGetAlias(); !alias.empty())
         aliases.insert(alias);
+    if (ast->as<ASTSubquery>())
+        return;
     for (const auto & child : ast->children)
         collectAliases(child, aliases);
 }
@@ -1419,7 +1422,10 @@ struct SourceQualifierFinder
     String table;
     /// The name the shard keeps for the source (its alias), so a qualifier equal to it still resolves there.
     String kept_name;
-    /// The source columns and the aliases of the query. The analyzer takes such a name before a function of the same name.
+    /// The analyzer takes a name that is a column or a subcolumn of the source before a table qualifier.
+    ColumnsDescription source_columns;
+    /// The source columns, including the virtual ones, and the aliases of the query. The analyzer takes such a name before
+    /// a function of the same name.
     std::unordered_set<String> column_names;
     std::unordered_set<String> visited_functions;
 
@@ -1428,6 +1434,16 @@ struct SourceQualifierFinder
         /// The first part is a lambda argument, as in `src -> src.x`, so the name does not refer to the table.
         if (parts.empty() || lambda_arguments.contains(parts[0]))
             return false;
+
+        /// A tuple column named like the source table, as in `src.x` for the field `x` of the column `src`.
+        if (min_extra_parts)
+        {
+            String full_name;
+            for (const auto & part : parts)
+                full_name += (full_name.empty() ? "" : ".") + part;
+            if (source_columns.hasColumnOrSubcolumn(GetColumnsOptions::All, full_name))
+                return false;
+        }
 
         String prefix;
         for (size_t i = 0; i + min_extra_parts < parts.size(); ++i)
@@ -1453,6 +1469,17 @@ struct SourceQualifierFinder
     {
         if (!ast)
             return false;
+
+        if (ast->as<ASTSubquery>())
+        {
+            const auto outer_column_names = column_names;
+            for (const auto & child : ast->children)
+                collectAliases(child, column_names);
+            const bool found = std::any_of(
+                ast->children.begin(), ast->children.end(), [&](const ASTPtr & child) { return find(child, lambda_arguments); });
+            column_names = outer_column_names;
+            return found;
+        }
 
         auto has_qualifier = [&](const ASTPtr & qualifier_ast)
         {
@@ -1544,11 +1571,16 @@ std::optional<QueryPipeline> StorageDistributed::distributedWriteBetweenDistribu
             .table = source_name.table,
             /// A table function source is named by the table the query refers to, see below.
             .kept_name = src_distributed.remote_table_function_ptr ? source_name.table : source_name.alias,
+            .source_columns = {},
             .column_names = {},
             .visited_functions = {}};
         if (regular_insert_possible)
         {
-            for (const auto & column : src_distributed.getInMemoryMetadataPtr(local_context, false)->getColumns())
+            const auto source_metadata = src_distributed.getInMemoryMetadataPtr(local_context, false);
+            finder.source_columns = source_metadata->getColumns();
+            for (const auto & column : finder.source_columns)
+                finder.column_names.insert(column.name);
+            for (const auto & column : source_metadata->virtuals)
                 finder.column_names.insert(column.name);
             collectAliases(new_select_query, finder.column_names);
         }

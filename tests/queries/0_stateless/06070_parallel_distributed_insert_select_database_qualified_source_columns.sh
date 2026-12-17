@@ -123,6 +123,50 @@ $CLICKHOUSE_CLIENT -q "
     DROP TABLE key_src_local;
 "
 
+# A field of a tuple column named like the source table is not a table qualifier, so each shard still aggregates its own rows
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE field_src_local (field_src Tuple(x UInt64)) ENGINE = Memory;
+    CREATE TABLE field_src AS field_src_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), field_src_local);
+    CREATE TABLE field_dst AS dst_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), dst_local, x);
+    INSERT INTO field_src_local VALUES (tuple(42)), (tuple(43));
+"
+
+for query in "SELECT sum(field_src.x) FROM field_src" "SELECT sum(tupleElement(field_src, 'x')) FROM field_src"
+do
+    for mode in 1 2
+    do
+        $CLICKHOUSE_CLIENT -q "INSERT INTO field_dst $query SETTINGS parallel_distributed_insert_select = $mode, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
+    done
+done
+
+# A virtual column named like a function is a column, so each shard still aggregates its own rows
+$CLICKHOUSE_CLIENT -q "
+    CREATE TABLE part_src_local (x UInt64) ENGINE = MergeTree ORDER BY x;
+    CREATE TABLE part_src AS part_src_local ENGINE = Remote('127.0.0.1,127.0.0.1', currentDatabase(), part_src_local, x);
+    INSERT INTO part_src_local VALUES (1), (2);
+    CREATE FUNCTION _part AS () -> part_src.x;
+"
+
+for mode in 1 2
+do
+    $CLICKHOUSE_CLIENT -q "INSERT INTO field_dst SELECT count(_part) FROM part_src SETTINGS parallel_distributed_insert_select = $mode, prefer_localhost_replica = 0, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
+done
+
+$CLICKHOUSE_CLIENT -q "
+    DROP FUNCTION _part;
+    DROP TABLE part_src;
+    DROP TABLE part_src_local;
+    DROP TABLE field_dst;
+    DROP TABLE field_src;
+    DROP TABLE field_src_local;
+"
+
+# An alias inside a scalar subquery does not hide a function of the same name outside of it
+for mode in 0 1 2
+do
+    $CLICKHOUSE_CLIENT -q "INSERT INTO dst_dist SELECT arraySum(arrayMap(${CLICKHOUSE_DATABASE}_add_x, [x])) + (SELECT 0 AS ${CLICKHOUSE_DATABASE}_add_x) FROM src_dist SETTINGS parallel_distributed_insert_select = $mode, distributed_foreground_insert = 1; SELECT $mode, arraySort(groupArray(x)) FROM dst_local; TRUNCATE TABLE dst_local"
+done
+
 $CLICKHOUSE_CLIENT -q "
     DROP TABLE multi_dst_dist;
     DROP TABLE multi_src_dist;
