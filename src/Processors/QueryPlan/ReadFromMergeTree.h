@@ -124,6 +124,9 @@ struct TopKFilterInfo
 /// The caller checks `use_skip_indexes_for_top_k`.
 bool canSkipIndexBeUsedForTopKFiltering(const IndexDescription & index, const TopKFilterInfo & top_k_filter_info);
 
+/// throws if a filter input has another type than the table column of that name
+void checkFilterInputsMatchTable(const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id);
+
 namespace QueryPlanOptimizations
 {
 /// The PREWHERE that `installTopKDynamicFilter` gives a read whose current PREWHERE is `existing_prewhere_info`

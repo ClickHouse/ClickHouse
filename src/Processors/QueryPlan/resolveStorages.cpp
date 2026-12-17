@@ -1,6 +1,7 @@
 #include <Processors/QueryPlan/resolveStorages.h>
 #include <Processors/QueryPlan/QueryPlan.h>
 #include <Processors/QueryPlan/ReadFromTableStep.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/ReadFromTableFunctionStep.h>
 #include <Processors/QueryPlan/ReadFromPreparedSource.h>
 #include <Processors/QueryPlan/ExpressionStep.h>
@@ -55,6 +56,7 @@ namespace ErrorCodes
     extern const int INCORRECT_DATA;
     extern const int UNKNOWN_TABLE;
     extern const int CANNOT_PARSE_TEXT;
+    extern const int ILLEGAL_PREWHERE;
 }
 
 Identifier parseTableIdentifier(const std::string & str, const ContextPtr & context)
@@ -219,6 +221,24 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
     /// and re-analyzed below; the rest read the storage directly.
     const bool read_via_interpreter = storage->readRequiresAnalyzedQuery();
 
+    if (reading_from_table && reading_from_table->getRowLevelFilter())
+    {
+        const auto & row_level_filter = reading_from_table->getRowLevelFilter();
+        const auto required_columns = row_level_filter->actions.getRequiredColumnsNames();
+        if (read_via_interpreter || !canPushDownRowPolicyFilter(*storage, snapshot->metadata->getColumns(), required_columns))
+            throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
+                "Table {} cannot apply the row policy filter of the serialized query plan", storage->getStorageID().getNameForLogs());
+
+        checkFilterInputsMatchTable(row_level_filter->actions, *snapshot, storage->getStorageID());
+
+        for (const auto & name : required_columns)
+            if (!header->has(name))
+                column_names.push_back(name);
+
+        select_query_info.row_level_filter = std::make_shared<FilterDAGInfo>(
+            row_level_filter->actions.clone(), row_level_filter->column_name, row_level_filter->do_remove_column);
+    }
+
     ASTPtr query;
     if (read_via_interpreter)
     {
@@ -297,8 +317,9 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         mutable_context->setSetting("allow_experimental_parallel_reading_from_replicas", use_parallel_replicas);
 
         /// A direct read bypasses the planner, which checks `SELECT` on the columns.
+        /// like the planner, skip the columns that only the row policy reads
         if (storage_id_to_check)
-            checkAccessRights(storage, *storage_id_to_check, snapshot, column_names, context);
+            checkAccessRights(storage, *storage_id_to_check, snapshot, header->getNames(), context);
 
         storage->read(
             reading_plan,

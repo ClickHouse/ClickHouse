@@ -8863,7 +8863,7 @@ void ReadFromMergeTree::serialize(Serialization & ctx) const
 
 /// Checks that the inputs of filter actions (`PREWHERE`, row policy) have the same types as the table columns.
 /// The output header check does not cover columns used only in filters.
-static void checkFilterInputsMatchTable(
+void checkFilterInputsMatchTable(
     const ActionsDAG & actions, const StorageSnapshot & storage_snapshot, const StorageID & table_id)
 {
     /// Look up the columns as the reader does, so the types are those the filters will get.
