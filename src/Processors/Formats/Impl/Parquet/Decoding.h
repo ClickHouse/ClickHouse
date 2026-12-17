@@ -388,6 +388,7 @@ struct BigEndianHelper
     /// Mask off extra bytes, reverse bytes, sign-extend.
     void fixupValue(T & x) const;
 
+    /// Reads `sizeof(T)` bytes from `data`, so the input must be followed by padding.
     T convertPaddedValue(const char * data) const;
     [[nodiscard]] T convertUnpaddedValue(std::span<const char> data) const;
 };
