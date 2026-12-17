@@ -23,6 +23,7 @@
 #include <Access/ContextAccess.h>
 #include <Common/assert_cast.h>
 #include <Common/Exception.h>
+#include <Common/FailPoint.h>
 #include <Common/quoteString.h>
 #include <Databases/IDatabase.h>
 
@@ -34,6 +35,11 @@ namespace Setting
 {
     extern const SettingsSeconds lock_acquire_timeout;
     extern const SettingsBool use_strict_insert_block_limits;
+}
+
+namespace FailPoints
+{
+    extern const char alias_read_pause_before_target_lookup[];
 }
 
 namespace ErrorCodes
@@ -83,7 +89,8 @@ StoragePtr StorageAlias::getTargetTable(std::optional<TargetAccess> access_check
     if (access_check)
         access_check->context->checkAccess(access_check->access_type, target_database, target_table);
 
-    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), getContext());
+    /// In the context of the query, the target is the table `getUnderlyingStorages` found for the same query.
+    return DatabaseCatalog::instance().getTable(StorageID(target_database, target_table), access_check ? access_check->context : getContext());
 }
 
 bool StorageAlias::isDeclaredTargetGranted(ContextPtr query_context, AccessType access_type, const String & column_name) const
@@ -354,6 +361,8 @@ void StorageAlias::read(
     size_t max_block_size,
     size_t num_streams)
 {
+    FailPointInjection::pauseFailPoint(FailPoints::alias_read_pause_before_target_lookup);
+
     /// Any grant on the target implies `SHOW_TABLES` on it, so this denies a user with no access to the target before
     /// the lookup, which could otherwise tell them whether the target exists or fail to load its metadata.
     /// The column-level check below needs the target's metadata, so it is done once the target is known.
@@ -378,6 +387,8 @@ void StorageAlias::read(
 
     auto target_snapshot = target_storage->getStorageSnapshot(target_metadata, local_context);
 
+    /// The target is read by the name in the definition of the alias.
+    query_info.storage_id = StorageID(target_database, target_table);
     target_storage->read(
         query_plan,
         column_names,

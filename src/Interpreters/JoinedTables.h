@@ -26,6 +26,8 @@ public:
     void reset(const ASTSelectQuery & select_query);
 
     StoragePtr getLeftTableStorage();
+    /// The name `getLeftTableStorage` found the table by. Empty for a table function or a view source.
+    [[nodiscard]] const StorageID & getLeftTableID() const { return left_table_id; }
     bool resolveTables();
 
     /// Make fake tables_with_columns[0] in case we have predefined input in InterpreterSelectQuery
@@ -51,6 +53,7 @@ private:
     /// Legacy (duplicated left table values)
     ASTPtr left_table_expression;
     std::optional<DatabaseAndTableWithAlias> left_db_and_table;
+    StorageID left_table_id = StorageID::createEmpty();
     const ASTSelectQuery & select_query;
     const bool is_create_parameterized_view;
 };

@@ -29,10 +29,11 @@ public:
     bool isMergeTree() const override;
 
     bool readsFromOtherTables() const override { return true; }
-    std::vector<StoragePtr> getUnderlyingStorages() const override
+    std::vector<UnderlyingStorage> getUnderlyingStorages(const ContextPtr & query_context) const override
     {
-        if (auto target = tryGetTargetTable())
-            return {target};
+        StorageID target_id(target_database, target_table);
+        if (auto target = DatabaseCatalog::instance().tryGetTable(target_id, query_context))
+            return {{std::move(target), std::move(target_id)}};
         return {};
     }
 

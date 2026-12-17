@@ -3,8 +3,8 @@
 # no-replicated-database: a `Replicated` database refuses a refreshable materialized view without `APPEND` over a non-replicated table.
 # no-parallel-replicas: parallel replicas identify a read by the current name of the table, which the exchange changes during the query.
 
-# `EXCHANGE TABLES`, e.g. by a refresh of a refreshable materialized view, renames a table that a running query holds.
-# The query must still apply the row policies of the name it resolved the table by.
+# `EXCHANGE TABLES`, e.g. by a refresh of a refreshable materialized view or by `CREATE OR REPLACE VIEW`, renames a table
+# that a running query holds. The query must still apply the row policies of the name it resolved the table by.
 
 CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 # shellcheck source=../shell_config.sh
@@ -16,7 +16,9 @@ READER="reader_${CLICKHOUSE_DATABASE}"
 function cleanup()
 {
     $CLICKHOUSE_CLIENT -q "DROP VIEW IF EXISTS view_with_pause"
+    $CLICKHOUSE_CLIENT -q "DROP VIEW IF EXISTS tenant_view"
     $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_definer, p_reader ON ${CLICKHOUSE_DATABASE}.store"
+    $CLICKHOUSE_CLIENT -q "DROP ROW POLICY IF EXISTS p_view ON ${CLICKHOUSE_DATABASE}.tenant_view"
     $CLICKHOUSE_CLIENT -q "DROP USER IF EXISTS ${DEFINER}, ${READER}"
 }
 trap cleanup EXIT
@@ -42,6 +44,11 @@ CREATE ROW POLICY p_reader ON ${CLICKHOUSE_DATABASE}.store FOR SELECT USING tena
 CREATE VIEW view_with_pause DEFINER = ${DEFINER} SQL SECURITY DEFINER AS
     SELECT *, (SELECT sum(sleepEachRow(1)) FROM numbers(4) SETTINGS max_block_size = 1) AS pause FROM store FINAL;
 GRANT SELECT ON ${CLICKHOUSE_DATABASE}.view_with_pause TO ${READER};
+
+CREATE VIEW tenant_view SQL SECURITY INVOKER AS SELECT tenant_id, v FROM src;
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.src TO ${READER};
+GRANT SELECT ON ${CLICKHOUSE_DATABASE}.tenant_view TO ${READER};
+CREATE ROW POLICY p_view ON ${CLICKHOUSE_DATABASE}.tenant_view FOR SELECT USING tenant_id = 'B' TO ${READER};
 "
 
 # Starts the query as the reader and returns when it is inside the pause, or when it ended or did not get there in time.
@@ -81,3 +88,12 @@ cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_direct.out"
 
 echo "Read after the rename"
 $CLICKHOUSE_CLIENT --user "${READER}" -q "SELECT countIf(tenant_id = 'A'), count() FROM store"
+
+echo "Row policy on a view, CREATE OR REPLACE VIEW during the query"
+start_reader "${CLICKHOUSE_DATABASE}_replace" "SELECT countIf(tenant_id = 'A'), count(), (SELECT sum(sleepEachRow(1)) FROM numbers(4) SETTINGS max_block_size = 1) FROM tenant_view"
+$CLICKHOUSE_CLIENT -q "CREATE OR REPLACE VIEW tenant_view SQL SECURITY INVOKER AS SELECT tenant_id, v FROM src"
+wait
+cat "${CLICKHOUSE_TMP}/${CLICKHOUSE_DATABASE}_replace.out"
+
+echo "Read after the replace"
+$CLICKHOUSE_CLIENT --user "${READER}" -q "SELECT countIf(tenant_id = 'A'), count() FROM tenant_view"

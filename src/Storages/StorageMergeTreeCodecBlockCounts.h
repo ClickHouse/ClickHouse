@@ -23,13 +23,15 @@ public:
     /// Every column of this function is derived from the source table's data, so reading any of them requires
     /// `SELECT` on all of the source table's columns. Called both when the function's structure is resolved and
     /// when it is read, so that resolving the structure cannot reveal anything about a table the user cannot select from.
-    static void checkSourceTableAccess(const StoragePtr & source_table, const ContextPtr & context);
+    /// `source_table_id` is the name the source table was found by.
+    static void checkSourceTableAccess(const StoragePtr & source_table, const StorageID & source_table_id, const ContextPtr & context);
 
     /// Resolves the source table for `context`'s user, in the order that discloses nothing the user may not learn:
     /// `SHOW TABLES` on the name, before the catalog is consulted, so that an inaccessible table and a missing one
     /// answer alike; then `SELECT` on every column, before the engine is examined, so that a user without it cannot
     /// learn the engine from the `BAD_ARGUMENTS` that rejects a table that is not a `MergeTree`.
-    static std::shared_ptr<MergeTreeData> resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context);
+    /// Also returns the name the table was found by, with the UUID of the table that was found: a concurrent rename does not change it.
+    static std::pair<std::shared_ptr<MergeTreeData>, StorageID> resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context);
 
     void read(
         QueryPlan & query_plan,

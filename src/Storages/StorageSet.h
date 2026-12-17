@@ -86,7 +86,8 @@ public:
 
     /// `IN` consumes the prebuilt set as a whole, so require `SELECT` on every column before checking
     /// its row policy. The engine has no read path that could apply a non-trivial policy.
-    void checkNoRowPolicy(const ContextPtr & context) const;
+    /// `storage_id` is the name the query found this table by: a concurrent rename can change its current name.
+    void checkNoRowPolicy(const ContextPtr & context, const StorageID & storage_id) const;
 
     void truncate(const ASTPtr &, const StorageMetadataPtr & metadata_snapshot, ContextPtr, TableExclusiveLockHolder &) override;
 

@@ -23,9 +23,10 @@ struct HypotheticalProjection;
 using WeighHypotheticalProjection = std::function<void(const std::shared_ptr<HypotheticalProjection> &)>;
 
 /// the stored definition, or empty with a reason when a column or setting that it binds to changed
+/// `table_id` is the name the query found the table by: grants are checked on it
 std::optional<ProjectionDescription> refreshHypotheticalProjection(
     const HypotheticalObjectStore::ProjectionEntry & hypothetical,
-    const MergeTreeData & data,
+    const StorageID & table_id,
     const StorageMetadataPtr & metadata,
     const ContextPtr & context,
     String & reason);

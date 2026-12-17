@@ -290,7 +290,7 @@ static void makeSetsFromStorage(ListWithMemoryTracking<QueryPlanAndSets::SetFrom
             throw Exception(ErrorCodes::INCORRECT_DATA, "Table {} is not a StorageSet", set.storage_name);
 
         /// The initiator ran this check against its own policies; the replica's may differ.
-        storage_set->checkNoRowPolicy(context);
+        storage_set->checkNoRowPolicy(context, table_node->getStorageID());
 
         /// The `StorageSet` this replica resolved the name to, so its set is mutable like any other.
         auto future_set = std::make_shared<FutureSetFromStorage>(

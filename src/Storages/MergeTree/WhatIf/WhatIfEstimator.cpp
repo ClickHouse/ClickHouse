@@ -104,24 +104,33 @@ void optimizeSharingSets(QueryPlan & plan, const ContextPtr & context, const Bui
 }
 
 /// the one `MergeTree` table in the `FROM` clauses of the query, as the plan has one read step
-std::shared_ptr<MergeTreeData> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
+/// Also returns the name the query found the table by.
+std::pair<std::shared_ptr<MergeTreeData>, StorageID> tryResolveSingleMergeTree(const QueryTreeNodePtr & query_tree)
 {
-    std::shared_ptr<MergeTreeData> result;
+    std::pair<std::shared_ptr<MergeTreeData>, StorageID> result{nullptr, StorageID::createEmpty()};
     const auto root = std::static_pointer_cast<ITableExpressionNode>(query_tree);
     for (const auto & node : extractTableExpressions(root, /* add_array_join = */ false, /* recursive = */ true))
     {
         StoragePtr storage;
+        StorageID storage_id = StorageID::createEmpty();
         if (const auto * table = node->as<TableNode>())
+        {
             storage = table->getStorage();
+            storage_id = table->getStorageID();
+        }
         else if (const auto * table_function = node->as<TableFunctionNode>())
+        {
             storage = table_function->getStorage();
+            if (storage)
+                storage_id = table_function->getStorageID();
+        }
 
         auto data = castStorage<MergeTreeData>(storage, DeferredTable::Load);
         if (!data)
             continue;
-        if (result)
-            return nullptr;
-        result = std::move(data);
+        if (result.first)
+            return {nullptr, StorageID::createEmpty()};
+        result = {std::move(data), std::move(storage_id)};
     }
     return result;
 }
@@ -160,12 +169,13 @@ void appendNoCandidatesRow(WhatIfResult & result)
 }
 
 /// nothing was scanned, so every candidate gets the same reason
+/// `table_id` is the name the query found the table by.
 WhatIfResult buildResultWithoutScan(
-    const MergeTreeData & data, const HypotheticalObjectStore & store, const String & reason, const ContextPtr & context)
+    const MergeTreeData & data, const StorageID & table_id, const HypotheticalObjectStore & store, const String & reason, const ContextPtr & context)
 {
     WhatIfResult result;
-    result.database = data.getStorageID().getDatabaseName();
-    result.table = data.getStorageID().getTableName();
+    result.database = table_id.getDatabaseName();
+    result.table = table_id.getTableName();
     for (const auto & hypothetical : store.getForTable(data.getStorageID()))
     {
         WhatIfCandidateResult r;
@@ -183,7 +193,7 @@ WhatIfResult buildResultWithoutScan(
         r.type = hypothetical.projection.type == ProjectionDescription::Type::Aggregate ? "aggregate projection" : "normal projection";
         r.status = WhatIfCandidateResult::NotApplicable;
         r.not_applicable_reason = reason;
-        refreshHypotheticalProjection(hypothetical, data, metadata, context, r.not_applicable_reason);
+        refreshHypotheticalProjection(hypothetical, table_id, metadata, context, r.not_applicable_reason);
         result.candidates.push_back(std::move(r));
     }
     if (result.candidates.empty())
@@ -267,7 +277,8 @@ WhatIfCandidateResult evaluateIndex(
     }
 
     const auto & metadata = read_step->getStorageMetadata();
-    const auto change = hypothetical.binding.changeIn(*metadata, context, data.getStorageID());
+    const auto storage_id = read_step->getResolvedStorageID();
+    const auto change = hypothetical.binding.changeIn(*metadata, context, storage_id);
     if (!change.empty())
     {
         result.status = WhatIfCandidateResult::NotApplicable;
@@ -280,7 +291,6 @@ WhatIfCandidateResult evaluateIndex(
     /// CREATE checked these columns, but the scan reads them now, so re-check SELECT against
     /// current grants, a grant revoked since CREATE should deny the estimate.
     /// Resolve subcolumns against the table's schema so a grant on a parent column covers them.
-    auto storage_id = data.getStorageID();
     context->checkAccess(
         AccessType::SELECT,
         storage_id,
@@ -288,7 +298,7 @@ WhatIfCandidateResult evaluateIndex(
             index_helper->getColumnsRequiredForIndexCalc(), context, storage_id));
 
     /// The estimate (skip ratio) is derived from every row, including the rows a row policy hides
-    if (getEffectiveRowPolicyFilter(data, context))
+    if (getEffectiveRowPolicyFilter(data, storage_id, context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot use `EXPLAIN WHATIF` because a row policy is applied on table {}. "
             "The index estimate is derived from all rows, so it could violate the row policy",
@@ -418,11 +428,11 @@ WhatIfResult estimateHypotheticalObjects(
                 "EXPLAIN WHATIF does not support a recursive CTE in a query whose plan reads no MergeTree family table");
 
         const auto & store = local_context->getHypotheticalObjectStore();
-        if (const auto mt = tryResolveSingleMergeTree(analyzed_query))
+        if (const auto [mt, mt_id] = tryResolveSingleMergeTree(analyzed_query); mt)
         {
             /// Empty table -> ReadNothing, report a zero baseline
             if (mt->getActivePartsCount() == 0)
-                return buildResultWithoutScan(*mt, store, "Table is empty, so there is no data to estimate a benefit", local_context);
+                return buildResultWithoutScan(*mt, mt_id, store, "Table is empty, so there is no data to estimate a benefit", local_context);
 
             /// The plan answers the query without reading the table's parts at all: a trivial
             /// count, a minmax_count or exact-count projection, or a projection that selected no
@@ -446,6 +456,7 @@ WhatIfResult estimateHypotheticalObjects(
 
             return buildResultWithoutScan(
                 *mt,
+                mt_id,
                 store,
                 "The query is answered without reading the table's parts, so an index on them would not be read",
                 local_context);

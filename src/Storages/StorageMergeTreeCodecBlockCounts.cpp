@@ -308,13 +308,15 @@ StorageMergeTreeCodecBlockCounts::StorageMergeTreeCodecBlockCounts(
     setInMemoryMetadata(storage_metadata);
 }
 
-void StorageMergeTreeCodecBlockCounts::checkSourceTableAccess(const StoragePtr & source_table, const ContextPtr & context)
+void StorageMergeTreeCodecBlockCounts::checkSourceTableAccess(
+    const StoragePtr & source_table, const StorageID & source_table_id, const ContextPtr & context)
 {
     const auto source_metadata = source_table->getInMemoryMetadataPtr(context, false);
-    context->checkAccess(AccessType::SELECT, source_table->getStorageID(), source_metadata->getColumns().getNamesOfPhysical());
+    context->checkAccess(AccessType::SELECT, source_table_id, source_metadata->getColumns().getNamesOfPhysical());
 }
 
-std::shared_ptr<MergeTreeData> StorageMergeTreeCodecBlockCounts::resolveSourceTable(const StorageID & source_table_id, const ContextPtr & context)
+std::pair<std::shared_ptr<MergeTreeData>, StorageID> StorageMergeTreeCodecBlockCounts::resolveSourceTable(
+    const StorageID & source_table_id, const ContextPtr & context)
 {
     /// `SHOW TABLES` is the privilege that governs whether the table's existence may be learned, and it is implied
     /// by a grant on any single column of it, so this only adds a tier below the `SELECT` check on every column
@@ -323,7 +325,9 @@ std::shared_ptr<MergeTreeData> StorageMergeTreeCodecBlockCounts::resolveSourceTa
     context->checkAccess(AccessType::SHOW_TABLES, source_table_id);
 
     auto source_table = DatabaseCatalog::instance().getTable(source_table_id, context);
-    checkSourceTableAccess(source_table, context);
+    StorageID found_table_id = source_table_id;
+    found_table_id.uuid = source_table->getStorageID().uuid;
+    checkSourceTableAccess(source_table, found_table_id, context);
 
     /// Reading the parts is what the function is for, so a not yet loaded source table is loaded here.
     auto merge_tree = castStorage<MergeTreeData>(source_table, DeferredTable::Load);
@@ -331,7 +335,7 @@ std::shared_ptr<MergeTreeData> StorageMergeTreeCodecBlockCounts::resolveSourceTa
         throw Exception(
             ErrorCodes::BAD_ARGUMENTS, "Table function mergeTreeCodecBlockCounts expected MergeTree table, got: {}", source_table->getName());
 
-    return merge_tree;
+    return {std::move(merge_tree), std::move(found_table_id)};
 }
 
 void StorageMergeTreeCodecBlockCounts::read(
@@ -347,12 +351,11 @@ void StorageMergeTreeCodecBlockCounts::read(
     storage_snapshot->check(column_names);
 
     /// Under the reader's context, see the constructor.
-    auto merge_tree = resolveSourceTable(source_table_id, context);
-    const auto source_storage_id = merge_tree->getStorageID();
+    auto [merge_tree, source_storage_id] = resolveSourceTable(source_table_id, context);
 
     /// Every column describes whole parts, including the rows a row policy hides: the part name contains the partition ID,
     /// and the sizes, substreams and codec counts depend on the values of those rows. The policy cannot be applied to them.
-    if (getEffectiveRowPolicyFilter(*merge_tree, context))
+    if (getEffectiveRowPolicyFilter(*merge_tree, source_storage_id, context))
         throw Exception(
             ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeCodecBlockCounts` because a row policy is applied on table {}. "

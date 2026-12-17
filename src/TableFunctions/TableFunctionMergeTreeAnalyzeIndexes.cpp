@@ -417,12 +417,23 @@ StoragePtr TableFunctionMergeTreeAnalyzeIndexes::executeImpl(
     else
         source_table = DatabaseCatalog::instance().getTable(source_table_id, context);
 
+    /// The name the source table was found by, with the UUID of the table that was found: a concurrent rename does not
+    /// change it. A table found by its UUID has only its current name.
+    /// NOLINT(storage-live-name): the current name of a table found by its UUID, or only the UUID
+    StorageID found_source_table_id = source_table->getStorageID();
+    if (!source_table_id.hasUUID())
+    {
+        found_source_table_id.database_name = source_table_id.database_name;
+        found_source_table_id.table_name = source_table_id.table_name;
+    }
+
     auto columns = getActualTableStructure(context, is_insert_query);
     StorageID storage_id(getDatabaseName(), table_name);
 
     auto res = std::make_shared<StorageMergeTreeAnalyzeIndexes>(
         std::move(storage_id),
         std::move(source_table),
+        std::move(found_source_table_id),
         std::move(columns),
         parts,
         predicate,

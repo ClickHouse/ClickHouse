@@ -41,7 +41,8 @@ public:
 
     void checkAlterIsPossible(const AlterCommands & commands, ContextPtr local_context) const override;
 
-    StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const;
+    /// `view_id` is the name the query found the view by.
+    StoragePtr getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context, const StorageID & view_id) const;
 
     /// A view whose query runs with privileges other than the invoker's (`SQL SECURITY DEFINER` or `NONE`)
     /// can hide rows that the invoker must not see. Such a view is sealed: it is read through an opaque step,
@@ -50,19 +51,22 @@ public:
     /// A plain projection of a `MergeTree` table hides no rows unless the view's context has a row policy on it,
     /// or the invoker has a row policy on the view itself, so it stays transparent.
     /// No view is sealed when `sql_security_view_isolation` is `transparent` in the view's own context.
-    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+    /// The row policies of the view are looked up by `view_id`: pass the name the query resolved the view by.
+    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & view_id) const;
 
     /// The same for a caller that has already built the context the query of the view runs with
     /// (see `StorageInMemoryMetadata::getSQLSecurityOverriddenContext`), which is not cheap to build.
-    bool isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context) const;
+    bool isSealed(
+        const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context, const StorageID & view_id) const;
 
     /// A sealed view hides nothing from a query that runs with the identity of the view's own query (its definer,
     /// with the definer's default roles), so such a query reads it transparently.
-    bool isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const;
+    bool isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & view_id) const;
 
-    /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed.
-    /// Returns nullptr otherwise.
-    StoragePtr tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const;
+    /// If this is a trivial view over a Distributed table, returns the underlying StorageDistributed and the name
+    /// the view found it by. Returns nullptr otherwise. `view_id` is the name the query found the view by.
+    std::pair<StoragePtr, StorageID> tryGetUnderlyingDistributed(
+        const StorageSnapshotPtr & snapshot, ContextPtr context, const StorageID & view_id) const;
 
     void readImpl(
         QueryPlan & query_plan,

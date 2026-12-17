@@ -224,19 +224,19 @@ bool hasSubqueryOrWindow(const ASTPtr & expr)
 /// a plain SELECT of columns, expressions, or * from a single table, optionally with a simple WHERE
 /// (no subqueries), and no other transformations. Scalar subqueries, window functions, and aggregate
 /// functions in the SELECT list are not allowed.
-/// Returns nullptr if any condition is not met.
-StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, ContextPtr context)
+/// Also returns the name the table was found by. Returns nullptr if any condition is not met.
+std::pair<StoragePtr, StorageID> tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, ContextPtr context)
 {
     const auto * select_with_union = inner_query->as<ASTSelectWithUnionQuery>();
     if (!select_with_union || select_with_union->list_of_selects->children.size() != 1)
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
 
     const auto * select = select_with_union->list_of_selects->children[0]->as<ASTSelectQuery>();
     if (!select)
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
 
     /// Non-deterministic / server-local functions (hostName, nowInBlock, ...) inside the view
@@ -278,13 +278,13 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         || select->distinct
         || select->settings())
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
 
     const auto * select_expr_list = select->select().get();
     if (!select_expr_list)
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
     for (const auto & expr : select_expr_list->children)
     {
@@ -293,18 +293,18 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
             /// Column transformers (APPLY/REPLACE/EXCEPT) can carry aggregate, window, or
             /// non-deterministic expressions, making the view non-trivial.
             if (asterisk->transformers)
-                return nullptr;
+                return {nullptr, StorageID::createEmpty()};
             continue;
         }
         if (const auto * qualified_asterisk = expr->as<ASTQualifiedAsterisk>())
         {
             if (qualified_asterisk->transformers)
-                return nullptr;
+                return {nullptr, StorageID::createEmpty()};
             continue;
         }
         if (hasSubqueryOrWindow(expr) || hasAggregate(expr))
         {
-            return nullptr;
+            return {nullptr, StorageID::createEmpty()};
         }
     }
 
@@ -312,14 +312,14 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
     /// Every JOIN and ARRAY JOIN clause is a separate element of this list.
     if (!tables || tables->children.size() != 1)
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
 
     const auto * table_element = tables->children[0]->as<ASTTablesInSelectQueryElement>();
     if (!table_element || !table_element->table_expression
         || table_element->table_join || table_element->array_join)
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
 
     const auto * table_expr = table_element->table_expression->as<ASTTableExpression>();
@@ -327,13 +327,13 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         || table_expr->subquery || table_expr->table_function
         || table_expr->final || table_expr->sample_size)
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
 
     const auto * table_id_node = table_expr->database_and_table_name->as<ASTTableIdentifier>();
     if (!table_id_node)
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
 
     StorageID storage_id = table_id_node->getTableId();
@@ -342,18 +342,21 @@ StoragePtr tryGetTrivialViewUnderlyingStorage(const ASTPtr & inner_query, Contex
         storage_id.database_name = context->getCurrentDatabase();
     }
 
-    return DatabaseCatalog::instance().tryGetTable(storage_id, context);
+    auto storage = DatabaseCatalog::instance().tryGetTable(storage_id, context);
+    return {std::move(storage), std::move(storage_id)};
 }
 
 
 /** There are no limits on the maximum size of the result for the view.
   *  Since the result of the view is not the result of the entire query.
   */
-ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const ASTPtr & view_query)
+/// `view_id` is the name the query found the view by.
+ContextPtr getViewContext(
+    ContextPtr context, const StorageSnapshotPtr & storage_snapshot, const StorageView * view, const StorageID & view_id, const ASTPtr & view_query)
 {
     auto view_context = storage_snapshot->metadata->getSQLSecurityOverriddenContext(context);
     if (context->hasQueryContext())
-        context->getQueryContext()->addSQLSecurityOverriddenBody(view->getStorageID(), view_context, view_query);
+        context->getQueryContext()->addSQLSecurityOverriddenBody(view_id, view_context, view_query);
 
     Settings view_settings = view_context->getSettingsCopy();
 
@@ -361,7 +364,7 @@ ContextPtr getViewContext(ContextPtr context, const StorageSnapshotPtr & storage
     if (context->canUseParallelReplicasOnInitiator() && view_settings[Setting::parallel_replicas_allow_view_over_mergetree]
         && !view_settings[Setting::parallel_replicas_plan_based])
     {
-        if (auto storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context))
+        if (auto storage = view->getUnderlyingMergeTreeStorageForParallelReplicas(context, view_id))
             view_settings[Setting::allow_experimental_parallel_reading_from_replicas] = Field{0};
     }
 
@@ -692,7 +695,7 @@ StorageView::StorageView(
 /// Build and resolve the view's inner query tree
 /// Then find the leftmost underlying MT storage eligible for parallel replicas.
 /// Returns nullptr if the view is too complex or resolution fails.
-StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context) const
+StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const ContextPtr & context, const StorageID & view_id) const
 {
     if (isParameterizedView())
         return nullptr;
@@ -706,7 +709,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
 
     /// A sealed view is read through an opaque step, which parallel replicas cannot look into.
     auto metadata_snapshot = getInMemoryMetadataPtr(context, false);
-    if (isSealed(*metadata_snapshot, context))
+    if (isSealed(*metadata_snapshot, context, view_id))
         return nullptr;
 
     auto inner_query_ast = metadata_snapshot->getSelectQuery().inner_query;
@@ -823,7 +826,7 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
                         if (!current_context->getSettingsRef()[Setting::parallel_replicas_allow_view_over_mergetree])
                             return nullptr;
 
-                        return nested_view->getUnderlyingMergeTreeStorageForParallelReplicas(current_context);
+                        return nested_view->getUnderlyingMergeTreeStorageForParallelReplicas(current_context, table_node.getStorageID());
                     }
 
                     if (!isTableNodeEligibleForParallelReplicas(table_node, storage, current_context))
@@ -841,15 +844,16 @@ StoragePtr StorageView::getUnderlyingMergeTreeStorageForParallelReplicas(const C
     return find_storage(inner_query_tree.get(), context);
 }
 
-bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
+bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & view_id) const
 {
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
 
-    return isSealed(metadata, context, metadata.getSQLSecurityOverriddenContext(context));
+    return isSealed(metadata, context, metadata.getSQLSecurityOverriddenContext(context), view_id);
 }
 
-bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context) const
+bool StorageView::isSealed(
+    const StorageInMemoryMetadata & metadata, const ContextPtr & context, const ContextPtr & view_context, const StorageID & view_id) const
 {
     if (metadata.sql_security_type != SQLSecurityType::DEFINER && metadata.sql_security_type != SQLSecurityType::NONE)
         return false;
@@ -860,11 +864,11 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
         return false;
 
     /// A row policy of the invoker on the view itself hides rows too, even though it is applied above the read.
-    if (getEffectiveRowPolicyFilter(*this, context))
+    if (getEffectiveRowPolicyFilter(*this, view_id, context))
         return true;
 
     const auto & inner_query = metadata.getSelectQuery().inner_query;
-    auto storage = tryGetTrivialViewUnderlyingStorage(inner_query, context);
+    auto [storage, storage_id] = tryGetTrivialViewUnderlyingStorage(inner_query, context);
     if (!storage || !storage->isMergeTree())
         return true;
 
@@ -891,30 +895,31 @@ bool StorageView::isSealed(const StorageInMemoryMetadata & metadata, const Conte
     }
 
     /// A row policy of the view's context on the table is applied inside the read, so the projection still hides rows.
-    return getEffectiveRowPolicyFilter(*storage, view_context) != nullptr;
+    return getEffectiveRowPolicyFilter(*storage, storage_id, view_context) != nullptr;
 }
 
-bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context) const
+bool StorageView::isReadByDefiner(const StorageInMemoryMetadata & metadata, const ContextPtr & context, const StorageID & view_id) const
 {
     /// A row policy on the view itself restricts even the definer, so the view stays sealed then.
-    return runsAsDefiner(metadata, context) && !getEffectiveRowPolicyFilter(*this, context);
+    return runsAsDefiner(metadata, context) && !getEffectiveRowPolicyFilter(*this, view_id, context);
 }
 
-StoragePtr StorageView::tryGetUnderlyingDistributed(const StorageSnapshotPtr & snapshot, ContextPtr context) const
+std::pair<StoragePtr, StorageID> StorageView::tryGetUnderlyingDistributed(
+    const StorageSnapshotPtr & snapshot, ContextPtr context, const StorageID & view_id) const
 {
     /// A `DEFINER` view is never pushed down, sealed or not: the pushed-down read would run as the invoker.
     if (is_parameterized_view || snapshot->metadata->sql_security_type == SQLSecurityType::DEFINER
-        || isSealed(*snapshot->metadata, context))
+        || isSealed(*snapshot->metadata, context, view_id))
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
     const auto & inner_query = snapshot->metadata->getSelectQuery().inner_query;
-    auto underlying = tryGetTrivialViewUnderlyingStorage(inner_query, context);
+    auto [underlying, underlying_id] = tryGetTrivialViewUnderlyingStorage(inner_query, context);
     if (!underlying || !typeid_cast<const StorageDistributed *>(underlying.get()))
     {
-        return nullptr;
+        return {nullptr, StorageID::createEmpty()};
     }
-    return underlying;
+    return {std::move(underlying), std::move(underlying_id)};
 }
 
 void StorageView::readImpl(
@@ -938,9 +943,12 @@ void StorageView::readImpl(
 
     auto options = SelectQueryOptions(QueryProcessingStage::Complete, 0, false, query_info.settings_limit_offset_done);
 
-    auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
-    const bool sealed = isSealed(*storage_snapshot->metadata, context, view_context)
-        && !isReadByDefiner(*storage_snapshot->metadata, context);
+    /// The name the query found the view by: a concurrent rename does not change it.
+    const auto view_id = query_info.getStorageIDFor(*this);
+
+    auto view_context = getViewContext(context, storage_snapshot, this, view_id, current_inner_query);
+    const bool sealed = isSealed(*storage_snapshot->metadata, context, view_context, view_id)
+        && !isReadByDefiner(*storage_snapshot->metadata, context, view_id);
     {
         /// The outer filter is used only to analyze the indexes of the inner tables,
         /// but for a sealed view it would skip data by the values of the rows the view hides.
@@ -990,7 +998,7 @@ void StorageView::readImpl(
 
     if (sealed)
     {
-        const bool show_plan = canSeeViewPlan(getStorageID(), *storage_snapshot->metadata, context) || canDisplaySecrets(context);
+        const bool show_plan = canSeeViewPlan(view_id, *storage_snapshot->metadata, context) || canDisplaySecrets(context);
         const size_t max_threads = query_plan.getMaxThreads();
         const bool concurrency_control = query_plan.getConcurrencyControl();
 

@@ -53,6 +53,8 @@ private:
     struct ResolvedIndex
     {
         StoragePtr source_table;
+        /// The name the source table was found by, with the UUID of the table that was found.
+        StorageID source_table_id = StorageID::createEmpty();
         /// The source metadata the index was built from.
         StorageMetadataPtr source_metadata;
         MergeTreeIndexPtr index;
@@ -120,6 +122,8 @@ TableFunctionMergeTreeTextIndex::ResolvedIndex TableFunctionMergeTreeTextIndex::
     auto source_table_ptr = resolveStorageProxyLoading(DatabaseCatalog::instance().getTable(source_table_id, context));
     /// The metadata of an `Alias` is its target's, so the index below is the target's index.
     checkSourceStorageAccess(context, source_table_ptr, source_table_id, AccessType::SHOW_COLUMNS);
+    StorageID found_source_table_id = source_table_id;
+    found_source_table_id.uuid = source_table_ptr->getStorageID().uuid;
     const auto metadata_handle = source_table_ptr->getInMemoryMetadataPtr(context, false);
     StorageMetadataPtr metadata_snapshot = metadata_handle;
     const auto & index_desc = metadata_snapshot->getSecondaryIndices().getByName(source_index_name);
@@ -135,8 +139,8 @@ TableFunctionMergeTreeTextIndex::ResolvedIndex TableFunctionMergeTreeTextIndex::
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Storage MergeTreeTextIndex expected MergeTree table, got: {}", source_table_ptr->getName());
 
     auto text_index = MergeTreeIndexFactory::instance().get(metadata_snapshot, index_desc, *merge_tree->getSettings());
-    StorageMergeTreeTextIndex::checkAccess(context, *source_table_ptr, *metadata_snapshot, *text_index);
-    return {std::move(source_table_ptr), std::move(metadata_snapshot), std::move(text_index)};
+    StorageMergeTreeTextIndex::checkAccess(context, *source_table_ptr, found_source_table_id, *metadata_snapshot, *text_index);
+    return {std::move(source_table_ptr), std::move(found_source_table_id), std::move(metadata_snapshot), std::move(text_index)};
 }
 
 ColumnsDescription TableFunctionMergeTreeTextIndex::getColumns(const MergeTreeIndexPtr & index)
@@ -183,13 +187,14 @@ StoragePtr TableFunctionMergeTreeTextIndex::executeImpl(
     bool /*is_insert_query*/) const
 {
     /// The structure comes from the same index object the storage reads with, so the two cannot diverge.
-    auto [source_table_ptr, source_metadata, text_index] = resolveIndex(context);
+    auto [source_table_ptr, source_table_id, source_metadata, text_index] = resolveIndex(context);
     auto columns = getColumns(text_index);
     StorageID storage_id(getDatabaseName(), table_name);
 
     auto res = std::make_shared<StorageMergeTreeTextIndex>(
         std::move(storage_id),
         std::move(source_table_ptr),
+        std::move(source_table_id),
         std::move(source_metadata),
         std::move(text_index),
         std::move(columns));

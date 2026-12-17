@@ -1,0 +1,6 @@
+Inlined view, EXCHANGE TABLES of the view during the query
+0	500
+mergeTreeProjection, EXCHANGE TABLES of the source table during the query
+0	500	0
+mergeTreeIndex, EXCHANGE TABLES of the source table during the query
+ACCESS_DENIED

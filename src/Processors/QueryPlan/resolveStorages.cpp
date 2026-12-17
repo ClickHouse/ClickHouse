@@ -150,6 +150,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         storage = table_node->getStorage();
         snapshot = table_node->getStorageSnapshot();
         storage_id_to_check = table_node->getStorageID();
+        select_query_info.storage_id = table_node->getStorageID();
         select_query_info.table_expression_modifiers = reading_from_table->getTableExpressionModifiers();
     }
     else
@@ -180,6 +181,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
         {
             storage = table_function_node->getStorage();
             snapshot = table_function_node->getStorageSnapshot();
+            select_query_info.storage_id = table_function_node->getStorageID();
             /// Regular table functions are checked in `ITableFunction::execute`.
             if (table_function_node->isParameterizedView())
                 storage_id_to_check = table_function_node->getStorageID();
@@ -202,6 +204,7 @@ static QueryPlanResourceHolder replaceReadingFromTable(QueryPlan::Node & node, Q
             storage = table_node->getStorage();
             snapshot = table_node->getStorageSnapshot();
             storage_id_to_check = table_node->getStorageID();
+            select_query_info.storage_id = table_node->getStorageID();
         }
         else
             throw Exception(ErrorCodes::INCORRECT_DATA,

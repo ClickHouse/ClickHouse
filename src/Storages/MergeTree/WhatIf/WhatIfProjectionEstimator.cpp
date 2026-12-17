@@ -1342,7 +1342,7 @@ bool tryEstimateProjection(
 
 std::optional<ProjectionDescription> refreshHypotheticalProjection(
     const HypotheticalObjectStore::ProjectionEntry & hypothetical,
-    const MergeTreeData & data,
+    const StorageID & table_id,
     const StorageMetadataPtr & metadata,
     const ContextPtr & context,
     String & reason)
@@ -1350,9 +1350,9 @@ std::optional<ProjectionDescription> refreshHypotheticalProjection(
     if (!hypothetical.projection.required_columns.empty())
         context->checkAccess(
             AccessType::SELECT,
-            data.getStorageID(),
-            metadata->getColumns().getColumnNamesForSelectAccessCheck(hypothetical.projection.required_columns, context, data.getStorageID()));
-    context->checkAccess(AccessType::ALTER_ADD_PROJECTION, data.getStorageID());
+            table_id,
+            metadata->getColumns().getColumnNamesForSelectAccessCheck(hypothetical.projection.required_columns, context, table_id));
+    context->checkAccess(AccessType::ALTER_ADD_PROJECTION, table_id);
 
     /// the binding does not cover names, and the parts of a real projection would be read with this definition
     if (metadata->projections.has(hypothetical.projection.name))
@@ -1362,7 +1362,7 @@ std::optional<ProjectionDescription> refreshHypotheticalProjection(
         return std::nullopt;
     }
 
-    const auto change = hypothetical.binding.changeIn(*metadata, context, data.getStorageID());
+    const auto change = hypothetical.binding.changeIn(*metadata, context, table_id);
     if (!change.empty())
     {
         reason = "Hypothetical projection no longer matches the table: " + change + ". Run CREATE HYPOTHETICAL PROJECTION again";
@@ -1399,17 +1399,18 @@ WhatIfCandidateResult evaluateProjection(
     }
 
     auto metadata = read_step->getStorageMetadata();
-    auto projection = refreshHypotheticalProjection(hypothetical, data, metadata, context, result.not_applicable_reason);
+    const auto storage_id = read_step->getResolvedStorageID();
+    auto projection = refreshHypotheticalProjection(hypothetical, storage_id, metadata, context, result.not_applicable_reason);
     if (!projection)
         return result;
     const bool aggregate = projection->type == ProjectionDescription::Type::Aggregate;
 
     /// Same as for indexes: building the projection reads every row, including the rows a row policy hides
-    if (getEffectiveRowPolicyFilter(data, context))
+    if (getEffectiveRowPolicyFilter(data, storage_id, context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot use `EXPLAIN WHATIF` because a row policy is applied on table {}. "
             "The projection estimate is derived from all rows, so it could violate the row policy",
-            data.getStorageID().getNameForLogs());
+            storage_id.getNameForLogs());
 
     if (!context->getSettingsRef()[Setting::optimize_use_projections])
     {

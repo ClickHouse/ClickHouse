@@ -1190,7 +1190,7 @@ void QueryAnalyzer::validateTableExpressionModifiers(const QueryTreeNodePtr & ta
             if (table_expression_modifiers->hasSampleSizeRatio() && !storage->supportsSampling())
                 throw Exception(ErrorCodes::SAMPLING_NOT_SUPPORTED,
                     "Storage {} doesn't support sampling",
-                    storage->getStorageID().getFullNameNotQuoted());
+                    (table_node ? table_node->getStorageID() : table_function_node->getStorageID()).getFullNameNotQuoted());
 
             if (table_expression_modifiers->hasStream())
             {
@@ -6008,7 +6008,7 @@ void QueryAnalyzer::replaceTableStorageForParallelReplicasReadIfNeeded(const Tab
     if (!storage->isObjectStorage())
         return;
 
-    auto cluster_storage = storage->getStorageForParallelReplicasRead(storage_snapshot, scope.context);
+    auto cluster_storage = storage->getStorageForParallelReplicasRead(storage_snapshot, table_node->getStorageID(), scope.context);
     if (!cluster_storage)
         return;
 
@@ -7836,6 +7836,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
         return;
 
     const auto & storage = table_node->getStorage();
+    const auto storage_id = table_node->getStorageID();
     const auto * view = typeid_cast<const StorageView *>(storage.get());
     if (!view || view->isParameterizedView())
         return;
@@ -7858,8 +7859,6 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     if (view_metadata.sql_security_type == SQLSecurityType::DEFINER || view_metadata.sql_security_type == SQLSecurityType::NONE)
         return;
 
-    auto storage_id = storage->getStorageID();
-
     /// Inlining replaces the view's TableNode with the view body, so the SELECT check the planner
     /// performs for a TableNode never runs for the view, and for a SQL SECURITY DEFINER view the
     /// body is subsequently resolved and planned under the definer's identity - meaning the caller
@@ -7879,7 +7878,7 @@ void QueryAnalyzer::inlineViewSubqueryIfNeeded(QueryTreeNodePtr & join_tree_node
     auto view_context = StorageView::getViewSubqueryContext(scope.context, storage_snapshot);
 
     /// Check for row policies on the view itself.
-    auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, scope.context);
+    auto row_policy_filter = getEffectiveRowPolicyFilter(*storage, storage_id, scope.context);
     bool has_row_policy = row_policy_filter != nullptr;
 
     /// Build the query tree from the view's inner query AST.

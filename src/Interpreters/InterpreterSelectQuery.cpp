@@ -798,7 +798,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
 
     if (storage)
     {
-        row_policy_filter = getRowPolicyFilterForStorage(*storage, context);
+        row_policy_filter = getRowPolicyFilterForStorage(*storage, storage->getStorageID(), context);
 
         if (row_policy_filter && context->hasQueryContext())
         {
@@ -813,7 +813,7 @@ InterpreterSelectQuery::InterpreterSelectQuery(
 
     /// Rewriting a sealed view into a subquery would make it transparent to the optimizations below,
     /// so it is read as a table. A parameterized view needs the rewrite to substitute its parameters.
-    if (view && !view->isParameterizedView() && view->isSealed(*metadata_snapshot, context))
+    if (view && !view->isParameterizedView() && view->isSealed(*metadata_snapshot, context, view->getStorageID()))
         view = nullptr;
 
     /// The filters keyed by the name of a table must not be applied to a synthetic data source which

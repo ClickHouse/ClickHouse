@@ -3,6 +3,7 @@
 #include <functional>
 #include <iterator>
 #include <span>
+#include <type_traits>
 #include <base/sort.h>
 #include <Access/ContextAccess.h>
 #include <Storages/getEffectiveRowPolicyFilter.h>
@@ -408,8 +409,17 @@ StoragePtr StorageMerge::traverseTablesUntilImpl(const ContextPtr & query_contex
             const auto & nested = iterator->table();
             if (nested.get() != ignore_self)
             {
-                if (auto table = tableForRead(database, iterator->name(), nested, query_context); table && predicate(table))
-                    return table;
+                if (auto table = tableForRead(database, iterator->name(), nested, query_context))
+                {
+                    /// A predicate can take the name the table was found by: a concurrent rename can change its current name.
+                    bool matches = false;
+                    if constexpr (std::is_invocable_v<F, const StoragePtr &, const StorageID &>)
+                        matches = predicate(table, StorageID(iterator->databaseName(), iterator->name()));
+                    else
+                        matches = predicate(table);
+                    if (matches)
+                        return table;
+                }
             }
 
             iterator->next();
@@ -425,16 +435,19 @@ StoragePtr StorageMerge::traverseVisibleTablesUntil(const ContextPtr & query_con
     auto access = query_context->getAccess();
     std::optional<String> last_database;
     bool granted_show_on_all_tables = false;
-    return traverseTablesUntilImpl(query_context, this, database_name_or_regexp, [&](const StoragePtr & table)
+    return traverseTablesUntilImpl(query_context, this, database_name_or_regexp, [&](const StoragePtr & table, const StorageID & id)
     {
-        auto id = table->getStorageID();
         if (id.database_name != last_database)
         {
             last_database = id.database_name;
             granted_show_on_all_tables = access->isGranted(AccessType::SHOW_TABLES, id.database_name);
         }
-        return (granted_show_on_all_tables || access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name))
-            && predicate(table);
+        if (!granted_show_on_all_tables && !access->isGranted(AccessType::SHOW_TABLES, id.database_name, id.table_name))
+            return false;
+        if constexpr (std::is_invocable_v<F, const StoragePtr &, const StorageID &>)
+            return predicate(table, id);
+        else
+            return predicate(table);
     });
 }
 
@@ -1649,7 +1662,7 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
             /// We should remember it to not include this column in the result.
             bool is_smallest_column_requested = false;
 
-            auto row_policy_filter_ptr = getEffectiveRowPolicyFilter(*storage, modified_context);
+            auto row_policy_filter_ptr = getEffectiveRowPolicyFilter(*storage, StorageID(std::get<0>(table), std::get<3>(table)), modified_context);
             if (row_policy_filter_ptr)
             {
                 /// The outer planner only sees this `Merge`, so a child's policy is recorded here or nowhere.
@@ -1713,11 +1726,14 @@ std::vector<ReadFromMerge::ChildPlan> ReadFromMerge::createChildrenPlans(SelectQ
                 /// (e.g. storage->read, getQueryProcessingStage) sees the correct table identity,
                 /// even though the shared query_tree internally still references the representative table.
                 const auto & storage_lock = std::get<2>(table);
-                auto replacement_table_expression = std::make_shared<TableNode>(storage, storage_lock, nested_storage_snapshot);
+                /// The node has the name the table was found by: the query of a child is printed from it and analyzed again.
+                auto replacement_table_expression = std::make_shared<TableNode>(
+                    storage, StorageID(std::get<0>(table), std::get<3>(table), storage->getStorageID().uuid), storage_lock, nested_storage_snapshot);
                 replacement_table_expression->setAlias(modified_query_info.table_expression->getAlias());
                 if (query_info.table_expression_modifiers)
                     replacement_table_expression->setTableExpressionModifiers(*query_info.table_expression_modifiers);
                 modified_query_info.table_expression = replacement_table_expression;
+                modified_query_info.storage_id = replacement_table_expression->getStorageID();
                 if (modified_query_info.planner_context)
                 {
                     /// Create a fresh PlannerContext for this table (just like getModifiedQueryInfo does)
@@ -2074,7 +2090,9 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
 
     if (modified_query_info.table_expression)
     {
-        auto replacement_table_expression = std::make_shared<TableNode>(storage, storage_lock, storage_snapshot_);
+        /// The node has the name the table was found by: the query of a child is printed from it and analyzed again.
+        auto replacement_table_expression = std::make_shared<TableNode>(
+            storage, StorageID(database_name, table_name, current_storage_id.uuid), storage_lock, storage_snapshot_);
         replacement_table_expression->setAlias(modified_query_info.table_expression->getAlias());
         if (query_info.table_expression_modifiers)
             replacement_table_expression->setTableExpressionModifiers(*query_info.table_expression_modifiers);
@@ -2092,6 +2110,7 @@ SelectQueryInfo ReadFromMerge::getModifiedQueryInfo(const ContextMutablePtr & mo
             required_column_names,
             select_only_required_columns);
         modified_query_info.table_expression = replacement_table_expression;
+        modified_query_info.storage_id = replacement_table_expression->getStorageID();
         modified_query_info.planner_context->getOrCreateTableExpressionData(replacement_table_expression);
 
         auto get_column_options = GetColumnsOptions(GetColumnsOptions::All).withSubcolumns(storage_snapshot_->storage.supportsSubcolumns()).withVirtuals(VirtualsKind::All, VirtualsMaterializationPlace::All);
@@ -3779,10 +3798,9 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
     /// A child's row policy is only applied when its rows are actually read, so counting one from
     /// metadata would return rows the policy hides.
     auto access = ctx->getAccess();
-    return traverseVisibleTablesUntil(ctx, [&](const auto & table)
+    return traverseVisibleTablesUntil(ctx, [&](const StoragePtr & table, const StorageID & id)
     {
         /// Like a direct `SELECT count()`, counting a child needs `SELECT` on at least one of its columns.
-        auto id = table->getStorageID();
         bool has_select_access = access->isGranted(AccessType::SELECT, id.database_name);
         if (!has_select_access)
         {
@@ -3797,7 +3815,7 @@ bool StorageMerge::supportsTrivialCountOptimization(const StorageSnapshotPtr &, 
             }
         }
 
-        return !has_select_access || !table->supportsTrivialCountOptimization(nullptr, ctx) || getEffectiveRowPolicyFilter(*table, ctx);
+        return !has_select_access || !table->supportsTrivialCountOptimization(nullptr, ctx) || getEffectiveRowPolicyFilter(*table, id, ctx);
     }) == nullptr;
 }
 

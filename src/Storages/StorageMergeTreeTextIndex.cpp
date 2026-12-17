@@ -738,11 +738,13 @@ const ColumnWithTypeAndName StorageMergeTreeTextIndex::part_name_column{make_int
 StorageMergeTreeTextIndex::StorageMergeTreeTextIndex(
     const StorageID & table_id_,
     const StoragePtr & source_table_,
+    const StorageID & source_table_id_,
     StorageMetadataPtr source_metadata_,
     MergeTreeIndexPtr text_index_,
     const ColumnsDescription & columns)
     : StorageWithCommonVirtualColumns(table_id_)
     , source_table(source_table_)
+    , source_table_id(source_table_id_)
     , source_metadata(std::move(source_metadata_))
     , text_index(std::move(text_index_))
 {
@@ -776,9 +778,12 @@ VirtualColumnsDescription StorageMergeTreeTextIndex::createVirtuals(const MergeT
 }
 
 void StorageMergeTreeTextIndex::checkAccess(
-    const ContextPtr & context, const IStorage & source_table, const StorageInMemoryMetadata & source_metadata, const IMergeTreeIndex & index)
+    const ContextPtr & context,
+    const IStorage & source_table,
+    const StorageID & source_table_id,
+    const StorageInMemoryMetadata & source_metadata,
+    const IMergeTreeIndex & index)
 {
-    const auto source_storage_id = source_table.getStorageID();
     /// The checks below are for the user who runs the query, so a shard of a distributed query may run it only as the
     /// initiating user: authenticated by the interserver secret, or reached by `remote(...)` as the same user, which the
     /// initiator confirms by pushing its roles (it does not when it rewrote the initial user to the connection user).
@@ -796,16 +801,16 @@ void StorageMergeTreeTextIndex::checkAccess(
     /// metadata the index was built from, not the current one, which a concurrent `ALTER` may have changed since.
     context->checkAccess(
         AccessType::SELECT,
-        source_storage_id,
-        source_metadata.getColumns().getColumnNamesForSelectAccessCheck(index.getColumnsRequiredForIndexCalc(), context, source_storage_id));
+        source_table_id,
+        source_metadata.getColumns().getColumnNamesForSelectAccessCheck(index.getColumnsRequiredForIndexCalc(), context, source_table_id));
 
     /// The index is built over all rows of a part, so it contains tokens of the rows a row policy hides,
     /// regardless of which columns the policy filters on. The policy cannot be applied to the dictionary.
-    if (getEffectiveRowPolicyFilter(source_table, context))
+    if (getEffectiveRowPolicyFilter(source_table, source_table_id, context))
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeTextIndex` because a row policy is applied on table {}. "
             "The text index covers all rows of the table, so reading its tokens would violate the row policy",
-            source_storage_id.getNameForLogs());
+            source_table_id.getNameForLogs());
 
     /// A masking policy rewrites values at read time, so it cannot be applied to the dictionary either.
     /// NOLINT(storage-cast): the callers resolve the source table to the MergeTree table before calling this.
@@ -813,7 +818,7 @@ void StorageMergeTreeTextIndex::checkAccess(
         throw Exception(ErrorCodes::ACCESS_DENIED,
             "Cannot read from `mergeTreeTextIndex` because a masking policy is applied on table {}. "
             "The text index stores the unmasked values, so reading its tokens would bypass the masking policy",
-            source_storage_id.getNameForLogs());
+            source_table_id.getNameForLogs());
 }
 
 void StorageMergeTreeTextIndex::readImpl(
@@ -826,7 +831,7 @@ void StorageMergeTreeTextIndex::readImpl(
     size_t max_block_size,
     size_t num_streams)
 {
-    checkAccess(context, *source_table, *source_metadata, *text_index);
+    checkAccess(context, *source_table, source_table_id, *source_metadata, *text_index);
 
     auto sample_block = std::make_shared<const Block>(storage_snapshot->getSampleBlockForColumns(column_names));
     auto this_ptr = std::static_pointer_cast<StorageMergeTreeTextIndex>(shared_from_this());

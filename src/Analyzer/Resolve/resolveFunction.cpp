@@ -708,13 +708,13 @@ bool hasLateAttachedTableFilter(
     if (!table || !table->getStorage())
         return true;
 
-    const auto & storage_id = table->getStorage()->getStorageID();
+    const auto storage_id = table->getStorageID();
     if (!storage_id.hasDatabase())
         return true;
 
     const auto has_nontrivial_row_policy = [&](const ContextPtr & context)
     {
-        return getEffectiveRowPolicyFilter(*table->getStorage(), context) != nullptr;
+        return getEffectiveRowPolicyFilter(*table->getStorage(), storage_id, context) != nullptr;
     };
 
     /// A scalar query can have its own context. Check both contexts even though they normally

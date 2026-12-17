@@ -4732,7 +4732,7 @@ ReadFromMergeTree::AnalysisResultPtr ReadFromMergeTree::selectRangesToRead(
             && (is_initial_query || !settings[Setting::distributed_index_analysis_only_on_coordinator])
             /// The replicas analyze the indexes with `mergeTreeAnalyzeIndexes`, which is refused for a user
             /// whose rows of the table are restricted by a row policy. Such a query analyzes the indexes locally.
-            && !getEffectiveRowPolicyFilter(data, context_);
+            && !getEffectiveRowPolicyFilter(data, query_info_.getStorageIDFor(data), context_);
 
         if (!distributed_index_analysis_enabled)
         {

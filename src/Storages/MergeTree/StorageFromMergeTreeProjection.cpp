@@ -25,9 +25,14 @@ namespace ErrorCodes
 }
 
 StorageFromMergeTreeProjection::StorageFromMergeTreeProjection(
-    StorageID storage_id_, StoragePtr parent_storage_, StorageMetadataPtr parent_metadata_, ProjectionDescriptionRawPtr projection_)
+    StorageID storage_id_,
+    StoragePtr parent_storage_,
+    StorageID parent_storage_id_,
+    StorageMetadataPtr parent_metadata_,
+    ProjectionDescriptionRawPtr projection_)
     : IStorage(storage_id_)
     , parent_storage(std::move(parent_storage_))
+    , parent_storage_id(std::move(parent_storage_id_))
     /// NOLINT(storage-cast): the table function resolves the source table before building this.
     , merge_tree(dynamic_cast<const MergeTreeData &>(*parent_storage))
     , parent_metadata(std::move(parent_metadata_))
@@ -46,10 +51,9 @@ void StorageFromMergeTreeProjection::read(
     size_t max_block_size,
     size_t num_streams)
 {
-    context->checkAccess(AccessType::SELECT, parent_storage->getStorageID());
+    context->checkAccess(AccessType::SELECT, parent_storage_id);
 
-    const auto parent_storage_id = parent_storage->getStorageID();
-    auto row_policy_filter = getRowPolicyFilterForStorage(*parent_storage, context);
+    auto row_policy_filter = getRowPolicyFilterForStorage(*parent_storage, parent_storage_id, context);
 
     const bool has_row_policy = row_policy_filter && !row_policy_filter->isAlwaysTrue();
 
@@ -163,6 +167,8 @@ void StorageFromMergeTreeProjection::read(
         }
     }
 
+    /// The read step reads the data of the parent table.
+    query_info.storage_id = parent_storage_id;
     auto step = MergeTreeDataSelectExecutor(merge_tree, projection)
                     .readFromParts(
                         std::make_shared<RangesInDataParts>(projection_parts),

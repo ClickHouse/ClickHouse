@@ -339,7 +339,7 @@ public:
                 throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                     "Storage {} (table {}) does not support PREWHERE",
                     storage->getName(),
-                    storage->getStorageID().getNameForLogs());
+                    (table_column_source ? table_column_source->getStorageID() : table_function_column_source->getStorageID()).getNameForLogs());
 
             table_storage_snapshot
                 = table_column_source ? table_column_source->getStorageSnapshot() : table_function_column_source->getStorageSnapshot();
@@ -387,7 +387,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
-                storage->getStorageID().getNameForLogs());
+                table_node->getStorageID().getNameForLogs());
     }
     else if (auto * table_function_node = table_expression->as<TableFunctionNode>())
     {
@@ -396,7 +396,7 @@ void checkStorageSupportPrewhere(const QueryTreeNodePtr & table_expression)
             throw Exception(ErrorCodes::ILLEGAL_PREWHERE,
                 "Table function storage {} (table {}) does not support PREWHERE",
                 storage->getName(),
-                storage->getStorageID().getNameForLogs());
+                table_function_node->getStorageID().getNameForLogs());
     }
     else
     {

@@ -1802,7 +1802,7 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
 
                 if (auto * storage_set = castStorage<StorageSet>(table, DeferredTable::Load).get())
                 {
-                    storage_set->checkNoRowPolicy(data.getContext());
+                    storage_set->checkNoRowPolicy(data.getContext(), table_id);
 #if CLICKHOUSE_CLOUD
                     /// NOLINT(storage-cast): `storage_set` is resolved above.
                     if (auto * storage_shared_set = dynamic_cast<StorageSharedSet *>(storage_set))

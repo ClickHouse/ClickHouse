@@ -315,6 +315,8 @@ public:
     bool hasPinnedBlockNumbers() const { return max_block_numbers_to_read != nullptr; }
 
     StorageID getStorageID() const { return data.getStorageID(); }
+    /// The name the query found the table by, see `SelectQueryInfo::storage_id`.
+    StorageID getResolvedStorageID() const { return query_info.getStorageIDFor(data); }
     UInt64 getSelectedParts() const { return selected_parts; }
     UInt64 getSelectedRows() const { return selected_rows; }
     UInt64 getSelectedMarks() const { return selected_marks; }

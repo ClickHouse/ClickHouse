@@ -1189,7 +1189,7 @@ RangesInDataParts MergeTreeDataSelectExecutor::filterPartsByStatistics(
         || (mutations_snapshot && (mutations_snapshot->hasDataMutations() || mutations_snapshot->hasPatchParts()))
         || (!parts.empty() && parts.front().data_part->storage.hasEnabledMaskingPolicies(context))
         || query_info.row_level_filter
-        || (!parts.empty() && getEffectiveRowPolicyFilter(parts.front().data_part->storage, context)))
+        || (!parts.empty() && getEffectiveRowPolicyFilter(parts.front().data_part->storage, query_info.getStorageIDFor(parts.front().data_part->storage), context)))
     {
         return parts;
     }
