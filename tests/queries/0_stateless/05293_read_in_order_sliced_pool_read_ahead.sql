@@ -1,5 +1,6 @@
--- Tags: no-parallel-replicas
--- The sliced pool is used for local reading only.
+-- Tags: no-parallel-replicas, no-object-storage
+-- The sliced pool is used for local reading only; the bounds below assume the slice sizes of parts
+-- on local disks.
 
 -- The sliced pool reads ahead of the merge in the order of the primary key: the next slices to read
 -- are the ones with the smallest key at their first mark, whichever part they belong to. While the
