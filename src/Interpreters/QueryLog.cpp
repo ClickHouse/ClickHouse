@@ -18,12 +18,14 @@
 #include <DataTypes/DataTypeFactory.h>
 #include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeMap.h>
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypesNumber.h>
+#include <Formats/FormatSettings.h>
 #include <IO/AsyncReadCounters.h>
+#include <IO/ReadBufferFromString.h>
 #include <Interpreters/MergeTreeTransaction/VersionMetadata.h>
 #include <Interpreters/ProfileEventsExt.h>
-#include <Processors/QueryPlan/Profiling/QueryPlanLogColumn.h>
 #include <base/getFQDNOrHostName.h>
 #include <Common/config_version.h>
 #include <Common/ClickHouseRevision.h>
@@ -179,7 +181,7 @@ ColumnsDescription QueryLogElement::getColumnsDescription()
 
         {"is_internal", make_intrusive<DataTypeUInt8>(), "Indicates whether it is an auxiliary query executed internally."},
 
-        {"query_plan", QueryPlanLogColumn::getType(), "The query plan of the query this row describes, with per-step runtime statistics. A step is an element of `Joins` if it is a join, of `Aggregations` if it is an aggregation, and of `Nodes` otherwise, and refers to the steps below it by `NodeId` in `Children`. Every step has what it reports in common (`IO`, `Time`, `Concurrency`, the bytes it spilled to temporary files, `Spilled`) in its `Statistics`, and its stages as the elements of `Stages`, named by `Name`, such as `Sorting`. A join has its kind, strictness and algorithm in its row, and its stages as fields: `Main`, and each side by its role, `Build` and `Probe`, with the stage of that role and what the join reported about the side. An aggregation has its stages as fields too: `Partial` and `Final` for aggregating the input into states and merging them, and `Main` for a step that only merges states. The indexes and projections of a read, and the runtime filters, are elements of `Indexes`, `Projections` and `RuntimeFilters`, which refer to their step by `NodeId`. A value a step does not have, because it does not apply to the step or was not collected, is `NULL`, as are `Statistics` of a step that has none, such as one of a query that threw. Values a query can compute from others, such as the share of the query's time a step took, are not stored. Only filled when the `log_query_plans` setting is enabled; on other rows, and on `QueryStart` rows, where no plan exists yet, `Version` is 0, and so it is when the plan could not be logged. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
+        {"query_plan", make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON), "The query plan of the query this row describes, as a JSON document with per-step runtime statistics. A step is an element of `Joins` if it is a join, of `Aggregations` if it is an aggregation, and of `Nodes` otherwise, and refers to the steps below it by `NodeId` in `Children`. Every step has what it reports in common (`IO`, `Time`, `Concurrency`, the bytes it spilled to temporary files, `Spilled`) in its `Statistics`, and its stages as the elements of `Stages`, named by `Name`, such as `Sorting`. A join has its kind, strictness and algorithm, and its stages as fields: `Main`, and each side by its role, `Build` and `Probe`, with the stage of that role and what the join reported about the side. An aggregation has its stages as fields too: `Partial` and `Final` for aggregating the input into states and merging them, and `Main` for a step that only merges states. The indexes and projections of a read, and the runtime filters, are elements of `Indexes`, `Projections` and `RuntimeFilters`, which refer to their step by `NodeId`. A value a step does not have, because it does not apply to the step or was not collected, is absent, as is an empty array, and so are the `Statistics` of a step that has none, such as one of a query that threw. Values a query can compute from others, such as the share of the query's time a step took, are not stored. `Version` tells the layout of the document. Only filled when the `log_query_plans` setting is enabled; on other rows, and on `QueryStart` rows, where no plan exists yet, the document is empty, and so it is when the plan could not be logged. On a row for a query that threw, the plan is the one the query had built when it threw, and it carries no statistics: a query that failed while running had its plan executed in part, and one that failed before running never executed it at all. The plan is masked with `query_masking_rules`; a query in which a rule matches, or one with secret arguments, stores no plan."},
     };
 }
 
@@ -403,11 +405,38 @@ void QueryLogElement::appendToBlock(MutableColumns & columns) const
 
     typeid_cast<ColumnUInt8 &>(*columns[i++]).getData().push_back(is_internal);
 
-    /// Built for the type of the column when the plan was attached, so inserting it cannot fail on its shape.
-    if (query_plan.isNull())
-        columns[i++]->insertDefault();
-    else
-        columns[i++]->insert(query_plan);
+    {
+        auto & query_plan_column = *columns[i++];
+        const size_t row_before_plan = query_plan_column.size();
+        if (query_plan.empty())
+        {
+            query_plan_column.insertDefault();
+        }
+        else
+        {
+            /// A `SerializationJSON` carries mutable per-use caches, so one cannot be shared
+            /// across queries.
+            const auto plan_type = make_intrusive<DataTypeObject>(DataTypeObject::SchemaFormat::JSON);
+            const auto plan_serialization = plan_type->getDefaultSerialization();
+
+            try
+            {
+                ReadBufferFromString plan_buffer(query_plan);
+                plan_serialization->deserializeWholeText(query_plan_column, plan_buffer, getDefaultFormatSettings());
+            }
+            catch (...)
+            {
+                tryLogCurrentException(
+                    "QueryLog",
+                    "Could not parse the query plan of query " + client_info.current_query_id + ", storing it empty");
+
+                if (query_plan_column.size() > row_before_plan)
+                    query_plan_column.popBack(query_plan_column.size() - row_before_plan);
+
+                query_plan_column.insertDefault();
+            }
+        }
+    }
 }
 
 void QueryLogElement::appendClientInfo(const ClientInfo & client_info, MutableColumns & columns, size_t & i)

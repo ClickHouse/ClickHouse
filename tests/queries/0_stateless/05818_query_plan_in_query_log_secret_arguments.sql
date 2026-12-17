@@ -13,7 +13,7 @@ SETTINGS log_comment = '05818_secret' FORMAT Null;
 SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- The column takes its default, an empty object.
-SELECT count(), anyLast(query_plan.Version), countIf(position(query, 'mysecretkey12345') > 0)
+-- The column holds the empty document.
+SELECT count(), anyLast(toString(query_plan)), countIf(position(query, 'mysecretkey12345') > 0)
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05818_secret';

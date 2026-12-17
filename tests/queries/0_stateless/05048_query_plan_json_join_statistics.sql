@@ -35,23 +35,24 @@ SELECT
     -- Counts are asserted as invariants rather than as values. Which table ends up on the build
     -- side is the optimiser's choice, and the test harness randomises settings that influence it,
     -- so pinning `Build.Rows` to the size of one table passes or fails depending on the draw.
-    -- Without the analyze mode, the join's own statistics would all be zero.
-    anyLast(n.Build.Rows) > 0,
-    anyLast(n.HashTable.UniqueKeys) > 0,
-    anyLast(n.HashTable.Memory) > 0,
+    -- Without the analyze mode, the join's own statistics would all be absent.
+    anyLast(n.Build.Rows::UInt64) > 0,
+    anyLast(n.HashTable.UniqueKeys::UInt64) > 0,
+    anyLast(n.HashTable.Memory::UInt64) > 0,
     -- How many rows the probe side sees is not pinned: a runtime filter built from the build side
     -- prunes the left scan first, so the count depends on an optimisation, not on the join. What
     -- must hold is that the join cannot match more rows than it probed.
-    anyLast(n.Probe.Matched) <= anyLast(n.Probe.Rows),
-    anyLast(n.Probe.Rows) > 0,
+    anyLast(n.Probe.Matched::Nullable(UInt64)) <= anyLast(n.Probe.Rows::UInt64),
+    anyLast(n.Probe.Rows::UInt64) > 0,
     -- A hash join splits into two stages, which are also only told apart in analyze mode.
-    anyLast(n.Build.Processors) > 0,
-    anyLast(n.Probe.Processors) > 0
-FROM system.query_log ARRAY JOIN query_plan.Joins AS n
+    anyLast(n.Build.Processors::UInt64) > 0,
+    anyLast(n.Probe.Processors::UInt64) > 0
+FROM system.query_log ARRAY JOIN query_plan.Joins[] AS n
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05048_hash' AND n.NodeType = 'Join';
 
--- Nothing is captured at all with the setting off, so no counters were collected either.
-SELECT 'off', count(), anyLast(query_plan.Version)
+-- Nothing is captured at all with the setting off, so no counters were collected either: the
+-- column holds the empty document.
+SELECT 'off', count(), anyLast(toString(query_plan))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05048_off';
 

@@ -40,30 +40,30 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT
     log_comment,
-    toUInt8(plan.Collected.Time),
-    toUInt8(plan.Collected.JoinMatches),
+    toUInt8(plan.Collected.Time::Bool),
+    toUInt8(plan.Collected.JoinMatches::Bool),
     -- Whether any step measured a `Time` and a `Concurrency`, which come from the work intervals.
-    arrayExists(s -> s.Time.StepTimeNs > 0, statistics),
-    arrayExists(s -> s.Concurrency.Branch.Denominator > 0, statistics),
+    arrayExists(s -> s.Statistics.Time.StepTimeNs::Nullable(UInt64) > 0, steps),
+    arrayExists(s -> s.Statistics.Concurrency.Branch.Denominator::Nullable(Float64) > 0, steps),
     -- The query-level split of the execution time comes from the work intervals too.
-    plan.ExecutionTimeBreakdown.InStepsNs + plan.ExecutionTimeBreakdown.IdleNs > 0,
-    plan.ExecutionTimeBreakdown.InStepsNs > 0,
+    plan.ExecutionTimeBreakdown.InStepsNs::Nullable(UInt64) + plan.ExecutionTimeBreakdown.IdleNs::Nullable(UInt64) > 0,
+    plan.ExecutionTimeBreakdown.InStepsNs::Nullable(UInt64) > 0,
     -- Which table ends up on the build side is the optimiser's choice, so the count is not pinned.
-    join_step.Build.Matched > 0
+    join_step.Build.Matched::Nullable(UInt64) > 0
 FROM
 (
     SELECT
         log_comment,
         query_plan AS plan,
-        -- The statistics of every step: joins and aggregations are stored apart from the other steps.
-        arrayConcat(plan.Nodes.Statistics, plan.Joins.Statistics, plan.Aggregations.Statistics) AS statistics,
-        arrayFilter(n -> n.NodeType = 'Join', plan.Joins)[1] AS join_step
+        -- Every step: joins and aggregations are stored apart from the other steps.
+        arrayConcat(plan.Nodes[], plan.Joins[], plan.Aggregations[]) AS steps,
+        arrayFilter(n -> n.NodeType::String = 'Join', plan.Joins[])[1] AS join_step
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment IN ('05315_default', '05315_time', '05315_matches', '05315_both')
 )
 ORDER BY log_comment;
 
-SELECT 'off', count(), anyLast(query_plan.Version)
+SELECT 'off', count(), anyLast(toString(query_plan))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05315_off';
 

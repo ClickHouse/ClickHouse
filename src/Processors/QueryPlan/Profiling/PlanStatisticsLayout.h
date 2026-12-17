@@ -9,10 +9,10 @@
 namespace DB
 {
 
-/** Where each part of a step's statistics lives in `system.query_log.query_plan`, whose type
-  * (`QueryPlanLogColumn::getType`) spells the layout out.
+/** Where each part of a step's statistics lives in the document of
+  * `system.query_log.query_plan`, whose layout `FlatJSONPlanRenderer::getLayout` spells out.
   *
-  * A step is a row of `Nodes`, `Joins` or `Aggregations`, by its kind (`CapturedStepKind`). What every
+  * A step is an element of `Nodes`, `Joins` or `Aggregations`, by its kind (`CapturedStepKind`). What every
   * step reports is the one element of its `Statistics`, and its stages are the elements of its
   * `Stages`, named by a `StageName`; a join has its stages as the fields of its row of the same names,
   * `Main`, `Build` and `Probe`, and an aggregation as `Main`, `Partial` and `Final`. What only a join reports are fields of its row in `Joins`, and

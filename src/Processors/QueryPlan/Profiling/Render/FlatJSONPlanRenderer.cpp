@@ -1,11 +1,16 @@
-#include <Processors/QueryPlan/Profiling/QueryPlanLogColumn.h>
+#include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
 
 #include <Common/Exception.h>
 #include <Common/DequeWithMemoryTracking.h>
 #include <DataTypes/DataTypeArray.h>
+#include <DataTypes/DataTypeEnum.h>
 #include <DataTypes/DataTypeFactory.h>
+#include <DataTypes/DataTypeLowCardinality.h>
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <Formats/FormatSettings.h>
+#include <IO/WriteBuffer.h>
+#include <IO/WriteHelpers.h>
 #include <Interpreters/convertFieldToType.h>
 #include <Processors/QueryPlan/PlanStepIndex.h>
 #include <Processors/QueryPlan/Profiling/Capture/CapturedPlan.h>
@@ -17,7 +22,7 @@
 
 #include <algorithm>
 #include <array>
-#include <limits>
+#include <cmath>
 #include <string_view>
 #include <variant>
 
@@ -32,17 +37,18 @@ namespace ErrorCodes
 namespace
 {
 
-/// The type of the column. `{step}` is what every step has, whichever array it is in, `{stages}` the
-/// stages of a step other than a join or an aggregation, which have their stages as named fields, `{stage_fields}` the
-/// fields of a stage, and the `{..._enum}` the `Enum` types, built from the C++ enums of their values.
+/// The layout of the document. `{step}` is what every step has, whichever array it is in, `{stages}`
+/// the stages of a step other than a join or an aggregation, which have their stages as named fields,
+/// `{stage_fields}` the fields of a stage, and the `{..._enum}` the `Enum` types, built from the C++
+/// enums of their values, which the document holds as their names.
 ///
 /// A field that a step can lack, because it does not apply to the step or was not collected, is
-/// `Nullable`, and `NULL` when absent. A tuple whose fields are absent together is `Nullable` as a
-/// whole. A field every step has, such as its rows and bytes, or the bytes it spilled, which are 0
-/// when it did not spill, is not.
+/// `Nullable`, and left out of the document when absent. A tuple whose fields are absent together is
+/// `Nullable` as a whole. A field every step has, such as its rows and bytes, or the bytes it
+/// spilled, which are 0 when it did not spill, is not, and is always written.
 constexpr std::string_view type_template =
     "Tuple("
-        "Version UInt32, "
+        "Version UInt64, "
         "Root UInt64, "
         "ExecutionTimeNs Nullable(UInt64), "
         "MaxThreads Nullable(UInt64), "
@@ -66,7 +72,7 @@ constexpr std::string_view type_template =
             "Main Nullable(Tuple({stage_fields})), "
             /// The sides of a join by their role: it builds from one side, such as a hash table, and
             /// probes it with the rows of the other. Each holds the stage of that role and what the join
-            /// reported about the side. The fields of its stage are `NULL` when the stage did not run.
+            /// reported about the side. The fields of its stage are absent when the stage did not run.
             "Build Tuple("
                 "Child Nullable(UInt64), {nullable_stage_fields}, SortTimeNs Nullable(UInt64), RowsEstimated Nullable(Float64), "
                 "Rows Nullable(UInt64), Matched Nullable(UInt64), Fanout Nullable(Float64), "
@@ -78,7 +84,7 @@ constexpr std::string_view type_template =
                 "Spilled UInt64, InputColumns Nullable(String)), "
             "HashTable Nullable(Tuple(UniqueKeys Nullable(UInt64), Memory Nullable(UInt64), Buckets Nullable(UInt64), Rehashes Nullable(UInt64))), "
             "Buffer Nullable(Tuple(Memory Nullable(UInt64), Compressed Nullable(Bool))), "
-            /// The estimates of the join-order optimizer are `NULL` when there is none.
+            /// The estimates of the join-order optimizer are absent when there is none.
             "Cost Tuple(Estimated Nullable(Float64), Actual Nullable(UInt64)), "
             "Selectivity Tuple(EstimatedNDV Nullable(Float64), ActualCartesian Nullable(Float64)), "
             "Output Tuple(Estimated Nullable(Float64)))), "
@@ -132,7 +138,7 @@ constexpr std::string_view step_template =
     "NodeId UInt64, "
     "NodeType LowCardinality(String), "
     "Children Array(UInt64), "
-    /// `NULL` when the step has no statistics, as in the plan of a query that threw.
+    /// Absent when the step has no statistics, as in the plan of a query that threw.
     "Statistics Nullable(Tuple("
         "IO Tuple(InputRows UInt64, OutputRows UInt64, InputBytes UInt64, OutputBytes UInt64), "
         /// Only when the work intervals were collected.
@@ -153,12 +159,12 @@ constexpr std::string_view stage_fields
       "ProcessorTimeNs Nullable(Tuple(Min UInt64, Median UInt64, Max UInt64, Sum UInt64))";
 
 /// The same, for a stage that is a field of a side of a join, which is there whether the stage ran or
-/// not: all of them are `NULL` when it did not.
+/// not: all of them are absent when it did not.
 constexpr std::string_view nullable_stage_fields
     = "WallClockTimeNs Nullable(UInt64), GroupId Nullable(UInt64), Processors Nullable(UInt64), "
       "ProcessorTimeNs Nullable(Tuple(Min UInt64, Median UInt64, Max UInt64, Sum UInt64))";
 
-DataTypePtr makeType()
+DataTypePtr makeLayout()
 {
     const String stages = fmt::format(
         fmt::runtime(stages_template), fmt::arg("stage_name_enum", stageNameEnumType()), fmt::arg("stage_fields", stage_fields));
@@ -175,14 +181,12 @@ DataTypePtr makeType()
     return DataTypeFactory::instance().get(type_name);
 }
 
-/** A value of the column under construction, addressed by the names of its fields.
+/** A value of the document under construction, addressed by the names of its fields.
   *
-  * A field that is never set keeps the default of its type, which is what makes a statistic that does
-  * not apply to a step `NULL`, its field being `Nullable`. A `Nullable` tuple none of whose fields are
-  * set is `NULL` too, unless it is marked present. The names are checked against the type only once the value is complete,
-  * in `toField`. A name the type has no field for is a statistic added to the plan without a place in
-  * the column: it throws, so that the server log names it rather than the plan silently losing it;
-  * the row then has no plan, and the query itself does not fail (see `attachQueryPlan`).
+  * The names are checked against the layout only once the value is complete, in `writeJSON`. A name
+  * the layout has no field for is a statistic added to the plan without a place in the document: it
+  * throws, so that the server log names it rather than the plan silently losing it; the row then has
+  * no plan, and the query itself does not fail (see `attachQueryPlan`).
   */
 class PlanValue
 {
@@ -206,11 +210,11 @@ public:
     {
         auto & target = at(path);
         if (target.value)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan column is set twice", path);
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan is set twice", path);
         target.value = std::move(field_value);
     }
 
-    /// Marks a tuple as there even if none of its fields is set, so that it is not `NULL`.
+    /// Marks a tuple as there even if none of its fields is set, so that it is not left out.
     void markPresent() { present = true; }
 
     /// A new element of the array of tuples at `path`.
@@ -221,39 +225,60 @@ public:
         return array.elements.emplace_back();
     }
 
-    [[nodiscard]] Field toField(const IDataType & type, std::string_view name) const
+    /// Whether the value is left out of the document, as a field of type `type`: a `Nullable` field
+    /// that is not set, or an empty array. An untyped `JSON` column infers the type of an empty array
+    /// as an array of strings, which would give the same path a second type.
+    [[nodiscard]] bool isAbsent(const IDataType & type) const
     {
-        if (const auto * nullable_type = typeid_cast<const DataTypeNullable *>(&type))
-        {
-            if (!value && fields.empty() && !is_array && !present)
-                return Null();
-            return toField(*nullable_type->getNestedType(), name);
-        }
+        if (type.isNullable() || type.isLowCardinalityNullable())
+            return !value && fields.empty() && !is_array && !present;
+        if (isArray(type))
+            return elements.empty() && (!value || value->safeGet<Array>().empty());
+        return false;
+    }
 
-        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&type))
-            return tupleToField(*tuple_type, name);
+    /// Writes the value as a field of type `type`. A field of a tuple that is not set takes the
+    /// default of its type, unless it is absent.
+    void writeJSON(const IDataType & type, std::string_view name, WriteBuffer & out) const
+    {
+        const auto & nested_type = *removeNullable(removeLowCardinality(type.getPtr()));
+
+        if (const auto * tuple_type = typeid_cast<const DataTypeTuple *>(&nested_type))
+        {
+            writeTuple(*tuple_type, name, out);
+            return;
+        }
 
         if (is_array)
         {
-            const auto * array_type = typeid_cast<const DataTypeArray *>(&type);
+            const auto * array_type = typeid_cast<const DataTypeArray *>(&nested_type);
             if (!array_type)
-                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan column is not an array", name);
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan is not an array", name);
 
-            Array array;
-            array.reserve(elements.size());
-            for (const auto & element : elements)
-                array.push_back(element.toField(*array_type->getNestedType(), name));
-            return array;
+            writeChar('[', out);
+            for (auto it = elements.begin(); it != elements.end(); ++it)
+            {
+                if (it != elements.begin())
+                    writeChar(',', out);
+                it->writeJSON(*array_type->getNestedType(), name, out);
+            }
+            writeChar(']', out);
+            return;
         }
 
         if (!fields.empty())
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan column is not a tuple", name);
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan is not a tuple", name);
 
         if (!value)
-            return type.getDefault();
+        {
+            writeLeaf(nested_type.getDefault(), nested_type, name, out);
+            return;
+        }
 
         /// A `UInt64` too large for a `Float64` to hold exactly is still the best a `Float64` can say.
-        return convertFieldToTypeOrThrow(*value, type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*convert_inexact_floats=*/ true);
+        const Field converted
+            = convertFieldToTypeOrThrow(*value, nested_type, /*from_type_hint=*/ nullptr, /*format_settings=*/ {}, /*convert_inexact_floats=*/ true);
+        writeLeaf(converted, nested_type, name, out);
     }
 
 private:
@@ -265,31 +290,106 @@ private:
         return fields.emplace_back(String(name), PlanValue{}).second;
     }
 
-    [[nodiscard]] Field tupleToField(const DataTypeTuple & type, std::string_view name) const
+    void writeTuple(const DataTypeTuple & type, std::string_view name, WriteBuffer & out) const
     {
         if (value || is_array)
-            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan column is a tuple", name);
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan is a tuple", name);
 
         for (const auto & [field_name, _] : fields)
             if (!type.tryGetPositionByName(field_name))
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "The query plan column has no field `{}` in `{}`", field_name, name.empty() ? "query_plan" : name);
+                    "The query plan has no field `{}` in `{}`", field_name, name.empty() ? "query_plan" : name);
 
+        static const PlanValue unset;
         const auto & element_types = type.getElements();
         const auto & element_names = type.getElementNames();
 
-        Tuple tuple;
-        tuple.reserve(element_types.size());
+        writeChar('{', out);
+        bool first = true;
         for (size_t i = 0; i < element_types.size(); ++i)
         {
             const auto it = std::ranges::find(fields, element_names[i], &std::pair<String, PlanValue>::first);
-            if (it == fields.end())
-                tuple.push_back(element_types[i]->getDefault());
-            else
-                tuple.push_back(it->second.toField(*element_types[i], name.empty() ? element_names[i] : fmt::format("{}.{}", name, element_names[i])));
+            const PlanValue & element = it == fields.end() ? unset : it->second;
+            if (element.isAbsent(*element_types[i]))
+                continue;
+
+            if (!first)
+                writeChar(',', out);
+            first = false;
+            writeJSONString(element_names[i], out, format_settings);
+            writeChar(':', out);
+            element.writeJSON(*element_types[i], name.empty() ? element_names[i] : fmt::format("{}.{}", name, element_names[i]), out);
         }
-        return tuple;
+        writeChar('}', out);
     }
+
+    /// A value of a field that is neither a tuple nor an array of tuples.
+    static void writeLeaf(const Field & leaf, const IDataType & type, std::string_view name, WriteBuffer & out)
+    {
+        if (const auto * array_type = typeid_cast<const DataTypeArray *>(&type))
+        {
+            const auto & nested_type = *removeNullable(removeLowCardinality(array_type->getNestedType()));
+            writeChar('[', out);
+            const auto & array = leaf.safeGet<Array>();
+            for (auto it = array.begin(); it != array.end(); ++it)
+            {
+                if (it != array.begin())
+                    writeChar(',', out);
+                writeLeaf(*it, nested_type, name, out);
+            }
+            writeChar(']', out);
+            return;
+        }
+
+        if (const auto * enum_type = typeid_cast<const DataTypeEnum8 *>(&type))
+        {
+            writeJSONString(enum_type->getNameForValue(static_cast<Int8>(leaf.safeGet<Int64>())), out, format_settings);
+            return;
+        }
+
+        if (isBool(type.getPtr()))
+        {
+            const bool flag = leaf.getType() == Field::Types::Bool ? leaf.safeGet<bool>() : leaf.safeGet<UInt64>() != 0;
+            writeCString(flag ? "true" : "false", out);
+            return;
+        }
+
+        switch (leaf.getType())
+        {
+            case Field::Types::UInt64:
+                writeIntText(leaf.safeGet<UInt64>(), out);
+                return;
+            case Field::Types::Int64:
+                writeIntText(leaf.safeGet<Int64>(), out);
+                return;
+            case Field::Types::String:
+                writeJSONString(leaf.safeGet<String>(), out, format_settings);
+                return;
+            case Field::Types::Float64:
+                writeFloat(leaf.safeGet<Float64>(), name, out);
+                return;
+            default:
+                throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan has a value of an unexpected type: {}", name, leaf.dump());
+        }
+    }
+
+    /// A whole number is written with a fraction, `3.0`, so that an untyped `JSON` column infers
+    /// `Float64` for every value of the path, and not `Int64` for some.
+    static void writeFloat(Float64 number, std::string_view name, WriteBuffer & out)
+    {
+        if (!std::isfinite(number))
+            throw Exception(ErrorCodes::NOT_IMPLEMENTED, "The field `{}` of the query plan is not a finite number: {}", name, number);
+
+        std::array<char, 64> buffer;
+        const auto * const end = fmt::format_to(buffer.data(), "{}", number);
+        const std::string_view text(buffer.data(), end);
+        out.write(text.data(), text.size());
+        if (text.find_first_of(".e") == std::string_view::npos)
+            writeCString(".0", out);
+    }
+
+    /// The defaults: `quote_64bit_integers` is off, so the numbers stay numbers.
+    static inline const FormatSettings format_settings{};
 
     std::optional<Field> value;
     bool present = false;
@@ -300,7 +400,7 @@ private:
     DequeWithMemoryTracking<PlanValue> elements;
 };
 
-/// Null for a metric the step did not collect, which then keeps the default of its field.
+/// Empty for a metric the step did not collect, whose field is then absent, or has the default of its type.
 std::optional<Field> metricToField(const StepMetric & metric)
 {
     return std::visit([&](const auto & concrete) -> std::optional<Field>
@@ -337,16 +437,16 @@ std::string_view arrayOf(CapturedStepKind kind)
     }
 }
 
-/// Builds the value of the column for one plan.
-class PlanValueWriter
+/// Builds the document of one plan.
+class PlanDocumentWriter
 {
 public:
-    Field write(const CapturedPlan & captured)
+    void write(const CapturedPlan & captured, WriteBuffer & out)
     {
         stage_time = captured.collected.stage_time;
 
         PlanValue root;
-        root.set(PlanJSONKeys::version, QueryPlanLogColumn::VERSION);
+        root.set(PlanJSONKeys::version, FlatJSONPlanRenderer::VERSION);
         root.set(PlanJSONKeys::root, captured.root_id);
         if (captured.execution_time_ns)
             root.set(PlanJSONKeys::execution_time_ns, *captured.execution_time_ns);
@@ -366,7 +466,7 @@ public:
         for (const auto & step : captured.nodes)
             writeStep(root, step);
 
-        return root.toField(*QueryPlanLogColumn::getType(), "");
+        root.writeJSON(*FlatJSONPlanRenderer::getLayout(), "", out);
     }
 
 private:
@@ -437,7 +537,7 @@ private:
         /// A statistic of a kind of step, reported by a step that is not of that kind.
         if (target != arrayOf(targets.step.kind))
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The step `{}` reports `{}`, which the query plan column has a place for in `{}` only, but the step is in `{}`",
+                "The step `{}` reports `{}`, which the query plan has a place for in `{}` only, but the step is in `{}`",
                 targets.step.type, what, target, arrayOf(targets.step.kind));
         return targets.row;
     }
@@ -520,7 +620,7 @@ private:
             {
                 if (metric.key == MetricKey::Unnamed)
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "The metric group `{}` has an unnamed metric, which the query plan column has no field for",
+                        "The metric group `{}` has an unnamed metric, which the query plan has no field for",
                         toString(group.key));
                 if (metric.key == MetricKey::Spilled)
                     spilled += spilledBytes(metric);
@@ -564,7 +664,7 @@ private:
                 }
                 default:
                     throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                        "The `Spill` group has the metric `{}`, which the query plan column has no field for", toString(metric.key));
+                        "The `Spill` group has the metric `{}`, which the query plan has no field for", toString(metric.key));
             }
         }
         return spilled;
@@ -632,7 +732,7 @@ private:
             const auto field = aggregationFieldOfStage(stage.name);
             if (field.empty())
                 throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                    "The aggregation step `{}` reports a stage `{}`, which the query plan column has no place for", targets.step.type, stage.name);
+                    "The aggregation step `{}` reports a stage `{}`, which the query plan has no place for", targets.step.type, stage.name);
             return targets.row.at(field);
         }
 
@@ -645,7 +745,7 @@ private:
 
         if (placement.value != PlanJSONKeys::main_stage && joinSideOfStage(stage.name).empty())
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The join step `{}` reports a stage `{}`, which the query plan column has no place for", targets.step.type, stage.name);
+                "The join step `{}` reports a stage `{}`, which the query plan has no place for", targets.step.type, stage.name);
         return targets.row.at(placement.value);
     }
 
@@ -669,7 +769,7 @@ private:
         const auto side = joinSideOfStage(stage.name);
         if (side.empty() || targets.step.kind != CapturedStepKind::Join)
             throw Exception(ErrorCodes::NOT_IMPLEMENTED,
-                "The step `{}` reports metrics of its stage `{}`, which the query plan column has no place for", targets.step.type, stage.name);
+                "The step `{}` reports metrics of its stage `{}`, which the query plan has no place for", targets.step.type, stage.name);
         const auto group = side == PlanJSONKeys::build ? MetricGroupKey::Build : MetricGroupKey::Probe;
         for (const auto & metric : stage.inline_metrics)
             if (auto value = valueOf(group, metric, PlanStatisticsTarget::join))
@@ -725,15 +825,15 @@ private:
 
 }
 
-DataTypePtr QueryPlanLogColumn::getType()
+DataTypePtr FlatJSONPlanRenderer::getLayout()
 {
-    static const DataTypePtr type = makeType();
-    return type;
+    static const DataTypePtr layout = makeLayout();
+    return layout;
 }
 
-Field QueryPlanLogColumn::fromCapturedPlan(const CapturedPlan & captured)
+void FlatJSONPlanRenderer::render(const CapturedPlan & captured, WriteBuffer & out)
 {
-    return PlanValueWriter().write(captured);
+    PlanDocumentWriter().write(captured, out);
 }
 
 }

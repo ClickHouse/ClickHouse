@@ -35,14 +35,14 @@ SYSTEM FLUSH LOGS query_log;
 -- that plan, and the steps below it would be logged as though they had run.
 SELECT
     'lazy_final',
-    countIf(node.NodeType = 'LazyReadReplacingFinal'),
-    countIf(node.NodeType = 'LazyReadReplacingFinal' AND empty(node.Children))
+    countIf(node.NodeType::String = 'LazyReadReplacingFinal'),
+    countIf(node.NodeType::String = 'LazyReadReplacingFinal' AND node.Children IS NULL)
 FROM
 (
     -- One plan is picked before it is split into nodes, so that the row limit applies to plans.
     WITH one_plan AS
     (
-        SELECT query_plan.Nodes AS nodes
+        SELECT query_plan.Nodes[] AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05443_lazy_final'

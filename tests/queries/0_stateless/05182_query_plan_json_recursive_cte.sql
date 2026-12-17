@@ -26,10 +26,12 @@ SELECT
     'recursive_cte',
     count(),
     -- A plan was stored at all.
-    anyLast(query_plan.Version != 0 AND notEmpty(query_plan.Nodes)),
+    anyLast(query_plan.Version IS NOT NULL AND notEmpty(query_plan.Nodes[])),
     -- The stored plan is the one of the outer query, which aggregates, not that of the recursive step.
-    anyLast(arrayExists(n -> n.NodeType = 'Aggregating', query_plan.Aggregations)),
+    anyLast(arrayExists(n -> n.NodeType::String = 'Aggregating', query_plan.Aggregations[])),
     -- And the root it names really is a step of the same plan.
-    anyLast(has(arrayConcat(query_plan.Nodes.NodeId, query_plan.Joins.NodeId, query_plan.Aggregations.NodeId), query_plan.Root))
+    anyLast(has(
+        arrayMap(n -> n.NodeId::UInt64, arrayConcat(query_plan.Nodes[], query_plan.Joins[], query_plan.Aggregations[])),
+        query_plan.Root::UInt64))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05182_recursive_cte';

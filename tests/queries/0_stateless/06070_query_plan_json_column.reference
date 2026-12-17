@@ -1,0 +1,192 @@
+-- the type
+JSON
+-- the layout: the root
+Aggregations	Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))
+Collected.JoinMatches	Bool
+Collected.Time	Bool
+ExecutionTimeBreakdown.IdleNs	Int64
+ExecutionTimeBreakdown.InStepsNs	Int64
+ExecutionTimeBreakdown.OutsideStepsNs	Int64
+ExecutionTimeNs	Int64
+Indexes	Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))
+Joins	Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))
+MaxThreads	Int64
+Nodes	Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))
+Root	Int64
+RuntimeFilters	Array(JSON(max_dynamic_types=16, max_dynamic_paths=256))
+Version	Int64
+-- the layout: Nodes
+Children	Array(Nullable(Int64))
+NodeId	Int64
+NodeType	String
+Stages	Array(JSON(max_dynamic_types=8, max_dynamic_paths=64))
+Statistics.Concurrency.Branch.Denominator	Float64
+Statistics.Concurrency.Branch.Numerator	Float64
+Statistics.Concurrency.Step.Denominator	Float64
+Statistics.Concurrency.Step.Numerator	Float64
+Statistics.IO.InputBytes	Int64
+Statistics.IO.InputRows	Int64
+Statistics.IO.OutputBytes	Int64
+Statistics.IO.OutputRows	Int64
+Statistics.Spilled	Int64
+Statistics.Time.BranchTimeNs	Int64
+Statistics.Time.StepTimeNs	Int64
+-- the layout: Nodes[].Stages
+GroupId	Int64
+Name	String
+ProcessorTimeNs.Max	Int64
+ProcessorTimeNs.Median	Int64
+ProcessorTimeNs.Min	Int64
+ProcessorTimeNs.Sum	Int64
+Processors	Int64
+-- the layout: Joins
+Algorithm	String
+Build.Blocks	Int64
+Build.Child	Int64
+Build.Fanout	Float64
+Build.GroupId	Int64
+Build.InputColumns	String
+Build.Matched	Int64
+Build.ProcessorTimeNs.Max	Int64
+Build.ProcessorTimeNs.Median	Int64
+Build.ProcessorTimeNs.Min	Int64
+Build.ProcessorTimeNs.Sum	Int64
+Build.Processors	Int64
+Build.Rows	Int64
+Build.RowsEstimated	Float64
+Build.Size	Int64
+Build.SortTimeNs	Int64
+Build.Spilled	Int64
+Build.Storage	String
+Children	Array(Nullable(Int64))
+Cost.Actual	Int64
+Cost.Estimated	Float64
+HashTable.Buckets	Int64
+HashTable.Memory	Int64
+HashTable.Rehashes	Int64
+HashTable.UniqueKeys	Int64
+Kind	String
+Main.GroupId	Int64
+Main.ProcessorTimeNs.Max	Int64
+Main.ProcessorTimeNs.Median	Int64
+Main.ProcessorTimeNs.Min	Int64
+Main.ProcessorTimeNs.Sum	Int64
+Main.Processors	Int64
+NodeId	Int64
+NodeType	String
+Output.Estimated	Float64
+Probe.Child	Int64
+Probe.Fanout	Float64
+Probe.GroupId	Int64
+Probe.InputColumns	String
+Probe.Matched	Int64
+Probe.ProcessorTimeNs.Max	Int64
+Probe.ProcessorTimeNs.Median	Int64
+Probe.ProcessorTimeNs.Min	Int64
+Probe.ProcessorTimeNs.Sum	Int64
+Probe.Processors	Int64
+Probe.Rows	Int64
+Probe.RowsEstimated	Float64
+Probe.SortTimeNs	Int64
+Probe.Spilled	Int64
+Selectivity.ActualCartesian	Float64
+Selectivity.EstimatedNDV	Float64
+Statistics.Concurrency.Branch.Denominator	Float64
+Statistics.Concurrency.Branch.Numerator	Float64
+Statistics.Concurrency.Step.Denominator	Float64
+Statistics.Concurrency.Step.Numerator	Float64
+Statistics.IO.InputBytes	Int64
+Statistics.IO.InputRows	Int64
+Statistics.IO.OutputBytes	Int64
+Statistics.IO.OutputRows	Int64
+Statistics.Spilled	Int64
+Statistics.Time.BranchTimeNs	Int64
+Statistics.Time.StepTimeNs	Int64
+Strictness	String
+-- the layout: Aggregations
+Children	Array(Nullable(Int64))
+Final.GroupId	Int64
+Final.ProcessorTimeNs.Max	Int64
+Final.ProcessorTimeNs.Median	Int64
+Final.ProcessorTimeNs.Min	Int64
+Final.ProcessorTimeNs.Sum	Int64
+Final.Processors	Int64
+MemoryBytes	Int64
+NodeId	Int64
+NodeType	String
+Partial.GroupId	Int64
+Partial.ProcessorTimeNs.Max	Int64
+Partial.ProcessorTimeNs.Median	Int64
+Partial.ProcessorTimeNs.Min	Int64
+Partial.ProcessorTimeNs.Sum	Int64
+Partial.Processors	Int64
+Statistics.Concurrency.Branch.Denominator	Float64
+Statistics.Concurrency.Branch.Numerator	Float64
+Statistics.Concurrency.Step.Denominator	Float64
+Statistics.Concurrency.Step.Numerator	Float64
+Statistics.IO.InputBytes	Int64
+Statistics.IO.InputRows	Int64
+Statistics.IO.OutputBytes	Int64
+Statistics.IO.OutputRows	Int64
+Statistics.Spilled	Int64
+Statistics.Time.BranchTimeNs	Int64
+Statistics.Time.StepTimeNs	Int64
+-- the layout: Indexes
+InitialGranules	Int64
+InitialParts	Int64
+NodeId	Int64
+SelectedGranules	Int64
+SelectedParts	Int64
+Type	String
+-- the layout: RuntimeFilters
+NodeId	Int64
+Probe.RowsBeforeReady	Int64
+Probe.RowsChecked	Int64
+Probe.RowsPassed	Int64
+Probe.RowsSkipped	Int64
+Size	Int64
+Type	String
+UniqueKeys	Int64
+-- the plan of a QueryStart row is the empty document
+{}	1	0	0	0
+-- the join reports its hash table, its build and probe sides and their stages
+1	1	1	1	1	1	0	0	0
+-- the aggregation reports its memory and its two stages, and is not a join
+1	1	1	1	0
+-- a filter over the steps finds the query
+1
+-- swapped inputs: the build side is the table the hash table was built from
+50	50	1
+-- a grace hash join that spilled reports the bytes of each side, and their total
+1	1	1
+-- a sort that spilled reports the bytes, and its stages
+1	1	0
+-- every step is in one of Nodes, Joins and Aggregations, the one of its kind, and every reference is to a step of the plan
+06070_full_sorting_merge	1	1	1	1	1	1	1	1
+06070_grace	1	1	1	1	1	1	1	1
+06070_join	1	1	1	1	1	1	1	1
+06070_not_collected	1	1	1	1	1	1	1	1
+06070_partial_merge	1	1	1	1	1	1	1	1
+06070_runtime_filter	1	1	1	1	1	1	1	1
+06070_sort	1	1	1	1	1	1	1	1
+06070_swap	1	1	1	1	1	1	1	1
+-- the kind, strictness and algorithm of each join, and the stages it ran
+06070_full_sorting_merge	Join	INNER	ALL	FULL_SORTING_MERGE	['Main']
+06070_grace	Join	INNER	ALL	GRACE_HASH	['Build','Probe']
+06070_join	Join	INNER	ALL	HASH	['Build','Probe']
+06070_not_collected	Join	INNER	ALL	HASH	['Build','Probe']
+06070_partial_merge	Join	INNER	ALL	PARTIAL_MERGE	['Build','Probe']
+06070_runtime_filter	Join	INNER	ALL	HASH	['Build','Probe']
+06070_swap	Join	INNER	ALL	HASH	['Build','Probe']
+-- a hash join built from the step `Build.Child`, all the rows it output, and probed with its other input
+06070_join	1	1	1	1
+06070_not_collected	1	1	1	1
+06070_runtime_filter	1	1	1	1
+06070_swap	1	1	1	1
+-- the runtime filter is named by the type of filter it built
+ExactSet	\N	\N	50	1	1	1
+-- the time and the matches are absent unless collected
+06070_join	true	true	0	0	1
+06070_not_collected	false	false	1	1	1
+-- planToString renders the logged plan
+1	1

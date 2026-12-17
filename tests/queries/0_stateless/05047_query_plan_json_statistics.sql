@@ -21,18 +21,18 @@ SELECT
     -- nodes are addressed by type rather than by position: a flat array has no guaranteed order,
     -- and that is also the shape the column exists for -- every step reachable without knowing
     -- how deep it sits.
-    anyLast(source.Statistics.IO.OutputRows),
-    anyLast(root.Statistics.IO.InputRows),
-    anyLast(root.Statistics.IO.OutputRows),
+    anyLast(source.Statistics.IO.OutputRows::UInt64),
+    anyLast(root.Statistics.IO.InputRows::UInt64),
+    anyLast(root.Statistics.IO.OutputRows::UInt64),
     -- 12345 UInt64 values.
-    anyLast(source.Statistics.IO.OutputBytes),
+    anyLast(source.Statistics.IO.OutputBytes::UInt64),
     -- Two steps, and the root names the one below it.
     anyLast(length(nodes)),
-    anyLast(root.Children) = [anyLast(source.NodeId)]
+    anyLast(root.Children::Array(UInt64)) = [anyLast(source.NodeId::UInt64)]
 FROM
 (
     SELECT
-        query_plan.Nodes AS nodes,
+        query_plan.Nodes[] AS nodes,
         arrayFilter(n -> n.NodeType = 'ReadFromSystemNumbers', nodes)[1] AS source,
         arrayFilter(n -> n.NodeId = query_plan.Root, nodes)[1] AS root
     FROM system.query_log
@@ -47,21 +47,22 @@ FROM
 -- computed from: the query-level totals at the root and the per-stage primaries.
 SELECT
     'timings',
-    anyLast(stage.WallClockTimeNs) > 0,
-    anyLast(stage.Processors) > 0,
-    anyLast(stage.ProcessorTimeNs.Min) <= anyLast(stage.ProcessorTimeNs.Max),
-    anyLast(stage.ProcessorTimeNs.Sum) > 0,
+    anyLast(stage.WallClockTimeNs::UInt64) > 0,
+    anyLast(stage.Processors::UInt64) > 0,
+    anyLast(stage.ProcessorTimeNs.Min::UInt64) <= anyLast(stage.ProcessorTimeNs.Max::UInt64),
+    anyLast(stage.ProcessorTimeNs.Sum::UInt64) > 0,
     -- The query-level figures every stage is read against. A step cannot have been busy for
     -- longer than the query executed, which is what keeps a derived share at or below 100%.
     anyLast(execution_time_ns) > 0,
-    anyLast(stage.WallClockTimeNs) <= anyLast(execution_time_ns),
+    anyLast(stage.WallClockTimeNs::UInt64) <= anyLast(execution_time_ns),
     anyLast(max_threads) > 0
 FROM
 (
     SELECT
-        query_plan.ExecutionTimeNs AS execution_time_ns,
-        query_plan.MaxThreads AS max_threads,
-        arrayFirst(s -> s.Name = 'Main', arrayFilter(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)[1].Stages) AS stage
+        query_plan.ExecutionTimeNs::UInt64 AS execution_time_ns,
+        query_plan.MaxThreads::UInt64 AS max_threads,
+        arrayFilter(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes[])[1] AS source,
+        arrayFirst(s -> s.Name = 'Main', source.Stages[]) AS stage
     FROM system.query_log
     WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05047_stats'
 );

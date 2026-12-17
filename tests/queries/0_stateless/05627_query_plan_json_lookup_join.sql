@@ -37,9 +37,9 @@ FROM
     WITH one_plan AS
     (
         SELECT arrayConcat(
-            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Nodes),
-            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Joins),
-            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Aggregations)) AS nodes
+            arrayMap(n -> (n.NodeType::String, n.Statistics.IO.OutputRows::Nullable(UInt64)), query_plan.Nodes[]),
+            arrayMap(n -> (n.NodeType::String, n.Statistics.IO.OutputRows::Nullable(UInt64)), query_plan.Joins[]),
+            arrayMap(n -> (n.NodeType::String, n.Statistics.IO.OutputRows::Nullable(UInt64)), query_plan.Aggregations[])) AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05627_lookup_join'
@@ -53,15 +53,15 @@ FROM
 -- The join reports what it matched, which is what makes the step worth logging.
 SELECT
     'matched',
-    node.2.IO.OutputRows > 0
+    node.2 > 0
 FROM
 (
     WITH one_plan AS
     (
         SELECT arrayConcat(
-            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Nodes),
-            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Joins),
-            arrayMap(n -> (n.NodeType, n.Statistics), query_plan.Aggregations)) AS nodes
+            arrayMap(n -> (n.NodeType::String, n.Statistics.IO.OutputRows::Nullable(UInt64)), query_plan.Nodes[]),
+            arrayMap(n -> (n.NodeType::String, n.Statistics.IO.OutputRows::Nullable(UInt64)), query_plan.Joins[]),
+            arrayMap(n -> (n.NodeType::String, n.Statistics.IO.OutputRows::Nullable(UInt64)), query_plan.Aggregations[])) AS nodes
         FROM system.query_log
         WHERE current_database = currentDatabase()
           AND log_comment = '05627_lookup_join'

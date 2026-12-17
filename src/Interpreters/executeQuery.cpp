@@ -87,7 +87,7 @@
 #include <Interpreters/ProcessList.h>
 #include <Interpreters/QueryExecutionCounters.h>
 #include <Processors/QueryPlan/Profiling/Capture/QueryPlanLogCapture.h>
-#include <Processors/QueryPlan/Profiling/QueryPlanLogColumn.h>
+#include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
 #include <Interpreters/QueryLog.h>
 #include <Interpreters/SessionQueryIdsHistory.h>
 #include <IO/AsyncReadCounters.h>
@@ -954,10 +954,14 @@ static void attachQueryPlan(const ContextPtr & context, QueryLogElement & elem)
 
     try
     {
-        elem.query_plan = QueryPlanLogColumn::fromCapturedPlan(*captured);
+        WriteBufferFromString out(elem.query_plan);
+        FlatJSONPlanRenderer().render(*captured, out);
+        out.finalize();
     }
     catch (...)
     {
+        /// A half-written document is not valid JSON.
+        elem.query_plan.clear();
         tryLogCurrentException(__PRETTY_FUNCTION__, "The query plan is not logged");
     }
 }

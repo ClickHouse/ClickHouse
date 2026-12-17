@@ -1,9 +1,7 @@
 -- `planToString` renders the `query_plan` column of the query log as the text tree of `EXPLAIN ANALYZE`.
--- The plans below are written by hand into a table of the type of the column, so the output does not
--- depend on timings. A field left out of a row holds its default, as a statistic that does not apply
--- to a step does in the column.
-
-SET input_format_json_ignore_unknown_keys_in_named_tuple = 0;
+-- The plans below are written by hand as JSON documents into a table with a `JSON` column, as the column
+-- is, so the output does not depend on timings. A field left out of a document is absent, as a
+-- statistic that does not apply to a step is in the column.
 
 DROP TABLE IF EXISTS plans;
 CREATE TABLE plans ENGINE = Memory AS SELECT 0::UInt8 AS id, query_plan AS plan FROM system.query_log WHERE current_database = currentDatabase() LIMIT 0;
@@ -19,7 +17,7 @@ INSERT INTO plans FORMAT JSONEachRow {"id": 2, "plan": {"Version": 1, "Root": 1,
 -- The plan of a query that threw has no statistics: only the tree is printed.
 INSERT INTO plans FORMAT JSONEachRow {"id": 3, "plan": {"Version": 1, "Root": 1, "Nodes": [{"NodeType": "Expression", "NodeId": 1, "Children": [0]}, {"NodeType": "ReadFromSystemOne", "NodeId": 0}]}}
 
--- No plan, as on a `QueryStart` row: the default of the column.
+-- No plan, as on a `QueryStart` row: the empty document.
 INSERT INTO plans (id) VALUES (4);
 
 -- A step that spilled says so, and a join also says how much from each side.
@@ -31,6 +29,13 @@ INSERT INTO plans FORMAT JSONEachRow {"id": 6, "plan": {"Version": 99, "Nodes": 
 {"id": 7, "plan": {"Version": 1, "Nodes": [{"NodeType": "T"}]}}
 
 SELECT id, planToString(plan) FROM plans WHERE id <= 7 ORDER BY id FORMAT TSVRaw;
+
+-- The document as a `String` renders the same.
+SELECT id, planToString(toString(plan)) = planToString(plan) FROM plans WHERE id <= 7 ORDER BY id;
+
+-- A `String` that holds no plan.
+SELECT planToString('');
+SELECT planToString('{}');
 
 -- A tree that refers to a node it does not have, one that holds a node twice, two nodes with one id, and
 -- two steps with one id in different arrays.
@@ -44,9 +49,16 @@ SELECT planToString(plan) FROM plans WHERE id = 9; -- { serverError BAD_ARGUMENT
 SELECT planToString(plan) FROM plans WHERE id = 10; -- { serverError BAD_ARGUMENTS }
 SELECT planToString(plan) FROM plans WHERE id = 11; -- { serverError BAD_ARGUMENTS }
 
--- The argument is the column, not some other value.
+-- A document that is not a plan: not an object, a field of the wrong type, an array that is an object,
+-- and text after the document.
+SELECT planToString('not json'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT planToString('[1]'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT planToString('{"Version": 1, "Root": 0, "Nodes": [{"NodeType": "T", "Statistics": {"IO": {"InputRows": "many"}}}]}'); -- { serverError CANNOT_PARSE_INPUT_ASSERTION_FAILED }
+SELECT planToString('{"Version": 1, "Root": 0, "Nodes": {"NodeType": "T"}}'); -- { serverError CANNOT_READ_ARRAY_FROM_TEXT }
+SELECT planToString('{"Version": 1, "Root": 0, "Nodes": [{"NodeType": "T"}]} x'); -- { serverError BAD_ARGUMENTS }
+
+-- The argument is the column or a `String`, not some other value.
 SELECT planToString(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-SELECT planToString('{"Version": 1}'); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
-SELECT planToString(tuple(1)); -- { serverError BAD_ARGUMENTS }
+SELECT planToString(tuple(1)); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 DROP TABLE plans;

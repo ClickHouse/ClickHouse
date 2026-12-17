@@ -30,16 +30,16 @@ SYSTEM FLUSH LOGS query_log;
 -- through it: the part that has the projection.
 SELECT
     'projections',
-    anyLast(arrayFirst(n -> n.NodeId = projection.NodeId, nodes).NodeType),
-    anyLast(projection.Name),
-    anyLast(projection.SelectedParts) > 0,
-    anyLast(projection.SelectedMarks) > 0,
-    anyLast(projection.SelectedRows) > 0
+    anyLast(arrayFirst(n -> n.NodeId::UInt64 = projection.NodeId::UInt64, nodes).NodeType::String),
+    anyLast(projection.Name::String),
+    anyLast(projection.SelectedParts::UInt64) > 0,
+    anyLast(projection.SelectedMarks::UInt64) > 0,
+    anyLast(projection.SelectedRows::UInt64) > 0
 FROM
 (
-    SELECT query_plan.Nodes AS nodes, projection
+    SELECT query_plan.Nodes[] AS nodes, projection
     FROM system.query_log
-    ARRAY JOIN query_plan.Projections AS projection
+    ARRAY JOIN query_plan.Projections[] AS projection
     WHERE current_database = currentDatabase() AND type = 'QueryFinish'
       AND position(query, '05326_projection') > 0
 );

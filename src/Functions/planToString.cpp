@@ -13,17 +13,21 @@
 #include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypeString.h>
 #include <DataTypes/DataTypeTuple.h>
+#include <DataTypes/DataTypesNumber.h>
+#include <Formats/FormatSettings.h>
 #include <Functions/FunctionFactory.h>
 #include <Functions/FunctionHelpers.h>
 #include <Functions/IFunction.h>
 #include <base/EnumReflection.h>
 #include <IO/Operators.h>
+#include <IO/ReadBufferFromString.h>
+#include <IO/ReadHelpers.h>
 #include <IO/WriteBufferFromString.h>
 #include <Processors/QueryPlan/Profiling/Capture/PlanIndexStats.h>
 #include <Processors/QueryPlan/Profiling/Metrics/StepAnalyzeInfo.h>
 #include <Processors/QueryPlan/Profiling/Render/PlanJSONKeys.h>
 #include <Processors/QueryPlan/Profiling/PlanStatisticsLayout.h>
-#include <Processors/QueryPlan/Profiling/QueryPlanLogColumn.h>
+#include <Processors/QueryPlan/Profiling/Render/FlatJSONPlanRenderer.h>
 
 #include <algorithm>
 #include <array>
@@ -47,7 +51,7 @@ namespace
 constexpr std::string_view unknown_value_text = "Unknown";
 
 /// Whether a value is not worth showing: `NULL`, which is what a statistic that does not apply to a step,
-/// or that the step did not report, is stored as, or the zero of its type.
+/// or that the step did not report, and so is absent from the document, parses to, or the zero of its type.
 bool isDefaultValue(const Field & field)
 {
     switch (field.getType())
@@ -861,17 +865,11 @@ public:
     {
         FunctionArgumentDescriptors mandatory_args{
             {"query_plan",
-             static_cast<FunctionArgumentDescriptor::TypeValidator>([](const IDataType & type) { return isTuple(type); }),
+             static_cast<FunctionArgumentDescriptor::TypeValidator>([](const IDataType & type) { return isString(type) || isObject(type); }),
              nullptr,
-             "Tuple"},
+             "JSON or String"},
         };
         validateFunctionArguments(*this, arguments, mandatory_args);
-
-        const auto & tuple_type = typeid_cast<const DataTypeTuple &>(*arguments[0].type);
-        if (!tuple_type.hasExplicitNames() || !tuple_type.tryGetPositionByName(PlanJSONKeys::version))
-            throw Exception(ErrorCodes::BAD_ARGUMENTS,
-                "The argument of function {} must be the `query_plan` column of `system.query_log`, a named tuple with a `Version`, got {}",
-                getName(), arguments[0].type->getName());
 
         return make_intrusive<DataTypeString>();
     }
@@ -879,15 +877,27 @@ public:
     [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr &, size_t input_rows_count) const override
     {
         const auto & argument = arguments[0];
+        const auto * documents = checkAndGetColumn<ColumnString>(argument.column.get());
+        const auto argument_serialization = argument.type->getDefaultSerialization();
 
         auto result = ColumnString::create();
         result->reserve(input_rows_count);
 
-        Field value;
+        String document;
         for (size_t row = 0; row < input_rows_count; ++row)
         {
-            argument.column->get(row, value);
-            const String rendered = render(PlanView(value, *argument.type));
+            if (documents)
+            {
+                document = documents->getDataAt(row);
+            }
+            else
+            {
+                WriteBufferFromString document_out(document);
+                argument_serialization->serializeText(*argument.column, row, document_out, getFormatSettings());
+                document_out.finalize();
+            }
+
+            const String rendered = render(document);
             result->insertData(rendered.data(), rendered.size());
         }
 
@@ -895,9 +905,43 @@ public:
     }
 
 private:
-    static String render(const PlanView & plan)
+    /// A document is parsed into a named tuple, a field of which the document lacks taking its
+    /// default, which is `NULL` for a field that a step can lack.
+    static const FormatSettings & getFormatSettings()
     {
-        const UInt64 version = plan.at(PlanJSONKeys::version).unsignedNumber();
+        static const FormatSettings settings = []
+        {
+            FormatSettings result;
+            result.json.read_named_tuples_as_objects = true;
+            result.json.defaults_for_missing_elements_in_named_tuple = true;
+            result.json.ignore_unknown_keys_in_named_tuple = true;
+            return result;
+        }();
+        return settings;
+    }
+
+    /// The document parsed into a value of `type`.
+    static Field parse(const String & document, const IDataType & type)
+    {
+        auto column = type.createColumn();
+        ReadBufferFromString in(document);
+        type.getDefaultSerialization()->deserializeTextJSON(*column, in, getFormatSettings());
+        skipWhitespaceIfAny(in);
+        if (!in.eof())
+            throw Exception(ErrorCodes::BAD_ARGUMENTS, "The query plan has text after its JSON document");
+        return (*column)[0];
+    }
+
+    static String render(const String & document)
+    {
+        /// An empty `String`, rather than an empty document.
+        if (document.empty())
+            return {};
+
+        /// Only the version is read first: a document of another version may not fit the layout of this one.
+        static const DataTypePtr version_type = make_intrusive<DataTypeTuple>(
+            DataTypes{make_intrusive<DataTypeUInt64>()}, Strings{PlanJSONKeys::version});
+        const UInt64 version = parse(document, *version_type).safeGet<Tuple>()[0].safeGet<UInt64>();
 
         WriteBufferFromOwnString out;
         if (version == 0)
@@ -906,16 +950,21 @@ private:
             /// could not be logged has no plan.
             return {};
         }
-        else if (version != QueryPlanLogColumn::VERSION)
+        else if (version != FlatJSONPlanRenderer::VERSION)
         {
             /// A query over the logs of several servers can meet a newer version during a rolling upgrade.
             /// One such row must not fail the whole query, so a version this server does not read renders
             /// as an error of its own row. For the same reason, a later version of this function has to
             /// keep reading every version written before.
-            out << "Error: unsupported query plan version " << version << ", this server reads version " << QueryPlanLogColumn::VERSION << "\n";
+            out << "Error: unsupported query plan version " << version << ", this server reads version " << FlatJSONPlanRenderer::VERSION << "\n";
         }
         else
-            PlanRenderer(plan, out).render();
+        {
+            const auto & layout = *FlatJSONPlanRenderer::getLayout();
+            const Field plan = parse(document, layout);
+            const PlanView view(plan, layout);
+            PlanRenderer(view, out).render();
+        }
 
         /// Every line ends with a newline; the last one is dropped, as in the output of `EXPLAIN`, so
         /// that a row-per-line format does not add an empty line after the tree.
@@ -935,13 +984,13 @@ Renders a query plan, as written to the `query_plan` column of [`system.query_lo
 
 The rendering is best effort: it shows the steps, their indexes, projections and per-step statistics that the plan holds, and the type, strictness and algorithm of each join. The plan does not hold the text a step describes itself with, so the descriptions and details of the steps, the conditions and search algorithms of indexes and the output columns are not shown. Nor does it hold values that can be computed from others: the shares of the query's time are computed and shown, while the match rates, q-errors and sort shares of joins and the pass rates of runtime filters are not shown. Projections are always shown, as `EXPLAIN ANALYZE projections = 1` does. The query summary that `EXPLAIN ANALYZE` prints above the tree is not shown, because the planning time, the rows and bytes read and the peak memory usage are not part of the plan. They are in other columns of `system.query_log`.
 
-A statistic that does not apply to a step, or was not collected, is `NULL` in the column and is not shown. Nor is a statistic that is zero, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
+A statistic that does not apply to a step, or was not collected, is absent from the document and is not shown. Nor is a statistic that is zero, except for the rows and bytes of `I/O`. The time and the concurrency of the steps are shown when the query collected them.
 
-A row without a plan, such as a `QueryStart` row or one whose plan could not be logged, renders as an empty string. A plan of a version that this server does not read renders as `Error: ` followed by the reason, so that one such row does not fail a query over many rows.
+A row without a plan, such as a `QueryStart` row or one whose plan could not be logged, holds an empty document and renders as an empty string. A plan of a version that this server does not read renders as `Error: ` followed by the reason, so that one such row does not fail a query over many rows.
     )";
     FunctionDocumentation::Syntax syntax = "planToString(query_plan)";
     FunctionDocumentation::Arguments arguments = {
-        {"query_plan", "The query plan, as stored in the `query_plan` column of `system.query_log`.", {"Tuple"}}
+        {"query_plan", "The query plan, as stored in the `query_plan` column of `system.query_log`, or the same JSON document as a string.", {"JSON", "String"}}
     };
     FunctionDocumentation::ReturnedValue returned_value = {"The query plan as a text tree.", {"String"}};
     FunctionDocumentation::Examples examples = {
@@ -953,7 +1002,7 @@ SYSTEM FLUSH LOGS query_log;
 
 SELECT planToString(query_plan)
 FROM system.query_log
-WHERE type = 'QueryFinish' AND query_plan.Version != 0
+WHERE type = 'QueryFinish' AND query_plan.Version IS NOT NULL
 ORDER BY event_time_microseconds DESC
 LIMIT 1
 FORMAT TSVRaw

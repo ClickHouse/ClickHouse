@@ -6,9 +6,9 @@
 -- Rows are matched on `log_comment` and on `currentDatabase()`, so the assertions cannot see
 -- themselves, an earlier run, or another test running in parallel.
 --
--- The column is a named `Tuple` and the plan is stored flat: `Version`, `Root`, `ExecutionTimeNs`,
+-- The column is a `JSON` document and the plan is stored flat: `Version`, `Root`, `ExecutionTimeNs`,
 -- `MaxThreads` and arrays of steps (`Nodes`, `Joins`, `Aggregations`), with each step naming its
--- children by `NodeId`.
+-- children by `NodeId`. A field a step lacks is absent from the document.
 
 SET log_query_plans = 0;
 SELECT count() FROM numbers(1000) WHERE number > 900 SETTINGS log_comment = '05045_off' FORMAT Null;
@@ -26,14 +26,14 @@ SELECT throwIf(number = 5, '05045_throw') FROM numbers(10) SETTINGS log_comment 
 SET log_query_plans = 0;
 SYSTEM FLUSH LOGS query_log;
 
--- Nothing is stored while the setting is off, and the column takes its default, with `Version` 0.
-SELECT 'off', count(), anyLast(query_plan.Version)
+-- Nothing is stored while the setting is off: the column holds the empty document.
+SELECT 'off', count(), anyLast(toString(query_plan))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
   AND log_comment = '05045_off';
 
 -- The QueryStart row of a captured query carries no plan: none exists yet at that point.
-SELECT 'query_start', count(), anyLast(query_plan.Version)
+SELECT 'query_start', count(), anyLast(toString(query_plan))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryStart'
   AND log_comment = '05045_finish';
@@ -42,16 +42,16 @@ WHERE current_database = currentDatabase() AND type = 'QueryStart'
 SELECT
     'finish',
     count(),
-    anyLast(query_plan.Version != 0),
-    anyLast(query_plan.Version),
+    anyLast(query_plan.Version IS NOT NULL),
+    anyLast(query_plan.Version::UInt64),
     -- The root it names is one of its steps.
-    anyLast(has(arrayConcat(query_plan.Nodes.NodeId, query_plan.Joins.NodeId, query_plan.Aggregations.NodeId), query_plan.Root)),
-    anyLast(notEmpty(query_plan.Nodes)),
-    anyLast(arrayExists(n -> n.Statistics.IO.OutputRows > 0, query_plan.Nodes)),
-    anyLast(arrayExists(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes)),
-    anyLast(arrayExists(n -> arrayExists(s -> s.Name = 'Main' AND s.WallClockTimeNs > 0, n.Stages), query_plan.Nodes)),
-    anyLast(arrayExists(n -> n.NodeType = 'Filter', query_plan.Nodes)),
-    anyLast(arrayExists(n -> n.NodeType = 'Sorting', query_plan.Nodes))
+    anyLast(has(arrayConcat(query_plan.Nodes[].NodeId, query_plan.Joins[].NodeId, query_plan.Aggregations[].NodeId), query_plan.Root)),
+    anyLast(notEmpty(query_plan.Nodes[])),
+    anyLast(arrayExists(n -> n.Statistics.IO.OutputRows::UInt64 > 0, query_plan.Nodes[])),
+    anyLast(arrayExists(n -> n.NodeType = 'ReadFromSystemNumbers', query_plan.Nodes[])),
+    anyLast(arrayExists(n -> arrayExists(s -> s.Name = 'Main' AND s.WallClockTimeNs::UInt64 > 0, n.Stages[]), query_plan.Nodes[])),
+    anyLast(arrayExists(n -> n.NodeType = 'Filter', query_plan.Nodes[])),
+    anyLast(arrayExists(n -> n.NodeType = 'Sorting', query_plan.Nodes[]))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish'
   AND log_comment = '05045_finish';
@@ -60,10 +60,10 @@ WHERE current_database = currentDatabase() AND type = 'QueryFinish'
 SELECT
     'exception',
     count(),
-    anyLast(query_plan.Version != 0),
-    anyLast(has(arrayConcat(query_plan.Nodes.NodeId, query_plan.Joins.NodeId, query_plan.Aggregations.NodeId), query_plan.Root)),
+    anyLast(query_plan.Version IS NOT NULL),
+    anyLast(has(arrayConcat(query_plan.Nodes[].NodeId, query_plan.Joins[].NodeId, query_plan.Aggregations[].NodeId), query_plan.Root)),
     -- No step has `Statistics`, and no stage reports processors that ran.
-    anyLast(arrayExists(n -> n.Statistics IS NOT NULL OR arrayExists(s -> s.Processors > 0, n.Stages), query_plan.Nodes))
+    anyLast(arrayExists(n -> notEmpty(JSONAllPaths(n.^Statistics)) OR arrayExists(s -> s.Processors::UInt64 > 0, n.Stages[]), query_plan.Nodes[]))
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'ExceptionWhileProcessing'
   AND log_comment = '05045_throw';

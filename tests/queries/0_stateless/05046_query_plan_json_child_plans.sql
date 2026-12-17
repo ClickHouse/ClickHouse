@@ -27,15 +27,15 @@ SYSTEM FLUSH LOGS query_log;
 SELECT
     'child_plans',
     count(),
-    anyLast(query_plan.Version),
+    anyLast(query_plan.Version::UInt64),
     -- The step that owns the sub-plans, and one entry per underlying table below it. Without the
     -- recursion into the sub-plans the tree would stop at ReadFromMerge.
-    anyLast(arrayExists(n -> n.NodeType = 'ReadFromMerge', query_plan.Nodes)),
-    anyLast(arrayCount(n -> n.NodeType = 'ReadFromMergeTree', query_plan.Nodes)),
+    anyLast(arrayExists(n -> n.NodeType = 'ReadFromMerge', query_plan.Nodes[])),
+    anyLast(arrayCount(n -> n.NodeType = 'ReadFromMergeTree', query_plan.Nodes[])),
     -- Both sub-plans have their own filter.
-    anyLast(arrayCount(n -> n.NodeType = 'Filter', query_plan.Nodes)),
+    anyLast(arrayCount(n -> n.NodeType = 'Filter', query_plan.Nodes[])),
     -- Statistics reach the steps inside a sub-plan too.
-    anyLast(arrayCount(n -> arrayExists(s -> s.Name = 'Main' AND s.Processors > 0, n.Stages), query_plan.Nodes)) > 2
+    anyLast(arrayCount(n -> arrayExists(s -> s.Name = 'Main' AND s.Processors::UInt64 > 0, n.Stages[]), query_plan.Nodes[])) > 2
 FROM system.query_log
 WHERE current_database = currentDatabase() AND type = 'QueryFinish' AND log_comment = '05046_merge';
 

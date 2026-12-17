@@ -67,7 +67,7 @@ constexpr std::array stage_placements = {
 
 /// An `Enum8` type name with these values, coded by their position.
 /// The values are coded by their position. `absent`, the value that stands for none, such as `None`,
-/// is left out of the type, whose `Nullable` holds it as `NULL` instead; the others keep their codes.
+/// is left out of the type, and the `Nullable` field that would hold it is absent instead; the others keep their codes.
 String enumTypeName(const VectorWithMemoryTracking<std::string_view> & values, std::string_view absent = {})
 {
     String result = "Enum8(";
