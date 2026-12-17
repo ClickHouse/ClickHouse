@@ -451,7 +451,7 @@ void MergeTreeDataPartWriterOnDisk::serializeSkipIndexGranule(size_t i)
             return;
     }
 
-    skip_indices_aggregators[i]->getGranuleAndReset()->serializeBinaryWithMultipleStreams(index_streams);
+    skip_indices_aggregators[i]->getGranuleAndReset()->serializeBinaryWithMultipleStreams(index_streams, getIndexSerializationState());
 }
 
 void MergeTreeDataPartWriterOnDisk::fillPrimaryIndexChecksums(MergeTreeData::DataPart::Checksums & checksums)

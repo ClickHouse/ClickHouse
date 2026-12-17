@@ -59,6 +59,9 @@
 #include <Storages/MergeTree/StatisticsSerialization.h>
 #include <Storages/MergeTree/StorageFromMergeTreeDataPart.h>
 #include <Storages/MergeTree/TextIndexUtils.h>
+#include <Storages/MergeTree/UniqueKey/DeleteBitmapFileOps.h>
+#include <Storages/MergeTree/UniqueKey/SSTIndexWriter.h>
+#include <Storages/MergeTree/UniqueKey/UniqueKeyDenseIndexOps.h>
 #include <Storages/MutationCommands.h>
 #include <Storages/Statistics/Statistics.h>
 #include <boost/algorithm/string/replace.hpp>
@@ -2370,7 +2373,7 @@ static NameToNameVector collectFilesForRenames(
     /// Ownership must come from each surviving index's own `getSubstreams`, and only for the
     /// extension that substream declares: claiming a substream or extension the type does not write
     /// would protect, and so leak, a file of the index being dropped.
-    static const std::array<String, 4> owned_substream_suffixes = {"", ".dct", ".pst", ".pos"};
+    static const std::array<String, 5> owned_substream_suffixes = {"", ".dct", ".pst", ".pos", ".dl"};
     static const std::array<String, 4> owned_index_extensions = {".idxp", ".idx2", ".idx", ".idxs"};
 
     NameSet surviving_index_owned_files;
@@ -3661,6 +3664,7 @@ void PartMergerWriter::finalizeTempProjectionsAndIndexes()
             auto merge_task = std::make_unique<MergeTextIndexesTask>(
                 std::move(segments),
                 ctx->new_data_part,
+                ctx->out->getIndexGranularity(),
                 (*ctx->mutate_entry)->rows_written,
                 index,
                 /*merged_part_offsets=*/ nullptr,
@@ -4183,6 +4187,19 @@ private:
                     carry(stream_name, ctx->mrk_extension);
                 }
             }
+        }
+
+        /// Rows and key are unchanged, so the source's dense index fits the new part.
+        /// A hardlink cannot cross storage types or packed storage.
+        if (const auto sst = ctx->source_part->checksums.files.find(SSTIndexWriter::FILE_NAME); sst != ctx->source_part->checksums.files.end())
+        {
+            const auto & source_storage = ctx->source_part->getDataPartStorage();
+            auto & new_storage = ctx->new_data_part->getDataPartStorage();
+            if (!isPackedPartStorage(source_storage) && source_storage.getType() == new_storage.getType())
+                entries_to_hardlink.insert(SSTIndexWriter::FILE_NAME);
+            else
+                UniqueKeyDenseIndexOps::copyDenseIndex(source_storage, new_storage, ctx->need_sync);
+            ctx->all_gathered_data.checksums.addFile(SSTIndexWriter::FILE_NAME, sst->second);
         }
 
         bool lightweight_delete_mode = ctx->updated_header.has(RowExistsColumn::name);
@@ -5440,7 +5457,7 @@ void updateIndicesToRecalculateAndDrop(std::shared_ptr<MutationContext> & ctx)
         /// all skip-index types. This both detects archive_dirty for drop-only mutations and yields
         /// the exact in-archive filenames the filter must remove (avoiding a prefix collision when
         /// two indices share a getIndexFileName prefix, e.g. `a` and `a.b` with `escape_index_filenames` = 0).
-        static const std::array<String, 4> known_substream_suffixes = {"", ".dct", ".pst", ".pos"};
+        static const std::array<String, 5> known_substream_suffixes = {"", ".dct", ".pst", ".pos", ".dl"};
         static const std::array<String, 4> known_index_extensions = {".idxp", ".idx2", ".idx", ".idxs"};
         const bool escape_filenames = ctx->metadata_snapshot->escape_index_filenames;
 
@@ -5737,6 +5754,10 @@ bool MutateTask::prepare()
         if (copy_checksumns)
             files_to_copy_instead_of_hardlinks.insert(IMergeTreeDataPart::FILE_FOR_REFERENCES_CHECK);
 
+        /// The UNIQUE KEY commit rewrites it in place.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            files_to_copy_instead_of_hardlinks.insert("checksums.txt");
+
         LOG_TRACE(ctx->log, "Part {} doesn't change up to mutation version {}", ctx->source_part->name, ctx->future_part->part_info.mutation);
 
         IDataPartStorage::ClonePartParams clone_params
@@ -5759,6 +5780,11 @@ bool MutateTask::prepare()
                 part->getDataPartStorage().setTemporaryDataForTransaction(ctx->context->getTempDataOnDisk(), max_bytes_to_buffer);
             ctx->temporary_directory_lock = std::move(lock);
         }
+
+        /// No longer shared with the source, so zero-copy replication must not keep their blobs for it.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            for (const auto & file : DeleteBitmapFileOps::removeClonedBitmaps(*part))
+                ctx->hardlinked_files.hardlinks_from_source_part.erase(file.fileName());
 
         ProfileEvents::increment(ProfileEvents::MutationUntouchedParts);
         setResultPart(std::move(part));
@@ -6161,6 +6187,11 @@ bool MutateTask::prepare()
             ctx->updated_header,
             ctx->files_to_skip,
             ctx->files_to_rename);
+
+        /// The UNIQUE KEY commit writes the result's bitmaps.
+        if (ctx->metadata_snapshot->hasUniqueKey())
+            for (const auto & file : DeleteBitmapFileOps::enumerateFiles(ctx->source_part->getDataPartStorage()))
+                ctx->files_to_rename.emplace_back(file.fileName(), "");
 
         /// In case of replicated merge tree with zero copy replication
         /// Here ClickHouse has to follow the common procedure when deleting new part in temporary state
