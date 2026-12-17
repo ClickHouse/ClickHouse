@@ -5,6 +5,7 @@
 
 #include <Common/FieldVisitorToString.h>
 #include <Common/SettingSource.h>
+#include <Common/UnorderedMapWithMemoryTracking.h>
 #include <Common/quoteString.h>
 
 #include <DataTypes/FieldToDataType.h>
@@ -34,6 +35,7 @@
 #include <Parsers/ExpressionElementParsers.h>
 #include <Parsers/parseQuery.h>
 
+#include <Analyzer/ExpandedCTE.h>
 #include <Analyzer/IdentifierNode.h>
 #include <Analyzer/MatcherNode.h>
 #include <Analyzer/ColumnTransformers.h>
@@ -65,6 +67,7 @@ namespace Setting
     extern const SettingsBool any_join_distinct_right_table_keys;
     extern const SettingsJoinStrictness join_default_strictness;
     extern const SettingsBool enable_order_by_all;
+    extern const SettingsBool enable_materialized_cte;
     extern const SettingsBool use_variant_as_common_type;
     extern const SettingsString implicit_table_at_top_level;
     extern const SettingsUInt64 max_query_size;
@@ -128,11 +131,32 @@ public:
 
 private:
 
+    using SiblingCTEs = UnorderedMapWithMemoryTracking<String, std::shared_ptr<const ExpandedCTE::Siblings>>;
+
     struct CommonTableExpressionData
     {
         std::string_view cte_name;
         bool is_materialized = false;
+        SiblingCTEs * sibling_ctes = nullptr;
     };
+
+    /// The AST token identifies a binding, but may be shared by many reads of the same view.
+    mutable UnorderedMapWithMemoryTracking<MaterializedCTEOriginPtr, ExpandedCTEPtr> expanded_ctes;
+
+    void markExpandedCTE(const ASTSubquery & subquery, const QueryTreeNodePtr & node) const
+    {
+        if (!subquery.materialized_cte_origin || subquery.cte_name.empty())
+            return;
+
+        auto it = expanded_ctes.find(subquery.materialized_cte_origin);
+        if (it == expanded_ctes.end())
+            return;
+
+        if (auto * query = node->as<QueryNode>())
+            query->expanded_cte = it->second;
+        else
+            node->as<UnionNode &>().expanded_cte = it->second;
+    }
 
     [[nodiscard]] QueryTreeNodePtr buildSelectOrUnionExpression(
         const ASTPtr & select_or_union_query,
@@ -347,10 +371,12 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectWithUnionExpression(
     auto union_context = union_node->getContext();
     size_t select_lists_children_size = select_lists.children.size();
 
+    SiblingCTEs sibling_ctes;
     for (size_t i = 0; i < select_lists_children_size; ++i)
     {
         auto & select_list_node = select_lists.children[i];
-        QueryTreeNodePtr query_node = buildSelectOrUnionExpression(select_list_node, false /*is_subquery*/, {} /*cte_name*/, aliases, union_context);
+        QueryTreeNodePtr query_node = buildSelectOrUnionExpression(
+            select_list_node, false /*is_subquery*/, {.cte_name = {}, .sibling_ctes = &sibling_ctes}, aliases, union_context);
         union_node->getQueries().getNodes().push_back(std::move(query_node));
     }
 
@@ -414,10 +440,12 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectIntersectExceptQuery(
     auto union_context = union_node->getContext();
     size_t select_lists_size = select_lists.size();
 
+    SiblingCTEs sibling_ctes;
     for (size_t i = 0; i < select_lists_size; ++i)
     {
         auto & select_list_node = select_lists[i];
-        QueryTreeNodePtr query_node = buildSelectOrUnionExpression(select_list_node, false /*is_subquery*/, {} /*cte_name*/, aliases, union_context);
+        QueryTreeNodePtr query_node = buildSelectOrUnionExpression(
+            select_list_node, false /*is_subquery*/, {.cte_name = {}, .sibling_ctes = &sibling_ctes}, aliases, union_context);
         union_node->getQueries().getNodes().push_back(std::move(query_node));
     }
 
@@ -478,10 +506,50 @@ QueryTreeNodePtr QueryTreeBuilder::buildSelectExpression(
     current_query_tree->setOriginalAST(select_query);
 
     auto current_context = current_query_tree->getContext();
+    auto select_with_list = select_query_typed.with();
+
+    /// `FROM` is built before `WITH`. Capture the declaration's effective setting now, not the
+    /// reference's (possibly different) setting and not the setting at view creation time.
+    if (select_with_list && !select_query_typed.recursive_with)
+    {
+        for (const auto & element : select_with_list->children)
+        {
+            const auto * cte = element->as<ASTWithElement>();
+            if (!cte || !cte->is_materialized)
+                continue;
+
+            const auto & origin = cte->subquery->as<ASTSubquery &>().materialized_cte_origin;
+            if (!origin)
+                continue;
+
+            auto & binding = expanded_ctes[origin];
+            if (!current_context->getSettingsRef()[Setting::enable_materialized_cte])
+            {
+                binding.reset();
+                continue;
+            }
+
+            /// `ApplyWithGlobalVisitor` copies declarations to sibling operands before expansion.
+            /// Persisted SQL cannot distinguish this from explicitly repeated declarations.
+            /// Only group siblings as candidates; resolved bodies still have to match.
+            if (!binding)
+            {
+                auto declaration = std::make_shared<ExpandedCTE>();
+                declaration->name = cte->name;
+                if (cte_data.sibling_ctes)
+                {
+                    auto & siblings = (*cte_data.sibling_ctes)[cte->name];
+                    if (!siblings)
+                        siblings = std::make_shared<ExpandedCTE::Siblings>();
+                    declaration->siblings = siblings;
+                }
+                binding = std::move(declaration);
+            }
+        }
+    }
 
     current_query_tree->getJoinTreeNode() = buildJoinTree(is_subquery, select_query_typed, current_context);
 
-    auto select_with_list = select_query_typed.with();
     if (select_with_list)
     {
         current_query_tree->getWithNode() = buildExpressionList(select_with_list, current_context);
@@ -848,6 +916,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildExpression(const ASTPtr & expression, co
     {
         auto subquery_query = subquery->children[0];
         auto query_node = buildSelectWithUnionExpression(subquery_query, true /*is_subquery*/, {} /*cte_name*/, nullptr /*aliases*/, context);
+        markExpandedCTE(*subquery, query_node);
 
         result = std::move(query_node);
     }
@@ -1103,6 +1172,7 @@ QueryTreeNodePtr QueryTreeBuilder::buildJoinTree(bool is_subquery, const ASTSele
                     CommonTableExpressionData{.cte_name = subquery_expression.cte_name},
                     select_query.aliases(),
                     context);
+                markExpandedCTE(subquery_expression, node);
                 node->setAlias(subquery_expression.tryGetAlias());
                 node->setOriginalAST(select_with_union_query);
 

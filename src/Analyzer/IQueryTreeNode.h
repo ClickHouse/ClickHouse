@@ -181,6 +181,9 @@ public:
     /// Get a deep copy of the query tree
     [[nodiscard]] QueryTreeNodePtr clone() const;
 
+    /// Copy only this node. Its children and weak column sources still refer to the original tree.
+    [[nodiscard]] QueryTreeNodePtr cloneShallow() const;
+
     /** Get a deep copy of the query tree.
       * If node to clone is key in replacement map, then instead of clone it
       * use value node from replacement map.

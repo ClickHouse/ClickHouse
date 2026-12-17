@@ -2,19 +2,29 @@
 
 #include <Parsers/ASTWithAlias.h>
 
+#include <memory>
+
 
 namespace DB
 {
 
+/// Identifies one `AS MATERIALIZED` declaration by pointer identity, without retaining its AST.
+struct MaterializedCTEOrigin
+{
+};
+using MaterializedCTEOriginPtr = std::shared_ptr<const MaterializedCTEOrigin>;
 
 /** SELECT subquery
   */
 class ASTSubquery : public ASTWithAlias
 {
 public:
-    // Stored the name when the subquery is defined in WITH clause. For example:
-    // WITH a AS (SELECT 1) SELECT * FROM a AS b; cte_name will be `a`.
+    /// Set on expanded references, not on the declaration. For `WITH a AS (SELECT 1) SELECT * FROM a AS b`, this is `a`.
     String cte_name;
+
+    /// Shared by a materialized CTE declaration in a view and its expanded copies via `clone`.
+    /// This is in-memory provenance only, not part of the SQL text or tree hash.
+    MaterializedCTEOriginPtr materialized_cte_origin;
 
     /** Get the text that identifies this element. */
     String getID(char) const override { return "Subquery"; }

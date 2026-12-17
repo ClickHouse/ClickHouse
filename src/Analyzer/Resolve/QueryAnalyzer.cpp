@@ -7,6 +7,7 @@
 #include <Analyzer/HashUtils.h>
 #include <Analyzer/IQueryTreeNode.h>
 #include <Analyzer/IdentifierNode.h>
+#include <Analyzer/ExpandedCTE.h>
 #include <Analyzer/inlineMaterializedCTEIfNeeded.h>
 #include <Interpreters/MaterializedCTE.h>
 #include <Analyzer/InterpolateNode.h>
@@ -528,6 +529,8 @@ void QueryAnalyzer::resolve(QueryTreeNodePtr & node, const TableExpressionNodePt
 
     restoreReplacedTableStoragesIfNeeded(node);
     validateCorrelatedSubqueries(node, scope.context);
+    if (has_expanded_ctes && context->hasQueryContext())
+        materializeExpandedCTEs(node, context);
     inlineMaterializedCTEIfNeeded(node, context);
 }
 
@@ -4502,26 +4505,7 @@ ProjectionNames QueryAnalyzer::resolveExpressionNode(
 
                         /// Create temp table only if no other clone has done it yet.
                         if (!materialized_cte_ptr->isStorageInitialized())
-                        {
-                            const auto & proj_cols = mat_subquery->as<QueryNode>()
-                                ? mat_subquery->as<QueryNode>()->getProjectionColumns()
-                                : mat_subquery->as<UnionNode>()->computeProjectionColumns();
-
-
-                            NamesAndTypesList columns;
-                            for (const auto & col : proj_cols)
-                                columns.emplace_back(col.name, col.type);
-
-                            auto query_context = scope.context->getQueryContext();
-                            auto storage_holder = TemporaryTableHolder(
-                                query_context,
-                                ColumnsDescription(std::move(columns), false),
-                                ConstraintsDescription{},
-                                nullptr /*query*/,
-                                true /*create_for_global_subquery*/);
-
-                            mat_table_node->finalizeMaterializedCTE(std::move(storage_holder), scope.context);
-                        }
+                            mat_table_node->finalizeMaterializedCTE(scope.context);
                         else
                         {
                             mat_table_node->updateStorage(materialized_cte_ptr->storage, scope.context);
@@ -8057,24 +8041,7 @@ void QueryAnalyzer::resolveQueryJoinTreeNode(QueryTreeNodePtr & join_tree_node, 
                     }
 
                     checkMaterializedCTESubqueryIsNotCorrelated(subquery, cte_name, scope.scope_node);
-
-                    const auto & projection_columns = subquery->as<QueryNode>()
-                        ? subquery->as<QueryNode>()->getProjectionColumns()
-                        : subquery->as<UnionNode>()->computeProjectionColumns();
-
-                    NamesAndTypesList columns;
-                    for (const auto & col : projection_columns)
-                        columns.emplace_back(col.name, col.type);
-
-                    auto query_context = scope.context->getQueryContext();
-                    auto storage_holder = TemporaryTableHolder(
-                        query_context,
-                        ColumnsDescription(std::move(columns), false),
-                        ConstraintsDescription{},
-                        nullptr /*query*/,
-                        true /*create_for_global_subquery*/);
-
-                    table_node->finalizeMaterializedCTE(std::move(storage_holder), scope.context);
+                    table_node->finalizeMaterializedCTE(scope.context);
                 }
                 else
                 {
@@ -8425,6 +8392,8 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
       */
     if (query_node_typed.isResolved())
         return;
+
+    has_expanded_ctes |= bool(query_node_typed.expanded_cte);
 
     bool is_rollup_or_cube = query_node_typed.isGroupByWithRollup() || query_node_typed.isGroupByWithCube();
 
@@ -9051,6 +9020,8 @@ void QueryAnalyzer::resolveUnion(const QueryTreeNodePtr & union_node, Identifier
 
     if (union_node_typed.isResolved())
         return;
+
+    has_expanded_ctes |= bool(union_node_typed.expanded_cte);
 
     auto & queries_nodes = union_node_typed.getQueries().getNodes();
 

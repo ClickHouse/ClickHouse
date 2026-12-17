@@ -115,7 +115,8 @@ std::pair<String, StoragePtr> createTableFromAST(
     ast_create_query.setDatabase(database_name);
 
     if (ast_create_query.select && ast_create_query.isView())
-        ApplyWithSubqueryVisitor::visit(*ast_create_query.select, /*max_expanded_ast_elements=*/ 0); /// Bounded when it was created.
+        ApplyWithSubqueryVisitor::visit(
+            *ast_create_query.select, /*max_expanded_ast_elements=*/ 0, ApplyWithSubqueryVisitor::Mode::ViewDefinition); /// Bounded when it was created.
 
     if (ast_create_query.as_table_function)
     {

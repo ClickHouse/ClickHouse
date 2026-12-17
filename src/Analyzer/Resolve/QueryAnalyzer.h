@@ -362,6 +362,9 @@ private:
     /// CTEs that are currently in resolve process
     QueryTreeNodePtrWithHashSet ctes_in_resolve_process;
 
+    /// Avoid an additional traversal for queries without materialized view expansions.
+    bool has_expanded_ctes = false;
+
     /// Same as `ctes_in_resolve_process` but by identity: structural comparison cannot tell identical redefinitions apart.
     std::unordered_set<const IQueryTreeNode *> cte_definitions_in_resolve_process;
 

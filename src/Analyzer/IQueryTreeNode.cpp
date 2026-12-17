@@ -486,6 +486,16 @@ QueryTreeNodePtr IQueryTreeNode::clone() const
     return cloneAndReplace({});
 }
 
+QueryTreeNodePtr IQueryTreeNode::cloneShallow() const
+{
+    auto result = cloneImpl();
+    result->original_ast = original_ast;
+    result->setAlias(alias);
+    result->parenthesized = parenthesized;
+    result->children = children;
+    return result;
+}
+
 QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const ReplacementMap & replacement_map) const
 {
     /** Clone tree with this node as root.
@@ -526,14 +536,9 @@ QueryTreeNodePtr IQueryTreeNode::cloneAndReplace(const ReplacementMap & replacem
             }
         }
 
-        auto node_clone = node_to_clone->cloneImpl();
+        auto node_clone = node_to_clone->cloneShallow();
         *place_for_cloned_node = node_clone;
         old_pointer_to_new_pointer.emplace(node_to_clone, node_clone);
-
-        node_clone->original_ast = node_to_clone->original_ast;
-        node_clone->setAlias(node_to_clone->alias);
-        node_clone->parenthesized = node_to_clone->parenthesized;
-        node_clone->children = node_to_clone->children;
 
         for (auto & child : node_clone->children)
         {

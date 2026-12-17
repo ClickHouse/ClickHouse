@@ -89,16 +89,17 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & select, size_t max_expande
     visit(select, data);
 }
 
-void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements)
+void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, size_t max_expanded_ast_elements, Mode mode)
 {
     ExpandedASTBudget budget(max_expanded_ast_elements, select);
-    visit(select, budget);
+    visit(select, budget, mode);
 }
 
-void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget)
+void ApplyWithSubqueryVisitor::visit(ASTSelectWithUnionQuery & select, ExpandedASTBudget & budget, Mode mode)
 {
     Data data;
     data.budget = &budget;
+    data.mode = mode;
     visit(select, data);
 }
 
@@ -168,7 +169,16 @@ void ApplyWithSubqueryVisitor::visit(ASTSelectQuery & ast, const Data & data)
                 if (!new_data)
                     new_data = scope;
                 if (ast_with_elem)
+                {
+                    if (new_data->mode == Mode::ViewDefinition && ast_with_elem->is_materialized)
+                    {
+                        /// A second traversal must keep the origin shared with already expanded references.
+                        auto & subquery = ast_with_elem->subquery->as<ASTSubquery &>();
+                        if (subquery.cte_name.empty() && !subquery.materialized_cte_origin)
+                            subquery.materialized_cte_origin = std::make_shared<const MaterializedCTEOrigin>();
+                    }
                     new_data->subqueries[ast_with_elem->name] = ast_with_elem->subquery;
+                }
                 else
                 {
                     new_data->literals[child_alias] = child;

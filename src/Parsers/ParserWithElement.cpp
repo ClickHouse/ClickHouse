@@ -165,6 +165,17 @@ Materializing ensures all references see the same data.
 If a materialized CTE is only referenced once, ClickHouse automatically inlines it back into a regular subquery to avoid unnecessary overhead. The exception is a reference from a recursive member of a [recursive](#recursive-queries) CTE: the member is re-executed on every recursion step, so the materialized CTE is kept and evaluated once before the recursion starts.
 </Tip>
 
+### Stored views {#materialized-cte-stored-views}
+
+In a stored view, repeated `FROM` and `IN` references to a materialized CTE can share one temporary table per invocation of the view.
+The setting `enable_materialized_cte` applies where the CTE is declared, including when the view is executed by an insert into the source of a materialized view.
+Separate invocations of the same view do not share a snapshot.
+
+ClickHouse resolves the references before deciding whether they can share a result.
+If they resolve to different expressions, settings, or column names, ClickHouse keeps the CTE expanded and the references can return different results.
+This also applies when a temporary table cannot preserve the subquery's result, for example with duplicate column names or `WITH TOTALS`.
+Equivalent declarations with the same name in sibling `UNION ALL` branches can share a result, including when the `WITH` clause is repeated explicitly.
+
 ### Examples {#materialized-common-table-expressions-examples}
 
 **Example 1:** Self-join on a materialized CTE

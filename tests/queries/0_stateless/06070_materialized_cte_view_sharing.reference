@@ -1,0 +1,16 @@
+1	1	1
+customer_id	total_amount	s2.customer_id	s2.total_amount
+UInt32	Decimal(38, 2)	UInt32	Decimal(38, 2)
+1	1250	1	1250
+2	500	2	500
+3	1500	3	1500
+1
+level
+level
+b
+a
+1	1	1
+1
+1
+2
+3	3

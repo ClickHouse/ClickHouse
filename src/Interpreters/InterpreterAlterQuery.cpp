@@ -818,7 +818,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (modify_query)
     {
         // Expand CTE before filling default database
-        ApplyWithSubqueryVisitor::visit(*modify_query, expansion_budget);
+        ApplyWithSubqueryVisitor::visit(*modify_query, expansion_budget, ApplyWithSubqueryVisitor::Mode::ViewDefinition);
     }
 
     /// The same for the expressions of the mutation commands, as `InterpreterUpdateQuery` does: the

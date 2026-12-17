@@ -515,6 +515,7 @@ QueryTreeNodePtr QueryNode::cloneImpl() const
     result_query_node->is_shuffle = is_shuffle;
     result_query_node->is_limit_after_all = is_limit_after_all;
     result_query_node->cte_name = cte_name;
+    result_query_node->expanded_cte = expanded_cte;
     result_query_node->projection_columns = projection_columns;
     result_query_node->settings_changes = settings_changes;
     result_query_node->default_settings = default_settings;
