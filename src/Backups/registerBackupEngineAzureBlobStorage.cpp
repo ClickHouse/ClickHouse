@@ -283,7 +283,8 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
                     params.context,
                     AccessTypeObjects::Source::AZURE,
                     location.collection,
-                    {"connection_string", "container", "blob_path"});
+                    {"connection_string", "container", "blob_path"},
+                    azureBackupSecretArguments());
                 return std::make_shared<BackupReaderAzureBlobStorage>(
                     makeSnapshotSourceConnectionParams(connection_params, endpoint, blob_namespace),
                     "",

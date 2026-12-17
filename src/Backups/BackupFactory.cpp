@@ -66,15 +66,14 @@ void BackupFactory::checkSourceAccess(const BackupInfo & backup_info, ContextPtr
 }
 
 void BackupFactory::checkSourceAccessForMetadataLocation(
-    const ContextPtr & context, AccessTypeObjects::Source source, const NamedCollectionPtr & collection, const Strings & location_keys)
+    const ContextPtr & context,
+    AccessTypeObjects::Source source,
+    const NamedCollectionPtr & collection,
+    const Strings & location_keys,
+    const SecretArgumentsSpec & spec)
 {
     if (collection)
     {
-        /// `location_keys` are the keys of the collection that say where its credentials are sent, which is what
-        /// `destination_keys` means: supplying one needs `SHOW NAMED COLLECTIONS SECRETS` whether or not the
-        /// collection stores it. The metadata names such a location, so the check does not depend on the collection
-        /// happening to store the key.
-        const SecretArgumentsSpec spec{.destination_keys = location_keys};
         for (const auto & key : location_keys)
         {
             if (context->getUserID())

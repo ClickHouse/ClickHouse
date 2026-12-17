@@ -365,7 +365,8 @@ void registerBackupEngineS3(BackupFactory & factory)
                                             context = params.context](
                                                const String & s3_uri_, const String & s3_bucket_)
             {
-                BackupFactory::checkSourceAccessForMetadataLocation(context, AccessTypeObjects::Source::S3, collection, {"url"});
+                BackupFactory::checkSourceAccessForMetadataLocation(
+                    context, AccessTypeObjects::Source::S3, collection, {"url"}, s3BackupSecretArguments());
                 String full_uri = std::filesystem::path(s3_uri_) / s3_bucket_;
                 auto uri_for_lightweight = S3::URI{full_uri};
                 /// We set the prefix to "" because in meta file, object key is absolute path.
