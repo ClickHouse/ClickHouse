@@ -386,15 +386,6 @@ if (SANITIZE STREQUAL "address,undefined")
         PROPERTIES COMPILE_FLAGS "-fno-sanitize=pointer-overflow")
 endif ()
 
-# The vector code compares vectors of 16 bytes, which `-maltivec` treats as AltiVec vectors: GCC semantics, without the
-# deprecated default.
-if (ARCH_PPC64LE)
-    set_source_files_properties(
-        ${CMAKE_CURRENT_SOURCE_DIR}/Common/Base64Codec.cpp
-        ${CMAKE_CURRENT_SOURCE_DIR}/Common/isValidUTF8.cpp
-        PROPERTIES COMPILE_FLAGS "-faltivec-src-compat=gcc")
-endif ()
-
 add_library (clickhouse_malloc OBJECT Common/malloc.cpp)
 set_source_files_properties(Common/malloc.cpp PROPERTIES COMPILE_FLAGS "-fno-builtin")
 if (TARGET ch_contrib::jemalloc)
@@ -826,12 +817,10 @@ target_link_libraries(
         boost::iostreams)
 
 target_link_libraries(clickhouse_common_io PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
 target_link_libraries(dbms PUBLIC
-    ch_contrib::miniselect
     ch_contrib::pdqsort
     ch_contrib::ipnsort
     ch_contrib::driftsort)
