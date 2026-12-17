@@ -33,6 +33,9 @@ internal_name="\`_temporary_and_external_tables\`.\`_tmp_${uuid}\`"
 
 other "DESCRIBE TABLE ${internal_name} UUID '${uuid}'"
 other "SELECT * FROM ${internal_name} UUID '${uuid}'"
+other "SELECT * FROM system.one AS a CROSS JOIN ${internal_name} UUID '${uuid}' AS b"
+other "SELECT 1 WHERE '4111' IN (SELECT card_number FROM ${internal_name} UUID '${uuid}')"
+other "DESCRIBE (SELECT * FROM ${internal_name} UUID '${uuid}')"
 
 # The owner names the table without a database.
 owner "DESCRIBE TABLE secret FORMAT TSV" | cut -f 1,2
