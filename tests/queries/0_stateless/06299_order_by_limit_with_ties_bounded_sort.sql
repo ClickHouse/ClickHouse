@@ -1,4 +1,4 @@
--- a full sort below limit with ties keeps only the first rows and the ties of the last of them
+-- the sort below limit with ties keeps only the first rows and their ties
 
 SET explain_query_plan_default = 'legacy', enable_parallel_replicas = 0;
 

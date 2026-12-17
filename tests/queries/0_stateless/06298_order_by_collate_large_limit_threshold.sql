@@ -1,6 +1,6 @@
 -- Tags: no-fasttest
 -- Reason: COLLATE needs ICU
--- the threshold filter of a partial sort compared bytes and dropped rows that the collation puts first
+-- the threshold filter of a partial sort compared bytes, not the collation
 
 DROP TABLE IF EXISTS t;
 CREATE TABLE t (s String) ENGINE = MergeTree ORDER BY tuple();
