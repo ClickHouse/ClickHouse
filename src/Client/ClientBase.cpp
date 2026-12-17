@@ -6589,8 +6589,9 @@ void ClientBase::checkNamedTablesForAIReadOnlyTool(
 
 String ClientBase::queryTextForAIContext(std::string_view query, const ASTPtr & parsed_query)
 {
-    /// `formatForLogging` hides the secret parts and then applies `wipeSensitiveDataAndCutToLength`. The inline data
-    /// of an INSERT is outside the AST, so it is left out, as in `queryTextForErrorMessage`.
+    /// `formatForLogging` hides the secret parts and then applies `wipeSensitiveDataAndCutToLength`.
+    /// The inline data of an INSERT is outside the AST, so its secrets can't be hidden: it is left out,
+    /// as in `queryTextForErrorMessage`.
     if (parsed_query && (parsed_query->hasSecretParts() || getInsertData(parsed_query)))
         return parsed_query->formatForLogging();
     return wipeSensitiveDataAndCutToLength(String(query), /*max_length=*/ 0, /*wipe_sensitive=*/ true);
