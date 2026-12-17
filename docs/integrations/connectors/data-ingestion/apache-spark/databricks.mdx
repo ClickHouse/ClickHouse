@@ -303,7 +303,8 @@ val password = dbutils.secrets.get(scope = "clickhouse", key = "password")
 <Tab title="Java">
 
 ```java
-// JAR jobs: add the com.databricks:dbutils-api_2.12 library and use DBUtilsHolder
+// JAR jobs on Scala 2.12 runtimes: add the com.databricks:dbutils-api_2.12 library and use DBUtilsHolder.
+// dbutils-api is deprecated and has no Scala 2.13 build; on Scala 2.13 runtimes use Databricks Utilities for Scala.
 import com.databricks.dbutils_v1.DBUtilsHolder;
 
 String password = DBUtilsHolder.dbutils().secrets().get("clickhouse", "password");

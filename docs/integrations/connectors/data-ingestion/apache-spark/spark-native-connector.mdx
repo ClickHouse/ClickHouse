@@ -2080,9 +2080,10 @@ ClickHouse Java client handles compression itself.
 - **`spark.clickhouse.write.repartitionNum` works only on tables with partition or sharding keys.** On other tables a
   value greater than 0 fails the write. See [Write parallelism](#write-parallelism).
 - **Writes aren't transactional.** A failed write task isn't rolled back. When Spark runs it again, the rows the failed
-  attempt already inserted can be inserted a second time. Insert deduplication drops a re-sent block only if it's
-  identical to the first one, so some duplicates can remain; write to a `ReplacingMergeTree` table if you need
-  exactly-once results.
+  attempt already inserted can be inserted a second time. Insert deduplication doesn't fully prevent this: it
+  applies only to tables that keep a deduplication log (Replicated and Shared MergeTree tables do by default, plain
+  `MergeTree` tables don't), and it drops a re-sent block only if it's identical to the first one. To remove
+  duplicates, write to a `ReplacingMergeTree` table and query it with `FINAL`.
 - **Inserts have no connector-level timeout.** A stalled insert can hang unless you set `option.socket_timeout`. See
   [Timeout configuration](#timeout-configuration).
 - **Complex partition and sharding expressions** such as `toYYYYMM(event_date)` or `intHash64(user_id)` can't be
@@ -2151,7 +2152,7 @@ ClickHouse Java client handles compression itself.
 
 | Tuning | Configuration | Notes |
 |---|---|---|
-| **Use asynchronous inserts** | `spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert=1` | With [asynchronous inserts](/concepts/best-practices/selecting-an-insert-strategy#asynchronous-inserts), the server buffers the inserts from all write tasks and flushes them together, so it creates fewer parts. ClickHouse Cloud services usually enable them by default; check with `SELECT value FROM system.settings WHERE name = 'async_insert'`. Keep `wait_for_async_insert=1` (the default) so failed inserts still fail the task. |
+| **Use asynchronous inserts** | `spark.sql.catalog.clickhouse.option.clickhouse_setting_async_insert=1` | With [asynchronous inserts](/concepts/best-practices/selecting-an-insert-strategy#asynchronous-inserts), the server buffers the inserts from all write tasks and flushes them together, so it creates fewer parts. ClickHouse 26.2 and later enable them by default, and so do ClickHouse Cloud services; check with `SELECT value FROM system.settings WHERE name = 'async_insert'`. Keep `wait_for_async_insert=1` (the default) so failed inserts still fail the task. |
 | **Match write concurrency to the server** | Executors × cores, or the number of DataFrame partitions | Without asynchronous inserts, every running write task inserts at the same time, and each insert creates a part that ClickHouse has to merge. Too many concurrent tasks is a common cause of `MEMORY_LIMIT_EXCEEDED` (code 241) errors; if you see them, run fewer write tasks at once before you lower the batch size. |
 | **Tune the batch size** | `spark.clickhouse.write.batchSize` | The default is 10,000. Larger batches mean fewer inserts and fewer parts, up to a point: ClickHouse holds each batch in memory while it inserts it. 50,000 to 100,000 is a good range to start from. |
 | **Arrow write format** | `spark.clickhouse.write.format=arrow` (default) | Arrow is faster than JSON for most data types. On Spark 4.x the Arrow writer handles `VariantType` columns via an internal JSON-string conversion, but stores every value written to a ClickHouse `Variant` column as a `String`; use `json` to write to `Variant` columns. |
