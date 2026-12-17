@@ -570,7 +570,7 @@ bool TopKAggregationHeapBase::fillSkipBitmapRanked(size_t begin, size_t end)
     {
         /// A repeated leading key can decide the entire batch. If it ties with the boundary,
         /// the remaining keys still decide row by row.
-        if (begin < end && collators[0] && batch_columns[0]->hasEqualValues())
+        if (end - begin > 1 && collators[0] && batch_columns[0]->hasEqualValues())
         {
             const auto & boundary = assert_cast<const ColumnTuple &>(boundaryColumn()).getColumn(0);
             const int cmp = compareColumns(*batch_columns[0], begin, boundary, boundaryRow(), 0);

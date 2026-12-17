@@ -1597,6 +1597,14 @@ public:
         return skip_bitmap;
     }
 
+    /// A single lookup and heap decision account for all rows with this key.
+    [[nodiscard]] bool skipRepeatedKey(const ColumnRawPtrs & key_columns, size_t begin, size_t end)
+    {
+        skip_bitmap = heap.startBatch(key_columns, begin, begin + 1);
+        batch_rows = end - begin;
+        return skip(begin);
+    }
+
     [[nodiscard]] ALWAYS_INLINE bool skip(size_t row) const
     {
         if constexpr (enabled)
@@ -1917,6 +1925,20 @@ NO_INLINE size_t countRowsByRunsOfEqualKeys(
     return row;
 }
 
+/// A retained key can repeat for an entire block. First check two rows across all keys so a
+/// varying suffix rules this out before we scan a constant leading column. Use byte equality
+/// for every grouping column because distinct strings may tie under `COLLATE`.
+bool hasSingleStringKey(const ColumnRawPtrs & key_columns)
+{
+    for (const auto * column : key_columns)
+    {
+        const auto * strings = typeid_cast<const ColumnString *>(column);
+        if (!strings || strings->getDataAt(0) != strings->getDataAt(1))
+            return false;
+    }
+    return std::ranges::all_of(key_columns, &IColumn::hasEqualValues);
+}
+
 }
 
 /// `count()` alone keeps the count in the hash table cell, so the batch creates no aggregate states.
@@ -1941,6 +1963,42 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
 
     TopKRowFilter<top_k, decltype(method.top_k_heap)> top_k_rows(method.top_k_heap);
 
+    const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
+        distinct_key_counter, method.data, state, *aggregates_pool};
+
+    auto count_key = [&](size_t first_row, UInt64 count)
+    {
+        auto emplace_result = state.emplaceKey(method.data, first_row, *aggregates_pool);
+        top_k_rows.admit(state, first_row, emplace_result, count);
+
+        if (emplace_result.isInserted())
+        {
+            getInlineCountState(emplace_result.getMapped()) = count;
+            if (distinct_key_feed.counter) [[unlikely]]
+                distinct_key_feed.addRow(first_row);
+        }
+        else
+            getInlineCountState(emplace_result.getMapped()) += count;
+
+        if (top_k_rows.needsTrim())
+        {
+            trimHeapAndPruneHashTable(method, nullptr, first_row);
+            state.resetCache();
+        }
+    };
+
+    if constexpr (top_k && std::same_as<typename Method::Key, std::string_view>)
+    {
+        if (!all_keys_are_const && !no_more_keys && method.top_k_heap.is_composite && params.top_k->hasCollators()
+            && row_begin == 0 && row_end > 1 && row_end == key_columns.front()->size() && hasSingleStringKey(key_columns))
+        {
+            if (!top_k_rows.skipRepeatedKey(key_columns, row_begin, row_end))
+                count_key(row_begin, row_end - row_begin);
+            top_k_rows.finish(row_end - row_begin);
+            return;
+        }
+    }
+
     if constexpr (Method::low_cardinality_optimization)
     {
         if (!all_keys_are_const && state.canCountPositions(row_begin, row_end))
@@ -1949,23 +2007,6 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
             {
                 if (!no_more_keys)
                 {
-                    auto count_position = [&](size_t first_row, UInt64 count)
-                    {
-                        auto emplace_result = state.emplaceKey(method.data, first_row, *aggregates_pool);
-                        top_k_rows.admit(state, first_row, emplace_result, count);
-
-                        if (emplace_result.isInserted())
-                            getInlineCountState(emplace_result.getMapped()) = count;
-                        else
-                            getInlineCountState(emplace_result.getMapped()) += count;
-
-                        if (top_k_rows.needsTrim())
-                        {
-                            trimHeapAndPruneHashTable(method, nullptr, first_row);
-                            state.resetCache();
-                        }
-                    };
-
                     /// A dictionary position has one key, so the heap decides all its rows at once: either by its
                     /// dictionary entry, or the bitmap marks them all or none. `skip` re-decides the position at its first row.
                     if (top_k_rows.startBatchByEntry(key_columns, row_begin, row_end))
@@ -1974,7 +2015,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
                             [&](size_t first_row, UInt64 count)
                             {
                                 if (!top_k_rows.skipEntry(state.getIndexAt(first_row), first_row))
-                                    count_position(first_row, count);
+                                    count_key(first_row, count);
                             });
                     }
                     else
@@ -1984,7 +2025,7 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
                             [&](size_t first_row, UInt64 count)
                             {
                                 if (!top_k_rows.skip(first_row))
-                                    count_position(first_row, count);
+                                    count_key(first_row, count);
                             },
                             skip_rows);
                     }
@@ -1999,9 +2040,6 @@ void NO_INLINE Aggregator::executeImplBatchSimpleCount(
             return;
         }
     }
-
-    const DistinctKeyCounterFeed<typename Method::Data, State> distinct_key_feed{
-        distinct_key_counter, method.data, state, *aggregates_pool};
 
     if (all_keys_are_const)
     {
