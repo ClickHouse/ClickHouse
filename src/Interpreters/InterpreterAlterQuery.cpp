@@ -5,6 +5,7 @@
 #include <Access/AccessControl.h>
 #include <Access/Common/AccessRightsElement.h>
 #include <Access/Common/SQLSecurityDefs.h>
+#include <Access/ContextAccess.h>
 #include <Access/EnabledRowPolicies.h>
 #include <Access/User.h>
 #include <Backups/BackupsWorker.h>
@@ -18,6 +19,7 @@
 #include <Databases/DatabaseReplicated.h>
 #include <Databases/IDatabase.h>
 #include <Interpreters/AddDefaultDatabaseVisitor.h>
+#include <Interpreters/Access/RowPolicyAlterColumns.h>
 #include <Interpreters/Context.h>
 #include <Interpreters/DatabaseCatalog.h>
 #include <Interpreters/ExpandedASTBudget.h>
@@ -53,7 +55,9 @@
 #include <Storages/ColumnsDescription.h>
 #include <Storages/ConstraintsDescription.h>
 #include <Storages/IStorage.h>
+#include <Storages/IStreamingStorage.h>
 #include <Storages/StorageProxy.h>
+#include <Storages/StreamingSQLSecurity.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/MergeTreeVirtualColumns.h>
@@ -619,6 +623,7 @@ BlockIO runCommandSegments(CommandSegments & segments, const StoragePtr & table,
 
             alter_commands->prepare(*metadata_snapshot, share_nested);
             table->checkAlterIsPossible(*alter_commands, context);
+            checkRowPoliciesBeforeAlter(table->getStorageID(), metadata_snapshot->getColumns(), *alter_commands, context);
             context->onQueryExecutionStarted();
             table->alter(*alter_commands, context, alter_lock, ddl_guard);
             /// The following segments must see the metadata this ALTER committed.
@@ -730,9 +735,7 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     for (auto & child : alter.command_list->children)
     {
         auto * command_ast = child->as<ASTAlterCommand>();
-        if (command_ast->sql_security)
-            InterpreterCreateQuery::processSQLSecurityOption(getContext(), command_ast->sql_security->as<ASTSQLSecurity &>());
-        else if (command_ast->type == ASTAlterCommand::MODIFY_QUERY)
+        if (!command_ast->sql_security && command_ast->type == ASTAlterCommand::MODIFY_QUERY)
             modify_query = command_ast->select->as<ASTSelectWithUnionQuery>();
     }
 
@@ -758,6 +761,27 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
         /// Resolve once here so every branch below validates against the real structure instead of
         /// the columns-only metadata a lazily loaded table reports.
         table = resolveStorageProxyLoading(DatabaseCatalog::instance().tryGetTable(table_id, getContext()));
+    }
+
+    /// A streaming table refuses the clause before `processSQLSecurityOption` checks the grants of `NONE` and stores
+    /// an ephemeral definer. Without the table on this host, the hosts of `ON CLUSTER` refuse it. Not for a user who
+    /// can't alter the table, so that the error does not tell its engine.
+    const bool check_streaming_definer = table && StreamingSQLSecurity::parsesBackgroundDataAsDefiner(*table)
+        && (skip_access_check || getContext()->getAccess()->isGranted(getRequiredAccess(table)));
+
+    for (auto & child : alter.command_list->children)
+    {
+        auto * command_ast = child->as<ASTAlterCommand>();
+        if (!command_ast->sql_security)
+            continue;
+        auto & sql_security = command_ast->sql_security->as<ASTSQLSecurity &>();
+        if (check_streaming_definer)
+        {
+            StreamingSQLSecurity::throwIfEmptySecurityType(sql_security, table->getName());
+            if (auto streaming_table = castStorage<IStreamingStorage>(table, DeferredTable::Load))
+                streaming_table->checkDefinerNotFromNamedCollection(sql_security);
+        }
+        InterpreterCreateQuery::processSQLSecurityOption(getContext(), sql_security);
     }
 
     if (!alter.cluster.empty() && !maybeRemoveOnCluster(query_ptr, getContext()))
@@ -857,10 +881,17 @@ BlockIO InterpreterAlterQuery::executeToTable(const ASTAlterQuery & alter)
     if (database->shouldReplicateQuery(getContext(), query_ptr))
     {
         checkAddedConstraintPermissions(alter, table_id.database_name, getContext());
+        /// The other replicas evaluate a partition value without the user, see `rejectPartitionValuesInReplicatedDatabase`.
+        rejectPartitionValuesInReplicatedDatabase(*query_ptr, table_id);
         auto guard = DatabaseCatalog::instance().getDDLGuard(table_id.database_name, table_id.table_name, database.get());
         guard->releaseTableLock();
+        /// The access check above covers the statement, but not what its execution resolves and evaluates after the entries
+        /// queued before it, e.g. the targets of an `Alias` or a partition value with a scalar subquery. So the replica the
+        /// query is submitted to executes its own copy as the user, and the other replicas execute only the entries that
+        /// succeeded there (see `QueryFlags::run_as_submitting_user`). An internal `ALTER` that skips the access check has
+        /// been authorized by its caller.
         return database->tryEnqueueReplicatedDDL(
-            query_ptr, getContext(), {.run_as_submitting_user = run_as_submitting_user}, std::move(guard));
+            query_ptr, getContext(), {.run_as_submitting_user = run_as_submitting_user || !skip_access_check}, std::move(guard));
     }
 
 #if CLICKHOUSE_CLOUD

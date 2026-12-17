@@ -1231,7 +1231,7 @@ namespace
                 case FieldTypeId::TYPE_ENUM:
                 {
                     this->write_function = [this](NumberType value) { writeInt(enumDataTypeValueToProtobufEnumValue(value)); };
-                    this->read_function = [this]() -> NumberType { return protobufEnumValueToEnumDataTypeValue(static_cast<NumberType>(readInt())); };
+                    this->read_function = [this]() -> NumberType { return protobufEnumValueToEnumDataTypeValue(static_cast<int>(readInt())); };
                     this->default_function = [this]() -> NumberType { return protobufEnumValueToEnumDataTypeValue(this->field_descriptor.default_value_enum()->number()); };
                     break;
                 }
@@ -2784,8 +2784,6 @@ namespace
             if (row_num >= old_size)
                 current_element_index = 0;
 
-            insertDefaults(row_num);
-
             if (current_element_index >= tuple_size)
             {
                 throw Exception(
@@ -2797,7 +2795,17 @@ namespace
                     tuple_data_type->getName());
             }
 
-            element_serializers[current_element_index]->readRow(row_num);
+            insertDefaults(row_num);
+
+            try
+            {
+                element_serializers[current_element_index]->readRow(row_num);
+            }
+            catch (...)
+            {
+                popRowsAddedSince(old_size);
+                throw;
+            }
             ++current_element_index;
         }
 
@@ -2805,9 +2813,19 @@ namespace
         {
             auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
             size_t old_size = column_tuple.size();
+            if (row_num >= old_size)
+                current_element_index = 0;
 
             if (row_num > old_size)
                 return;
+
+            /// A tuple without elements has no element serializers to add its rows.
+            if (tuple_size == 0)
+            {
+                if (row_num == old_size)
+                    insertDefaultBorrowed(column_tuple);
+                return;
+            }
 
             try
             {
@@ -2816,12 +2834,7 @@ namespace
             }
             catch (...)
             {
-                for (size_t i : collections::range(tuple_size))
-                {
-                    auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
-                    if (element_column.size() > old_size)
-                        popBackBorrowed(element_column, element_column.size() - old_size);
-                }
+                popRowsAddedSince(old_size);
                 throw;
             }
         }
@@ -2842,6 +2855,17 @@ namespace
         }
 
     private:
+        void popRowsAddedSince(size_t old_size)
+        {
+            auto & column_tuple = assert_cast<ColumnTuple &>(borrowColumnRef(column));
+            for (size_t i : collections::range(tuple_size))
+            {
+                auto & element_column = borrowColumnRef(column_tuple.getColumnPtr(i));
+                if (element_column.size() > old_size)
+                    popBackBorrowed(element_column, element_column.size() - old_size);
+            }
+        }
+
         const String column_name;
         const boost::intrusive_ptr<const DataTypeTuple> tuple_data_type;
         const size_t tuple_size;

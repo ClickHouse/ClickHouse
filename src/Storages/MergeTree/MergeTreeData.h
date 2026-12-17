@@ -621,8 +621,14 @@ public:
         const std::function<void(size_t)> & consume_part);
 
     /// Adds the getColumnAndSubcolumnSizes of every part to `result`; the parts that read files are sized on up to `max_threads` threads.
+    /// The names are resolved in every part as names of `table_columns`, see `IMergeTreeDataPart::tryGetColumnForTable`.
     static void addColumnSizesOfParts(
-        const DataPartsVector & parts, const Names & column_names, bool with_columns, size_t max_threads, ColumnSizeByName & result);
+        const DataPartsVector & parts,
+        const Names & column_names,
+        const ColumnsDescription & table_columns,
+        bool with_columns,
+        size_t max_threads,
+        ColumnSizeByName & result);
 
     bool supportsFinal() const override;
 
@@ -1269,12 +1275,6 @@ public:
     /// one in place of the other (`TTLDescription::columns_named_like_expressions`). With `old_metadata`, only a pair that
     /// it does not have already is refused.
     static void checkTTLExpressionNamesForCollision(const StorageInMemoryMetadata & new_metadata, const StorageInMemoryMetadata * old_metadata);
-
-    /// The expressions stored in the metadata (keys, TTL, skip indices, projections) are built with the global context,
-    /// which has full access, and are executed in the background. Builds them again with a copy of the query context,
-    /// which checks the user's access to their functions and rejects functions that are not executed in the background.
-    /// Defaults reset by column TTLs are skipped if not `analyze_ttl_defaults`, like typed defaults on `RESTORE`.
-    static void checkStoredExpressions(const StorageInMemoryMetadata & metadata, const ContextPtr & local_context, bool analyze_ttl_defaults);
 
     /// Throws if a lossy codec applies to the dictionary stream of a `LowCardinality` column.
     /// Only for a definition written now: an existing table with such a column must still load and replicate.
