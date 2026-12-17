@@ -520,8 +520,13 @@ public:
         size_t size = 0;
         readVarUInt(size, buf);
 
-        if (unlikely(size > max_elements))
-            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size, it should not exceed {}", max_elements);
+        /// A state written by the `Field`-backed function of a version before `UUID2` can have more values than
+        /// `max_elements`: with a large limit, its sort strategy keeps up to `2 * max_elements - 1` of them.
+        const size_t max_size = max_elements > group_array_sorted_sort_strategy_max_elements_threshold
+            ? GroupArraySortedData<Field, GroupArraySortedStrategy::sort>::maxStateSize(max_elements)
+            : max_elements;
+        if (unlikely(size > max_size))
+            throw Exception(ErrorCodes::TOO_LARGE_ARRAY_SIZE, "Too large array size {}, it should not exceed {}", size, max_size);
 
         auto & values = getValues(place);
         for (size_t i = 0; i < size; ++i)
