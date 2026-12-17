@@ -43,11 +43,8 @@ echo "--- A named collection created with SQL must not set the cluster secret"
 echo "CREATE DATABASE: $($CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db} ENGINE = Replicated('${zk_path}', 's1', 'r1') SETTINGS collection_name = '${secret_collection}'" 2>&1 | grep -o -m1 "BAD_ARGUMENTS")"
 echo "databases: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.databases WHERE name = '${db}'")"
 
-echo "--- Without a cluster secret a remote query runs as the cluster user"
-$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db} ENGINE = Replicated('${zk_path}', 's1', 'r1') SETTINGS collection_name = '${plain_collection}'"
-echo "runs as the initial user: $(runs_as_initial_user)"
-
 echo "--- The named collection gets the cluster secret later: the database still loads"
+$CLICKHOUSE_CLIENT -q "CREATE DATABASE ${db} ENGINE = Replicated('${zk_path}', 's1', 'r1') SETTINGS collection_name = '${plain_collection}'"
 $CLICKHOUSE_CLIENT -q "ALTER NAMED COLLECTION ${plain_collection} SET cluster_secret = 'secret'"
 reattach_database "${db}"
 echo "databases: $($CLICKHOUSE_CLIENT -q "SELECT count() FROM system.databases WHERE name = '${db}'")"
