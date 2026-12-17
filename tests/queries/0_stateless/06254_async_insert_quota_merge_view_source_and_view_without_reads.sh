@@ -10,10 +10,10 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/../shell_config.sh
 
 # Quotas and users are server-global entities, so scope the names to this test's database.
-U="user_06213_${CLICKHOUSE_DATABASE}"
-Q="quota_06213_${CLICKHOUSE_DATABASE}"
-RU="remote_user_06213_${CLICKHOUSE_DATABASE}"
-RQ="remote_quota_06213_${CLICKHOUSE_DATABASE}"
+U="user_06254_${CLICKHOUSE_DATABASE}"
+Q="quota_06254_${CLICKHOUSE_DATABASE}"
+RU="remote_user_06254_${CLICKHOUSE_DATABASE}"
+RQ="remote_quota_06254_${CLICKHOUSE_DATABASE}"
 
 cleanup()
 {
@@ -57,8 +57,7 @@ ${CLICKHOUSE_CLIENT} -q "CREATE TABLE reading_dst (x UInt64) ENGINE = MergeTree 
 ${CLICKHOUSE_CLIENT} -q "CREATE MATERIALIZED VIEW reading_mv TO reading_dst AS SELECT x + (SELECT sum(number) FROM numbers(100)) AS x FROM reading_src"
 ${CLICKHOUSE_CLIENT} -q "CREATE USER ${U}"
 ${CLICKHOUSE_CLIENT} -q "GRANT CREATE TEMPORARY TABLE ON *.* TO ${U}"
-${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.simple_src TO ${U}"
-${CLICKHOUSE_CLIENT} -q "GRANT INSERT ON ${CLICKHOUSE_DATABASE}.reading_src TO ${U}"
+${CLICKHOUSE_CLIENT} -q "GRANT SELECT, INSERT ON ${CLICKHOUSE_DATABASE}.* TO ${U}"
 ${CLICKHOUSE_CLIENT} -q "CREATE QUOTA ${Q} KEYED BY user_name FOR INTERVAL 100 YEAR MAX read_rows = 10 TO ${U}"
 
 # Exhausts the read quota of the user.
