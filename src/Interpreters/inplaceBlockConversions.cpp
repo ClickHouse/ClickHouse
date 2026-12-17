@@ -993,17 +993,19 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
             if (rest == DataTypeObject::SPECIAL_SUBCOLUMN_NAME_FOR_DISTINCT_PATHS_CALCULATION)
                 break;
 
+            /// A typed path takes the place of a sub-object or a combined subcolumn whose prefixed name coincides with it.
+            auto path = table_object->getSubcolumnPath(rest);
             auto sub_object = DataTypeObject::tryGetPrefixedSubcolumn(rest, DataTypeObject::SUB_OBJECT_SUBCOLUMN_PREFIX);
             auto combined = DataTypeObject::tryGetPrefixedSubcolumn(rest, DataTypeObject::COMBINED_SUBCOLUMN_PREFIX);
-            if (sub_object || combined)
+            const bool prefixed = sub_object || combined;
+            if (prefixed && !path.is_typed)
             {
-                if (table_object->getPathRegexpsToSkip().empty()
+                if (!part_object->getSubcolumnPath(rest).is_typed && table_object->getPathRegexpsToSkip().empty()
                     && haveSameTypedPathsUnder(*part_object, *table_object, sub_object ? *sub_object : *combined, combined.has_value()))
                     accepted = current;
                 break;
             }
 
-            auto path = table_object->getSubcolumnPath(rest);
             if (canBeSkippedByRegexp(*table_object, path.path))
                 break;
 
@@ -1033,8 +1035,8 @@ ConvertibleSubcolumnPrefix getConvertibleSubcolumnPrefix(
 
             /// A type hint on a dynamic path of the part: the path is read as `Dynamic` and cast to the hinted type, unless the part
             /// keeps a part of the value elsewhere (in a typed path around it) or the hinted type takes an object, which the path
-            /// does not hold.
-            if (hasTypedPathOverlapping(*part_object, path.path) || canHoldJSONObject(type_in_table_of_path))
+            /// does not hold. The part reads a prefixed name as a sub-object or a combined subcolumn.
+            if (prefixed || hasTypedPathOverlapping(*part_object, path.path) || canHoldJSONObject(type_in_table_of_path))
                 break;
             consume(path.path.size(), path.path, part_object->getDynamicType(), type_in_table_of_path, path.rest);
             break;

@@ -8,3 +8,15 @@ memory	1			0	\N	5	7	[7]
 memory	2	5	5	5	bb	\N	77	[77,78]
 memory key	1	
 memory key	2	5
+json parts	t_json_compact	JSON
+json parts	t_json_wide	JSON
+json memory	1	2	3
+json memory	2	4	5
+json memory	1	3
+json memory	2	5
+json wide	1	2	3
+json wide	2	4	5
+json compact	1	2	3
+json compact	2	4	5
+json wide prewhere	2	5
+json compact prewhere	2	5

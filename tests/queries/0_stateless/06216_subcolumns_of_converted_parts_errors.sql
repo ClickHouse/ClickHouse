@@ -1,6 +1,7 @@
 -- A subcolumn of a part whose type cannot be converted to the table's fails as the whole column does (it was read from the
 -- streams of another type), an `ALTER` that changes the values of a key subcolumn is rejected, and a `Memory` table reads a
--- subcolumn of a block of the old type as the whole column converted.
+-- subcolumn of a block of the old type as the whole column converted. A typed `JSON` path named as a combined subcolumn or a
+-- sub-object of another path is read as that typed path.
 
 SET enable_analyzer = 1, optimize_functions_to_subcolumns = 1, mutations_sync = 0, alter_sync = 0, enable_lightweight_update = 1;
 SET allow_experimental_nullable_tuple_type = 1;
@@ -12,6 +13,9 @@ DROP TABLE IF EXISTS t_sorting_key;
 DROP TABLE IF EXISTS t_partition_key;
 DROP TABLE IF EXISTS t_not_key;
 DROP TABLE IF EXISTS t_memory;
+DROP TABLE IF EXISTS t_json_memory;
+DROP TABLE IF EXISTS t_json_wide;
+DROP TABLE IF EXISTS t_json_compact;
 
 CREATE TABLE t_wide (id UInt8, k UInt8 DEFAULT 0, v Variant(UInt64)) ENGINE = MergeTree ORDER BY id
 SETTINGS min_bytes_for_wide_part = 0, enable_block_number_column = 1, enable_block_offset_column = 1;
@@ -73,6 +77,27 @@ ALTER TABLE t_memory MODIFY COLUMN m Map(String, String), MODIFY COLUMN m16 Map(
 SELECT 'memory', id, m.key_k, m['k'], m16.key_k, v.String, v.UInt64, t.y, a.size0 FROM t_memory ORDER BY id;
 SELECT 'memory key', id, m.key_k FROM t_memory ORDER BY id;
 
+CREATE TABLE t_json_memory (id UInt8, j JSON) ENGINE = Memory;
+CREATE TABLE t_json_wide (id UInt8, j JSON) ENGINE = MergeTree ORDER BY id SETTINGS min_bytes_for_wide_part = 0;
+CREATE TABLE t_json_compact (id UInt8, j JSON) ENGINE = MergeTree ORDER BY id
+SETTINGS min_bytes_for_wide_part = '100G', min_rows_for_wide_part = 1000000000;
+SYSTEM STOP MERGES t_json_wide;
+SYSTEM STOP MERGES t_json_compact;
+INSERT INTO t_json_memory VALUES (1, '{"a": 1, "@`a`": 2, "^`a`": 3}'), (2, '{"a": {"b": 1}, "@`a`": 4, "^`a`": 5}');
+INSERT INTO t_json_wide VALUES (1, '{"a": 1, "@`a`": 2, "^`a`": 3}'), (2, '{"a": {"b": 1}, "@`a`": 4, "^`a`": 5}');
+INSERT INTO t_json_compact VALUES (1, '{"a": 1, "@`a`": 2, "^`a`": 3}'), (2, '{"a": {"b": 1}, "@`a`": 4, "^`a`": 5}');
+ALTER TABLE t_json_memory MODIFY COLUMN j JSON(`@\`a\`` UInt64, `^\`a\`` UInt64);
+ALTER TABLE t_json_wide MODIFY COLUMN j JSON(`@\`a\`` UInt64, `^\`a\`` UInt64);
+ALTER TABLE t_json_compact MODIFY COLUMN j JSON(`@\`a\`` UInt64, `^\`a\`` UInt64);
+SELECT 'json parts', table, type FROM system.parts_columns
+WHERE database = currentDatabase() AND table IN ('t_json_wide', 't_json_compact') AND active AND column = 'j' ORDER BY table;
+SELECT 'json memory', id, j.`@\`a\``, j.`^\`a\`` FROM t_json_memory ORDER BY id;
+SELECT 'json memory', id, j.`^\`a\`` FROM t_json_memory ORDER BY id;
+SELECT 'json wide', id, j.`@\`a\``, j.`^\`a\`` FROM t_json_wide ORDER BY id;
+SELECT 'json compact', id, j.`@\`a\``, j.`^\`a\`` FROM t_json_compact ORDER BY id;
+SELECT 'json wide prewhere', id, j.`^\`a\`` FROM t_json_wide PREWHERE j.`@\`a\`` = 4;
+SELECT 'json compact prewhere', id, j.`^\`a\`` FROM t_json_compact PREWHERE j.`@\`a\`` = 4;
+
 DROP TABLE t_wide;
 DROP TABLE t_compact;
 DROP TABLE t_omitted;
@@ -80,3 +105,6 @@ DROP TABLE t_sorting_key;
 DROP TABLE t_partition_key;
 DROP TABLE t_not_key;
 DROP TABLE t_memory;
+DROP TABLE t_json_memory;
+DROP TABLE t_json_wide;
+DROP TABLE t_json_compact;
