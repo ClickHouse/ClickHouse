@@ -12,6 +12,7 @@ namespace DB
 {
 
 class MergeTreeData;
+class IDataPartStorage;
 class IMergeTreeDataPart;
 struct StorageInMemoryMetadata;
 
@@ -35,6 +36,9 @@ public:
         const std::shared_ptr<const IMergeTreeDataPart> & part,
         const StorageMetadataPtr & metadata_snapshot,
         const Names & uk_names);
+
+    /// Copy `unique_key_index.sst` into a part whose rows are the source's, in the same order.
+    static void copyDenseIndex(const IDataPartStorage & source, IDataPartStorage & destination, bool fsync);
 
     /// ===== Per-storage load lifecycle (instance) =====
 
@@ -61,12 +65,6 @@ public:
 
     /// Per-part ATTACH hook: `ensureValidDenseIndex`.
     void onPartAttach(MutableDataPartPtr & part) const;
-
-    /// MERGE-path entry point: writes the finalized merged part's `unique_key_index.sst`
-    /// from `unique_key_columns`, the UK columns the merge retained from its own output
-    /// (row i == part offset i). No-op on an empty part, fails closed otherwise.
-    void writeDenseIndexOnMerge(
-        MutableDataPartPtr & part, const StorageMetadataPtr & metadata_snapshot, const Block & unique_key_columns) const;
 
 private:
     MergeTreeData & data;
