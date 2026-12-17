@@ -13,22 +13,21 @@
 #include <Interpreters/Context.h>
 
 #include <Poco/AutoPtr.h>
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
-#include <Poco/Net/HTTPServer.h>
+#include <Poco/JSON/Object.h>
+#include <Poco/JSON/Parser.h>
+#include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
-#include <Poco/SharedPtr.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
 #include <atomic>
 #include <iterator>
 #include <memory>
+#include <mutex>
 #include <string>
+#include <vector>
 
 using namespace DataLake;
 
@@ -78,6 +77,10 @@ enum class CatalogShape
     VanishedChildListingServerError,
     VanishedTableListing,
     VanishedTableListingUnauthorized,
+    /// As `VanishedChildListing` / `VanishedTableListing`, but the 404 carries the `google.rpc.Status`
+    /// error model of Google APIs (BigLake) rather than the Iceberg REST one.
+    VanishedChildListingGoogleError,
+    VanishedTableListingGoogleError,
     /// The two shapes below serve a non-empty FIRST page and then 404 the follow-up page, modelling
     /// a namespace dropped part-way through a paginated listing. A 404 names the namespace, so every
     /// page collected so far must be discarded: returning the pages already read would report a
@@ -105,6 +108,14 @@ enum class CatalogShape
     /// so the status has to decide too: reading this one as a race would report a broken catalog as
     /// an empty namespace.
     TableListingServerErrorWithNamespaceBody,
+    /// `/v1/config` advertises `snapshot-loading-mode` (case-insensitive): `REFS` in `defaults` (Databricks Unity Catalog
+    /// advertises `refs` there), `all` in `overrides`, or an unknown value, `bogus`, in `overrides`.
+    SnapshotLoadingModeRefsDefault,
+    SnapshotLoadingModeAllOverride,
+    SnapshotLoadingModeUnknownOverride,
+    /// `/branch/v1/config` answers like Nessie for a branch URL: the root URL of the server in `overrides.uri` and the
+    /// branch in `prefix`. Only the routes under that root are served.
+    UriOverride,
 };
 
 bool advertisesDoomedNamespace(CatalogShape shape)
@@ -112,6 +123,7 @@ bool advertisesDoomedNamespace(CatalogShape shape)
     return shape == CatalogShape::VanishedChildListing || shape == CatalogShape::VanishedChildListingUnauthorized
         || shape == CatalogShape::VanishedChildListingServerError || shape == CatalogShape::VanishedTableListing
         || shape == CatalogShape::VanishedTableListingUnauthorized
+        || shape == CatalogShape::VanishedChildListingGoogleError || shape == CatalogShape::VanishedTableListingGoogleError
         || shape == CatalogShape::VanishedChildListingSecondPage || shape == CatalogShape::VanishedTableListingSecondPage
         || shape == CatalogShape::ChildListingEndpointNotFound || shape == CatalogShape::TableListingEndpointNotFound
         || shape == CatalogShape::TableListingWrongErrorType || shape == CatalogShape::TableListingUnparseableBody
@@ -125,18 +137,27 @@ struct RequestCounters
     std::atomic<size_t> doomed_child_listing{0};
     std::atomic<size_t> doomed_table_listing{0};
     std::atomic<size_t> root_listing{0};
+    /// Load-table requests for `namespace.snapshots_table`, by their `snapshots` query parameter.
+    std::atomic<size_t> load_table_refs{0};
+    std::atomic<size_t> load_table_without_snapshots_param{0};
+    /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
+    std::mutex commit_bodies_mutex;
+    std::vector<std::string> commit_bodies;
+    /// `<method> <path>` of the requests a `UriOverride` catalog received after the config request.
+    std::mutex uri_override_mutex;
+    std::vector<std::string> uri_override_requests;
 };
 
-void writeJSON(Poco::Net::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
+void writeJSON(DB::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
 {
     response.setStatus(status);
     response.setContentType("application/json");
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 void writeError(
-    Poco::Net::HTTPServerResponse & response,
+    DB::HTTPServerResponse & response,
     Poco::Net::HTTPResponse::HTTPStatus status,
     const std::string & body,
     const std::string & content_type = "application/json")
@@ -144,7 +165,7 @@ void writeError(
     response.setStatus(status);
     response.setContentType(content_type);
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 std::string getRawPath(const std::string & uri)
@@ -157,6 +178,8 @@ std::string getRawPath(const std::string & uri)
 
 constexpr auto NO_SUCH_NAMESPACE_BODY
     = R"({"error":{"message":"Namespace doomed not found.","type":"NoSuchNamespaceException","code":404}})";
+constexpr auto GOOGLE_NOT_FOUND_BODY
+    = R"({"error":{"code":404,"message":"Requested entity was not found.","status":"NOT_FOUND"}})";
 constexpr auto ENDPOINT_NOT_FOUND_BODY = R"({"error_code":"ENDPOINT_NOT_FOUND"})";
 constexpr auto WRONG_TYPE_BODY
     = R"({"error":{"message":"NoSuchNamespaceException","type":"EndpointNotFound","code":404}})";
@@ -164,7 +187,7 @@ constexpr auto PROXY_HTML_BODY = "<html><head><title>404 Not Found</title></head
 constexpr auto NOT_AUTHORIZED_BODY = R"({"error":{"message":"The access token has expired","type":"NotAuthorizedException","code":401}})";
 constexpr auto SERVER_ERROR_BODY = R"({"error":{"message":"Internal error","type":"ServerError","code":500}})";
 
-class RestCatalogRequestHandler final : public Poco::Net::HTTPRequestHandler
+class RestCatalogRequestHandler final : public DB::HTTPRequestHandler
 {
 public:
     RestCatalogRequestHandler(
@@ -176,16 +199,42 @@ public:
     {
     }
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         Poco::URI uri(request.getURI());
         const auto path = getRawPath(request.getURI());
         const auto params = uri.getQueryParameters();
 
+        if (shape == CatalogShape::UriOverride)
+        {
+            const std::string request_body = DB::readRequestBody(request);
+            if (path == "/branch/v1/config")
+            {
+                writeJSON(
+                    response,
+                    fmt::format(
+                        R"({{"defaults":{{"prefix":"branch_prefix"}},"overrides":{{"uri":"http://{}/"}}}})",
+                        request.serverAddress().toString()));
+                return;
+            }
+            if (counters)
+            {
+                std::lock_guard lock(counters->uri_override_mutex);
+                counters->uri_override_requests.push_back(request.getMethod() + " " + path);
+            }
+            if (path == "/v1/branch_prefix/namespaces/existing" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
+                writeJSON(response, R"({"namespace":["existing"],"properties":{}})");
+            else if (path == "/v1/branch_prefix/namespaces/namespace/tables/commit_table" && request_body.contains("remove-snapshots"))
+                writeJSON(response, R"({"metadata":{"table-uuid":"33333333-4444-5555-6666-777777777777","location":"s3://bucket/commit_table"}})");
+            else
+                writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, R"({"error":{"message":"Not found","type":"NotFoundException","code":404}})");
+            return;
+        }
+
         /// Entra ID style token endpoint for the OneLake refresh-token flow.
         if (path == "/token")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (request_body.contains("refresh_token=expired-refresh"))
             {
@@ -205,13 +254,20 @@ public:
 
         if (path == "/v1/config")
         {
-            writeJSON(response, R"({"defaults":{},"overrides":{}})");
+            if (shape == CatalogShape::SnapshotLoadingModeRefsDefault)
+                writeJSON(response, R"({"defaults":{"snapshot-loading-mode":"REFS"},"overrides":{}})");
+            else if (shape == CatalogShape::SnapshotLoadingModeAllOverride)
+                writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"all"}})");
+            else if (shape == CatalogShape::SnapshotLoadingModeUnknownOverride)
+                writeJSON(response, R"({"defaults":{},"overrides":{"snapshot-loading-mode":"bogus"}})");
+            else
+                writeJSON(response, R"({"defaults":{},"overrides":{}})");
             return;
         }
 
         if (path == "/v1/oauth/tokens")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (shape == CatalogShape::OAuthTokenRejected)
             {
@@ -266,6 +322,8 @@ public:
                     ++counters->doomed_child_listing;
                 if (shape == CatalogShape::VanishedChildListing)
                     writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, NO_SUCH_NAMESPACE_BODY);
+                else if (shape == CatalogShape::VanishedChildListingGoogleError)
+                    writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, GOOGLE_NOT_FOUND_BODY);
                 else if (shape == CatalogShape::ChildListingEndpointNotFound)
                     writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, ENDPOINT_NOT_FOUND_BODY);
                 else if (shape == CatalogShape::VanishedChildListingUnauthorized)
@@ -285,7 +343,7 @@ public:
             }
 
             if (shape == CatalogShape::NestedTableThenEmptySibling && parent == "parent")
-                writeJSON(response, R"({"namespaces":[["leaf_with_table"]]})");
+                writeJSON(response, R"({"namespaces":[["parent","leaf_with_table"]]})");
             else if (shape == CatalogShape::ParentIgnoringEcho)
                 /// Ignores `parent` and echoes the top-level namespace back for any parent.
                 writeJSON(response, R"({"namespaces":[["gold"]]})");
@@ -318,6 +376,8 @@ public:
                 ++counters->doomed_table_listing;
             if (shape == CatalogShape::VanishedTableListing)
                 writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, NO_SUCH_NAMESPACE_BODY);
+            else if (shape == CatalogShape::VanishedTableListingGoogleError)
+                writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, GOOGLE_NOT_FOUND_BODY);
             else if (shape == CatalogShape::TableListingEndpointNotFound)
                 writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, ENDPOINT_NOT_FOUND_BODY);
             else if (shape == CatalogShape::TableListingWrongErrorType)
@@ -385,6 +445,36 @@ public:
                 response,
                 R"({"metadata-location":"s3://bucket/table_a/metadata/v1.metadata.json",)"
                 R"("metadata":{"table-uuid":"11111111-2222-3333-4444-555555555555","location":"s3://bucket/table_a"}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/snapshots_table")
+        {
+            if (counters)
+            {
+                const auto snapshots_param
+                    = std::find_if(params.begin(), params.end(), [](const auto & param) { return param.first == "snapshots"; });
+                if (snapshots_param == params.end())
+                    ++counters->load_table_without_snapshots_param;
+                else if (snapshots_param->second == "refs")
+                    ++counters->load_table_refs;
+            }
+            writeJSON(
+                response,
+                R"({"metadata-location":"s3://bucket/snapshots_table/metadata/v1.metadata.json",)"
+                R"("metadata":{"table-uuid":"22222222-3333-4444-5555-666666666666","location":"s3://bucket/snapshots_table"}})");
+            return;
+        }
+
+        if (path == "/v1/namespaces/namespace/tables/commit_table" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST)
+        {
+            std::string request_body = DB::readRequestBody(request);
+            if (counters)
+            {
+                std::lock_guard lock(counters->commit_bodies_mutex);
+                counters->commit_bodies.push_back(std::move(request_body));
+            }
+            writeJSON(response, "{}");
             return;
         }
 
@@ -463,7 +553,7 @@ private:
     RequestCounters * counters;
 };
 
-class RestCatalogRequestHandlerFactory final : public Poco::Net::HTTPRequestHandlerFactory
+class RestCatalogRequestHandlerFactory final : public DB::HTTPRequestHandlerFactory
 {
 public:
     RestCatalogRequestHandlerFactory(
@@ -475,9 +565,9 @@ public:
     {
     }
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new RestCatalogRequestHandler(shape, token_expires_in_seconds, token_requests, counters);
+        return std::make_unique<RestCatalogRequestHandler>(shape, token_expires_in_seconds, token_requests, counters);
     }
 
 private:
@@ -493,11 +583,11 @@ public:
     explicit RestCatalogTestServer(
         CatalogShape shape, int token_expires_in_seconds = DEFAULT_TOKEN_EXPIRES_IN_SECONDS, RequestCounters * counters = nullptr)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(Poco::Net::SocketAddress("127.0.0.1", 0)))
-        , handler_factory(new RestCatalogRequestHandlerFactory(shape, token_expires_in_seconds, token_requests, counters))
+        , handler_factory(std::make_shared<RestCatalogRequestHandlerFactory>(shape, token_expires_in_seconds, token_requests, counters))
         , server_params(new Poco::Net::HTTPServerParams())
     {
         server_params->setKeepAlive(false);
-        server = std::make_unique<Poco::Net::HTTPServer>(handler_factory, *server_socket, server_params);
+        server = std::make_unique<DB::TestHTTPServer>(handler_factory, *server_socket, server_params);
         server->start();
     }
 
@@ -519,9 +609,9 @@ public:
 private:
     std::atomic<size_t> token_requests{0};
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<RestCatalogRequestHandlerFactory> handler_factory;
+    std::shared_ptr<RestCatalogRequestHandlerFactory> handler_factory;
     Poco::AutoPtr<Poco::Net::HTTPServerParams> server_params;
-    std::unique_ptr<Poco::Net::HTTPServer> server;
+    std::unique_ptr<DB::TestHTTPServer> server;
 };
 
 void expectThrowsCode(std::function<void()> fn, int expected_code)
@@ -537,7 +627,10 @@ void expectThrowsCode(std::function<void()> fn, int expected_code)
     }
 }
 
-std::unique_ptr<RestCatalog> makeRestCatalog(const RestCatalogTestServer & server, const DB::ContextMutablePtr & context)
+std::shared_ptr<RestCatalog> makeRestCatalog(
+    const RestCatalogTestServer & server,
+    const DB::ContextMutablePtr & context,
+    DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode = DB::DatabaseDataLakeSnapshotLoadingMode::AUTO)
 {
     /// Collapse the retry backoff: the arms that exercise a retriable status would otherwise sleep
     /// through the default ladder, which is about 33 seconds. The attempt count is left alone so
@@ -545,7 +638,7 @@ std::unique_ptr<RestCatalog> makeRestCatalog(const RestCatalogTestServer & serve
     context->setSetting("http_retry_initial_backoff_ms", 1u);
     context->setSetting("http_retry_max_backoff_ms", 2u);
 
-    return std::make_unique<RestCatalog>(
+    return std::make_shared<RestCatalog>(
         "warehouse",
         server.getUrl(),
         /* catalog_credential */"",
@@ -554,7 +647,23 @@ std::unique_ptr<RestCatalog> makeRestCatalog(const RestCatalogTestServer & serve
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        snapshot_loading_mode);
+}
+
+/// Whether the one load-table request of a catalog with `snapshot_loading_mode` on a server of `shape` asked for `snapshots=refs`.
+bool loadTableRequestsReferencedSnapshots(CatalogShape shape, DB::DatabaseDataLakeSnapshotLoadingMode snapshot_loading_mode)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(shape, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context, snapshot_loading_mode);
+
+    auto metadata = TableMetadata().withLocation();
+    EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", metadata));
+    EXPECT_EQ(counters.load_table_refs.load() + counters.load_table_without_snapshots_param.load(), 1u);
+    return counters.load_table_refs.load() == 1;
 }
 
 DB::Names sortedTableNames(const CatalogTables & tables)
@@ -582,7 +691,8 @@ bool restCatalogEmpty(CatalogShape shape, bool flat_namespaces = false)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         flat_namespaces,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     return catalog.empty();
 }
@@ -602,7 +712,8 @@ DataLake::ICatalog::Namespaces restCatalogNamespaces(CatalogShape shape, bool fl
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         flat_namespaces,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     return catalog.getNamespaces();
 }
@@ -622,7 +733,8 @@ bool deltaSharingCatalogEmpty(CatalogShape shape)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     return catalog.empty();
 }
@@ -670,7 +782,8 @@ TEST(RestCatalog, RejectedClientCredentialsReportTheOAuthError)
             /* oauth_server_uri */"",
             /* oauth_server_use_request_body */true,
             /* flat_namespaces */false,
-            context);
+            context,
+            DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
         FAIL() << "expected the rejected client credentials to fail the catalog construction";
     }
     catch (const DB::Exception & e)
@@ -727,7 +840,8 @@ TEST(RestCatalog, OneLakeFlatNamespacesSettingSkipsSubNamespaceListing)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */true,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     EXPECT_FALSE(catalog.empty());
     EXPECT_EQ(catalog.getNamespaces(), ICatalog::Namespaces{"namespace"});
@@ -748,7 +862,8 @@ TEST(RestCatalog, TryGetTableMetadataDistinguishesMissingTableFromOtherErrors)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     auto existing = TableMetadata().withLocation();
     EXPECT_TRUE(catalog.tryGetTableMetadata("namespace", "table_a", existing));
@@ -785,7 +900,8 @@ TEST(RestCatalog, TryGetTableMetadataAuthErrorPropagates)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     TableMetadata metadata;
     try
@@ -800,6 +916,153 @@ TEST(RestCatalog, TryGetTableMetadataAuthErrorPropagates)
     }
 
     EXPECT_THROW(catalog.existsTable("namespace", "expired_token_table"), DB::HTTPException);
+}
+
+TEST(RestCatalog, LoadTableSendsNoSnapshotsParameterByDefault)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    auto metadata = TableMetadata().withLocation();
+    EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", metadata));
+    EXPECT_EQ(metadata.getLocation(), "s3://bucket/snapshots_table");
+    EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 1u);
+    EXPECT_EQ(counters.load_table_refs.load(), 0u);
+}
+
+TEST(RestCatalog, LoadTableRequestsReferencedSnapshotsWhenConfigured)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context, DB::DatabaseDataLakeSnapshotLoadingMode::REFS);
+
+    auto metadata = TableMetadata().withLocation().withDataLakeSpecificProperties();
+    EXPECT_TRUE(catalog->tryGetTableMetadata("namespace", "snapshots_table", metadata));
+    EXPECT_EQ(metadata.getLocation(), "s3://bucket/snapshots_table");
+    const auto properties = metadata.getDataLakeSpecificProperties();
+    ASSERT_TRUE(properties.has_value());
+    EXPECT_EQ(properties->iceberg_metadata_file_location, "s3://bucket/snapshots_table/metadata/v1.metadata.json");
+    EXPECT_EQ(counters.load_table_refs.load(), 1u);
+
+    /// The vended-credentials refresh loads the table too. The response has no `config`, so it yields no credentials.
+    auto refresh_credentials = catalog->getCredentialsConfigurationCallback(DB::StorageID("db", "namespace.snapshots_table"), metadata);
+    ASSERT_TRUE(refresh_credentials.has_value());
+    EXPECT_EQ((*refresh_credentials)(), nullptr);
+    EXPECT_EQ(counters.load_table_refs.load(), 2u);
+    EXPECT_EQ(counters.load_table_without_snapshots_param.load(), 0u);
+}
+
+TEST(RestCatalog, LoadTableFollowsSnapshotLoadingModeOfCatalogConfig)
+{
+    /// The catalog's `overrides` win over the setting, which wins over the catalog's `defaults`.
+    EXPECT_TRUE(loadTableRequestsReferencedSnapshots(
+        CatalogShape::SnapshotLoadingModeRefsDefault, DB::DatabaseDataLakeSnapshotLoadingMode::AUTO));
+    EXPECT_FALSE(loadTableRequestsReferencedSnapshots(
+        CatalogShape::SnapshotLoadingModeRefsDefault, DB::DatabaseDataLakeSnapshotLoadingMode::ALL));
+    EXPECT_FALSE(loadTableRequestsReferencedSnapshots(
+        CatalogShape::SnapshotLoadingModeAllOverride, DB::DatabaseDataLakeSnapshotLoadingMode::REFS));
+    /// An unknown value is treated as `all`.
+    EXPECT_FALSE(loadTableRequestsReferencedSnapshots(
+        CatalogShape::SnapshotLoadingModeUnknownOverride, DB::DatabaseDataLakeSnapshotLoadingMode::REFS));
+}
+
+TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::TopLevelTable, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+    auto catalog = makeRestCatalog(server, context);
+
+    /// Commits `snapshot` and returns the only requirement of the request the catalog received.
+    auto commit_requirement = [&](const std::string & snapshot) -> Poco::JSON::Object::Ptr
+    {
+        EXPECT_TRUE(catalog->updateMetadata(
+            "namespace", "commit_table", /* new_metadata_path */ "", /* base_catalog_metadata_location */ "",
+            Poco::JSON::Parser().parse(snapshot).extract<Poco::JSON::Object::Ptr>(), /* new_metadata */ nullptr));
+
+        std::string body;
+        {
+            std::lock_guard lock(counters.commit_bodies_mutex);
+            if (counters.commit_bodies.empty())
+            {
+                ADD_FAILURE() << "the commit did not reach the catalog";
+                return nullptr;
+            }
+            body = counters.commit_bodies.back();
+        }
+
+        auto requirements = Poco::JSON::Parser().parse(body).extract<Poco::JSON::Object::Ptr>()->getArray("requirements");
+        if (!requirements || requirements->size() != 1)
+        {
+            ADD_FAILURE() << "expected exactly one requirement: " << body;
+            return nullptr;
+        }
+        auto requirement = requirements->getObject(0);
+        EXPECT_EQ(requirement->getValue<std::string>("type"), "assert-ref-snapshot-id") << body;
+        EXPECT_EQ(requirement->getValue<std::string>("ref"), "main") << body;
+        return requirement;
+    };
+
+    /// A root snapshot, written with `parent-snapshot-id: -1` or without the field, asserts that `main` does not exist yet.
+    for (const auto * root_snapshot : {R"({"snapshot-id": 2, "parent-snapshot-id": -1})", R"({"snapshot-id": 3})"})
+    {
+        auto requirement = commit_requirement(root_snapshot);
+        ASSERT_TRUE(requirement) << root_snapshot;
+        EXPECT_TRUE(requirement->has("snapshot-id")) << root_snapshot;
+        EXPECT_TRUE(requirement->isNull("snapshot-id")) << root_snapshot;
+    }
+
+    auto requirement = commit_requirement(R"({"snapshot-id": 5, "parent-snapshot-id": 4})");
+    ASSERT_TRUE(requirement);
+    ASSERT_TRUE(requirement->has("snapshot-id"));
+    EXPECT_EQ(requirement->getValue<Int64>("snapshot-id"), 4);
+
+    std::lock_guard lock(counters.commit_bodies_mutex);
+    EXPECT_EQ(counters.commit_bodies.size(), 3u);
+}
+
+/// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a
+/// snapshot removal, and the existence check of a new namespace gets a 404 from both URLs.
+TEST(RestCatalog, WritesFollowTheUriOverride)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::UriOverride, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    RestCatalog catalog(
+        "warehouse",
+        server.getUrl() + "/branch",
+        /* catalog_credential */"",
+        /* auth_scope */"",
+        /* auth_header */"",
+        /* oauth_server_uri */"",
+        /* oauth_server_use_request_body */false,
+        /* flat_namespaces */false,
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
+
+    /// `existing` is served only under the root URL: a check sent under `/branch` gets a 404 and the creation that follows fails.
+    static_cast<const ICatalog &>(catalog).createNamespaceIfNotExists("existing");
+
+    auto base_metadata = Poco::JSON::Parser()
+                             .parse(R"({"table-uuid":"33333333-4444-5555-6666-777777777777","current-snapshot-id":2})")
+                             .extract<Poco::JSON::Object::Ptr>();
+    const auto committed = catalog.removeSnapshots("namespace", "commit_table", base_metadata, /* snapshot_ids */ {1}, /* ref_names */ {});
+    ASSERT_FALSE(committed.isNull());
+    EXPECT_EQ(committed->getValue<std::string>("location"), "s3://bucket/commit_table");
+
+    std::lock_guard lock(counters.uri_override_mutex);
+    EXPECT_EQ(
+        counters.uri_override_requests,
+        (std::vector<std::string>{
+            "GET /v1/branch_prefix/namespaces/existing", "POST /v1/branch_prefix/namespaces/namespace/tables/commit_table"}));
 }
 
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.
@@ -818,7 +1081,8 @@ TEST(RestCatalog, TryGetTableMetadataChecksTheSchemas)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     auto valid = TableMetadata().withSchema();
     EXPECT_TRUE(catalog.tryGetTableMetadata("namespace", "valid_schema_table", valid));
@@ -867,6 +1131,22 @@ TEST(RestCatalog, GetTablesSkipsNamespaceVanishedDuringTableListing)
     EXPECT_EQ(sortedTableNames(catalog->getTables()), DB::Names{"alive.table_a"});
     EXPECT_FALSE(catalog->empty());
     EXPECT_GE(counters.doomed_table_listing.load(), 1u);
+}
+
+TEST(RestCatalog, GetTablesSkipsNamespaceVanishedWithGoogleErrorModel)
+{
+    /// BigLake reports the dropped namespace with the `google.rpc.Status` error model.
+    for (const auto shape : {CatalogShape::VanishedChildListingGoogleError, CatalogShape::VanishedTableListingGoogleError})
+    {
+        RequestCounters counters;
+        RestCatalogTestServer server(shape, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+        auto context = DB::Context::createCopy(getContext().context);
+        context->makeQueryContext();
+        auto catalog = makeRestCatalog(server, context);
+
+        EXPECT_EQ(sortedTableNames(catalog->getTables()), DB::Names{"alive.table_a"});
+        EXPECT_GE(counters.doomed_child_listing.load() + counters.doomed_table_listing.load(), 1u);
+    }
 }
 
 TEST(RestCatalog, ChildListingDiscardsEarlierPagesWhenNamespaceVanishes)
@@ -1108,7 +1388,8 @@ TEST(RestCatalog, ApplySettingsChangesWithoutAuthenticationRejected)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     DB::SettingsChanges changes;
     changes.emplace_back("catalog_credential", "id:secret");
@@ -1130,7 +1411,8 @@ TEST(RestCatalog, ApplySettingsChangesCredentialMode)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     EXPECT_EQ(catalog.getStateSnapshot()->client_id, "client-1");
 
@@ -1140,7 +1422,7 @@ TEST(RestCatalog, ApplySettingsChangesCredentialMode)
 
     const auto snapshot = catalog.getStateSnapshot();
     EXPECT_EQ(snapshot->client_id, "client-2");
-    EXPECT_EQ(snapshot->client_secret, "secret-2");
+    EXPECT_EQ(std::string_view(snapshot->client_secret), "secret-2");
 
     DB::SettingsChanges mode_switch;
     mode_switch.emplace_back("auth_header", "Authorization: Bearer token");
@@ -1172,7 +1454,8 @@ TEST(RestCatalog, ApplySettingsChangesAuthHeaderMode)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     DB::SettingsChanges changes;
     changes.emplace_back("auth_header", "Authorization: Bearer token-2");
@@ -1205,11 +1488,12 @@ TEST(RestCatalog, OneLakeApplySettingsChangesBearerMode)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */false,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     const auto snapshot_before = catalog.getStateSnapshot();
     EXPECT_EQ(snapshot_before->tenant_id, "tenant-1");
-    EXPECT_EQ(snapshot_before->bearer_token, "token-1");
+    EXPECT_EQ(std::string_view(snapshot_before->bearer_token), "token-1");
     ASSERT_TRUE(snapshot_before->auth_header.has_value());
     EXPECT_EQ(snapshot_before->auth_header->value, "Bearer token-1");
 
@@ -1220,12 +1504,12 @@ TEST(RestCatalog, OneLakeApplySettingsChangesBearerMode)
 
     const auto snapshot_after = catalog.getStateSnapshot();
     EXPECT_EQ(snapshot_after->tenant_id, "tenant-2");
-    EXPECT_EQ(snapshot_after->bearer_token, "token-2");
+    EXPECT_EQ(std::string_view(snapshot_after->bearer_token), "token-2");
     ASSERT_TRUE(snapshot_after->auth_header.has_value());
     EXPECT_EQ(snapshot_after->auth_header->value, "Bearer token-2");
 
     EXPECT_EQ(snapshot_before->tenant_id, "tenant-1");
-    EXPECT_EQ(snapshot_before->bearer_token, "token-1");
+    EXPECT_EQ(std::string_view(snapshot_before->bearer_token), "token-1");
 
     DB::SettingsChanges mode_switch;
     mode_switch.emplace_back("onelake_tenant_id", "tenant-3");
@@ -1266,7 +1550,8 @@ TEST(RestCatalog, OneLakeRejectsMalformedBearerToken)
                 /* oauth_server_uri */ "",
                 /* oauth_server_use_request_body */ false,
                 /* flat_namespaces */ false,
-                context);
+                context,
+                DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
         },
         DB::ErrorCodes::BAD_ARGUMENTS);
 }
@@ -1307,7 +1592,8 @@ TEST(RestCatalog, OneLakeRefreshTokenTransparentRenewal)
         /* oauth_server_uri */server.getUrl() + "/token",
         /* oauth_server_use_request_body */true,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     const auto requests_after_construction = server.tokenRequests();
     EXPECT_GE(requests_after_construction, 1u);
@@ -1323,8 +1609,38 @@ TEST(RestCatalog, OneLakeRefreshTokenTransparentRenewal)
 
     const auto requests_before_storage_token = server.tokenRequests();
     const auto [storage_token, expires_on] = catalog.getCurrentAccessToken();
-    EXPECT_TRUE(storage_token.starts_with("mock-access-token-"));
+    EXPECT_TRUE(std::string_view(storage_token).starts_with("mock-access-token-"));
     EXPECT_GT(server.tokenRequests(), requests_before_storage_token);
+}
+
+TEST(RestCatalog, OneLakeClientCredentialsTokenTransparentRenewal)
+{
+    /// expires_in = 0: every issued access token is immediately expired, so every
+    /// catalog request must transparently request a new one with the client credentials.
+    RestCatalogTestServer server(CatalogShape::Empty, /* token_expires_in_seconds */ 0);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    OneLakeCatalog catalog(
+        "warehouse",
+        server.getUrl(),
+        /* onelake_tenant_id */"tenant-1",
+        /* onelake_client_id */"client-1",
+        /* onelake_client_secret */"secret-1",
+        /* bearer_token */"",
+        /* refresh_token */"",
+        /* auth_scope */"https://storage.azure.com/.default",
+        /* oauth_server_uri */server.getUrl() + "/token",
+        /* oauth_server_use_request_body */true,
+        /* flat_namespaces */false,
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
+
+    const auto requests_after_construction = server.tokenRequests();
+    EXPECT_GE(requests_after_construction, 1u);
+
+    EXPECT_TRUE(catalog.empty());
+    EXPECT_GT(server.tokenRequests(), requests_after_construction);
 }
 
 TEST(RestCatalog, OneLakeRefreshTokenExpiredThrowsWithAlterHint)
@@ -1349,7 +1665,8 @@ TEST(RestCatalog, OneLakeRefreshTokenExpiredThrowsWithAlterHint)
             /* oauth_server_uri */server.getUrl() + "/token",
             /* oauth_server_use_request_body */true,
             /* flat_namespaces */false,
-            context);
+            context,
+            DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
         /// ADD_FAILURE (rather than FAIL) does not return from the test, so the
         /// profile event check below is reached on every path; FAIL would make
         /// `failures_before` a dead store on the no-throw path for clang-tidy.
@@ -1384,12 +1701,13 @@ TEST(RestCatalog, OneLakeApplySettingsChangesRefreshMode)
         /* oauth_server_uri */server.getUrl() + "/token",
         /* oauth_server_use_request_body */true,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     DB::SettingsChanges changes;
     changes.emplace_back("onelake_refresh_token", "another-good-refresh");
     catalog.applySettingsChanges(changes);
-    EXPECT_EQ(catalog.getStateSnapshot()->refresh_token, "another-good-refresh");
+    EXPECT_EQ(std::string_view(catalog.getStateSnapshot()->refresh_token), "another-good-refresh");
 
     /// The mode is fixed: a bearer token cannot be set on a refresh-token catalog.
     DB::SettingsChanges mode_switch;
@@ -1400,7 +1718,7 @@ TEST(RestCatalog, OneLakeApplySettingsChangesRefreshMode)
     DB::SettingsChanges expired;
     expired.emplace_back("onelake_refresh_token", "expired-refresh");
     expectThrowsCode([&] { catalog.applySettingsChanges(expired); }, DB::ErrorCodes::DATALAKE_DATABASE_ERROR);
-    EXPECT_EQ(catalog.getStateSnapshot()->refresh_token, "another-good-refresh");
+    EXPECT_EQ(std::string_view(catalog.getStateSnapshot()->refresh_token), "another-good-refresh");
 }
 
 TEST(RestCatalog, HorizonParseCredentialKeepsColonsInSecret)
@@ -1408,13 +1726,13 @@ TEST(RestCatalog, HorizonParseCredentialKeepsColonsInSecret)
     {
         const auto [client_id, client_secret] = HorizonCatalog::parseHorizonCredential("my-pat-token");
         EXPECT_TRUE(client_id.empty());
-        EXPECT_EQ(client_secret, "my-pat-token");
+        EXPECT_EQ(std::string_view(client_secret), "my-pat-token");
     }
     {
         /// Snowflake PATs may contain `:`; Horizon must not split them into client_id/client_secret.
         const auto [client_id, client_secret] = HorizonCatalog::parseHorizonCredential("ver:1-hint:abc:rest-of-token");
         EXPECT_TRUE(client_id.empty());
-        EXPECT_EQ(client_secret, "ver:1-hint:abc:rest-of-token");
+        EXPECT_EQ(std::string_view(client_secret), "ver:1-hint:abc:rest-of-token");
     }
     {
         const auto [client_id, client_secret] = HorizonCatalog::parseHorizonCredential("");
@@ -1438,11 +1756,12 @@ TEST(RestCatalog, HorizonCatalogAuthenticatesWithBarePAT)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */true,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     EXPECT_EQ(catalog.getCatalogType(), DB::DatabaseDataLakeCatalogType::ICEBERG_HORIZON);
     EXPECT_TRUE(catalog.getStateSnapshot()->client_id.empty());
-    EXPECT_EQ(catalog.getStateSnapshot()->client_secret, "horizon-pat-without-colon");
+    EXPECT_EQ(std::string_view(catalog.getStateSnapshot()->client_secret), "horizon-pat-without-colon");
     EXPECT_FALSE(catalog.empty());
 
     TableMetadata metadata;
@@ -1470,7 +1789,8 @@ TEST(RestCatalog, HorizonCatalogRequiresCredentialOrAuthHeader)
                 /* oauth_server_uri */"",
                 /* oauth_server_use_request_body */true,
                 /* flat_namespaces */false,
-                context);
+                context,
+                DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
         },
         DB::ErrorCodes::BAD_ARGUMENTS);
 }
@@ -1490,13 +1810,14 @@ TEST(RestCatalog, HorizonApplySettingsChangesBarePAT)
         /* oauth_server_uri */"",
         /* oauth_server_use_request_body */true,
         /* flat_namespaces */false,
-        context);
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
 
     DB::SettingsChanges changes;
     changes.emplace_back("catalog_credential", "pat-two");
     catalog.applySettingsChanges(changes);
     EXPECT_TRUE(catalog.getStateSnapshot()->client_id.empty());
-    EXPECT_EQ(catalog.getStateSnapshot()->client_secret, "pat-two");
+    EXPECT_EQ(std::string_view(catalog.getStateSnapshot()->client_secret), "pat-two");
 
     /// Mode is fixed: cannot switch to auth_header on a credential catalog.
     DB::SettingsChanges mode_switch;

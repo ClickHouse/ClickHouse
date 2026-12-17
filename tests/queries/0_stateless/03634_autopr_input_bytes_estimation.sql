@@ -11,6 +11,10 @@ SET apply_string_filters_during_scan=0;
 -- estimate for every query after the first one.
 SET use_columns_cache=0;
 
+-- The query condition cache keeps the granules that previous runs of the same query filtered out, so repeated runs
+-- read fewer and more scattered granules and `ReadCompressedBytes` moves away from the estimate.
+SET use_query_condition_cache=0;
+
 -- `test.hits` lives on a `web` disk (S3) behind a local filesystem cache. With the randomized
 -- `enable_filesystem_cache=0` every query of this test downloads the whole table from S3 again, and when
 -- the S3 throughput drops the full scans become slow enough to be killed by `max_estimated_execution_time`.
@@ -57,7 +61,9 @@ SELECT SearchPhrase, MIN(URL), COUNT(*) AS c FROM test.hits WHERE URL LIKE '%goo
 
 SELECT SearchPhrase, MIN(URL), MIN(Title), COUNT(*) AS c, COUNT(DISTINCT UserID) FROM test.hits WHERE Title LIKE '%Google%' AND URL NOT LIKE '%.google.%' AND SearchPhrase <> '' GROUP BY SearchPhrase ORDER BY c DESC LIMIT 10 FORMAT Null SETTINGS log_comment='query_22';
 
-SELECT * FROM test.hits WHERE URL LIKE '%google%' ORDER BY EventTime LIMIT 10 FORMAT Null SETTINGS log_comment='query_23';
+-- Plan-based parallel replicas keep a read taken by Top-K dynamic filtering local, so automatic parallel replicas
+-- collect no statistics for it: https://github.com/ClickHouse/ClickHouse/issues/131858
+SELECT * FROM test.hits WHERE URL LIKE '%google%' ORDER BY EventTime LIMIT 10 FORMAT Null SETTINGS log_comment='query_23', parallel_replicas_plan_based=0;
 
 SELECT REGEXP_REPLACE(Referer, '^https?://(?:www\.)?([^/]+)/.*$', '\1') AS k, AVG(length(Referer)) AS l, COUNT(*) AS c, MIN(Referer) FROM test.hits WHERE Referer <> '' GROUP BY k HAVING COUNT(*) > 100000 ORDER BY l DESC LIMIT 25 FORMAT Null SETTINGS log_comment='query_28';
 
@@ -81,7 +87,7 @@ FROM (
         ProfileEvents['ReadCompressedBytes'] compressed_bytes,
         ProfileEvents['RuntimeDataflowStatisticsInputBytes'] statistics_input_bytes
     FROM system.query_log
-    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '15 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'query_%') AND (type = 'QueryFinish')
+    WHERE (event_date >= yesterday()) AND (event_time >= NOW() - INTERVAL '10 MINUTES') AND (current_database = currentDatabase()) AND (log_comment LIKE 'query_%') AND (type = 'QueryFinish')
     ORDER BY event_time_microseconds
 )
 WHERE greatest(compressed_bytes, statistics_input_bytes) / least(compressed_bytes, statistics_input_bytes) > 2;
