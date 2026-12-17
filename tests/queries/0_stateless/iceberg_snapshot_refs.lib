@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --use_iceberg_metadata_files_cache=0 --async_insert=0"
+CH="${CLICKHOUSE_CLIENT} --allow_insert_into_iceberg=1 --allow_experimental_iceberg_snapshot_refs=1 --async_insert=0"
 
 expect_iceberg_error()
 {

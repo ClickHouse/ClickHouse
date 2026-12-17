@@ -12,6 +12,7 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/iceberg.lib
 
 set -eo pipefail
+CH="$CH --use_iceberg_metadata_files_cache=0"
 
 TABLE="t_iceberg_refs_${CLICKHOUSE_DATABASE}"
 TABLE_PATH="${USER_FILES_PATH}/${TABLE}/"

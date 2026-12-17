@@ -8,15 +8,21 @@ CUR_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 . "$CUR_DIR"/iceberg_snapshot_refs.lib
 
 set -eo pipefail
-CH="$CH --write_full_path_in_iceberg_metadata=1"
+CH="$CH --write_full_path_in_iceberg_metadata=1 --use_iceberg_metadata_files_cache=1 --iceberg_metadata_staleness_ms=60000"
 TABLE="t_iceberg_ref_s3_log_${CLICKHOUSE_DATABASE}"
 TABLE_PATH="${CLICKHOUSE_TEST_UNIQUE_NAME}/${CLICKHOUSE_DATABASE}/iceberg_snapshot_ref_s3_metadata_log_uri"
 
 $CH --query "DROP TABLE IF EXISTS ${TABLE}"
 $CH --query "CREATE TABLE ${TABLE} (x Int32) ENGINE = IcebergS3(s3_conn, filename = '${TABLE_PATH}')"
 $CH --query "INSERT INTO ${TABLE} VALUES (1)"
+
+echo "cached_reads"
+$CH --query "SELECT x FROM ${TABLE}"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE create_snapshot_ref(name = 'probe')" > /dev/null
+$CH --query "SELECT x FROM ${TABLE} SETTINGS iceberg_ref = 'probe'"
 $CH --query "ALTER TABLE ${TABLE} EXECUTE drop_snapshot_ref(name = 'probe')" > /dev/null
+expect_iceberg_error BAD_ARGUMENTS "Iceberg snapshot reference 'probe' does not exist" \
+    "SELECT x FROM ${TABLE} SETTINGS iceberg_ref = 'probe'"
 
 metadata_file="$($CH --format TSVRaw --query "SELECT file FROM system.iceberg_metadata_log_entries WHERE database = currentDatabase() AND table = '${TABLE}' ORDER BY toUInt32(extract(basename(file), '^v?([0-9]+)')) DESC LIMIT 1")"
 
