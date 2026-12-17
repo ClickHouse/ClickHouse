@@ -163,10 +163,16 @@ public:
 
     ~MergeTreeIndexConditionText() override = default;
     static bool isSupportedFunction(const String & function_name);
+
+    /// The text search functions that take the tokenizer, the preprocessor or the postprocessor of a text index over the
+    /// expression they read instead of their own (see `TextIndexDAGReplacer`). has/hasAll/hasAny bypass all three.
+    static bool needApplyTokenizer(const String & function_name);
+    static bool needApplyPreprocessor(const String & function_name);
+    static bool needApplyPostprocessor(const String & function_name);
     [[nodiscard]] TextIndexDirectReadMode getDirectReadMode(const String & function_name) const;
 
     [[nodiscard]] bool alwaysUnknownOrTrue() const override;
-    [[nodiscard]] bool mayBeTrueOnGranule(MergeTreeIndexGranulePtr idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
+    [[nodiscard]] bool mayBeTrueOnGranule(const MergeTreeIndexGranulePtr & idx_granule, const UpdatePartialDisjunctionResultFn & update_partial_disjunction_result_fn) const override;
     [[nodiscard]] std::string getDescription() const override;
 
     [[nodiscard]] bool hasSearchPatterns() const;

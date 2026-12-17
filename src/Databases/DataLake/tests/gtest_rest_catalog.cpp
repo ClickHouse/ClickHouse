@@ -15,15 +15,10 @@
 #include <Poco/AutoPtr.h>
 #include <Poco/JSON/Object.h>
 #include <Poco/JSON/Parser.h>
-#include <Poco/Net/HTTPRequestHandler.h>
-#include <Poco/Net/HTTPRequestHandlerFactory.h>
 #include <Server/tests/TestHTTPServer.h>
 #include <Poco/Net/HTTPServerParams.h>
-#include <Poco/Net/HTTPServerRequest.h>
-#include <Poco/Net/HTTPServerResponse.h>
 #include <Poco/Net/ServerSocket.h>
 #include <Poco/Net/SocketAddress.h>
-#include <Poco/SharedPtr.h>
 #include <Poco/URI.h>
 
 #include <algorithm>
@@ -118,6 +113,9 @@ enum class CatalogShape
     SnapshotLoadingModeRefsDefault,
     SnapshotLoadingModeAllOverride,
     SnapshotLoadingModeUnknownOverride,
+    /// `/branch/v1/config` answers like Nessie for a branch URL: the root URL of the server in `overrides.uri` and the
+    /// branch in `prefix`. Only the routes under that root are served.
+    UriOverride,
 };
 
 bool advertisesDoomedNamespace(CatalogShape shape)
@@ -145,18 +143,21 @@ struct RequestCounters
     /// Bodies of the commit requests for `namespace.commit_table`, in arrival order.
     std::mutex commit_bodies_mutex;
     std::vector<std::string> commit_bodies;
+    /// `<method> <path>` of the requests a `UriOverride` catalog received after the config request.
+    std::mutex uri_override_mutex;
+    std::vector<std::string> uri_override_requests;
 };
 
-void writeJSON(Poco::Net::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
+void writeJSON(DB::HTTPServerResponse & response, const std::string & body, Poco::Net::HTTPResponse::HTTPStatus status = Poco::Net::HTTPResponse::HTTP_OK)
 {
     response.setStatus(status);
     response.setContentType("application/json");
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 void writeError(
-    Poco::Net::HTTPServerResponse & response,
+    DB::HTTPServerResponse & response,
     Poco::Net::HTTPResponse::HTTPStatus status,
     const std::string & body,
     const std::string & content_type = "application/json")
@@ -164,7 +165,7 @@ void writeError(
     response.setStatus(status);
     response.setContentType(content_type);
     response.setContentLength(body.size());
-    response.send() << body;
+    DB::sendResponse(response, body);
 }
 
 std::string getRawPath(const std::string & uri)
@@ -186,7 +187,7 @@ constexpr auto PROXY_HTML_BODY = "<html><head><title>404 Not Found</title></head
 constexpr auto NOT_AUTHORIZED_BODY = R"({"error":{"message":"The access token has expired","type":"NotAuthorizedException","code":401}})";
 constexpr auto SERVER_ERROR_BODY = R"({"error":{"message":"Internal error","type":"ServerError","code":500}})";
 
-class RestCatalogRequestHandler final : public Poco::Net::HTTPRequestHandler
+class RestCatalogRequestHandler final : public DB::HTTPRequestHandler
 {
 public:
     RestCatalogRequestHandler(
@@ -198,16 +199,42 @@ public:
     {
     }
 
-    void handleRequest(Poco::Net::HTTPServerRequest & request, Poco::Net::HTTPServerResponse & response) override
+    void handleRequest(DB::HTTPServerRequest & request, DB::HTTPServerResponse & response, const ProfileEvents::Event &) override
     {
         Poco::URI uri(request.getURI());
         const auto path = getRawPath(request.getURI());
         const auto params = uri.getQueryParameters();
 
+        if (shape == CatalogShape::UriOverride)
+        {
+            const std::string request_body = DB::readRequestBody(request);
+            if (path == "/branch/v1/config")
+            {
+                writeJSON(
+                    response,
+                    fmt::format(
+                        R"({{"defaults":{{"prefix":"branch_prefix"}},"overrides":{{"uri":"http://{}/"}}}})",
+                        request.serverAddress().toString()));
+                return;
+            }
+            if (counters)
+            {
+                std::lock_guard lock(counters->uri_override_mutex);
+                counters->uri_override_requests.push_back(request.getMethod() + " " + path);
+            }
+            if (path == "/v1/branch_prefix/namespaces/existing" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_GET)
+                writeJSON(response, R"({"namespace":["existing"],"properties":{}})");
+            else if (path == "/v1/branch_prefix/namespaces/namespace/tables/commit_table" && request_body.contains("remove-snapshots"))
+                writeJSON(response, R"({"metadata":{"table-uuid":"33333333-4444-5555-6666-777777777777","location":"s3://bucket/commit_table"}})");
+            else
+                writeError(response, Poco::Net::HTTPResponse::HTTP_NOT_FOUND, R"({"error":{"message":"Not found","type":"NotFoundException","code":404}})");
+            return;
+        }
+
         /// Entra ID style token endpoint for the OneLake refresh-token flow.
         if (path == "/token")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (request_body.contains("refresh_token=expired-refresh"))
             {
@@ -240,7 +267,7 @@ public:
 
         if (path == "/v1/oauth/tokens")
         {
-            const std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            const std::string request_body = DB::readRequestBody(request);
             ++token_requests;
             if (shape == CatalogShape::OAuthTokenRejected)
             {
@@ -316,7 +343,7 @@ public:
             }
 
             if (shape == CatalogShape::NestedTableThenEmptySibling && parent == "parent")
-                writeJSON(response, R"({"namespaces":[["leaf_with_table"]]})");
+                writeJSON(response, R"({"namespaces":[["parent","leaf_with_table"]]})");
             else if (shape == CatalogShape::ParentIgnoringEcho)
                 /// Ignores `parent` and echoes the top-level namespace back for any parent.
                 writeJSON(response, R"({"namespaces":[["gold"]]})");
@@ -441,7 +468,7 @@ public:
 
         if (path == "/v1/namespaces/namespace/tables/commit_table" && request.getMethod() == Poco::Net::HTTPRequest::HTTP_POST)
         {
-            std::string request_body(std::istreambuf_iterator<char>(request.stream()), {});
+            std::string request_body = DB::readRequestBody(request);
             if (counters)
             {
                 std::lock_guard lock(counters->commit_bodies_mutex);
@@ -526,7 +553,7 @@ private:
     RequestCounters * counters;
 };
 
-class RestCatalogRequestHandlerFactory final : public Poco::Net::HTTPRequestHandlerFactory
+class RestCatalogRequestHandlerFactory final : public DB::HTTPRequestHandlerFactory
 {
 public:
     RestCatalogRequestHandlerFactory(
@@ -538,9 +565,9 @@ public:
     {
     }
 
-    Poco::Net::HTTPRequestHandler * createRequestHandler(const Poco::Net::HTTPServerRequest &) override
+    std::unique_ptr<DB::HTTPRequestHandler> createRequestHandler(const DB::HTTPServerRequest &) override
     {
-        return new RestCatalogRequestHandler(shape, token_expires_in_seconds, token_requests, counters);
+        return std::make_unique<RestCatalogRequestHandler>(shape, token_expires_in_seconds, token_requests, counters);
     }
 
 private:
@@ -556,7 +583,7 @@ public:
     explicit RestCatalogTestServer(
         CatalogShape shape, int token_expires_in_seconds = DEFAULT_TOKEN_EXPIRES_IN_SECONDS, RequestCounters * counters = nullptr)
         : server_socket(std::make_unique<Poco::Net::ServerSocket>(Poco::Net::SocketAddress("127.0.0.1", 0)))
-        , handler_factory(new RestCatalogRequestHandlerFactory(shape, token_expires_in_seconds, token_requests, counters))
+        , handler_factory(std::make_shared<RestCatalogRequestHandlerFactory>(shape, token_expires_in_seconds, token_requests, counters))
         , server_params(new Poco::Net::HTTPServerParams())
     {
         server_params->setKeepAlive(false);
@@ -582,7 +609,7 @@ public:
 private:
     std::atomic<size_t> token_requests{0};
     std::unique_ptr<Poco::Net::ServerSocket> server_socket;
-    Poco::SharedPtr<RestCatalogRequestHandlerFactory> handler_factory;
+    std::shared_ptr<RestCatalogRequestHandlerFactory> handler_factory;
     Poco::AutoPtr<Poco::Net::HTTPServerParams> server_params;
     std::unique_ptr<DB::TestHTTPServer> server;
 };
@@ -998,6 +1025,44 @@ TEST(RestCatalog, CommitAssertsMainSnapshotOrItsAbsence)
 
     std::lock_guard lock(counters.commit_bodies_mutex);
     EXPECT_EQ(counters.commit_bodies.size(), 3u);
+}
+
+/// The integration test cannot tell where these requests go: Nessie keeps only the current snapshot, so it never gets a
+/// snapshot removal, and the existence check of a new namespace gets a 404 from both URLs.
+TEST(RestCatalog, WritesFollowTheUriOverride)
+{
+    RequestCounters counters;
+    RestCatalogTestServer server(CatalogShape::UriOverride, /* token_expires_in_seconds */ DEFAULT_TOKEN_EXPIRES_IN_SECONDS, &counters);
+    auto context = DB::Context::createCopy(getContext().context);
+    context->makeQueryContext();
+
+    RestCatalog catalog(
+        "warehouse",
+        server.getUrl() + "/branch",
+        /* catalog_credential */"",
+        /* auth_scope */"",
+        /* auth_header */"",
+        /* oauth_server_uri */"",
+        /* oauth_server_use_request_body */false,
+        /* flat_namespaces */false,
+        context,
+        DB::DatabaseDataLakeSnapshotLoadingMode::AUTO);
+
+    /// `existing` is served only under the root URL: a check sent under `/branch` gets a 404 and the creation that follows fails.
+    static_cast<const ICatalog &>(catalog).createNamespaceIfNotExists("existing");
+
+    auto base_metadata = Poco::JSON::Parser()
+                             .parse(R"({"table-uuid":"33333333-4444-5555-6666-777777777777","current-snapshot-id":2})")
+                             .extract<Poco::JSON::Object::Ptr>();
+    const auto committed = catalog.removeSnapshots("namespace", "commit_table", base_metadata, /* snapshot_ids */ {1}, /* ref_names */ {});
+    ASSERT_FALSE(committed.isNull());
+    EXPECT_EQ(committed->getValue<std::string>("location"), "s3://bucket/commit_table");
+
+    std::lock_guard lock(counters.uri_override_mutex);
+    EXPECT_EQ(
+        counters.uri_override_requests,
+        (std::vector<std::string>{
+            "GET /v1/branch_prefix/namespaces/existing", "POST /v1/branch_prefix/namespaces/namespace/tables/commit_table"}));
 }
 
 /// The schemas of a table returned by the catalog are checked like those of a metadata file.

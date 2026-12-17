@@ -16,6 +16,7 @@
 #include <Common/assert_cast.h>
 #include <DataTypes/DataTypeTuple.h>
 #include <IO/CompressionMethod.h>
+#include <IO/ReadBufferFromString.h>
 #include <Interpreters/Context_fwd.h>
 #include <Parsers/ASTExpressionList.h>
 #include <Parsers/ASTFunction.h>
@@ -30,7 +31,6 @@
 #include <Storages/ObjectStorage/DataLakes/Iceberg/PersistentTableComponents.h>
 #include <base/getThreadId.h>
 #include <base/types.h>
-#include <boost/algorithm/string/trim.hpp>
 #include <Poco/Dynamic/Var.h>
 #include <Poco/JSON/Array.h>
 #include <Poco/JSON/Object.h>
@@ -41,6 +41,7 @@
 #include <Common/ElapsedTimeProfileEventIncrement.h>
 #include <Common/ErrnoException.h>
 #include <Common/FailPoint.h>
+#include <Common/LockMemoryExceptionInThread.h>
 #include <Common/Stopwatch.h>
 #include <Common/quoteString.h>
 #include <Core/ColumnWithTypeAndName.h>
@@ -231,25 +232,8 @@ static std::optional<String> metadataPointerTargetName(const String & pointer_co
     return String(std::filesystem::path(named).filename());
 }
 
-/// Parse an all-digit version string into Int32, mapping overflow/garbage to BAD_ARGUMENTS.
-/// std::stoi throws std::out_of_range for values above INT_MAX, which would surface as an
-/// opaque STD_EXCEPTION (see issue #109612) instead of a clean BAD_ARGUMENTS.
-static Int32 parseMetadataVersion(const String & version_str, const String & file_name)
-{
-    Int32 version = 0;
-    const char * begin = version_str.data();
-    const char * end = begin + version_str.size();
-    auto [ptr, ec] = std::from_chars(begin, end, version);
-    if (ec != std::errc{} || ptr != end)
-        throw Exception(
-            ErrorCodes::BAD_ARGUMENTS,
-            "Bad metadata file name: '{}'. Version number is not a valid 32-bit integer",
-            file_name);
-    return version;
-}
-
 /// The version a metadata file name carries: `N` of `v<N>.metadata.json`, `v<N>-<uuid>.metadata.json` or `<N>-<uuid>.metadata.json`.
-static std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
+std::optional<Int32> tryGetMetadataFileVersion(const String & file_name)
 {
     String version_str;
     /// `vN.metadata.json` or `vN-<uuid>.metadata.json` (the latter is what
@@ -306,8 +290,16 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     const String & table_path,
     const ObjectStoragePtr & object_storage,
     CompressionMethod known_compression_method,
-    const ContextPtr & local_context)
+    const ContextPtr & local_context,
+    const std::function<void(const String & path)> & check_access = {})
 {
+    auto exists = [&](const String & path)
+    {
+        if (check_access)
+            check_access(path);
+        return object_storage->exists(StoredObject(path));
+    };
+
     String metadata_file = version_hint_content;
     if (metadata_file.ends_with(".metadata.json"))
         return metadata_file;
@@ -321,7 +313,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
     /// First try without compression.
     String candidate = "v" + version_number + ".metadata.json";
     auto candidate_path = std::filesystem::path(table_path) / "metadata" / candidate;
-    if (object_storage->exists(StoredObject(candidate_path)))
+    if (exists(candidate_path))
         return candidate;
 
     /// Try with known compression method.
@@ -339,7 +331,7 @@ static std::optional<String> resolveMetadataFilenameFromVersionHint(
         {
             String compressed_candidate = "v" + version_number + "." + suffix + ".metadata.json";
             auto compressed_path = std::filesystem::path(table_path) / "metadata" / compressed_candidate;
-            if (object_storage->exists(StoredObject(compressed_path)))
+            if (exists(compressed_path))
                 return compressed_candidate;
         }
     }
@@ -497,26 +489,46 @@ bool tryWriteVersionHintFile(
         std::string version_hint_value;
         std::string etag;
         std::string write_if_none_match = "*";
-        Int32 old_version = 0;
+        Int32 old_version = -1;
 
         /// first, let's resolve an existing hint and the version it points to
-        if (object_storage->exists(object_info))
+        try
         {
-            auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
-            version_hint_value = object_data;
-            boost::algorithm::trim(version_hint_value);
-            etag = object_metadata.etag;
-            write_if_none_match.clear();
-        }
-        else if (!create)
-            return true;
+            if (object_storage->exists(object_info))
+            {
+                auto [object_data, object_metadata] = object_storage->readSmallObjectAndGetObjectMetadata(object_info, context->getReadSettings(), MAX_HINT_FILE_SIZE);
+                /// As the readers take it: `readString` stops at the first tab or line feed, and nothing is trimmed.
+                ReadBufferFromString object_data_buf(object_data);
+                readString(version_hint_value, object_data_buf);
+                etag = object_metadata.etag;
+                write_if_none_match.clear();
+            }
+            else if (!create)
+                return true;
 
-        if (!version_hint_value.empty())
+            /// A hint that names no version cannot be ahead of this commit, so it is overwritten.
+            if (auto target = metadataPointerTargetName(version_hint_value))
+            {
+                /// The name of a temporary file starts with a UUID, whose first group can be all digits.
+                auto version = isTemporaryMetadataFile(*target) ? std::nullopt : tryGetMetadataFileVersion(*target);
+                if (version)
+                    old_version = *version;
+                else
+                    LOG_WARNING(
+                        getLogger("IcebergWrites"),
+                        "Version hint {} holds '{}', which names no metadata file version, so it is overwritten with version {}",
+                        storage_version_hint_path,
+                        version_hint_value,
+                        metadata_file_info.version);
+            }
+        }
+        catch (...)
         {
-            if (std::all_of(version_hint_value.begin(), version_hint_value.end(), isdigit))
-                old_version = parseMetadataVersion(version_hint_value, version_hint_value);
-            else
-                old_version = getMetadataFileAndVersion(version_hint_value).version;
+            /// A hint that cannot be read is not overwritten: without its ETag the write cannot be conditional.
+            LockMemoryExceptionInThread lock(VariableContext::Global);
+            tryLogCurrentException(
+                getLogger("IcebergWrites"), fmt::format("Cannot read version hint {}", storage_version_hint_path), LogsLevel::warning);
+            return false;
         }
 
         /// second, let's check exit conditions on the hint's state
@@ -765,8 +777,8 @@ bool commitMetadataFile(
     {
         LOG_WARNING(
             log,
-            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it see an older version "
-            "until the next commit",
+            "Committed {}, but could not advance `version-hint.text` to version {}: readers that use it do not see this commit "
+            "until the hint is advanced",
             metadata_file_info.path,
             metadata_file_info.version);
     }
@@ -1188,6 +1200,17 @@ Poco::JSON::Object::Ptr deepCopy(const Poco::JSON::Object::Ptr & object)
     return result;
 }
 
+String getManifestListPathForWrite(const Poco::JSON::Object::Ptr & snapshot)
+{
+    if (!snapshot->has(f_manifest_list))
+        throw Exception(
+            ErrorCodes::NOT_IMPLEMENTED,
+            "Writing to an Iceberg table is not supported when its snapshot {} lists its manifests in '{}' instead of a manifest list",
+            snapshot->getValue<Int64>(f_metadata_snapshot_id),
+            f_manifests);
+    return snapshot->getValue<String>(f_manifest_list);
+}
+
 static IcebergMetadataFilesCacheCellPtr getMetadataJSONManagedObjectImpl(
     const String & metadata_file_path,
     ObjectStoragePtr object_storage,
@@ -1319,7 +1342,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             return {fmt::format("decimal({}, {})", getDecimalPrecision(*type), getDecimalScale(*type)), true};
         case TypeIndex::Tuple:
         {
-            auto type_tuple = std::static_pointer_cast<const DataTypeTuple>(type);
+            auto type_tuple = boost::static_pointer_cast<const DataTypeTuple>(type);
             Poco::JSON::Object::Ptr result = new Poco::JSON::Object;
             result->set(Iceberg::f_type, "struct");
             Poco::JSON::Array::Ptr fields = new Poco::JSON::Array;
@@ -1344,7 +1367,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Array:
         {
-            auto type_array = std::static_pointer_cast<const DataTypeArray>(type);
+            auto type_array = boost::static_pointer_cast<const DataTypeArray>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "list");
@@ -1356,7 +1379,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Map:
         {
-            auto type_map = std::static_pointer_cast<const DataTypeMap>(type);
+            auto type_map = boost::static_pointer_cast<const DataTypeMap>(type);
             Poco::JSON::Object::Ptr field = new Poco::JSON::Object;
 
             field->set(Iceberg::f_type, "map");
@@ -1371,7 +1394,7 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
         }
         case TypeIndex::Nullable:
         {
-            auto type_nullable = std::static_pointer_cast<const DataTypeNullable>(type);
+            auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             return {getIcebergType(type_nullable->getNestedType(), iter).first, false};
         }
         case TypeIndex::Variant:
@@ -1386,6 +1409,41 @@ std::pair<Poco::Dynamic::Var, bool> getIcebergType(DataTypePtr type, Int32 & ite
             return {Iceberg::f_variant, false};
         default:
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Unsupported type for iceberg {}", type->getName());
+    }
+}
+
+bool canGetAvroType(const DataTypePtr & type)
+{
+    /// Must agree with `getAvroType`.
+    switch (type->getTypeId())
+    {
+        case TypeIndex::UInt8:
+        case TypeIndex::Int8:
+        case TypeIndex::UInt16:
+        case TypeIndex::Int16:
+        case TypeIndex::Int32:
+        case TypeIndex::Date:
+        case TypeIndex::Date32:
+        case TypeIndex::Time:
+        case TypeIndex::UInt32:
+        case TypeIndex::UInt64:
+        case TypeIndex::Int64:
+        case TypeIndex::DateTime:
+        case TypeIndex::Float32:
+        case TypeIndex::Float64:
+        case TypeIndex::String:
+        case TypeIndex::UUID:
+        case TypeIndex::Decimal32:
+        case TypeIndex::Decimal64:
+        case TypeIndex::Decimal128:
+        case TypeIndex::Decimal256:
+            return true;
+        case TypeIndex::DateTime64:
+            return getDecimalScale(*type) == 6;
+        case TypeIndex::Nullable:
+            return canGetAvroType(assert_cast<const DataTypeNullable &>(*type).getNestedType());
+        default:
+            return false;
     }
 }
 
@@ -1489,7 +1547,7 @@ Poco::Dynamic::Var getAvroType(DataTypePtr type, Int32 field_id)
             /// Iceberg manifest partition fields backed by ClickHouse `Nullable(T)`
             /// must be encoded as an Avro `["null", T]` union so the manifest can
             /// distinguish NULL from the inner type's default value (issue #105852).
-            auto type_nullable = std::static_pointer_cast<const DataTypeNullable>(type);
+            auto type_nullable = boost::static_pointer_cast<const DataTypeNullable>(type);
             Poco::JSON::Array::Ptr union_array = new Poco::JSON::Array;
             union_array->add("null");
             union_array->add(getAvroType(type_nullable->getNestedType(), field_id));
@@ -1979,6 +2037,47 @@ CompressionMethod setMetadataCompressionCodecProperty(Poco::JSON::Object::Ptr me
     return compression_method;
 }
 
+Poco::JSON::Object::Ptr getDefaultPartitionSpec(const Poco::JSON::Object::Ptr & metadata)
+{
+    const auto specs = tryGetPartitionSpecs(metadata);
+    if (!specs)
+    {
+        if (tryGetInt32Value(metadata, f_format_version) == 1)
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot resolve the partition spec of Iceberg table metadata: neither '{}' nor '{}' field is present",
+                f_partition_specs,
+                f_partition_spec);
+        throw Exception(
+            ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+            "Cannot resolve the partition spec of Iceberg table metadata: '{}' field is missing",
+            f_partition_specs);
+    }
+
+    Int32 default_spec_id = 0;
+    if (metadata->has(f_partition_specs))
+    {
+        if (!metadata->has(f_default_spec_id))
+            throw Exception(
+                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+                "Cannot resolve the partition spec of Iceberg table metadata: '{}' field is missing",
+                f_default_spec_id);
+        default_spec_id = metadata->getValue<Int32>(f_default_spec_id);
+    }
+
+    for (UInt32 i = 0; i < specs->size(); ++i)
+    {
+        const auto spec = specs->getObject(i);
+        if (spec && spec->has(f_spec_id) && spec->getValue<Int32>(f_spec_id) == default_spec_id && spec->getArray(f_fields))
+            return spec;
+    }
+    throw Exception(
+        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
+        "Cannot resolve the partition spec of Iceberg table metadata: there is no partition spec with '{}' {}",
+        f_spec_id,
+        default_spec_id);
+}
+
 void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata)
 {
     if (metadata->getValue<Int32>(f_format_version) != 1)
@@ -1986,27 +2085,15 @@ void setFormatVersion1SchemaAndPartitionSpec(Poco::JSON::Object::Ptr metadata)
 
     metadata->set(f_schema, deepCopy(parseTableSchemaV2Method(metadata).first));
 
-    for (const auto * field : {f_default_spec_id, f_partition_specs})
-        if (!metadata->has(field))
-            throw Exception(
-                ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION, "Cannot write Iceberg table metadata: '{}' field is missing", field);
-
-    const auto default_spec_id = metadata->getValue<Int32>(f_default_spec_id);
-    const auto partition_specs = metadata->get(f_partition_specs).extract<Poco::JSON::Array::Ptr>();
-    for (UInt32 i = 0; i < partition_specs->size(); ++i)
+    const auto default_spec = getDefaultPartitionSpec(metadata);
+    if (!metadata->has(f_partition_specs))
     {
-        const auto spec = partition_specs->getObject(i);
-        if (spec->getValue<Int32>(f_spec_id) == default_spec_id)
-        {
-            metadata->set(f_partition_spec, deepCopy(spec->get(f_fields).extract<Poco::JSON::Array::Ptr>()));
-            return;
-        }
+        Poco::JSON::Array::Ptr specs = new Poco::JSON::Array;
+        specs->add(deepCopy(default_spec));
+        metadata->set(f_partition_specs, specs);
+        metadata->set(f_default_spec_id, default_spec->getValue<Int32>(f_spec_id));
     }
-    throw Exception(
-        ErrorCodes::ICEBERG_SPECIFICATION_VIOLATION,
-        "Cannot write Iceberg table metadata: there is no partition spec with '{}' {}",
-        f_spec_id,
-        default_spec_id);
+    metadata->set(f_partition_spec, deepCopy(default_spec->getArray(f_fields)));
 }
 
 template <typename LoadFunc>
@@ -2036,6 +2123,18 @@ static MetadataFileWithInfo getOrLoadLatestMetadataFileAndVersion(
     return load_fn();
 }
 
+static String readVersionHint(
+    const ObjectStoragePtr & object_storage, const String & table_path, const std::function<void(const String & path)> & check_access)
+{
+    const String version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
+    if (check_access)
+        check_access(version_hint_path);
+    String content;
+    auto buf = object_storage->readObject(StoredObject(version_hint_path), ReadSettings{});
+    readString(content, *buf);
+    return content;
+}
+
 /**
  * Each version of table metadata is stored in a `metadata` directory and
  * has one of 2 formats:
@@ -2057,10 +2156,13 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
     std::optional<String> table_uuid,
     bool use_table_uuid_for_metadata_file_selection,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     auto load_fn = [&]()
     {
+        if (check_access)
+            check_access((std::filesystem::path(table_path) / "metadata" / "").string());
         auto log = getLogger("IcebergMetadataFileResolver");
         MostRecentMetadataFileSelectionWay selection_way
             = data_lake_settings[DataLakeStorageSetting::iceberg_recent_metadata_file_by_last_updated_ms_field].value
@@ -2132,9 +2234,7 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
             {
                 /// A hint that cannot be read leaves the scheme unknown, and guessing it here would
                 /// widen what a destructive caller may delete, so the read is allowed to throw.
-                StoredObject version_hint(std::filesystem::path(table_path) / "metadata" / "version-hint.text");
-                auto buf = object_storage->readObject(version_hint, ReadSettings{});
-                readString(pointer_content, *buf);
+                pointer_content = readVersionHint(object_storage, table_path, check_access);
                 pointer_is_version_hint = true;
             }
             else if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed)
@@ -2238,6 +2338,8 @@ static MetadataFileWithInfo getLatestMetadataFileAndVersion(
 
             if (need_all_metadata_files_parsing)
             {
+                if (check_access)
+                    check_access(metadata_file_path);
                 /// A candidate may be another table's metadata file, so it is checked only once it is chosen.
                 auto metadata_file_object = getMetadataJSONObjectImpl(
                     metadata_file_path, object_storage, metadata_cache, local_context, log, compression_method, table_uuid, /* validate = */ false);
@@ -2418,7 +2520,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
     bool force_fetch_latest_metadata,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (data_lake_settings[DataLakeStorageSetting::iceberg_metadata_file_path].changed && !ignore_metadata_pointer_overrides)
     {
@@ -2464,20 +2567,17 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             normalizeUuid(explicit_table_uuid),
             true,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
     else if (data_lake_settings[DataLakeStorageSetting::iceberg_use_version_hint].value && !ignore_metadata_pointer_overrides)
     {
         auto load_fn = [&]
         {
             ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::IcebergVersionHintReadMicroseconds);
-            auto version_hint_path = std::filesystem::path(table_path) / "metadata" / "version-hint.text";
-            std::string metadata_file;
-            StoredObject version_hint(version_hint_path);
-            auto buf = object_storage->readObject(version_hint, ReadSettings{});
-            readString(metadata_file, *buf);
-            auto resolved
-                = resolveMetadataFilenameFromVersionHint(metadata_file, table_path, object_storage, known_compression_method, local_context);
+            const String metadata_file = readVersionHint(object_storage, table_path, check_access);
+            auto resolved = resolveMetadataFilenameFromVersionHint(
+                metadata_file, table_path, object_storage, known_compression_method, local_context, check_access);
             if (resolved.has_value())
             {
                 LOG_TEST(log, "Version hint file points to {}, will read from this metadata file", *resolved);
@@ -2494,7 +2594,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
                 table_uuid,
                 false,
                 /* force_fetch_latest_metadata */ true,
-                ignore_metadata_pointer_overrides);
+                ignore_metadata_pointer_overrides,
+                check_access);
         };
         return getOrLoadLatestMetadataFileAndVersion(metadata_cache, table_path, table_uuid, local_context, force_fetch_latest_metadata, load_fn);
     }
@@ -2509,7 +2610,8 @@ MetadataFileWithInfo getLatestOrExplicitMetadataFileAndVersion(
             table_uuid,
             false,
             force_fetch_latest_metadata,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
     }
 }
 
@@ -2543,7 +2645,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
     Poco::Logger * log,
     const std::optional<String> & table_uuid,
     CompressionMethod known_compression_method,
-    bool ignore_metadata_pointer_overrides)
+    bool ignore_metadata_pointer_overrides,
+    const std::function<void(const String & path)> & check_access)
 {
     if (!catalog)
         return getLatestOrExplicitMetadataFileAndVersion(
@@ -2556,7 +2659,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
             table_uuid,
             known_compression_method,
             /* force_fetch_latest_metadata */ true,
-            ignore_metadata_pointer_overrides);
+            ignore_metadata_pointer_overrides,
+            check_access);
 
     const auto catalog_metadata_file = getCatalogMetadataFilePath(catalog, table_identifier);
     DataLakeStorageSettings effective_settings = data_lake_settings;
@@ -2573,7 +2677,8 @@ MetadataFileWithInfo getLatestMetadataFileAndVersionWithCatalog(
         table_uuid,
         known_compression_method,
         /* force_fetch_latest_metadata */ true,
-        /* ignore_metadata_pointer_overrides */ false);
+        /* ignore_metadata_pointer_overrides */ false,
+        check_access);
     result.catalog_metadata_location = catalog_metadata_file.location;
     return result;
 }
@@ -2761,7 +2866,7 @@ DataTypePtr getFunctionResultType(const String & iceberg_transform_name, DataTyp
 {
     if (iceberg_transform_name.starts_with("identity") || iceberg_transform_name.starts_with("truncate"))
         return source_type;
-    return std::make_shared<DataTypeInt32>();
+    return make_intrusive<DataTypeInt32>();
 }
 
 void sortBlockByKeyDescription(Block & block, const KeyDescription & sort_description, SortDescription & result_sort_description, ContextPtr context)

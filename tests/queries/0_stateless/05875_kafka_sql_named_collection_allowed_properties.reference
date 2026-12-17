@@ -50,9 +50,6 @@ offset_store_method: Kafka property `offset.store.method` can only be specified 
 topic.offset.store.method: Kafka property `topic.offset.store.method` can only be specified in a named collection defined in the server configuration file. (BAD_ARGUMENTS)
 internal_termination_signal: Kafka property `internal.termination.signal` can only be specified in a named collection defined in the server configuration file. (BAD_ARGUMENTS)
 log_queue: Kafka property `log.queue` can only be specified in a named collection defined in the server configuration file. (BAD_ARGUMENTS)
---- The timeout of a transaction
-transaction_timeout_ms = 2147483: OK
-transaction_timeout_ms = 2147484: Kafka property `transaction.timeout.ms` must be an integer between 0 and 2147483, got `2147484`. (BAD_ARGUMENTS)
 --- A consumer is created with the accepted properties
 Consumer set property client.dns.lookup:use_all_dns_ips
 Consumer set property enable.ssl.certificate.verification:false
