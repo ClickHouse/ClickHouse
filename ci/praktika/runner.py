@@ -11,6 +11,7 @@ import shutil
 import tempfile
 import sys
 import textwrap
+import threading
 import traceback
 from pathlib import Path, PurePosixPath
 from typing import Optional, Set
@@ -186,6 +187,27 @@ class _TeeStream:
 
     def __getattr__(self, name):
         return getattr(self._terminal, name)
+
+
+class _BackgroundImagePull:
+    """Pulls the job image while the pre-run downloads artifacts and restores submodules."""
+
+    def __init__(self, image):
+        self.image = image
+        self.retries = []
+        # Daemon: a job that fails before its run does not wait for an image it never uses.
+        self._thread = threading.Thread(target=self._pull, name="image-pull", daemon=True)
+        self._thread.start()
+
+    def _pull(self):
+        # A present image needs no registry. Non-fatal: local-only images have no pull.
+        if not Shell.check(f"docker image inspect {self.image}", verbose=False):
+            Docker.pull_image(self.image, on_retry=lambda *retry: self.retries.append(retry))
+
+    def wait(self):
+        self._thread.join()
+        return self.retries
+
 
 class Runner:
     # The reason for a failed pre-run, reported instead of the generic error when set.
@@ -468,6 +490,18 @@ class Runner:
         return 0
 
     @staticmethod
+    def _job_docker_image(job):
+        name = job.run_in_docker.split("+")[0]
+        if ":" in name:
+            return name
+        tag = RunConfig.from_workflow_data().digest_dockers[name]
+        if Utils.is_arm():
+            return f"{name}:{tag}_arm"
+        if Utils.is_amd():
+            return f"{name}:{tag}_amd"
+        raise RuntimeError("Unsupported CPU architecture")
+
+    @staticmethod
     def _restore_submodule_cache():
         try:
             wf_config = RunConfig.from_workflow_data()
@@ -607,6 +641,7 @@ class Runner:
         path="",
         path_1="",
         workers=None,
+        image_pull=None,
     ):
         # re-set envs for local run
         env = _Environment.get()
@@ -649,23 +684,10 @@ class Runner:
             from_root = "root" in docker_settings
             settings = [s for s in docker_settings if s.startswith("-")]
             if ":" in job.run_in_docker:
-                docker_name, docker_tag = job.run_in_docker.split(":")
                 print(
                     f"WARNING: Job [{job.name}] use custom docker image with a tag - praktika won't control docker version"
                 )
-            else:
-                docker_name, docker_tag = (
-                    job.run_in_docker,
-                    RunConfig.from_workflow_data().digest_dockers[job.run_in_docker],
-                )
-                if Utils.is_arm():
-                    docker_tag += "_arm"
-                elif Utils.is_amd():
-                    docker_tag += "_amd"
-                else:
-                    raise RuntimeError("Unsupported CPU architecture")
-
-            docker = docker or f"{docker_name}:{docker_tag}"
+            docker = docker or self._job_docker_image(job)
             current_dir = os.getcwd()
             # Derive a stable container name from the worktree path and job name
             # so that different jobs (or the same job in different worktrees)
@@ -795,20 +817,17 @@ class Runner:
 
         if job.run_in_docker and not no_docker:
             # Retry the pull `docker run` would otherwise do implicitly and only once.
-            # Bounded per attempt: job.timeout only starts with TeePopen below. Guarded:
-            # a present image needs no registry. Non-fatal: local-only images have no pull.
-            if not Shell.check(f"docker image inspect {docker}", verbose=False):
-
-                def _warn_pull_retried(matched, attempt, attempts):
-                    # `env` is this frame's object and nothing dumps it after this
-                    # point, so the message survives. Info() would read a second
-                    # copy from disk, which a later stale dump can silently drop.
-                    env.add_workflow_warning(
-                        f"Job image pull failed with [{matched}] and was retried "
-                        f"({attempt}/{attempts}): {docker}"
-                    )
-
-                Docker.pull_image(docker, on_retry=_warn_pull_retried)
+            # Bounded per attempt: job.timeout only starts with TeePopen below.
+            if not image_pull or image_pull.image != docker:
+                image_pull = _BackgroundImagePull(docker)
+            for matched, attempt, attempts in image_pull.wait():
+                # `env` is this frame's object and nothing dumps it after this
+                # point, so the message survives. Info() would read a second
+                # copy from disk, which a later stale dump can silently drop.
+                env.add_workflow_warning(
+                    f"Job image pull failed with [{matched}] and was retried "
+                    f"({attempt}/{attempts}): {docker}"
+                )
 
         # Sample whole-VM CPU/RAM usage in the background for the duration of the
         # job (see HostMetricsCollector). Runs on the host, so metrics cover the
@@ -1531,6 +1550,7 @@ class Runner:
                 Info().store_traceback()
             print("=== Setup env finished ===\n\n")
 
+        image_pull = None
         # Pre-run dumps the running Result and pulls required artifacts from S3.
         # The dev-sandbox path skips it unless the user passed the legacy
         # ``--pr/--branch + --sha`` escape hatch to wire up artifact download.
@@ -1538,6 +1558,8 @@ class Runner:
             res = False
             print(f"=== Pre run script [{job.name}], workflow [{workflow.name}] ===")
             try:
+                if job.run_in_docker and not no_docker:
+                    image_pull = _BackgroundImagePull(docker or self._job_docker_image(job))
                 prerun_code = self._pre_run(workflow, job, local_job_run=local_job_run)
                 res = prerun_code == 0
                 if not res:
@@ -1590,6 +1612,7 @@ class Runner:
                     path=path,
                     path_1=path_1,
                     workers=workers,
+                    image_pull=image_pull,
                 )
                 res = run_code == 0
                 if not res:
