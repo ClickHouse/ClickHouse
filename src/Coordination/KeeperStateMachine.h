@@ -302,7 +302,7 @@ private:
     /// after leadership churn is valid. A lingering value is harmless; the next stamp
     /// overwrites it.
     SnapshotMetadataPtr pending_snapshot_to_apply TSA_GUARDED_BY(snapshots_lock) = nullptr;
-    /// Last log index of `pending_snapshot_to_apply`, 0 if none; read by `commit` without `snapshots_lock`.
+    /// Last log index of `pending_snapshot_to_apply`, 0 if none; read by the commit paths without `snapshots_lock`.
     std::atomic<uint64_t> pending_snapshot_to_apply_log_idx{0};
 
     /// Follower snapshot receive context.
