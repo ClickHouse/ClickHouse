@@ -666,6 +666,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
     /// `UPDATE a = materialize(a)`), that action expects it in the post-`MODIFY` type, so it
     /// must still be converted. `columns_consumed_by_chain_actions` holds exactly those
     /// columns; keep them out of the skip set so the conversion still runs.
+    NameSet unconverted_columns;
     if (!prewhere_info || prewhere_info->perform_alter_conversions)
     {
         merge_tree_reader->performRequiredConversions(read_columns);
@@ -687,6 +688,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
             {
                 saved[pos] = read_columns[pos];
                 read_columns[pos] = nullptr;
+                unconverted_columns.insert(name_in_storage);
             }
             ++pos;
         }
@@ -707,7 +709,7 @@ void MergeTreeReadersChain::executeActionsBeforePrewhere(
 
     /// If some columns absent in part, then evaluate default values
     if (should_evaluate_missing_defaults)
-        evaluateMissingDefaults(range_reader, result, previous_header, read_columns);
+        evaluateMissingDefaults(range_reader, result, previous_header, read_columns, unconverted_columns);
 
     apply_patches(ColumnForPatch::Order::AfterEvaluatingDefaults);
 }
@@ -716,7 +718,8 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
     MergeTreeRangeReader & range_reader,
     const ReadResult & result,
     const Block & previous_header,
-    Columns & columns) const
+    Columns & columns,
+    const NameSet & unconverted_columns) const
 {
     chassert(range_reader.getReader()->mayEvaluateMissingDefaults());
 
@@ -728,7 +731,7 @@ void MergeTreeReadersChain::evaluateMissingDefaults(
         additional_columns.insert(col);
 
     addDummyColumnWithRowCount(additional_columns, result.num_rows);
-    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns);
+    range_reader.getReader()->evaluateMissingDefaults(additional_columns, columns, unconverted_columns);
 }
 
 void MergeTreeReadersChain::executePrewhereActions(
@@ -833,8 +836,12 @@ Block MergeTreeReadersChain::executeSortingKeyExpressions(const Block & result_h
 
         if (has_missing_key_columns)
         {
+            NameSet unconverted_columns;
+            for (const auto & column : range_readers.front().getReader()->getColumns())
+                unconverted_columns.insert(column.getNameInStorage());
+
             auto columns_with_defaults = read_result.columns;
-            evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults);
+            evaluateMissingDefaults(range_readers.front(), read_result, /*previous_header=*/ {}, columns_with_defaults, unconverted_columns);
 
             for (size_t pos = 0; pos < num_columns; ++pos)
             {

@@ -89,5 +89,26 @@ OPTIMIZE TABLE t_before FINAL;
 {% endfor %}
 {% endfor %}
 
+-- A subcolumn extracted from its source in a part with a patch part, where the sorting key has a missing column.
+SET force_primary_key_reverse_order = 0;
+{% for kind, kind_settings in kinds %}
+{% for side in ['before', 'after'] %}
+DROP TABLE IF EXISTS t_{{ side }};
+CREATE TABLE t_{{ side }} (id UInt64, tp Tuple(p UInt64), v String) ENGINE = MergeTree ORDER BY id
+SETTINGS {{ kind_settings }}, enable_block_number_column = 1, enable_block_offset_column = 1, patch_parts_version = 'v2';
+{% if side == 'before' %}SYSTEM STOP MERGES t_{{ side }};{% endif %}
+INSERT INTO t_{{ side }} VALUES (1, tuple(4), 'foo'), (2, tuple(5), 'baz');
+ALTER TABLE t_{{ side }} MODIFY COLUMN tp Tuple(p UInt64, r UInt64) SETTINGS allow_metadata_only_named_tuple_alter = 1;
+ALTER TABLE t_{{ side }} ADD COLUMN e UInt64, MODIFY ORDER BY (id, e);
+ALTER TABLE t_{{ side }} MODIFY COLUMN e UInt64 DEFAULT 10;
+UPDATE t_{{ side }} SET v = 'bar' WHERE id = 1;
+{% if side == 'after' %}OPTIMIZE TABLE t_{{ side }} FINAL;{% endif %}
+{% endfor %}
+{% set label = kind ~ ' key' %}
+{{ q(label, 'r', 't_before', 't_after', 'id, tp.r, e, v', '') }}
+{{ q(label, 'tp', 't_before', 't_after', 'id, tp, e, v', '') }}
+{{ q(label, 'pw', 't_before', 't_after', 'id, v', 'tp.r = 0') }}
+{% endfor %}
+
 DROP TABLE t_before;
 DROP TABLE t_after;

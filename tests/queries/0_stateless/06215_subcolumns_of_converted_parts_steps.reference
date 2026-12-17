@@ -190,3 +190,9 @@ c defaults dt c	[(1,10),(2,10),(3,10)]	OK
 c defaults dt csub	[(1,10,0),(2,10,0),(3,10,0)]	OK
 c defaults dt pw	[(1),(2),(3)]	OK
 c defaults dt merged	[(1,10),(2,10),(3,10)]	OK
+w key r	[(1,0,10,\'bar\'),(2,0,10,\'baz\')]	OK
+w key tp	[(1,(4,0),10,\'bar\'),(2,(5,0),10,\'baz\')]	OK
+w key pw	[(1,\'bar\'),(2,\'baz\')]	OK
+c key r	[(1,0,10,\'bar\'),(2,0,10,\'baz\')]	OK
+c key tp	[(1,(4,0),10,\'bar\'),(2,(5,0),10,\'baz\')]	OK
+c key pw	[(1,\'bar\'),(2,\'baz\')]	OK

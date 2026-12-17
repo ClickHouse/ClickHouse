@@ -455,7 +455,7 @@ ColumnsDescription IMergeTreeReader::buildCombinedColumnsForDefaultExpressions()
     return combined_columns;
 }
 
-void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns) const
+void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns & res_columns, const NameSet & unconverted_columns) const
 {
     try
     {
@@ -509,9 +509,10 @@ void IMergeTreeReader::evaluateMissingDefaults(Block additional_columns, Columns
 
         /// Extracted before the defaults are evaluated, as a default expression may read the subcolumn.
         it = original_requested_columns.begin();
-        for (size_t pos = 0; pos < num_columns; ++pos, ++it)
+        auto column_to_read = getColumns().begin();
+        for (size_t pos = 0; pos < num_columns; ++pos, ++it, ++column_to_read)
         {
-            if (res_columns[pos] || !isExtractedFromSource(pos))
+            if (res_columns[pos] || !isExtractedFromSource(pos) || unconverted_columns.contains(column_to_read->getNameInStorage()))
                 continue;
 
             res_columns[pos] = extractSubcolumnFromSource(additional_columns, *it, sources_of_columns[pos]);
