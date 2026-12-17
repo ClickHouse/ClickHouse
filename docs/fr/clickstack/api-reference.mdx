@@ -28,24 +28,71 @@ Les points de terminaison suivants sont disponibles :
 
 ## Authentification {#authentication}
 
-ClickStack Open Source utilise un **Bearer token** pour l’authentification via une **Personal API Access Key**.
+Dans ClickStack Open Source, envoyez votre API key sous forme de jeton bearer dans l’en-tête `Authorization`. Choisissez une clé en fonction du propriétaire de l’intégration :
 
-Pour obtenir une clé API :
+* **Clé d’accès personnelle** : utilisez votre propre compte pour les requêtes interactives et les scripts locaux.
+* **API key d’organisation** : utilisez une clé appartenant à l’équipe pour les tâches de CI, les services et les clients MCP partagés. Chaque clé possède sa propre identity et reste valide même si son créateur quitte l’équipe. Créez une clé distincte pour chaque intégration afin de pouvoir en révoquer une sans perturber les autres.
 
-1. Ouvrez l’interface utilisateur de ClickStack à l’URL de votre instance ClickStack (par exemple, http://localhost:8080)
-2. Créez un compte ou connectez-vous si nécessaire
-3. Accédez à **Team Settings → API Keys**
-4. Copiez votre **Personal API Access Key**
+L’**API key d’ingestion** authentifie la télémétrie envoyée au collecteur OpenTelemetry. Elle ne permet pas d’authentifier les requêtes à l’API REST ou MCP.
 
-<div className="ch-image-lg">
-  <Frame>
-    ![Clé API ClickStack](/images/clickstack/api-key-personal.webp)
-  </Frame>
-</div>
+### Obtenir une API key {#create-organization-api-key}
 
-<Note>
-  Elle est différente de la **clé API d’ingestion** disponible dans Team Settings, qui sert à authentifier les données de télémétrie envoyées au collector OpenTelemetry.
-</Note>
+<Tabs>
+  <Tab title="API key d’organisation">
+    1. Dans ClickStack, ouvrez **Team settings** et sélectionnez **Clés API** sous **Developer**.
+    2. Sous **Clés API d’organisation**, cliquez sur **Create API key**.
+
+    <div className="ch-image-lg">
+      <Frame>
+        ![Clés API dans Team settings, indiquant où créer une API key d’organisation](/images/clickstack/api-keys.webp)
+      </Frame>
+    </div>
+
+    3. Saisissez une **Description** qui identifie l’intégration, par exemple `Dashboard deployment`.
+    4. Définissez **Expires** sur **30 days** (valeur par défaut), **1 year** (365 jours) ou **Never**.
+    5. Par défaut, la clé fonctionne à la fois avec l’API REST et le serveur MCP. Pour la limiter à l’un des deux, sélectionnez **Restrict where this key can be used** et décochez la case de l’interface dont vous n’avez pas besoin.
+
+    <div className="ch-image-md">
+      <Frame>
+        ![Boîte de dialogue Create API key avec une expiration de 30 jours et un accès limité à l’External API](/images/clickstack/create-organization-api-key.webp)
+      </Frame>
+    </div>
+
+    6. Cliquez sur **Create**, copiez la clé dans votre gestionnaire de secrets, puis cliquez sur **Done**. **Vous ne pourrez plus afficher la clé par la suite.**
+
+    **Choisir une portée d’accès**
+
+    | Portée           | Quand la sélectionner                                                                                                                                      |
+    | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+    | **External API** | Votre intégration appelle les endpoints REST de la spécification OpenAPI, comme `GET /api/v2/dashboards`. Sélectionnez-la pour les exemples de cette page. |
+    | **serveur MCP**   | Votre client se connecte au [serveur MCP ClickStack](/fr/clickstack/mcp) à l’adresse `/api/mcp` sur le frontend.                                              |
+
+    Les portées déterminent où la clé peut être utilisée. Elles ne restreignent pas les opérations individuelles et ne mettent pas la clé en lecture seule. Par exemple, une clé limitée au MCP peut tout de même créer des tableaux de bord via les outils MCP. Les clés d’organisation ne permettent pas d’inviter des membres de l’équipe.
+
+    Si vous utilisez une clé sur une interface hors de sa portée, ClickStack renvoie `403 Forbidden`. Une clé expirée ou révoquée renvoie `401 Unauthorized`.
+
+    **Effectuer la rotation d’une API key d’organisation ou la révoquer**
+
+    Dans **Team settings → Clés API**, consultez les colonnes **Access**, **Last used** et **Expires** de chaque clé. La colonne **Last used** est mise à jour au maximum une fois toutes les cinq minutes.
+
+    Pour effectuer la rotation d’une clé ou modifier sa portée ou sa date d’expiration, créez une clé de remplacement, mettez à jour l’intégration et vérifiez qu’elle fonctionne. Cliquez ensuite sur **Revoke** à côté de l’ancienne clé et confirmez. La révocation prend effet immédiatement.
+  </Tab>
+
+  <Tab title="Clé d’accès personnelle">
+    ClickStack crée une clé d’accès personnelle pour votre compte. Vous pouvez la copier à tout moment et l’utiliser à la fois avec l’API REST et le [serveur MCP](/fr/clickstack/mcp).
+
+    1. Dans ClickStack, ouvrez **Team settings** et sélectionnez **Clés API** sous **Developer**.
+    2. Dans la ligne **clé d’accès personnelle**, cliquez sur l’icône de copie à côté de la clé masquée.
+
+    <Frame>
+      ![Team settings avec la clé d’accès personnelle et son icône de copie sous l’API key d’ingestion](/images/clickstack/api-keys.webp)
+    </Frame>
+
+    Pour remplacer votre clé personnelle, cliquez sur **Rotate key** dans la ligne **clé d’accès personnelle** et confirmez. L’ancienne clé est immédiatement invalidée. Copiez la nouvelle clé et mettez à jour les scripts ou clients qui l’utilisent.
+  </Tab>
+</Tabs>
+
+### Authentifier une requête REST {#authenticate-rest-request}
 
 Par défaut, le serveur API s’exécute sur le port `8000` (distinct de l’UI, qui utilise le port `8080`). Si vous utilisez l’image Docker tout-en-un, veillez à mapper explicitement ce port :
 
