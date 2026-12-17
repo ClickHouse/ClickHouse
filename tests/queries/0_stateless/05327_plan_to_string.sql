@@ -1,4 +1,4 @@
--- `planToASCII` renders the `query_plan` JSON of the query log as the text tree of
+-- `planToString` renders the `query_plan` JSON of the query log as the text tree of
 -- `EXPLAIN ANALYZE`. The plans below are written by hand, so the output does not depend on timings.
 
 -- Every kind of line: details, a detail that a statistics group replaces (`Cost:` and `Left:`),
@@ -7,7 +7,7 @@
 -- groups, labelled and unlabelled stages, inline stage metrics, and a stage that did no work. The plan
 -- is rendered from its text and then as a `JSON` column holds it: keys sorted and null values left out,
 -- so the metrics that were not collected are not printed at all.
-SELECT arrayJoin([planToASCII(plan), planToASCII(plan::JSON)]) FROM (SELECT '{
+SELECT arrayJoin([planToString(plan), planToString(plan::JSON)]) FROM (SELECT '{
     "Version": 1,
     "Root": "Expression_3",
     "ExecutionTimeNs": 2000000,
@@ -54,7 +54,7 @@ SELECT arrayJoin([planToASCII(plan), planToASCII(plan::JSON)]) FROM (SELECT '{
 -- Runtime filters: the `RuntimeFilter` group is printed on one line, as `EXPLAIN ANALYZE` does,
 -- with the reason of a disabled filter after its type, the unique keys not rounded, and a null count
 -- printed as not collected.
-SELECT planToASCII('{
+SELECT planToString('{
     "Version": 1,
     "Root": "BuildRuntimeFilter_1",
     "Output": ["k"],
@@ -75,59 +75,59 @@ SELECT planToASCII('{
 }') FORMAT TSVRaw;
 
 -- The plan of a query that threw has no statistics: only the tree is printed.
-SELECT planToASCII('{"Version": 1, "Root": "Expression_1", "Output": ["x"], "Nodes": [
+SELECT planToString('{"Version": 1, "Root": "Expression_1", "Output": ["x"], "Nodes": [
     {"NodeType": "Expression", "NodeId": "Expression_1", "Details": [], "Children": ["ReadFromSystemOne_0"]},
     {"NodeType": "ReadFromSystemOne", "NodeId": "ReadFromSystemOne_0", "Details": [], "Children": []}]}') FORMAT TSVRaw;
 
 -- The argument can be the `JSON` column itself, not only its text.
-SELECT planToASCII('{"Version": 1, "Root": "ReadFromSystemOne_0", "Output": ["dummy"], "Nodes": [
+SELECT planToString('{"Version": 1, "Root": "ReadFromSystemOne_0", "Output": ["dummy"], "Nodes": [
     {"NodeType": "ReadFromSystemOne", "NodeId": "ReadFromSystemOne_0", "Details": [], "Children": [],
      "Statistics": {"IO": {"InputRows": 0, "OutputRows": 1, "InputBytes": 0, "OutputBytes": 1}, "Stages": []}}]}'::JSON) FORMAT TSVRaw;
 
 -- No plan: `NULL`, an empty string, and the default of the column, an empty object.
-SELECT planToASCII(NULL), planToASCII(''), planToASCII('{}'), planToASCII('{}'::JSON);
+SELECT planToString(NULL), planToString(''), planToString('{}'), planToString('{}'::JSON);
 
 -- A plan that could not be logged is replaced by its reason.
-SELECT planToASCII('{"Error": "The query plan is too large"}') FORMAT TSVRaw;
+SELECT planToString('{"Error": "The query plan is too large"}') FORMAT TSVRaw;
 
 -- A version this server does not read renders as an error of its own row, so the other rows of a
 -- query over the query log still render.
-SELECT planToASCII(arrayJoin(['{"Version": 99, "Root": "A", "Nodes": []}', '{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'])) FORMAT TSVRaw;
+SELECT planToString(arrayJoin(['{"Version": 99, "Root": "A", "Nodes": []}', '{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'])) FORMAT TSVRaw;
 
-SELECT planToASCII('not json'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('[1, 2]'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": null, "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A"}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Children": ["B"]}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Children": ["A"]}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
+SELECT planToString('not json'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('[1, 2]'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": null, "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Root": "A"}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Children": ["B"]}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Children": ["A"]}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString(1); -- { serverError ILLEGAL_TYPE_OF_ARGUMENT }
 
 -- A count that is not a non-negative integer fitting `UInt64`: negative, too large, 2^64 as a
 -- double (which rounds to the same double as the maximum of `UInt64`), fractional, or not a number.
-SELECT planToASCII('{"Version": 1, "MaxThreads": -1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "MaxThreads": 1e30, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "MaxThreads": 1.5, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "MaxThreads": "-1", "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 18446744073709551616.0, "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": "18446744073709551616", "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": "one", "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Stages": [{"WallClockTimeNs": 10, "Processors": 18446744073709551616.0}]}}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"HashTable": {"Memory": "lots"}}}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"HashTable": {"Memory": "inf"}}}]}'); -- { serverError BAD_ARGUMENTS }
-SELECT planToASCII('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Time": {"StepTimeNs": "nan"}}}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "MaxThreads": -1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "MaxThreads": 1e30, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "MaxThreads": 1.5, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "MaxThreads": "-1", "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A"}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 18446744073709551616.0, "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": "18446744073709551616", "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": "one", "Root": "A", "Nodes": []}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Stages": [{"WallClockTimeNs": 10, "Processors": 18446744073709551616.0}]}}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"HashTable": {"Memory": "lots"}}}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"HashTable": {"Memory": "inf"}}}]}'); -- { serverError BAD_ARGUMENTS }
+SELECT planToString('{"Version": 1, "Root": "A", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Time": {"StepTimeNs": "nan"}}}]}'); -- { serverError BAD_ARGUMENTS }
 
 -- A `null` count is taken as absent, as a `JSON` column leaves it out.
-SELECT planToASCII('{"Version": 1, "Root": "A", "MaxThreads": null, "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Stages": [{"Name": "", "WallClockTimeNs": 10, "Processors": null}]}}]}') FORMAT TSVRaw;
+SELECT planToString('{"Version": 1, "Root": "A", "MaxThreads": null, "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {"Stages": [{"Name": "", "WallClockTimeNs": 10, "Processors": null}]}}]}') FORMAT TSVRaw;
 
 -- Numbers quoted as strings, as `toJSONString` writes them with `output_format_json_quote_64bit_integers = 1`,
 -- render the same as unquoted ones, in the format of their metric.
-SELECT planToASCII('{"Version": 1, "Root": "A", "MaxThreads": 2, "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {
+SELECT planToString('{"Version": 1, "Root": "A", "MaxThreads": 2, "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {
     "HashTable": {"UniqueKeys": 40, "Memory": 4096},
     "Time": {"StepTimeNs": 1000, "StepTimeShare": 50, "BranchTimeNs": 2000, "BranchTimeShare": 100},
     "Stages": [{"Name": "", "WallClockTimeNs": 2000, "Processors": 2, "ProcessorTimeNs": {"Sum": 2000}}]}}]}') AS unquoted,
-    unquoted = planToASCII('{"Version": "1", "Root": "A", "MaxThreads": "2", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {
+    unquoted = planToString('{"Version": "1", "Root": "A", "MaxThreads": "2", "Nodes": [{"NodeType": "T", "NodeId": "A", "Statistics": {
     "HashTable": {"UniqueKeys": "40", "Memory": "4096"},
     "Time": {"StepTimeNs": "1000", "StepTimeShare": 50, "BranchTimeNs": "2000", "BranchTimeShare": 100},
     "Stages": [{"Name": "", "WallClockTimeNs": "2000", "Processors": "2", "ProcessorTimeNs": {"Sum": "2000"}}]}}]}') AS same
