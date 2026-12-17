@@ -2413,6 +2413,9 @@ StorageFileSource::StorageFileSource(
         read_lock = storage->lockRwlock(RWLockImpl::Read, getContext());
         storage->readers_counter.fetch_add(1, std::memory_order_release);
     }
+
+    if (canUseNumRowsFromSchemaCache(storage->format_settings, getContext()))
+        num_rows_cache_header_hash = getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext());
 }
 
 void StorageFileSource::beforeDestroy()
@@ -3429,8 +3432,7 @@ void StorageFileSource::addNumRowsToCache(const String & path, size_t num_rows) 
         return;
 
     auto key = getKeyForSchemaCache(path, storage->format_name, storage->format_settings, getContext());
-    StorageFile::getSchemaCache(getContext()).addNumRows(
-        key, num_rows, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
+    StorageFile::getSchemaCache(getContext()).addNumRows(key, num_rows, num_rows_cache_header_hash);
 }
 
 std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & path, time_t last_mod_time) const
@@ -3445,8 +3447,7 @@ std::optional<size_t> StorageFileSource::tryGetNumRowsFromCache(const String & p
         return last_mod_time;
     };
 
-    return schema_cache.tryGetNumRows(
-        key, get_last_mod_time, getColumnNamesHashForNumRowsCache(storage->format_name, storage->format_settings, block_for_format, getContext()));
+    return schema_cache.tryGetNumRows(key, get_last_mod_time, num_rows_cache_header_hash);
 }
 
 bool ReadFromFile::supportsTopKDynamicFilter(const ColumnWithTypeAndName & sort_column) const
