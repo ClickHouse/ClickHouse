@@ -663,25 +663,6 @@ Block MergeTreeDataWriter::mergeBlock(
     if (block_size == 0)
         return *header;
 
-    /// Nested SimpleAggregateFunction leaves still need the merge when tuple elements aggregate.
-    if (merging_params.mode == MergeTreeData::MergingParams::Aggregating
-        && !merging_params.allow_tuple_element_aggregation
-        && hasOnlyScalarSimpleAggregates(*header)
-        && hasUniqueSortingKey(*header, sort_description, permutation))
-    {
-        Block result = *header;
-        if (permutation)
-        {
-            Columns columns = result.getColumns();
-            transformColumnsWithSharedIndex(columns, [&](const ColumnPtr & col) { return col->permute(*permutation, permutation->size()); });
-            result.setColumns(columns);
-            permutation = nullptr;
-        }
-
-        ProfileEvents::increment(ProfileEvents::MergeTreeDataWriterAggregatingBlocksWithUniqueKeys);
-        return result;
-    }
-
     auto get_merging_algorithm = [&]() -> std::shared_ptr<IMergingAlgorithm>
     {
         switch (merging_params.mode)
@@ -984,12 +965,32 @@ MergeTreeTemporaryPartPtr MergeTreeDataWriter::writeTempPartImpl(
     if (optimize_on_insert)
     {
         ProfileEventTimeIncrement<Microseconds> watch(ProfileEvents::MergeTreeDataWriterMergingBlocksMicroseconds);
-        block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
+        /// Nested SimpleAggregateFunction leaves still need the merge when tuple elements aggregate.
+        if (block.rows() > 0
+            && data.merging_params.mode == MergeTreeData::MergingParams::Aggregating
+            && !data.merging_params.allow_tuple_element_aggregation
+            && hasOnlyScalarSimpleAggregates(block)
+            && hasUniqueSortingKey(block, sort_description, perm_ptr))
+        {
+            if (perm_ptr)
+            {
+                Columns block_columns = block.getColumns();
+                transformColumnsWithSharedIndex(block_columns, [&](const ColumnPtr & col) { return col->permute(*perm_ptr, perm_ptr->size()); });
+                block.setColumns(block_columns);
+                perm_ptr = nullptr;
+            }
 
-        /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
-        /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
-        minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
-        minmax_idx->update(block, minmax_columns);
+            ProfileEvents::increment(ProfileEvents::MergeTreeDataWriterAggregatingBlocksWithUniqueKeys);
+        }
+        else
+        {
+            block = mergeBlock(std::move(block), metadata_snapshot, sort_description, perm_ptr, data.merging_params);
+
+            /// The merge may drop rows, so the min/max index of the part is computed again from the merged rows.
+            /// Otherwise it may hold values of no stored row, and it is used to answer queries such as `max` of a column.
+            minmax_idx = std::make_shared<IMergeTreeDataPart::MinMaxIndex>();
+            minmax_idx->update(block, minmax_columns);
+        }
     }
 
     if (expr_after_merge)
