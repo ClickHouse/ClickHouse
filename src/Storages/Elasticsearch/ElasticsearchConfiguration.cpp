@@ -187,7 +187,7 @@ ElasticsearchConfiguration ElasticsearchConfiguration::fromArguments(ASTs & args
         }
     }
 
-    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, true, nullptr, table_id))
+    if (auto named_collection = tryGetNamedCollectionWithOverrides(args, context, elasticsearchSecretArguments(), true, nullptr, table_id))
     {
         configuration = fromNamedCollection(*named_collection);
         configuration.named_collection_name = args.front()->as<ASTIdentifier &>().name();
@@ -277,7 +277,7 @@ SecretArgumentsSpec elasticsearchSecretArguments()
             return;
         for (auto it = std::next(query_it); it != positional.end(); ++it)
             finder.markSecretArgument(*it);
-    }};
+    }, .destination_keys = {"url"}};
 }
 
 HTTPHeaderEntries ElasticsearchConfiguration::authorizationHeaders() const

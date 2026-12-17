@@ -360,12 +360,16 @@ void LazyMaterializingTransform::prepareMainChunk()
     /// defaults go in at these positions once the lazy columns are read.
     if (const auto * nullable_index = typeid_cast<const ColumnNullable *>(index_col.get()))
     {
-        const auto & null_map = nullable_index->getNullMapData();
-        matched_rows.emplace(null_map.size());
-        for (size_t row = 0; row < null_map.size(); ++row)
-            (*matched_rows)[row] = !null_map[row];
+        if (auto null_map = nullable_index->tryGetNullMapData())
+        {
+            matched_rows.emplace(null_map->size());
+            for (size_t row = 0; row < null_map->size(); ++row)
+                (*matched_rows)[row] = !(*null_map)[row];
 
-        index_col = nullable_index->getNestedColumnPtr()->filter(*matched_rows, -1);
+            index_col = nullable_index->getNestedColumnPtr()->filter(*matched_rows, -1);
+        }
+        else
+            index_col = nullable_index->getNestedColumnPtr();
     }
 
     auto rows = index_col->size();
@@ -386,7 +390,7 @@ void LazyMaterializingTransform::prepareMainChunk()
     {
         /// Here we create a block with one column with empty name, and sort description with empty name.
         /// It just works.
-        Block block({{index_col, std::make_shared<DataTypeUInt64>(), {}}});
+        Block block({{index_col, make_intrusive<DataTypeUInt64>(), {}}});
         SortDescription descr;
         descr.emplace_back(std::string{});
 
