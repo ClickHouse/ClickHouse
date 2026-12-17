@@ -1,6 +1,0 @@
-without SHOW NAMED COLLECTIONS
-local: 0
-on cluster: 0
-with SHOW NAMED COLLECTIONS
-local: 1
-on cluster: 0

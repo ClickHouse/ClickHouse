@@ -28,16 +28,6 @@ namespace Setting
 template <typename ResultType, bool legacy_constness>
 struct ArrayCountImpl
 {
-    /// Declarative signature — `f(array)` overload counts non-zero elements;
-    /// the lambda return type follows the boolean-predicate convention used
-    /// by `arrayFilter` (UInt8, optionally Nullable, or Nothing).
-    /// The result type follows `ResultType`: `UInt64`, or `UInt32` under `array_count_legacy_uint32_result`.
-    static constexpr auto signature = std::is_same_v<ResultType, UInt64>
-        ? "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array, ...) -> UInt64"
-          " OR (Array(UInt8)) -> UInt64"
-        : "(Function((Any, ...), MaybeNullable(UInt8) | NULL | IsNothing), Array, ...) -> UInt32"
-          " OR (Array(UInt8)) -> UInt32";
-
     static bool needBoolean() { return true; }
     static bool needExpression() { return false; }
     static bool needOneArray() { return false; }
@@ -47,7 +37,7 @@ struct ArrayCountImpl
         /// UInt64, and not UInt32: an array can contain more than 2^32 elements, and the count of the
         /// matching ones has to be exact for such an array as well. UInt32 is kept only behind the
         /// `array_count_legacy_uint32_result` compatibility setting.
-        return make_intrusive<DataTypeNumber<ResultType>>();
+        return std::make_shared<DataTypeNumber<ResultType>>();
     }
 
     static ColumnPtr execute(const ColumnArray & array, ColumnPtr mapped)
@@ -63,7 +53,7 @@ struct ArrayCountImpl
 
             if (column_filter_const->getValue<UInt8>())
             {
-                IColumn::OffsetsView offsets = array.getOffsets();
+                const IColumn::Offsets & offsets = array.getOffsets();
                 auto out_column = ColumnVector<ResultType>::create(offsets.size());
                 typename ColumnVector<ResultType>::Container & out_counts = out_column->getData();
 
@@ -87,8 +77,8 @@ struct ArrayCountImpl
             return ColumnVector<ResultType>::create(array.size(), ResultType(0));
         }
 
-        IColumn::FilterView filter = column_filter->getData();
-        IColumn::OffsetsView offsets = array.getOffsets();
+        const IColumn::Filter & filter = column_filter->getData();
+        const IColumn::Offsets & offsets = array.getOffsets();
         auto out_column = ColumnVector<ResultType>::create(offsets.size());
         typename ColumnVector<ResultType>::Container & out_counts = out_column->getData();
 
@@ -132,15 +122,13 @@ If `func` is not specified, it returns the number of non-zero elements in the ar
 
 `arrayCount` is a [higher-order function](/reference/functions/regular-functions/overview#higher-order-functions).
 
-<Note>
-**Use setting `array_count_legacy_uint32_result` to return `UInt32`**
-
+:::note Use setting `array_count_legacy_uint32_result` to return `UInt32`
 Version 26.10 introduced a backward-incompatible change: `arrayCount` returns `UInt64` instead of `UInt32`, so that the result is exact for arrays with more than `4294967295` matching elements.
 The constness of the result also changed: for a non-constant array and a predicate that folds to a constant false, the result was a constant column before 26.10 (`isConstant(arrayCount(...))` returned `1`), and now it is a full column (`isConstant` returns `0`), matching `length(arrayFilter(...))`.
 To retain the previous behavior (both the `UInt32` result type and the result constness), set setting `array_count_legacy_uint32_result` (default: `false`) to `true`.
 
 During a rolling upgrade of a cluster, a distributed query initiated by a not-yet-upgraded server does not forward this setting, so type-sensitive expressions evaluated locally on already-upgraded shards (for example, `byteSize(arrayCount(...))`) observe `UInt64` there. To keep such queries fully unchanged until the whole cluster is upgraded, set `array_count_legacy_uint32_result = 1` on the upgraded servers for the users under which shard-side queries execute, and remove it after the upgrade is complete. Which user that is depends on the cluster configuration: with an interserver `secret` configured, the shard runs the query as the initiator's current user; otherwise it is the user from the cluster definition or from the `remote` table function (`default` unless specified). The simplest robust approach is to enable the setting for all users of the upgraded servers.
-</Note>
+:::
     )";
     FunctionDocumentation::Syntax syntax = "arrayCount([func, ] arr1, ...)";
     FunctionDocumentation::Arguments arguments = {

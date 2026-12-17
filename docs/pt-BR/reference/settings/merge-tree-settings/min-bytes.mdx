@@ -13,65 +13,34 @@ import { VersionHistory } from "/snippets/pt-BR/components/VersionHistory/Versio
 
 Essas configurações estão disponíveis em [system.merge&#95;tree&#95;settings](/pt-BR/reference/system-tables/merge_tree_settings) e são geradas automaticamente a partir do código-fonte do ClickHouse.
 
-## min_bytes_for_compact_part {#min_bytes_for_compact_part}
+<div id="min_bytes_for_compact_part">
+  ## min_bytes_for_compact_part
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 Configuração obsoleta, sem efeito.
 
-## min_bytes_for_full_part_storage {#min_bytes_for_full_part_storage}
+<div id="min_bytes_for_full_part_storage">
+  ## min_bytes_for_full_part_storage
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
 Tamanho mínimo não comprimido, em bytes, para usar o tipo Full de armazenamento para a parte de dados em vez de packed
 
-## min_bytes_for_full_part_storage_on_object_storage {#min_bytes_for_full_part_storage_on_object_storage}
-
-<SettingsInfoBlock type="UInt64" default_value="1073741824" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "1073741824"},{"label": "Nova configuração. Uma tabela que grava novas partes de dados no armazenamento de objetos mantém, por padrão, as partes menores que 1 GiB em armazenamento empacotado. O valor anterior (0) mantém `min_bytes_for_full_part_storage` em vigor para essas tabelas, de modo que os modos de `compatibility` mais antigos preservam o comportamento anterior."}]}]} />
-
-O valor de `min_bytes_for_full_part_storage` para uma tabela que grava novas partes de dados no armazenamento de objetos,
-ou seja, uma tabela cuja política de armazenamento tem um disco remoto (como S3, Azure Blob Storage, GCS ou HDFS)
-no primeiro volume, que é onde os inserts são gravados.
-
-No armazenamento de objetos, cada arquivo de uma parte de dados é um objeto separado, e cada leitura ou gravação exige uma
-requisição própria. Uma parte em armazenamento empacotado mantém a maioria dos arquivos em um único objeto; por isso, por padrão,
-uma tabela desse tipo mantém as partes menores que 1 GiB em armazenamento empacotado.
-
-Para essas tabelas, esta configuração é usada no lugar de `min_bytes_for_full_part_storage`, a menos que
-`min_bytes_for_full_part_storage` seja definida explicitamente (nas `SETTINGS` da tabela ou na
-seção `merge_tree` da configuração do servidor) e esta configuração não seja.
-`0` significa que não há um limiar específico para o armazenamento de objetos.
-
-Uma mutação de uma parte em armazenamento empacotado reescreve todas as colunas, pois os arquivos dessa parte
-não podem ser compartilhados individualmente com a nova parte.
-
-Os dados de uma parte em armazenamento empacotado ficam em memória até que a parte seja gravada por completo; assim, um
-insert, uma mesclagem ou uma mutação que grava esse tipo de parte consome mais memória, até o tamanho comprimido da
-parte. A configuração `max_bytes_to_buffer_for_packed_part` limita esse uso de memória movendo os dados para
-arquivos temporários.
-
-## min_bytes_for_object_shared_data_main_serialization_version {#min_bytes_for_object_shared_data_main_serialization_version}
-
-<SettingsInfoBlock type="UInt64" default_value="0" />
-
-<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "0"},{"label": "Nova configuração"}]}]} />
-
-Tamanho não comprimido mínimo, em bytes, que uma parte deve ter para que os dados compartilhados do tipo JSON sejam gravados com a versão principal definida em
-[object&#95;shared&#95;data&#95;serialization&#95;version](/pt-BR/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version).
-Partes menores usam [object&#95;shared&#95;data&#95;serialization&#95;version&#95;for&#95;small&#95;parts](/pt-BR/reference/settings/merge-tree-settings/object-shared#object_shared_data_serialization_version_for_small_parts).
-Para uma parte mesclada, o tamanho considerado é o tamanho total das partes mescladas; para uma parte alterada por mutação, é o tamanho da parte de origem.
-`0` desabilita a verificação de tamanho.
-
-## min_bytes_for_wide_part {#min_bytes_for_wide_part}
+<div id="min_bytes_for_wide_part">
+  ## min_bytes_for_wide_part
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="10485760" />
 
 Número mínimo de bytes/linhas em uma parte de dados que pode ser armazenada no formato `Wide`.
 Você pode definir uma, ambas ou nenhuma dessas configurações.
 
-## min_bytes_to_prewarm_caches {#min_bytes_to_prewarm_caches}
+<div id="min_bytes_to_prewarm_caches">
+  ## min_bytes_to_prewarm_caches
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 
@@ -80,7 +49,9 @@ Você pode definir uma, ambas ou nenhuma dessas configurações.
 Tamanho mínimo (bytes não comprimidos) para preaquecer o cache de marcas e o cache de índice primário
 para novas partes
 
-## min_bytes_to_rebalance_partition_over_jbod {#min_bytes_to_rebalance_partition_over_jbod}
+<div id="min_bytes_to_rebalance_partition_over_jbod">
+  ## min_bytes_to_rebalance_partition_over_jbod
+</div>
 
 <SettingsInfoBlock type="UInt64" default_value="0" />
 

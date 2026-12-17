@@ -13,6 +13,7 @@
 #include <Interpreters/PreparedSets.h>
 #include <Interpreters/Set.h>
 #include <Interpreters/Context.h>
+#include <Interpreters/ProcessList.h>
 #include <Interpreters/TemporaryDataOnDisk.h>
 #include <Processors/QueryPlan/ReadFromLocalReplica.h>
 #include <Common/CurrentMetrics.h>
@@ -42,6 +43,7 @@ namespace ErrorCodes
 
 namespace Setting
 {
+    extern const SettingsBool enable_adaptive_memory_spill_scheduler;
     extern const SettingsUInt64 max_bytes_to_transfer;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsOverflowMode transfer_overflow_mode;
@@ -88,7 +90,10 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
     /// The transform applies these settings only when it builds the set itself.
     /// A set on disk is shared through the prepared sets cache like one in memory.
     SetSpillSettings spill_settings;
-    const bool scheduler_spilling = set_settings.allow_spilling && build_settings.isSchedulerSpillingEnabled();
+    const auto & query_status = build_settings.process_list_element;
+    const bool scheduler_spilling = set_settings.allow_spilling && query_status && build_settings.temp_data_on_disk
+        && (query_status->getMemoryReservation()
+            || query_status->getContext()->getSettingsRef()[Setting::enable_adaptive_memory_spill_scheduler]);
     if (max_bytes_before_external_set || scheduler_spilling)
     {
         if (!build_settings.temp_data_on_disk)
@@ -139,8 +144,7 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
                 /// table and passes rows through under the spill threshold of the set.
                 return std::make_shared<DistinctTransform>(
                     header, SizeLimits{}, 0, Names{}, /*allow_abandoning_=*/true, skip_null_keys,
-                    max_bytes_before_external_set, /*shared_set_bytes_=*/ nullptr, /*coalesce_rows_=*/ 0,
-                    /*allow_spilling_=*/ true);
+                    max_bytes_before_external_set, /*allow_spilling_=*/ true);
             });
     }
 
@@ -156,13 +160,6 @@ void CreatingSetStep::transformPipeline(QueryPipelineBuilder & pipeline, const B
 void CreatingSetStep::updateOutputHeader()
 {
     output_header = std::make_shared<const Block>(Block{});
-}
-
-StepAnalyzer CreatingSetStep::makeAnalyzer() const
-{
-    StepAnalyzer analyzer = IQueryPlanStep::makeAnalyzer();
-    analyzer.is_creating_set = true;
-    return analyzer;
 }
 
 void CreatingSetStep::describeActions(FormatSettings & settings) const
@@ -242,7 +239,7 @@ void addCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subque
     SharedHeaders input_headers;
     input_headers.emplace_back(query_plan.getCurrentHeader());
 
-    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> plans;
+    std::vector<std::unique_ptr<QueryPlan>> plans;
     plans.emplace_back(std::make_unique<QueryPlan>(std::move(query_plan)));
     query_plan = QueryPlan();
 
@@ -305,11 +302,11 @@ QueryPipelineBuilderPtr addCreatingSetsTransform(QueryPipelineBuilderPtr pipelin
     return CreatingSetsStep(input_headers).updatePipeline(std::move(pipelines), pipeline_settings);
 }
 
-VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::makePlansForSets(
+std::vector<std::unique_ptr<QueryPlan>> DelayedCreatingSetsStep::makePlansForSets(
     DelayedCreatingSetsStep && step,
     const QueryPlanOptimizationSettings & optimization_settings)
 {
-    VectorWithMemoryTracking<std::unique_ptr<QueryPlan>> plans;
+    std::vector<std::unique_ptr<QueryPlan>> plans;
 
     for (auto & future_set : step.subqueries)
     {
@@ -359,11 +356,7 @@ void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSetsPtr prepared
     if (!prepared_sets)
         return;
 
-    addDelayedCreatingSetsStep(query_plan, prepared_sets->getSubqueries(), std::move(context));
-}
-
-void addDelayedCreatingSetsStep(QueryPlan & query_plan, PreparedSets::Subqueries subqueries, ContextPtr context)
-{
+    auto subqueries = prepared_sets->getSubqueries();
     if (subqueries.empty())
         return;
 
@@ -405,7 +398,7 @@ void forEachSubquerySet(const QueryPlan * root, const std::function<bool(FutureS
     if (!root || !root->getRootNode())
         return;
 
-    VectorWithMemoryTracking<QueryPlan::Node *> stack{root->getRootNode()};
+    std::vector<QueryPlan::Node *> stack{root->getRootNode()};
     while (!stack.empty())
     {
         auto * node = stack.back();
