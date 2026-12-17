@@ -195,6 +195,8 @@ struct QueryPlanOptimizationSettings
     bool correlated_subqueries_use_in_memory_buffer;
     bool push_limit_by_into_sort;
     bool push_down_limit_below_limit_by;
+    String substrait_backend_url;
+    UInt64 max_expanded_ast_elements;
 
     /// --- Third-pass optimizations (Processors/QueryPlan/QueryPlan.cpp)
     bool build_sets = true; /// this one doesn't have a corresponding setting

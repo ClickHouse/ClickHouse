@@ -1,0 +1,95 @@
+#include <Processors/QueryPlan/Substrait/SubstraitOffload.h>
+
+#if USE_SUBSTRAIT
+
+#include <Processors/QueryPlan/Optimizations/QueryPlanOptimizationSettings.h>
+#include <Processors/QueryPlan/ReadFromMergeTree.h>
+#include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/QueryPlan/Substrait/ReadFromSubstraitBackend.h>
+#include <Processors/QueryPlan/Substrait/SubstraitSerializer.h>
+#include <fmt/format.h>
+#include <Common/Exception.h>
+#include <Common/UnorderedSetWithMemoryTracking.h>
+#include <Common/typeid_cast.h>
+
+namespace DB::ErrorCodes
+{
+extern const int LOGICAL_ERROR;
+}
+
+namespace DB::QueryPlanOptimizations
+{
+
+namespace
+{
+
+using BlockingNodes = UnorderedSetWithMemoryTracking<const QueryPlan::Node *>;
+
+struct Subtree
+{
+    QueryPlan::Node * root = nullptr;
+    size_t step_count = 0;
+};
+
+Subtree findLargestOffloadableSubtree(QueryPlan::Node & node, const BlockingNodes & blocking_nodes)
+{
+    Subtree whole{.root = &node, .step_count = 1};
+    Subtree largest_below;
+    bool children_are_offloadable = true;
+    for (auto * child : node.children)
+    {
+        const auto largest_in_child = findLargestOffloadableSubtree(*child, blocking_nodes);
+        children_are_offloadable &= largest_in_child.root == child;
+        whole.step_count += largest_in_child.step_count;
+        if (largest_in_child.step_count > largest_below.step_count)
+            largest_below = largest_in_child;
+    }
+
+    const bool reads_merge_tree = typeid_cast<const ReadFromMergeTree *>(node.step.get()) != nullptr;
+    const bool node_is_offloadable = !reads_merge_tree && !blocking_nodes.contains(&node);
+    return node_is_offloadable && children_are_offloadable ? whole : largest_below;
+}
+
+const SourceStepWithFilter & firstRead(const QueryPlan::Node & node)
+{
+    return node.children.empty() ? dynamic_cast<const SourceStepWithFilter &>(*node.step) : firstRead(*node.children.front());
+}
+
+}
+
+void applySubstraitOffload(QueryPlan::Node & root, const QueryPlanOptimizationSettings & settings)
+{
+    auto plan = convertQueryPlanToSubstrait(root, settings.max_expanded_ast_elements);
+
+    BlockingNodes blocking_nodes;
+    if (!plan)
+        for (const auto & blocking_step : plan.error())
+            blocking_nodes.insert(blocking_step.node);
+
+    /// One subtree per query, so data crosses between ClickHouse and the backend once in each direction.
+    const auto subtree = findLargestOffloadableSubtree(root, blocking_nodes);
+    if (!subtree.root)
+        return;
+
+    if (subtree.root != &root)
+        plan = convertQueryPlanToSubstrait(*subtree.root, settings.max_expanded_ast_elements);
+    if (!plan)
+        throw Exception(
+            ErrorCodes::LOGICAL_ERROR,
+            "The Substrait serializer found no blocking step under {}, but did not convert it on its own",
+            subtree.root->step->getName());
+
+    /// The context of a read is the context of the query it belongs to.
+    const auto context = firstRead(*subtree.root).getContext();
+
+    auto step = std::make_unique<ReadFromSubstraitBackend>(
+        subtree.root->step->getOutputHeader(), std::move(*plan), settings.substrait_backend_url, context);
+    step->setStepDescription(fmt::format("{} steps absorbed", subtree.step_count), settings.max_step_description_length);
+
+    subtree.root->step = std::move(step);
+    subtree.root->children.clear();
+}
+
+}
+
+#endif

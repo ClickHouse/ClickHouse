@@ -35,6 +35,7 @@ namespace Setting
     extern const SettingsBool collect_hash_table_stats_during_aggregation;
     extern const SettingsBool optimize_uniq_exact_radix_partitioning;
     extern const SettingsBool correlated_subqueries_use_in_memory_buffer;
+    extern const SettingsString substrait_backend_url;
     extern const SettingsBool distributed_aggregation_memory_efficient;
     extern const SettingsBool distributed_plan_force_shuffle_aggregation;
     extern const SettingsBool distributed_plan_partial_aggregation_before_shuffle;
@@ -174,6 +175,7 @@ namespace Setting
     extern const SettingsUInt64 join_runtime_filter_min_probe_rows;
     extern const SettingsBool join_runtime_filter_size_from_hash_table_stats;
     extern const SettingsUInt64 max_bytes_to_transfer;
+    extern const SettingsUInt64 max_expanded_ast_elements;
     extern const SettingsUInt64 max_limit_for_vector_search_queries;
     extern const SettingsUInt64 max_rows_to_transfer;
     extern const SettingsUInt64 max_size_to_preallocate_for_joins;
@@ -275,6 +277,9 @@ QueryPlanOptimizationSettings::QueryPlanOptimizationSettings(
     merge_filters = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_merge_filters];
     push_limit_by_into_sort = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_push_limit_by_into_sort];
     push_down_limit_below_limit_by = from[Setting::query_plan_push_down_limit_below_limit_by];
+    if (from[Setting::query_plan_enable_optimizations])
+        substrait_backend_url = from[Setting::substrait_backend_url];
+    max_expanded_ast_elements = from[Setting::max_expanded_ast_elements];
     filter_push_down = from[Setting::query_plan_enable_optimizations] && from[Setting::query_plan_filter_push_down];
     /// The filter push-down pass also runs with `filter_push_down` off, once a JOIN runtime filter has been added.
     filter_push_down_below_limit_by = from[Setting::query_plan_filter_push_down_below_limit_by];

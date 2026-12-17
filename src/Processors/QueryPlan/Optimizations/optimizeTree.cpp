@@ -21,6 +21,7 @@
 #include <Processors/QueryPlan/ReadFromTimeSeries.h>
 #include <Processors/QueryPlan/ReadFromMergeTree.h>
 #include <Processors/QueryPlan/SourceStepWithFilter.h>
+#include <Processors/QueryPlan/Substrait/SubstraitOffload.h>
 #include <Processors/QueryPlan/LogicalExchangeStep.h>
 #include <Common/CurrentThread.h>
 #include <Common/Exception.h>
@@ -400,6 +401,12 @@ void optimizeTreeSecondPass(
 
         stack.pop_back();
     }
+
+/// After index analysis, before PREWHERE folds filters into reads and before joins turn physical.
+#if USE_SUBSTRAIT
+    if (!optimization_settings.substrait_backend_url.empty())
+        applySubstraitOffload(root, optimization_settings);
+#endif
 
     if (!optimization_settings.correlated_subqueries_use_in_memory_buffer)
     {
