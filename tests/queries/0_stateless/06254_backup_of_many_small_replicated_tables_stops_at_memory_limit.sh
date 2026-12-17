@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Tags: zookeeper, no-asan, no-tsan, no-msan
+# Tags: zookeeper, long, no-asan, no-tsan, no-msan
+# long: the test writes about 9 thousand files of 40 replicated tables and collects them for a backup, which takes
+# minutes under the thread fuzzer of the flaky check with several copies of the test at once, and seconds elsewhere.
 # no-asan, no-tsan, no-msan: the memory tracker does not count `operator new` under these sanitizers, as in
 # 00877_memory_limit_for_new_delete.
 
