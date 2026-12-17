@@ -2911,7 +2911,7 @@ Possible values:
     DECLARE(Bool, log_processors_profiles, true, R"(
 Write time that processor spent during execution/waiting for data to `system.processors_profile_log` table.
 
-The step descriptions are masked like the plan in `system.query_log.query_plan` (see `log_query_plans`), and a query that stores no plan there for a masking reason stores no step descriptions here.
+The step descriptions are masked like the plan in `system.query_log.query_plan` (see `log_query_plans`). A query with secret arguments, or in which a `query_masking_rules` rule matches its text or a query parameter of the session, stores no step descriptions.
 
 See also:
 

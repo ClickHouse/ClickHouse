@@ -24,6 +24,10 @@ SETTINGS parallel_replicas_plan_based = 0, log_comment = '06253_declined_secret'
 SELECT count() FROM t_masked WHERE s != concat('find_me_TOPSECRET', '=TOPSECRET')
 SETTINGS parallel_replicas_plan_based = 0, log_comment = '06253_masked_query_based' FORMAT Null;
 
+-- No rule matches and nothing is secret, but the query holds a URL with credentials: they are masked.
+SELECT count() FROM t_masked WHERE s != 'https://alice:qwerty06253@example.com/'
+SETTINGS parallel_replicas_plan_based = 0, log_comment = '06253_masked_url' FORMAT Null;
+
 SYSTEM FLUSH LOGS query_log, processors_profile_log;
 
 SELECT
@@ -34,14 +38,14 @@ SELECT
     -- The query has step descriptions...
     countIf(p.plan_step_description != '') > 0,
     -- ...with the value in its masked form...
-    countIf(position(p.plan_step_description, 'find_me_[hidden]') > 0) > 0,
-    -- ...and no row of the query, on the initiator or on a replica, holds a secret.
-    countIf(position(p.plan_step_description, 'TOPSECRET=TOPSECRET') > 0 OR position(p.plan_step_description, '1234567890123') > 0)
+    countIf(position(p.plan_step_description, 'find_me_[hidden]') > 0 OR position(p.plan_step_description, 'https://[HIDDEN]@example.com/') > 0) > 0,
+    -- ...and no row of the query holds a secret.
+    countIf(position(p.plan_step_description, 'TOPSECRET=TOPSECRET') > 0 OR position(p.plan_step_description, '1234567890123') > 0 OR position(p.plan_step_description, 'qwerty06253') > 0)
 FROM system.query_log AS q
 INNER JOIN system.processors_profile_log AS p ON p.initial_query_id = q.query_id
 WHERE q.current_database = currentDatabase() AND q.event_date >= yesterday() AND q.event_time >= now() - INTERVAL 10 MINUTE
     AND q.type = 'QueryFinish' AND q.is_initial_query
-    AND q.log_comment IN ('06253_declined_rule', '06253_declined_secret', '06253_masked_query_based')
+    AND q.log_comment IN ('06253_declined_rule', '06253_declined_secret', '06253_masked_query_based', '06253_masked_url')
     AND p.event_date >= yesterday() AND p.event_time >= now() - INTERVAL 10 MINUTE
 GROUP BY q.log_comment
 ORDER BY q.log_comment
