@@ -18,8 +18,8 @@ namespace DB
 ///   - Bitpacking: [1 byte bits][bitpacked payload]
 ///   - PFor:  [PFor block]
 ///
-/// A segment carries two interleaved block streams: the row-id deltas, encoded by the codec its header names,
-/// and (when scoring is on) the per-row weights, encoded by an `IPostingListWeightsCodec` right after each block's deltas.
+/// When scoring is on, a segment also carries the per-row weights, encoded by an `IPostingListWeightsCodec`
+/// block by block after all blocks of the row-id deltas and the Index Section.
 class IPostingListBlockCodec
 {
 public:

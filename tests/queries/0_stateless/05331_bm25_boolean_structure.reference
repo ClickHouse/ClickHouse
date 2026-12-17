@@ -31,7 +31,7 @@
 5	OK
 7	OK
 8	OK
--- (quorum = 1) OR stream: a predicate inside an opaque function adds nothing
+-- (quorum + 0 = 1) OR stream: a predicate inside an opaque function adds nothing
 4	OK
 7	OK
 8	OK

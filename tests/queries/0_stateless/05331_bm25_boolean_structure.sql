@@ -181,14 +181,14 @@ INNER JOIN
 ) AS ref ON direct.id = ref.id
 ORDER BY direct.id;
 
-SELECT '-- (quorum = 1) OR stream: a predicate inside an opaque function adds nothing';
+SELECT '-- (quorum + 0 = 1) OR stream: a predicate inside an opaque function adds nothing';
 SELECT
     direct.id,
     if(abs(direct.score - ref.score) <= 1e-4, 'OK', format('MISMATCH {} vs {}', direct.score, ref.score))
 FROM
 (
     SELECT id, bm25() AS score FROM tab_bm25_bool
-    WHERE (hasToken(body, 'quorum') = 1) OR hasToken(body, 'stream')
+    WHERE ((hasToken(body, 'quorum') + 0) = 1) OR hasToken(body, 'stream')
 ) AS direct
 INNER JOIN
 (

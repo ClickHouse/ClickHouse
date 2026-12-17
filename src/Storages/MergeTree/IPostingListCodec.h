@@ -24,6 +24,9 @@ using PostingList = roaring::Roaring;
 /// Shared immutable array of UInt32 values of one posting-list block, e.g. row ids or weights.
 using PaddedPODArrayPtr = std::shared_ptr<const PaddedPODArray<UInt32>>;
 
+/// The same without padding, for arrays that are only read element by element, e.g. phrase-search results.
+using PODArrayPtr = std::shared_ptr<const PODArray<UInt32>>;
+
 /// Incrementally encodes the posting list of a single token during the text index build.
 /// Sorted row ids arrive in batches via `append`, are split into fixed-size segments and
 /// encoded right away; `finalize` writes the buffered encoded segments to the output.
@@ -79,7 +82,7 @@ public:
     /// `max_cardinality` is the max number of row ids the segment may hold according to the token metadata.
     /// The sizes claimed by the segment are checked against it before any buffer grows to them.
     /// `scoring` is the scoring kind of the weights stored in the posting list (`None` if it stores no weights),
-    /// which determines their codec (see `createWeightsCodec`). The weights are skipped.
+    /// which determines their codec (see `createWeightsCodec`). The weights are not read.
     /// `buffer` is a caller-owned scratch buffer, reused across calls.
     virtual void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, TextIndexScoringKind scoring, PaddedPODArray<char> & buffer) const = 0;
 

@@ -5,6 +5,8 @@ SET enable_analyzer = 1;
 SET allow_experimental_bm25_scoring = 1;
 SET query_plan_direct_read_from_text_index = 1;
 SET use_skip_indexes_on_data_read = 1;
+-- The row numbers in the posting lists follow the physical order of the rows, which depends on the sorting key direction.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab_scoring_attach;
 DROP TABLE IF EXISTS tab_scoring_no_codec;
@@ -44,6 +46,7 @@ ALTER TABLE tab_scoring_attach MODIFY SETTING allow_experimental_text_index_scor
 
 DETACH TABLE tab_scoring_attach;
 ATTACH TABLE tab_scoring_attach;
+SYSTEM STOP MERGES tab_scoring_attach;
 
 INSERT INTO tab_scoring_attach VALUES (4, 'raft raft raft');
 

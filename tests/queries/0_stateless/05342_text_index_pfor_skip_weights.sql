@@ -1,7 +1,7 @@
 -- Tags: no-parallel-replicas
 
--- A `pfor` text index with `scoring = 'bm25'` stores a block of weights after every block of row ids.
--- A query without `bm25` reads only the row ids and steps over the weight blocks by their headers.
+-- A `pfor` text index with `scoring = 'bm25'` stores the blocks of weights after the row ids of each segment.
+-- A query without `bm25` reads only the row ids and stops before the weights.
 
 SET enable_analyzer = 1;
 SET query_plan_direct_read_from_text_index = 1;

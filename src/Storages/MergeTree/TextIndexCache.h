@@ -158,15 +158,20 @@ enum class TextIndexPostingsCacheKind : UInt8
     Roaring = 0,
     Segment = 1,
     Phrase = 2, /// phrase-search result of an aligned chunk of rows, a sorted array of row ids
+    FlatList = 3, /// a whole posting list without a block index, a sorted array of row ids
     /// Flat postings of one posting-list block (sorted row ids and per-row term frequencies), decoded for BM25 scoring.
-    ScoringPostings = 3,
+    ScoringPostings = 4,
+    /// Weights of one segment of a compressed posting list with scoring, read by the BM25 scoring cursor.
+    SegmentWeights = 5,
 };
 
 /// A single cell of TextIndexPostingsCache. It holds one of:
 ///   - PostingListPtr:        a decoded Roaring bitmap of one posting-list block;
-///   - PaddedPODArrayPtr:     a sorted array of row ids of a phrase-search result;
+///   - PaddedPODArrayPtr:     a sorted array of row ids of a posting list without a block index;
 ///   - ScoringPostingsPtr:    flat sorted row ids of one posting-list block with their term frequencies (BM25 scoring);
-///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor).
+///   - PostingListSegmentPtr: a decoded segment (payload + per-block index) of a compressed posting list (lazy cursor);
+///   - PostingListSegmentWeightsPtr: the weights of one segment of a compressed posting list with scoring (BM25 scoring cursor);
+///   - PODArrayPtr:           a sorted array of row ids of a phrase-search result.
 /// Every payload is held by shared_ptr, so a consumer keeps its data alive by copying the inner pointer
 /// out of the cell — the data then outlives eviction of the (bounded) cache independently of the cell.
 struct TextIndexPostingsCacheCell
@@ -191,7 +196,17 @@ struct TextIndexPostingsCacheCell
     {
     }
 
-    std::variant<PostingListPtr, PaddedPODArrayPtr, ScoringPostingsPtr, PostingListSegmentPtr> value;
+    explicit TextIndexPostingsCacheCell(PODArrayPtr array)
+        : value(std::move(array))
+    {
+    }
+
+    explicit TextIndexPostingsCacheCell(PostingListSegmentWeightsPtr segment_weights)
+        : value(std::move(segment_weights))
+    {
+    }
+
+    std::variant<PostingListPtr, PaddedPODArrayPtr, ScoringPostingsPtr, PostingListSegmentPtr, PODArrayPtr, PostingListSegmentWeightsPtr> value;
 };
 
 /// Estimate of the memory usage (bytes) of a posting cache cell
@@ -208,11 +223,11 @@ struct TextIndexPostingsWeightFunction
 
             if constexpr (std::is_same_v<T, PostingListPtr>)
                 return payload->getSizeInBytes();
-            else if constexpr (std::is_same_v<T, PaddedPODArrayPtr>)
+            else if constexpr (std::is_same_v<T, PaddedPODArrayPtr> || std::is_same_v<T, PODArrayPtr>)
                 return sizeof(*payload) + payload->allocated_bytes();
             else if constexpr (std::is_same_v<T, ScoringPostingsPtr>)
                 return sizeof(*payload) + payload->row_ids.allocated_bytes() + payload->term_frequencies.allocated_bytes();
-            else if constexpr (std::is_same_v<T, PostingListSegmentPtr>)
+            else if constexpr (std::is_same_v<T, PostingListSegmentPtr> || std::is_same_v<T, PostingListSegmentWeightsPtr>)
                 return payload->bytesAllocated();
             else
                 static_assert(false, "Unhandled variant type");
@@ -228,7 +243,7 @@ public:
     {}
 
     template <typename... Args>
-    static UInt128 hash(Args... args)
+    static UInt128 hash(const Args &... args)
     {
         SipHash hasher;
         (hasher.update(args),...);
@@ -244,6 +259,14 @@ public:
         else
             ProfileEvents::increment(ProfileEvents::TextIndexPostingsCacheHits);
         return std::move(cache_entry);
+    }
+
+    /// The phrase-search result of a chunk without matches, shared by all such chunks, so they allocate nothing.
+    /// Like the negative entries of `TextIndexTokensCache`, it has a nonzero weight and counts against both limits.
+    static const MappedPtr & emptyPhraseEntry()
+    {
+        static const auto entry = std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<const PODArray<UInt32>>());
+        return entry;
     }
 };
 

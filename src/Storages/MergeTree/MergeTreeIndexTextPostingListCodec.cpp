@@ -2,20 +2,189 @@
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
 #include <Common/PODArray.h>
+#include <Common/ProfileEvents.h>
 
+#include <roaring/containers/containers.h>
 #include <roaring/roaring.hh>
+#include <roaring/roaring_array.h>
 
 #include <algorithm>
+#include <cstring>
 #include <limits>
 #include <numeric>
+
+namespace ProfileEvents
+{
+    extern const Event TextIndexDecodedArrayContainers;
+    extern const Event TextIndexDecodedBitsetContainers;
+    extern const Event TextIndexDecodedRunContainers;
+}
 
 namespace DB
 {
 
 namespace ErrorCodes
 {
+    extern const int CANNOT_ALLOCATE_MEMORY;
     extern const int CORRUPTED_DATA;
     extern const int SUPPORT_IS_DISABLED;
+}
+
+namespace
+{
+
+/// Counters of the containers created by `SortedRowIdsBitmapBuilder`, added to the profile events in the destructor.
+struct DecodedContainersStats
+{
+    DecodedContainersStats() = default;
+    DecodedContainersStats(const DecodedContainersStats &) = delete;
+    DecodedContainersStats & operator=(const DecodedContainersStats &) = delete;
+
+    ~DecodedContainersStats()
+    {
+        auto add = [](ProfileEvents::Event event, size_t value)
+        {
+            if (value)
+                ProfileEvents::increment(event, value);
+        };
+
+        add(ProfileEvents::TextIndexDecodedArrayContainers, array_containers);
+        add(ProfileEvents::TextIndexDecodedBitsetContainers, bitset_containers);
+        add(ProfileEvents::TextIndexDecodedRunContainers, run_containers);
+    }
+
+    size_t array_containers = 0;
+    size_t bitset_containers = 0;
+    size_t run_containers = 0;
+};
+
+/// Builds a bitmap from strictly increasing row ids one container (2^16 row ids with the same high bits) at a time,
+/// with the container types `addMany` would create: arrays of up to `DEFAULT_MAX_SIZE` values, bitsets above it.
+/// Consecutive row ids become one run instead, where it is smaller than an array of them.
+class SortedRowIdsBitmapBuilder
+{
+public:
+    SortedRowIdsBitmapBuilder(PostingList & postings_, size_t max_row_ids)
+        : postings(postings_)
+    {
+        chassert(postings.isEmpty());
+        window.resize(std::min<size_t>(max_row_ids, 1 << 16));
+    }
+
+    void add(std::span<const UInt32> row_ids)
+    {
+        bool not_increasing = row_ids.front() < next_min_row_id;
+        for (size_t i = 1; i < row_ids.size(); ++i)
+            not_increasing |= row_ids[i] <= row_ids[i - 1];
+
+        if (not_increasing)
+            throw Exception(ErrorCodes::CORRUPTED_DATA, "Corrupted posting list segment: row ids are not strictly increasing");
+
+        next_min_row_id = static_cast<UInt64>(row_ids.back()) + 1;
+
+        if (row_ids.front() >> 16 == row_ids.back() >> 16)
+        {
+            setKey(row_ids.front() >> 16);
+            chassert(window_size + row_ids.size() <= window.size());
+            UInt16 * out = window.data() + window_size;
+            for (size_t i = 0; i < row_ids.size(); ++i)
+                out[i] = static_cast<UInt16>(row_ids[i]);
+            window_size += row_ids.size();
+            return;
+        }
+
+        for (const UInt32 row_id : row_ids)
+        {
+            setKey(row_id >> 16);
+            chassert(window_size < window.size());
+            window[window_size++] = static_cast<UInt16>(row_id);
+        }
+    }
+
+    void finish()
+    {
+        if (window_size != 0)
+            flush();
+    }
+
+private:
+    void setKey(UInt32 new_key)
+    {
+        if (window_size != 0 && new_key != key)
+            flush();
+        key = new_key;
+    }
+
+    void flush()
+    {
+        auto & high_low_container = postings.roaring.high_low_container;
+
+        /// `ra_append` ignores a failure to grow the container directory, so grow it first.
+        if (!roaring::internal::extend_array(&high_low_container, 1))
+            throwCannotAllocate();
+
+        if (roaring::internal::run_container_serialized_size_in_bytes(1)
+                < roaring::internal::array_container_serialized_size_in_bytes(static_cast<int32_t>(window_size))
+            && static_cast<size_t>(window[window_size - 1] - window[0]) + 1 == window_size)
+        {
+            auto * run = roaring::internal::run_container_create_range(window[0], static_cast<UInt32>(window[window_size - 1]) + 1);
+            if (!run)
+                throwCannotAllocate();
+
+            roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), run, RUN_CONTAINER_TYPE);
+            ++stats.run_containers;
+        }
+        else if (window_size <= roaring::internal::DEFAULT_MAX_SIZE)
+        {
+            auto * array = roaring::internal::array_container_create_given_capacity(static_cast<int32_t>(window_size));
+            if (!array)
+                throwCannotAllocate();
+
+            memcpy(array->array, window.data(), window_size * sizeof(UInt16));
+            array->cardinality = static_cast<int32_t>(window_size);
+            roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), array, ARRAY_CONTAINER_TYPE);
+            ++stats.array_containers;
+        }
+        else
+        {
+            auto * bitset = roaring::internal::bitset_container_create();
+            if (!bitset)
+                throwCannotAllocate();
+
+            /// The word being filled is stored on every step and reset without a branch: a branch on the change
+            /// of the word is taken at a position that depends on the data, and is mispredicted for irregular row ids.
+            size_t word_index = window[0] >> 6;
+            UInt64 word = 0;
+            for (size_t i = 0; i < window_size; ++i)
+            {
+                const size_t next_word_index = window[i] >> 6;
+                bitset->words[word_index] = word;
+                word = (next_word_index == word_index ? word : 0) | (UInt64(1) << (window[i] & 63));
+                word_index = next_word_index;
+            }
+            bitset->words[word_index] = word;
+            bitset->cardinality = static_cast<int32_t>(window_size);
+            roaring::internal::ra_append(&high_low_container, static_cast<UInt16>(key), bitset, BITSET_CONTAINER_TYPE);
+            ++stats.bitset_containers;
+        }
+
+        window_size = 0;
+    }
+
+    [[noreturn]] static void throwCannotAllocate()
+    {
+        throw Exception(ErrorCodes::CANNOT_ALLOCATE_MEMORY, "Cannot allocate memory for a posting list bitmap");
+    }
+
+    PostingList & postings;
+    /// The low 16 bits of the row ids of the container with high bits `key`.
+    PODArray<UInt16> window;
+    size_t window_size = 0;
+    UInt32 key = 0;
+    UInt64 next_min_row_id = 0;
+    DecodedContainersStats stats;
+};
+
 }
 
 static_assert(IPostingListEncoder::append_granularity % IPostingListBlockCodec::BLOCK_SIZE == 0,
@@ -59,7 +228,11 @@ SegmentedPostingListCodec::SegmentedPostingListCodec(IPostingListCodec::Type blo
     , block_codec(createPostingListBlockCodec(block_codec_type_))
     , weights_codec(hasScoring() ? createWeightsCodec(scoring, block_codec_type_) : nullptr)
 {
+    /// Reserve the buffers: the first `push_back` into an empty `PODArray` would allocate 4 KiB,
+    /// while the builder of an index keeps an encoder for each token with more than a block of row ids.
     compressed_data.reserve(BLOCK_SIZE);
+    if (hasScoring())
+        compressed_weights.reserve(BLOCK_SIZE);
     block_values.reserve(BLOCK_SIZE);
 }
 
@@ -83,6 +256,16 @@ void SegmentedPostingListCodec::append(std::span<const UInt32> row_ids, std::spa
     {
         chassert(context.doc_lengths && !context.doc_lengths->empty());
         doc_lengths = *context.doc_lengths;
+
+        /// The row ids of a merge are decoded from disk, and `encodeBlock` uses them to index `doc_lengths`.
+        /// They are sorted by the format, so the two ends bound them all.
+        const UInt32 first_row_id = context.doc_lengths_first_row_id;
+        if (row_ids.front() < first_row_id || row_ids.back() - first_row_id >= doc_lengths.size())
+        {
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted data in text index: row ids [{}, {}] are outside of the {} document lengths starting at row {}",
+                row_ids.front(), row_ids.back(), doc_lengths.size(), first_row_id);
+        }
     }
 
     total_row_ids += row_ids.size();
@@ -95,6 +278,7 @@ void SegmentedPostingListCodec::append(std::span<const UInt32> row_ids, std::spa
             auto & descriptor = segment_descriptors.emplace_back();
             descriptor.row_id_begin = row_ids[pos];
             descriptor.compressed_data_offset = compressed_data.size();
+            descriptor.compressed_weights_offset = compressed_weights.size();
             segment_block_metas.emplace_back();
             prev_row_id = row_ids[pos];
         }
@@ -143,10 +327,8 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
             header.cardinality, max_cardinality);
     }
 
-    /// With weights every block is followed by a block of the weights.
     const UInt64 max_blocks = (header.cardinality + BLOCK_SIZE - 1) / BLOCK_SIZE;
-    const UInt64 max_block_bytes = block_codec->maxBlockBytes() + (has_weights ? weights_codec->maxBlockBytes() : 0);
-    const UInt64 max_payload_bytes = max_blocks * max_block_bytes;
+    const UInt64 max_payload_bytes = max_blocks * block_codec->maxBlockBytes();
 
     if (header.payload_bytes > max_payload_bytes)
     {
@@ -160,37 +342,74 @@ SegmentedPostingListCodec::SegmentData SegmentedPostingListCodec::readSegmentDat
     return segment_data;
 }
 
+std::span<const std::byte> SegmentedPostingListCodec::readWeightsData(ReadBuffer & in, const Header & header, PaddedPODArray<char> & buffer)
+{
+    chassert(weights_codec);
+    const UInt64 num_blocks = (header.cardinality + BLOCK_SIZE - 1) / BLOCK_SIZE;
+
+    /// The Index Section: the number of blocks, then the last row id and the offset of each block.
+    UInt64 index_num_blocks = 0;
+    readVarUInt(index_num_blocks, in);
+
+    if (index_num_blocks != num_blocks)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: Index Section has {} blocks while {} row ids take {} blocks",
+            index_num_blocks, header.cardinality, num_blocks);
+    }
+
+    for (UInt64 i = 0; i < 2 * num_blocks; ++i)
+    {
+        UInt64 value = 0;
+        readVarUInt(value, in);
+    }
+
+    /// The weights end with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
+    const UInt64 arrays_bytes = 2 * num_blocks;
+    const UInt64 max_weights_bytes = arrays_bytes + num_blocks * weights_codec->maxBlockBytes();
+
+    if (header.weights_bytes < arrays_bytes || header.weights_bytes > max_weights_bytes)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: weights of {} bytes are not in the range [{}, {}] for {} row ids",
+            header.weights_bytes, arrays_bytes, max_weights_bytes, header.cardinality);
+    }
+
+    const char * weights_data = readContiguousBytes(in, header.weights_bytes, buffer);
+    return std::span(reinterpret_cast<const std::byte *>(weights_data), header.weights_bytes - arrays_bytes);
+}
+
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer)
 {
     auto segment_data = readSegmentData(in, max_cardinality, buffer);
-    const bool has_weights = hasScoring();
 
     const size_t num_blocks = segment_data.header.cardinality / BLOCK_SIZE;
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
 
     block_values.resize(BLOCK_SIZE);
+    SortedRowIdsBitmapBuilder builder(postings, segment_data.header.cardinality);
 
     for (size_t i = 0; i < num_blocks; i++)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), BLOCK_SIZE));
-        if (has_weights)
-            skipWeights(segment_data.payload, BLOCK_SIZE);
-        postings.addMany(BLOCK_SIZE, block_values.data());
+        builder.add(std::span(block_values.data(), BLOCK_SIZE));
     }
     if (tail_size)
     {
         decodeBlock(segment_data.payload, std::span(block_values.data(), tail_size));
-        if (has_weights)
-            skipWeights(segment_data.payload, tail_size);
-        postings.addMany(tail_size, block_values.data());
+        builder.add(std::span(block_values.data(), tail_size));
     }
+    builder.finish();
 }
 
 void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<char> & buffer)
 {
     auto segment_data = readSegmentData(in, max_cardinality, buffer);
-    const bool has_weights = hasScoring();
+    decodeRowIds(segment_data, row_ids);
+}
 
+void SegmentedPostingListCodec::decodeRowIds(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids)
+{
     const size_t num_blocks = segment_data.header.cardinality / BLOCK_SIZE;
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
 
@@ -200,16 +419,10 @@ void SegmentedPostingListCodec::decode(ReadBuffer & in, UInt64 max_cardinality, 
     for (size_t i = 0; i < num_blocks; i++)
     {
         decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE));
-        if (has_weights)
-            skipWeights(segment_data.payload, BLOCK_SIZE);
         out_pos += BLOCK_SIZE;
     }
     if (tail_size)
-    {
         decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size));
-        if (has_weights)
-            skipWeights(segment_data.payload, tail_size);
-    }
 }
 
 void SegmentedPostingListCodec::decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, PaddedPODArray<char> & buffer)
@@ -218,22 +431,23 @@ void SegmentedPostingListCodec::decodeWithWeights(ReadBuffer & in, UInt64 max_ca
     chassert(hasScoring());
     auto segment_data = readSegmentData(in, max_cardinality, buffer);
 
+    /// The row ids may point into `buffer`, which the weights reuse, so decode them first.
+    decodeRowIds(segment_data, row_ids);
+    auto weights_data = readWeightsData(in, segment_data.header, buffer);
+
     const size_t num_blocks = segment_data.header.cardinality / BLOCK_SIZE;
     const size_t tail_size = segment_data.header.cardinality % BLOCK_SIZE;
 
-    size_t out_pos = row_ids.size();
-    row_ids.resize(out_pos + segment_data.header.cardinality);
-
     for (size_t i = 0; i < num_blocks; i++)
-    {
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, BLOCK_SIZE));
-        decodeWeights(segment_data.payload, BLOCK_SIZE, weights);
-        out_pos += BLOCK_SIZE;
-    }
+        decodeWeights(weights_data, BLOCK_SIZE, weights);
     if (tail_size)
+        decodeWeights(weights_data, tail_size, weights);
+
+    if (!weights_data.empty())
     {
-        decodeBlock(segment_data.payload, std::span(row_ids.data() + out_pos, tail_size));
-        decodeWeights(segment_data.payload, tail_size, weights);
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted posting list segment: {} bytes are left after the weights of {} row ids",
+            weights_data.size(), segment_data.header.cardinality);
     }
 }
 
@@ -262,6 +476,8 @@ void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo
                 header.segment_min_dl_byte = std::min(header.segment_min_dl_byte, meta.min_dl_byte);
                 header.segment_max_weight_minus_one = std::max(header.segment_max_weight_minus_one, meta.max_weight_minus_one);
             }
+
+            header.weights_bytes = 2 * block_metas.size() + descriptor.compressed_weights_size;
         }
 
         header.write(out, block_codec->type(), hasScoring());
@@ -278,10 +494,13 @@ void SegmentedPostingListCodec::serializeTo(WriteBuffer & out, TokenPostingsInfo
         for (const auto & meta : block_metas)
             writeVarUInt(meta.relative_offset, out);
 
-        /// When scoring is on, the per-block block-max UB arrays follow `block_offsets[]`
-        /// as two raw `UInt8` arrays: `min_dl_byte[]` then `max_weight_minus_one[]`.
+        /// When scoring is on, the weights follow the Index Section, so that a reader of the row ids alone stops before them:
+        /// the weights blocks, and then the per-block block-max UB inputs as two raw `UInt8` arrays,
+        /// `min_dl_byte[]` then `max_weight_minus_one[]`.
         if (hasScoring())
         {
+            out.write(compressed_weights.data() + descriptor.compressed_weights_offset, descriptor.compressed_weights_size);
+
             for (const auto & meta : block_metas)
                 writeBinaryLittleEndian(meta.min_dl_byte, out);
 
@@ -342,6 +561,7 @@ void SegmentedPostingListCodec::encodeBlock(
         block_meta.min_dl_byte = min_dl_byte;
         block_meta.max_weight_minus_one = static_cast<UInt8>(std::min<UInt32>(255, max_weight - 1));
         encodeWeights(weights, block_row_ids.size());
+        segment_descriptor.compressed_weights_size = compressed_weights.size() - segment_descriptor.compressed_weights_offset;
     }
 
     segment_descriptor.compressed_data_size = compressed_data.size() - segment_descriptor.compressed_data_offset;
@@ -355,9 +575,9 @@ void SegmentedPostingListCodec::encodeWeights(std::span<const UInt32> weights, s
 
     /// An empty `weights` means every weight in the block is 1.
     if (weights.empty())
-        weights_codec->encodeOnes(count, compressed_data);
+        weights_codec->encodeOnes(count, compressed_weights);
     else
-        weights_codec->encodeBlock(weights, compressed_data);
+        weights_codec->encodeBlock(weights, compressed_weights);
 }
 
 void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out)
@@ -369,13 +589,6 @@ void SegmentedPostingListCodec::decodeBlock(std::span<const std::byte> & in, std
     /// its own bytes remaining (the Index Section is not part of this buffer). We only need `in` advanced past it.
     block_codec->decodeBlock(in, out.size(), out, prev_row_id);
     prev_row_id = out.back();
-}
-
-void SegmentedPostingListCodec::skipWeights(std::span<const std::byte> & in, size_t count)
-{
-    chassert(count <= BLOCK_SIZE);
-    chassert(weights_codec);
-    weights_codec->skipBlock(in, count);
 }
 
 void SegmentedPostingListCodec::decodeWeights(std::span<const std::byte> & in, size_t count, PaddedPODArray<UInt32> & weights)

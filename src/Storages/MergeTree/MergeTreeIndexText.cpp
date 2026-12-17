@@ -1,4 +1,3 @@
-#include <Core/SettingsEnums.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
 #include <Storages/MergeTree/IMergeTreeDataPartInfoForReader.h>
 #include <Storages/MergeTree/TextIndexAnalyzer.h>
@@ -100,8 +99,8 @@ namespace MergeTreeSetting
     extern const MergeTreeSettingsNonZeroUInt64 text_index_posting_list_block_size;
     extern const MergeTreeSettingsTextIndexPostingListCodec text_index_posting_list_codec;
     extern const MergeTreeSettingsMergeTreeTextIndexSerializationVersion text_index_serialization_version;
-    extern const MergeTreeSettingsBool allow_experimental_text_index_phrase_search;
     extern const MergeTreeSettingsBool allow_experimental_text_index_scoring;
+    extern const MergeTreeSettingsBool enable_text_index_phrase_search;
 }
 
 namespace Setting
@@ -126,9 +125,9 @@ static_assert(static_cast<UInt64>(IPostingListCodec::Type::PFor) == 2);
 /// within one index.
 static constexpr bool DEFAULT_POSITIONS = false;
 
-/// Fixed for the same reason. A phrase with slop below the gap cannot span two elements of an `Array` row.
-/// The maximum keeps the gap a one-byte VarUInt in the header and bounds the growth of the positions.
+/// Fixed for the same reason. A phrase with slop below the gap cannot span two `Array` elements.
 static constexpr UInt64 DEFAULT_POSITION_INCREMENT_GAP = 63;
+/// Keeps the gap a one-byte VarUInt and bounds the growth of positions.
 static constexpr UInt64 MAX_POSITION_INCREMENT_GAP = 127;
 
 static String formatTokensForLogs(const ITokenizer & tokenizer, const std::vector<String> & tokens)
@@ -375,6 +374,18 @@ static void checkRawRowIdsOrder(std::span<const UInt32> row_ids)
     }
 }
 
+/// Raw and embedded postings store `(weight - 1)` per row id, so a stored `UInt32` maximum would wrap to the impossible weight 0.
+static void restoreRawWeights(std::span<UInt32> weights)
+{
+    for (auto & weight : weights)
+    {
+        if (weight == std::numeric_limits<UInt32>::max())
+            throw Exception(ErrorCodes::CORRUPTED_DATA,
+                "Corrupted data in text index: raw posting list stores weight {} which does not fit into UInt32", UInt64{weight} + 1);
+        weight += 1;
+    }
+}
+
 /// Small posting lists are stored as raw VarUInt-encoded row ids, followed by
 /// one VarUInt-encoded `(weight - 1)` per row id if the posting list stores weights.
 /// Appends the row ids to `row_ids` and, if `weights` is not null, the exact weight of every row to it.
@@ -414,10 +425,9 @@ static void deserializeRawPostings(
     weights->resize(old_weights_size + cardinality);
 
     for (size_t i = old_weights_size; i < weights->size(); ++i)
-    {
         readVarUInt((*weights)[i], istr);
-        (*weights)[i] += 1;
-    }
+
+    restoreRawWeights({weights->data() + old_weights_size, cardinality});
 }
 
 PostingListPtr PostingsSerialization::deserializeToBitmap(ReadBuffer & istr, const TokenPostingsInfo & info, size_t segment_idx)
@@ -474,6 +484,7 @@ void PostingsSerialization::deserializeToArray(ReadBuffer & istr, const TokenPos
     size_t cardinality = row_ids.size() - old_size;
     checkSegmentRowRange(info, segment_idx, cardinality, cardinality ? row_ids[old_size] : 0, cardinality ? row_ids.back() : 0);
 }
+
 
 bool RowsRange::intersects(const RowsRange & other) const
 {
@@ -895,6 +906,16 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     LOG_TEST(getLogger("MergeTreeIndexGranuleText"), "Reading tokens {} from part {}",
         formatTokensForLogs(*condition_text.getTokenizer(), tokens_to_read), state.part_info.getDataPartStorage()->getFullPath());
 
+    auto record_missing_token = [&](std::string_view token)
+    {
+        if (use_negative_tokens_cache)
+        {
+            tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
+            ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
+        }
+        analyzer->addMissingToken(token);
+    };
+
     /// Collect blocks ids in the same order as tokens are sorted by cardinality.
     std::vector<size_t> blocks_ids_to_read;
     std::unordered_map<size_t, std::vector<std::string_view>> block_id_to_tokens;
@@ -902,8 +923,13 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
     for (const auto & token : tokens_to_read)
     {
         size_t idx = sparse_index.upperBound(token);
-        if (idx != 0)
-            --idx;
+        if (idx == 0)
+        {
+            /// The first token in the sparse index is the dictionary minimum.
+            record_missing_token(token);
+            continue;
+        }
+        --idx;
 
         auto [it, inserted] = block_id_to_tokens.try_emplace(idx);
         if (inserted)
@@ -935,15 +961,7 @@ void MergeTreeIndexGranuleText::analyzeDictionaryForTokens(
         auto [matched_indices, missing_tokens] = matchTokens(block_tokens, std::move(needed_tokens));
 
         for (const auto & token : missing_tokens)
-        {
-            if (use_negative_tokens_cache)
-            {
-                tokens_cache->setNotFound(TextIndexTokensCache::hash(index_id_for_caches, token));
-                ProfileEvents::increment(ProfileEvents::TextIndexTokensCacheNegativeMisses);
-            }
-
-            analyzer->addMissingToken(token);
-        }
+            record_missing_token(token);
 
         if (analyzer->alwaysFalse())
         {
@@ -1875,6 +1893,7 @@ void TextIndexSerialization::checkPositionIncrementGap(const TextIndexHeader & h
 TextIndexHeader TextIndexSerialization::deserializeHeader(ReadBuffer & istr)
 {
     ProfileEvents::increment(ProfileEvents::TextIndexReadSparseIndexBlocks);
+
     TextIndexHeader header = deserializeHeaderPrefix(istr);
 
     size_t num_sparse_index_tokens = 0;
@@ -1947,8 +1966,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
             else if (info.cardinality != 0)
             {
                 readVarUInts(istr, info.cardinality, info.embedded_weights);
-                for (auto & weight : info.embedded_weights)
-                    weight += 1;
+                restoreRawWeights({info.embedded_weights.data(), info.embedded_weights.size()});
             }
         }
     }
@@ -2004,7 +2022,7 @@ TokenPostingsInfo TextIndexSerialization::deserializeTokenInfo(ReadBuffer & istr
     return info;
 }
 
-void TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
+std::optional<UInt64> TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
 {
     using enum PostingsSerialization::Flags;
 
@@ -2035,21 +2053,27 @@ void TextIndexSerialization::skipTokenInfo(ReadBuffer & istr)
         /// Embedded postings store one VarUInt-encoded `(weight - 1)` per row inline after the row ids.
         if (header & HasWeights)
             skipVarUInts(istr, cardinality);
+
+        return std::nullopt;
     }
-    else
+
+    UInt64 num_postings_blocks = 1;
+
+    if (!(header & SingleBlock))
+        readVarUInt(num_postings_blocks, istr);
+
+    std::optional<UInt64> offset;
+    for (size_t j = 0; j < num_postings_blocks; ++j)
     {
-        UInt64 num_postings_blocks = 1;
+        if (j == 0)
+            readVarUInt(offset.emplace(), istr);
+        else
+            ignoreVarUInt(istr);
 
-        if (!(header & SingleBlock))
-            readVarUInt(num_postings_blocks, istr);
-
-        for (size_t j = 0; j < num_postings_blocks; ++j)
-        {
-            ignoreVarUInt(istr);
-            ignoreVarUInt(istr);
-            ignoreVarUInt(istr);
-        }
+        ignoreVarUInt(istr);
+        ignoreVarUInt(istr);
     }
+    return offset;
 }
 
 std::pair<ColumnPtr, UInt64> TextIndexSerialization::deserializeTokens(ReadBuffer & istr)
@@ -2082,16 +2106,30 @@ std::vector<TokenPostingsInfoPtr> TextIndexSerialization::deserializeTokenInfos(
     chassert(matched_indices.back() < num_tokens);
     chassert(std::is_sorted(matched_indices.begin(), matched_indices.end()));
 
-    for (size_t i = 0, j = 0; i < num_tokens && j < matched_indices.size(); ++i)
+    /// Each posting list is contiguous in the .pst file, so a later one starts no earlier than the end of an earlier one.
+    TokenPostingsInfo * unbounded = nullptr;
+    auto bound = [&](UInt64 next_offset)
     {
-        if (matched_indices[j] != i)
+        if (unbounded && next_offset > unbounded->offsets.back())
+            unbounded->postings_end = next_offset;
+        unbounded = nullptr;
+    };
+
+    for (size_t i = 0, j = 0; i < num_tokens && (j < matched_indices.size() || unbounded); ++i)
+    {
+        if (j == matched_indices.size() || matched_indices[j] != i)
         {
-            skipTokenInfo(istr);
+            if (auto offset = skipTokenInfo(istr))
+                bound(*offset);
             continue;
         }
 
-        auto info = deserializeTokenInfo(istr, /*with_postings=*/ true);
-        result.emplace_back(std::make_shared<TokenPostingsInfo>(std::move(info)));
+        auto & info = *result.emplace_back(std::make_shared<TokenPostingsInfo>(deserializeTokenInfo(istr, /*with_postings=*/ true)));
+        if (!(info.header & PostingsSerialization::Flags::EmbeddedPostings) && !info.offsets.empty())
+        {
+            bound(info.offsets.front());
+            unbounded = &info;
+        }
         ++j;
     }
 
@@ -2375,8 +2413,11 @@ void PostingListBuilder::add(UInt32 value, UInt32 position, const PostingListBui
         {
             if (context.scoring == TextIndexScoringKind::BM25)
             {
-                state.emplace<Large>(inline_state->values, inline_state->size);
-                std::get<Large>(state).addRowRepeat(value);
+                /// Copy the inline values first: `emplace` destroys the `Inline` alternative before it constructs `Large`.
+                auto inline_values = inline_state->values;
+                const UInt8 inline_size = inline_state->size;
+                auto & large = state.emplace<Large>(inline_values, inline_size);
+                large.addRowRepeat(value);
             }
             return;
         }
@@ -2561,7 +2602,7 @@ UInt32 MergeTreeIndexTextGranuleBuilder::takeTokenPositions(UInt32 count)
 
 void MergeTreeIndexTextGranuleBuilder::startElement()
 {
-    /// The first element of a row, and elements after ones without tokens, add no gap of their own.
+    /// No gap before the first token of a row, and elements without tokens add none.
     if (current_token_position != 0)
         pending_position_gap = params.position_increment_gap;
 }
@@ -2837,7 +2878,7 @@ void MergeTreeIndexAggregatorText::update(const Block & block, size_t * pos, siz
 
     if (postprocessor->hasActions() && !use_postprocessor_drop_fast_path)
     {
-        /// The postprocessor maps tokens 1:1, so the element token offsets also apply to the postprocessed tokens.
+        /// The postprocessor maps tokens 1:1, so the element offsets stay valid.
         IColumn::Offsets element_token_offsets;
         const bool track_elements = params.enable_positions && params.position_increment_gap != 0;
         ColumnPtr tokenized
@@ -2868,7 +2909,6 @@ void MergeTreeIndexAggregatorText::update(const Block & block, size_t * pos, siz
                 const std::string_view ref = preprocessed_column->getDataAt(i);
                 granule_builder.addDocument(ref, context);
             }
-
             granule_builder.incrementCurrentRow();
         }
     }
@@ -2886,7 +2926,7 @@ void MergeTreeIndexAggregatorText::addDocumentsFromArray(
 {
     const ColumnArray * column_array = assert_cast<const ColumnArray *>(column.get());
     const IColumn & column_data = column_array->getData();
-    const IColumn::Offsets & column_offsets = column_array->getOffsets();
+    IColumn::OffsetsView column_offsets = column_array->getOffsets();
     const bool data_is_nullable = isColumnNullableOrLowCardinalityNullable(column_data);
 
     if constexpr (tokenize)
@@ -3055,20 +3095,6 @@ MergeTreeIndexSubstreams MergeTreeIndexText::getSubstreams() const
     return substreams;
 }
 
-MergeTreeIndexSubstreams MergeTreeIndexText::getPotentialSubstreams() const
-{
-    /// `.dl` and `.pos` unconditionally: whether a part holds them is a property of that part,
-    /// not of the current `params.scoring` and `params.enable_positions`.
-    return
-    {
-        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexDocLengths, ".dl", ".idx"},
-        {MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"}
-    };
-}
-
 MergeTreeIndexFormat MergeTreeIndexText::getPhysicalFormat(
     const MergeTreeDataPartChecksums & checksums, const IDataPartStorage & storage, const std::string & relative_path_prefix) const
 {
@@ -3083,15 +3109,20 @@ MergeTreeIndexFormat MergeTreeIndexText::getPhysicalFormat(
         {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"}
     };
 
+    /// `.pos` and `.dl` are probed only if the definition writes them, because only then are they read: with
+    /// `escape_index_filenames = 0` the file of another index named `<name>.pos` or `<name>.dl` has the same name.
+    /// A stale substream left by an earlier definition is still found by `getAllSubstreamsInPart`.
+
     /// V2: the part has the positions substream.
-    if (indexFileExistsInChecksums(checksums, relative_path_prefix + ".pos", ".idx", &storage))
+    if (params.enable_positions && indexFileExistsInChecksums(checksums, relative_path_prefix + ".pos", ".idx", &storage))
     {
         substreams.push_back({MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"});
         version = 2;
     }
 
-    /// V3: doc lengths file exists on disk.
-    if (indexFileExistsInChecksums(checksums, relative_path_prefix + ".dl", ".idx", &storage))
+    /// V3: the part has the document lengths substream.
+    if (params.scoring == TextIndexScoringKind::BM25
+        && indexFileExistsInChecksums(checksums, relative_path_prefix + ".dl", ".idx", &storage))
     {
         substreams.push_back({MergeTreeIndexSubstream::Type::TextIndexDocLengths, ".dl", ".idx"});
         version = 3;
@@ -3285,9 +3316,9 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
     bool enable_positions = extractFieldOption<UInt64>(options, ARGUMENT_POSITIONS).value_or(DEFAULT_POSITIONS) != 0;
     TextIndexScoringKind scoring = parseTextIndexScoringKind(extractFieldOption<String>(options, ARGUMENT_SCORING).value_or("none"));
 
-    /// Only the elements of an `Array` row are separated. With the `array` tokenizer every element is one token, and a phrase spans elements.
+    /// Only the elements of an `Array` row are separated.
     UInt64 position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP).value_or(DEFAULT_POSITION_INCREMENT_GAP);
-    if (!enable_positions || !isArray(index.data_types[0]) || tokenizer->getType() == ITokenizer::Type::Array)
+    if (!enable_positions || !isArray(index.data_types[0]))
         position_increment_gap = 0;
 
     String posting_list_codec_name = extractFieldOption<String>(options, ARGUMENT_POSTING_LIST_CODEC)
@@ -3350,7 +3381,20 @@ MergeTreeIndexPtr textIndexCreator(StorageMetadataPtr metadata_snapshot, const I
     return std::make_shared<MergeTreeIndexText>(std::move(metadata_snapshot), index, index_params, std::move(tokenizer), std::move(posting_list_codec));
 }
 
-void textIndexValidator(const IndexDescription & index, bool attach, const MergeTreeSettings & settings)
+MergeTreeIndexSubstreams textIndexPotentialSubstreams()
+{
+    /// `.dl` and `.pos` unconditionally: whether a part holds them does not depend on the current `scoring` and `enable_positions`.
+    return
+    {
+        {MergeTreeIndexSubstream::Type::Regular, "", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexDictionary, ".dct", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexPostings, ".pst", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexDocLengths, ".dl", ".idx"},
+        {MergeTreeIndexSubstream::Type::TextIndexPositions, ".pos", ".idx"}
+    };
+}
+
+void textIndexValidator(const IndexDescription & index, bool is_stored_definition, const MergeTreeSettings & settings)
 {
     auto options = convertArgumentsToOptionsMap(index.arguments);
 
@@ -3381,19 +3425,14 @@ void textIndexValidator(const IndexDescription & index, bool attach, const Merge
     if (positions > 1)
         throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be 0 or 1, but got {}", ARGUMENT_POSITIONS, positions);
 
-    if (positions && !settings[MergeTreeSetting::allow_experimental_text_index_phrase_search])
+    if (positions && !settings[MergeTreeSetting::enable_text_index_phrase_search])
         throw Exception(ErrorCodes::SUPPORT_IS_DISABLED,
-            "Text index argument '{}' is experimental. Enable it with the MergeTree setting "
-            "`allow_experimental_text_index_phrase_search = 1`.", ARGUMENT_POSITIONS);
+            "Text index argument '{}' requires the MergeTree setting `enable_text_index_phrase_search` to be enabled.", ARGUMENT_POSITIONS);
 
     if (auto position_increment_gap = extractFieldOption<UInt64>(options, ARGUMENT_POSITION_INCREMENT_GAP))
     {
         if (!positions)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' requires '{} = 1'", ARGUMENT_POSITION_INCREMENT_GAP, ARGUMENT_POSITIONS);
-
-        if (tokenizer->getType() == ITokenizer::Type::Array)
-            throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' is not supported with the `{}` tokenizer",
-                ARGUMENT_POSITION_INCREMENT_GAP, ArrayTokenizer::getExternalName());
 
         if (*position_increment_gap < 1 || *position_increment_gap > MAX_POSITION_INCREMENT_GAP)
             throw Exception(ErrorCodes::BAD_ARGUMENTS, "Text index argument '{}' must be between 1 and {}, but got {}",
@@ -3436,7 +3475,7 @@ void textIndexValidator(const IndexDescription & index, bool attach, const Merge
     {
         /// The table setting can be changed by `ALTER TABLE ... MODIFY SETTING`, e.g. to `none`, which would make
         /// the stored index definition invalid, so the codec of a scoring index must be a part of the definition.
-        if (!attach && !posting_list_codec_argument)
+        if (!is_stored_definition && !posting_list_codec_argument)
         {
             throw Exception(ErrorCodes::BAD_ARGUMENTS,
                 "Text index scoring '{}' requires the '{}' argument in the index definition: "

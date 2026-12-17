@@ -4,15 +4,12 @@
 #include <base/defines.h>
 #include <base/types.h>
 #include <Storages/MergeTree/PostingListBlockCodec.h>
-#include <Storages/MergeTree/PostingListWeightsCodec.h>
 #include <Storages/MergeTree/PostingListSegment.h>
 #include <Core/SettingsEnums.h>
-#include <Common/VectorWithMemoryTracking.h>
 #include <algorithm>
 #include <array>
 #include <memory>
 #include <type_traits>
-#include <utility>
 #include <vector>
 
 namespace DB
@@ -23,7 +20,6 @@ class TextIndexPostingsCache;
 enum class TextIndexScoringKind : UInt8;
 class IColumn;
 class MergeTreeReaderStream;
-class MergeTreeIndexGranularity;
 
 /// Operation type for padding the column with the posting list.
 enum class PadOp { Or, And };
@@ -97,7 +93,8 @@ class PostingListCursor
 public:
     /// Compressed posting list, decoded lazily from `.pst`. With a `postings_cache_`, decoded segments are
     /// memoized (keyed by `index_id_for_cache_` + byte offset) and shared; pass `nullptr` to skip caching.
-    /// `scoring_` is the scoring kind of the index, which determines the codec of the weights in the posting list.
+    /// `scoring_` is the scoring kind of the index: with scoring the segment headers carry the sizes of the weights,
+    /// which the cursor does not read.
     PostingListCursor(
         MergeTreeReaderStream & stream_,
         const TokenPostingsInfo & info_,
@@ -158,27 +155,23 @@ public:
     }
 
 protected:
-    /// Decodes the packed block. The base implementation decodes the doc-id deltas only and
-    /// requires them to consume the whole Index Section span, unless the token carries term
-    /// frequencies (then a sub-payload the base cursor does not read follows the deltas).
-    virtual void decodeBlock(size_t block_idx);
-
     /// Point `current_segment` at the `segment_idx`-th segment (from the cache or `buildPostingSegment`)
     /// without decoding block data yet. No-op for shared-array cursors, which already hold the array.
-    void prepareSegment(size_t segment_idx);
+    /// Virtual so that `PostingListScoringCursor` also prepares the weights of the segment.
+    virtual void prepareSegment(size_t segment_idx);
 
     /// Reads and parses one compressed segment from `stream` into an immutable `PostingListSegment`.
     /// Invoked on a cache miss (or directly when no posting cache is available).
     PostingListSegment buildPostingSegment(size_t segment_idx);
 
-    /// Decodes postings from the packed block into `decoded_values`.
-    /// Returns the number of consumed bytes.
-    size_t decodeBlockPostings(size_t block_idx);
-
     /// Advance to the first doc_id >= target within the current segment.
     /// Uses binary search on `block_last_row_ids` for O(log N) access.
     /// Returns false if target exceeds this segment's range.
     bool advanceImpl(uint32_t target);
+
+    /// Decode the packed block at `block_idx` into `decoded_values`.
+    /// Virtual so that `PostingListScoringCursor` also decodes the weights of the block.
+    virtual void decodeBlock(size_t block_idx);
 
     /// Linear scan over an embedded (fully materialized) posting list.
     /// Returns the range of rows written.
@@ -225,8 +218,6 @@ protected:
     /// Per-block payload codec for the current segment's codec type; lazily created and reused across all
     /// blocks of this cursor (a posting list is written with a single codec).
     std::unique_ptr<IPostingListBlockCodec> block_codec;
-    /// Codec of the weights. The cursor skips the weights, so it only bounds the payload size of the segment.
-    std::unique_ptr<IPostingListWeightsCodec> weights_codec;
 
     size_t decoded_count = 0;    /// Number of valid entries reachable via `decoded_values_ptr`.
     size_t index = 0;            /// Read position within `decoded_values_ptr`.

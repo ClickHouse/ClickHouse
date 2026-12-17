@@ -209,37 +209,16 @@ TEST(BitpackingTfElisionTest, AllOnesBlockEmitsExactlyOneTfByte)
     const size_t num_blocks = (count + BLOCK_SIZE - 1) / BLOCK_SIZE;
     ASSERT_EQ(num_blocks, 2u);
 
-    /// Compute the exact expected size delta between the WITH-TF (all-ones) encoding and the
-    /// no-TF encoding, derived precisely from the format:
-    ///   - per segment header: +2 raw UB bytes (segment_min_dl_byte, segment_max_tf_minus_one)
-    ///   - per block TF sub-payload: +1 byte each (bw_tfs == 0, NO payload) — the elision
-    ///   - per block Index Section UB arrays: +2 bytes each (min_dl_byte[b], max_tf_minus_one[b])
-    /// (block_offsets[] are unchanged in count; their VarUInt values shift because each block grew
-    ///  by exactly its TF sub-payload, but VarUInt width can change, so we don't assume offset
-    ///  byte-width equality — instead we measure the TF sub-payload contribution directly below.)
-    const size_t num_segments = 1;
-    const size_t expected_header_ub = num_segments * 2;          /// 2 UB bytes per segment header
-    const size_t expected_tf_subpayload = num_blocks * 1;        /// 1 byte/block, elided payload
-    const size_t expected_index_ub = num_blocks * 2;             /// min_dl_byte[] + max_tf_minus_one[]
-
-    /// The block_offsets[] VarUInts may widen by at most a small amount because each block's payload
-    /// grew by exactly 1 byte (the elided TF header). Rather than depend on VarUInt widths, assert the
-    /// lower bound (delta >= the fixed parts) and that the only block-growth is the 1-byte/block TF
-    /// header (delta - header_ub - index_ub - offset_widening == num_blocks).
+    /// The exact size delta between the WITH-TF (all-ones) encoding and the no-TF encoding:
+    ///   - segment header: +2 raw bytes (`min_dl_byte`, `max_weight_minus_one`) and the 1-byte `weights_bytes` VarUInt;
+    ///   - weights section: 1 byte per block (`bw_tfs == 0`, no payload: the elision),
+    ///     then `min_dl_byte[b]` and `max_weight_minus_one[b]` per block.
+    /// The row id blocks and the Index Section are the same in both encodings.
+    const size_t expected_header = 2 + 1;
+    const size_t expected_weights = num_blocks * (1 + 2);
     const Int64 delta = static_cast<Int64>(enc_all_ones.size()) - static_cast<Int64>(enc_no_tf.size());
-
-    /// The fixed (non-offset) additions: header UB + per-block TF header + per-block index UB.
-    const Int64 fixed_additions
-        = static_cast<Int64>(expected_header_ub) + static_cast<Int64>(expected_tf_subpayload) + static_cast<Int64>(expected_index_ub);
-
-    /// Each block's payload grew by exactly 1 byte (its elided TF header), which can push a
-    /// block_offsets[] VarUInt across a 7-bit boundary, adding at most 1 byte per offset entry.
-    const Int64 max_offset_widening = static_cast<Int64>(num_blocks);
-
-    EXPECT_GE(delta, fixed_additions)
-        << "WITH-TF encoding must be at least the fixed UB + 1-byte/block TF header larger";
-    EXPECT_LE(delta, fixed_additions + max_offset_widening)
-        << "WITH-TF encoding may exceed the fixed additions only by VarUInt offset widening (<= 1 byte/block)";
+    EXPECT_EQ(delta, static_cast<Int64>(expected_header + expected_weights))
+        << "WITH-TF encoding must add only the header weight fields and 1 TF byte + 2 bound bytes per block";
 
     /// Direct, VarUInt-independent isolation of the per-block TF sub-payload size.
     /// We re-walk the payload region of each segment and confirm each block's TF header is present and

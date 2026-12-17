@@ -1,7 +1,10 @@
 #include <Storages/MergeTree/PostingListScoringCursor.h>
 #include <Storages/MergeTree/MergeTreeIndexText.h>
+#include <Storages/MergeTree/MergeTreeReaderStream.h>
+#include <Storages/MergeTree/TextIndexCache.h>
 #include <Common/Exception.h>
 #include <Common/ProfileEvents.h>
+#include <IO/ReadBuffer.h>
 
 namespace ProfileEvents
 {
@@ -67,45 +70,104 @@ void PostingListScoringCursor::seekBlock(uint32_t doc_id)
     current_block = static_cast<size_t>(it - block_last_row_ids.begin());
 }
 
-void PostingListScoringCursor::decodeBlock(size_t block_idx)
+void PostingListScoringCursor::prepareSegment(size_t segment_idx)
 {
-    const size_t consumed_bytes = decodeBlockPostings(block_idx);
+    PostingListCursor::prepareSegment(segment_idx);
 
-    const auto & segment = *current_segment;
-    const size_t payload_offset = static_cast<size_t>(segment.block_offsets[block_idx]);
-    const size_t tf_offset = payload_offset + consumed_bytes;
-
-    const size_t next_offset = (block_idx + 1 < segment.block_count)
-        ? static_cast<size_t>(segment.block_offsets[block_idx + 1])
-        : segment.payload_buffer.size();
-
-    if (tf_offset >= next_offset)
+    /// A posting list is written with a single codec, so this creates the weights codec once per cursor.
+    if (!weights_codec || weights_codec_type != current_segment->codec_type)
     {
-        throw Exception(ErrorCodes::CORRUPTED_DATA,
-            "Corrupted data in scoring posting list cursor: term-frequency sub-payload offset {} is "
-            "outside block bounds [{}, {}) for block {}",
-            tf_offset, payload_offset, next_offset, block_idx);
+        weights_codec = createPostingListWeightsCodec(current_segment->codec_type);
+        weights_codec_type = current_segment->codec_type;
     }
 
-    std::span<const std::byte> compressed_tf_data(
-        reinterpret_cast<const std::byte *>(segment.payload_buffer.data() + tf_offset),
-        next_offset - tf_offset);
+    if (!postings_cache)
+    {
+        current_weights = std::make_shared<PostingListSegmentWeights>(buildSegmentWeights());
+        return;
+    }
+
+    auto key = TextIndexPostingsCache::hash(
+        index_id_for_cache, info->offsets[segment_idx], static_cast<UInt8>(TextIndexPostingsCacheKind::SegmentWeights));
+
+    auto cell = postings_cache->getOrSet(key, [&]
+    {
+        return std::make_shared<TextIndexPostingsCacheCell>(std::make_shared<PostingListSegmentWeights>(buildSegmentWeights()));
+    });
+
+    current_weights = std::get<PostingListSegmentWeightsPtr>(cell->value);
+}
+
+PostingListSegmentWeights PostingListScoringCursor::buildSegmentWeights() const
+{
+    const auto & segment = *current_segment;
+
+    /// The weights end with the arrays of the per-block `min_dl_byte` and `max_weight_minus_one`.
+    const UInt64 arrays_bytes = 2 * segment.block_count;
+    const UInt64 max_weights_bytes = arrays_bytes + segment.block_count * weights_codec->maxBlockBytes();
+
+    if (segment.weights_bytes < arrays_bytes || segment.weights_bytes > max_weights_bytes)
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in scoring posting list cursor: weights of {} bytes are not in the range [{}, {}] for {} row ids",
+            segment.weights_bytes, arrays_bytes, max_weights_bytes, segment.doc_count);
+    }
+
+    PostingListSegmentWeights weights;
+    weights.buffer.resize(segment.weights_bytes);
+    weights.block_offsets.resize(segment.block_count);
+
+    stream->seekToMark({segment.weights_offset_in_file, 0});
+    stream->getDataBuffer()->readStrict(reinterpret_cast<char *>(weights.buffer.data()), segment.weights_bytes);
+
+    /// The weights blocks have no index: their offsets follow from the sizes of the blocks.
+    std::span<const std::byte> blocks(reinterpret_cast<const std::byte *>(weights.buffer.data()), segment.weights_bytes - arrays_bytes);
+    size_t offset = 0;
+
+    for (size_t block_idx = 0; block_idx < segment.block_count; ++block_idx)
+    {
+        size_t count = IPostingListBlockCodec::BLOCK_SIZE;
+        if (block_idx == segment.block_count - 1 && segment.tail_size > 0)
+            count = segment.tail_size;
+
+        weights.block_offsets[block_idx] = offset;
+        offset += weights_codec->skipBlock(blocks, count);
+    }
+
+    if (!blocks.empty())
+    {
+        throw Exception(ErrorCodes::CORRUPTED_DATA,
+            "Corrupted data in scoring posting list cursor: {} bytes are left after the weights blocks of {} row ids",
+            blocks.size(), segment.doc_count);
+    }
+
+    return weights;
+}
+
+void PostingListScoringCursor::decodeBlock(size_t block_idx)
+{
+    PostingListCursor::decodeBlock(block_idx);
+
+    const auto & weights = *current_weights;
+    const size_t offset = weights.block_offsets[block_idx];
+    const size_t next_offset = block_idx + 1 < weights.block_offsets.size() ? weights.block_offsets[block_idx + 1] : weights.blocksEnd();
+
+    std::span<const std::byte> block_data(reinterpret_cast<const std::byte *>(weights.buffer.data() + offset), next_offset - offset);
 
     /// With BM25 scoring the weights are the term frequencies.
-    chassert(weights_codec);
-    weights_codec->decodeBlock(compressed_tf_data, decoded_count, std::span<uint32_t>(decoded_tfs, decoded_count));
+    weights_codec->decodeBlock(block_data, decoded_count, std::span<uint32_t>(decoded_tfs, decoded_count));
 }
 
 UInt8 PostingListScoringCursor::minDocumentLengthByte(size_t block_idx) const
 {
-    return is_embedded ? 0 : current_segment->block_min_dl_byte[block_idx];
+    return is_embedded ? 0 : current_weights->blockMinDocumentLengthByte(block_idx);
 }
 
 UInt8 PostingListScoringCursor::maxTermFrequencyMinusOne(size_t block_idx) const
 {
     return is_embedded
         ? embedded_scoring_postings->max_tf_minus_one
-        : current_segment->block_max_weight_minus_one[block_idx];
+        : current_weights->blockMaxWeightMinusOne(block_idx);
 }
 
 UInt8 PostingListScoringCursor::segmentMinDocumentLengthByte() const
@@ -123,7 +185,7 @@ UInt8 PostingListScoringCursor::segmentMaxTermFrequencyMinusOne() const
 Float32 PostingListScoringCursor::blockMaxScore(const BM25Weight & w) const
 {
     /// The embedded cursor has no `current_segment`; its single block carries the precomputed UB pair.
-    chassert(is_embedded || (current_block < current_segment->block_count && !current_segment->block_max_weight_minus_one.empty()));
+    chassert(is_embedded || (current_block < current_segment->block_count && current_weights));
     const size_t block_index = currentBlockIndex();
 
     return maxTermFrequencyMinusOne(block_index) == 255

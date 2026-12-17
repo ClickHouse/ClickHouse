@@ -1,6 +1,7 @@
 #pragma once
 
 #include <Storages/MergeTree/PostingListCursor.h>
+#include <Storages/MergeTree/PostingListWeightsCodec.h>
 #include <Storages/MergeTree/TextIndexDocLengthsReader.h>
 #include <Storages/MergeTree/BM25Kernel.h>
 #include <memory>
@@ -13,6 +14,7 @@ struct ScoringPostings;
 
 /// Scoring extension of `PostingListCursor`: also decodes per-block term frequencies and exposes
 /// the per-block / per-segment block-max upper-bound (UB) inputs for BM25 pruning (WAND / MaxScore).
+/// The term frequencies are the weights that follow the Index Section of each segment (see `PostingListSegmentWeights`).
 class PostingListScoringCursor : public PostingListCursor
 {
 public:
@@ -54,10 +56,23 @@ public:
     Float32 segmentMaxScore(const BM25Weight & w) const;
 
 protected:
+    /// Also points `current_weights` at the weights of the segment (from the cache or `buildSegmentWeights`).
+    void prepareSegment(size_t segment_idx) override;
+
     /// Decodes postings from the packed block into `decoded_values` and term frequencies into `decoded_tfs`.
     void decodeBlock(size_t block_idx) override;
 
 private:
+    /// Reads the weights of the current segment from `stream` and finds the offsets of their blocks.
+    PostingListSegmentWeights buildSegmentWeights() const;
+
+    /// Codec of the weights blocks of the current segment, created for the codec of its row ids, `weights_codec_type`.
+    std::unique_ptr<IPostingListWeightsCodec> weights_codec;
+    IPostingListCodec::Type weights_codec_type = IPostingListCodec::Type::None;
+
+    /// The weights of the current segment. Held by shared_ptr, like `current_segment`.
+    PostingListSegmentWeightsPtr current_weights;
+
     /// Per-granule `SmallFloat` doc-length cursor, queried by the granule-local row id.
     const TextIndexDocLengthsReader * doc_lengths = nullptr;
 

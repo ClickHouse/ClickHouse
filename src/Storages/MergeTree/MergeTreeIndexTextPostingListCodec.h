@@ -38,9 +38,11 @@ namespace ErrorCodes
 /// Posting lists are additionally split into "segments" (logical chunks, controlled by postings_list_block_size)
 /// to simplify metadata and to support multiple ranges per token (min/max row id per segment).
 ///
-/// With scoring every block is followed by the per-row weights of its row ids, encoded by the weights codec
-/// that the scoring kind determines (see `createWeightsCodec`), and the segment header and the Index Section
-/// carry the block-max inputs of the scoring (see `PackedBlockMeta`).
+/// With scoring the per-row weights follow the Index Section of the segment, so a reader of the row ids alone
+/// stops before them. Segment layout:
+///   [header][row id blocks][Index Section][weights: weights blocks, min_dl_byte[], max_weight_minus_one[]]
+/// The weights blocks are encoded by the codec that the scoring kind determines (see `createWeightsCodec`),
+/// and the per-block arrays after them are the block-max inputs of the scoring (see `PackedBlockMeta`).
 ///
 /// Assumes that input row ids are strictly increasing.
 class SegmentedPostingListCodec
@@ -70,6 +72,7 @@ class SegmentedPostingListCodec
             {
                 writeBinaryLittleEndian(segment_min_dl_byte, out);
                 writeBinaryLittleEndian(segment_max_weight_minus_one, out);
+                writeVarUInt(weights_bytes, out);
             }
         }
 
@@ -100,12 +103,13 @@ class SegmentedPostingListCodec
             {
                 readBinaryLittleEndian(segment_min_dl_byte, in);
                 readBinaryLittleEndian(segment_max_weight_minus_one, in);
+                readVarUInt(weights_bytes, in);
             }
         }
 
         /// Block codec used for this segment's payload. Filled by read.
         IPostingListCodec::Type codec_type = IPostingListCodec::Type::Bitpacking;
-        /// Number of compressed bytes (per segment) following this header
+        /// Number of bytes of the row id blocks following this header
         uint64_t payload_bytes = 0;
         /// Number of postings (row ids) in this segment
         uint32_t cardinality = 0;
@@ -115,10 +119,12 @@ class SegmentedPostingListCodec
         UInt8 segment_min_dl_byte = 0xFF;
         /// Max saturating `(weight - 1)` across the segment (`255` is the "max weight >= 256" sentinel). Written only with weights.
         UInt8 segment_max_weight_minus_one = 0;
+        /// Number of bytes of the weights after the Index Section, including the per-block arrays. Written only with weights.
+        uint64_t weights_bytes = 0;
     };
 
-    /// A segment header together with its payload, which points either into the read
-    /// buffer or into the scratch buffer passed to `readSegment`.
+    /// A segment header together with its row id blocks, which point either into the read
+    /// buffer or into the scratch buffer passed to `readSegmentData`.
     struct SegmentData
     {
         Header header;
@@ -132,8 +138,12 @@ class SegmentedPostingListCodec
         uint32_t cardinality = 0;
         /// Start offset in `compressed_data`
         size_t compressed_data_offset = 0;
-        /// Payload size in bytes (excluding header)
+        /// Size of the row id blocks in bytes (excluding header)
         size_t compressed_data_size = 0;
+        /// Start offset in `compressed_weights`
+        size_t compressed_weights_offset = 0;
+        /// Size of the weights blocks in bytes
+        size_t compressed_weights_size = 0;
         /// Row range covered by this segment.
         uint32_t row_id_begin = 0;
         uint32_t row_id_end = 0;
@@ -144,7 +154,7 @@ class SegmentedPostingListCodec
     {
         /// Last row_id in this packed block
         UInt32 last_row_id = 0;
-        /// Offset within segment payload (from segment data start)
+        /// Offset of the row id block within the row id blocks of the segment
         UInt64 relative_offset = 0;
         /// Min `SmallFloat` doc-length byte in this block.
         UInt8 min_dl_byte = 0xFF;
@@ -197,7 +207,7 @@ public:
     /// to reconstruct absolute row ids.
     ///
     /// `max_cardinality` bounds the sizes claimed by the segment header (see `readSegmentData`).
-    /// With scoring every block is followed by its weights, which are skipped.
+    /// With scoring the weights after the Index Section are not read.
     void decode(ReadBuffer & in, UInt64 max_cardinality, PostingList & postings, PaddedPODArray<char> & buffer);
 
     /// The same, but appends the decoded row ids to the plain array,
@@ -206,21 +216,15 @@ public:
 
     /// Deserializes a postings list with the exact per-row weights.
     ///
-    /// Works like the above, but the weights payload of each block is decoded.
+    /// Works like the above, then steps over the Index Section and decodes the weights blocks after it.
     /// Every decoded weight is appended to `weights`, parallel to the decoded row ids.
     void decodeWithWeights(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<UInt32> & row_ids, PaddedPODArray<UInt32> & weights, PaddedPODArray<char> & buffer);
 
 private:
     /// Encodes one block of up to BLOCK_SIZE row ids as deltas and appends it to `compressed_data`.
+    /// With scoring the block of its weights is appended to `compressed_weights`.
     ///
-    /// Block layout:
-    ///   [1 byte bits][row ids payload][weights payload]
-    ///
-    /// - bits: max bit-width among deltas in this block
-    /// - row ids payload: Codec::encode(...) bitpacked bytes
-    /// - weights payload: the per-row weights encoded by the weights codec, only with scoring
-    ///
-    /// Also updates current segment metadata (cardinality, payload size).
+    /// Also updates current segment metadata (cardinality, payload sizes).
     ///
     /// When scoring is enabled, the block-max metadata takes the doc lengths from `doc_lengths[row_id - doc_lengths_first_row_id]`.
     void encodeBlock(
@@ -229,7 +233,7 @@ private:
         std::span<const UInt8> doc_lengths,
         UInt32 doc_lengths_first_row_id);
 
-    /// Encodes one block of `count` weights with the weights codec and appends it to `compressed_data`, after its deltas.
+    /// Encodes one block of `count` weights with the weights codec and appends it to `compressed_weights`.
     /// An empty `weights` means that every weight is 1.
     void encodeWeights(std::span<const UInt32> weights, size_t count);
 
@@ -240,20 +244,27 @@ private:
     /// - Updates prev_row_id to the last decoded row id
     void decodeBlock(std::span<const std::byte> & in, std::span<uint32_t> out);
 
-    /// Reads a segment header and returns it together with the segment payload.
+    /// Decodes all row id blocks of `segment_data` and appends the row ids to `row_ids`.
+    void decodeRowIds(SegmentData & segment_data, PaddedPODArray<UInt32> & row_ids);
+
+    /// Reads a segment header and returns it together with the row id blocks of the segment.
     /// Throws CORRUPTED_DATA if the header claims more than `max_cardinality` row ids or more payload bytes than they can take.
     SegmentData readSegmentData(ReadBuffer & in, UInt64 max_cardinality, PaddedPODArray<char> & buffer);
 
-    /// Skips one block's weights.
-    void skipWeights(std::span<const std::byte> & in, size_t count);
+    /// Reads the weights of the segment with `header`, with `in` positioned right after its row id blocks.
+    /// Steps over the Index Section, reads the weights, and returns their blocks without the per-block arrays after them.
+    /// The result may point into `buffer`, so the row id blocks must be decoded before.
+    std::span<const std::byte> readWeightsData(ReadBuffer & in, const Header & header, PaddedPODArray<char> & buffer);
 
     /// Decodes one block's weights and appends the exact weight for each row to `weights`.
     void decodeWeights(std::span<const std::byte> & in, size_t count, PaddedPODArray<UInt32> & weights);
 
     /// Number of row ids per segment.
     size_t segment_size = 0;
-    /// All segments. Filled on encode only: decode reads the payload from the buffer passed to it.
+    /// The row id blocks of all segments. Filled on encode only: decode reads the payload from the buffer passed to it.
     PODArray<char> compressed_data;
+    /// The weights blocks of all segments, with scoring. Filled on encode only.
+    PODArray<char> compressed_weights;
     /// Last encoded/decoded row id
     uint32_t prev_row_id = 0;
     /// Number of row ids in the open segment.
@@ -267,8 +278,8 @@ private:
     /// Total number of postings added across all segments.
     size_t total_row_ids = 0;
     /// Scoring kind of the weights stored with the row ids, `None` without weights.
-    /// With scoring `serializeTo` also emits the per-segment header block-max bytes and the per-block
-    /// `min_dl_byte[]`/`max_weight_minus_one[]` arrays.
+    /// With scoring `serializeTo` also emits the per-segment header block-max bytes and, after the Index Section,
+    /// the weights blocks and the per-block `min_dl_byte[]`/`max_weight_minus_one[]` arrays.
     TextIndexScoringKind scoring;
     /// Per-block payload codec (bitpacking). On encode it is fixed by the constructor; on decode it
     /// is created from the segment header. One instance is reused across all blocks of a single encode/decode call.

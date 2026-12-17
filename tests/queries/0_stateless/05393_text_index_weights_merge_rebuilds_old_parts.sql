@@ -6,6 +6,8 @@
 -- and must rebuild the index from the source rows.
 
 SET enable_analyzer = 1;
+-- The row numbers in the posting lists follow the physical order of the rows, which depends on the sorting key direction.
+SET force_primary_key_reverse_order = 0;
 
 DROP TABLE IF EXISTS tab_scoring_rebuild;
 

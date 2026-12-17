@@ -2,6 +2,8 @@
 -- format version 3, and phrase search must still find and read the positions substream.
 
 SET enable_analyzer = 1;
+-- The row numbers in the posting lists follow the physical order of the rows, which depends on the sorting key direction.
+SET force_primary_key_reverse_order = 0;
 SET query_plan_direct_read_from_text_index = 1;
 
 DROP TABLE IF EXISTS tab_phrase_scoring;

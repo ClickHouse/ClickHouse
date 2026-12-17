@@ -96,7 +96,7 @@ public:
     DataTypePtr getReturnTypeImpl(const ColumnsWithTypeAndName & arguments) const override
     {
         parseBM25FunctionArguments(arguments);
-        return std::make_shared<DataTypeFloat32>();
+        return make_intrusive<DataTypeFloat32>();
     }
 
     /// Header computation and constant analysis run the function on zero or one row in dry-run mode

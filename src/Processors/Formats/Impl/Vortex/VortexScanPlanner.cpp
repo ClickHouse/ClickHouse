@@ -17,9 +17,9 @@
 
 #include <fmt/ranges.h>
 
-#include <algorithm>
-
 #include <Common/UnorderedSetWithMemoryTracking.h>
+
+#include <boost/algorithm/string/predicate.hpp>
 
 #include <vortex_ffi.h>
 
@@ -27,6 +27,7 @@ namespace ProfileEvents
 {
 extern const Event VortexFilterPushdownConjunctsPushed;
 extern const Event VortexFilterPushdownConjunctsDropped;
+extern const Event VortexTopKFilterPushdown;
 }
 
 namespace DB
@@ -110,7 +111,7 @@ VortexExpressionPtr buildFilter(
             continue;
         ++plan.filter_conjuncts_pushed;
         if (filter)
-            filter = VortexExpressionPtr(vortex_ffi_expr_and(filter.get(), expression.get()));
+            filter = buildVortexExpression(vortex_ffi_expr_and, filter.get(), expression.get());
         else
             filter = std::move(expression);
     }
@@ -134,12 +135,14 @@ VortexScanPlan planVortexScan(
     ///
     /// A header entry can also name a subcolumn, `name.sub`, which `ArrowIPC::buildChunk` can only
     /// extract once the whole field `name` has been read - hence the second name per column.
+    /// With case-insensitive matching all fields equal to the name up to case are read, `ArrowIPC::buildChunk` picks one.
+    const bool case_insensitive = format_settings.arrow.case_insensitive_column_matching;
     UnorderedSetWithMemoryTracking<std::string> added_column_names;
     auto add_column_name = [&](const std::string & name)
     {
-        const bool in_file = std::ranges::any_of(file_schema.fields, [&](const auto & field) { return field.name == name; });
-        if (in_file && added_column_names.emplace(name).second)
-            plan.column_names.push_back(name);
+        for (const auto & field : file_schema.fields)
+            if ((case_insensitive ? boost::iequals(field.name, name) : field.name == name) && added_column_names.emplace(field.name).second)
+                plan.column_names.push_back(field.name);
     };
     for (const auto & column : header)
     {
@@ -150,12 +153,25 @@ VortexScanPlan planVortexScan(
     if (filter_info)
         plan.rows_to_read = filter_info->rows_to_read.get();
 
-    if (!plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info && filter_info->hasFilter())
+    const bool push_down = !plan.column_names.empty() && format_settings.vortex.filter_push_down && filter_info;
+    if (push_down && filter_info->filter_actions_dag)
     {
         plan.filter = buildFilter(header, file_schema, *filter_info, format_settings, plan);
         ProfileEvents::increment(ProfileEvents::VortexFilterPushdownConjunctsPushed, plan.filter_conjuncts_pushed);
         ProfileEvents::increment(
             ProfileEvents::VortexFilterPushdownConjunctsDropped, plan.filter_conjuncts_total - plan.filter_conjuncts_pushed);
+    }
+
+    if (push_down && filter_info->top_k_filter)
+    {
+        /// The threshold is a value of the sort column's type, no string is parsed.
+        VortexExpressionConverter converter(header, file_schema, format_settings, format_settings);
+        if (auto threshold = converter.tryConvertTopKThreshold(*filter_info->top_k_filter))
+        {
+            ProfileEvents::increment(ProfileEvents::VortexTopKFilterPushdown);
+            plan.filter = plan.filter ? buildVortexExpression(vortex_ffi_expr_and, plan.filter.get(), threshold.get()) : std::move(threshold);
+            plan.has_top_k_threshold = true;
+        }
     }
 
     LOG_TEST(

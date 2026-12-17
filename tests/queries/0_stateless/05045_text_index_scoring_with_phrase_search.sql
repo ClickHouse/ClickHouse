@@ -28,14 +28,14 @@ INSERT INTO tab_phrase_scoring VALUES
     (5, 'raft consensus protocol overview');
 
 SELECT '-- hasPhrase uses the positions of the scoring index';
-SELECT groupArray(id) FROM tab_phrase_scoring WHERE hasPhrase(body, 'raft consensus');
-SELECT groupArray(id) FROM tab_phrase_scoring WHERE hasPhrase(body, 'consensus raft');
-SELECT groupArray(id) FROM tab_phrase_scoring WHERE hasPhrase(body, 'raft protocol');
+SELECT arraySort(groupArray(id)) FROM tab_phrase_scoring WHERE hasPhrase(body, 'raft consensus');
+SELECT arraySort(groupArray(id)) FROM tab_phrase_scoring WHERE hasPhrase(body, 'consensus raft');
+SELECT arraySort(groupArray(id)) FROM tab_phrase_scoring WHERE hasPhrase(body, 'raft protocol');
 
 SELECT '-- the same after a merge of multiple parts';
 INSERT INTO tab_phrase_scoring VALUES (6, 'raft consensus basics'), (7, 'log raft');
 OPTIMIZE TABLE tab_phrase_scoring FINAL;
-SELECT groupArray(id) FROM tab_phrase_scoring WHERE hasPhrase(body, 'raft consensus');
+SELECT arraySort(groupArray(id)) FROM tab_phrase_scoring WHERE hasPhrase(body, 'raft consensus');
 
 -- The reference: the same rows inserted at once, so its index is built without a merge.
 CREATE TABLE tab_phrase_scoring_ref

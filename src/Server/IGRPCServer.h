@@ -26,6 +26,9 @@ public:
 
     /// Returns the number of current threads.
     [[nodiscard]] virtual size_t currentThreads() const = 0;
+
+    /// Returns the number of calls that were refused instead of being served.
+    [[nodiscard]] virtual size_t refusedConnections() const { return 0; }
 };
 }
 #endif
