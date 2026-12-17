@@ -1673,6 +1673,9 @@ QValue QCompiler::applyValue(const QValue & target, QValues args, QEnvironment &
         else
             result.aggregated |= string.aggregated;
         result.is_string = true;
+        /// An item of a string is a character, exactly when the string is exact (an item of a column is not).
+        result.qtype = QType::Char;
+        result.qtype_is_exact = result.kind != QValueKind::Column && string.qtype == QType::Char && string.qtype_is_exact;
         return result;
     }
 
@@ -1774,12 +1777,16 @@ QValue QCompiler::compileApply(const QNodePtr & node, QEnvironment & env, QScope
         /// The bounds are compared by the rules of q: a null is in the range that starts with a null.
         bool plain = isNotNull(value.ast) && isNotNull(low.ast) && isNotNull(high.ast);
         QValues args{std::move(value), std::move(low), std::move(high)};
-        return atomic("within", std::move(args),
+        QValue result = atomic("within", std::move(args),
             [plain](const ASTs & asts)
             {
                 return makeASTFunction("and", compare("greaterOrEquals", asts[0], asts[1], plain), compare("lessOrEquals", asts[0], asts[2], plain));
             },
             scope);
+        /// `within` gives booleans: `(2 within (1;3))~1` is false.
+        result.setDeterminedQType(QType::Boolean);
+        result.is_string = false;
+        return result;
     }
 
     /// `$[c;a;b]`, `$[c1;a1;c2;a2;else]`: a conditional evaluates its conditions from the left, and only the branch

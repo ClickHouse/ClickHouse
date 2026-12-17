@@ -2665,6 +2665,8 @@ const std::unordered_map<String, Handler> & handlers()
             c.expectArgs(3);
             QValue result = c.compiler.atomic(c.name, {c.scalarArg(0), c.scalarArg(1), c.scalarArg(2)},
                 [](const ASTs & asts) { return fn("replaceAll", asts[0], asts[1], asts[2]); }, c.scope);
+            /// `ssr` gives strings: `(ssr["abc";"b";"x"])~`axc` is false.
+            result.setDeterminedQType(QType::Char);
             result.is_string = true;
             return result;
         };
@@ -2680,6 +2682,8 @@ const std::unordered_map<String, Handler> & handlers()
             result.kind = list.kind;
             result.aggregated = list.aggregated || separator.aggregated;
             result.windowed = list.windowed || separator.windowed;
+            /// `sv` gives a string, or a symbol for a symbol separator, as `` `.` sv `a`b `` is `` `a.b ``.
+            result.setDeterminedQType(isSymbol(separator) ? QType::Symbol : QType::Char);
             return result;
         };
         h["vs"] = [](Call & c)
@@ -2692,6 +2696,8 @@ const std::unordered_map<String, Handler> & handlers()
             QValue result = c.compiler.atomic(c.name, {value}, [&](const ASTs & asts) { return fn("splitByString", separator.ast, asts[0]); }, c.scope);
             result.depth += 1;
             result.is_string = true;
+            /// `vs` gives a list of strings, or of symbols for a symbol separator.
+            result.setDeterminedQType(isSymbol(separator) ? QType::Symbol : QType::Char);
             return result;
         };
         h["bin"] = [](Call & c)
