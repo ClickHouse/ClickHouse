@@ -1,5 +1,7 @@
 #pragma once
 
+#include <DataTypes/DataTypeLowCardinality.h>
+#include <DataTypes/DataTypeNullable.h>
 #include <DataTypes/DataTypesNumber.h>
 #include <Columns/ColumnVector.h>
 #include <Functions/IFunction.h>
@@ -15,9 +17,7 @@ namespace DB
 namespace ErrorCodes
 {
     extern const int ILLEGAL_COLUMN;
-    extern const int ILLEGAL_TYPE_OF_ARGUMENT;
     extern const int PARAMETER_OUT_OF_BOUND;
-    extern const int TOO_FEW_ARGUMENTS_FOR_FUNCTION;
 }
 
 
@@ -28,41 +28,40 @@ public:
     static constexpr auto name = Name::name;
     static FunctionPtr create(ContextPtr) { return std::make_shared<FunctionBitTestMany>(); }
 
-    String getName() const override { return name; }
+    [[nodiscard]] String getName() const override { return name; }
 
-    bool isVariadic() const override { return true; }
-    bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & /*arguments*/) const override { return false; }
-    size_t getNumberOfArguments() const override { return 0; }
-
-    DataTypePtr getReturnTypeImpl(const DataTypes & arguments) const override
+    [[nodiscard]] bool isVariadic() const override { return true; }
+    /// A non-constant bit position out of range throws for some rows only. Wide integers are rejected for every row.
+    [[nodiscard]] bool isSuitableForShortCircuitArgumentsExecution(const DataTypesWithConstInfo & arguments) const override
     {
-        if (arguments.size() < 2)
-            throw Exception(ErrorCodes::TOO_FEW_ARGUMENTS_FOR_FUNCTION, "Number of arguments for function {} doesn't match: "
-                "passed {}, should be at least 2.", getName(), arguments.size());
+        if (arguments.empty() || !isNativeInteger(removeNullable(recursiveRemoveLowCardinality(arguments[0].type))))
+            return false;
 
-        const auto & first_arg = arguments.front();
-
-        if (!isInteger(first_arg))
-            throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of first argument of function {}", first_arg->getName(), getName());
-
-
+        bool has_non_const_position = false;
         for (size_t i = 1; i < arguments.size(); ++i)
         {
-            const auto & pos_arg = arguments[i];
-
-            if (!isUInt(pos_arg))
-                throw Exception(ErrorCodes::ILLEGAL_TYPE_OF_ARGUMENT, "Illegal type {} of {} argument of function {}", pos_arg->getName(), i, getName());
+            if (!isNativeUInt(removeNullable(recursiveRemoveLowCardinality(arguments[i].type))))
+                return false;
+            has_non_const_position |= !arguments[i].is_const;
         }
-
-        return std::make_shared<DataTypeUInt8>();
+        return has_non_const_position;
     }
+    [[nodiscard]] size_t getNumberOfArguments() const override { return 0; }
 
-    DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    [[nodiscard]] String getSignatureString() const override
     {
-        return std::make_shared<DataTypeUInt8>();
+        /// Both positions match the legacy checks exactly: `isInteger` for the value and
+        /// `isUInt` for every bit position, so wide integers are accepted here and rejected
+        /// later by the column dispatch, as they have always been.
+        return "(Integer, UInt, ...) -> UInt8";
     }
 
-    ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
+    [[nodiscard]] DataTypePtr getReturnTypeForDefaultImplementationForDynamic() const override
+    {
+        return make_intrusive<DataTypeUInt8>();
+    }
+
+    [[nodiscard]] ColumnPtr executeImpl(const ColumnsWithTypeAndName & arguments, const DataTypePtr & result_type, size_t input_rows_count) const override
     {
         const auto * value_col = arguments.front().column.get();
 
@@ -162,7 +161,7 @@ private:
     }
 
     template <typename ValueType>
-    PaddedPODArray<ValueType> createMask(const size_t size, const ColumnsWithTypeAndName & arguments) const
+    [[nodiscard]] PaddedPODArray<ValueType> createMask(const size_t size, const ColumnsWithTypeAndName & arguments) const
     {
         PaddedPODArray<ValueType> mask(size, ValueType{});
 

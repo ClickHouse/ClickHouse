@@ -1,5 +1,6 @@
 #pragma once
 
+#include <DataTypes/DataTypeObject.h>
 #include <DataTypes/IDataType.h>
 
 #include <algorithm>
@@ -26,7 +27,9 @@
 namespace DB
 {
 
+class ASTAlterCommand;
 class ASTExpressionList;
+class ASTColumns;
 class ASTFunction;
 class ASTIdentifier;
 class ASTOrderByElement;
@@ -34,6 +37,8 @@ class ASTCreateQuery;
 class ASTInsertQuery;
 class ASTColumnDeclaration;
 class ASTDropQuery;
+class ASTDictionaryLayout;
+class ASTFunctionWithKeyValueArguments;
 class ASTIndexDeclaration;
 class ASTProjectionDeclaration;
 class ASTRefreshStrategy;
@@ -52,11 +57,7 @@ class SettingsChanges;
 /// name behind fuzzer-produced chains like `first_valueOrNullDistinct`.
 /// Combinator spelling is case-sensitive in ClickHouse (`sumIf` is valid,
 /// `sumif` is not), so these stay PascalCase.
-inline const Strings aggregate_combinator_suffixes = {
-    "If", "Array", "Map", "ForEach", "Distinct", "OrDefault", "OrFill",
-    "OrNull", "Resample", "ArgMin", "ArgMax", "MergeState", "State", "Merge",
-    "SimpleState", "Tuple", "RespectNulls", "IgnoreNulls", "Null",
-};
+const Strings & aggregateCombinatorSuffixes();
 
 /*
  * This is an AST-based query fuzzer that makes random modifications to query
@@ -85,19 +86,21 @@ public:
     /// query structure for oracle correctness testing.
     bool oracle_mode = false;
 
+    /// The queries repeating `full_query` on the fuzzed copies of its table (or database)
+    ASTs getQueriesForFuzzedTables(const IAST & ast, std::string_view full_query);
     ASTs getDropQueriesForFuzzedTables(const ASTDropQuery & drop_query);
     void notifyQueryFailed(ASTPtr ast);
 
     static bool isSuitableForFuzzing(const ASTCreateQuery & create);
 
-    UInt64 getSeed() const { return seed; }
+    [[nodiscard]] UInt64 getSeed() const { return seed; }
 
     /// Returns the total number of accumulated AST fragments (column-like + table-like).
-    size_t getAccumulatedStateSize() const { return column_like.size() + table_like.size(); }
+    [[nodiscard]] size_t getAccumulatedStateSize() const { return column_like.size() + table_like.size(); }
 
     /// Returns query parameters collected/generated during the last fuzzMain() call.
     /// Callers should pass these to the execution context via setQueryParameters().
-    const NameToNameMap & getLastQueryParameters() const { return last_query_parameters; }
+    [[nodiscard]] const NameToNameMap & getLastQueryParameters() const { return last_query_parameters; }
 
     void setSeed(const UInt64 new_seed)
     {
@@ -107,6 +110,9 @@ public:
 
     /// When measuring performance, sometimes change settings
     void getRandomSettings(SettingsChanges & settings_changes);
+
+    /// Whether to run an `INSERT` once more as it is, as a client retry does, to exercise insert deduplication
+    [[nodiscard]] bool shouldRetryInsert() { return fuzz_rand() % 10 == 0; }
 
 private:
     template <typename Parser>
@@ -266,8 +272,12 @@ private:
 
     // Various helper functions follow, normally you shouldn't have to call them.
     Field getRandomField(int type);
+    /// A `(key, value)` tuple, the element type of `Map`
+    Field getRandomMapEntry();
     Field fuzzField(Field field);
     ASTPtr getRandomColumnLike();
+    const ASTIdentifier * getRandomColumnIdentifier();
+    String getRandomColumnName();
     /// Builds a fuzzed asterisk/matcher (`*`, `* LIKE/ILIKE '<pattern>'`, `table.*`, `COLUMNS(...)`),
     /// optionally with column transformers, exercising the parser path added in
     /// https://github.com/ClickHouse/ClickHouse/pull/104569.
@@ -306,11 +316,12 @@ private:
     /// A JSON Object with the given typed paths / SKIP lists and randomized numeric parameters. A source
     /// limit, when given, is what an unfired randomization keeps.
     DataTypePtr makeRandomObject(
-        std::unordered_map<String, DataTypePtr> typed_paths = {},
+        DataTypeObject::TypedPathsMap typed_paths = {},
         std::unordered_set<String> paths_to_skip = {},
         std::vector<String> path_regexps_to_skip = {},
         std::optional<size_t> source_max_dynamic_paths = std::nullopt,
-        std::optional<size_t> source_max_dynamic_types = std::nullopt);
+        std::optional<size_t> source_max_dynamic_types = std::nullopt,
+        std::unordered_set<String> shared_typed_paths = {});
     /// An (Simple)AggregateFunction re-validated via the factory; nullptr if the aggregate rejects the
     /// arguments or the emitted name does not reparse. version is the one parsed from the source AST.
     DataTypePtr makeAggregateFunctionType(
@@ -330,15 +341,19 @@ private:
     void fuzzWindowFrame(ASTWindowDefinition & def);
     void fuzzWindowDefinition(ASTWindowDefinition & def);
     void fuzzCreateQuery(ASTCreateQuery & create);
-    void swapEngineToCollapsing(ASTStorage & storage, ASTExpressionList * columns_list);
+    void fuzzOnCluster(IAST & ast);
     void fuzzRefreshStrategy(ASTRefreshStrategy & strategy, bool allow_incremental);
-    void fuzzTableStorage(ASTStorage & storage);
+    void fuzzTableStorage(ASTStorage & storage, ASTColumns * columns_list);
     void fuzzExplainQuery(ASTExplainQuery & explain);
     ASTExplainQuery::ExplainKind fuzzExplainKind(ASTExplainQuery::ExplainKind kind = ASTExplainQuery::ExplainKind::QueryPipeline);
     void fuzzExplainSettings(ASTSetQuery & settings_ast, ASTExplainQuery::ExplainKind kind);
-    void fuzzCodecFunction(ASTFunction & codec_fn);
+    void fuzzCodecFunction(ASTFunction & codec_fn, bool always = false);
     void fuzzColumnDeclaration(ASTColumnDeclaration & column);
     void fuzzColumnDeclarationList(ASTExpressionList & columns);
+    /// The `CODEC <path> (...)` entries of a column list, added to a list that has none.
+    void fuzzCodecDeclarations(ASTColumns & columns_list);
+    /// Point a codec target at a subcolumn inside it, or at its parent.
+    void fuzzCodecTarget(String & name);
     ASTPtr makeTextIndexTokenizer();
     String makeTextTokenizerArgument();
     void fuzzIndexDeclaration(ASTIndexDeclaration & index);
@@ -366,10 +381,24 @@ private:
 
     void fuzzTableFunctionName(ASTPtr & table_function);
     void fuzzClusterFunctionArguments(ASTFunction & fn);
+    void fuzzStorageArguments(ASTFunction & fn, ASTSetQuery * engine_settings);
+    String fuzzStructure(const String & structure);
+    String fuzzHivePath(String path);
+    String fuzzQueryText(const String & text, bool is_expression);
+    ASTPtr makeScalarSubquery(ASTPtr expr);
+    void fuzzDictionaryLayout(ASTDictionaryLayout & layout);
+    void fuzzDictionarySource(ASTFunctionWithKeyValueArguments & source);
+    void addQueueSettings(SettingsChanges & changes, bool on_s3);
+    void addMemorySettings(SettingsChanges & changes);
+    void fuzzExistingEngineParameters(ASTStorage & storage);
+    void fuzzProxyDatabaseEngine(ASTStorage & storage);
+    void fuzzStorageDatabaseEngine(ASTStorage & storage);
     void fuzzMergeFunctionArguments(ASTFunction & fn);
     String makeFuzzedLikePattern();
     String makeBraceExpansion();
     String makeRemoteHostDescriptor(bool secure);
+    ASTPtr makeShardingKey();
+    ASTPtr makeLoopbackTableFunction(const ASTs & args);
     void wrapTableAsDistributed(ASTTableExpression & table);
     void callTableAsParameterizedView(ASTTableExpression & table);
     void wrapTableAsMerge(ASTTableExpression & table);
@@ -383,10 +412,15 @@ private:
     ASTPtr addArrayJoinClause();
     ASTPtr generatePredicate();
     void addOrReplacePredicate(ASTSelectQuery * sel, ASTSelectQuery::Expression expr);
+    void addStreamTimeAttribute(ASTSelectQuery & select);
     void fuzzMandatoryPredicate(ASTPtr & predicate, ASTs & children);
+    void fuzzAssignments(ASTs & assignments);
+    void swapDeleteUpdate(ASTAlterCommand & command);
+    ASTPtr fuzzMutationForm(ASTPtr alter);
     void fuzz(ASTs & asts);
     void fuzz(ASTPtr & ast);
     void fuzzChildrenWithAlias(IAST & parent, ASTPtr & aliased_member);
+    void fuzzChildrenAndUpdatePointers(IAST & parent);
     String nextFuzzedTableName(const String & full_name);
     void collectFuzzInfoMain(ASTPtr ast);
     void addTableLike(ASTPtr ast);

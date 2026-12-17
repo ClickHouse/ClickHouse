@@ -18,6 +18,8 @@ namespace DB
 {
 namespace Setting
 {
+    extern const SettingsBool empty_result_for_aggregation_by_constant_keys_on_empty_set;
+    extern const SettingsBool group_by_use_nulls;
     extern const SettingsBool optimize_aggregators_of_group_by_keys;
 }
 
@@ -36,7 +38,7 @@ public:
     using Base = InDepthQueryTreeVisitorWithContext<EliminateFunctionVisitor>;
     using Base::Base;
 
-    using GroupByKeysStack = std::vector<QueryTreeNodePtrWithHashSet>;
+    using GroupByKeysStack = std::vector<QueryTreeNodePtrWithLocalHashSet>;
 
     bool collecting_output_nodes = true;
 
@@ -85,9 +87,21 @@ public:
             /// Keep aggregator if group by is with totals/cube/rollup.
             group_by_keys_stack.push_back({});
         }
+        else if (query_node->isGroupByWithGroupingSets() && getSettings()[Setting::group_by_use_nulls])
+        {
+            /// With `group_by_use_nulls` the keys of grouping sets become `Nullable` in the aggregation's output,
+            /// while the argument of the aggregate function keeps its type, so the replacement would not match it.
+            group_by_keys_stack.push_back({});
+        }
+        else if (!getSettings()[Setting::empty_result_for_aggregation_by_constant_keys_on_empty_set])
+        {
+            /// With constant keys the query returns a row for an empty input only while it has aggregate functions,
+            /// and later passes can make a key constant, so keep the aggregators.
+            group_by_keys_stack.push_back({});
+        }
         else
         {
-            QueryTreeNodePtrWithHashSet group_by_keys;
+            QueryTreeNodePtrWithLocalHashSet group_by_keys;
             bool first_grouping_set = true;
             for (auto & group_key : query_node->getGroupBy().getNodes())
             {
@@ -102,7 +116,7 @@ public:
                     }
                     else
                     {
-                        QueryTreeNodePtrWithHashSet common_keys_set;
+                        QueryTreeNodePtrWithLocalHashSet common_keys_set;
                         for (auto & group_elem : list->getNodes())
                         {
                             if (group_by_keys.contains(group_elem))
@@ -167,7 +181,7 @@ public:
                     node = foldConstantCast(createCastFunction(key_node, std::move(original_type), getContext()));
                 }
             }
-            else if (filter_root && function_node->isOrdinaryFunction())
+            else if (filter_root && function_node->isOrdinaryCall())
             {
                 reresolveIfArgumentsRetyped(node);
             }
@@ -241,13 +255,13 @@ private:
         return adaptor->getFunction()->useDefaultImplementationForLowCardinalityColumns();
     }
 
-    bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const QueryTreeNodePtrWithHashSet & group_by_keys)
+    bool aggregationCanBeEliminated(QueryTreeNodePtr & node, const QueryTreeNodePtrWithLocalHashSet & group_by_keys)
     {
         if (group_by_keys.empty())
             return false;
 
         auto * function = node->as<FunctionNode>();
-        if (!function || !function->isAggregateFunction())
+        if (!function || !function->isAggregationCall())
             return false;
 
         /// Every aggregate here returns an actual element of its input column, so over a group where

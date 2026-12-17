@@ -1,6 +1,7 @@
 #include "config.h"
 
 #if USE_SQLITE
+#include <Common/VectorWithMemoryTracking.h>
 
 #    include <Columns/IColumn.h>
 #    include <Databases/SQLite/SQLiteUtils.h>
@@ -65,7 +66,8 @@ String sqliteTypeName(const DataTypePtr & type)
     auto nested_type = removeLowCardinalityAndNullable(type);
     WhichDataType which(nested_type);
 
-    if (which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256())
+    if (which.isUInt64() || which.isInt128() || which.isUInt128() || which.isInt256() || which.isUInt256()
+        || which.isInt512() || which.isUInt512())
         return "TEXT";
 
     if (which.isInt() || which.isUInt())
@@ -218,7 +220,7 @@ public:
 private:
     SharedHeader header;
     FormatSettings settings;
-    std::vector<SerializationPtr> serializations;
+    VectorWithMemoryTracking<SerializationPtr> serializations;
     bool write_serialized_database_to_output = false;
     SQLiteFormatImpl::SQLitePtr sqlite_db;
     SQLiteStatementPtr insert_statement{nullptr, sqlite3_finalize};

@@ -1,6 +1,7 @@
 {
+  "group": "Session Settings",
+  "root": "ru/reference/settings/session-settings",
   "directory": "none",
-  "group": "Настройки сеанса",
   "pages": [
     "ru/reference/settings/session-settings/additional",
     "ru/reference/settings/session-settings/aggregate",
@@ -28,6 +29,7 @@
     "ru/reference/settings/session-settings/azure-sdk",
     "ru/reference/settings/session-settings/azure-upload",
     "ru/reference/settings/session-settings/backup-restore",
+    "ru/reference/settings/session-settings/bigquery",
     "ru/reference/settings/session-settings/cast",
     "ru/reference/settings/session-settings/cast-string",
     "ru/reference/settings/session-settings/check",
@@ -167,6 +169,7 @@
     "ru/reference/settings/session-settings/mysql-map",
     "ru/reference/settings/session-settings/network",
     "ru/reference/settings/session-settings/number-of",
+    "ru/reference/settings/session-settings/obfuscate-markov",
     "ru/reference/settings/session-settings/odbc-bridge",
     "ru/reference/settings/session-settings/opentelemetry-start",
     "ru/reference/settings/session-settings/opentelemetry-trace",
@@ -262,6 +265,5 @@
     "ru/reference/settings/session-settings/weight-lowering",
     "ru/reference/settings/session-settings/write-through-distributed-cache",
     "ru/reference/settings/session-settings/other"
-  ],
-  "root": "ru/reference/settings/session-settings"
+  ]
 }

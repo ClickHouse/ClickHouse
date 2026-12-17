@@ -1,0 +1,135 @@
+---
+title: '如何停止正在运行的 OPTIMIZE FINAL？'
+sidebarTitle: '停止正在运行的 OPTIMIZE FINAL'
+slug: /resources/support-center/knowledge-base/troubleshooting/stop-running-optimize-final
+description: '介绍如何使用 SYSTEM STOP MERGES 中止由 OPTIMIZE TABLE ... FINAL 启动的合并、为什么取消查询无法停止该合并，以及复制表在这方面有何不同。'
+doc_type: 'guide'
+date: 2026-12-01
+tags: ['Troubleshooting', 'Managing Data', 'Server Admin']
+keywords: ['OPTIMIZE FINAL', 'SYSTEM STOP MERGES', 'SYSTEM START MERGES', 'system.merges', 'cancel merge', 'KILL QUERY']
+---
+
+对于非复制的 `MergeTree` 表，请针对该表执行 `SYSTEM STOP MERGES`。该命令会中止该表上所有正在进行的合并，包括由 `OPTIMIZE TABLE ... FINAL` 启动的合并。待 `OPTIMIZE` 查询返回错误后，再执行 `SYSTEM START MERGES`，以重新启用后台合并。仅取消 `OPTIMIZE` 查询本身并不能停止合并。
+
+```sql
+SYSTEM STOP MERGES db.events;
+
+-- after the OPTIMIZE query has returned "Cancelled merging parts":
+SYSTEM START MERGES db.events;
+```
+
+对于复制表，只能通过这种方式暂停合并，详见[复制表](#replicated-tables)。
+
+## 查找正在执行的合并 {#find-the-running-merge}
+
+由 `OPTIMIZE` 触发的合并会与后台合并一同列在 [`system.merges`](/zh/reference/system-tables/merges) 中：
+
+```sql
+SELECT
+    database,
+    table,
+    round(elapsed) AS elapsed_s,
+    round(progress, 2) AS progress,
+    num_parts,
+    result_part_name,
+    formatReadableSize(total_size_bytes_compressed) AS size
+FROM system.merges
+WHERE NOT is_mutation;
+```
+
+`progress` 的取值范围为 0 到 1，`num_parts` 表示源数据片段的数量。通过 `OPTIMIZE ... FINAL` 对整个分区执行的合并，通常是 `size` 最大的那个。
+
+## 非复制 MergeTree 表 {#non-replicated-mergetree-tables}
+
+在另一个会话中停止该表的合并：
+
+```sql
+SYSTEM STOP MERGES db.events;
+```
+
+执行 `OPTIMIZE` 的会话会收到此错误，同时 `system.merges` 中也不再显示该合并：
+
+```text
+Code: 236. DB::Exception: Cancelled merging parts: While executing MergeTreeSequentialSource. (ABORTED)
+```
+
+源分片仍处于活跃状态，因此不会丢失任何数据，表的状态与执行 `OPTIMIZE` 之前完全相同。如果已启用 [`system.part_log`](/zh/reference/system-tables/part_log)，被中止的合并会记录在该表中：
+
+```sql
+SELECT
+    event_type,
+    part_name,
+    length(merged_from) AS source_parts,
+    errorCodeToName(error) AS error_name
+FROM system.part_log
+WHERE database = 'db' AND table = 'events' AND event_type = 'MergeParts'
+ORDER BY event_time_microseconds DESC
+LIMIT 1;
+```
+
+```text
+   ┌─event_type─┬─part_name──┬─source_parts─┬─error_name─┐
+1. │ MergeParts │ all_1_12_1 │           12 │ ABORTED    │
+   └────────────┴────────────┴──────────────┴────────────┘
+```
+
+然后重新启用合并：
+
+```sql
+SYSTEM START MERGES db.events;
+```
+
+后台合并随即恢复，并按常规规则选择分片。已被中止的 `OPTIMIZE ... FINAL` 不会恢复执行。
+
+<Warning>
+  不要让合并长期处于停止状态。在某个表的合并停止期间：
+
+  * 不会运行任何后台合并，因此每次 `INSERT` 新增的分片都将一直保持未合并状态；
+  * 该表的变更 (`ALTER TABLE ... UPDATE`、`ALTER TABLE ... DELETE`) 会一直等待；
+  * 对该表新发起的任何 `OPTIMIZE` 都会立即失败，并报错 `Cancelled merging parts. (ABORTED)`。
+
+  不指定表名的 `SYSTEM STOP MERGES` 会停止所有 `MergeTree` 表的合并。停止状态仅保存在内存中：服务器重启后，合并会恢复运行。
+</Warning>
+
+## 为什么仅取消查询还不够 {#why-cancelling-the-query-is-not-enough}
+
+取消 `OPTIMIZE` 查询并不会中断正在进行的合并。合并会一直执行到结束，已合并的分片会替换源分片，之后该语句才会返回错误。若某张表的合并耗时超过查询时间限制，对其设置该限制即可观察到这一现象：
+
+```sql
+OPTIMIZE TABLE db.events FINAL SETTINGS max_execution_time = 1;
+```
+
+```text
+Code: 159. DB::Exception: Timeout exceeded: maximum: 1000.000 ms. (TIMEOUT_EXCEEDED)
+```
+
+该语句会失败，但要等合并完成之后才会报错：`system.part_log` 中会出现一条没有错误、耗时超过限制的 `MergeParts` 事件，并且该分区只剩下一个分片。[`KILL QUERY`](/zh/reference/statements/kill#kill-query) 的行为也是如此：合并会继续进行，待合并完成后，`OPTIMIZE` 语句才返回错误 `QUERY_WAS_CANCELLED`。如果需要让合并本身停止，请使用 `SYSTEM STOP MERGES`。
+
+## 复制表 {#replicated-tables}
+
+对于 `ReplicatedMergeTree` 表，`OPTIMIZE` 本身并不执行任何合并。它会将一个合并任务写入复制日志，每个副本将该任务放入各自的复制队列并在后台执行，而 `OPTIMIZE` 查询则根据 [`alter_sync`](/zh/reference/settings/session-settings/alter#alter_sync) 的设置等待结果。因此，强制终止 `OPTIMIZE` 查询只会结束等待。
+
+`SYSTEM STOP MERGES` 会中止当前副本 (即执行该命令的副本) 上正在运行的合并 (添加 `ON CLUSTER` 可在所有副本上执行) ，但该任务仍保留在队列中，并会在执行 `SYSTEM START MERGES` 后从头开始重新执行。合并停止期间，您可以在 [`system.replication_queue`](/zh/reference/system-tables/replication_queue) 中看到处于等待状态的任务：
+
+```sql
+SELECT
+    database,
+    table,
+    type,
+    new_part_name,
+    is_currently_executing,
+    num_postponed,
+    postpone_reason
+FROM system.replication_queue
+WHERE type = 'MERGE_PARTS';
+```
+
+已暂停任务的 `postpone_reason` 显示，该条目未执行的原因是 `because merges and mutations are cancelled now`。因此，对于复制表，你可以将合并推迟到较空闲的时段执行，但无法取消。
+
+## ClickHouse Cloud {#clickhouse-cloud}
+
+参考文档将 [`SYSTEM STOP MERGES`](/zh/reference/statements/system#stop-merges) 和 `SYSTEM START MERGES` 标注为 ClickHouse Cloud 不支持的语句。如果手动执行 `OPTIMIZE ... FINAL` 导致 ClickHouse Cloud 服务出现问题，请联系 ClickHouse 支持团队。
+
+## 避免出现这种情况 {#avoid-the-situation}
+
+`OPTIMIZE ... FINAL` 会重写表中的所有分片，无论其大小如何。如确实需要使用，请通过 `OPTIMIZE TABLE db.events PARTITION ... FINAL` 将其限定在单个分区内。另请参阅 [避免使用 `OPTIMIZE FINAL`](/zh/concepts/best-practices/avoid-optimize-final) 和 [`OPTIMIZE FINAL` 与 `FINAL` 有什么区别？](/zh/resources/support-center/knowledge-base/performance-optimization/optimize-final-vs-final)。
