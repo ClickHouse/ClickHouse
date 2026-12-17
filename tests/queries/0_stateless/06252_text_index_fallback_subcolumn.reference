@@ -1,0 +1,16 @@
+JSON path, LIKE served by the index
+1100
+1100
+JSON path, LIKE evaluated on the subcolumn after the dictionary scan is cut short
+1100
+Tuple element, LIKE evaluated on the subcolumn after the dictionary scan is cut short
+1100
+1100
+Tuple element, phrase evaluated on the subcolumn because it is not selective enough
+1250	6245000
+1250	6245000
+Which queries took the fallback
+06252_json_like_index	0	0
+06252_json_like_overflow	1	0
+06252_tuple_like_overflow	1	0
+06252_tuple_phrase_selectivity	0	1

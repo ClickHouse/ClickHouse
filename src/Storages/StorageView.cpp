@@ -1,5 +1,4 @@
 #include <Access/AccessControl.h>
-#include <Access/DefinerDependencies.h>
 #include <Access/User.h>
 #include <Formats/FormatSettings.h>
 #include <DataTypes/DataTypeString.h>
@@ -635,11 +634,11 @@ bool canSeeViewPlan(const StorageID & view_id, const StorageInMemoryMetadata & m
 
 }
 
-VirtualColumnsDescription StorageView::createVirtuals()
+VirtualColumnsDescription StorageView::createVirtuals(VirtualsMaterializationPlace place)
 {
     VirtualColumnsDescription desc;
-    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
-    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", VirtualsMaterializationPlace::Plan);
+    desc.addEphemeral("_table", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", place);
+    desc.addEphemeral("_database", make_intrusive<DataTypeLowCardinality>(make_intrusive<DataTypeString>()), "", place);
     return desc;
 }
 
@@ -649,9 +648,11 @@ StorageView::StorageView(
     const ColumnsDescription & columns_,
     const String & comment,
     bool is_parameterized_view_,
-    bool query_is_table_function_argument_)
+    bool query_is_table_function_argument_,
+    bool converts_query_result_to_columns_)
     : StorageWithCommonVirtualColumns(table_id_)
     , query_is_table_function_argument(query_is_table_function_argument_)
+    , converts_query_result_to_columns(converts_query_result_to_columns_)
 {
     StorageInMemoryMetadata storage_metadata;
     if (!is_parameterized_view_)
@@ -667,15 +668,7 @@ StorageView::StorageView(
     if (query.sql_security)
         storage_metadata.setSQLSecurity(query.sql_security->as<ASTSQLSecurity &>());
 
-    if (storage_metadata.sql_security_type == SQLSecurityType::DEFINER)
-    {
-        if (!storage_metadata.definer)
-            throw Exception(ErrorCodes::INCORRECT_QUERY,
-                "Cannot resolve DEFINER = CURRENT_USER of {} {} without a current user. "
-                "If the definer is a user named `CURRENT_USER`, quote it in the stored definition",
-                getName(), table_id_.getNameForLogs());
-        DefinerDependencies::instance().addDependency(*storage_metadata.definer, table_id_);
-    }
+    storage_metadata.addDefinerDependency(table_id_);
 
     if (!query.select)
         throw Exception(ErrorCodes::INCORRECT_QUERY, "SELECT query is not specified for {}", getName());
@@ -688,7 +681,8 @@ StorageView::StorageView(
 
     is_parameterized_view = is_parameterized_view_ || query.isParameterizedView();
     storage_metadata.setSelectQuery(description);
-    storage_metadata.setVirtuals(createVirtuals());
+    storage_metadata.setVirtuals(createVirtuals(
+        converts_query_result_to_columns ? VirtualsMaterializationPlace::Reader : VirtualsMaterializationPlace::Plan));
     setInMemoryMetadata(storage_metadata);
 }
 
@@ -966,11 +960,24 @@ void StorageView::readImpl(
     auto view_context = getViewContext(context, storage_snapshot, this, current_inner_query);
     const bool sealed = (isSealed(metadata, context, view_context) && !isReadByDefiner(metadata, context))
         || isSealedOnlyForExplain(metadata, context);
+
+    /// `_table` and `_database` are the columns of the query of these names if it has them, and otherwise the names of the
+    /// table and of its database, which are added below (see `converts_query_result_to_columns`).
+    Names query_column_names = column_names;
+    if (converts_query_result_to_columns
+        && std::ranges::any_of(column_names, [](const String & name) { return name == "_table" || name == "_database"; }))
+    {
+        const auto query_header = InterpreterSelectQueryAnalyzer::getSampleBlock(current_inner_query, view_context, options);
+        std::erase_if(
+            query_column_names,
+            [&](const String & name) { return (name == "_table" || name == "_database") && !query_header->has(name); });
+    }
+
     {
         /// The outer filter is used only to analyze the indexes of the inner tables,
         /// but for a sealed view it would skip data by the values of the rows the view hides.
         InterpreterSelectQueryAnalyzer interpreter(
-            current_inner_query, view_context, options, column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
+            current_inner_query, view_context, options, query_column_names, sealed ? nullptr : query_info.filter_actions_dag.get());
 
         /// A cacheable logical plan embeds the analyzed view body, but the eligibility check of the
         /// query plan cache sees only the caller's query tree, where the view is a single table.
@@ -1006,10 +1013,38 @@ void StorageView::readImpl(
 
     /// And also convert to expected structure.
     const auto & expected_header = storage_snapshot->getSampleBlockForColumns(column_names);
+
+    /// A virtual column, or a declared column of its name, that the query does not return is the name of the table or of its
+    /// database (see `converts_query_result_to_columns`).
+    if (converts_query_result_to_columns)
+    {
+        const auto & result_header = *query_plan.getCurrentHeader();
+        ActionsDAG add_names(result_header.getColumnsWithTypeAndName());
+        bool added = false;
+        const auto table_id = getStorageID();
+        for (const auto & [column_name, value] : {std::pair<String, String>{"_table", table_id.table_name}, {"_database", table_id.database_name}})
+        {
+            if (!expected_header.has(column_name) || result_header.has(column_name))
+            {
+                continue;
+            }
+            auto type = make_intrusive<DataTypeString>();
+            const auto & node = add_names.addColumn(type->createColumnConst(0, value), type, column_name);
+            add_names.getOutputs().push_back(&node);
+            added = true;
+        }
+        if (added)
+        {
+            auto step = std::make_unique<ExpressionStep>(query_plan.getCurrentHeader(), std::move(add_names));
+            step->setStepDescription("Add the names of the table and of its database that the query of the view does not return");
+            query_plan.addStep(std::move(step));
+        }
+    }
     const auto & header = query_plan.getCurrentHeader();
 
     const auto * select_with_union = current_inner_query->as<ASTSelectWithUnionQuery>();
-    if (select_with_union && hasJoin(*select_with_union) && changedNullabilityOneWay(*header, expected_header))
+    if (!converts_query_result_to_columns && select_with_union && hasJoin(*select_with_union)
+        && changedNullabilityOneWay(*header, expected_header))
     {
         throw DB::Exception(ErrorCodes::INCORRECT_QUERY,
                             "Query from view {} returned Nullable column having not Nullable type in structure. "
@@ -1049,11 +1084,8 @@ void StorageView::readImpl(
 
 void StorageView::drop()
 {
-    auto table_id = getStorageID();
-
-    auto metadata_snapshot = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
-    if (metadata_snapshot->sql_security_type == SQLSecurityType::DEFINER)
-        DefinerDependencies::instance().removeDependencies(table_id);
+    const auto metadata_handle = getInMemoryMetadataPtr(CurrentThread::tryGetQueryContext(), false);
+    metadata_handle->removeDefinerDependency(getStorageID());
 }
 
 void StorageView::alter(
@@ -1071,12 +1103,7 @@ void StorageView::alter(
         .getDatabase(table_id.database_name)
         ->alterTable(context, table_id, new_metadata, /*validate_new_create_query=*/true);
 
-    auto & instance = DefinerDependencies::instance();
-    if (new_metadata.sql_security_type == SQLSecurityType::DEFINER)
-        instance.addDependency(*new_metadata.definer, table_id);
-    else
-        instance.removeDependencies(table_id);
-
+    new_metadata.updateDefinerDependency(table_id);
     setInMemoryMetadata(new_metadata);
 }
 

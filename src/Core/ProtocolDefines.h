@@ -182,7 +182,7 @@ static constexpr auto DBMS_MERGE_TREE_PART_INFO_VERSION = 1;
 /// Version 23 also writes the plan format (`QueryPlanSerializationFormat`) right after the version at the start of the
 /// plan, and the version of every top-level `ActionsDAG` (`DBMS_ACTIONS_DAG_SERIALIZATION_VERSION`) at its start. A peer
 /// below it reads neither.
-/// It also adds version 1 of the `ReadFromTable` step, which carries the row-level filter of a plan built for
+/// Version 23 also adds version 1 of the `ReadFromTable` step, which carries the row-level filter of a plan built for
 /// the query plan cache. A peer below it receives version 0, and a step with such a filter is not sent to it.
 ///
 /// Rules for this version:
