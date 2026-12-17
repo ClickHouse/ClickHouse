@@ -808,11 +808,11 @@ private:
     public:
         explicit ChunkListReader(ChunkList chunks_) : chunks(std::move(chunks_)) { openChunk(); }
 
-        /// Whether all the chunks have been read. The other methods, except `unread`, need a reader which is not finished.
+        /// Whether all the chunks have been read. The other methods, except `remainingSamples`, need a reader which is not finished.
         [[nodiscard]] bool isFinished() const { return chunk_index == chunks.size(); }
 
         /// The samples of the current chunk which have not been read yet. It is empty only if the reader is finished.
-        [[nodiscard]] std::span<const Sample> unread() const { return unread_samples; }
+        [[nodiscard]] std::span<const Sample> remainingSamples() const { return unread_samples; }
 
         /// Whether no sample of the current chunk has been read.
         [[nodiscard]] bool isAtChunkBegin() const
@@ -862,27 +862,44 @@ private:
         std::span<const Sample> unread_samples;
     };
 
-    /// Moves the unread samples of the current chunk of the reader which go before the timestamp to the writer.
-    static void moveSamplesBefore(ChunkListReader & reader, TimestampType timestamp, ChunkListWriter & writer)
+    /// Moves the unread samples of the current chunk of the reader which go before the end timestamp to the writer.
+    static void moveSamplesBefore(ChunkListReader & reader, TimestampType end_timestamp, ChunkListWriter & writer)
     {
         chassert(!reader.isFinished());
-        const std::span<const Sample> unread = reader.unread();
-        if (reader.isAtChunkBegin() && unread.back().first < timestamp && writer.canAppendChunk())
+        const std::span<const Sample> remaining = reader.remainingSamples();
+        if (reader.isAtChunkBegin() && remaining.back().first < end_timestamp && writer.canAppendChunk())
         {
             writer.appendChunk(reader.takeChunk());
             return;
         }
 
-        const Sample * samples_begin = unread.data();
-        const Sample * samples_end = gallopingLowerBound(samples_begin, samples_begin + unread.size(), timestamp);
+        const Sample * samples_begin = remaining.data();
+        const Sample * samples_end = gallopingLowerBound(samples_begin, samples_begin + remaining.size(), end_timestamp);
         const size_t count = samples_end - samples_begin;
-        writer.append(unread.first(count));
+        writer.append(remaining.first(count));
         reader.skip(count);
     }
 
     /// Merges two lists of sorted chunks into one, collapsing the samples with equal timestamps.
-    /// In each of the two lists, and in the returned one, each chunk begins after the end of the previous one.
+    /// In each of the two lists, and in the returned one, each chunk begins after the end of the previous one,
+    /// so chunks in `left_chunks` never overlap, and chunks in `right_chunks` never overlap,
+    /// but chunks in `left_chunks` and `right_chunks` can overlap.
     /// The chunks of the two lists are released while they are read.
+    ///
+    /// Example, drawn with small chunks, as if `MIN_SORTED_CHUNK_SIZE` were 4 and `MAX_SORTED_CHUNK_SIZE` were 8:
+    ///     left:   [1 2 3]         [7 8 9]                     [20 21 22]
+    ///     right:          [4 5 6]     [9 10 11 12 25 26]                 [30 31]
+    ///
+    ///     result: [1 2 3]  [4 5 6]  [7 8 9 10 11 12]  [20 21 22]  [25 26]  [30 31]
+    ///              moved    moved    copied            moved       copied   moved
+    ///
+    /// A chunk which lies between two consecutive samples of the other list is moved to the result as it is, without copying.
+    /// Where the lists interleave, the samples are copied: `7 8` of the left list go before `9` of the right list,
+    /// the two samples `9` become one, and `10 11 12` go before `20`. When one list ends, the rest of the current chunk
+    /// of the other list is copied (`25 26`), and its following chunks are moved.
+    /// The copied samples make new chunks of at most `MAX_SORTED_CHUNK_SIZE` samples. A chunk is moved only if the copied
+    /// samples waiting before it are none or at least `MIN_SORTED_CHUNK_SIZE`, otherwise it is copied too: `[20 21 22]`
+    /// is moved because six copied samples wait before it, and with the real minimum of 32 it would be copied.
     static ChunkList mergeOrderedChunkLists(ChunkList left_chunks, ChunkList right_chunks)
     {
         ChunkListReader left{std::move(left_chunks)};
@@ -890,8 +907,8 @@ private:
         ChunkListWriter writer;
         while (!left.isFinished() && !right.isFinished())
         {
-            const Sample & left_sample = left.unread().front();
-            const Sample & right_sample = right.unread().front();
+            const Sample & left_sample = left.remainingSamples().front();
+            const Sample & right_sample = right.remainingSamples().front();
             if (left_sample.first < right_sample.first)
             {
                 moveSamplesBefore(left, right_sample.first, writer);
@@ -915,8 +932,8 @@ private:
                 return;
             if (!reader.isAtChunkBegin())
             {
-                writer.append(reader.unread());
-                reader.skip(reader.unread().size());
+                writer.append(reader.remainingSamples());
+                reader.skip(reader.remainingSamples().size());
             }
             writer.flush();
             while (!reader.isFinished())
