@@ -320,7 +320,7 @@ FunctionNode & splitTupleArrayColumn(ColumnNode & column_node, const Strings & e
 
     auto nested_function = std::make_shared<FunctionNode>("nested");
     auto & nested_arguments = nested_function->getArguments().getNodes();
-    nested_arguments.push_back(std::make_shared<ConstantNode>(std::move(names_array), std::make_shared<DataTypeArray>(std::make_shared<DataTypeString>())));
+    nested_arguments.push_back(std::make_shared<ConstantNode>(std::move(names_array), make_intrusive<DataTypeArray>(make_intrusive<DataTypeString>())));
 
     for (const auto & element_name : element_names)
     {
