@@ -15,6 +15,7 @@ DROP TABLE IF EXISTS t_nested;
 DROP TABLE IF EXISTS t_if_numeric;
 DROP TABLE IF EXISTS t_if_strings;
 DROP TABLE IF EXISTS t_tuple_element;
+DROP TABLE IF EXISTS t_least_greatest;
 DROP TABLE IF EXISTS t_minmax_count;
 
 SELECT 'toStartOfInterval, INSERT with another value';
@@ -303,6 +304,23 @@ WHERE database = currentDatabase() AND table = 't_tuple_element' AND name = 'p' 
 SELECT tupleElement(tuple(x), 'x', toString(x)) AS k, toTypeName(k), count() FROM t_tuple_element GROUP BY k ORDER BY k
 SETTINGS optimize_use_projections = 1, force_optimize_projection = 1, enable_named_columns_in_function_tuple = 0;
 
+SELECT 'least and greatest of NULL in a normal projection, INSERT with another value';
+
+CREATE TABLE t_least_greatest
+(
+    x UInt64,
+    PROJECTION p (SELECT least(x, NULL) AS l, greatest(x, NULL) AS g WHERE x > 0 ORDER BY x)
+)
+ENGINE = MergeTree ORDER BY tuple() SETTINGS materialize_projections_on_insert = 1;
+SYSTEM STOP MERGES t_least_greatest;
+
+INSERT INTO t_least_greatest SETTINGS least_greatest_legacy_null_behavior = 1 VALUES (1), (2);
+
+SELECT DISTINCT name, column, type FROM system.projection_parts_columns
+WHERE database = currentDatabase() AND table = 't_least_greatest' AND active AND column != 'x' ORDER BY column;
+SELECT count(), sum(rows) FROM system.projection_parts
+WHERE database = currentDatabase() AND table = 't_least_greatest' AND name = 'p' AND active;
+
 SELECT 'implicit minmax_count projection, read with another value';
 
 CREATE TABLE t_minmax_count (dt DateTime64(3, 'UTC')) ENGINE = MergeTree ORDER BY toStartOfInterval(dt, INTERVAL 1 HOUR);
@@ -333,4 +351,5 @@ DROP TABLE t_nested;
 DROP TABLE t_if_numeric;
 DROP TABLE t_if_strings;
 DROP TABLE t_tuple_element;
+DROP TABLE t_least_greatest;
 DROP TABLE t_minmax_count;

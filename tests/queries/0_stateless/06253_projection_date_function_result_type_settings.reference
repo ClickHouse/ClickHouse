@@ -57,6 +57,10 @@ p	tupleElement(tuple(x), \'x\', toString(x))	String
 1	2
 1	String	1
 2	String	1
+least and greatest of NULL in a normal projection, INSERT with another value
+p	greatest(x, NULL)	Nullable(UInt64)
+p	least(x, NULL)	Nullable(UInt64)
+1	2
 implicit minmax_count projection, read with another value
 2022-12-12 12:00:00.000	2022-12-12 14:00:00.000	DateTime64(3, \'UTC\')	2
 2022-12-12 12:00:00	2022-12-12 14:00:00	DateTime(\'UTC\')	2
