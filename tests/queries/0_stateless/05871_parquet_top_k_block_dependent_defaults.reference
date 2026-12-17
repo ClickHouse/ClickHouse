@@ -53,3 +53,6 @@ OK
 -- file, a default that names a SQL UDF in a higher-order function
 row groups skipped: 1
 OK
+-- file, a column named _dummy with a block-dependent default
+row groups skipped: 0
+OK

@@ -608,7 +608,7 @@ bool ReadFromFormatInfo::defaultsDependOnTheirBlock(const ContextPtr & context) 
         for (const auto & hive_column : hive_partition_columns_read_by_defaults)
             if (!available.has(hive_column.name))
                 available.insert({hive_column.type->createColumn(), hive_column.type, hive_column.name});
-        /// A column the default does not name keeps the block non-empty: `_dummy` is added only when there is no other column.
+        /// A column the default does not name keeps the block non-empty: the `_dummy` placeholder would hide a column named `_dummy`.
         for (auto it = physical_columns.begin(); !available.columns() && it != physical_columns.end(); ++it)
             add(*it);
         if (!available.columns())

@@ -113,3 +113,12 @@ diff \
     <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${ON}")") \
     <(${CLICKHOUSE_LOCAL} --query "${CREATE} $(queries "${OFF}")") \
     && echo "OK"
+
+echo "-- file, a column named _dummy with a block-dependent default"
+CREATE="CREATE TABLE t (k UInt64, v UInt64, _dummy UInt64 DEFAULT rowNumberInBlock()) ENGINE = File(Parquet, '${DIR}/t.parquet');"
+DUMMY_QUERY="SELECT k, count(), sum(v), sum(_dummy) FROM t GROUP BY k ORDER BY k LIMIT 1 SETTINGS ${SETTINGS}"
+${CLICKHOUSE_LOCAL} --format JSON --query "${CREATE} ${DUMMY_QUERY}, ${ON}" | skipped
+diff \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} ${DUMMY_QUERY}, ${ON}") \
+    <(${CLICKHOUSE_LOCAL} --query "${CREATE} ${DUMMY_QUERY}, ${OFF}") \
+    && echo "OK"
