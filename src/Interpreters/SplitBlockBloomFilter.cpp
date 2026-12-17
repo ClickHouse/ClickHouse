@@ -2,6 +2,7 @@
 
 #include <base/defines.h>
 #include <base/sanitizer_defs.h>
+#include <base/simd.h>
 #include <Common/Exception.h>
 
 #include <algorithm>
@@ -18,7 +19,6 @@ namespace
 {
 
 using Block = SplitBlockBloomFilter::Block;
-using UInt32x8 = UInt32 __attribute__((ext_vector_type(8)));
 
 static_assert(sizeof(Block) == sizeof(UInt32x8));
 
@@ -35,7 +35,7 @@ ALWAYS_INLINE size_t blockIndex(UInt64 hash, size_t num_blocks)
 
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void insertIntoBlock(Block & block, UInt64 hash)
 {
-    const UInt32x8 one = 1;
+    const UInt32x8 one = UInt32x8{} + 1;
     UInt32x8 words;
     __builtin_memcpy(&words, &block, sizeof(words));
     words |= one << ((static_cast<UInt32>(hash) * SALTS) >> 27);
@@ -44,7 +44,7 @@ ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW void insertIntoBlock(Block & block, 
 
 ALWAYS_INLINE_NO_SANITIZE_UNSIGNED_OVERFLOW bool blockContains(const Block & block, UInt64 hash)
 {
-    const UInt32x8 one = 1;
+    const UInt32x8 one = UInt32x8{} + 1;
     UInt32x8 words;
     __builtin_memcpy(&words, &block, sizeof(words));
     const UInt32x8 mask = one << ((static_cast<UInt32>(hash) * SALTS) >> 27);
