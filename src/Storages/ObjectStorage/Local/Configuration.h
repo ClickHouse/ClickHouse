@@ -63,7 +63,7 @@ public:
 
     [[nodiscard]] Path getRawPath() const override { return path; }
     void setRawPath(const Path & p) override { path = p; }
-    [[nodiscard]] std::string_view getRawURI() const override { return path.path; }
+    [[nodiscard]] String getRawURI() const override { return path.path; }
 
     [[nodiscard]] const Paths & getPathsUnlocked() const override { return paths; }
     Paths & getMutablePathsUnlocked() override { return paths; }

@@ -256,6 +256,7 @@ void StorageObjectStorageConfiguration::initialize(
     {
         configuration_to_initialize.fromNamedCollection(*named_collection, local_context);
         configuration_to_initialize.named_collection_name = *getNamedCollectionName(engine_args);
+        configuration_to_initialize.named_collection = std::move(named_collection);
 
         /// A base-URL setting (e.g. `s3_base`) rewrote a relative URL coming from the named
         /// collection. Materialize the resolved URL back into the engine args as a `url='...'`
@@ -451,7 +452,7 @@ String StorageObjectStorageConfiguration::getURIForAccessCheck(const String & wr
     const String granted_uri(getRawURI());
     String granted_path = getRawPath().path;
 
-    /// When the URI is the path itself, e.g. for `azureBlobStorage`, the path is used as is: parsing it as a URI
+    /// When the URI is the path itself, e.g. for a local path, the path is used as is: parsing it as a URI
     /// would decode escapes like `%41`, which are literal characters of the path. A data lake adds a '/' to the path.
     if (granted_uri == granted_path || granted_uri + '/' == granted_path)
         return write_path;
