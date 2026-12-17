@@ -1,5 +1,6 @@
 #include <IO/ReadBufferFromMemory.h>
 #include <IO/ReadHelpers.h>
+#include <Parsers/ASTSetQuery.h>
 #include <Parsers/Lexer.h>
 #include <Parsers/queryNormalization.h>
 #include <Common/SipHash.h>
@@ -204,8 +205,31 @@ UInt64 normalizedQueryHashUnordered(const char * begin, const char * end)
 }
 
 
-static void normalizeQueryImpl(
-    const char * begin, const char * end, PaddedPODArray<UInt8> & res_data, bool keep_names, bool normalize_quoted_identifiers, size_t depth);
+/// Returns false if the lexer stopped on an error before the end of the text.
+static bool normalizeQueryImpl(
+    const char * begin, const char * end, PaddedPODArray<UInt8> & res_data, bool keep_names, bool for_logging, size_t depth);
+
+/// The lexer also closes some quoted identifiers that the reader rejects, as `\x` before the closing quote.
+static bool tryReadQuotedIdentifierName(const Token & token, String & name)
+{
+    if (*token.begin == '\xE2' && token.size() >= 6)
+    {
+        name.assign(token.begin + 3, token.end - 3);
+        return true;
+    }
+    ReadBufferFromMemory buf(token.begin, token.size());
+    return (*token.begin == '`' ? tryReadBackQuotedStringWithSQLStyle(name, buf) : tryReadDoubleQuotedStringWithSQLStyle(name, buf))
+        && buf.eof();
+}
+
+static bool isQueryParameterName(const Token & token)
+{
+    if (token.type == TokenType::BareWord)
+        return std::string_view(token.begin, token.end).starts_with(QUERY_PARAMETER_NAME_PREFIX);
+    String name;
+    return token.type == TokenType::QuotedIdentifier && tryReadQuotedIdentifierName(token, name)
+        && name.starts_with(QUERY_PARAMETER_NAME_PREFIX);
+}
 
 /// The text of a quoted identifier can hold literals: the analyzer names the expressions of a remote query
 /// with their text, as in `concat(x, 'abc')`.
@@ -213,25 +237,10 @@ static void normalizeQuotedIdentifier(const Token & token, PaddedPODArray<UInt8>
 {
     String name;
     PaddedPODArray<UInt8> normalized_name;
-    bool readable = depth < 8;
-    if (readable)
-    {
-        /// A name the reader rejects is replaced with `?`: the lexer also closes some that it rejects, as `\x` before the closing quote.
-        if (*token.begin == '\xE2' && token.size() >= 6)
-        {
-            name.assign(token.begin + 3, token.end - 3);
-        }
-        else
-        {
-            ReadBufferFromMemory buf(token.begin, token.size());
-            readable = (*token.begin == '`' ? tryReadBackQuotedStringWithSQLStyle(name, buf) : tryReadDoubleQuotedStringWithSQLStyle(name, buf))
-                && buf.eof();
-        }
-        if (readable)
-            normalizeQueryImpl(
-                name.data(), name.data() + name.size(), normalized_name, /*keep_names=*/ true,
-                /*normalize_quoted_identifiers=*/ true, depth + 1);
-    }
+    /// A name that the reader rejects, that is not lexed to its end or that holds a comment is replaced with `?`.
+    bool readable = depth < 8 && tryReadQuotedIdentifierName(token, name)
+        && normalizeQueryImpl(
+            name.data(), name.data() + name.size(), normalized_name, /*keep_names=*/ true, /*for_logging=*/ true, depth + 1);
 
     std::string_view normalized(reinterpret_cast<const char *>(normalized_name.data()), normalized_name.size());
     if (!readable)
@@ -252,13 +261,13 @@ static void normalizeQuotedIdentifier(const Token & token, PaddedPODArray<UInt8>
 }
 
 void normalizeQueryToPODArray(
-    const char * begin, const char * end, PaddedPODArray<UInt8> & res_data, bool keep_names, bool normalize_quoted_identifiers)
+    const char * begin, const char * end, PaddedPODArray<UInt8> & res_data, bool keep_names, bool for_logging)
 {
-    normalizeQueryImpl(begin, end, res_data, keep_names, normalize_quoted_identifiers, /*depth=*/ 0);
+    normalizeQueryImpl(begin, end, res_data, keep_names, for_logging, /*depth=*/ 0);
 }
 
-static void normalizeQueryImpl(
-    const char * begin, const char * end, PaddedPODArray<UInt8> & res_data, bool keep_names, bool normalize_quoted_identifiers, size_t depth)
+static bool normalizeQueryImpl(
+    const char * begin, const char * end, PaddedPODArray<UInt8> & res_data, bool keep_names, bool for_logging, size_t depth)
 {
     Lexer lexer(begin, end);
     /// Coalesce whitespace characters and comments to a single whitespace.
@@ -269,14 +278,25 @@ static void normalizeQueryImpl(
     bool prev_comma = false;
     bool prev_whitespace = false;
 
+    /// In `param_<name> = <compound identifier>` the parser reads the identifier as the value of the query parameter.
+    enum class ParameterValue : uint8_t { None, Name, NameDot, Expected, Value, ValueDot };
+    ParameterValue parameter_value = ParameterValue::None;
+
     while (true)
     {
         Token token = lexer.nextToken();
 
         if (!token.isSignificant())
         {
+            /// Inside a quoted identifier the spaces belong to the name, and a comment can hold anything.
+            if (depth > 0 && token.type == TokenType::Comment)
+                return false;
+            if (depth > 0 && 0 == num_literals_in_sequence)
+            {
+                res_data.insert(token.begin, token.end);
+            }
             /// Replace a sequence of insignificant tokens with single whitespace.
-            if (!prev_insignificant)
+            else if (!prev_insignificant)
             {
                 if (0 == num_literals_in_sequence)
                 {
@@ -296,6 +316,7 @@ static void normalizeQueryImpl(
         }
 
         prev_insignificant = false;
+        const ParameterValue prev_parameter_value = std::exchange(parameter_value, ParameterValue::None);
 
         /// Literals.
         if (token.type == TokenType::Number || token.type == TokenType::StringLiteral || token.type == TokenType::HereDoc)
@@ -336,6 +357,34 @@ static void normalizeQueryImpl(
             prev_whitespace = false;
         }
 
+        if (for_logging)
+        {
+            bool is_identifier = token.type == TokenType::BareWord || token.type == TokenType::QuotedIdentifier;
+            /// A compound identifier goes on after `.`, `.:`, `.^`, `.@` and `[]`.
+            bool is_joint = token.type == TokenType::Dot || token.type == TokenType::Colon || token.type == TokenType::Caret
+                || token.type == TokenType::At || token.type == TokenType::OpeningSquareBracket
+                || token.type == TokenType::ClosingSquareBracket;
+            bool closes_joint = token.type == TokenType::ClosingSquareBracket;
+            if (is_identifier && (prev_parameter_value == ParameterValue::Expected || prev_parameter_value == ParameterValue::ValueDot))
+            {
+                if (prev_parameter_value == ParameterValue::Expected)
+                    res_data.push_back('?');
+                parameter_value = ParameterValue::Value;
+                continue;
+            }
+            if (is_joint && (prev_parameter_value == ParameterValue::Value || prev_parameter_value == ParameterValue::ValueDot))
+            {
+                parameter_value = closes_joint ? ParameterValue::Value : ParameterValue::ValueDot;
+                continue;
+            }
+            if (token.type == TokenType::Equals && prev_parameter_value == ParameterValue::Name)
+                parameter_value = ParameterValue::Expected;
+            else if (is_joint && (prev_parameter_value == ParameterValue::Name || prev_parameter_value == ParameterValue::NameDot))
+                parameter_value = closes_joint ? ParameterValue::Name : ParameterValue::NameDot;
+            else if (is_identifier && (prev_parameter_value == ParameterValue::NameDot || isQueryParameterName(token)))
+                parameter_value = ParameterValue::Name;
+        }
+
         /// Slightly normalize something that look like aliases - if they are complex, replace them to `?` placeholders.
         if (token.type == TokenType::QuotedIdentifier
             /// Differentiate identifier from function (example: SHA224(x)).
@@ -343,7 +392,7 @@ static void normalizeQueryImpl(
             || (token.type == TokenType::BareWord && (token.end == end || *token.end != '(')))
         {
             /// Explicitly ask to normalize with identifier names
-            if (keep_names && normalize_quoted_identifiers && token.type == TokenType::QuotedIdentifier)
+            if (keep_names && for_logging && token.type == TokenType::QuotedIdentifier)
             {
                 normalizeQuotedIdentifier(token, res_data, depth);
             }
@@ -389,8 +438,10 @@ static void normalizeQueryImpl(
             continue;
         }
 
-        if (token.isEnd() || token.isError())
-            break;
+        if (token.isEnd())
+            return true;
+        if (token.isError())
+            return false;
 
         res_data.insert(token.begin, token.end);
     }

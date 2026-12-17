@@ -117,6 +117,9 @@ ${CLICKHOUSE_CLIENT} --query_id="${q}c11_unicode" --normalize_queries_in_logs=1 
 for v in 0 1; do
     ${CLICKHOUSE_CLIENT} --query_id="${q}c11_esc_$v" --normalize_queries_in_logs=$v --query 'SELECT 1 AS "`a\\x`" FORMAT Null'
 done
+for v in 0 1; do
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c11_lex_$v" --normalize_queries_in_logs=$v --query 'SELECT 1 AS "a#b", 2 AS "c  d", 3 AS "e -- f" FORMAT Null'
+done
 
 # 12: flushes of asynchronous inserts
 for v in 0 1; do
@@ -129,6 +132,15 @@ done
 for v in 0 1; do
     ${CLICKHOUSE_CLIENT} --query_id="${q}c13_$v" --normalize_queries_in_logs=$v --log_query_plans=1 --log_query_plans_probability=1 \
         --query "SELECT count() FROM numbers(10) WHERE toString(number) != 'plan_secret' FORMAT Null"
+done
+
+# 14: values of query parameters written as identifiers
+for v in 0 1; do
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c14a_$v" --normalize_queries_in_logs=$v --query "SET param_p = set_secret"
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c14b_$v" --normalize_queries_in_logs=$v \
+        --query "SELECT 1 SETTINGS param_p = db_secret.t_secret, \`param_q\` = q_secret, param_r.s = rs_secret, max_threads = 1 FORMAT Null"
+    ${CLICKHOUSE_CLIENT} --query_id="${q}c14c_$v" --normalize_queries_in_logs=$v \
+        --query "SELECT 1 SETTINGS param_p = a.^jp_secret, param_q.^s = jq_secret, param_r = b.:c_secret, param_s = d.@e_secret, param_t = f.g[].h_secret, param_v.w[] = x_secret, param_u = k.l_secret[] FORMAT Null"
 done
 
 function flush_row()
@@ -230,6 +242,9 @@ sql "SELECT query FROM $(row c11_1)"
 sql "SELECT query FROM $(row c11_unicode)"
 sql "SELECT type FROM $(row c11_esc_0)"
 sql "SELECT type, query FROM $(row c11_esc_1)"
+for v in 0 1; do
+    sql "SELECT query FROM $(row c11_lex_$v)"
+done
 
 echo '-- 12'
 for v in 0 1; do
@@ -239,6 +254,13 @@ done
 echo '-- 13'
 sql "SELECT position(toJSONString(query_plan), 'plan_secret') > 0 FROM $(row c13_0)"
 sql "SELECT toJSONString(query_plan) FROM $(row c13_1)"
+
+echo '-- 14'
+for v in 0 1; do
+    sql "SELECT countSubstrings(query, '_secret'), query FROM $(row c14a_$v)"
+    sql "SELECT countSubstrings(query, '_secret'), query FROM $(row c14b_$v)"
+    sql "SELECT countSubstrings(query, '_secret'), query FROM $(row c14c_$v)"
+done
 
 sql "DROP VIEW ${db}.v_on, ${db}.v_const, ${db}.v_off, ${db}.v_clause, ${db}.mv_on, ${db}.mv_off"
 sql "DROP TABLE ${db}.async_0, ${db}.async_1"

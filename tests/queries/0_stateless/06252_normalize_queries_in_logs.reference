@@ -63,12 +63,21 @@ SELECT ? AS `quoted ?..` FORMAT Null
 SELECT ? AS `unicode ?` FORMAT Null
 QueryFinish
 QueryFinish	SELECT ? AS `\\`?\\`` FORMAT Null
+SELECT 1 AS "a#b", 2 AS "c  d", 3 AS "e -- f" FORMAT Null
+SELECT ? AS `?`, ? AS "c  d", ? AS `?` FORMAT Null
 -- 12
 1	1	0
 0	1	1
 -- 13
 1
 {}
+-- 14
+1	SET param_p = set_secret
+4	SELECT 1 SETTINGS param_p = db_secret.t_secret, `param_q` = q_secret, param_r.s = rs_secret, max_threads = 1 FORMAT Null
+7	SELECT 1 SETTINGS param_p = a.^jp_secret, param_q.^s = jq_secret, param_r = b.:c_secret, param_s = d.@e_secret, param_t = f.g[].h_secret, param_v.w[] = x_secret, param_u = k.l_secret[] FORMAT Null
+0	SET param_p = ?
+0	SELECT ? SETTINGS param_p = ?, `param_q` = ?, param_r.s = ?, max_threads = ? FORMAT Null
+0	SELECT ? SETTINGS param_p = ?, param_q.^s = ?, param_r = ?, param_s = ?, param_t = ?, param_v.w[] = ?, param_u = ? FORMAT Null
 -- 10
 1	0
 1	0

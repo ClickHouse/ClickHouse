@@ -2865,7 +2865,7 @@ It applies to:
 - the `query` column of [`system.processes`](/reference/system-tables/processes) and [`system.query_thread_log`](/reference/system-tables/query_thread_log);
 - the text of a query in the server log when the query starts or fails.
 
-Identifiers are kept, also the names that query parameters of type `Identifier` substitute. The literals inside a quoted identifier are replaced too, as in the names that the analyzer gives to the expressions of a remote query. Comments are removed. The value of `normalized_query_hash` does not change.
+Identifiers are kept, also the names that query parameters of type `Identifier` substitute, except an identifier after `param_<name> =`, which can be the value of a query parameter, as in `SET param_x = abc`. The literals inside a quoted identifier are replaced too, as in the names that the analyzer gives to the expressions of a remote query. Comments are removed. The value of `normalized_query_hash` does not change.
 
 A query that fails before its text is ready, for example with a syntax error or an unknown query parameter, is logged with an empty text. So is a query in a [`dialect`](#dialect) other than `clickhouse`, and a remote query that a server receives as a serialized query plan ([`serialize_query_plan`](/reference/settings/session-settings/serialize#serialize_query_plan)).
 

@@ -633,7 +633,7 @@ QueryTextForLogging prepareQueryTextForLogging(String text, size_t max_length, b
     {
         /// Before the cut: a heredoc cut before its closing tag is not lexed as a literal.
         PaddedPODArray<UInt8> normalized;
-        normalizeQueryToPODArray(text.data(), text.data() + text.size(), normalized, /*keep_names=*/ true, /*normalize_quoted_identifiers=*/ true);
+        normalizeQueryToPODArray(text.data(), text.data() + text.size(), normalized, /*keep_names=*/ true, /*for_logging=*/ true);
         res.text = wipeSensitiveDataAndCutToLength(
             String(reinterpret_cast<const char *>(normalized.data()), normalized.size()), max_length, false);
     }
