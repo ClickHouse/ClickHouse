@@ -1285,6 +1285,25 @@ true に設定すると、TSV フォーマットの行末は \n ではなく \r\
 
 true の場合は &#39; を &#39;&#39; にエスケープし、そうでない場合は \&#39; でクォートします
 
+## output_format_vortex_compression {#output_format_vortex_compression}
+
+<SettingsInfoBlock type="VortexCompression" default_value="default" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "default"},{"label": "新しい設定。圧縮器の compact プリセットで `Vortex` ファイルを書き込めるようにします。このプリセットでは、文字列に Zstd、数値に Pco も使用します。"}]}]} />
+
+`Vortex` ファイルを書き込む際に使用する圧縮器のプリセットです。設定可能な値:
+
+* `default` — Vortex のデフォルトのプリセットです。軽量なエンコーディングのみを使用するため、書き込みとデコードが高速です。
+* `compact` — 文字列およびバイナリデータには Zstd、整数および浮動小数点数には Pco も試します。ファイルサイズは小さくなりますが、書き込みとデコードは遅くなります。このようなカラムに対するフィルタやポイント読み取りでは、まずBlockを伸長する必要があります。そのため、このプリセットは長期間保存するファイルや、ネットワーク経由で読み取るファイルに適しています。
+
+## output_format_vortex_compression_by_column {#output_format_vortex_compression_by_column}
+
+<SettingsInfoBlock type="Map" default_value="{}" />
+
+<VersionHistory rows={[{"id": "row-1","items": [{"label": "26.12"},{"label": "{}"},{"label": "個々のカラムに対して `Vortex` 圧縮器のプリセットを選択するための新しい設定。"}]}]} />
+
+top-level の個々の出力列に対して、`Vortex` の圧縮プリセットをオーバーライドします。キーには、エイリアスを含む出力カラム名を正確に指定します。値は `default` または `compact` です。Map に含まれていないカラムには、[output&#95;format&#95;vortex&#95;compression](/ja/reference/settings/formats/output-format#output_format_vortex_compression) の設定が適用されます。
+
 ## output_format_vortex_string_as_string {#output_format_vortex_string_as_string}
 
 <SettingsInfoBlock type="Bool" default_value="1" />

@@ -400,14 +400,14 @@ SELECT * FROM geo_dst;
             type_factory.get(DataTypePolygonName().getName()),         /// 5
         };
 
-        auto member_type = std::make_shared<DataTypeVariant>(member_types, DataTypeVariant::FixedDiscriminatorOrder{});
+        auto member_type = make_intrusive<DataTypeVariant>(member_types, DataTypeVariant::FixedDiscriminatorOrder{});
 
         /// The serialization is the one of a plain `Array(Variant(...))`: the `Variant` of the members has a prefix
         /// (the mode of its discriminators), which is written also for a column without rows. So when this type was added
         /// to `Geometry`, every `Geometry` column got eight more bytes in the `Native` format, and this format is not
         /// compatible with the versions before that. The parts of `MergeTree` tables written before are read as they were
         /// (a part lists its substreams), and the `RowBinary` format has no prefixes.
-        return std::make_pair(DataTypePtr(std::make_shared<DataTypeArray>(member_type)),
+        return std::make_pair(DataTypePtr(make_intrusive<DataTypeArray>(member_type)),
             std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryCollectionName>()));
     }, DataTypeFactory::Case::Sensitive, Documentation{
         .description = R"DOCS_MD(A `GeometryCollection` is a collection of geometries of different types, stored as an `Array(Variant(LineString, MultiLineString, MultiPoint, MultiPolygon, Point, Polygon))`.)DOCS_MD",
@@ -434,7 +434,7 @@ SELECT * FROM geo_dst;
             type_factory.get(DataTypeGeometryCollectionName().getName()), /// 7
         };
 
-        auto variant_type = std::make_shared<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
+        auto variant_type = make_intrusive<DataTypeVariant>(geo_types, DataTypeVariant::FixedDiscriminatorOrder{});
 
         return std::make_pair(variant_type,
             std::make_unique<DataTypeCustomDesc>(std::make_unique<DataTypeGeometryName>()));

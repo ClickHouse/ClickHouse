@@ -1,5 +1,8 @@
 #include <Storages/MergeTree/ReplicatedMergeMutateTaskBase.h>
 
+#include <Interpreters/Context.h>
+#include <Storages/MergeTree/FutureMergedMutatedPart.h>
+#include <Storages/MergeTree/MergeList.h>
 #include <Storages/MergeTree/MergeTreeData.h>
 #include <Storages/MergeTree/MergeTreeSettings.h>
 #include <Storages/MergeTree/ReplicatedMergeTreeLogEntry.h>
@@ -16,6 +19,8 @@ namespace DB
 {
 namespace MergeTreeSetting
 {
+    extern const MergeTreeSettingsBool always_fetch_merged_part;
+    extern const MergeTreeSettingsBool always_fetch_mutated_part;
     extern const MergeTreeSettingsUInt64 max_postpone_time_for_failed_mutations_ms;
     extern const MergeTreeSettingsUInt64 zero_copy_merge_mutation_min_parts_size_sleep_no_scale_before_lock;
     extern const MergeTreeSettingsUInt64 zero_copy_merge_mutation_min_parts_size_sleep_before_lock;
@@ -29,9 +34,68 @@ namespace ErrorCodes
     extern const int PART_IS_TEMPORARILY_LOCKED;
 }
 
+ReplicatedMergeMutateTaskBase::ReplicatedMergeMutateTaskBase(
+    LoggerPtr log_,
+    StorageReplicatedMergeTree & storage_,
+    ReplicatedMergeTreeQueue::SelectedEntryPtr & selected_entry_,
+    IExecutableTask::TaskResultCallback & task_result_callback_)
+    : storage(storage_)
+    , selected_entry(selected_entry_)
+    , entry(*selected_entry->log_entry)
+    , log(log_)
+    /// This is needed to ask an asssignee to assign a new merge/mutate operation
+    /// It takes bool argument and true means that current task is successfully executed.
+    , task_result_callback(task_result_callback_)
+    , rng(randomSeed())
+{
+    listAsWaitingForPoolSlot();
+}
+
 StorageID ReplicatedMergeMutateTaskBase::getStorageID() const
 {
     return storage.getStorageID();
+}
+
+void ReplicatedMergeMutateTaskBase::listAsWaitingForPoolSlot()
+{
+    const bool is_mutation = entry.type == ReplicatedMergeTreeLogEntryData::MUTATE_PART;
+    const auto storage_settings = storage.getSettings();
+
+    /// Such a replica never executes the entry itself: it waits for another replica and fetches the result.
+    if ((*storage_settings)[is_mutation ? MergeTreeSetting::always_fetch_mutated_part : MergeTreeSetting::always_fetch_merged_part])
+        return;
+
+    auto result_part_info = MergeTreePartInfo::fromPartName(entry.new_part_name, storage.format_version);
+
+    MergeTreeData::DataPartsVector source_parts;
+    source_parts.reserve(entry.source_parts.size());
+    for (const String & source_part_name : entry.source_parts)
+    {
+        /// Without a source part the replica is going to fetch the result from another replica: there is no merge
+        /// to list. An entry that names parts which its result does not cover is reported by `prepare`.
+        auto source_part = storage.getActiveContainingPart(source_part_name);
+        if (!source_part || source_part->name != source_part_name || !result_part_info.contains(source_part->info))
+            return;
+        source_parts.push_back(std::move(source_part));
+    }
+
+    if (source_parts.empty())
+        return;
+
+    auto future_part = std::make_shared<FutureMergedMutatedPart>();
+    future_part->name = entry.new_part_name;
+    future_part->part_info = result_part_info;
+    future_part->parts = std::move(source_parts);
+    future_part->merge_type = entry.merge_type;
+
+    auto context = Context::createCopy(storage.getContext()->getBackgroundContext());
+    if (is_mutation)
+        context->makeQueryContextForMutate(*storage_settings);
+    else
+        context->makeQueryContextForMerge(*storage_settings);
+
+    waiting_merge_list_entry = storage.getContext()->getMergeList().insert(storage.getStorageID(), future_part, context);
+    (*waiting_merge_list_entry)->setAssigned();
 }
 
 void ReplicatedMergeMutateTaskBase::onCompleted()
@@ -209,6 +273,10 @@ bool ReplicatedMergeMutateTaskBase::executeImpl()
             }
 
             auto prepare_result = prepare();
+
+            /// From now on the entry is listed in `system.merges` by the element that `prepare` has created,
+            /// or not listed, if the replica fetches the result from another replica.
+            waiting_merge_list_entry.reset();
 
             part_log_writer = prepare_result.part_log_writer;
             postpone_next_attempt = prepare_result.postpone_next_attempt;
