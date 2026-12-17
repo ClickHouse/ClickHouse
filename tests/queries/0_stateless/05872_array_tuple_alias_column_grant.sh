@@ -16,8 +16,10 @@ ${CLICKHOUSE_CLIENT} --query "INSERT INTO t_array_tuple_alias VALUES (1, [(1, 'b
 ${CLICKHOUSE_CLIENT} --query "CREATE USER ${USER}"
 ${CLICKHOUSE_CLIENT} --query "GRANT SELECT(z) ON ${CLICKHOUSE_DATABASE}.t_array_tuple_alias TO ${USER}"
 
-run() { ${CLICKHOUSE_CLIENT} --user "${USER}" --optimize_functions_to_subcolumns 1 --query "$1"; }
-denied() { ${CLICKHOUSE_CLIENT} --user "${USER}" --optimize_functions_to_subcolumns 1 --query "$1" 2>&1 | grep -o 'ACCESS_DENIED' | head -1; }
+# Query-based parallel replicas refuse a user that has a grant on an `ALIAS` column alone even for a plain read
+# of the alias, so the queries of this user run without parallel replicas.
+run() { ${CLICKHOUSE_CLIENT} --user "${USER}" --optimize_functions_to_subcolumns 1 --enable_parallel_replicas 0 --query "$1"; }
+denied() { ${CLICKHOUSE_CLIENT} --user "${USER}" --optimize_functions_to_subcolumns 1 --enable_parallel_replicas 0 --query "$1" 2>&1 | grep -o 'ACCESS_DENIED' | head -1; }
 
 echo "-- tupleElement over the alias"
 run "SELECT tupleElement(z, 'b') FROM t_array_tuple_alias ORDER BY 1"
