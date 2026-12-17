@@ -37,8 +37,10 @@ NO_INLINE const typename JoinMapOf<TYPE, Maps>::key_type * prepareKeys(const Fin
 
     if constexpr (detail::PacksKeysIntoBlob<KeyGetter>)
     {
-        if (!key_getter.prepared_keys.empty())
-            return key_getter.prepared_keys.data() + first;
+        /// A getter that packs in chunks holds the keys of one chunk, from `prepared_keys_begin`.
+        const size_t begin = key_getter.prepared_keys_begin;
+        if (first >= begin && first - begin + size <= key_getter.prepared_keys.size())
+            return key_getter.prepared_keys.data() + (first - begin);
     }
 
     auto & buffer = args.disjunct.ready_keys_buffer;

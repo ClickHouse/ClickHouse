@@ -155,6 +155,9 @@ WHERE (c32, b, c) IN (SELECT c32, b, c50 FROM t_keys_fixed_chunks);
 SELECT 'join hash c32, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 INNER JOIN (SELECT DISTINCT c32, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r USING (c32, b, c)
 SETTINGS join_algorithm = 'hash';
+SELECT 'join hash amac c32, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
+INNER JOIN (SELECT DISTINCT c32, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r USING (c32, b, c)
+SETTINGS join_algorithm = 'hash', enable_amac_in_hash_join = 'on';
 SELECT 'join parallel_hash c32, b, c', count(), sum(cityHash64(toString((l.a, l.q, r.k)))) FROM t_keys_fixed_chunks AS l
 INNER JOIN (SELECT DISTINCT c32, b, c, a % 5 AS k FROM t_keys_fixed_chunks WHERE q = 1) AS r USING (c32, b, c)
 SETTINGS join_algorithm = 'parallel_hash', max_threads = 8;
@@ -180,6 +183,9 @@ SETTINGS join_algorithm = 'hash', query_plan_join_swap_table = false;
 SELECT 'left join hash resumed with a residual condition a, b, toNullable(c)', count(), sum(cityHash64(toString((l.a, l.q, r.q)))) FROM t_keys_fixed_chunks AS l
 LEFT JOIN (SELECT a, b, c, q FROM t_keys_fixed_chunks WHERE a < 1000) AS r ON l.a = r.a AND l.b = r.b AND toNullable(l.c) = r.c AND l.q < r.q
 SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_joined_block_size_rows = 100, query_plan_join_swap_table = false;
+SELECT 'left join hash amac resumed with a residual condition a, b, toNullable(c)', count(), sum(cityHash64(toString((l.a, l.q, r.q)))) FROM t_keys_fixed_chunks AS l
+LEFT JOIN (SELECT a, b, c, q FROM t_keys_fixed_chunks WHERE a < 1000) AS r ON l.a = r.a AND l.b = r.b AND toNullable(l.c) = r.c AND l.q < r.q
+SETTINGS join_algorithm = 'hash', hash_join_layout = 'serial', max_joined_block_size_rows = 100, query_plan_join_swap_table = false, enable_amac_in_hash_join = 'on';
 SELECT 'in order a, c32, b', count(), sum(cityHash64(toString((a, c32, b, n)))) FROM
 (SELECT a, c32, b, count() AS n FROM t_keys_fixed_chunks_in_order GROUP BY a, c32, b)
 SETTINGS optimize_aggregation_in_order = 1, optimize_read_in_order = 1, max_threads = 1;
