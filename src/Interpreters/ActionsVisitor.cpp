@@ -51,6 +51,8 @@
 #include <Parsers/ASTSelectQuery.h>
 #include <Parsers/ASTSubquery.h>
 #include <Parsers/ASTTablesInSelectQuery.h>
+#include <Parsers/ExpressionListParsers.h>
+#include <Interpreters/addTypeConversionToAST.h>
 
 #include <Processors/QueryPlan/QueryPlan.h>
 
@@ -1740,6 +1742,39 @@ void ActionsMatcher::visit(const ASTLiteral & literal, const ASTPtr & /* ast */,
     data.addColumn(std::move(column), type, literal.unique_column_name);
 }
 
+/// The parser rewrites `x = ALL (subquery)` into an expression with `x IN (SELECT tupleElement(_all_subquery_..., 2))`,
+/// where `_all_subquery_...` is an alias of the enclosing expression, see `isAllSubqueryAlias`. Here the subquery
+/// of `IN` is analyzed on its own, so it cannot see that alias. The aliased expression is a scalar subquery, which
+/// has already been evaluated to a constant column of the actions, so substitute that constant for the alias.
+/// The alias is referenced only as an argument of a function, so it is enough to replace the elements of
+/// expression lists, whose children are their only storage.
+static bool substituteAllSubqueryAliasesInPlace(IAST & ast, const ActionsMatcher::Data & data)
+{
+    bool changed = false;
+    for (auto & child : ast.children)
+    {
+        const auto * identifier = child->as<ASTIdentifier>();
+        if (identifier && isAllSubqueryAlias(identifier->name()) && ast.as<ASTExpressionList>())
+        {
+            const auto * node = data.actions_stack.getLastActionsIndex().tryGetNode(identifier->name());
+            if (node && node->column && isColumnConst(*node->column))
+            {
+                child = addTypeConversionToAST(make_intrusive<ASTLiteral>((*node->column)[0]), node->result_type->getName());
+                changed = true;
+            }
+        }
+        else
+            changed |= substituteAllSubqueryAliasesInPlace(*child, data);
+    }
+    return changed;
+}
+
+static ASTPtr substituteAllSubqueryAliases(const ASTPtr & ast, const ActionsMatcher::Data & data)
+{
+    ASTPtr result = ast->clone();
+    return substituteAllSubqueryAliasesInPlace(*result, data) ? result : ast;
+}
+
 FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool no_subqueries)
 {
     if (!data.prepared_sets)
@@ -1760,6 +1795,8 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
         if (no_subqueries)
             return {};
 
+        const ASTPtr subquery_ast = identifier ? right_in_operand : substituteAllSubqueryAliases(right_in_operand, data);
+
         PreparedSets::Hash set_key;
         if (!identifier)
         {
@@ -1774,7 +1811,7 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
             ///
             /// Note : this code can be safely removed, but the test 02581_share_big_sets will be too slow (and fail by timeout).
             /// Note : we should use the analyzer for mutations and remove this hack.
-            InterpreterSelectQueryAnalyzer interpreter(right_in_operand, data.getContext(), SelectQueryOptions().analyze(true).subquery());
+            InterpreterSelectQueryAnalyzer interpreter(subquery_ast, data.getContext(), SelectQueryOptions().analyze(true).subquery());
             const auto & query_tree = interpreter.getQueryTree();
             if (auto * query_node = query_tree->as<QueryNode>())
                 query_node->setIsSubquery(true);
@@ -1838,12 +1875,12 @@ FutureSetPtr ActionsMatcher::makeSet(const ASTFunction & node, Data & data, bool
             /// The analyzer, not the interpreter that preceded it: the subquery reads real tables, and a
             /// storage that resolves its read through a query tree - `Distributed` and `Merge` - has no
             /// other way to be read.
-            auto interpreter = interpretSubqueryWithAnalyzer(right_in_operand, data.getContext(), data.subquery_depth, {});
+            auto interpreter = interpretSubqueryWithAnalyzer(subquery_ast, data.getContext(), data.subquery_depth, {});
             *source = std::move(*interpreter).extractQueryPlan();
         }
 
         return data.prepared_sets->addFromSubquery(
-            set_key, right_in_operand, std::move(source), nullptr, std::move(external_table_set), data.getContext()->getSettingsRef());
+            set_key, subquery_ast, std::move(source), nullptr, std::move(external_table_set), data.getContext()->getSettingsRef());
     }
 
     const auto & last_actions = data.actions_stack.getLastActions();

@@ -16,6 +16,20 @@
 namespace DB
 {
 
+/** The parser rewrites `x op ALL (subquery)` into an expression which contains the rewritten subquery once, under an
+  * alias with this prefix, and refers to it by that alias elsewhere, see `modifyAST` in `ExpressionListParsers.cpp`.
+  * Such an alias is a part of the rewrite rather than something the user wrote, and the formatted query keeps it,
+  * so the places which restrict aliases recognize it by the name: it is allowed in the definitions of a table
+  * (`KeyDescription::checkNoAlias`), and it is visible from the subqueries of the query where it is defined even with
+  * `enable_global_with_statement = 0`.
+  */
+constexpr std::string_view ALL_SUBQUERY_ALIAS_PREFIX = "_all_subquery_";
+
+inline bool isAllSubqueryAlias(std::string_view alias)
+{
+    return alias.starts_with(ALL_SUBQUERY_ALIAS_PREFIX);
+}
+
 /** Consequent pairs of rows: the operator and the corresponding function. For example, "+" -> "plus".
   * The parsing order of the operators is significant.
   */
