@@ -277,29 +277,20 @@ void registerBackupEngineAzureBlobStorage(BackupFactory & factory)
                 params.context);
 
 #if CLICKHOUSE_CLOUD
-            /// Everything is captured by value: `snapshot_reader_creator` takes this lambda into `BackupImpl`, which
-            /// keeps it after this function returns, while `params`, `location` and `connection_params` are locals of
-            /// this one. `registerBackupEngineS3` captures the same way, for the same reason.
-            auto snapshot_reader_creator = [connection_params,
-                                            collection = location.collection,
-                                            allow_azure_native_copy = params.allow_azure_native_copy,
-                                            read_settings = params.read_settings,
-                                            write_settings = params.write_settings,
-                                            context = params.context](
-                                               const String & endpoint, const String & blob_namespace)
+            auto snapshot_reader_creator = [&](const String & endpoint, const String & blob_namespace)
             {
                 BackupFactory::checkSourceAccessForMetadataLocation(
-                    context,
+                    params.context,
                     AccessTypeObjects::Source::AZURE,
-                    collection,
+                    location.collection,
                     {"connection_string", "container", "blob_path"});
                 return std::make_shared<BackupReaderAzureBlobStorage>(
                     makeSnapshotSourceConnectionParams(connection_params, endpoint, blob_namespace),
                     "",
-                    allow_azure_native_copy,
-                    read_settings,
-                    write_settings,
-                    context);
+                    params.allow_azure_native_copy,
+                    params.read_settings,
+                    params.write_settings,
+                    params.context);
             };
 
             return std::make_unique<BackupImpl>(params, archive_params, reader, snapshot_reader_creator);
