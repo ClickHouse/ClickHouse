@@ -1,4 +1,5 @@
--- Tags: no-parallel-replicas
+-- Tags: no-parallel, no-parallel-replicas
+-- no-parallel: an `ATTACH TABLE` of a `MergeTree` table in another test clears the whole query condition cache.
 -- The sliced pool is used for local reading only.
 
 -- Once every part is read, the sources of the sliced pool end their streams like any other source,
