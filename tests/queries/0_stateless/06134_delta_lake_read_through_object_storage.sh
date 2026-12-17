@@ -33,6 +33,7 @@ done | $CLICKHOUSE_CLIENT -m
 function check()
 {
     $CLICKHOUSE_CLIENT -m -q "
+    SET parallel_replicas_for_cluster_engines = 0;
     SELECT groupArray((id, s)) FROM (SELECT id, s FROM $1 ORDER BY id);
     SELECT groupArray((id, s)) FROM (SELECT id, s FROM $1 ORDER BY id) SETTINGS delta_lake_snapshot_version = 2;
     SELECT DISTINCT _data_lake_snapshot_version FROM $1;
