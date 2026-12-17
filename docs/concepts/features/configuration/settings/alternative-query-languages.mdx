@@ -148,8 +148,15 @@ instead: outer joins produce `NULL` (`join_use_nulls`), set operations use the n
 `Variant` (`use_variant_as_common_type`), and the query analyzer is required (`enable_analyzer`). An explicit
 `SETTINGS` clause in the query still takes precedence over these.
 
+Since version 27.1, the dialect also turns on `sql_compatible_division_for_integers`. The division operator `/`
+with two integer operands then returns the quotient truncated toward zero, as in Trino: `SELECT 5 / 2, -7 / 2`
+returns `2, -3`. An integer division by zero throws an exception.
+
+The quotient has the width of the first operand and is signed when either operand is signed. Integer literals keep
+their ClickHouse types, so `SELECT 200 / CAST(1 AS INTEGER)` throws an exception: the literal `200` is a `UInt8`,
+and the quotient does not fit into `Int8`. Trino returns `200`.
+
 Semantics that cannot be fixed by a translation at the query level remain the ClickHouse ones. Most notably,
-the division operator `/` performs integer division in Trino but floating-point division in ClickHouse, and
 `round` uses banker's rounding in ClickHouse for `Float` arguments.
 
 Use `EXPLAIN SYNTAX` to see how a query is translated.

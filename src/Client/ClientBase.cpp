@@ -3610,6 +3610,7 @@ void ClientBase::processParsedSingleQuery(
         for (const auto name : parse_dialect_setting_names)
             parse_dialect_settings.emplace_back(name, client_context->getSettingsRef().get(name));
         current_query_parsed_as_json_dialect = client_context->getSettingsRef()[Setting::dialect] == Dialect::clickhouse_json;
+        const bool query_parsed_as_trino = client_context->getSettingsRef()[Setting::dialect] == Dialect::trino;
         current_query_is_set_escape = !current_query_parsed_as_json_dialect
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::clickhouse
             && client_context->getSettingsRef()[Setting::dialect] != Dialect::trino
@@ -3675,7 +3676,10 @@ void ClientBase::processParsedSingleQuery(
         /// `send_table_structure_on_insert_with_inline_data = 0`), it takes precedence over `async_insert`
         /// on the client side: both paths send the data inline with the query, and the explicit user choice
         /// determines which client-side flow (and rejection message) applies.
-        bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data])
+        /// The `trino` dialect applies its semantics to the query context on the server, so the server parses the
+        /// inline data of such a query as well.
+        bool is_inline_insert_data = (inline_insert_data || !client_context->getSettingsRef()[Setting::send_table_structure_on_insert_with_inline_data]
+                || query_parsed_as_trino)
             && insert && insert->hasInlinedData() && !insert->select;
 
         /// Update async_insert after applying settings from server

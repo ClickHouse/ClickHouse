@@ -2974,6 +2974,7 @@ static BlockIO executeQueryImpl(
             {
                 context->setSetting("join_use_nulls", true);
                 context->setSetting("use_variant_as_common_type", false);
+                context->setSetting("sql_compatible_division_for_integers", true);
             }
         }
         else if (settings[Setting::dialect] == Dialect::clickhouse_json && use_request_dialect)
