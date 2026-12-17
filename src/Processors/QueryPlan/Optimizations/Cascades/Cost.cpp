@@ -175,8 +175,10 @@ static Cost fullReadCost(const CostInputs & inputs)
     return Cost{.work = inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row + filter_bytes};
 }
 
-/// The count and the bytes of the distinct values that an aggregation without keys puts into the hash sets
-/// of its `uniqExact` states: each thread fills a set with the values, and the sets are then merged into one.
+/// The count of the distinct values that an aggregation without keys puts into the hash sets of its
+/// `uniqExact` states, and the bytes of these values that the width of its output rows does not have. Each
+/// thread fills a set with the values, and the sets are then merged into one. A non-final aggregation emits
+/// the states, so the width of its rows has the bytes; a final one emits the counts.
 /// A single `uniqExact` in a final aggregation takes much less time for a value, so it has none here. With
 /// radix partitioning it builds a small set for each bucket and merges nothing. In the order of its argument,
 /// equal values are adjacent, and it needs no set. Radix partitioning is a setting of the pipeline that is on
@@ -186,7 +188,8 @@ static std::pair<Float64, Float64> distinctValuesInHashSets(const CostInputs & i
     const auto * aggregating_step = typeid_cast<const AggregatingStep *>(inputs.step);
     if (!aggregating_step || !aggregating_step->getParams().keys.empty() || aggregating_step->canUseRadixUniqExact())
         return {0, 0};
-    return estimateDistinctValuesOfStates(*aggregating_step, inputStats(inputs, 0));
+    auto [values, bytes] = estimateDistinctValuesOfStates(*aggregating_step, inputStats(inputs, 0));
+    return {values, aggregating_step->getFinal() ? bytes : 0};
 }
 
 /// Hash table build + probe + output materialization, divided when each node handles 1/N.
@@ -289,10 +292,12 @@ Cost WindowStrategy::estimateOperatorCost(const CostInputs & inputs) const
 /// value has the price of an input row.
 static Cost mergingAggregatedCost(const CostInputs & inputs)
 {
+    const auto & input_statistics = inputStats(inputs, 0);
+    const Float64 values_in_states = estimateDistinctValuesInStates(*inputs.step->getInputHeaders().front(), input_statistics);
     Cost cost;
     cost.work = (inputs.config.row_cost * inputs.output_stats.estimated_row_count
         + inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
-        + inputs.config.row_cost * (inputStats(inputs, 0).estimated_row_count + inputStats(inputs, 0).distinct_state_values))
+        + inputs.config.row_cost * (input_statistics.estimated_row_count + values_in_states))
         / inputs.parallelism;
     /// Sequential ~ output groups (hash table size). Penalizes gather-to-one-node
     /// merge for large outputs; bucket-level merge within a node is parallel.
@@ -317,8 +322,7 @@ static Cost broadcastExchangeCost(const CostInputs & inputs)
     /// and the senders each ship their share of the copies in parallel. So one full payload
     /// is the per-node bound. A shuffle moves 1/N per node, so a broadcast still costs N times
     /// a shuffle of the same data.
-    cost.network += inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row
-        + inputs.output_stats.distinct_state_bytes;
+    cost.network += inputs.output_stats.estimated_row_count * inputs.output_stats.estimated_bytes_per_row;
     cost.sequential += exchangeFixedCost(inputs);
     return cost;
 }
@@ -333,9 +337,9 @@ static Cost exchangeCost(const CostInputs & inputs, const IQueryPlanStep & step)
     /// 1/N of the data per node, all nodes concurrently; without the division one node
     /// scanning the whole table is priced the same as the cluster shuffling it, and the
     /// optimizer keeps big scans on a single node.
-    /// The distinct values in `uniqExact` states are not in the row width. The exchange sends and reads
-    /// such a state value by value, so a value has the price of a row here and in the funnel below.
-    Float64 network_bytes = rows * inputs.output_stats.estimated_bytes_per_row + inputs.output_stats.distinct_state_bytes;
+    /// The row width has the distinct values in `uniqExact` states. The exchange sends and reads such a state
+    /// value by value, so a value has the price of a row in the funnel below.
+    Float64 network_bytes = rows * inputs.output_stats.estimated_bytes_per_row;
     if (dynamic_cast<const ShuffleExchangeStep *>(&step))
         network_bytes /= std::max(1.0, inputs.node_count);
     cost.network += network_bytes;
@@ -353,7 +357,8 @@ static Cost exchangeCost(const CostInputs & inputs, const IQueryPlanStep & step)
         if (const auto * sorted_gather = dynamic_cast<const GatherExchangeStep *>(&step);
             sorted_gather && sorted_gather->getMaintainSortDescription())
             funnel_rows = std::min(funnel_rows, inputs.output_stats.estimated_row_count);
-        cost.sequential += inputs.config.funnel_sequential_cost_per_row * (funnel_rows + inputs.output_stats.distinct_state_values);
+        const Float64 values_in_states = estimateDistinctValuesInStates(*step.getOutputHeader(), inputs.output_stats);
+        cost.sequential += inputs.config.funnel_sequential_cost_per_row * (funnel_rows + values_in_states);
     }
     if (const auto * gather = dynamic_cast<const GatherExchangeStep *>(&step);
         gather && gather->getMaintainSortDescription())

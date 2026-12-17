@@ -36,8 +36,6 @@ void ExpressionStatistics::dump(WriteBuffer & out) const
         out << " physical_read_bytes: " << physical_read_bytes;
     if (physical_filter_read_bytes > 0)
         out << " physical_filter_read_bytes: " << physical_filter_read_bytes;
-    if (distinct_state_values > 0)
-        out << " distinct_state_values: " << distinct_state_values << " distinct_state_bytes: " << distinct_state_bytes;
     out << "\n";
     for (const auto & column : column_statistics)
         out << "`" << column.first << "` NDV : " << column.second.num_distinct_values
@@ -124,6 +122,32 @@ Float64 estimateOutputRowWidth(
 {
     const Float64 width = estimateRowWidth(header, column_statistics);
     return hasKnownRowWidth(header, column_statistics) ? width : std::max(width, input_row_width);
+}
+
+Float64 estimateAggregateStateBytes(const IAggregateFunction & function, Float64 distinct_values)
+{
+    const size_t bytes_of_value = function.getStateBytesPerDistinctInput();
+    if (bytes_of_value == 0)
+        return 0;
+    return Float64(function.sizeOfData()) + distinct_values * Float64(bytes_of_value);
+}
+
+Float64 estimateDistinctValuesInStates(const Block & header, const ExpressionStatistics & statistics)
+{
+    Float64 values_in_row = 0;
+    for (const auto & column : header)
+    {
+        const auto * state_type = typeid_cast<const DataTypeAggregateFunction *>(column.type.get());
+        if (!state_type)
+            continue;
+        const size_t bytes_of_value = state_type->getFunction()->getStateBytesPerDistinctInput();
+        auto column_statistics = statistics.column_statistics.find(column.name);
+        if (bytes_of_value == 0 || column_statistics == statistics.column_statistics.end())
+            continue;
+        const Float64 bytes_of_values = column_statistics->second.avg_bytes - Float64(state_type->getFunction()->sizeOfData());
+        values_in_row += std::max(bytes_of_values, 0.0) / Float64(bytes_of_value);
+    }
+    return statistics.estimated_row_count * values_in_row;
 }
 
 /// Statistics hint can be passed in JSON as query parameter. `avg_row_bytes` and `column_bytes`

@@ -39,9 +39,8 @@ class RollupStep;
 class CubeStep;
 class UnionStep;
 
-/// The count of the distinct values that the `uniqExact` states of an aggregation hold, and the bytes of
-/// these values in the hash sets of the states. A function with a combinator (`uniqExactIf`) is not
-/// counted: the estimate does not know which values its condition accepts.
+/// The count of the distinct values that the `uniqExact` states of an aggregation without keys hold, and the
+/// bytes of these values in the hash sets of the states.
 std::pair<Float64, Float64> estimateDistinctValuesOfStates(const AggregatingStep & aggregating_step, const ExpressionStatistics & input_statistics);
 
 /// Derives statistics for groups in the Cascades optimizer.

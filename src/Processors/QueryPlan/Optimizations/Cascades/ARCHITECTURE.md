@@ -267,13 +267,16 @@ aggregation stay in the group, and the costs select.
   `IAggregateFunction::getStateBytesPerDistinctInput`):
   - The aggregation puts them into hash sets. Its cost function estimates them from the
     statistics of its input and prices them as hash table entries.
-  - A non-final aggregation emits the states in one row. Its statistics keep the row count and
-    the row width, and have the values and their bytes beside them
-    (`ExpressionStatistics::distinct_state_values`, `distinct_state_bytes`). The exchange and
-    the merge above it price each value as a row. A step that takes the statistics of its input
-    keeps the values only while its rows have aggregate states: an expression with
-    `finalizeAggregation` has none. `UNION ALL` adds up the values of its inputs. `ROLLUP` and
-    `CUBE` make final values, and their statistics hold no values of states.
+  - A non-final aggregation emits the states in one row. The size of a state with its values
+    is the size of its column in the statistics (`ColumnStats::avg_bytes`, from
+    `estimateAggregateStateBytes`), so the row width has the bytes of the values, and an
+    exchange prices them as the bytes of the row. The exchange and the merge above also price
+    each value as a row: `estimateDistinctValuesInStates` converts the sizes of the state
+    columns to the count of the values. The size follows the column as each column statistic
+    does: a step that passes the column keeps it, a step that drops or finalizes the column
+    (`finalizeAggregation`, `ROLLUP`, `CUBE`) does not, and `UNION ALL` takes the average of
+    its inputs by rows. A state column of a table has its size from the parts, so an exchange
+    of its rows prices the values in the same way.
   - A single `uniqExact` in a final aggregation has no such price. With radix partitioning
     (on by default, and the cost model takes it as on) it keeps the values in a small set for
     each bucket and merges nothing, and in the order of its argument it needs no set. Both take
