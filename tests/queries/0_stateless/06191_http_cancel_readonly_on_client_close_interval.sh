@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Tags: no-darwin
+# Tag no-darwin: the "first check" client needs `TCP_CORK`, which Darwin does not have.
 
 # With `cancel_http_readonly_queries_on_client_close = 1`, `HTTPHandler` checks the client connection
 # at most once per `interactive_delay`. Check that:
