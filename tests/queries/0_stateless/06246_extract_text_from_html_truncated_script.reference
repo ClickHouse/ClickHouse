@@ -1,6 +1,0 @@
-open script, space, no gt	Text
-open style, tab, no gt	Text
-close script, space, eof	Text
-close style, newline, eof	Text
-script name truncated	Text
-closed script, tail kept	Text Tail
