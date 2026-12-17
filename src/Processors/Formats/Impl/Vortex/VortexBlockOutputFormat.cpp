@@ -12,9 +12,7 @@
 #include <Processors/Port.h>
 #include <Common/Exception.h>
 #include <Common/isValidUTF8.h>
-#include <Common/threadPoolCallbackRunner.h>
 
-#include <shared_mutex>
 
 #include <vortex_ffi.h>
 
@@ -141,87 +139,34 @@ VortexBlockOutputFormat::~VortexBlockOutputFormat()
 {
     if (writer)
         vortex_ffi_writer_free(writer);
-    /// Waits for the threads inside `runTasks`. The scheduled ones will find the shutdown.
-    if (tasks_shutdown)
-        tasks_shutdown->shutdown();
+    /// The workers run the tasks of `runtime`, so they stop first.
+    if (workers)
+        workers->stop();
     if (runtime)
         vortex_ffi_runtime_free(runtime);
 }
 
 void VortexBlockOutputFormat::onNotify() noexcept
 {
-    /// At the limit the running threads take the new task themselves. The thread that writes is one of `max_threads`.
-    size_t running = running_threads.load();
-    while (running + 1 < encoding_runner->maxThreads())
-    {
-        if (!running_threads.compare_exchange_weak(running, running + 1))
-            continue;
-
-        bool scheduled = false;
-        try
-        {
-            scheduled = encoding_runner->trySchedule([this, shutdown = tasks_shutdown]
-            {
-                std::shared_lock lock(*shutdown, std::try_to_lock);
-                if (lock.owns_lock())
-                    runTasks();
-            });
-        }
-        catch (...)
-        {
-            setBackgroundException(std::current_exception());
-        }
-
-        /// Without a thread the thread that writes runs the task inside the library.
-        if (!scheduled)
-            running_threads.fetch_sub(1);
-        return;
-    }
+    workers->wake();
 }
 
-void VortexBlockOutputFormat::runTasks() noexcept
+void VortexBlockOutputFormat::runTasks()
 {
-    try
+    while (true)
     {
-        while (true)
+        char * error = nullptr;
+        int64_t tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 16, &error);
+        if (tasks >= 0)
         {
-            char * error = nullptr;
-            int64_t tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::CPU, /* max_tasks */ 16, &error);
-            if (tasks >= 0)
-            {
-                const int64_t io_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 16, &error);
-                tasks = io_tasks < 0 ? io_tasks : tasks + io_tasks;
-            }
-            if (tasks < 0)
-                throwVortexError(error, {});
-            if (tasks == 0)
-                break;
+            const int64_t io_tasks = vortex_ffi_runtime_run(runtime, FFI_VortexTaskQueue::IO, /* max_tasks */ 16, &error);
+            tasks = io_tasks < 0 ? io_tasks : tasks + io_tasks;
         }
+        if (tasks < 0)
+            throwVortexError(error, {});
+        if (tasks == 0)
+            return;
     }
-    catch (...)
-    {
-        setBackgroundException(std::current_exception());
-    }
-
-    /// Leave first and look again after. A task queued in between is seen here or by its own `onNotify`.
-    running_threads.fetch_sub(1);
-    if (vortex_ffi_runtime_pending(runtime, FFI_VortexTaskQueue::CPU) > 0
-        || vortex_ffi_runtime_pending(runtime, FFI_VortexTaskQueue::IO) > 0)
-        onNotify();
-}
-
-void VortexBlockOutputFormat::setBackgroundException(std::exception_ptr exception) noexcept
-{
-    std::lock_guard lock(background_exception_mutex);
-    if (!background_exception)
-        background_exception = std::move(exception);
-}
-
-void VortexBlockOutputFormat::rethrowBackgroundException()
-{
-    std::lock_guard lock(background_exception_mutex);
-    if (background_exception)
-        std::rethrow_exception(background_exception);
 }
 
 void VortexBlockOutputFormat::initWriter()
@@ -253,8 +198,8 @@ void VortexBlockOutputFormat::initWriter()
     /// Kept for the next writer, which `resetFormatterImpl` makes for every file.
     if (!runtime && format_settings.vortex.parallel_encoding && encoding_runner->maxThreads() > 1)
     {
-        tasks_shutdown = std::make_shared<ShutdownHelper>();
-        /// The thread that writes runs the tasks as well while it waits in the library.
+        /// The thread that writes is one of `max_threads`. It runs the tasks as well while it waits in the library.
+        workers.emplace(*encoding_runner, encoding_runner->maxThreads() - 1, [this] { runTasks(); });
         runtime = vortex_ffi_runtime_new(this, vortexFFIWriterNotifyCallback);
     }
 
@@ -278,7 +223,8 @@ void VortexBlockOutputFormat::consume(Chunk chunk)
 
     if (!writer)
         initWriter();
-    rethrowBackgroundException();
+    if (workers)
+        workers->rethrowException();
 
     const auto & header = getPort(PortKind::Main).getHeader();
     const Names names = header.getNames();
@@ -339,7 +285,8 @@ void VortexBlockOutputFormat::finalizeImpl()
     char * error = nullptr;
     if (vortex_ffi_writer_finish(writer, &error) != 0)
         throwVortexError(error, write_context->exception);
-    rethrowBackgroundException();
+    if (workers)
+        workers->rethrowException();
 }
 
 void VortexBlockOutputFormat::resetFormatterImpl()

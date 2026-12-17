@@ -3,7 +3,6 @@
 #if USE_PARQUET
 
 #include <Common/CurrentThread.h>
-#include <Common/threadPoolCallbackRunner.h>
 #include <Columns/IColumn.h>
 #include <Formats/FormatEncodingRunner.h>
 #include <Formats/FormatFactory.h>
@@ -11,7 +10,6 @@
 #include <Processors/Port.h>
 
 #include <optional>
-#include <shared_mutex>
 
 
 namespace DB
@@ -35,12 +33,6 @@ ParquetBlockOutputFormat::ParquetBlockOutputFormat(
     , encoding_runner(std::move(encoding_runner_))
     , format_filter_info(format_filter_info_)
 {
-    if (format_settings.parquet.parallel_encoding && encoding_runner->maxThreads() > 1)
-    {
-        parallel = true;
-        tasks_shutdown = std::make_shared<ShutdownHelper>();
-    }
-
     using C = FormatSettings::ParquetCompression;
     switch (format_settings.parquet.output_compression_method)
     {
@@ -98,21 +90,20 @@ ParquetBlockOutputFormat::ParquetBlockOutputFormat(
 
 ParquetBlockOutputFormat::~ParquetBlockOutputFormat()
 {
-    if (parallel)
+    if (workers)
         stopThreads();
 }
 
 void ParquetBlockOutputFormat::stopThreads()
 {
     is_stopped = true;
-    /// Waits for the threads inside `threadFunction`. The scheduled ones will find the shutdown.
-    tasks_shutdown->shutdown();
+    workers->stop();
 }
 
 void ParquetBlockOutputFormat::consume(Chunk chunk)
 {
     /// Poll background tasks.
-    if (parallel)
+    if (workers)
     {
         std::unique_lock lock(mutex);
         while (true)
@@ -122,6 +113,7 @@ void ParquetBlockOutputFormat::consume(Chunk chunk)
 
             if (background_exception)
                 std::rethrow_exception(background_exception);
+            workers->rethrowException();
 
             if (is_stopped)
                 return;
@@ -202,7 +194,7 @@ void ParquetBlockOutputFormat::finalizeImpl()
     if (!staging_chunks.empty())
         writeRowGroup(std::move(staging_chunks));
 
-    if (parallel)
+    if (workers)
     {
         std::unique_lock lock(mutex);
 
@@ -213,6 +205,7 @@ void ParquetBlockOutputFormat::finalizeImpl()
 
             if (background_exception)
                 std::rethrow_exception(background_exception);
+            workers->rethrowException();
 
             if (is_stopped)
                 return;
@@ -293,15 +286,14 @@ void ParquetBlockOutputFormat::collectColumnSizesOnDisk(const Block & header)
 
 void ParquetBlockOutputFormat::resetFormatterImpl()
 {
-    if (parallel)
+    if (workers)
     {
         stopThreads();
         is_stopped = false;
-        tasks_shutdown = std::make_shared<ShutdownHelper>();
+        workers.reset();
     }
 
     background_exception = nullptr;
-    threads_running = 0;
     task_queue.clear();
     row_groups.clear();
     file_state = {};
@@ -319,7 +311,7 @@ void ParquetBlockOutputFormat::onCancel() noexcept
 
 void ParquetBlockOutputFormat::writeRowGroup(Chunks chunks)
 {
-    if (parallel)
+    if (format_settings.parquet.parallel_encoding && encoding_runner->maxThreads() > 1)
     {
         writeRowGroupInParallel(std::move(chunks));
     }
@@ -404,7 +396,9 @@ void ParquetBlockOutputFormat::writeRowGroupInParallel(Chunks chunks)
         t.mem.set(bytes);
     }
 
-    startMoreThreadsIfNeeded(lock);
+    if (!workers)
+        workers.emplace(*encoding_runner, encoding_runner->maxThreads(), [this] { threadFunction(); });
+    workers->wake(task_queue.size());
 }
 
 void ParquetBlockOutputFormat::reapCompletedRowGroups(std::unique_lock<std::mutex> & lock)
@@ -442,55 +436,23 @@ void ParquetBlockOutputFormat::reapCompletedRowGroups(std::unique_lock<std::mute
     }
 }
 
-void ParquetBlockOutputFormat::startMoreThreadsIfNeeded(const std::unique_lock<std::mutex> &)
+void ParquetBlockOutputFormat::threadFunction() noexcept
 {
-    /// Speculate that all current are already working on tasks.
-    size_t to_add = std::min(task_queue.size(), encoding_runner->maxThreads() - threads_running);
-    for (size_t i = 0; i < to_add; ++i)
+    try
     {
-        bool scheduled = encoding_runner->trySchedule([this, shutdown = tasks_shutdown]
+        std::unique_lock lock(mutex);
+        while (!task_queue.empty() && !is_stopped)
         {
-            std::shared_lock shutdown_lock(*shutdown, std::try_to_lock);
-            if (!shutdown_lock.owns_lock())
-                return;
-
-            try
-            {
-                threadFunction();
-            }
-            catch (...)
-            {
-                std::lock_guard lock(mutex);
-                background_exception = std::current_exception();
-                condvar.notify_all();
-                --threads_running;
-            }
-        });
-
-        /// Without a thread the thread that writes takes the tasks when it has to wait.
-        if (!scheduled)
-            break;
-        ++threads_running;
-    }
-}
-
-void ParquetBlockOutputFormat::threadFunction()
-{
-    std::unique_lock lock(mutex);
-
-    while (true)
-    {
-        if (task_queue.empty() || is_stopped)
-        {
-            --threads_running;
-            if (threads_running == 0)
-                condvar.notify_all();
-            return;
+            auto task = std::move(task_queue.front());
+            task_queue.pop_front();
+            runTask(std::move(task), lock);
         }
-
-        auto task = std::move(task_queue.front());
-        task_queue.pop_front();
-        runTask(std::move(task), lock);
+    }
+    catch (...)
+    {
+        std::lock_guard lock(mutex);
+        background_exception = std::current_exception();
+        condvar.notify_all();
     }
 }
 
@@ -539,7 +501,7 @@ void ParquetBlockOutputFormat::runTask(Task task, std::unique_lock<std::mutex> &
             t.mem.set(t.state.allocatedBytes());
         }
 
-        startMoreThreadsIfNeeded(lock);
+        workers->wake(task_queue.size());
     }
     else
     {

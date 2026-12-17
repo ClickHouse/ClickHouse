@@ -6,13 +6,12 @@
 #include <Common/threadPoolCallbackRunner.h>
 #include <Common/setThreadName.h>
 #include <Formats/FormatEncodingRunner.h>
+#include <Formats/FormatEncodingWorkers.h>
 #include <IO/SharedThreadPools.h>
-#include <base/scope_guard.h>
 #include <algorithm>
-#include <condition_variable>
+#include <atomic>
 #include <cstring>
-#include <mutex>
-#include <optional>
+#include <functional>
 
 /// For `ZSTD_findDecompressedSize`, which `zstd.h` exposes only to static linkers.
 #define ZSTD_STATIC_LINKING_ONLY
@@ -326,60 +325,6 @@ void runInGroups(size_t count, size_t total_bytes, F && body)
     }
     runner.waitForAllToFinishAndRethrowFirstError();
 }
-
-/// The buffers of one `compressBuffersParallel` call. The scheduled tasks share it with the call.
-/// A task can start after the call has returned, and then it finds no buffer to take.
-class BuffersToCompress
-{
-public:
-    explicit BuffersToCompress(size_t count_) : count(count_) { }
-
-    std::optional<size_t> take()
-    {
-        std::lock_guard lock(mutex);
-        if (next == count)
-            return {};
-        ++in_progress;
-        return next++;
-    }
-
-    void finish(std::exception_ptr exception_)
-    {
-        std::lock_guard lock(mutex);
-        if (exception_)
-        {
-            if (!exception)
-                exception = std::move(exception_);
-            next = count;
-        }
-        --in_progress;
-        if (in_progress == 0)
-            all_finished.notify_all();
-    }
-
-    /// Gives no more buffers and waits for the taken ones.
-    void close()
-    {
-        std::unique_lock lock(mutex);
-        next = count;
-        all_finished.wait(lock, [this] { return in_progress == 0; });
-    }
-
-    void rethrowException()
-    {
-        std::lock_guard lock(mutex);
-        if (exception)
-            std::rethrow_exception(exception);
-    }
-
-private:
-    const size_t count;
-    std::mutex mutex;
-    std::condition_variable all_finished;
-    size_t next = 0;
-    size_t in_progress = 0;
-    std::exception_ptr exception;
-};
 }
 
 void compressBuffersParallel(
@@ -393,52 +338,31 @@ void compressBuffersParallel(
     for (const auto & in : inputs)
         total_bytes += in.second;
 
-    /// The calling thread is one of the threads.
-    const size_t threads = encoding_runner ? std::min(count, encoding_runner->maxThreads()) : 1;
-    if (threads <= 1 || total_bytes < MIN_BYTES_FOR_PARALLEL)
+    /// Every thread takes the next buffer until none is left.
+    std::atomic<size_t> next_buffer{0};
+    auto compress = [&]
     {
-        Compressor compressor;
-        for (size_t i = 0; i < count; ++i)
+        Compressor compressor; /// A codec context is not thread-safe, so each thread has its own.
+        for (size_t i = next_buffer.fetch_add(1); i < count; i = next_buffer.fetch_add(1))
         {
             if (inputs[i].second > 0)
                 out[i] = compressor.compress(codec, inputs[i].first, inputs[i].second, level);
         }
+    };
+
+    /// The calling thread is one of the threads.
+    const size_t threads = encoding_runner ? std::min(count, encoding_runner->maxThreads()) : 1;
+    if (threads <= 1 || total_bytes < MIN_BYTES_FOR_PARALLEL)
+    {
+        compress();
         return;
     }
 
-    auto buffers = std::make_shared<BuffersToCompress>(count);
-
-    /// `inputs` and `out` belong to this call. A task uses them only for a buffer it has taken, and this call waits for the taken buffers.
-    auto task = [buffers, codec, level, inputs_ptr = &inputs, out_ptr = &out]
-    {
-        std::optional<Compressor> compressor; /// A codec context is not thread-safe, so each thread has its own.
-        while (auto i = buffers->take())
-        {
-            std::exception_ptr exception;
-            try
-            {
-                if (!compressor)
-                    compressor.emplace();
-                const auto & input = (*inputs_ptr)[*i];
-                if (input.second > 0)
-                    (*out_ptr)[*i] = compressor->compress(codec, input.first, input.second, level);
-            }
-            catch (...)
-            {
-                exception = std::current_exception();
-            }
-            buffers->finish(exception);
-        }
-    };
-
-    {
-        SCOPE_EXIT({ buffers->close(); });
-        for (size_t i = 1; i < threads; ++i)
-            if (!encoding_runner->trySchedule(task))
-                break;
-        task();
-    }
-    buffers->rethrowException();
+    FormatEncodingWorkers workers(*encoding_runner, threads - 1, std::ref(compress));
+    workers.wake(threads - 1);
+    compress();
+    workers.stop();
+    workers.rethrowException();
 }
 
 void decompressBuffersParallel(CompressionCodec codec, const VectorWithMemoryTracking<DecompressJob> & jobs)

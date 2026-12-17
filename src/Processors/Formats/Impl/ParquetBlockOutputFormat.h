@@ -9,6 +9,7 @@
 #include <Processors/Formats/IOutputFormat.h>
 #include <Processors/Formats/Impl/Parquet/Write.h>
 #include <Formats/FormatSettings.h>
+#include <Formats/FormatEncodingWorkers.h>
 #include <Formats/FormatFilterInfo.h>
 #include <base/sanitizer_defs.h>
 
@@ -19,9 +20,7 @@
 namespace DB
 {
 
-class FormatEncodingRunner;
 using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
-class ShutdownHelper;
 
 class ParquetBlockOutputFormat final : public IOutputFormat
 {
@@ -122,12 +121,11 @@ private:
     void writeRowGroupInOneThread(Chunk chunk);
     void writeRowGroupInParallel(Chunks chunks);
 
-    void threadFunction();
+    void stopThreads();
+    void threadFunction() noexcept;
     void runTask(Task task, std::unique_lock<std::mutex> & lock);
     /// The thread that writes takes a task instead of waiting. Returns false if there is none.
     bool runTaskInThisThread(std::unique_lock<std::mutex> & lock);
-    void startMoreThreadsIfNeeded(const std::unique_lock<std::mutex> & lock);
-    void stopThreads();
 
     /// Called in single-threaded fashion. Writes to the file.
     void reapCompletedRowGroups(std::unique_lock<std::mutex> & lock);
@@ -151,16 +149,12 @@ private:
     std::mutex mutex;
     std::condition_variable condvar; // wakes up consume() and finalizeImpl()
     FormatEncodingRunnerPtr encoding_runner;
-    /// Whether the threads of `encoding_runner` encode.
-    bool parallel = false;
-    /// Lets a scheduled `threadFunction` see that this object is destroyed or reset.
-    std::shared_ptr<ShutdownHelper> tasks_shutdown;
+    /// Created with the first row group that several threads encode.
+    std::optional<FormatEncodingWorkers> workers;
 
     std::atomic_bool is_stopped{false};
     std::exception_ptr background_exception = nullptr;
 
-    /// Threads inside `threadFunction`, the scheduled ones included.
-    size_t threads_running = 0;
     std::atomic<size_t> bytes_in_flight{0};
 
     DequeWithMemoryTracking<Task> task_queue;

@@ -4,11 +4,11 @@
 
 #if USE_VORTEX
 
+#include <Formats/FormatEncodingWorkers.h>
 #include <Formats/FormatSettings.h>
 #include <Processors/Formats/IOutputFormat.h>
 
-#include <atomic>
-#include <mutex>
+#include <optional>
 
 struct FFI_VortexRuntime;
 struct FFI_VortexWriter;
@@ -16,9 +16,7 @@ struct FFI_VortexWriter;
 namespace DB
 {
 
-class FormatEncodingRunner;
 using FormatEncodingRunnerPtr = std::shared_ptr<FormatEncodingRunner>;
-class ShutdownHelper;
 struct VortexWriteContext;
 
 /// Writes Vortex files (https://docs.vortex.dev/) through the Rust bindings in
@@ -26,7 +24,7 @@ struct VortexWriteContext;
 /// `ArrowIPC::exportRecordBatchToC`); the library chooses the
 /// encodings and the layout of the file and streams the bytes back through a callback, always on the
 /// thread that calls `consume` or `finalize`. With `output_format_vortex_parallel_encoding` that
-/// thread shares the compression with the threads of `encoding_runner`.
+/// thread shares the compression with `workers`.
 class VortexBlockOutputFormat final : public IOutputFormat
 {
 public:
@@ -45,21 +43,14 @@ private:
     void resetFormatterImpl() override;
 
     void initWriter();
-    /// Run the tasks of `runtime` until none is left. Scheduled once per thread, not per task.
-    void runTasks() noexcept;
-    void setBackgroundException(std::exception_ptr exception) noexcept;
-    void rethrowBackgroundException();
+    /// Run the tasks of `runtime` until none is left.
+    void runTasks();
 
     FormatEncodingRunnerPtr encoding_runner;
-    /// Threads inside `runTasks`, the scheduled ones included.
-    std::atomic<size_t> running_threads{0};
-    /// Lets a scheduled `runTasks` see that this object is destroyed.
-    std::shared_ptr<ShutdownHelper> tasks_shutdown;
-    /// Null when the thread that writes does all of the work. Outlives every writer created on it.
+    /// Empty when the thread that writes does all of the work.
+    std::optional<FormatEncodingWorkers> workers;
+    /// Created together with `workers`, and outlives every writer created on it.
     FFI_VortexRuntime * runtime = nullptr;
-
-    std::mutex background_exception_mutex;
-    std::exception_ptr background_exception TSA_GUARDED_BY(background_exception_mutex);
 
     std::unique_ptr<VortexWriteContext> write_context;
     FFI_VortexWriter * writer = nullptr;
