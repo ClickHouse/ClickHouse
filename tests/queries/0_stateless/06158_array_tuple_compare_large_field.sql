@@ -69,7 +69,7 @@ ORDER BY number;
 -- A nested array of tuples is compared at the positions of its elements: the large second field is not copied
 -- when the first field decides.
 DROP TABLE IF EXISTS t_array_array_tuple_large;
-CREATE TABLE t_array_array_tuple_large (a Array(Array(Tuple(FixedString(1), String)))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_array_array_tuple_large (a Array(Array(Tuple(FixedString(1), String)))) ENGINE = Memory;
 INSERT INTO t_array_array_tuple_large
 SELECT [[tuple(toFixedString('a', 1), concat(toString(number), repeat('x', 1000000)))]]
 FROM numbers(60)
@@ -90,7 +90,7 @@ ORDER BY number;
 -- An unchanged nested `Array(String)` compared with an `Array(Nullable(String))` is compared at the positions of its
 -- elements, without copying the large strings first.
 DROP TABLE IF EXISTS t_array_tuple_nullable_wrapper;
-CREATE TABLE t_array_tuple_nullable_wrapper (a Array(Tuple(FixedString(1), Array(String)))) ENGINE = MergeTree ORDER BY tuple();
+CREATE TABLE t_array_tuple_nullable_wrapper (a Array(Tuple(FixedString(1), Array(String)))) ENGINE = Memory;
 INSERT INTO t_array_tuple_nullable_wrapper
 SELECT [tuple(toFixedString('a', 1), [concat(toString(number), repeat('x', 1000000))])]
 FROM numbers(60)
