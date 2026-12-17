@@ -119,6 +119,14 @@ bool isSafeCharacterChange(const ColumnDefinition & from, const ColumnDefinition
         for (const auto & value : old_type.values)
             longest = old_type.kind == Kind::Set ? longest + value.size() + 1 : std::max<UInt64>(longest, value.size());
 
+        /// `CHAR` removes the spaces at the end of the values, which the values of a binary `ENUM` or `SET` can have.
+        if (new_type.kind == Kind::Char)
+        {
+            for (const auto & value : old_type.values)
+                if (value.ends_with(' '))
+                    return false;
+        }
+
         if (new_type.kind == Kind::Char || new_type.kind == Kind::VarChar)
             return new_type.length >= longest;
         if (new_type.kind == Kind::Text)
