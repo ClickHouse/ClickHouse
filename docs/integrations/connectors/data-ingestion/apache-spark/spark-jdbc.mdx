@@ -36,6 +36,7 @@ public static void main(String[] args) {
         Properties jdbcProperties = new Properties();
         jdbcProperties.put("user", "default");
         jdbcProperties.put("password", "123456");
+        jdbcProperties.put("driver", "com.clickhouse.jdbc.Driver");
 
         Dataset<Row> df1 = spark.read().jdbc(jdbcURL, String.format("(%s)", query), jdbcProperties);
 
@@ -46,6 +47,7 @@ public static void main(String[] args) {
         //---------------------------------------------------------------------------------------------------
         Dataset<Row> df2 = spark.read()
                 .format("jdbc")
+                .option("driver", "com.clickhouse.jdbc.Driver")
                 .option("url", jdbcURL)
                 .option("user", "default")
                 .option("password", "123456")
@@ -76,6 +78,7 @@ object ReadData extends App {
   val connectionProperties = new Properties()
   connectionProperties.put("user", "default")
   connectionProperties.put("password", "123456")
+  connectionProperties.put("driver", "com.clickhouse.jdbc.Driver")
 
   val df1: Dataset[Row] = spark.read.
     jdbc(jdbcURL, s"($query)", connectionProperties)
@@ -87,6 +90,7 @@ object ReadData extends App {
   //---------------------------------------------------------------------------------------------------
   val df2: Dataset[Row] = spark.read
     .format("jdbc")
+    .option("driver", "com.clickhouse.jdbc.Driver")
     .option("url", jdbcURL)
     .option("user", "default")
     .option("password", "123456")
@@ -122,7 +126,7 @@ url = "jdbc:ch://localhost:8123/default"
 user = "your_user"
 password = "your_password"
 query = "select * from example_table where id > 2"
-driver = "com.clickhouse.jdbc.ClickHouseDriver"
+driver = "com.clickhouse.jdbc.Driver"
 
 df = (spark.read
       .format('jdbc')
@@ -147,7 +151,7 @@ OPTIONS (
   dbtable "schema.tablename",
   user "username",
   password "password",
-  driver "com.clickhouse.jdbc.ClickHouseDriver"
+  driver "com.clickhouse.jdbc.Driver"
 );
 
 SELECT * FROM jdbcTable;
@@ -171,6 +175,7 @@ SELECT * FROM jdbcTable;
         Properties jdbcProperties = new Properties();
         jdbcProperties.put("user", "default");
         jdbcProperties.put("password", "123456");
+        jdbcProperties.put("driver", "com.clickhouse.jdbc.Driver");
 
         // Create a sample DataFrame
         StructType schema = new StructType(new StructField[]{
@@ -199,6 +204,7 @@ SELECT * FROM jdbcTable;
         df.write()
                 .format("jdbc")
                 .mode("append")
+                .option("driver", "com.clickhouse.jdbc.Driver")
                 .option("url", jdbcUrl)
                 .option("dbtable", "example_table")
                 .option("user", "default")
@@ -223,6 +229,7 @@ object WriteData extends App {
   val jdbcProperties: Properties = new Properties
   jdbcProperties.put("user", "default")
   jdbcProperties.put("password", "123456")
+  jdbcProperties.put("driver", "com.clickhouse.jdbc.Driver")
 
   // Create a sample DataFrame
 
@@ -253,6 +260,7 @@ object WriteData extends App {
   df.write
     .format("jdbc")
     .mode("append")
+    .option("driver", "com.clickhouse.jdbc.Driver")
     .option("url", jdbcUrl)
     .option("dbtable", "example_table")
     .option("user", "default")
@@ -290,7 +298,7 @@ df = spark.createDataFrame(data)
 url = "jdbc:ch://localhost:8123/default"
 user = "your_user"
 password = "your_password"
-driver = "com.clickhouse.jdbc.ClickHouseDriver"
+driver = "com.clickhouse.jdbc.Driver"
 
 # Write DataFrame to ClickHouse
 df.write \
@@ -315,8 +323,11 @@ OPTIONS (
   dbtable "schema.tablename",
   user "username",
   password "password",
-  driver "com.clickhouse.jdbc.ClickHouseDriver"
+  driver "com.clickhouse.jdbc.Driver"
 );
+
+-- The JDBC driver reports String columns as VARCHAR with length 0, so treat them as STRING
+SET spark.sql.legacy.charVarcharAsString=true;
 
 -- resultTable could be created with df.createTempView or with Spark SQL
 INSERT INTO TABLE jdbcTable
@@ -338,5 +349,6 @@ from multiple workers. See Apache Spark's documentation on
 - Spark JDBC doesn't support complex types (`MAP`, `ARRAY`, `STRUCT`), because Spark has no ClickHouse dialect. Use
   the [Spark connector](/integrations/connectors/data-ingestion/apache-spark/spark-native-connector) for full complex
   type support.
-- You can insert data through JDBC only into existing tables. Spark can't currently create the table when a DataFrame
-  is inserted, as it does with other connectors.
+- To let Spark create the table when it writes a DataFrame, pass the ClickHouse engine and sorting key with the
+  `createTableOptions` option, for example `.option("createTableOptions", "ENGINE = MergeTree ORDER BY id")`. Without
+  it, the `CREATE TABLE` fails with `ORDER BY or PRIMARY KEY clause is missing`.

@@ -276,7 +276,7 @@ The connector supports two access patterns: the **Catalog API** and the **TableP
 |---------|-------------|-------------------|
 | **Configuration** | Centralized via Spark configuration | Per-operation via options |
 | **Table discovery** | Automatic via catalog | Manual table specification |
-| **DDL operations** | Full support (CREATE, DROP, ALTER) | Limited (automatic table creation only) |
+| **DDL operations** | CREATE, DROP, rename, `DELETE`, and dropping or truncating partitions. No `ALTER` of columns or table properties | Limited (automatic table creation only) |
 | **Spark SQL integration** | Native (`clickhouse.database.table`) | Requires format specification |
 | **Use case** | Long-term, stable connections with centralized config | Ad-hoc, dynamic, or temporary access |
 
@@ -1043,9 +1043,9 @@ A **per-operation option** overrides the global value. The TableProvider API tak
 so does the Catalog API (`spark.read.option(...).table(...)`, `df.writeTo(...).option(...)`). Some configurations are
 read only from the session and ignore a per-operation option: `spark.clickhouse.read.settings`,
 `spark.clickhouse.read.jsonAs`, `spark.clickhouse.read.fixedStringAs`, `spark.clickhouse.read.pushdown.topN`,
-`spark.clickhouse.read.distributed.convertLocal`, `spark.clickhouse.write.repartitionNum`,
-`spark.clickhouse.ignoreUnsupportedTransform` and `spark.clickhouse.useNullableQuerySchema`.
-
+`spark.clickhouse.write.repartitionNum`, `spark.clickhouse.ignoreUnsupportedTransform` and
+`spark.clickhouse.useNullableQuerySchema`. Set `spark.clickhouse.read.distributed.convertLocal` in the session too:
+parts of the read path ignore a per-read option for it.
 
 <Tabs>
 <Tab title="Python">
@@ -1098,7 +1098,7 @@ df.write()
 | Key | Default | Description | Since |
 |-----|---------|-------------|-------|
 | `spark.clickhouse.client.queryTimeout` | `60s` | Timeout the connector applies to each query and ping it waits on. Because the Java client runs requests synchronously by default, it doesn't stop a slow query: bound queries with `max_execution_time` and `socket_timeout` instead. Inserts have no connector-level timeout. See [Connector-internal timeouts](#timeout-connector). | 0.10.1 |
-| `spark.clickhouse.ignoreUnsupportedTransform` | `true` | ClickHouse supports complex expressions as sharding keys or partition values, for example `cityHash64(col_1, col_2)`, that Spark can't currently evaluate. If `true`, ignore them and log a warning; otherwise fail fast with an exception. See [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding) for the risk with `convertLocal`. | 0.4.0 |
+| `spark.clickhouse.ignoreUnsupportedTransform` | `true` | ClickHouse supports complex expressions as sharding keys or partition values, for example `toYYYYMM(event_date)` or `intHash64(user_id)`, that Spark can't currently evaluate. If `true`, ignore them and log a warning; otherwise fail fast with an exception. See [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding) for the risk with `convertLocal`. | 0.4.0 |
 | `spark.clickhouse.read.compression.codec` | `lz4` | Accepted values: `none`, `lz4`. Currently has no effect: the ClickHouse Java client always asks the server for compressed responses and decompresses them itself. | 0.5.0 |
 | `spark.clickhouse.read.distributed.convertLocal` | `true` | When reading a Distributed table, read the local tables instead. If `true`, `spark.clickhouse.read.distributed.useClusterNodes` is ignored. | 0.1.0 |
 | `spark.clickhouse.read.fixedStringAs` | `binary` | Read the ClickHouse `FixedString` type as the specified Spark data type. Supported types: `binary`, `string`. | 0.8.0 |
@@ -2060,8 +2060,11 @@ ClickHouse Java client handles compression itself.
   See [Write modes](#writing-modes).
 - **No streaming sink.** `writeStream.format("clickhouse")` fails with `does not support streamed writing`. Use
   `foreachBatch`, see [Streaming writes](#streaming-writes).
-- **TableProvider API DDL is limited** to automatic table creation. Use the Catalog API for `CREATE`, `DROP` and
-  `ALTER`.
+- **TableProvider API DDL is limited** to automatic table creation. Use the Catalog API for `CREATE`, `DROP`, rename,
+  `DELETE` and partition drops.
+- **No schema or property changes.** `ALTER TABLE` statements that add, drop, rename or change columns, or that set
+  table properties, fail with `UnsupportedOperationException`. Run them in ClickHouse directly. `ALTER TABLE ... ADD
+  PARTITION` succeeds but does nothing.
 - **The Catalog API doesn't add `allow_nullable_key`** for nullable `ORDER BY` columns; the TableProvider API does. See
   [Table creation options](#table-creation-options).
 - **`spark.clickhouse.write.repartitionNum` works only on tables with partition or sharding keys.** On other tables a
@@ -2072,7 +2075,8 @@ ClickHouse Java client handles compression itself.
   exactly-once results.
 - **Inserts have no connector-level timeout.** A stalled insert can hang unless you set `option.socket_timeout`. See
   [Timeout configuration](#timeout-configuration).
-- **Complex partition and sharding expressions** such as `cityHash64(col_1, col_2)` can't be evaluated by Spark. By
+- **Complex partition and sharding expressions** such as `toYYYYMM(event_date)` or `intHash64(user_id)` can't be
+  evaluated by Spark. By
   default they're ignored with a warning. With `spark.clickhouse.write.distributed.convertLocal=true`, an unsupported
   sharding key fails the write by default. See
   [Writing to local tables with an unsupported sharding key](#convert-local-unsupported-sharding).
@@ -2185,10 +2189,11 @@ shard hostnames are internal cluster DNS names that Spark executors can't resolv
 
 ### Write fails with unsupported partition expression {#troubleshooting-partition-expression}
 
-**Symptom**: `AnalysisException` referencing an unsupported transform (for example `months(key)`) when writing to a
-table with `PARTITION BY toYYYYMM(key)`.
+**Symptom**: Writing to a table with a partition expression such as `PARTITION BY toYYYYMM(key)` fails with
+`CHClientException: [-1] Unsupported transform expression: [-1] Unsupported ClickHouse expression: FuncExpr[toYYYYMM(key)]`.
 
-**Cause**: Spark can't evaluate complex ClickHouse partition expressions as partitioning transforms.
+**Cause**: The connector can't translate the ClickHouse partition expression into a Spark transform, so Spark can't
+cluster the rows by partition.
 
 **Fix**: Keep `spark.clickhouse.ignoreUnsupportedTransform=true` (the default); this error appears when it's set to `false`. The connector logs a warning and skips
 the partition-level clustering requirement. ClickHouse still handles routing correctly when writing to the
@@ -2466,7 +2471,7 @@ The two settings are independent (one governs reads, the other writes), so all f
 
 With `spark.clickhouse.write.distributed.convertLocal=true`, the connector bypasses ClickHouse's native routing, so
 Spark has to evaluate the sharding key. ClickHouse accepts complex expressions as sharding keys, for example
-`cityHash64(col_1, col_2)`, and Spark can't evaluate all of them.
+`intHash64(user_id)`, and Spark can't evaluate all of them.
 
 - With `spark.clickhouse.ignoreUnsupportedTransform=false`, the write fails fast with an exception. Use this to prevent
   silent data distribution errors.

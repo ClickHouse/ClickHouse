@@ -42,17 +42,20 @@ The runtime JAR bundles the ClickHouse Java client, so it's the only library you
    clickhouse-spark-runtime-3.5_2.12-0.11.0.jar
    ```
 
-2. Upload the JAR to your Databricks workspace:
-   - Go to **Workspace** and navigate to the folder you want
-   - Click **Upload** and select the JAR file
-   - The JAR is stored in your workspace
+2. Upload the JAR to a Unity Catalog volume:
+   - Go to **Catalog** and open the volume you want
+   - Click **Upload to this volume** and select the JAR file
 
 3. Install the library on your cluster:
    - Go to **Compute** and select your cluster
    - Click the **Libraries** tab
    - Click **Install New**
-   - Select **DBFS** or **Workspace** and navigate to the uploaded JAR file
+   - Select **Volumes** and navigate to the uploaded JAR file
    - Click **Install**
+
+Databricks supports JAR libraries from volumes on Databricks Runtime 13.3 LTS and above. Libraries stored in DBFS work
+only up to Databricks Runtime 14.3 LTS, and workspace files can't hold JAR libraries on dedicated compute. See
+[Install libraries](https://docs.databricks.com/aws/en/libraries/).
 
 <div className="ch-image-lg">
 
@@ -79,14 +82,17 @@ The runtime JAR bundles the ClickHouse Java client, so it's the only library you
 ### Option 2: Install with the Databricks CLI {#installation-cli}
 
 ```bash
-# Upload the JAR to DBFS
+# Upload the JAR to a Unity Catalog volume
 databricks fs cp clickhouse-spark-runtime-3.5_2.12-0.11.0.jar \
-  dbfs:/FileStore/jars/
+  dbfs:/Volumes/<catalog>/<schema>/<volume>/
 
 # Install it on the cluster
-databricks libraries install \
-  --cluster-id <your-cluster-id> \
-  --jar dbfs:/FileStore/jars/clickhouse-spark-runtime-3.5_2.12-0.11.0.jar
+databricks libraries install --json '{
+  "cluster_id": "<your-cluster-id>",
+  "libraries": [
+    {"jar": "/Volumes/<catalog>/<schema>/<volume>/clickhouse-spark-runtime-3.5_2.12-0.11.0.jar"}
+  ]
+}'
 ```
 
 ### Option 3: Maven coordinates (recommended) {#installation-maven}
@@ -261,16 +267,15 @@ These examples assume a preconfigured Databricks secret scope. See [Secret manag
 
 ### Access mode requirements {#access-mode}
 
-The ClickHouse Spark connector requires the **Dedicated** (formerly Single User) access mode. The **Standard**
-(formerly Shared) access mode isn't supported when Unity Catalog is enabled, because Databricks blocks external
-DataSource V2 connectors in that configuration.
+The ClickHouse Spark connector requires the **Dedicated** (formerly Single User) access mode, or the legacy **No
+isolation shared** access mode. The **Standard** (formerly Shared) access mode isn't supported, because Databricks
+blocks external DataSource V2 connectors there.
 
 | Access mode | Unity Catalog | Supported |
 |-------------|---------------|-----------|
-| Dedicated (Single User) | Enabled | ✅ Yes |
-| Dedicated (Single User) | Disabled | ✅ Yes |
+| Dedicated (Single User) | Enabled | ✅ Yes, with the TableProvider API |
 | Standard (Shared) | Enabled | ❌ No |
-| Standard (Shared) | Disabled | ✅ Yes |
+| No isolation shared (legacy) | Disabled | ✅ Yes, with either API |
 
 ### Secret management {#secret-management}
 
@@ -294,7 +299,7 @@ val password = dbutils.secrets.get(scope = "clickhouse", key = "password")
 <Tab title="Java">
 
 ```java
-// JAR jobs: add the com.databricks:dbutils-api library and use DBUtilsHolder
+// JAR jobs: add the com.databricks:dbutils-api_2.12 library and use DBUtilsHolder
 import com.databricks.dbutils_v1.DBUtilsHolder;
 
 String password = DBUtilsHolder.dbutils().secrets().get("clickhouse", "password");
