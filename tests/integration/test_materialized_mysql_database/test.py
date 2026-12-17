@@ -338,6 +338,55 @@ def test_types(started_cluster, mysql):
     drop_databases(mysql, db)
 
 
+HIDDEN_MESSAGE = "(it is shown to the users who are allowed to read all the rows of all the tables of the database)"
+
+
+def check_restricted_diagnostics(db):
+    """The tables `t` and `other` of the database are broken, and the message of `t` has the statement from the binary log
+    with the values of the rows. The users who are not allowed to read all the rows of all the tables do not see the messages,
+    and the users who are not allowed to see a table do not see its name."""
+    users = ["mm_table_reader", "mm_metadata_reader", "mm_policy_reader"]
+    for user in users:
+        node.query(f"DROP USER IF EXISTS {user}")
+        node.query(f"CREATE USER {user}")
+        node.query(f"GRANT SYSTEM SYNC DATABASE REPLICA ON {db}.* TO {user}")
+    node.query(f"GRANT SELECT ON {db}.t TO mm_table_reader")
+    node.query(f"GRANT SHOW TABLES ON {db}.* TO mm_metadata_reader")
+    node.query(f"GRANT SELECT ON {db}.* TO mm_policy_reader")
+    node.query(f"CREATE ROW POLICY OR REPLACE mm_policy ON {db}.t USING id = 3 TO mm_policy_reader")
+
+    tables_query = (
+        f"SELECT table, message IN ('', '{HIDDEN_MESSAGE}'), message LIKE '%as a statement%' "
+        f"FROM system.materialized_mysql_tables WHERE database = '{db}' AND status = 'broken' ORDER BY table"
+    )
+    databases_query = f"SELECT arraySort(broken_tables), last_error IN ('', '{HIDDEN_MESSAGE}') FROM system.materialized_mysql_databases WHERE database = '{db}'"
+    sync_query = f"SYSTEM SYNC DATABASE REPLICA {db}"
+
+    try:
+        # The control: the user who can read everything sees the messages.
+        assert node.query(tables_query).splitlines()[1] == "t\t0\t1"
+        error = node.query_and_get_error(sync_query, settings={"receive_timeout": 120})
+        assert "`other`" in error and "`t`" in error and "not allowed to see" not in error
+
+        # Only one table is allowed: the name of the other table is not shown, and the messages are hidden.
+        assert node.query(tables_query, user="mm_table_reader") == "t\t1\t0\n"
+        assert node.query(databases_query, user="mm_table_reader") == "['t']\t1\n"
+        error = node.query_and_get_error(sync_query, user="mm_table_reader", settings={"receive_timeout": 120})
+        assert "`t`, and the tables which you are not allowed to see" in error
+        assert "other" not in error
+
+        # The names of the tables are allowed, but not their rows.
+        for user in ["mm_metadata_reader", "mm_policy_reader"]:
+            assert node.query(tables_query, user=user) == "other\t1\t0\nt\t1\t0\n"
+            assert node.query(databases_query, user=user) == "['other','t']\t1\n"
+            error = node.query_and_get_error(sync_query, user=user, settings={"receive_timeout": 120})
+            assert "`other`" in error and "`t`" in error and "not allowed to see" not in error
+    finally:
+        node.query(f"DROP ROW POLICY IF EXISTS mm_policy ON {db}.t")
+        for user in users:
+            node.query(f"DROP USER IF EXISTS {user}")
+
+
 def test_restarts_and_commands(started_cluster, mysql):
     db = "mm_restarts"
     create_mysql_database(mysql, db)
@@ -408,6 +457,7 @@ def test_restarts_and_commands(started_cluster, mysql):
         node.query(f"SELECT arraySort(broken_tables) FROM system.materialized_mysql_databases WHERE database = '{db}'")
         == "['other','t']\n"
     )
+    check_restricted_diagnostics(db)
     node.query(f"SYSTEM RESTART REPLICA {db}.other")
     # A backup would have the stale table as if it were the table of MySQL: it is refused, unless it is without the table.
     assert "CANNOT_BACKUP_TABLE" in node.query_and_get_error(f"BACKUP DATABASE {db} TO Null")
