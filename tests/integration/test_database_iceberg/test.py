@@ -3434,7 +3434,8 @@ def test_namespace_two_part_name_resolution(started_cluster):
         columns = node.query(f"USE {CATALOG_NAME}; SHOW COLUMNS FROM {CATALOG_NAME}.{X}.{T}", settings=on)
         assert "symbol" in columns, f"SHOW COLUMNS must list the table columns: {columns}"
 
-        # a projection and a constraint read `X.T` as the database table; the catalog table has no `id`
+        # a projection and a constraint read `X.T` as the database table; the catalog table has no `id`.
+        # The optimizer analyzes only the `ASSUME` copy of the constraint.
         sync = {**on, "async_insert": 0}
         node.query(
             f"USE {CATALOG_NAME}; CREATE TABLE default.{PR} (id UInt64, "
@@ -3450,7 +3451,8 @@ def test_namespace_two_part_name_resolution(started_cluster):
 
         node.query(
             f"USE {CATALOG_NAME}; CREATE TABLE default.{C} (id UInt64, "
-            f"CONSTRAINT c CHECK id IN (SELECT id FROM {X}.{T})) ENGINE = MergeTree ORDER BY id",
+            f"CONSTRAINT c CHECK id IN (SELECT id FROM {X}.{T}), "
+            f"CONSTRAINT a ASSUME id IN (SELECT id FROM {X}.{T})) ENGINE = MergeTree ORDER BY id",
             settings=on,
         )
         node.query(f"USE {CATALOG_NAME}; INSERT INTO default.{C} VALUES (1)", settings=sync)
