@@ -41,11 +41,12 @@
     ('sorted, a large value near the end', 'if(number = 9990, 20000, toInt64(number))'),
     ('reversed, a large value near the end', 'if(number = 9990, 20000, toInt64(10000 - number))'),
     ('sorted with ties, then random', 'if(number < 8000, toInt64(intDiv(number, 100)), toInt64(intHash64(number) % 100))'),
+    ('sorted, a larger value at 6000', 'if(number = 6000, toInt64(number) + 10, toInt64(number))'),
 ] -%}
 
 -- The patterns that the other types of keys and the second key are checked with: for them only the comparison differs.
 {% set few_patterns = ['reversed, 1% moved', 'sorted with a jitter of 12', 'jitter and 2% random', 'four sorted runs', 'random'] -%}
-{% set few_patterns = few_patterns + ['sorted, then random', 'two sorted runs, the first is longer'] -%}
+{% set few_patterns = few_patterns + ['sorted, then random', 'two sorted runs, the first is longer', 'sorted, a larger value at 6000'] -%}
 {% set few_limits = [10, 1500, 9999] -%}
 
 -- name, key, the limits, whether all patterns are checked, the element of the compared arrays

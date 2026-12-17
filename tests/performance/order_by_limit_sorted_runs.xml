@@ -3,14 +3,16 @@
 
     <!-- The whole block is one run. -->
     <query>SELECT toDateTime(number) AS t FROM numbers(100000000) ORDER BY t DESC LIMIT 100 FORMAT Null</query>
-    <query>SELECT toFloat64(number) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
+    <query>SELECT toFloat64(number) AS k FROM numbers(100000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
 
     <!-- The run covers at least half of the block, and other rows follow it. -->
-    <query>SELECT if(number % 65409 = 65407, number + 10, number) AS k FROM numbers(30000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
-    <query>SELECT if(number % 65409 = 32704, number + 10, number) AS k FROM numbers(30000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
-    <query>SELECT if(number % 65409 >= 63409, intHash64(number) % 1000, number) AS k FROM numbers(30000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
-    <query>SELECT if(number % 65409 = 40000, number + 10, number) AS k FROM numbers(30000000) ORDER BY k DESC LIMIT 10000 FORMAT Null</query>
+    <query>SELECT if(number % 65409 = 65407, number + 10, number) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
+    <query>SELECT if(number % 65409 >= 63409, intHash64(number) % 1000, number) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
+    <query>SELECT if(number % 65409 = 40000, number + 10, number) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 10000 FORMAT Null</query>
+    <query>SELECT if(number % 65409 &lt; 40000, toInt64(number) * 2, (number - 25409) * 2 + 1) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 10000 FORMAT Null</query>
+    <query>SELECT if(number % 65409 &lt; 32705, number, intDiv(number, 65409) * 65409 + intHash64(number) % 32705) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
+    <query>SELECT if(number % 65409 &lt; 32705, number, intDiv(number, 65409) * 65409 + intHash64(number) % 32705) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 16000 FORMAT Null</query>
 
     <!-- The run covers less than half of the block. -->
-    <query>SELECT if(number % 65409 = 30000, number + 10, number) AS k FROM numbers(30000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
+    <query>SELECT if(number % 65409 = 30000, number + 10, number) AS k FROM numbers(50000000) ORDER BY k DESC LIMIT 3000 FORMAT Null</query>
 </test>

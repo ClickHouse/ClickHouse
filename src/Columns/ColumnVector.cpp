@@ -471,10 +471,20 @@ static bool getPermutationOfSortedRuns(const T * data, size_t size, size_t limit
             ::partial_sort(second, second + second_size, candidates_end, compare);
     }
 
-    if (second_size)
+    /// All the best rows after the run are better than the best row of the run: they are the result.
+    if (second_size == limit && compare(second[limit - 1], perm[0]))
+        std::swap_ranges(perm, perm + limit, second);
+    else if (second_size)
         sort_detail::mergeRuns(perm, limit, second, second_size, limit, sort_detail::ErasedLess<size_t>::from(compare));
     return true;
 }
+
+/// A debug build sorts with `::partial_sort`, which shuffles the rows first, so that the order of equal values varies.
+#ifndef NDEBUG
+static constexpr bool look_for_sorted_runs = false;
+#else
+static constexpr bool look_for_sorted_runs = true;
+#endif
 
 template <typename T>
 void ColumnVector<T>::getPermutation(IColumn::PermutationSortDirection direction, IColumn::PermutationSortStability stability,
@@ -557,9 +567,7 @@ void ColumnVector<T>::getPermutation(IColumn::PermutationSortDirection direction
         }
     }
 
-#ifdef NDEBUG
-    /// A debug build sorts with `::partial_sort`, which shuffles the rows first, so that the order of equal values varies.
-    if constexpr (std::is_arithmetic_v<T>)
+    if constexpr (look_for_sorted_runs && std::is_arithmetic_v<T>)
     {
         /// Shorter blocks are not checked for sorted runs: there is little to gain on them.
         static constexpr size_t min_rows_to_find_sorted_runs = 256;
@@ -573,7 +581,6 @@ void ColumnVector<T>::getPermutation(IColumn::PermutationSortDirection direction
                 return;
         }
     }
-#endif
 
     if (direction == IColumn::PermutationSortDirection::Ascending && stability == IColumn::PermutationSortStability::Unstable)
         this->getPermutationImpl(limit, res, less(*this, nan_direction_hint), DefaultSort(), DefaultPartialSort());
