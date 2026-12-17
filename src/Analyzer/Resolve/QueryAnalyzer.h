@@ -1,7 +1,9 @@
 #pragma once
 
 #include <functional>
+#include <limits>
 #include <optional>
+#include <set>
 #include <unordered_map>
 #include <unordered_set>
 #include <Analyzer/TableNode.h>
@@ -155,6 +157,26 @@ public:
         const DataTypes & argument_types,
         const Array & parameters,
         const ContextPtr & context);
+
+    /// The projection columns that the positional arguments of a clause refer to, see `getProjectionNodesForPositionalArguments`.
+    struct PositionalArgumentsReferences
+    {
+        /// All columns are referenced, as by `ALL` or by a negative or a zero position.
+        bool all = false;
+        /// The number of the first columns that contain all referenced ones.
+        size_t required_columns = 0;
+        /// The referenced positions, counted from 1. Not used if `all` is set.
+        std::set<size_t> positions;
+
+        void setAll()
+        {
+            all = true;
+            required_columns = std::numeric_limits<size_t>::max();
+            positions.clear();
+        }
+
+        bool operator==(const PositionalArgumentsReferences &) const = default;
+    };
 
 private:
     /// Utility functions
@@ -344,7 +366,10 @@ private:
 
     void validateSortingKeyType(const DataTypePtr & sorting_key_type, const IdentifierResolveScope & scope) const;
 
-    QueryTreeNodes getProjectionNodesForPositionalArguments(QueryNode & query_node_typed, IdentifierResolveScope & scope, size_t required_columns);
+    std::optional<size_t> tryGetUntupleColumnsCountWithoutResolution(const FunctionNode & untuple_node, IdentifierResolveScope & scope);
+
+    QueryTreeNodes getProjectionNodesForPositionalArguments(
+        QueryNode & query_node_typed, IdentifierResolveScope & scope, const PositionalArgumentsReferences & references);
 
     void resolveGroupByNode(QueryNode & query_node_typed, IdentifierResolveScope & scope, bool validate_key_types);
 

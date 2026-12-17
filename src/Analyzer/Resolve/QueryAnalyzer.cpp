@@ -4999,40 +4999,6 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         return false;
     };
 
-    /** Replace the identifiers of the aliases by the copies of their expressions, in place, so that `b` in `if(b, 0, x)`
-      * with `WITH 1 AS b` or in `if(b, 0, x + (1 AS b))` is known to be constant. An alias is resolved where it is used,
-      * so the identifiers in its expression are replaced in the same way.
-      */
-    auto bind_scope_aliases = [&](this auto && self, QueryTreeNodePtr & current, size_t depth) -> void
-    {
-        if (!current || depth > max_depth)
-            return;
-
-        if (const auto * identifier_node = current->as<IdentifierNode>())
-        {
-            const auto & identifier = identifier_node->getIdentifier();
-            if (!identifier.isShort())
-                return;
-            bool is_scope_alias = false;
-            auto alias_expressions = lookup_identifier(identifier.getFullName(), is_scope_alias);
-            if (alias_expressions.size() != 1 || !alias_expressions.front())
-                return;
-            if (is_scope_alias && prefer_column_name_to_alias && may_refer_to_column(identifier.getFullName()))
-                return;
-            auto alias_expression_copy = alias_expressions.front()->clone();
-            alias_expression_copy->removeAlias();
-            self(alias_expression_copy, depth + 1);
-            current = std::move(alias_expression_copy);
-            return;
-        }
-
-        if (current->as<QueryNode>() || current->as<UnionNode>() || current->as<LambdaNode>())
-            return;
-
-        for (auto & child : current->getChildren())
-            self(child, depth + 1);
-    };
-
     /** The lambda that a call refers to. The aliases defined inside the lambdas whose bodies are looked into take precedence
       * over the ones of the scope, as the identity `f` in `x -> f(x) + arraySum(arrayMap((y -> y) AS f, [0]))`
       * with `WITH (y -> 0) AS f`. A name bound by such a lambda to something other than a single lambda is unknown here,
@@ -5083,10 +5049,113 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
         return false;
     };
 
+    /** Replace the identifiers of the aliases by the copies of their expressions, in place, so that `b` in `if(b, 0, x)`
+      * with `WITH 1 AS b` or in `if(b, 0, x + (1 AS b))` is known to be constant. An alias is resolved where it is used,
+      * so the identifiers in its expression are replaced in the same way.
+      *
+      * Each use of an alias gets its own copy, so the size of the result could grow exponentially with the nesting of aliases,
+      * as in `WITH 1 AS a0, greatest(a0, a0) AS a1, greatest(a1, a1) AS a2, ...`, which the depth limit does not bound.
+      * So the expression of each alias is bound once per call of `bind_scope_aliases`, and if it is a self-contained constant
+      * expression, it is replaced by its value, as the analyzer does when it resolves the alias. The number of copied
+      * nodes is limited as well: an expression that the analyzer has already resolved, even partially, shares the nodes
+      * of the aliases it refers to, and its copy does not. If the limit is exceeded, `bind_scope_aliases` returns false,
+      * and the value of the expression is unknown.
+      */
+    static constexpr size_t max_bound_nodes = 10000;
+    size_t bound_nodes_left = 0;
+    bool bound_aliases_exceeded = false;
+    /// Copy `node_to_clone` if the number of the nodes of the copy is within the limit.
+    auto clone_bound_node = [&](const IQueryTreeNode & node_to_clone) -> QueryTreeNodePtr
+    {
+        size_t nodes_count = 0;
+        std::vector<const IQueryTreeNode *> nodes_to_count{&node_to_clone};
+        while (!nodes_to_count.empty())
+        {
+            const auto * node_to_count = nodes_to_count.back();
+            nodes_to_count.pop_back();
+            if (++nodes_count > bound_nodes_left)
+            {
+                bound_aliases_exceeded = true;
+                return {};
+            }
+            for (const auto & child : node_to_count->getChildren())
+            {
+                if (child)
+                    nodes_to_count.push_back(child.get());
+            }
+        }
+        bound_nodes_left -= nodes_count;
+        return node_to_clone.clone();
+    };
+    std::unordered_map<const IQueryTreeNode *, QueryTreeNodePtr> bound_alias_expressions;
+    auto bind_scope_aliases_impl = [&](this auto && self, QueryTreeNodePtr & current, size_t depth) -> void
+    {
+        if (!current || depth > max_depth || bound_aliases_exceeded)
+            return;
+
+        if (const auto * identifier_node = current->as<IdentifierNode>())
+        {
+            const auto & identifier = identifier_node->getIdentifier();
+            if (!identifier.isShort())
+                return;
+            bool is_scope_alias = false;
+            auto alias_expressions = lookup_identifier(identifier.getFullName(), is_scope_alias);
+            if (alias_expressions.size() != 1 || !alias_expressions.front())
+                return;
+            if (is_scope_alias && prefer_column_name_to_alias && may_refer_to_column(identifier.getFullName()))
+                return;
+            const auto * alias_expression = alias_expressions.front().get();
+            if (auto it = bound_alias_expressions.find(alias_expression); it != bound_alias_expressions.end())
+            {
+                if (auto bound_copy = clone_bound_node(*it->second))
+                    current = std::move(bound_copy);
+                return;
+            }
+
+            auto alias_expression_copy = clone_bound_node(*alias_expression);
+            if (!alias_expression_copy)
+                return;
+            alias_expression_copy->removeAlias();
+            self(alias_expression_copy, depth + 1);
+            if (bound_aliases_exceeded)
+                return;
+
+            /// As in `try_extract_constant_condition`: a function bound by the frames refers to something else in `scope`.
+            if (isSelfContainedConstantExpression(alias_expression_copy, try_get_called_lambda, {})
+                && !calls_function_bound_by_frames(alias_expression_copy, 0))
+            {
+                auto resolved_copy = alias_expression_copy->clone();
+                resolveExpressionNode(resolved_copy, scope, false /*allow_lambda_expression*/, false /*allow_table_expression*/);
+                if (const auto * constant_node = resolved_copy->as<ConstantNode>())
+                    alias_expression_copy = std::make_shared<ConstantNode>(constant_node->getValue(), constant_node->getResultType());
+            }
+
+            bound_alias_expressions.emplace(alias_expression, alias_expression_copy);
+            if (auto bound_copy = clone_bound_node(*alias_expression_copy))
+                current = std::move(bound_copy);
+            return;
+        }
+
+        if (current->as<QueryNode>() || current->as<UnionNode>() || current->as<LambdaNode>())
+            return;
+
+        for (auto & child : current->getChildren())
+            self(child, depth + 1);
+    };
+    auto bind_scope_aliases = [&](QueryTreeNodePtr & current) -> bool
+    {
+        bound_nodes_left = max_bound_nodes;
+        bound_aliases_exceeded = false;
+        bound_alias_expressions.clear();
+        bind_scope_aliases_impl(current, 0);
+        return !bound_aliases_exceeded;
+    };
+
     auto try_extract_constant_condition = [&](const QueryTreeNodePtr & condition) -> std::optional<bool>
     {
         auto condition_copy = condition->clone();
-        bind_scope_aliases(condition_copy, 0);
+        if (!bind_scope_aliases(condition_copy))
+            return {};
         /// The value of such a condition is unknown here, and both branches are looked into.
         if (calls_function_bound_by_frames(condition_copy, 0))
             return {};
@@ -5097,7 +5166,8 @@ bool QueryAnalyzer::lambdaBodyMayDependOnArgument(
     auto try_get_constant_argument = [&](const QueryTreeNodePtr & argument) -> QueryTreeNodePtr
     {
         auto argument_copy = argument->clone();
-        bind_scope_aliases(argument_copy, 0);
+        if (!bind_scope_aliases(argument_copy))
+            return {};
         if (isSelfContainedConstantExpression(argument_copy, try_get_called_lambda, {}))
             return argument_copy;
         return {};
@@ -7767,16 +7837,59 @@ void QueryAnalyzer::restoreNullableGroupByKeysInAggregateFunctionArgument(QueryT
     query_scope->aliases.node_to_remove_aliases.push_back(node);
 }
 
+/** The number of columns of an unresolved `untuple(tuple(...))` that is known without resolving it: each argument of `tuple`
+  * is one column if it is a constant or a call of a known function other than `untuple`. Otherwise, as for a matcher,
+  * an identifier that may name an alias of a list, or a call of a lambda or of a user-defined function, which may expand
+  * to `untuple`, the number is not known.
+  */
+std::optional<size_t> QueryAnalyzer::tryGetUntupleColumnsCountWithoutResolution(const FunctionNode & untuple_node, IdentifierResolveScope & scope)
+{
+    const auto & untuple_arguments = untuple_node.getArguments().getNodes();
+    if (untuple_arguments.size() != 1 || !untuple_node.getParameters().getNodes().empty())
+        return {};
+
+    const auto * tuple_node = untuple_arguments.front()->as<FunctionNode>();
+    if (!tuple_node || tuple_node->isResolved() || tuple_node->getFunctionName() != "tuple" || !tuple_node->getParameters().getNodes().empty()
+        || isLambdaCall(*tuple_node, scope))
+        return {};
+
+    const auto & tuple_arguments = tuple_node->getArguments().getNodes();
+    if (tuple_arguments.empty())
+        return {};
+
+    for (const auto & tuple_argument : tuple_arguments)
+    {
+        if (tuple_argument->as<ConstantNode>())
+            continue;
+
+        const auto * argument_function = tuple_argument->as<FunctionNode>();
+        if (!argument_function || argument_function->isResolved())
+            return {};
+
+        const auto & function_name = argument_function->getFunctionName();
+        if (function_name == "untuple"
+            || isLambdaCall(*argument_function, scope)
+            || (!FunctionFactory::instance().hasNameOrAlias(function_name)
+                && !AggregateFunctionFactory::instance().isAggregateFunctionName(function_name)))
+            return {};
+    }
+
+    return tuple_arguments.size();
+}
+
 /** The projection items that the positional arguments and `ALL` of GROUP BY, ORDER BY and LIMIT BY refer to.
   *
   * With `group_by_use_nulls` the projection is resolved after these clauses, so an item producing a list of columns,
   * as `untuple(tuple(* APPLY toInt64))`, is still a single node, while the positions count each of its columns,
   * as without the setting. Such an item is resolved in a copy, and its columns take its place.
-  * Only the items up to the `required_columns`-th column are resolved: an item after it may need the Nullable keys
+  * Only the items up to the `references.required_columns`-th column are resolved: an item after it may need the Nullable keys
   * that are not registered yet, as `untuple(tuple(getSubcolumn(c, 'null')))` in `SELECT c, ... GROUP BY 1`.
+  * For the same reason, an item before it whose columns are not referenced is not resolved if the number of its columns
+  * is known without that, as in `SELECT untuple(tuple(getSubcolumn(c, 'null'))), c ... GROUP BY 2`. Its unresolved node
+  * stands for each of its columns then, and is never used.
   */
 QueryTreeNodes QueryAnalyzer::getProjectionNodesForPositionalArguments(
-    QueryNode & query_node_typed, IdentifierResolveScope & scope, size_t required_columns)
+    QueryNode & query_node_typed, IdentifierResolveScope & scope, const PositionalArgumentsReferences & references)
 {
     const auto & projection_nodes = query_node_typed.getProjection().getNodes();
     if (!scope.group_by_use_nulls)
@@ -7795,10 +7908,25 @@ QueryTreeNodes QueryAnalyzer::getProjectionNodesForPositionalArguments(
     result.reserve(projection_nodes.size());
     for (const auto & projection_node : projection_nodes)
     {
-        if (result.size() >= required_columns || !is_untuple(projection_node))
+        if (result.size() >= references.required_columns || !is_untuple(projection_node))
         {
             result.push_back(projection_node);
             continue;
+        }
+
+        if (!references.all)
+        {
+            /// The positions are counted from 1.
+            auto columns_count = tryGetUntupleColumnsCountWithoutResolution(projection_node->as<const FunctionNode &>(), scope);
+            if (columns_count)
+            {
+                auto first_referenced = references.positions.upper_bound(result.size());
+                if (first_referenced == references.positions.end() || *first_referenced > result.size() + *columns_count)
+                {
+                    result.insert(result.end(), *columns_count, projection_node);
+                    continue;
+                }
+            }
         }
 
         auto node_copy = projection_node->clone();
@@ -7816,17 +7944,17 @@ QueryTreeNodes QueryAnalyzer::getProjectionNodesForPositionalArguments(
     return result;
 }
 
-/** How many projection columns the nodes of the list that `replaceNodesWithPositionalArguments` may replace refer to:
-  * the largest position, or all columns for a negative or a zero position, which are counted from the end or reported
-  * with the number of columns. Zero if there are no such nodes.
+/** The projection columns that the nodes of the list that `replaceNodesWithPositionalArguments` may replace refer to:
+  * the positions, and all columns for a negative or a zero position, which are counted from the end or reported
+  * with the number of columns. No columns if there are no such nodes.
   */
-static size_t getPositionalArgumentsRequiredColumns(const QueryTreeNodePtr & node_list, const IdentifierResolveScope & scope)
+static void collectPositionalArgumentsReferences(
+    const QueryTreeNodePtr & node_list, const IdentifierResolveScope & scope, QueryAnalyzer::PositionalArgumentsReferences & references)
 {
     /// As in `replaceNodesWithPositionalArguments`: the literals are ordinary constants without `enable_positional_arguments`.
     if (!scope.context->getSettingsRef()[Setting::enable_positional_arguments])
-        return 0;
+        return;
 
-    size_t result = 0;
     for (const auto & node : node_list->as<const ListNode &>().getNodes())
     {
         const auto * sort_node = node->as<SortNode>();
@@ -7839,14 +7967,31 @@ static size_t getPositionalArgumentsRequiredColumns(const QueryTreeNodePtr & nod
             continue;
 
         const auto & value = constant_node->getValue();
+        size_t position = 0;
         if (value.getType() == Field::Types::UInt64 && value.safeGet<UInt64>() > 0)
-            result = std::max(result, static_cast<size_t>(value.safeGet<UInt64>()));
+            position = static_cast<size_t>(value.safeGet<UInt64>());
         else if (value.getType() == Field::Types::Int64 && value.safeGet<Int64>() > 0)
-            result = std::max(result, static_cast<size_t>(value.safeGet<Int64>()));
+            position = static_cast<size_t>(value.safeGet<Int64>());
         else if (value.getType() == Field::Types::UInt64 || value.getType() == Field::Types::Int64)
-            return std::numeric_limits<size_t>::max();
+        {
+            references.setAll();
+            return;
+        }
+        else
+            continue;
+
+        if (references.all)
+            return;
+        references.positions.insert(position);
+        references.required_columns = std::max(references.required_columns, position);
     }
-    return result;
+}
+
+static QueryAnalyzer::PositionalArgumentsReferences getPositionalArgumentsReferences(const QueryTreeNodePtr & node_list, const IdentifierResolveScope & scope)
+{
+    QueryAnalyzer::PositionalArgumentsReferences references;
+    collectPositionalArgumentsReferences(node_list, scope, references);
+    return references;
 }
 
 /** Resolve GROUP BY clause.
@@ -7863,15 +8008,15 @@ void QueryAnalyzer::resolveGroupByNode(QueryNode & query_node_typed, IdentifierR
       * are resolved again if a following grouping set refers to more of them.
       */
     QueryTreeNodes positional_projection_nodes = query_node_typed.getProjection().getNodes();
-    size_t positional_resolved_columns = 0;
+    PositionalArgumentsReferences positional_references;
     auto update_positional_projection_nodes = [&](const QueryTreeNodePtr & keys_list_node)
     {
-        size_t required_columns = getPositionalArgumentsRequiredColumns(keys_list_node, scope);
-        if (required_columns <= positional_resolved_columns)
+        auto previous_references = positional_references;
+        collectPositionalArgumentsReferences(keys_list_node, scope, positional_references);
+        if (positional_references == previous_references)
             return;
 
-        positional_projection_nodes = getProjectionNodesForPositionalArguments(query_node_typed, scope, required_columns);
-        positional_resolved_columns = required_columns;
+        positional_projection_nodes = getProjectionNodesForPositionalArguments(query_node_typed, scope, positional_references);
     };
 
     if (query_node_typed.isGroupByWithGroupingSets())
@@ -11934,11 +12079,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
     {
         const auto & settings = scope.context->getSettingsRef();
 
-        const size_t positional_required_columns = query_node_typed.isOrderByAll()
-            ? std::numeric_limits<size_t>::max()
-            : getPositionalArgumentsRequiredColumns(query_node_typed.getOrderByNode(), scope);
-        const QueryTreeNodes positional_projection_nodes = positional_required_columns
-            ? getProjectionNodesForPositionalArguments(query_node_typed, scope, positional_required_columns)
+        auto positional_references = getPositionalArgumentsReferences(query_node_typed.getOrderByNode(), scope);
+        if (query_node_typed.isOrderByAll())
+            positional_references.setAll();
+        const QueryTreeNodes positional_projection_nodes = positional_references.required_columns
+            ? getProjectionNodesForPositionalArguments(query_node_typed, scope, positional_references)
             : query_node_typed.getProjection().getNodes();
 
         replaceNodesWithPositionalArguments(query_node_typed.getOrderByNode(), positional_projection_nodes, scope);
@@ -12011,11 +12156,11 @@ void QueryAnalyzer::resolveQuery(const QueryTreeNodePtr & query_node, Identifier
 
     if (query_node_typed.hasLimitBy())
     {
-        const size_t positional_required_columns = query_node_typed.isLimitByAll()
-            ? std::numeric_limits<size_t>::max()
-            : getPositionalArgumentsRequiredColumns(query_node_typed.getLimitByNode(), scope);
-        const QueryTreeNodes positional_projection_nodes = positional_required_columns
-            ? getProjectionNodesForPositionalArguments(query_node_typed, scope, positional_required_columns)
+        auto positional_references = getPositionalArgumentsReferences(query_node_typed.getLimitByNode(), scope);
+        if (query_node_typed.isLimitByAll())
+            positional_references.setAll();
+        const QueryTreeNodes positional_projection_nodes = positional_references.required_columns
+            ? getProjectionNodesForPositionalArguments(query_node_typed, scope, positional_references)
             : query_node_typed.getProjection().getNodes();
 
         replaceNodesWithPositionalArguments(query_node_typed.getLimitByNode(), positional_projection_nodes, scope);
