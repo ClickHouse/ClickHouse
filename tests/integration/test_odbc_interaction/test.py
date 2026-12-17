@@ -1162,6 +1162,9 @@ def test_odbc_dictionary_query_must_be_unambiguous_select(started_cluster):
             "SELECT x AS id, EXTRACT(YEAR FROM y) AS value FROM t1",
             "SELECT TOP 1 x AS id, y AS value FROM t1",
             "SELECT TOP (1) x AS id, y AS value FROM t1",
+            # The parser gives `@@VERSION` the alias `@@VERSION`, which is not written in the query.
+            "SELECT 1 AS id, CAST(@@VERSION AS VARCHAR(1000)) AS value",
+            "SELECT x AS id, y AS value FROM t1 WHERE @@DBTS IS NOT NULL",
         ]:
             create(query)
             error = node1.query_and_get_error("SYSTEM RELOAD DICTIONARY odbc_dict_select")

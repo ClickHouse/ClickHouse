@@ -11,6 +11,8 @@
 #include <Core/Settings.h>
 #include <Core/Defines.h>
 #include <Databases/removeWhereConditionPlaceholder.h>
+#include <Parsers/ASTFunction.h>
+#include <Parsers/ASTLiteral.h>
 #include <Parsers/ASTQueryWithOutput.h>
 #include <Parsers/ASTSetQuery.h>
 #include <Parsers/Lexer.h>
@@ -80,11 +82,22 @@ ASTPtr parseDictionaryQueryAsSelect(const String & query, const String & descrip
 
 /// The number of times each name is an alias in the query. A node that the parser puts in several places, such as the operand
 /// of `BETWEEN` in both of its comparisons, is written once in the query, so it is counted once.
+/// `@@name` is parsed as `globalVariable('name')` with the alias `@@name`, which is not written in the query. Inside an
+/// expression, such as `CAST(@@VERSION AS VARCHAR(100))`, nothing replaces that alias.
+bool isAliasOfGlobalVariable(const IAST & ast, const String & alias)
+{
+    const auto * function = ast.as<ASTFunction>();
+    if (!function || function->name != "globalVariable" || !function->arguments || function->arguments->children.size() != 1)
+        return false;
+    const auto * name = function->arguments->children[0]->as<ASTLiteral>();
+    return name && name->value.getType() == Field::Types::String && alias == "@@" + name->value.safeGet<String>();
+}
+
 void countAliases(const IAST & ast, UnorderedMapWithMemoryTracking<String, size_t> & aliases, UnorderedSetWithMemoryTracking<const IAST *> & visited)
 {
     if (!visited.insert(&ast).second)
         return;
-    if (const String alias = ast.tryGetAlias(); !alias.empty())
+    if (const String alias = ast.tryGetAlias(); !alias.empty() && !isAliasOfGlobalVariable(ast, alias))
         ++aliases[alias];
     for (const auto & child : ast.children)
         countAliases(*child, aliases, visited);
