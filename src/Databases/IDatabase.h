@@ -242,6 +242,10 @@ public:
 
     virtual bool isDatalakeCatalog() const { return false; }
 
+    /// The named collection that the definition of the database refers to, empty if none. `DROP NAMED COLLECTION`
+    /// refuses to drop it, because the database could not be loaded without it.
+    virtual String getUsedNamedCollectionName() const { return {}; }
+
     /// True for databases such as `MySQL`/`PostgreSQL` whose table list lives on a remote service.
     /// This is distinct from `isExternal`, which classifies whether the engine supports ClickHouse internal table types.
     virtual bool isRemoteDatabase() const { return false; }

@@ -9,6 +9,7 @@
 #include <Interpreters/executeDDLQueryOnCluster.h>
 #include <Interpreters/removeOnClusterClauseIfNeeded.h>
 #include <Common/NamedCollections/NamedCollectionsFactory.h>
+#include <Common/quoteString.h>
 
 
 namespace DB
@@ -72,6 +73,23 @@ BlockIO InterpreterDropNamedCollectionQuery::execute()
                     query.collection_name,
                     fmt::join(dependent_names, ", "));
             }
+        }
+
+        /// The definition of a database refers to the collection by name and is stored in its metadata, so the
+        /// database could not be loaded after the collection is dropped.
+        std::vector<String> dependent_databases;
+        for (const auto & [database_name, database] : DatabaseCatalog::instance().getDatabases(
+                 GetDatabasesOptions{.with_datalake_catalogs = true}))
+            if (database->getUsedNamedCollectionName() == query.collection_name)
+                dependent_databases.push_back(backQuote(database_name));
+
+        if (!dependent_databases.empty())
+        {
+            throw Exception(
+                ErrorCodes::NAMED_COLLECTION_IS_USED,
+                "Named collection `{}` is used by databases: {}",
+                query.collection_name,
+                fmt::join(dependent_databases, ", "));
         }
     }
 

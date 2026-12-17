@@ -36,9 +36,12 @@ public:
         /// written by this query: the catalog is built lazily, and a combination of settings that a new definition
         /// refuses is accepted with a warning so that an existing database keeps loading.
         bool is_fresh_definition,
-        bool defer_catalog_initialization);
+        bool defer_catalog_initialization,
+        /// The named collection that the engine arguments refer to, empty if none.
+        const String & named_collection_name_);
 
     String getEngineName() const override { return DataLake::DATABASE_ENGINE_NAME; }
+    String getUsedNamedCollectionName() const override { return named_collection_name; }
     UUID getUUID() const override { return db_uuid; }
 
     bool shouldBeEmptyOnDetach() const override { return false; }
@@ -121,6 +124,8 @@ protected:
 private:
     /// Iceberg Catalog url.
     const std::string url;
+    /// The named collection that the database was created from, empty if none. Its keys are in `database_settings`.
+    const String named_collection_name;
     /// SETTINGS from CREATE query.
     MultiVersion<DatabaseDataLakeSettings> database_settings;
     /// Database engine definition taken from initial CREATE DATABASE query.
