@@ -1050,7 +1050,7 @@ void MergeTreeIndexGranuleBloomSliced::serializeBinary(WriteBuffer &) const
     throw Exception(ErrorCodes::LOGICAL_ERROR, "bloom_sliced indexes must be serialized with metadata and bitmap substreams");
 }
 
-void MergeTreeIndexGranuleBloomSliced::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const
+void MergeTreeIndexGranuleBloomSliced::serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & /*state*/) const
 {
     auto * metadata_stream = streams.at(MergeTreeIndexSubstream::Type::Regular);
     auto * bitmaps_stream = streams.at(MergeTreeIndexSubstream::Type::BloomSlicedIndexBitmaps);

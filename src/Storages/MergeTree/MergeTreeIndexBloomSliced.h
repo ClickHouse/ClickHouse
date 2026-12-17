@@ -151,7 +151,7 @@ struct MergeTreeIndexGranuleBloomSliced final : public IMergeTreeIndexGranule
 
     void serializeBinary(WriteBuffer & ostr) const override;
     void deserializeBinary(ReadBuffer & istr, MergeTreeIndexVersion version) override;
-    void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams) const override;
+    void serializeBinaryWithMultipleStreams(MergeTreeIndexOutputStreams & streams, const MergeTreeIndexSerializationState & state) const override;
     void deserializeBinaryWithMultipleStreams(MergeTreeIndexInputStreams & streams, MergeTreeIndexDeserializationState & state) override;
 
     [[nodiscard]] bool empty() const override { return row_count == 0; }
