@@ -27,6 +27,7 @@ ASTPtr ASTColumnsRegexpMatcher::clone() const
 
     if (expression) { clone->expression = expression->clone(); clone->children.push_back(clone->expression); }
     if (transformers) { clone->transformers = transformers->clone(); clone->children.push_back(clone->transformers); }
+    if (pattern_parameter) { clone->pattern_parameter = pattern_parameter->clone(); clone->children.push_back(clone->pattern_parameter); }
 
     return clone;
 }
@@ -62,7 +63,10 @@ void ASTColumnsRegexpMatcher::formatImpl(WriteBuffer & ostr, const FormatSetting
     else
     {
         ostr << "COLUMNS" << "(";
-        ostr << quoteString(pattern);
+        if (pattern_parameter)
+            pattern_parameter->format(ostr, settings, state, frame);
+        else
+            ostr << quoteString(pattern);
         ostr << ")";
     }
 

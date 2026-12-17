@@ -10,6 +10,7 @@
 #include <Interpreters/IdentifierSemantic.h>
 #include <Interpreters/ReplaceQueryParameterVisitor.h>
 #include <Interpreters/addTypeConversionToAST.h>
+#include <Parsers/ASTColumnsMatcher.h>
 #include <Parsers/ASTCreateQuery.h>
 #include <Parsers/ASTCreateHandlerQuery.h>
 #include <Parsers/ASTIdentifier.h>
@@ -55,6 +56,14 @@ void ReplaceQueryParameterVisitor::visit(ASTPtr & ast)
         visitIdentifier(ast);
     else if (auto * set_query = ast->as<ASTSetQuery>())
         visitSetQuery(*set_query);
+    else if (auto * regexp_matcher = ast->as<ASTColumnsRegexpMatcher>(); regexp_matcher && regexp_matcher->pattern_parameter)
+    {
+        visitChildren(ast);
+        auto & parameter = regexp_matcher->pattern_parameter;
+        regexp_matcher->setPattern(parameter->as<ASTLiteral &>().value.safeGet<String>());
+        ast->children.erase(std::find(ast->children.begin(), ast->children.end(), parameter));
+        parameter = nullptr;
+    }
     else if (const auto settings_clauses = [&]
              {
                  /// The query-level `SETTINGS` clauses of this node, in the order they are applied.

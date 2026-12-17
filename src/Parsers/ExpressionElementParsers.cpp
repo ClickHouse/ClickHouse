@@ -2735,7 +2735,9 @@ static bool parseColumnsMatcherBody(IParser::Pos & pos, ASTPtr & node, Expected 
 
     ASTPtr column_list;
     ASTPtr regexp_node;
-    if (!columns_p.parse(pos, column_list, expected) && !regexp.parse(pos, regexp_node, expected))
+    ASTPtr regexp_parameter;
+    if (!columns_p.parse(pos, column_list, expected) && !regexp.parse(pos, regexp_node, expected)
+        && !(ParserSubstitution().parse(pos, regexp_parameter, expected) && regexp_parameter->as<ASTQueryParameter &>().type == "String"))
         return false;
 
     if (pos->type != TokenType::ClosingRoundBracket)
@@ -2769,7 +2771,13 @@ static bool parseColumnsMatcherBody(IParser::Pos & pos, ASTPtr & node, Expected 
     else
     {
         auto regexp_matcher = make_intrusive<ASTColumnsRegexpMatcher>();
-        regexp_matcher->setPattern(regexp_node->as<ASTLiteral &>().value.safeGet<String>());
+        if (regexp_parameter)
+        {
+            regexp_matcher->pattern_parameter = regexp_parameter;
+            regexp_matcher->children.push_back(regexp_parameter);
+        }
+        else
+            regexp_matcher->setPattern(regexp_node->as<ASTLiteral &>().value.safeGet<String>());
 
         if (!transformers->children.empty())
         {
@@ -2831,6 +2839,9 @@ bool ParserQualifiedColumnsMatcher::parseImpl(Pos & pos, ASTPtr & node, Expected
     }
     else if (auto * column_regexp_matcher = node->as<ASTColumnsRegexpMatcher>())
     {
+        if (column_regexp_matcher->pattern_parameter)
+            return false;
+
         auto result = make_intrusive<ASTQualifiedColumnsRegexpMatcher>();
         result->setPattern(column_regexp_matcher->getPattern());
 

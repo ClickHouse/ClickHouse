@@ -27,6 +27,7 @@ public:
 
     ASTPtr expression;
     ASTPtr transformers;
+    ASTPtr pattern_parameter;
 
     /// When set, format this matcher as the equivalent `[expr.]* LIKE/ILIKE '<asterisk_like_pattern>'`
     /// syntax instead of `COLUMNS('<regexp>')`. Only the query fuzzer sets this, to exercise the
@@ -38,6 +39,11 @@ public:
 
 protected:
     void formatImpl(WriteBuffer & ostr, const FormatSettings & settings, FormatState &, FormatStateStacked) const override;
+
+    void forEachPointerToChild(std::function<void(IAST **, boost::intrusive_ptr<IAST> *)> f) override
+    {
+        f(nullptr, &pattern_parameter);
+    }
 
 private:
     String pattern;
