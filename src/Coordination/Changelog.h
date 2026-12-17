@@ -709,16 +709,15 @@ private:
 
     void removeExistingLogs(ChangelogIter begin, ChangelogIter end);
 
-    /// Remove all changelogs from disk with start_index bigger than remove_after_log_start_index
+    /// Handles all changelogs with start index bigger than `remove_after_log_start_index`, the start index of the last file that the
+    /// read used. These are files with no record at or after the start of the read, and files after a gap where the read stopped.
+    /// An empty file is deleted, any other file (a torn record, zeros whose cut failed, records after the gap) is moved to `detached`
+    /// for inspection. A file that stayed would be picked by `writeAt` (inside the range of the continued file) or reused by `rotate`.
     void removeAllLogsAfter(uint64_t remove_after_log_start_index);
     /// Remove all changelogs from disk with start index smaller than remove_before_log_start_index
     void removeAllLogFilesBefore(uint64_t remove_before_log_start_index);
     /// Remove all logs from disk
     void removeAllLogs();
-    /// Handles the files after `start_index`, the start index of the last file with records: the read found no record in them.
-    /// An empty file is deleted, a file with bytes (a torn record, zeros whose cut failed) is moved to `detached` for inspection.
-    /// A file that stayed would be picked by `writeAt` (inside the range of the continued file) or reused by `rotate`.
-    void removeLogsWithoutRecordsAfter(uint64_t start_index);
     /// Init writer for existing log with some entries already written
     void initWriter(ChangelogFileDescriptionPtr description);
 

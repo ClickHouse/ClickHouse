@@ -4354,19 +4354,16 @@ void Changelog::finalizeChangelogsAfterRead(
         chassert(last_log_read_outcome != std::nullopt);
         chassert(!existing_changelogs.empty());
 
-        /// The read found no record in the files after the last file with records. An empty one is deleted, one with bytes (a torn
-        /// record, zeros whose cut failed) is moved to `detached` for inspection. A file that stayed would be picked by `writeAt`
-        /// (inside the range of the continued file) or reused by `rotate`.
-        removeLogsWithoutRecordsAfter(last_log_read_outcome->log_start_index);
+        /// The files after the last file that the read used are removed (see `removeAllLogsAfter`): an empty one is deleted, any
+        /// other is moved to `detached`. A file that stayed would be picked by `writeAt` (inside the range of the continued file)
+        /// or reused by `rotate`.
+        removeAllLogsAfter(last_log_read_outcome->log_start_index);
 
         /// Continue to write into incomplete existing log if it didn't finish with error
         auto & description = existing_changelogs[last_log_read_outcome->log_start_index];
 
         const auto remove_invalid_logs = [&]
         {
-            /// Actually they shouldn't exist, but to be sure we remove them
-            removeAllLogsAfter(last_log_read_outcome->log_start_index);
-
             /// This log, even if it finished with error shouldn't be removed
             chassert(existing_changelogs.contains(last_log_read_outcome->log_start_index));
             chassert(existing_changelogs.find(last_log_read_outcome->log_start_index)->first == existing_changelogs.rbegin()->first);
@@ -4417,9 +4414,9 @@ void Changelog::finalizeChangelogsAfterRead(
     }
     else if (last_log_read_outcome.has_value())
     {
-        /// As above: the read found no record in the files after the last one with records (an empty one is deleted, the others are
-        /// moved to `detached`), and a file that stayed would be reused by `rotate` at the next index
-        removeLogsWithoutRecordsAfter(last_log_read_outcome->log_start_index);
+        /// As above: the files after the last file that the read used are removed (see `removeAllLogsAfter`), a file that stayed
+        /// would be reused by `rotate` at the next index
+        removeAllLogsAfter(last_log_read_outcome->log_start_index);
         move_from_latest_logs_disks(existing_changelogs.at(last_log_read_outcome->log_start_index));
     }
 
@@ -4617,18 +4614,9 @@ void Changelog::removeAllLogsAfter(uint64_t remove_after_log_start_index)
     if (start_to_remove_from_itr == existing_changelogs.end())
         return;
 
-    size_t start_to_remove_from_log_id = start_to_remove_from_itr->first;
+    LOG_WARNING(log, "Removing changelogs after the last changelog that the read used");
 
-    /// All subsequent logs shouldn't exist. But they may exist if we crashed after writeAt started. Remove them.
-    LOG_WARNING(log, "Removing changelogs that go after broken changelog entry");
-    removeExistingLogs(start_to_remove_from_itr, existing_changelogs.end());
-
-    entry_storage.cleanAfter(start_to_remove_from_log_id - 1);
-}
-
-void Changelog::removeLogsWithoutRecordsAfter(uint64_t start_index)
-{
-    for (auto itr = existing_changelogs.upper_bound(start_index); itr != existing_changelogs.end();)
+    for (auto itr = start_to_remove_from_itr; itr != existing_changelogs.end();)
     {
         const auto & description = itr->second;
         const auto & file_disk = description->disk;
