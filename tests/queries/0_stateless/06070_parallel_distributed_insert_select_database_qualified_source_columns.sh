@@ -31,6 +31,7 @@ queries=(
     "SELECT * EXCEPT (arr) APPLY ${CLICKHOUSE_DATABASE}_add_x FROM src_dist"
     "SELECT COLUMNS('^x\$') APPLY ${CLICKHOUSE_DATABASE}_add_x FROM src_dist"
     "SELECT arraySum(arrayMap(${CLICKHOUSE_DATABASE}_add_x, [x])) FROM src_dist"
+    "SELECT arraySum(arrayMap(${CLICKHOUSE_DATABASE}_add_x, [x])) FROM src_dist AS ${CLICKHOUSE_DATABASE}_add_x"
 )
 
 for query in "${queries[@]}"
@@ -106,6 +107,8 @@ key_queries=(
     "SELECT count(key_src.x) FROM key_src AS key_src"
     "SELECT count(key_src.x) FROM key_src"
     "SELECT count(${CLICKHOUSE_DATABASE}_key_x) FROM key_src"
+    "WITH tuple(42) :: Tuple(x UInt64) AS key_src SELECT sum(key_src.x) FROM key_src"
+    "SELECT sum(x) + (SELECT sum(key_src.number) FROM numbers(2) AS key_src) FROM key_src"
 )
 
 for query in "${key_queries[@]}"
